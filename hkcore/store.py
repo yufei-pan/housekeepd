@@ -4,6 +4,7 @@ the latest output per card, findings, events, the push queue and a small key-val
 One connection behind one lock; every public method takes the lock, so the engine and the notifier can
 share a Store between threads. The engine and the notifier own the rules (what a finding's level means,
 when a push is due); this module only keeps the rows."""
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -31,6 +32,7 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 """
 
 PUSH_FIELDS = frozenset(("kind", "title", "body", "priority", "status", "attempts", "next_try", "sent", "error"))
+FINDING_FIELDS = frozenset(("level", "text", "last_seen", "seen_streak", "missing_streak", "expires", "pushed"))
 
 
 class Store:
@@ -101,7 +103,8 @@ class Store:
                 (BUCKET_S, BUCKET_S, raw_cut))
             db.execute("DELETE FROM samples WHERE ts < ?", (raw_cut,))
             db.execute("DELETE FROM rollup WHERE ts < ?", (now - ROLLUP_KEEP_S,))
-            db.execute("DELETE FROM runs WHERE started < ?", (now - RUNS_KEEP_S,))
+            # the newest row stays, so ids are never reused (a run id names its out/<id>/ folder)
+            db.execute("DELETE FROM runs WHERE started < ? AND id < (SELECT max(id) FROM runs)", (now - RUNS_KEEP_S,))
             old = now - KEEP_30D
             db.execute("DELETE FROM findings WHERE closed IS NOT NULL AND closed < ?", (old,))
             db.execute("DELETE FROM events WHERE ts < ?", (old,))
@@ -151,9 +154,10 @@ class Store:
         return self._dicts("SELECT * FROM findings WHERE closed IS NULL ORDER BY id")
 
     def upsert_finding(self, tool: str, host: str, ident: str, *, key: str, level: str, text: str, now: float,
-                       seen_streak: int = 1, missing_streak: int = 0, expires=None) -> int:
+                       seen_streak: int, missing_streak: int, expires) -> int:
         """Opens the finding, or updates the open one with the same (tool, host, ident); returns its id.
-        first_seen and the pushed flag are set once and kept."""
+        Every state field is required, so a caller cannot reset one by leaving it out. first_seen and the
+        pushed flag are set once and kept; update_finding changes single fields."""
         with self._lock, self._db:
             row = self._db.execute("SELECT id FROM findings WHERE tool=? AND host=? AND ident=? AND closed IS NULL",
                                    (tool, host, ident)).fetchone()
@@ -167,6 +171,14 @@ class Store:
                 "missing_streak, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (tool, host, ident, key, level, text, now, now, seen_streak, missing_streak, expires)).lastrowid
 
+    def update_finding(self, finding_id: int, **fields) -> None:
+        bad = set(fields) - FINDING_FIELDS
+        if bad:
+            raise ValueError("update_finding: unknown field(s) %s" % ", ".join(sorted(bad)))
+        if fields:
+            sets = ", ".join("%s=?" % name for name in fields)
+            self._write("UPDATE findings SET %s WHERE id=?" % sets, (*fields.values(), finding_id))
+
     def close_finding(self, finding_id: int, now: float) -> None:
         self._write("UPDATE findings SET closed=? WHERE id=? AND closed IS NULL", (now, finding_id))
 
@@ -176,6 +188,9 @@ class Store:
     # -- events ----------------------------------------------------------------------------------
 
     def add_event(self, ts, client, source, host, title, body, push, payload) -> int:
+        """`payload` is stored as JSON text unless it already is a string (or None)."""
+        if payload is not None and not isinstance(payload, str):
+            payload = json.dumps(payload)
         return self._write("INSERT INTO events (ts, client, source, host, title, body, push, payload) "
                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                            (ts, client, source, host, title, body, int(bool(push)), payload))
@@ -187,10 +202,10 @@ class Store:
 
     def queue_push(self, kind, title, body, priority, now) -> int:
         return self._write("INSERT INTO pushes (created, kind, title, body, priority, status, next_try) "
-                           "VALUES (?, ?, ?, ?, ?, 'pending', ?)", (now, kind, title, body, priority, now))
+                           "VALUES (?, ?, ?, ?, ?, 'queued', ?)", (now, kind, title, body, priority, now))
 
     def due_pushes(self, now: float) -> list:
-        return self._dicts("SELECT * FROM pushes WHERE status='pending' AND next_try <= ? ORDER BY id", (now,))
+        return self._dicts("SELECT * FROM pushes WHERE status='queued' AND next_try <= ? ORDER BY id", (now,))
 
     def update_push(self, push_id: int, **fields) -> None:
         bad = set(fields) - PUSH_FIELDS
@@ -203,6 +218,12 @@ class Store:
 
     def push_counts(self, since: float) -> dict:
         rows = self._query("SELECT status, count(*) FROM pushes WHERE created >= ? GROUP BY status", (since,))
+        return {r[0]: r[1] for r in rows}
+
+    def push_kinds(self, since: float) -> dict:
+        """Sent pushes created at or after `since`, counted by kind."""
+        rows = self._query("SELECT kind, count(*) FROM pushes WHERE status='sent' AND created >= ? GROUP BY kind",
+                           (since,))
         return {r[0]: r[1] for r in rows}
 
     def sent_since(self, ts: float) -> int:
@@ -226,13 +247,7 @@ class Store:
                 pass
         return total
 
-    # -- test-only counts ------------------------------------------------------------------------
+    # -- test-only count -------------------------------------------------------------------------
 
     def history_raw_count(self) -> int:
         return self._query("SELECT count(*) FROM samples")[0][0]
-
-    def run_count(self) -> int:
-        return self._query("SELECT count(*) FROM runs")[0][0]
-
-    def finding_count(self) -> int:
-        return self._query("SELECT count(*) FROM findings")[0][0]

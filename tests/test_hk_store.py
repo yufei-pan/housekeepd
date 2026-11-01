@@ -15,6 +15,16 @@ def store(tmp_path):
     s.close()
 
 
+def finding(store, ident, now, tool="disk", host="hub", level="warn", text="90 %", seen_streak=1,
+            missing_streak=0, expires=None):
+    return store.upsert_finding(tool, host, ident, key="disk", level=level, text=text, now=now,
+                                seen_streak=seen_streak, missing_streak=missing_streak, expires=expires)
+
+
+def count(store, table):
+    return store._query("SELECT count(*) FROM %s" % table)[0][0]
+
+
 def result(tool="restic", host="hub", started=1000.0, wall=2.0, exit=0, timed_out=False, unreachable=False,
            cpu_s=0.5, maxrss_kb=1000, reason=None):
     return RunResult(tool, host, started, started + wall, exit, timed_out, unreachable, "out", False, "",
@@ -113,17 +123,17 @@ def test_thin_prunes_runs_events_pushes_findings(store):
     store.add_event(NOW - 10, "c", "s", "h", "new", "", False, None)
     store.queue_push("fail", "old", "", 4, old)
     store.queue_push("fail", "new", "", 4, NOW - 10)
-    f_old = store.upsert_finding("t", "h", "a", key="k", level="warn", text="x", now=old)
+    f_old = finding(store, "a", old)
     store.close_finding(f_old, old + 5)
-    f_closed_new = store.upsert_finding("t", "h", "b", key="k", level="warn", text="x", now=NOW - 100)
+    f_closed_new = finding(store, "b", NOW - 100)
     store.close_finding(f_closed_new, NOW - 50)
-    f_open_old = store.upsert_finding("t", "h", "c", key="k", level="warn", text="x", now=old)
+    finding(store, "c", old)
     store.thin(NOW)
     assert [e["title"] for e in store.events(0)] == ["new"]
     assert [p["title"] for p in store.due_pushes(NOW)] == ["new"]
     assert sorted(f["ident"] for f in store.open_findings()) == ["c"]
-    assert store.run_count() == 1 and r_new > r_old
-    assert store.finding_count() == 2        # the open old one and the recently closed one stay
+    assert count(store, 'runs') == 1 and r_new > r_old
+    assert count(store, 'findings') == 2        # the open old one and the recently closed one stay
 
 
 def result_stats_runs(store):
@@ -166,23 +176,22 @@ def test_latest_roundtrip(store):
 
 
 def test_open_findings_unique_per_ident(store):
-    a = store.upsert_finding("disk", "hub", "/", key="disk", level="warn", text="90 %", now=100.0)
-    b = store.upsert_finding("disk", "hub", "/", key="disk", level="fail", text="96 %", now=160.0,
-                             seen_streak=2)
+    a = finding(store, "/", 100.0)
+    b = finding(store, "/", 160.0, level="fail", text="96 %", seen_streak=2)
     assert a == b
     [f] = store.open_findings()
     assert (f["level"], f["text"], f["first_seen"], f["last_seen"], f["seen_streak"]) == ("fail", "96 %", 100.0, 160.0, 2)
     assert f["pushed"] == 0 and f["closed"] is None
     store.set_pushed(a, 1)
-    store.upsert_finding("disk", "hub", "/", key="disk", level="fail", text="97 %", now=220.0)
+    finding(store, "/", 220.0, level="fail", text="97 %", seen_streak=3)
     assert store.open_findings()[0]["pushed"] == 1          # the engine's push flag survives an update
 
 
 def test_closed_finding_lets_the_same_ident_open_again(store):
-    a = store.upsert_finding("disk", "hub", "/", key="disk", level="warn", text="90 %", now=100.0)
+    a = finding(store, "/", 100.0)
     store.close_finding(a, 200.0)
     assert store.open_findings() == []
-    b = store.upsert_finding("disk", "hub", "/", key="disk", level="warn", text="91 %", now=300.0)
+    b = finding(store, "/", 300.0, text="91 %")
     assert b != a and [f["id"] for f in store.open_findings()] == [b]
 
 
@@ -233,7 +242,7 @@ def test_meta_and_reopen_keeps_everything(tmp_path):
     s = Store(path)
     assert s.meta_get("digest_day") == "2026-11-02"
     assert s.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5)]
-    assert s.run_count() == 1 and rid == 1
+    assert count(s, 'runs') == 1 and rid == 1
     assert len(s.due_pushes(10.0)) == 1
     s.close()
 
@@ -261,3 +270,68 @@ def test_concurrent_writers_from_threads(store):
         t.join()
     assert errors == []
     assert store.history_raw_count() == 1600
+
+
+def test_upsert_finding_requires_every_state_field(store):
+    with pytest.raises(TypeError):
+        store.upsert_finding("disk", "hub", "/", key="disk", level="warn", text="x", now=1.0)
+
+
+def test_update_finding_changes_only_the_named_columns(store):
+    a = finding(store, "/", 100.0, level="fail", seen_streak=2, expires=500.0)
+    store.set_pushed(a, 1)
+    store.update_finding(a, missing_streak=1)
+    [f] = store.open_findings()
+    assert (f["missing_streak"], f["seen_streak"], f["last_seen"], f["expires"], f["level"], f["text"], f["pushed"]) \
+        == (1, 2, 100.0, 500.0, "fail", "90 %", 1)
+    store.update_finding(a, level="warn", text="new", last_seen=150.0, seen_streak=3, expires=None, pushed=0)
+    [f] = store.open_findings()
+    assert (f["level"], f["text"], f["last_seen"], f["seen_streak"], f["expires"], f["pushed"]) \
+        == ("warn", "new", 150.0, 3, None, 0)
+
+
+def test_update_finding_rejects_other_columns(store):
+    a = finding(store, "/", 100.0)
+    for bad in ({"ident": "x"}, {"closed": 1.0}, {"first_seen": 1.0}, {"text = 'x', level": "y"}):
+        with pytest.raises(ValueError):
+            store.update_finding(a, **bad)
+    assert store.open_findings()[0]["ident"] == "/"
+
+
+def test_run_ids_are_not_reused_after_everything_is_pruned(store):
+    ids = [store.start_run("t", "h", True, 100.0 + i) for i in range(3)]
+    store.thin(NOW)
+    assert count(store, "runs") == 1
+    assert store.start_run("t", "h", True, NOW) > max(ids)
+
+
+def test_add_event_stores_a_dict_payload_as_json(store):
+    store.add_event(1.0, "c", "s", "h", "a", "", False, {"k": [1, "x"]})
+    store.add_event(2.0, "c", "s", "h", "b", "", False, '{"raw": true}')
+    store.add_event(3.0, "c", "s", "h", "c", "", False, None)
+    assert [e["payload"] for e in store.events(0)] == ['{"k": [1, "x"]}', '{"raw": true}', None]
+
+
+def test_queued_push_is_due_and_counted_as_queued(store):
+    p = store.queue_push("fail", "one", "b", 4, 100.0)
+    assert [x["id"] for x in store.due_pushes(100.0)] == [p] and store.due_pushes(100.0)[0]["status"] == "queued"
+    assert store.push_counts(0) == {"queued": 1}
+
+
+def test_push_kinds_counts_sent_pushes_by_kind(store):
+    for kind, status, t in [("fail", "sent", 100.0), ("resolved", "sent", 110.0), ("resolved", "sent", 120.0),
+                            ("digest", "failed", 130.0), ("fail", "sent", 10.0), ("event", "queued", 140.0)]:
+        p = store.queue_push(kind, "t", "b", 4, t)
+        if status != "queued":
+            store.update_push(p, status=status, sent=t if status == "sent" else None)
+    assert store.push_kinds(50.0) == {"fail": 1, "resolved": 2}
+    assert store.push_kinds(0) == {"fail": 2, "resolved": 2}
+
+
+def test_rollup_just_inside_a_year_is_kept(store):
+    keep_edge = (NOW - ROLLUP_KEEP_S) // BUCKET_S * BUCKET_S
+    for ts in (keep_edge - BUCKET_S, keep_edge + BUCKET_S):
+        store._write("INSERT INTO rollup (metric, host, ts, vmin, vavg, vmax, n) VALUES ('m.x', 'h', ?, 1, 2, 3, 4)",
+                     (ts,))
+    store.thin(NOW)
+    assert [r[0] for r in store.history("m.x", "h", 0, NOW)] == [keep_edge + BUCKET_S]
