@@ -109,6 +109,7 @@ class RunResult:
     cpu_s: float | None
     maxrss_kb: int | None
     reason: str | None
+    run_id: int | None = None    # the store's run row; set by the engine
 
     @property
     def ok(self):

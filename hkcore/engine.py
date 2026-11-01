@@ -8,6 +8,7 @@ everything that changes findings holds one lock, so two runs on the same host ca
 its unreachable finding. `on_output` callbacks go straight to the runner, which calls them from a reader
 thread: the engine itself never touches them."""
 from concurrent.futures import ThreadPoolExecutor
+import dataclasses
 import datetime
 import os
 from pathlib import Path
@@ -20,7 +21,7 @@ import zoneinfo
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, parse
 from hkcore.config import find_host
-from hkcore.runner import run_tool
+from hkcore.runner import RunResult, run_tool
 
 GREY_WARN_S = 600
 DEBOUNCE_RUNS = 2
@@ -88,7 +89,8 @@ class Engine:
         self.here = next((h.name for h in self.hosts if h.local), "hub")
         self.next_due = {}    # (tool, host) -> when it is due; missing means due now
         self._running = set()
-        self._last_ok = {}    # host -> time of its latest ok run; startup counts as ok
+        self._rerun = set()    # running instances to start again as soon as they finish
+        self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
         self._lock = threading.RLock()
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
@@ -114,15 +116,22 @@ class Engine:
         return [(t, h) for t in tools if self._schedulable(t) and not t.error for h in self._hosts_of(t)]
 
     def _close_departed(self):
-        """Findings of a tool (or host) that left the inventory close silently. A broken tool keeps its
-        findings until it is fixed and runs again."""
-        pairs = {(t.name, h.name) for t in self.tools.values() if self._schedulable(t) for h in self._hosts_of(t)}
+        """Findings of a tool that left the inventory, or of a host a working tool no longer runs on, close
+        silently. A broken tool keeps all its findings (its spec may be cut short before `every` or
+        `host`) until it is fixed and runs again."""
         names = {h.name for h in self.hosts}
         now = self.clock()
         for row in self.store.open_findings():
             if row["ident"].startswith("event:"):
                 continue
-            keep = row["host"] in names if row["tool"] == HOSTS_TOOL else (row["tool"], row["host"]) in pairs
+            tool = self.tools.get(row["tool"])
+            if row["tool"] == HOSTS_TOOL:
+                keep = row["host"] in names
+            elif tool is None:
+                keep = False
+            else:
+                keep = bool(tool.error) or (self._schedulable(tool) and
+                                            row["host"] in {h.name for h in self._hosts_of(tool)})
             if not keep:
                 self.store.close_finding(row["id"], now)
 
@@ -179,7 +188,9 @@ class Engine:
         finally:
             with self._lock:
                 self._running.discard(key)
-                self.next_due[key] = self.clock() + tool.every
+                rerun = key in self._rerun
+                self._rerun.discard(key)
+                self.next_due[key] = 0 if rerun else self.clock() + tool.every
 
     def _run(self, tool, host, args, detail, on_output, scheduled):
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
@@ -187,16 +198,21 @@ class Engine:
         if host.local:
             out_dir = Path(self.config.out_dir) / str(run_id)
             out_dir.mkdir(parents=True, exist_ok=True)
+        started = self.clock()
         try:
             r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir, env=self.env,
                             on_output=on_output)
+        except Exception as e:    # the run row is finished like any failed run
+            self._log("running %s on %s" % (tool.name, host.name), e)
+            r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
+                          "housekeepd error: %s" % e)
         finally:
             if out_dir is not None:
                 try:
                     out_dir.rmdir()    # most runs write nothing there
                 except OSError:
                     pass
-        return run_id, r
+        return run_id, dataclasses.replace(r, run_id=run_id)
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
         """A manual run: never touches findings or the card's latest output."""
@@ -225,11 +241,18 @@ class Engine:
         run_id, r = self._run(tool, host, args, detail, on_output, False)
         self.apply(tool, host, run_id, r, self.clock(), scheduled=False)
         if tool.changes:
-            with self._lock:
-                for t, h in self.instances():
-                    if h.name == host.name:
-                        self.next_due[(t.name, h.name)] = 0
+            self._mark_due(host.name)
         return r
+
+    def _mark_due(self, host_name, skip=None):
+        """Every scheduled instance on the host is due now; one that is running starts again once it ends."""
+        with self._lock:
+            for t, h in self.instances():
+                key = (t.name, h.name)
+                if h.name == host_name and key != skip:
+                    self.next_due[key] = 0
+                    if key in self._running:
+                        self._rerun.add(key)
 
     # -- applying a run ----------------------------------------------------------------------------
 
@@ -240,10 +263,12 @@ class Engine:
             if not scheduled:
                 return
             with self._lock:
+                if r.unreachable:
+                    self._apply_unreachable(tool, host, r, now)
+                    return
+                self._reached(tool, host, now)
                 if r.ok:
                     self._apply_ok(tool, host, run_id, r, now)
-                elif r.unreachable:
-                    self._apply_unreachable(tool, host, r, now)
                 else:
                     self._set_grey(tool, host, r.reason or "failed", now)
         except Exception as e:
@@ -275,11 +300,14 @@ class Engine:
             if missing >= DEBOUNCE_RUNS:
                 self._close(row, now)
             else:
-                self.store.update_finding(row["id"], missing_streak=missing)
+                self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
+
+    def _reached(self, tool, host, now):
+        """Any run that is not unreachable proves the host answers, whatever the tool's exit."""
         self._last_ok[host.name] = now
         down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
-        if down:
-            self._close(down, now)
+        if down and self._close(down, now):
+            self._mark_due(host.name, skip=(tool.name, host.name))    # its other cards refresh at once
 
     def _apply_unreachable(self, tool, host, r, now):
         self._set_grey(tool, host, r.reason or "unreachable", now, warn=False)
@@ -334,25 +362,33 @@ class Engine:
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if level == "fail" and not pushed and (seen >= DEBOUNCE_RUNS or not debounce):
-            self._push("fail", tool, host, text, since)
-            self.store.set_pushed(fid, 1)
+            if self._push("fail", tool, host, text, since):
+                self.store.set_pushed(fid, 1)
         elif level != "fail" and pushed:
-            self._push("resolved", tool, host, text, since)
-            self.store.set_pushed(fid, 0)
+            if self._push("resolved", tool, host, text, since):
+                self.store.set_pushed(fid, 0)
 
     def _close(self, row, now):
+        """Closes the finding, after its "Resolved" push when it was pushed. A push that cannot be queued
+        leaves it open, so the next run tries again. True when it closed."""
+        if row["pushed"] and not self._push("resolved", row["tool"], row["host"], row["text"], row["first_seen"]):
+            return False
         self.store.close_finding(row["id"], now)
-        if row["pushed"]:
-            self._push("resolved", row["tool"], row["host"], row["text"], row["first_seen"])
-            self.store.set_pushed(row["id"], 0)
+        return True
 
     def _push(self, kind, tool, host, text, since):
+        """Queues a push; False (logged) when the notifier fails. A failed push never greys a card."""
         if self.notifier is None:
-            return
+            return True
         title = "%s%s: %s" % ("Resolved: " if kind == "resolved" else "", host, text)
         at = datetime.datetime.fromtimestamp(since, self.zone).strftime("%H:%M")
         lines = ["%s · since %s" % (self._card_title(tool, host), at), self.config.page_url]
-        self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind])
+        try:
+            self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind])
+        except Exception as e:
+            self._log("queueing a %s push" % kind, e)
+            return False
+        return True
 
     def _expire(self, now):
         """Expired (event) findings close silently."""

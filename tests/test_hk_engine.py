@@ -48,6 +48,7 @@ class FakeRunner:
         self.calls = []
         self.script = {}
         self.gate = None
+        self.ungated = {"unit-restart"}
         self._lock = threading.Lock()
 
     def __call__(self, tool, host, args, detail, *, lib_dir, out_dir, env, on_output=None):
@@ -55,7 +56,7 @@ class FakeRunner:
             self.calls.append((tool.name, host.name, dict(args), detail, out_dir))
         if out_dir is not None:
             assert out_dir.is_dir()
-        if self.gate is not None:
+        if self.gate is not None and tool.name not in self.ungated:
             assert self.gate.wait(10)
         spec = self.script.get((tool.name, host.name), "")
         if isinstance(spec, Exception):
@@ -171,8 +172,9 @@ def test_findings_open_and_close_after_two_missing_runs(engine):
     assert open_rows(engine)[0]["seen_streak"] == 2
     feed(engine, "updates", "gpu1", [])
     assert open_rows(engine)[0]["missing_streak"] == 1
+    assert open_rows(engine)[0]["seen_streak"] == 0    # a miss ends the streak
     feed(engine, "updates", "gpu1", ["warn [update] daily update failed"])    # back: the miss count restarts
-    assert (open_rows(engine)[0]["seen_streak"], open_rows(engine)[0]["missing_streak"]) == (3, 0)
+    assert (open_rows(engine)[0]["seen_streak"], open_rows(engine)[0]["missing_streak"]) == (1, 0)
     feed(engine, "updates", "gpu1", [])
     assert open_idents(engine) == {"update"}
     feed(engine, "updates", "gpu1", [])
@@ -203,6 +205,35 @@ def test_one_fail_after_a_long_warn_does_not_push(engine):
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
     assert kinds(engine) == ["fail"]
+
+
+def test_fail_pushes_only_after_two_consecutive_sightings(engine):
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [FRPS])    # fail, absent, fail: not two in a row
+    assert calls(engine) == []
+    feed(engine, "host", "vps", [FRPS])
+    assert kinds(engine) == ["fail"]
+
+
+def test_a_failed_queue_is_retried_and_does_not_grey(engine, capsys):
+    real = engine.notifier.queue
+    failures = []
+
+    def flaky(*a):
+        if not failures:
+            failures.append(a)
+            raise RuntimeError("queue down")
+        return real(*a)
+
+    engine.notifier.queue = flaky
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])    # the push fails: not marked pushed
+    assert calls(engine) == [] and open_rows(engine)[0]["pushed"] == 0
+    assert section(engine, "host", "vps")["grey"] is None
+    feed(engine, "host", "vps", [FRPS])    # retried
+    assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 1
+    assert "queue down" in capsys.readouterr().err
 
 
 def test_warn_and_note_never_push(engine):
@@ -300,14 +331,32 @@ def test_unreachable_host_is_one_finding_and_no_grey_warns(engine):
     assert "hk:grey" not in open_idents(engine) and len(findings(engine)) == 2
     assert section(engine, "updates", "router")["grey"] == "unreachable"
     assert section(engine, "host", "vm1")["grey"] == "unreachable" and card(engine, "host@router")["color"] == "grey"
+    for t in ("updates", "security"):
+        engine.next_due[(t, "router")] = engine.clock.t + 600
     feed(engine, "host", "router", [])    # router answers again
     assert level_of(engine, "router", "hk:unreachable") is None
     assert calls(engine)[-1][:2] == ("resolved", "Resolved: router: " + router[0]["text"]) and calls(engine)[-1][3] == 3
     assert section(engine, "host", "router")["grey"] is None
-    assert section(engine, "updates", "router")["grey"] == NO_ROUTE    # until updates itself runs again
+    assert section(engine, "updates", "router")["grey"] == NO_ROUTE    # until updates itself runs again...
+    assert all(due(engine, t, "router") for t in ("updates", "security"))    # ...which is now
     feed(engine, "host", "vm1", [])
     assert kinds(engine) == ["fail", "resolved"]    # the may-be-off warn closes silently
     assert UNREACHABLE_AFTER_S == 180
+
+
+def test_failing_tools_on_an_answering_host_are_not_unreachable(engine):
+    for _ in range(4):    # router answers, but its host tool exits 1 for 4 minutes
+        feed(engine, "host", "router", [], exit=1, reason="exit 1: SyntaxError")
+    feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE, step=5)    # one ssh blip
+    assert calls(engine) == [] and level_of(engine, "router", "hk:unreachable") is None
+
+
+def test_a_failed_run_closes_the_unreachable_finding(engine):
+    unreachable_minutes(engine, "router", 4)
+    assert kinds(engine) == ["fail"]
+    feed(engine, "updates", "router", [], exit=1, reason="exit 1: apt broke")    # router answered
+    assert level_of(engine, "router", "hk:unreachable") is None and kinds(engine) == ["fail", "resolved"]
+    assert section(engine, "updates", "router")["grey"] == "exit 1: apt broke"
 
 
 def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
@@ -363,7 +412,7 @@ def test_findings_of_departed_tools_close_silently_at_startup(tmp_path):
     kw = dict(key=None, level="fail", text="t", now=NOW, seen_streak=2, missing_streak=0, expires=None)
     gone = store.upsert_finding("gone", "hub", "x", **kw)
     store.set_pushed(gone, 1)
-    moved = store.upsert_finding("power", "router", "x", **kw)    # power runs on hub only now
+    moved = store.upsert_finding("power", "router", "x", **kw)    # power runs on hub only now: closes
     store.upsert_finding("power", "hub", "x", **kw)
     store.upsert_finding("hosts", "router", "hk:unreachable", **kw)
     store.upsert_finding("firewatcher", "vps", "event:1", **{**kw, "level": "note", "expires": NOW + 100})
@@ -375,6 +424,34 @@ def test_findings_of_departed_tools_close_silently_at_startup(tmp_path):
     finally:
         e.close()
         store.close()
+
+
+def test_broken_tool_keeps_its_pushed_fail_across_restarts(tmp_path):
+    notifier = FakeNotifier()
+    a = make_engine(tmp_path, notifier=notifier)
+    feed(a, "host", "vps", [FRPS])
+    feed(a, "host", "vps", [FRPS])
+    a.close()
+    a.store.close()
+    toml = tmp_path / "tools" / "host" / "tool.toml"
+    good = toml.read_text()
+    toml.write_text(good + 'every = "1 minutez"\n')    # an install ships a typo
+    b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"), notifier=notifier,
+                    tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    assert b.tools["host"].error and b.tools["host"].every is None
+    assert [(r["tool"], r["host"]) for r in open_rows(b)] == [("host", "vps")]
+    b.close()
+    b.store.close()
+    toml.write_text(good)    # the fix install
+    c = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"), notifier=notifier)
+    c.clock.t = NOW + 1000
+    try:
+        feed(c, "host", "vps", [FRPS])
+        feed(c, "host", "vps", [FRPS])
+        assert kinds(c) == ["fail"]
+    finally:
+        c.close()
+        c.store.close()
 
 
 def test_metrics_are_stored_per_host(engine):
@@ -418,6 +495,12 @@ def test_manual_run_passes_args_and_out_dir(engine):
     assert not out1.exists()    # an empty out folder is removed after the run
 
 
+def test_run_now_result_carries_its_run_id(engine):
+    r = engine.run_now("power", None, {}, False, None)
+    row = engine.store._dicts("SELECT id, tool, scheduled FROM runs")[0]
+    assert r.run_id == row["id"] and (row["tool"], row["scheduled"]) == ("power", 0)
+
+
 def test_run_now_lookup_and_arg_errors(engine):
     with pytest.raises(LookupError):
         engine.run_now("nope", "hub", {}, False, None)
@@ -448,6 +531,17 @@ def test_changes_tool_needs_confirm_and_reruns_host_cards(engine):
     engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, confirm=True)
     assert engine.runner.calls[0][:3] == ("unit-restart", "hub", {"unit": "smbd"})
     assert all(due(engine, t, "hub") for t in ("host", "security", "power"))
+    assert not due(engine, "host", "router")
+
+
+def test_changes_tool_rerun_survives_an_instance_in_flight(engine):
+    engine.runner.gate = threading.Event()
+    futures = engine.tick(engine.clock.t)    # every instance is running (or queued), held by the gate
+    engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, confirm=True)    # not gated
+    engine.runner.gate.set()
+    for f in futures:
+        f.result(10)
+    assert all(due(engine, t, "hub") for t in ("host", "security", "power"))    # re-run once they finished
     assert not due(engine, "host", "router")
 
 
@@ -637,6 +731,8 @@ def test_engine_errors_grey_the_instance_and_never_raise(engine, monkeypatch, ca
         assert f.result(10) is None
     assert engine.store.latest("power", "hub")["grey_reason"] == "housekeepd error: no such interpreter"
     assert due(engine, "power", "hub") is False    # rescheduled, not spinning
+    run = engine.store._dicts("SELECT * FROM runs WHERE tool='power'")[0]
+    assert run["ended"] is not None and run["exit"] is None and run["reason"] == "housekeepd error: no such interpreter"
     assert "disk full" in capsys.readouterr().err
 
 
