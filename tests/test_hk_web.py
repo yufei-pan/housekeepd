@@ -26,8 +26,11 @@ OWNER = "owner@example.com"
 EV = {"title": "disk stall", "body": "sdw timed out"}
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
+PAGE = "https://hub.example.ts.net:8443/"
+OWN = {"100.64.0.5", "192.0.2.10", "fd7a:115c:a1e0::5"}
 PNG = b"\x89PNG\r\n\x1a\nfake"
-VPS = {"Authorization": "Bearer t-vps"}
+JSON = {"Content-Type": "application/json"}
+VPS = {"Authorization": "Bearer t-vps", **JSON}
 
 
 def serve(engine, base):
@@ -40,10 +43,11 @@ def serve(engine, base):
     (base / "out" / "1" / "x.png").write_bytes(PNG)
     config = Config(user_login="Owner@Example.com", tokens={"vps-firewatcher": "t-vps", "hub-firewatcher": "t-hub"},
                     socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web",
-                    out_dir=base / "out", events_listen=("127.0.0.1", 0), timezone="Europe/London")
+                    out_dir=base / "out", events_listen=("127.0.0.1", 0), timezone="Europe/London",
+                    page_url=PAGE)
     token = "cli-secret-123"
     config.cli_token.write_text(token)
-    servers = web.make_servers(engine, config)
+    servers = web.make_servers(engine, config, own_addresses=web.OwnAddresses(lambda: OWN))
     for s in servers:
         threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -80,9 +84,11 @@ def status_of(srv, method, path, headers=None, body=None):
 def tcp_request(srv, method, path, headers=None, body=None):
     conn = http.client.HTTPConnection(*srv.tcp, timeout=10)
     try:
+        headers = dict(headers or {})
         if isinstance(body, dict):
             body = json.dumps(body).encode()
-        conn.request(method, path, body=body, headers=headers or {})
+            headers.setdefault("Content-Type", "application/json")
+        conn.request(method, path, body=body, headers=headers)
         r = conn.getresponse()
         return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
     finally:
@@ -153,7 +159,7 @@ def test_events_need_a_client_token_and_know_the_client(srv):
 
 
 def test_bad_events_are_400_with_the_reason(srv):
-    auth = {"Authorization": "Bearer t-vps"}
+    auth = VPS
     code, _, body = unix_request(srv.sock, "POST", "/api/events", body={"body": "no title"}, headers=auth)
     assert (code, json.loads(body)) == (400, {"error": "title: required text"})
     code, _, body = unix_request(srv.sock, "POST", "/api/events", body=b"{not json", headers=auth)
@@ -185,8 +191,7 @@ def real_srv():
 def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):
     body = json.dumps({"title": "a\ud800b", "body": "x\udfffy", "extra": {"k\ud801": ["\udc00"]}}).encode()
     assert b"\\ud800" in body
-    code, _, answer = unix_request(real_srv.sock, "POST", "/api/events", body=body,
-                                   headers={"Authorization": "Bearer t-vps"})
+    code, _, answer = unix_request(real_srv.sock, "POST", "/api/events", body=body, headers=VPS)
     assert code == 202, answer
     event = real_srv.store.events(0)[0]
     assert event["title"] == "a�b" and event["body"] == "x�y" and event["client"] == "vps-firewatcher"
@@ -336,14 +341,12 @@ def test_socket_is_root_only(srv):
 def test_stale_socket_is_replaced_and_removed_on_close():
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     try:
-        (base / "run").mkdir(mode=0o755)
-        os.chmod(base / "run", 0o755)
+        (base / "run").mkdir(mode=0o700)
         old = socket.socket(socket.AF_UNIX)
         old.bind(str(base / "run" / "web.sock"))
         old.close()    # a stale socket file, nobody listening
         ns, stop = serve(FakeEngine(), base)
         assert unix_request(ns.sock, "GET", "/api/health")[0] == 200
-        assert stat.S_IMODE(os.stat(base / "run").st_mode) == 0o700
         stop()
         assert not ns.sock.exists()
     finally:
@@ -351,19 +354,19 @@ def test_stale_socket_is_replaced_and_removed_on_close():
 
 
 def test_socket_in_a_shared_folder_is_refused():
-    with pytest.raises(ValueError, match="folder of its own"):
+    with pytest.raises(ValueError, match="must be root's and 0700"):
         web.make_servers(FakeEngine(), Config(socket=Path("/tmp/hk-web-test.sock"),
                                               events_listen=None))
     assert stat.S_IMODE(os.stat("/tmp").st_mode) == 0o1777 and not Path("/tmp/hk-web-test.sock").exists()
 
 
 def test_oversized_body_is_413(srv):
-    auth = {"Authorization": "Bearer t-vps"}
+    auth = VPS
     big = json.dumps({"title": "x", "body": "y" * 65536}).encode()
     code, _, body = unix_request(srv.sock, "POST", "/api/events", body=big, headers=auth)
     assert code == 413 and json.loads(body)["error"] == "request body over 64 KiB"
     assert tcp_request(srv, "POST", "/api/events", body=big, headers=auth)[0] == 413
-    assert status_of(srv, "POST", "/api/run", body=b"x" * (65 * 1024), headers=user(srv)) == 413
+    assert status_of(srv, "POST", "/api/run", body=b"x" * (65 * 1024), headers={**user(srv), **JSON}) == 413
     assert srv.engine.events == []
     ok = json.dumps({"title": "x", "body": "y" * 60000}).encode()
     assert status_of(srv, "POST", "/api/events", body=ok, headers=auth) == 202
@@ -374,7 +377,7 @@ def chunked(srv, body, pieces):
     try:
         step = max(1, len(body) // pieces)
         conn.request("POST", "/api/events", body=(body[i:i + step] for i in range(0, len(body), step)),
-                     headers={"Authorization": "Bearer t-vps", "Transfer-Encoding": "chunked"}, encode_chunked=True)
+                     headers={**VPS, "Transfer-Encoding": "chunked"}, encode_chunked=True)
         r = conn.getresponse()
         return r.status, r.read()
     finally:
@@ -402,3 +405,257 @@ def test_engine_crash_is_500_and_logged(srv, capfd):
     assert (code, body) == (500, b'{"error": "internal error"}')
     assert "kaput" in capfd.readouterr().err
     assert status_of(srv, "GET", "/api/health") == 200
+
+
+def raw_exchange(sock_path, data, timeout=3):
+    """Sends raw bytes on one connection and reads until the server closes it (or `timeout`)."""
+    got = b""
+    with socket.socket(socket.AF_UNIX) as c:
+        c.settimeout(timeout)
+        c.connect(str(sock_path))
+        c.sendall(data)
+        try:
+            while chunk := c.recv(65536):
+                got += chunk
+        except TimeoutError:
+            return got, False
+    return got, True
+
+
+SMUGGLED_BODY = b'{"tool": "unit-restart", "args": {}, "confirm": true}'
+SMUGGLED = (b"POST /api/run HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: owner@example.com\r\n"
+            b"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s" % (len(SMUGGLED_BODY), SMUGGLED_BODY))
+
+
+@pytest.mark.parametrize("outer", ["/api/health", "/api/status", "/", "/nope", "/static/app.js"])
+def test_an_unread_get_body_is_never_a_second_request(srv, outer):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    request = b"GET %s HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s" % (
+        outer.encode(), len(SMUGGLED), SMUGGLED)
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.count(b"HTTP/1.1 ") == 1 and b"Connection: close" in got
+    assert [c for c in srv.engine.calls if c[0] == "run_now"] == [] and b"restarted" not in got
+
+
+def test_an_unread_chunked_get_body_is_never_a_second_request(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    request = b"GET /api/health HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n0\r\n\r\n" % (
+        len(SMUGGLED), SMUGGLED)
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.count(b"HTTP/1.1 ") == 1
+    assert [c for c in srv.engine.calls if c[0] == "run_now"] == []
+
+
+def test_a_rejected_post_body_is_never_a_second_request(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    request = (b"POST /api/events HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s"
+               % (len(SMUGGLED), SMUGGLED))    # no token: 401 before the body is read
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.count(b"HTTP/1.1 ") == 1 and got.startswith(b"HTTP/1.1 401")
+    assert [c for c in srv.engine.calls if c[0] == "run_now"] == []
+
+
+@pytest.mark.parametrize("framing", [
+    b"Transfer-Encoding: chunked\r\nContent-Length: 4\r\n",
+    b"Content-Length: 4\r\nTransfer-Encoding: chunked\r\n",
+    b"Content-Length: 4\r\nContent-Length: 40\r\n",
+    b"Transfer-Encoding: gzip\r\n",
+    b"Content-Length: -4\r\n",
+    b"Content-Length: 4x\r\n",
+])
+def test_ambiguous_body_framing_is_400_and_closed(srv, framing):
+    request = (b"POST /api/events HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t-vps\r\n"
+               b"Content-Type: application/json\r\n" + framing + b"\r\n0\r\n\r\n" + SMUGGLED)
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.startswith(b"HTTP/1.1 400") and got.count(b"HTTP/1.1 ") == 1
+    assert srv.engine.calls == []
+
+
+def test_keep_alive_still_works_without_bodies(srv):
+    request = (b"GET /api/health HTTP/1.1\r\nHost: x\r\n\r\n" * 2 +
+               b"GET /api/health HTTP/1.1\r\nConnection: close\r\n\r\n")
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.count(b'{"ok": true}') == 3
+
+
+def test_post_needs_a_json_content_type(srv):
+    for ct in (None, "text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x",
+               "application/jsonx"):
+        headers = {**user(srv), **({"Content-Type": ct} if ct else {})}
+        code, _, body = unix_request(srv.sock, "POST", "/api/run", body=b'{"tool": "x"}', headers=headers)
+        assert (code, body) == (415, b'{"error": "Content-Type must be application/json"}'), ct
+        headers = {"Authorization": "Bearer t-vps", **({"Content-Type": ct} if ct else {})}
+        assert status_of(srv, "POST", "/api/events", body=json.dumps(EV).encode(), headers=headers) == 415, ct
+    assert srv.engine.calls == []
+    for ct in ("application/json", "Application/JSON; charset=UTF-8", " application/json ;charset=utf-8"):
+        headers = {"Authorization": "Bearer t-vps", "Content-Type": ct}
+        assert status_of(srv, "POST", "/api/events", body=json.dumps(EV).encode(), headers=headers) == 202, ct
+
+
+@pytest.mark.parametrize("headers, code", [
+    ({"Origin": "https://hub.example.ts.net:8443"}, 202),
+    ({"Origin": "HTTPS://HUB.Example.ts.net:8443"}, 202),
+    ({"Origin": "https://hub.example.ts.net:8443", "Sec-Fetch-Site": "same-origin"}, 202),
+    ({"Sec-Fetch-Site": "none"}, 202),
+    ({"Origin": "https://evil.example"}, 403),
+    ({"Origin": "https://hub.example.ts.net"}, 403),    # port 443, not the page's 8443
+    ({"Origin": "http://hub.example.ts.net:8443"}, 403),
+    ({"Origin": "null"}, 403),
+    ({"Origin": ""}, 403),
+    ({"Sec-Fetch-Site": "cross-site"}, 403),
+    ({"Sec-Fetch-Site": "Same-Site"}, 403),
+    ({"Origin": "https://hub.example.ts.net:8443", "Sec-Fetch-Site": "cross-site"}, 403),
+])
+def test_cross_site_posts_are_refused(srv, headers, code):
+    got, _, body = unix_request(srv.sock, "POST", "/api/events", body=EV, headers={**VPS, **headers})
+    assert got == code, body
+    if code == 403:
+        assert body == b'{"error": "cross-site request refused"}' and srv.engine.events == []
+    got, _, _ = unix_request(srv.sock, "POST", "/api/run", body={"tool": "x"},
+                             headers={"Tailscale-User-Login": OWNER, **headers})
+    assert got == (404 if code == 202 else 403)    # x is unknown to the FakeEngine
+
+
+def test_page_origin_with_its_default_port(srv):
+    srv.config.page_url = "https://HUB.example.ts.net/"
+    for origin, code in (("https://hub.example.ts.net", 202), ("https://hub.example.ts.net:443", 202),
+                         ("https://hub.example.ts.net:8443", 403)):
+        assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, "Origin": origin}) == code, origin
+    srv.config.page_url = ""    # no page: no browser origin is ours
+    origin = {"Origin": "https://hub.example.ts.net"}
+    assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, **origin}) == 403
+
+
+@pytest.mark.parametrize("xff, code", [
+    (None, 200),
+    ("100.64.0.9", 200),
+    ("100.64.0.5, 100.64.0.9", 200),    # only the last entry (added by tailscale serve) counts
+    ("127.0.0.1", 403),
+    ("127.9.9.9", 403),
+    ("::1", 403),
+    ("::ffff:127.0.0.1", 403),
+    ("100.64.0.5", 403),    # this host's own tailnet address
+    ("fd7a:115c:a1e0::5", 403),
+    ("[fd7a:115c:a1e0::5]", 403),
+    ("192.0.2.10", 403),
+    ("100.64.0.9, 127.0.0.1", 403),
+    ("not-an-address", 403),
+])
+def test_identity_from_this_host_itself_is_refused(srv, xff, code):
+    headers = {"Tailscale-User-Login": OWNER, **({"X-Forwarded-For": xff} if xff is not None else {})}
+    assert status_of(srv, "GET", "/api/status", headers) == code
+    assert status_of(srv, "GET", "/api/status", {**user(srv), **({"X-Forwarded-For": xff} if xff else {})}) == 200
+
+
+def test_two_forwarded_for_headers_use_the_last_entry(srv):
+    conn = UnixHTTPConnection(srv.sock)
+    try:
+        conn.putrequest("GET", "/api/status")
+        conn.putheader("Tailscale-User-Login", OWNER)
+        conn.putheader("X-Forwarded-For", "100.64.0.9")
+        conn.putheader("X-Forwarded-For", "127.0.0.1")
+        conn.endheaders()
+        assert conn.getresponse().status == 403
+    finally:
+        conn.close()
+
+
+def test_own_addresses_probe_failure_refuses_loopback_only(capfd):
+    def broken():
+        raise OSError("no ip")
+    own = web.OwnAddresses(broken)
+    own.refresh()
+    own.refresh()
+    assert own.is_own("127.0.0.1") and own.is_own("::1") and not own.is_own("100.64.0.5")
+    assert capfd.readouterr().err.count("no ip") == 1    # logged once
+    good = iter([{"100.64.0.5"}, {"100.64.0.6"}])
+    own = web.OwnAddresses(lambda: next(good))
+    assert own.is_own("100.64.0.5")
+    own.refresh()
+    assert own.is_own("100.64.0.6") and not own.is_own("100.64.0.5")
+
+
+def test_ip_addresses_reads_this_hosts_addresses():
+    if not shutil.which("ip"):
+        pytest.skip("no iproute2")
+    found = web.ip_addresses()
+    assert "127.0.0.1" in found and all(isinstance(a, str) for a in found)
+
+
+def test_quiet_successful_health_and_status_polls(srv, capfd):
+    unix_request(srv.sock, "GET", "/api/health")
+    unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
+    unix_request(srv.sock, "GET", "/api/health?verbose=1")
+    unix_request(srv.sock, "GET", "/api/status")    # 403
+    unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))
+    srv.engine.last_tick = time.time() - 500
+    unix_request(srv.sock, "GET", "/api/health")    # 503
+    lines = capfd.readouterr().err.splitlines()
+    assert [line.split('"')[1] for line in lines] == ["GET /api/health?verbose=1 HTTP/1.1", "GET /api/status HTTP/1.1",
+                                                      "GET /api/tools HTTP/1.1", "GET /api/health HTTP/1.1"]
+    assert lines[1].endswith(" 403 -") and lines[3].endswith(" 503 -")
+
+
+def test_http_server_errors_are_logged_once(srv, capfd):
+    raw_exchange(srv.sock, b"GARBAGE\r\n\r\n")
+    raw_exchange(srv.sock, b"BREW /api/status HTTP/1.1\r\n\r\n")
+    err = capfd.readouterr().err
+    assert len(err.splitlines()) == 2 and " 400 " in err and " 501 " in err, err
+
+
+def test_a_second_server_does_not_take_a_live_socket(srv):
+    with pytest.raises(OSError, match="another housekeepd is listening on %s" % srv.sock):
+        web.make_servers(FakeEngine(), Config(socket=srv.sock, events_listen=None))
+    assert unix_request(srv.sock, "GET", "/api/health")[0] == 200
+    assert web.socket_in_use(srv.sock) and not web.socket_in_use(srv.base / "nothing.sock")
+
+
+def test_a_socket_folder_that_is_not_private_is_refused():
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        (base / "open").mkdir()
+        os.chmod(base / "open", 0o750)
+        with pytest.raises(ValueError, match="must be root's and 0700"):
+            web.make_servers(FakeEngine(), Config(socket=base / "open" / "web.sock", events_listen=None))
+        assert stat.S_IMODE(os.stat(base / "open").st_mode) == 0o750 and not (base / "open" / "web.sock").exists()
+        (base / "theirs").mkdir(mode=0o700)
+        os.chown(base / "theirs", 65534, 65534)
+        with pytest.raises(ValueError, match="must be root's and 0700"):
+            web.make_servers(FakeEngine(), Config(socket=base / "theirs" / "web.sock", events_listen=None))
+        servers = web.make_servers(FakeEngine(), Config(socket=base / "new" / "deeper" / "web.sock",
+                                                        events_listen=None))
+        assert stat.S_IMODE(os.stat(base / "new" / "deeper").st_mode) == 0o700
+        servers[0].server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_loopback_listener_caps_its_connections(srv):
+    held = []
+    try:
+        for _ in range(web.TCP_MAX_CONNECTIONS):
+            c = socket.create_connection(srv.tcp, timeout=5)
+            held.append(c)
+        assert wait_until(lambda: srv.servers[1].active == web.TCP_MAX_CONNECTIONS)
+        with socket.create_connection(srv.tcp, timeout=5) as extra:
+            try:
+                extra.sendall(b"GET /api/health HTTP/1.1\r\n\r\n")
+                assert extra.recv(100) == b""    # closed at once, nothing answered
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+        held.pop().close()
+        assert wait_until(lambda: srv.servers[1].active < web.TCP_MAX_CONNECTIONS)
+        assert tcp_request(srv, "GET", "/api/health")[0] == 200
+    finally:
+        for c in held:
+            c.close()
+    assert wait_until(lambda: srv.servers[1].active == 0)
+
+
+def wait_until(check, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not check():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True

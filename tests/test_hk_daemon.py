@@ -1,5 +1,6 @@
 """bin/housekeepd as a subprocess: a temp config, tiny local tools, a FakeNtfy, the events listener on a free
 loopback port. No real host, nothing leaves this machine."""
+import contextlib
 import http.client
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -149,7 +151,7 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     # the loopback listener: health and events, and an event push reaches the (fake) ntfy
     conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
     conn.request("POST", "/api/events", body=json.dumps({"title": "disk stall", "body": "sdw", "host": "vps"}),
-                 headers={"Authorization": "Bearer t-vps"})
+                 headers={"Authorization": "Bearer t-vps", "Content-Type": "application/json"})
     r = conn.getresponse()
     assert (r.status, json.loads(r.read())) == (202, {"id": 1})
     conn.request("GET", "/api/status", headers={"Authorization": "Bearer " + daemon.token_file.read_text()})
@@ -206,6 +208,17 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     assert not daemon.sock.exists()
     log = daemon.log.read_text()
     assert "Traceback" not in log and "housekeepd: stopped\n" in log
+    with contextlib.closing(sqlite3.connect(daemon.base / "db" / "h.sqlite")) as db:
+        reasons = dict(db.execute("SELECT tool, reason FROM runs WHERE tool IN ('slow', 'manual')").fetchall())
+    assert reasons == {"slow": "stopped by housekeepd shutdown", "manual": "stopped by housekeepd shutdown"}
+
+    slow.unlink()
+    daemon.start()    # a restart: the card the shutdown cut short is not grey
+    sections = {c["tool"]: c for c in daemon.get("/api/status")["cards"]}["slow"]["sections"]
+    assert [x["grey"] for x in sections] == [None] and daemon.get("/api/status")["findings"] == []
+    assert wait_for(lambda: slow.exists() and slow.read_text().strip(), 10)
+    daemon.proc.send_signal(signal.SIGTERM)
+    assert daemon.proc.wait(10) == 0
 
 
 def test_daemon_bad_config_exits_with_the_reason(tmp_path):
@@ -213,3 +226,28 @@ def test_daemon_bad_config_exits_with_the_reason(tmp_path):
     cfg.write_text('digest_at = "25:00"\n')
     r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
     assert r.returncode == 2 and "digest_at" in r.stderr and "Traceback" not in r.stderr
+
+
+def test_a_second_daemon_leaves_the_live_one_alone(daemon):
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
+    daemon.start()
+    token = daemon.token_file.read_text()
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 1 and "another housekeepd is listening on %s" % daemon.sock in r.stderr
+    assert "Traceback" not in r.stderr and daemon.token_file.read_text() == token
+    assert unix_request(daemon.sock, "GET", "/api/health")[0] == 200 and daemon.get("/api/tools")
+
+
+def test_daemon_startup_errors_name_the_file(daemon):
+    (daemon.base / "hosts.toml").unlink()
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
+                       text=True, timeout=30)
+    assert (r.returncode, r.stderr.strip()) == (
+        2, "housekeepd: %s: No such file or directory" % (daemon.base / "hosts.toml"))
+    (daemon.base / "hosts.toml").write_text("[hub]\nlocal = true\n")
+    (daemon.base / "db" / "h.sqlite").mkdir(parents=True)    # the database path is a folder
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
+                       text=True, timeout=30)
+    assert r.returncode == 2 and "housekeepd: %s: " % (daemon.base / "db" / "h.sqlite") in r.stderr
+    assert "Traceback" not in r.stderr

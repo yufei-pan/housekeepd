@@ -32,6 +32,7 @@ EVENT_KEEP_S = 86400
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
 UNREACHABLE = "hk:unreachable"
+STOPPED = "stopped by housekeepd shutdown"
 
 
 def _core_ident(ident):
@@ -94,7 +95,13 @@ class Engine:
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
         self.last_tick = self.started
+        self.stopping = False
         self._close_departed()
+
+    def begin_stop(self):
+        """The daemon is stopping (it ends running tools next): nothing new is scheduled, and the runs that end
+        from now on only finish their run row, so a tool killed by the shutdown never greys its card."""
+        self.stopping = True
 
     def close(self):
         """Waits for running tools and stops the pool."""
@@ -155,6 +162,8 @@ class Engine:
     def tick(self, now):
         """Starts every due instance that is not already running; returns their futures."""
         self.last_tick = now
+        if self.stopping:
+            return []
         try:
             with self._lock:
                 self._expire(now)
@@ -210,7 +219,7 @@ class Engine:
                     out_dir.rmdir()    # most runs write nothing there
                 except OSError:
                     pass
-        return run_id, dataclasses.replace(r, run_id=run_id)
+        return run_id, dataclasses.replace(r, run_id=run_id, reason=STOPPED if self.stopping else r.reason)
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
         """A manual run: never touches findings or the card's latest output."""
@@ -255,8 +264,12 @@ class Engine:
     # -- applying a run ----------------------------------------------------------------------------
 
     def apply(self, tool, host, run_id, r, now, scheduled=True):
-        """Records the run; a scheduled run also updates the card and the findings. Never raises."""
+        """Records the run; a scheduled run also updates the card and the findings (not while stopping).
+        Never raises."""
         try:
+            if self.stopping:
+                self.store.finish_run(run_id, dataclasses.replace(r, reason=STOPPED))
+                return
             self.store.finish_run(run_id, r)
             if not scheduled:
                 return

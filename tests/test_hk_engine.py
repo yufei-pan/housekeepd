@@ -811,3 +811,29 @@ def test_self_stats_shape(engine):
                            "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
                            "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE}]
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
+
+
+def test_runs_ended_by_shutdown_are_not_applied(engine):
+    feed(engine, "power", "hub", ["warn [batt] battery low"])
+    feed(engine, "power", "hub", ["fail [frps] frps failed"])
+    feed(engine, "power", "hub", ["fail [frps] frps failed"])
+    before_latest = engine.store.latest("power", "hub")
+    before = [(r["ident"], r["level"], r["missing_streak"], r["pushed"]) for r in open_rows(engine)]
+    pushes = list(calls(engine))
+    engine.begin_stop()
+    assert engine.stopping
+    run_id = feed(engine, "power", "hub", [], exit=143, reason="exit 143")    # killed by the shutdown
+    feed(engine, "power", "hub", [], unreachable=True, reason="unreachable: ssh exit 255", step=600)
+    assert engine.store.latest("power", "hub") == before_latest    # not grey, output kept
+    assert [(r["ident"], r["level"], r["missing_streak"], r["pushed"]) for r in open_rows(engine)] == before
+    assert calls(engine) == pushes
+    row = engine.store._dicts("SELECT * FROM runs WHERE id=?", (run_id,))[0]
+    assert row["exit"] == 143 and row["reason"] == "stopped by housekeepd shutdown"
+    assert engine.tick(engine.clock.t + 3600) == []    # nothing new starts
+
+
+def test_manual_run_ended_by_shutdown_says_so(engine):
+    engine.begin_stop()
+    r = engine.run_now("power-day", "hub", {}, False, None)
+    assert r.reason == "stopped by housekeepd shutdown"
+    assert engine.store._dicts("SELECT reason FROM runs WHERE id=?", (r.run_id,))[0]["reason"] == r.reason

@@ -137,6 +137,19 @@ def stop_tools(engine):
     return not closer.is_alive()
 
 
+class _StartError(Exception):
+    pass
+
+
+def loaded(path, fn):
+    """fn(), or a _StartError `<path>: <reason>` for whatever it raised (never a traceback at startup)."""
+    try:
+        return fn()
+    except Exception as e:
+        reason = (e.strerror if isinstance(e, OSError) and e.strerror else str(e)) or type(e).__name__
+        raise _StartError(reason if reason.startswith(str(path)) else "%s: %s" % (path, reason))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="housekeepd", description="The housekeeping daemon.")
     ap.add_argument("--config", default=DEFAULT_CONFIG, help="its settings (default %(default)s)")
@@ -144,24 +157,31 @@ def main(argv=None):
     if not Path(a.config).exists():
         log("%s not found: using the defaults" % a.config)
     try:
-        config = load_config(a.config)
-        hosts = load_hosts(config.hosts_file)
-    except (ValueError, OSError) as e:
+        config = loaded(a.config, lambda: load_config(a.config))
+        hosts = loaded(config.hosts_file, lambda: load_hosts(config.hosts_file))
+    except _StartError as e:
         log(e)
         return 2
+    if web.socket_in_use(config.socket):
+        log("another housekeepd is listening on %s" % config.socket)
+        return 1
 
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sig, lambda *_: stop.set())
 
-    write_token(config.cli_token)
-    tools = load_tools(config.tools_dir, [h.name for h in hosts])
+    try:
+        loaded(config.cli_token, lambda: write_token(config.cli_token))
+        tools = loaded(config.tools_dir, lambda: load_tools(config.tools_dir, [h.name for h in hosts]))
+        loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
+        loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
+        store = loaded(config.db, lambda: Store(config.db))
+    except _StartError as e:
+        log(e)
+        return 2
     for t in tools.values():
         if t.error:
             log("tool %s is broken: %s" % (t.name, t.error))
-    Path(config.db).parent.mkdir(parents=True, exist_ok=True)
-    Path(config.out_dir).mkdir(parents=True, exist_ok=True)
-    store = Store(config.db)
     notifier = Notifier(store, config)
     engine = Engine(store, config, hosts, tools, notifier=notifier,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
@@ -179,7 +199,8 @@ def main(argv=None):
     loops = [every("pump", 15, notifier.pump, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now)), stop),
              every("thin", 3600, store.thin, stop),
-             every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
+             every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop),
+             every("addresses", 3600, lambda now: servers[0].own_addresses.refresh(), stop)]
     log("started: %d tools (%d broken), %d hosts, socket %s%s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
         ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else ""))
@@ -187,6 +208,7 @@ def main(argv=None):
     while not stop.wait(1):
         pass
     log("stopping")
+    engine.begin_stop()    # runs ended from here on are not applied: a killed tool never greys its card
     ticker.join(5)    # no new scheduled runs
     for s in servers:
         s.shutdown()    # no new requests

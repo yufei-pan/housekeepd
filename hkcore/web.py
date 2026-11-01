@@ -3,12 +3,20 @@ plus an optional loopback TCP listener that serves only /api/health and /api/eve
 
 Who may act as the user: a request whose `Tailscale-User-Login` (set by tailscale serve) is the configured
 login, or one carrying the CLI token (a file only root can read). Only root can reach the socket at all
-(its folder is 0700, the socket 0600), so no other local process can forge the identity header. Event
-clients (firewatcher) send their own token from `[tokens]`; the client name is its key."""
+(its folder is 0700, the socket 0600), so no other local process can forge the identity header; and a request
+that tailscale serve forwarded from this host itself (its last X-Forwarded-For is loopback or one of this
+host's own addresses) gets no identity, so a local non-root process cannot borrow the user's login through
+serve. Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
+
+Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
+other than page_url's, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
+send that without a CORS preflight, which is never answered. A request body is always read in full or the
+connection closes, so its bytes are never taken for a next request."""
 import datetime
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -17,6 +25,7 @@ import re
 import socket
 import socketserver
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -30,6 +39,9 @@ from hkcore.toolspec import parse_duration
 BODY_MAX = 64 * 1024
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413
 HEALTH_STALE_S = 120
+TCP_MAX_CONNECTIONS = 16    # the loopback listener: more at once are closed straight away
+QUIET = ("/api/health", "/api/status")    # their successful GETs are polls: not logged
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 IDLE_S = 60    # a connection that sends nothing for this long is closed
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
@@ -64,6 +76,64 @@ def _same(a, b):
     return bool(a) and bool(b) and hmac.compare_digest(a.encode(), b.encode())
 
 
+def _origin(url):
+    """(scheme, host, port) of a URL or an Origin header, or None."""
+    try:
+        u = urlsplit(url.strip())
+        port = u.port
+    except ValueError:
+        return None
+    scheme = u.scheme.lower()
+    if scheme not in _DEFAULT_PORTS or not u.hostname:
+        return None
+    return scheme, u.hostname.lower(), port or _DEFAULT_PORTS[scheme]
+
+
+def ip_addresses():
+    """This host's addresses, from `ip -j addr` (iproute2)."""
+    out = subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True, timeout=10, check=True).stdout
+    return {a["local"] for link in json.loads(out) for a in link.get("addr_info", []) if a.get("local")}
+
+
+def _ip(text):
+    ip = ipaddress.ip_address(text.strip().strip("[]").split("%")[0])
+    return ip.ipv4_mapped or ip if ip.version == 6 else ip
+
+
+class OwnAddresses:
+    """This host's own addresses (refreshed by the daemon every hour). When the probe fails the last known
+    set stays (none at first), so loopback is always refused; the failure is logged once."""
+
+    def __init__(self, probe=ip_addresses):
+        self.probe = probe
+        self._addresses = frozenset()
+        self._logged = False
+        self.refresh()
+
+    def refresh(self):
+        try:
+            found = set()
+            for a in self.probe():
+                try:
+                    found.add(_ip(a))
+                except ValueError:
+                    pass
+            self._addresses = frozenset(found)
+        except Exception as e:
+            if not self._logged:
+                sys.stderr.write("housekeepd: web: cannot list this host's addresses (%s); refusing the "
+                                 "identity of loopback requests only\n" % e)
+                self._logged = True
+
+    def is_own(self, text):
+        """True for loopback, one of this host's addresses, or text that is no address at all."""
+        try:
+            ip = _ip(text)
+        except ValueError:
+            return True
+        return ip.is_loopback or ip in self._addresses
+
+
 def _done(r):
     return {"exit": r.exit, "timed_out": r.timed_out, "unreachable": r.unreachable, "reason": r.reason,
             "wall_s": round(r.wall_s, 3), "run_id": r.run_id}
@@ -91,9 +161,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         super().end_headers()
 
+    def log_request(self, code="-", size="-"):
+        try:
+            status = int(code)
+        except (TypeError, ValueError):
+            status = 0
+        if 0 < status < 400 and getattr(self, "command", None) == "GET" and self.path in QUIET:
+            return
+        super().log_request(code, size)
+
     def send_error(self, code, message=None, explain=None):
-        """http.server's own errors (bad request line, unsupported method, ...) as JSON."""
-        self.log_error("code %d, message %s", code, message)
+        """http.server's own errors (bad request line, unsupported method, ...) as JSON, logged once (by
+        send_response) like every answer."""
         self.close_connection = True
         self._send(code, "application/json", json.dumps({"error": message or HTTPStatus(code).phrase}).encode())
 
@@ -106,8 +185,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
         self.end_headers()
         self._started = True
-        if getattr(self, "command", None) != "HEAD":
-            self.wfile.write(body)
+        self.wfile.write(body)
 
     def _json(self, status, value):
         self._send(status, "application/json", json.dumps(value).encode())
@@ -120,13 +198,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _handle(self, method):
         self._started = self._body_read = False
+        self._chunked, self._length = False, 0
         try:
+            self._framing()
+            if (self._chunked or self._length) and method != "POST":
+                self.close_connection = True    # its body is never read: it must not be taken for a next request
             url = urlsplit(self.path)
             self._route(method, url.path, url.query)
         except _Reply as r:
             self.close_connection = True
-            if not self._body_read:
-                self._drain()    # so the client gets to read the answer instead of a broken pipe
+            self._drain()    # so the client gets to read the answer instead of a broken pipe
             self._json(r.status, {"error": r.error})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             self.close_connection = True    # the client went away
@@ -139,6 +220,9 @@ class _Handler(BaseHTTPRequestHandler):
                     self._json(500, {"error": "internal error"})
                 except OSError:
                     pass
+        finally:
+            if (self._chunked or self._length) and not self._body_read:
+                self.close_connection = True
 
     # -- auth and bodies ---------------------------------------------------------------------------
 
@@ -149,7 +233,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _user(self):
         """The user: the Tailscale identity of the configured login, or the CLI token."""
         login = self.headers.get("Tailscale-User-Login", "").strip().lower()
-        if _same(login, self.server.config.user_login.strip().lower()):
+        if _same(login, self.server.config.user_login.strip().lower()) and not self._from_this_host():
             return
         try:
             token = Path(self.server.config.cli_token).read_text().strip()
@@ -158,6 +242,24 @@ class _Handler(BaseHTTPRequestHandler):
         if not _same(self._bearer(), token):
             raise _Reply(403, "forbidden")
 
+    def _from_this_host(self):
+        """True when tailscale serve forwarded the request from this host itself (the last X-Forwarded-For
+        entry is the one serve adds)."""
+        forwarded = ",".join(self.headers.get_all("X-Forwarded-For") or [])
+        if not forwarded.strip():
+            return False
+        return self.server.own_addresses.is_own(forwarded.split(",")[-1])
+
+    def _post_guard(self):
+        """POSTs from another web origin are refused, and every POST must be JSON (see the module text)."""
+        site = self.headers.get("Sec-Fetch-Site", "").strip().lower()
+        origin = self.headers.get("Origin")
+        page = _origin(self.server.config.page_url)
+        if site in ("cross-site", "same-site") or (origin is not None and (page is None or _origin(origin) != page)):
+            raise _Reply(403, "cross-site request refused")
+        if self.headers.get_content_type() != "application/json":
+            raise _Reply(415, "Content-Type must be application/json")
+
     def _event_client(self):
         token = self._bearer()
         for client, expected in self.server.config.tokens.items():
@@ -165,18 +267,29 @@ class _Handler(BaseHTTPRequestHandler):
                 return client
         raise _Reply(401, "unauthorized")
 
-    def _content_length(self):
-        try:
-            n = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            n = -1
-        return n
+    def _framing(self):
+        """How the request body is framed (RFC 9112 section 6): chunked, a Content-Length, or none. Anything
+        two parties could read differently (both headers, two lengths, another coding) is 400 and closes."""
+        te = self.headers.get_all("Transfer-Encoding") or []
+        cl = self.headers.get_all("Content-Length") or []
+        if (te and cl) or len(cl) > 1:
+            raise _Reply(400, "ambiguous request body framing")
+        if te:
+            if ",".join(te).strip().lower() != "chunked":
+                raise _Reply(400, "unsupported Transfer-Encoding")
+            self._chunked = True
+        elif cl:
+            if not cl[0].strip().isdigit():
+                raise _Reply(400, "bad Content-Length")
+            self._length = int(cl[0])
 
     def _drain(self):
-        """Reads and drops an unread request body of up to DISCARD_MAX bytes."""
+        """Reads and drops an unread request body of up to DISCARD_MAX bytes (the connection closes anyway)."""
+        if self._body_read:
+            return
         self._body_read = True
-        n = self._content_length()
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower() or not 0 < n <= DISCARD_MAX:
+        n = self._length
+        if self._chunked or not 0 < n <= DISCARD_MAX:
             return
         try:
             while n > 0 and (piece := self.rfile.read(min(n, 1 << 16))):
@@ -187,7 +300,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _body(self):
         self._body_read = True
         too_big = _Reply(413, "request body over 64 KiB")
-        if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+        if self._chunked:
             data, total = b"", 0
             while True:
                 try:
@@ -209,13 +322,11 @@ class _Handler(BaseHTTPRequestHandler):
                 if total <= BODY_MAX:
                     data += piece
                 self.rfile.readline(1024)
-        n = self._content_length()
-        if n < 0:
-            raise _Reply(400, "bad Content-Length")
-        if n > BODY_MAX:
+        if self._length > BODY_MAX:
+            self._body_read = False
             self._drain()
             raise too_big
-        return self.rfile.read(n)
+        return self.rfile.read(self._length)
 
     def _read_json(self):
         raw = self._body()
@@ -234,6 +345,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200 if ok else 503, {"ok": ok})
         if path == "/api/events":
             self._method(method, "POST")
+            self._post_guard()
             client = self._event_client()
             payload = self._read_json()
             try:
@@ -243,6 +355,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(202, {"id": eid})
         if not srv.full:
             raise _Reply(404, "not found")
+        if method == "POST":
+            self._post_guard()
         self._user()
         api = {"/api/status": lambda: srv.engine.status(srv.clock()), "/api/tools": srv.engine.inventory,
                "/api/self": lambda: srv.engine.self_stats(srv.clock())}
@@ -380,16 +494,12 @@ class _Handler(BaseHTTPRequestHandler):
         while True:
             lines, last = [], False
             while True:
+                if kind == "error":    # after the first line (the engine does not do that): the stream is cut
+                    raise value
                 if kind == "out":
                     lines.append({"out": value})
                 else:
-                    if kind == "error":    # after the run started: not raised by the engine today
-                        sys.stderr.write("housekeepd: web: a run failed after it started: %r\n" % (value,))
-                        value = {"exit": None, "timed_out": False, "unreachable": False,
-                                 "reason": "housekeepd error: %s" % value, "wall_s": 0, "run_id": None}
-                    else:
-                        value = _done(value)
-                    lines.append({"done": value})
+                    lines.append({"done": _done(value)})
                     last = True
                     break
                 try:
@@ -415,12 +525,19 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def server_bind(self):
         path = Path(self.server_address)
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if os.stat(path.parent).st_mode & stat.S_ISVTX:
-            raise ValueError("%s: the socket needs a folder of its own, not a shared one like /tmp" % path)
-        os.chmod(path.parent, 0o700)
         try:
-            path.unlink()    # a stale socket of an earlier run
+            path.parent.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            pass
+        st = os.stat(path.parent)
+        if st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) & 0o077:
+            raise ValueError("%s: the socket's folder %s must be root's and 0700 (it is %04o, owner uid %d): "
+                             "fix it, or set paths.socket to a folder of its own"
+                             % (path, path.parent, stat.S_IMODE(st.st_mode), st.st_uid))
+        if socket_in_use(path):
+            raise OSError("another housekeepd is listening on %s" % path)
+        try:
+            path.unlink()    # a dead socket of an earlier run
         except FileNotFoundError:
             pass
         super().server_bind()
@@ -443,14 +560,53 @@ class _TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
 
     def __init__(self, address, engine, config, clock):
         self.engine, self.config, self.clock = engine, config, clock
+        self.active = 0    # connections being served
+        self._count = threading.Lock()
         host = address[0].strip("[]")
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         super().__init__((host, address[1]), _Handler)
 
+    def process_request(self, request, client_address):
+        with self._count:
+            full = self.active >= TCP_MAX_CONNECTIONS
+            if not full:
+                self.active += 1
+        if full:
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            with self._count:
+                self.active -= 1
+            raise
 
-def make_servers(engine, config, *, clock=time.time):
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self._count:
+                self.active -= 1
+
+
+def socket_in_use(path):
+    """True when something answers on the unix socket `path`."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(2)
+        try:
+            s.connect(str(path))
+            return True
+        except TimeoutError:
+            return True    # alive, only busy
+        except OSError:
+            return False
+
+
+def make_servers(engine, config, *, clock=time.time, own_addresses=None):
     """The unix-socket server on config.socket and, when config.events_listen is set, the loopback
-    listener (health and events only). Not started: the caller runs serve_forever on each."""
+    listener (health and events only). Not started: the caller runs serve_forever on each. Both share
+    `own_addresses` (an OwnAddresses, probed now when not given), as `.own_addresses`."""
+    own = own_addresses if own_addresses is not None else OwnAddresses()
     servers = [_UnixServer(config.socket, engine, config, clock)]
     if config.events_listen:
         try:
@@ -458,4 +614,6 @@ def make_servers(engine, config, *, clock=time.time):
         except BaseException:
             servers[0].server_close()
             raise
+    for s in servers:
+        s.own_addresses = own
     return servers
