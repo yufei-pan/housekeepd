@@ -23,7 +23,7 @@ def put(path, text):
 
 
 def make_sys(tmp_path, bus="0000:03:00.0", edge=54000, hot=61000, mem=70000, power_uw=120_000_000,
-             vram_used=int(21.3 * GIB), vram_total=32 * GIB, gtt_used=1 * GIB, gtt_total=16 * GIB, busy=12):
+             vram_used=int(21.3 * GIB), vram_total=32 * GIB, gtt_used=1 * GIB, gtt_total=16 * GIB, busy=12, extra=None):
     root = tmp_path / "sys"
     dev = root / "bus/pci/devices" / bus
     put(dev / "vendor", "0x1002\n")
@@ -32,6 +32,8 @@ def make_sys(tmp_path, bus="0000:03:00.0", edge=54000, hot=61000, mem=70000, pow
     for name, value in (("temp1_input", edge), ("temp2_input", hot), ("temp3_input", mem), ("power1_average", power_uw)):
         if value is not None:
             put(dev / "hwmon/hwmon3" / name, "%s\n" % value)
+    for name, value in (extra or {}).items():
+        put(dev / "hwmon/hwmon3" / name, "%s\n" % value)
     for name, value in (("gpu_busy_percent", busy), ("mem_info_vram_used", vram_used), ("mem_info_vram_total", vram_total),
                         ("mem_info_gtt_used", gtt_used), ("mem_info_gtt_total", gtt_total)):
         put(dev / name, "%s\n" % value)
@@ -101,7 +103,7 @@ def test_vm1_card_and_model_lines_from_a_guest_fixture(tmp_path):
     proc = make_proc(tmp_path, (4242, ".gufo-wrapped", GUFO))
     net = Net(props={"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}}, slots=SLOTS, metrics=METRICS)
     text, parsed = run_main(tmp_path, sys_root, proc, net)
-    assert "GPU R9600D · 54 °C · 120 W · VRAM 21.3/32.0 GiB" in text
+    assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in text
     assert "LLM Testmodel-9B-LLM Q4Mix · llm · 1/4 slots busy · ctx 5.1k/131k · 25 t/s · pp 800 t/s · mtp 70%" in text
     assert finding_keys(text) == []
     m = dict(parsed.metrics)
@@ -116,10 +118,34 @@ def test_gpu1_prefers_gtt_over_the_carved_vram(tmp_path):
                         gtt_used=int(54.2 * GIB), gtt_total=96 * GIB, power_uw=40_000_000, edge=48000, hot=None)
     proc = make_proc(tmp_path, (7, ".gufo-wrapped", GUFO))
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props={}, slots=[], metrics=""), lspci_line=APU)
-    assert "GPU 780M · 48 °C · 40 W · GTT 54.2/96.0 GiB" in text
+    assert "GPU 780M · 48 °C · gfx 12% · 40 W · GTT 54.2/96.0 GiB" in text
     m = dict(parsed.metrics)
     assert "vram_used_pct" not in m and round(m["gtt_used_pct"], 1) == 56.5
     assert "LLM Testmodel-9B-LLM Q4Mix · llm · 0/4 slots busy · ctx 0/131k" in text    # slots from --sessions, ctx from --context
+
+
+def test_detail_view_has_the_sensors_hwstat_showed(tmp_path):
+    """Found in the live check: hwstat's GPU line had the hotspot and memory temperatures, the fan and the clocks."""
+    sys_root = make_sys(tmp_path, extra={"fan1_input": 890, "pwm1": 38, "pwm1_min": 0, "pwm1_max": 255,
+                                         "freq1_input": 41_000_000, "freq2_input": 96_000_000})
+    proc = make_proc(tmp_path)
+    out = io.StringIO()
+    assert gpus.main(["--detail"], sys_root=sys_root, proc_root=proc, lspci=lambda bus: LSPCI, get=Net().get, out=out) == 0
+    text = out.getvalue()
+    assert "| GPU | Edge | Hotspot | Memory | Busy | Fan | Core / memory clock |" in text
+    assert "| Radeon AI PRO R9600D | 54 °C | 61 °C | 70 °C | 12% | 890 rpm 15% | 41 / 96 MHz |" in text
+    assert "GPU sensors" not in run_main(tmp_path, sys_root, proc)[0]    # the card's own view stays short
+
+
+def test_detail_sensors_survive_a_card_that_reports_little(tmp_path):
+    sys_root = make_sys(tmp_path, hot=None, mem=None, busy=7, extra={"freq1_input": 600_000_000, "fan1_input": 1200})
+    out = io.StringIO()
+    gpus.main(["--detail"], sys_root=sys_root, proc_root=make_proc(tmp_path), lspci=lambda bus: APU, get=Net().get, out=out)
+    assert "| Radeon 780M | 54 °C | - | - | 7% | 1200 rpm | 600 MHz |" in out.getvalue()
+    idle = make_sys(tmp_path / "idle", extra={"freq1_input": 41_000_000, "freq2_input": 45_000_000})
+    out = io.StringIO()
+    gpus.main(["--detail"], sys_root=idle, proc_root=make_proc(tmp_path), lspci=lambda bus: LSPCI, get=Net().get, out=out)
+    assert "| 41 / 45 MHz (idle) |" in out.getvalue()
 
 
 def test_model_server_not_answering_is_warn(tmp_path):
@@ -254,4 +280,4 @@ def test_gpus_on_python_39(tmp_path):
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "sys": str(sys_root), "proc": str(proc), "lspci": LSPCI}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="vm1"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "GPU R9600D · 54 °C · 120 W · VRAM 21.3/32.0 GiB" in r.stdout and "warn [model-server]" in r.stdout
+    assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in r.stdout and "warn [model-server]" in r.stdout

@@ -154,6 +154,12 @@ def celsius(raw):
     return None if raw is None else raw / 1000.0
 
 
+def fan_percent(hwmon):
+    """The fan's duty as a percentage of its pwm range, or None when the card reports none."""
+    pwm_min, pwm_max, pwm = read_int(hwmon + "/pwm1_min") or 0, read_int(hwmon + "/pwm1_max") or 255, read_int(hwmon + "/pwm1")
+    return None if pwm is None or pwm_max <= pwm_min else round((pwm - pwm_min) * 100 / (pwm_max - pwm_min))
+
+
 def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
     records = []
     for bus in amd_display_devices(sys_root):
@@ -166,6 +172,7 @@ def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
             continue
         drm = drm_device(sys_root, dev_path)
         power_uw = read_int(hwmon + "/power1_average")
+        sclk_hz, mclk_hz = read_int(hwmon + "/freq1_input"), read_int(hwmon + "/freq2_input")
         records.append({
             "name": card_name(bus, lspci),
             "bus": bus.split(":", 1)[1] if len(bus.split(":")) == 3 else bus,
@@ -173,6 +180,10 @@ def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
             "hotspot": celsius(hotspot),
             "mem": celsius(read_int(hwmon + "/temp3_input")),
             "power": None if power_uw is None else power_uw // 1000000,
+            "fan_rpm": read_int(hwmon + "/fan1_input"),
+            "fan_pct": fan_percent(hwmon),
+            "gfxclk": None if sclk_hz is None else sclk_hz // 1000000,
+            "memclk": None if mclk_hz is None else mclk_hz // 1000000,
             "activity": read_int(drm + "/gpu_busy_percent") if drm else None,
             "vram_used": read_int(drm + "/mem_info_vram_used") if drm else None,
             "vram_total": read_int(drm + "/mem_info_vram_total") if drm else None,
@@ -382,12 +393,39 @@ def gpu_line(card):
     temp = temp_of(card)
     if temp is not None:
         parts.append("%d °C" % round(temp))
+    if card.get("activity") is not None:
+        parts.append("gfx %d%%" % card["activity"])
     if card.get("power") is not None:
         parts.append("%d W" % card["power"])
     kind, used, total = mem_kind(card)
     if used is not None:
         parts.append("%s %s/%s GiB" % (kind, gib_text(used), gib_text(total)) if total else "%s %s GiB" % (kind, gib_text(used)))
     return " · ".join(parts)
+
+
+def sensor_rows(cards):
+    """One row per card for the detail view: the temperatures, busy percentage, fan and clocks hwstat showed."""
+    def temp(v):
+        return "-" if v is None else "%d °C" % round(v)
+
+    rows = []
+    for c in cards:
+        rpm, pct = c.get("fan_rpm"), c.get("fan_pct")
+        fan = " ".join(x for x in ("%d rpm" % rpm if rpm is not None else "", "%d%%" % pct if pct is not None else "") if x) or "-"
+        gfx, mem = c.get("gfxclk"), c.get("memclk")
+        clocks = "-" if gfx is None else ("%d / %d MHz" % (gfx, mem) if mem is not None else "%d MHz" % gfx)
+        if gfx is not None and mem is not None and gfx <= 50 and mem <= 50:
+            clocks += " (idle)"
+        rows.append((cell(c.get("name") or "GPU", 40), temp(c.get("edge")), temp(c.get("hotspot")), temp(c.get("mem")),
+                     "-" if c.get("activity") is None else "%d%%" % c["activity"], fan, clocks))
+    return rows
+
+
+def sensor_table(cards):
+    rows = sensor_rows(cards)
+    head = ["GPU", "Edge", "Hotspot", "Memory", "Busy", "Fan", "Core / memory clock"]
+    return "\n".join(["### GPU sensors", "", "| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
+                     + ["| " + " | ".join(r) + " |" for r in rows])
 
 
 def model_line(m):
@@ -456,6 +494,8 @@ def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_
     lines = [gpu_line(c) for c in cards] or ["GPU none found"]
     lines += [model_line(m) for m in models] or ["LLM no model server"]
     report.md("\n".join(lines))
+    if cards and hktool.detail(argv or []):
+        report.md(sensor_table(cards))
     if not cards:
         report.status("warn", "no AMD GPU with amdgpu hwmon readings found", "no-gpu")
     for f in judge(cards, models):
