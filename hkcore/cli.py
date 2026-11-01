@@ -24,12 +24,11 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from hkcore import term
-from hkcore.blocks import settled
+from hkcore.config import parse_bool
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
-HIDE = {"gpus": "--no-gpu", "ai": "--no-ai", "backups": "--no-bak"}    # the cards the hide flags drop
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
@@ -132,7 +131,7 @@ class Client:
 
     def _refused(self, status, raw):
         try:
-            message = str(json.loads(raw)["error"])
+            message = term.safe(json.loads(raw)["error"])
         except (ValueError, KeyError, TypeError):
             message = "housekeepd answered HTTP %d" % status
         if status in (401, 403):
@@ -259,6 +258,24 @@ def parse_dashboard(argv, prog="hk", usage_name=None):
             raise UsageError("interval must be a positive number of seconds (got: %s)" % interval, usage)
         opts.interval = seconds
     return opts
+
+
+def take_color(argv, usage):
+    """(mode, argv without the colour options): --color[=auto|always|never] and --no-color, as the dashboard reads them."""
+    mode, rest = "auto", []
+    for a in argv:
+        low = a.lower()
+        if low == "--color":
+            mode = "always"
+        elif low.startswith("--color="):
+            mode = low[len("--color="):]
+            if mode not in ("auto", "always", "never"):
+                raise UsageError("--color must be auto, always, or never (got: %s)" % a[len("--color="):], usage)
+        elif low == "--no-color":
+            mode = "never"
+        else:
+            rest.append(a)
+    return mode, rest
 
 
 def split_options(argv, usage, *, flags=(), valued=()):
@@ -388,7 +405,8 @@ def cmd_dashboard(client, opts, usage_name):
 
 
 def cmd_status(client, argv):
-    found, extra = split_options(argv, STATUS_USAGE, flags=("--json", "--color", "--no-color"))
+    mode, argv = take_color(argv, STATUS_USAGE)
+    found, extra = split_options(argv, STATUS_USAGE, flags=("--json",))
     if found.get("--help"):
         say(STATUS_USAGE + "\n\nThe verdict and the findings; exit 1 when something needs you.\n")
         return 0
@@ -398,7 +416,6 @@ def cmd_status(client, argv):
     if "--json" in found:
         say(json.dumps(status) + "\n")
     else:
-        mode = "never" if "--no-color" in found else "always" if "--color" in found else "auto"
         say(term.render_status(status, term_width(), want_color(mode)))
     verdict = status.get("verdict") if isinstance(status.get("verdict"), dict) else {}
     return 1 if verdict.get("need_you") else 0
@@ -432,7 +449,8 @@ def cmd_list(client, argv):
                      term.safe(hosts if isinstance(hosts, str) else ",".join(hosts or [])),
                      term.safe(" ".join(param_text(n, p) for n, p in (t.get("params") or {}).items())),
                      term.safe(t.get("title") or "")))
-    widths = [max((term.vwidth(r[i]) for r in rows if r[i] is not None), default=0) for i in range(4)]
+    widths = [max((term.vwidth(r[i]) for r in rows if r[2] is not None), default=0) for i in range(4)]
+    widths[0] = max([term.vwidth(r[0]) for r in rows], default=0)    # a broken tool's error does not widen the columns
     out = []
     for r in rows:
         cells = [r[i] + " " * (widths[i] - term.vwidth(r[i])) for i in range(4) if r[i] is not None] \
@@ -470,8 +488,15 @@ def parse_run(argv):
                         raise UsageError("--host needs a value", RUN_USAGE)
                     value, i = rest[i], i + 1
                 host = value
-            elif low in ("detail", "raw") and not eq:
-                detail, raw = detail or low == "detail", raw or low == "raw"
+            elif low in ("detail", "raw"):
+                try:
+                    on = parse_bool(value) if eq else True
+                except ValueError as e:
+                    raise UsageError("--%s: %s" % (low, e), RUN_USAGE)
+                if low == "detail":
+                    detail = on
+                else:
+                    raw = on
             else:
                 if not eq:
                     nxt = rest[i] if i < len(rest) else None
@@ -482,14 +507,14 @@ def parse_run(argv):
                 args[name] = value
         elif not only_positional and a.startswith("-") and len(a) > 1:
             raise UsageError("unknown option: %s" % a, RUN_USAGE)
-        elif tool is None:
-            tool = a
-        elif _kv(a):
+        elif _kv(a):    # a tool name has no "=", so key=value may come before it
             key, value = _kv(a)
             if key.lower() == "host":
                 host = value
             else:
                 args[key] = value
+        elif tool is None:
+            tool = a
         else:
             raise UsageError("unexpected argument: %s (parameters are key=value)" % a, RUN_USAGE)
     if tool is None:
@@ -508,40 +533,40 @@ def cmd_run(client, argv):
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True}
     if host:
         payload["host"] = host
-    render = sys.stdout.isatty() and not raw
-    color, width, history = want_color("auto"), term_width(), history_values(client)
-    pending, done = "", None
-    for event in client.stream_run(payload):
-        if isinstance(event.get("done"), dict):
-            done = event["done"]
-        elif isinstance(event.get("out"), str):
-            if not render:
-                say(event["out"])
-                continue
-            pending += event["out"]
-            n = settled(pending)    # draw whole lines outside a fence; the rest waits for more
-            if n:
-                say(term.render_stream(pending[:n], width, color, history))
-                pending = pending[n:]
-    if pending:
-        say(term.render_stream(pending, width, color, history))
+    tty = sys.stdout.isatty()
+    live = term.LiveStream(term_width(), want_color("auto"), history_values(client)) if tty and not raw else None
+    done = None
+    try:
+        for event in client.stream_run(payload):
+            if isinstance(event.get("done"), dict):
+                done = event["done"]
+            elif isinstance(event.get("out"), str):
+                if live:
+                    say(live.feed(event["out"]))
+                else:    # raw: as it came, except that a terminal never gets the tool's control sequences
+                    say(term.defuse(event["out"]) if tty else event["out"])
+    finally:
+        if live:
+            say(live.finish())    # also when the stream was cut: what arrived is drawn
     if done is None:
         raise Fail(3, "housekeepd closed the connection before the run finished")
     return _run_exit(done)
 
 
 def _run_exit(done):
-    reason = done.get("reason")
-    if done.get("timed_out"):
-        say("hk: %s\n" % (reason or "timed out"), sys.stderr)
-        return 124
-    if done.get("unreachable"):
-        say("hk: %s\n" % (reason or "host unreachable"), sys.stderr)
-        return 255
+    """The exit code of a finished run; a failure says why on stderr (the reason: `exit 3: <last stderr line>`)."""
     code = done.get("exit")
-    if not isinstance(code, int) or isinstance(code, bool):
-        return 1
-    return code if 0 <= code <= 255 else 128 - code if code < 0 else 1
+    if done.get("timed_out"):
+        code, why = 124, "timed out"
+    elif done.get("unreachable"):
+        code, why = 255, "host unreachable"
+    elif not isinstance(code, int) or isinstance(code, bool):
+        code, why = 1, "no exit status"
+    else:
+        code, why = (code if 0 <= code <= 255 else 128 - code if code < 0 else 1), "exit %d" % code
+    if code:
+        say("hk: %s\n" % term.safe(done.get("reason") or why), sys.stderr)
+    return code
 
 
 def _num(x):
@@ -571,12 +596,13 @@ def cmd_history(client, argv):
     span = "from %s to %s" % (q.get("from", "24h ago"), q.get("to", "now")) if "from" in q or "to" in q \
         else "last %s" % q.get("since", "24h")
     if not points:
-        say("%s · %s · no data\n" % (where, span))
+        say(term.clip("%s · %s · no data" % (where, span), term_width()) + "\n")
         return 0
     avgs = [p[2] for p in points]
     width = min(len(avgs), 60, term_width())
-    say("%s · %s · %d points\n%s\nmin %s  avg %s  max %s\n" % (
-        where, span, len(points), term.sparkline(avgs, width), _num(min(p[1] for p in points)),
+    say("%s\n%s\nmin %s  avg %s  max %s\n" % (
+        term.clip("%s · %s · %d points" % (where, span, len(points)), term_width()),
+        term.sparkline(avgs, width), _num(min(p[1] for p in points)),
         _num(sum(avgs) / len(avgs)), _num(max(p[3] for p in points))))
     return 0
 
@@ -637,11 +663,11 @@ def main(argv, prog="hk"):
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
-            say("%s: %s\n" % (prog, e.message), sys.stderr)
+            say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)
         say(e.usage + "\n", sys.stderr)
         return 2
     except Fail as e:
-        say("hk: %s\n" % e.message, sys.stderr)
+        say("hk: %s\n" % term.safe(e.message), sys.stderr)
         return e.code
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())    # `hk run x | head`: no traceback at exit

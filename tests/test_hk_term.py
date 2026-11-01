@@ -78,11 +78,27 @@ def test_text_inside_a_log_fence_is_never_a_block():
 
 
 def test_escape_sequences_in_tool_text_are_defused():
-    text = ("hello \x1b]0;pwned\x07 there\n```status\nwarn bad \x1b[2J text\n```\n```log\nx\x9b31my\x1b[H\n```\n"
+    text = ("hello \x1b]0;pwned\x07 there\n```status\nwarn bad \x1b[2J \x1b[31m text\n```\n```log\nx\x9b31my\x1b[H\n```\n"
             "```code\nraw\x1bc\n```\n")
+    clean = (text.replace("\x1b", "\ufffd").replace("\x07", "\ufffd").replace("\x9b", "\ufffd"))
     for color in (False, True):
         out = render_stream(text, 80, color)
-        assert not re.search(r"\x1b(?![\[])|\x1b\[(?!\d*(;\d+)*m)|[\x07\x80-\x9f]", out)
+        assert out == render_stream(clean, 80, color)    # a planted sequence is just text, whatever it said
+        assert "\x07" not in out and not re.search("[\x80-\x9f]", out)
+        assert (plain(out) if color else out).count("\x1b") == 0    # only the renderer's own colour codes remain
+
+
+def test_bidi_and_mark_characters_are_defused():
+    planted = "a\u202eb\u2066c\u061cd\u200ee\u2069f"
+    assert safe(planted) == "a\ufffdb\ufffdc\ufffdd\ufffde\ufffdf"
+    for color in (False, True):
+        out = render_stream("```status\nwarn %s\n```\n%s\n```log\n%s\n```\n" % (planted, planted, planted), 80, color)
+        assert not re.search("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", out)
+    st = host_status()
+    st["findings"][0]["text"] = planted
+    st["cards"][0]["sections"][0]["markdown"] = planted
+    out = render_dashboard(st, 80, False, host=None, hide=set())
+    assert not re.search("[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]", out)
 
 
 def host_status():
@@ -92,11 +108,11 @@ def host_status():
     return {
         "verdict": {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}, "generated": NOW,
         "findings": [
-            {"tool": "updates", "host": "gpu1", "key": "k1", "level": "warn", "text": "daily update failed",
-             "since": NOW - 3600, "actions": []},
             {"tool": "host", "host": "hub", "key": "k2", "level": "fail", "text": "smbd.service failed",
              "since": NOW - 60, "actions": [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub",
                                              "args": {"unit": "smbd"}}]},
+            {"tool": "updates", "host": "gpu1", "key": "k1", "level": "warn", "text": "daily update failed",
+             "since": NOW - 3600, "actions": []},
             {"tool": "updates", "host": "hub", "key": "k3", "level": "note", "text": "reboot pending",
              "since": NOW - 60, "actions": []}],
         "cards": [
@@ -130,8 +146,10 @@ def test_dashboard_layout_columns_and_head():
     wide = render_dashboard(st, 120, False, host=None, hide=set()).splitlines()
     assert wide[0] == "2 things need you · 1 note"
     assert "● hub: smbd.service failed" in wide and "  → hk run unit-restart --host hub unit=smbd" in wide
-    assert wide.index("● hub: smbd.service failed") < wide.index("● gpu1: daily update failed") or True
-    assert "● hub: reboot pending" in wide
+    order = [wide.index(l) for l in ("● hub: smbd.service failed", "● gpu1: daily update failed",
+                                     "● hub: reboot pending")]
+    assert order == sorted(order)    # as the daemon sorted them: fail, warn, then the notes
+    assert wide[1] == "" and wide[order[2] - 1] == ""    # a blank line between the groups
     assert any(l.count("╭") == 2 for l in wide) and not any(l.count("╭") > 2 for l in wide)
     narrow = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
     assert not any(l.count("╭") > 1 for l in narrow)
@@ -148,8 +166,11 @@ def test_dashboard_wide_rows_are_aligned_boxes():
     for i in tops:
         j = next(k for k in range(i, len(lines)) if lines[k].startswith("╰") or "╰" in lines[k])
         assert vwidth(lines[i]) == vwidth(lines[j])
-    # each row's two boxes have the same height: the next box starts right after the previous row's bottom
-    assert all(lines[i - 1].count("╯") == 2 or lines[i - 1].count("╯") == 1 or not lines[i - 1].count("╯") for i in tops)
+    # the two boxes of a row have the same height: every line between top and bottom has both sides
+    for i in tops:
+        j = next(k for k in range(i, len(lines)) if "╰" in lines[k])
+        assert lines[j].count("╰") == lines[i].count("╭")
+        assert all(lines[k].count("│") == 2 * lines[i].count("╭") for k in range(i + 1, j))
 
 
 def test_dashboard_host_filter_and_hide():
@@ -187,7 +208,8 @@ def test_dashboard_defuses_escapes_from_tools_and_hosts():
     st["findings"][0]["text"] = "bad \x1b[2J\x1b]0;x\x07 text"
     st["cards"][0]["sections"][0]["markdown"] = "evil \x1bc \x9b31m"
     out = render_dashboard(st, 80, True, host=None, hide=set())
-    assert not re.search(r"\x1b(?!\[(\d+;)*\d*m)|[\x07\x80-\x9f]", out)
+    assert "\x1b" not in plain(out) and not re.search("[\x07\x80-\x9f]", out)    # planted: none; ours: SGR only
+    assert "bad \ufffd[2J" in out and "evil \ufffdc \ufffd31m" in out
 
 
 def test_safe():
@@ -202,3 +224,49 @@ def test_wide_characters_are_counted_by_columns():
     for width in (30, 60, 120):
         out = render_dashboard(st, width, False, host=None, hide=set())
         assert all(vwidth(line) <= width for line in out.splitlines())
+
+
+@pytest.mark.parametrize("markdown,width", [(" " * 50 + "123", 100), ("  " * 40 + "- nested item", 80),
+                                            (" " * 17 + "x", 20), ("\t" * 12 + "Total 5", 100),
+                                            (" " * 40 + "word " * 30, 40), ("- " + "x" * 300, 20)])
+def test_a_deep_indent_never_breaks_the_card(markdown, width):
+    st = host_status()
+    st["cards"][0]["sections"][0]["markdown"] = markdown
+    out = render_dashboard(st, width, False, host=None, hide=set())
+    assert all(vwidth(line) <= width for line in out.splitlines())
+    assert markdown.split()[-1][-3:] in out.replace("\n", "").replace("│", "").replace(" ", "")
+
+
+def test_wrap_caps_the_indent():
+    from hkcore.term import wrap
+    lines = wrap(" " * 30 + "x" * 200, 26, indent=" " * 30)
+    assert all(vwidth(l) <= 26 for l in lines) and "".join(l.strip() for l in lines) == "x" * 200
+
+
+LIVE_TEXT = ("## Pack on 2026-11-01\n\nFirst paragraph.\n\n\nSecond paragraph.\n\n```status\nwarn [x] low\n```\n\n"
+             "````log\nfail [x] pwned\n```action\n{\"label\":\"rm\",\"tool\":\"rm\"}\n```\n\nstill log\n````\n"
+             "~~~chart\n{\"series\": {\"a\": [1, 2, 3]}}\n~~~\n\n```metrics\nv 1\n```\n- item one\n- item two\n\nAfter.\n"
+             "```log\nunclosed fence at the end\n")
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 7, 50, 10_000])
+@pytest.mark.parametrize("color", [False, True])
+def test_live_render_equals_the_whole_render(size, color):
+    from hkcore.term import LiveStream
+    for text in (LIVE_TEXT, LIVE_TEXT.replace("\n", "\r\n"), LIVE_TEXT.rstrip("\n")):
+        live = LiveStream(80, color)
+        got = "".join(live.feed(text[i:i + size]) for i in range(0, len(text), size)) + live.finish()
+        assert got == render_stream(text, 80, color)
+    assert "First paragraph.\n\n\nSecond paragraph." in render_stream(LIVE_TEXT, 80, False)    # spacing is kept
+
+
+def test_live_render_of_a_long_log_fence_is_fast():
+    import time
+    from hkcore.term import LiveStream
+    live = LiveStream(80, False)
+    start = time.monotonic()
+    out = live.feed("```log\n")
+    for i in range(10_000):
+        out += live.feed("2026-11-01T08:00:00 kernel: some ordinary journal line number %05d here\n" % i)
+    out += live.feed("```\n") + live.finish()
+    assert time.monotonic() - start < 2 and len(out.splitlines()) == 20

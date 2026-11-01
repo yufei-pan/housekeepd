@@ -11,7 +11,7 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import parse, segments, verdict_text
+from hkcore.blocks import Settler, parse, segments, verdict_text
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -24,12 +24,20 @@ MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]")
+_BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s]" % _BIDI)
+_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s]" % _BIDI)    # all but \n and \t
 
 
 def safe(text):
-    """`text` with tabs expanded and every control character (ESC, BEL, C1 and bidi overrides) replaced by U+FFFD."""
-    return _CONTROL.sub("�", str(text).replace("\t", "    "))
+    """`text` with tabs expanded and every control character (ESC, BEL, C1, bidi marks and overrides) replaced by
+    U+FFFD."""
+    return _CONTROL.sub("\ufffd", str(text).replace("\t", "    "))
+
+
+def defuse(text):
+    """Like safe(), but newlines and tabs stay: tool output shown as it is (`hk run --raw` on a terminal)."""
+    return _CONTROL_KEEP_LAYOUT.sub("\ufffd", text)
 
 
 def paint(text, style, color):
@@ -66,10 +74,12 @@ def clip(text, width):
 def wrap(text, width, indent=""):
     """`text` as lines of at most `width` columns (words kept whole when they fit); the lead of the first line is
     kept and the following lines start with `indent`."""
-    prefix = text[:len(text) - len(text.lstrip(" "))]
+    cap = max(0, width // 2)    # an indent never takes more than half a line
+    indent = indent[:cap]
+    prefix = text[:len(text) - len(text.lstrip(" "))][:cap]
     cur, lines = "", []
     for word in text.split():
-        while True:
+        while word:
             room = width - vwidth(prefix) - vwidth(cur) - (1 if cur else 0)
             if vwidth(word) <= room:
                 cur += (" " if cur else "") + word
@@ -140,6 +150,11 @@ def _numbers(values):
 
 
 def _chart(out, spec, width, history, wrap_to):
+    """One `title: sparkline` line per series. A chart block is JSON in one of two forms:
+      {"title": T, "metric": M | "metrics": [M, ...], "host": H, "since": "24h" | "from": T, "to": T}
+          the numbers come from the history store through the `history` callback;
+      {"title": T, "series": {"name": [number, ...], ...}}
+          data the tool computed itself (design section 4), drawn as it is. The web page draws the same two forms."""
     title = str(spec.get("title") or "")
     if isinstance(spec.get("series"), dict):
         series = [(str(name), _numbers(vals)) for name, vals in spec["series"].items()]
@@ -162,11 +177,12 @@ def _chart(out, spec, width, history, wrap_to):
         _emit(out, line, None, wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None):
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
     """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
-    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them."""
+    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Blank lines
+    around markdown are dropped, or kept with `keep_blank`."""
     out = []
-    for seg in segments(text):
+    for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
         if kind == "markdown":
             for line in seg.body.split("\n"):
@@ -210,7 +226,24 @@ def stream_lines(text, width, history=None, *, wrap_to=None):
 def render_stream(text, width, color, history=None):
     """A tool's markdown for a terminal. `history(metric, spec)` returns the numbers a chart block plots (or None);
     without it charts say "(no data)"."""
-    return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history))
+    return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history, keep_blank=True))
+
+
+class LiveStream:
+    """render_stream for output that arrives in pieces: `feed(piece)` returns what can be drawn now (whole lines
+    outside a fence), `finish()` the rest. The pieces together draw exactly what render_stream draws for the whole."""
+
+    def __init__(self, width, color, history=None):
+        self._args = (width, color, history)
+        self._settler = Settler()
+
+    def feed(self, piece):
+        done = self._settler.feed(piece)
+        return render_stream(done, *self._args[:2], history=self._args[2]) if done else ""
+
+    def finish(self):
+        rest = self._settler.rest()
+        return render_stream(rest, *self._args[:2], history=self._args[2]) if rest else ""
 
 
 # -- the dashboard ----------------------------------------------------------------------------------

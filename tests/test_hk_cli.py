@@ -207,15 +207,25 @@ def test_watch_redraws_and_hides_the_cursor_on_a_tty(srv):
 
 
 def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
-    cmd = [sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.2"]
+    cmd = [sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.1"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base_env({"COLUMNS": "100"}), text=True)
+    token = Path(srv.token_file)
     try:
-        time.sleep(0.7)
+        time.sleep(0.8)
+        token.unlink()    # the daemon "goes away": hk cannot authenticate
+        time.sleep(0.8)
+        assert p.poll() is None                        # still running, still trying
+        token.write_text(TOKEN)
+        time.sleep(0.8)
         assert p.poll() is None
     finally:
         p.terminate()
         out, err = p.communicate(timeout=10)
-    assert p.returncode == 0 and out.count("\x1b[H\x1b[2J") >= 2    # SIGTERM ends it quietly
+    frames = out.split("\x1b[H\x1b[2J")[1:]
+    kinds = ["blip" if f.startswith("hk: housekeepd is not answering") else "ok" if "2 things need you" in f else "?"
+             for f in frames]
+    assert p.returncode == 0 and "?" not in kinds
+    assert kinds[0] == "ok" and kinds[-1] == "ok" and "blip" in kinds    # drew, lost it, drew again
     # first frame cannot be drawn: exit 3 at once
     code, _, err = run_hk(["--watch"], sock=str(tmp_path / "none.sock"), token_file=str(tmp_path / "t"), timeout=10)
     assert code == 3 and err.startswith("hk: housekeepd is not answering on ")
@@ -411,3 +421,119 @@ def test_bin_hk_finds_hkcore_beside_it_and_names_itself_from_argv0():
     text = (HK / "bin" / "hk").read_text()
     assert "/usr/local/lib/housekeepd" in text and "basename" in text
     assert os.access(HK / "bin" / "hk", os.X_OK)
+
+
+class FakeTTY:
+    def __init__(self):
+        self.text = ""
+
+    def isatty(self):
+        return True
+
+    def write(self, text):
+        self.text += text
+
+    def flush(self):
+        pass
+
+
+def test_raw_on_a_tty_defuses_controls_but_a_pipe_gets_every_byte(srv):
+    planted = "ok\x1b]52;c;ZXZpbA==\x07 \x1b[2J \x9b31m tab\there\nsecond \u202e line\n"
+    srv.engine.runs["evil"] = FakeRun(lines=[planted[:11], planted[11:]], exit=0)
+    code, out, _ = run_hk(["run", "evil"], srv)
+    assert code == 0 and out == planted                  # not a tty: byte for byte
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = tty_run(base + ["run", "evil", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
+    assert out == "ok\ufffd]52;c;ZXZpbA==\ufffd \ufffd[2J \ufffd31m tab\there\nsecond \ufffd line\n"
+
+
+def test_a_failing_tool_says_why_on_stderr(srv):
+    srv.engine.runs["bad"] = FakeRun(lines=["partial\n"], exit=3, reason="exit 3: Traceback boom \x1b[2J")
+    code, out, err = run_hk(["run", "bad"], srv)
+    assert code == 3 and out == "partial\n" and err == "hk: exit 3: Traceback boom \ufffd[2J\n"
+    srv.engine.runs["bad"] = FakeRun(exit=2, reason=None)
+    assert run_hk(["run", "bad"], srv)[1:] == ("", "hk: exit 2\n")
+    srv.engine.runs["slow"] = FakeRun(exit=None, timed_out=True, reason="timed out after 30 s\x07")
+    assert run_hk(["run", "slow"], srv)[1:] == ("", "hk: timed out after 30 s\ufffd\n")
+    assert run_hk(["run", "ok-tool"], srv)[2].startswith("hk: unknown tool")
+    srv.engine.runs["fine"] = FakeRun(lines=["x\n"], exit=0, reason="ignored on success")
+    assert run_hk(["run", "fine"], srv)[1:] == ("x\n", "")
+
+
+def test_server_error_text_is_defused(srv):
+    srv.engine.runs["need"] = FakeRun(error=ArgError("unit: bad \x1b[2J value"))
+    assert run_hk(["run", "need"], srv)[2] == "hk: unit: bad \ufffd[2J value\n"
+
+
+def test_live_tty_render_keeps_the_paragraph_spacing(srv):
+    from hkcore.term import render_stream
+    md = "## Pack\n\nFirst paragraph.\n\n\nSecond paragraph.\n\n```status\nwarn [p] low\n```\n\nAfter.\n"
+    pieces = md.splitlines(keepends=True)
+    srv.engine.runs["pack"] = FakeRun(lines=pieces, exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
+    assert out == render_stream(md, 80, True) and "Pack\x1b[0m\n\nFirst paragraph.\n\n\nSecond" in out
+
+
+def test_a_cut_stream_still_draws_what_arrived(monkeypatch):
+    class Cut:
+        def stream_run(self, payload):
+            yield {"out": "## Half\n```status\nwarn [x] still open"}
+            raise cli.Fail(3, "housekeepd stopped answering on /x before the run finished")
+
+    tty = FakeTTY()
+    monkeypatch.setattr(sys, "stdout", tty)
+    monkeypatch.setenv("TERM", "dumb")
+    with pytest.raises(cli.Fail):
+        cli.cmd_run(Cut(), ["t"])
+    assert tty.text == "## Half\n● still open\n"    # the line that was settled, then the unfinished block
+
+
+def test_list_widths_ignore_a_broken_tools_error(srv):
+    srv.engine.inventory_result = [
+        {"name": "power-day", "title": "Power on a day", "changes": False, "hosts": ["hub"],
+         "params": {"day": {"type": "date", "default": "today"}}, "error": None},
+        {"name": "broken", "title": "", "changes": False, "hosts": [], "params": {}, "error": "x" * 200}]
+    lines = run_hk(["list"], srv)[1].splitlines()
+    assert lines[0] == "power-day  reads  hub  day:date=today  Power on a day"
+    assert lines[1].startswith("broken     broken: xxx")
+
+
+def test_status_colour_options_read_like_the_dashboards(srv):
+    env = {"COLUMNS": "100"}
+    assert "\x1b" not in run_hk(["status", "--color=never"], srv, env=env)[1]
+    assert "\x1b" not in run_hk(["status", "--color=auto"], srv, env=env)[1]    # a pipe
+    assert "\x1b" not in run_hk(["status", "--no-color"], srv, env=env)[1]
+    assert "\x1b[" in run_hk(["status", "--color=always"], srv, env=env)[1]
+    assert "\x1b[" in run_hk(["status", "--color"], srv, env=env)[1]
+    code, _, err = run_hk(["status", "--color=blue"], srv)
+    assert code == 2 and err.splitlines()[0] == "hk: --color must be auto, always, or never (got: blue)"
+
+
+def test_history_header_fits_a_narrow_terminal(srv):
+    metric = "power." + "a_very_long_metric_name_" * 3
+    srv.engine.metric_hosts_result = {metric: ["hub"]}
+    srv.engine.history_result = {(metric, "hub"): [(NOW + i, i, i, i) for i in range(5)]}
+    out = run_hk(["history", metric, "--since", "2h"], srv, env={"COLUMNS": "40"})[1]
+    assert all(len(l) <= 40 for l in out.splitlines()) and out.splitlines()[0].endswith("…")
+    srv.engine.history_result = {}
+    assert all(len(l) <= 40 for l in run_hk(["history", metric], srv, env={"COLUMNS": "40"})[1].splitlines())
+
+
+def test_run_arguments_are_read_tolerantly():
+    assert cli.parse_run(["unit=smbd", "unit-restart"]) == ("unit-restart", None, {"unit": "smbd"}, False, False)
+    assert cli.parse_run(["host=vps", "unit=a=b", "t", "x=1"]) == ("t", "vps", {"unit": "a=b", "x": "1"}, False, False)
+    for yes in ("yes", "true", "1", "ON", "True"):
+        assert cli.parse_run(["t", "--detail=" + yes, "--raw=" + yes]) == ("t", None, {}, True, True)
+    for no in ("no", "false", "0", "off"):
+        assert cli.parse_run(["t", "--detail=" + no, "--raw=" + no]) == ("t", None, {}, False, False)
+    assert cli.parse_run(["--Detail", "t"]) == ("t", None, {}, True, False)
+    with pytest.raises(cli.UsageError) as e:
+        cli.parse_run(["t", "--detail=maybe"])
+    assert e.value.message.startswith("--detail: expected true or false")
+
+
+def test_run_sends_those_tolerant_forms(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["ok\n"], changes=True)
+    assert run_hk(["run", "unit=smbd", "unit-restart", "--host", "hub", "--detail=yes"], srv)[0] == 0
+    assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, True, True)

@@ -42,15 +42,19 @@ _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 
 
-def segments(text):
+def segments(text, *, keep_blank=False):
+    """Markdown and fenced blocks, in order. Blank lines around markdown are dropped, or kept (a markdown segment
+    may then hold only blank lines) so that a viewer can reproduce the source's spacing."""
     out = []
     md = []
 
     def flush_md():
         body = "\n".join(md)
-        md.clear()
-        if body.strip():
+        if keep_blank and md:
+            out.append(Segment("markdown", "", body))
+        elif body.strip():
             out.append(Segment("markdown", "", body.strip("\n")))
+        md.clear()
 
     lines = _LINES.split(text)
     if lines and lines[-1] == "":
@@ -79,27 +83,57 @@ def segments(text):
     return out
 
 
-def settled(text):
-    """How many characters at the start of `text` are whole lines outside any fence: what a live view can draw
-    now while the rest (a partial line, or a fence still open) waits for more output. Same fence rules as
-    segments()."""
-    fence = None
-    start = end = 0
-    for m in _LINES.finditer(text):
-        line = text[start:m.start()]
-        start = m.end()
-        if fence is None:
-            o = _OPEN.match(line)
-            if o and not (o.group(1)[0] == "`" and "`" in o.group(2)):
-                fence = o.group(1)
+class Settler:
+    """Feed it a run's output piece by piece: `feed()` returns the part that is whole lines outside any fence (what
+    a live view can draw now), and holds the rest (a partial line, or a fence still open) for more output. It scans
+    each byte once, so a long log fence costs no more than its length. Same fence rules as segments()."""
+
+    def __init__(self):
+        self._parts = []    # the held text
+        self._len = 0
+        self._tail = ""    # its incomplete last line
+        self._fence = None
+        self._end = 0    # how much of the held text is settled
+
+    def feed(self, piece):
+        data = self._tail + piece
+        base = self._len - len(self._tail)    # where data starts in the held text
+        self._parts.append(piece)
+        self._len += len(piece)
+        stop = len(data) - 1 if data.endswith("\r") else len(data)    # a "\r" may be half of a "\r\n"
+        start = 0
+        for m in _LINES.finditer(data, 0, stop):
+            line = data[start:m.start()]
+            start = m.end()
+            if self._fence is None:
+                o = _OPEN.match(line)
+                if o and not (o.group(1)[0] == "`" and "`" in o.group(2)):
+                    self._fence = o.group(1)
+                else:
+                    self._end = base + start
             else:
-                end = start
-        else:
-            c = _CLOSE.match(line)
-            if c and c.group(1)[0] == fence[0] and len(c.group(1)) >= len(fence):
-                fence = None
-                end = start
-    return end
+                c = _CLOSE.match(line)
+                if c and c.group(1)[0] == self._fence[0] and len(c.group(1)) >= len(self._fence):
+                    self._fence = None
+                    self._end = base + start
+        self._tail = data[start:]
+        if not self._end:
+            return ""
+        held = "".join(self._parts)
+        out, rest = held[:self._end], held[self._end:]
+        self._parts, self._len, self._end = ([rest] if rest else []), len(rest), 0
+        return out
+
+    def rest(self):
+        """Everything still held (the stream ended)."""
+        held = "".join(self._parts)
+        self._parts, self._len, self._end, self._tail, self._fence = [], 0, 0, "", None
+        return held
+
+
+def settled(text):
+    """How many characters at the start of `text` are whole lines outside any fence."""
+    return len(Settler().feed(text))
 
 
 @dataclass
