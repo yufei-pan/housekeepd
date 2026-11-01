@@ -213,6 +213,20 @@ def test_tailscaled_random_port_probes_are_expected(host):
     assert "listen:udp/47259" in warn_keys(mod.judge(mod.parse_ss(other), exp, host))
 
 
+@pytest.mark.parametrize("host", ["web1", "vps"])
+def test_pihole_ftl_random_port_sockets_are_expected(host):
+    """Found in the live check: pihole-FTL (dnsmasq) opens unconnected UDP sockets on random ports for its upstream
+    queries; one showed up on web1 as a warn for a few minutes."""
+    probe = udp("0.0.0.0:33223", u("pihole-FTL"))
+    exp = mod.load_expected(TOOL / "expected" / (host + ".txt"))
+    assert warn_keys(mod.judge(mod.parse_ss(fixture(host) + probe + "\n"), exp, host, SOCKET_UNITS)) == \
+        warn_keys(mod.judge(mod.parse_ss(fixture(host)), exp, host, SOCKET_UNITS))
+    assert ("udp", 53) in {(e.proto, e.port) for e in exp}    # the fixed port stays listed
+    # only pihole-FTL gets a random port, and only on UDP
+    assert "listen:udp/33224" in warn_keys(mod.judge(mod.parse_ss(udp("0.0.0.0:33224", u("python3"))), exp, host))
+    assert "listen:tcp/33225" in warn_keys(mod.judge(mod.parse_ss(tcp("0.0.0.0:33225", u("pihole-FTL"))), exp, host))
+
+
 def test_card_counts_are_per_proto_and_port_like_the_warns():
     text = ss(tcp("0.0.0.0:8000", u("a")), tcp("[::]:8000", u("a")), tcp("0.0.0.0:22", u("sshd")), tcp("[::]:22", u("sshd")))
     exp = expect("tcp 22 sshd")
