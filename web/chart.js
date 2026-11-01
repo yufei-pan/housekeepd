@@ -1,0 +1,152 @@
+// Chart blocks as inline SVG (design section 4). Two forms (hkcore/term.py _chart):
+//   {"title", "metric" | "metrics": [...], "host", "since" | "from", "to"}: history from /api/history,
+//     drawn per metric as a min..max band with the average as a line, on a local-time axis;
+//   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given.
+// Each series gets its own small chart (its own scale), stacked: pack volts, SOC and load share no axis.
+// Every name and label goes through esc().
+import { esc } from "./md.js";
+
+const W = 400;
+const H = 104;
+const LEFT = 46;
+const RIGHT = 8;
+const TOP = 18;
+const BOTTOM = 18;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+const finite = (v) => typeof v === "number" && Number.isFinite(v);
+
+export function fmt(v) {
+  if (!finite(v)) return "";
+  const a = Math.abs(v);
+  if (a >= 10000) return String(Math.round(v));
+  return String(Number(v.toPrecision(4)));
+}
+
+const pad = (n) => String(n).padStart(2, "0");
+const dateLabel = (d) => `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+
+// Tick times (seconds) and labels on local wall-clock boundaries, at most about six.
+export function timeTicks(t0, t1) {
+  const span = t1 - t0;
+  if (!(span > 0)) return [];
+  const ticks = [];
+  const minuteSteps = [5, 10, 15, 30, 60, 120, 180, 360, 720];
+  const step = minuteSteps.find((m) => span / 60 / m <= 6);
+  if (step !== undefined) {
+    const inc = step < 60 ? 60 : 900;    // check every minute, or every quarter hour (half-hour zones too)
+    for (let t = Math.ceil(t0 / inc) * inc; t <= t1; t += inc) {
+      const d = new Date(t * 1000);
+      if (step < 60 ? d.getMinutes() % step === 0
+        : d.getMinutes() === 0 && d.getHours() % (step / 60) === 0) {
+        const midnight = d.getHours() === 0 && d.getMinutes() === 0;
+        ticks.push({ t, label: midnight && span > 86400 ? dateLabel(d) : `${pad(d.getHours())}:${pad(d.getMinutes())}` });
+      }
+    }
+    return ticks;
+  }
+  const days = [1, 2, 7, 14, 30, 61, 91, 183].find((n) => span / 86400 / n <= 6) || 365;
+  const s = new Date(t0 * 1000);
+  let d = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+  if (d.getTime() / 1000 < t0) d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + 1);
+  for (let k = 0; d.getTime() / 1000 <= t1; k += 1) {
+    if (k % days === 0) ticks.push({ t: d.getTime() / 1000, label: dateLabel(d) });
+    d = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);    // the next local midnight, DST or not
+  }
+  return ticks;
+}
+
+// Runs of points without a big gap (a host that was off is not bridged by a straight line).
+function runs(xs) {
+  if (xs.length < 3) return [xs.map((_, i) => i)];
+  const gaps = xs.slice(1).map((x, i) => x - xs[i]).sort((a, b) => a - b);
+  const limit = Math.max(gaps[Math.floor(gaps.length / 2)] * 5, 1e-9);
+  const out = [[0]];
+  for (let i = 1; i < xs.length; i += 1) {
+    if (xs[i] - xs[i - 1] > limit) out.push([]);
+    out[out.length - 1].push(i);
+  }
+  return out;
+}
+
+const n1 = (v) => v.toFixed(1);
+
+function line(pts) {
+  if (pts.length === 1) return `M${n1(pts[0][0])} ${n1(pts[0][1])}h0.1`;    // a single point shows as a dot
+  return pts.map(([x, y], i) => `${i ? "L" : "M"}${n1(x)} ${n1(y)}`).join("");
+}
+
+// One series as an <svg>. rows: [{x, lo, avg, hi}] sorted by x; timed: x is a Unix time.
+function plot(name, rows, timed) {
+  const xs = rows.map((r) => r.x);
+  const lo = Math.min(...rows.map((r) => r.lo));
+  const hi = Math.max(...rows.map((r) => r.hi));
+  const [ymin, ymax] = hi > lo ? [lo, hi] : [lo - 1, hi + 1];
+  const x0 = xs[0];
+  const x1 = xs[xs.length - 1];
+  const pw = W - LEFT - RIGHT;
+  const ph = H - TOP - BOTTOM;
+  const X = (x) => LEFT + (x1 > x0 ? ((x - x0) / (x1 - x0)) * pw : pw / 2);
+  const Y = (v) => TOP + ((ymax - v) / (ymax - ymin)) * ph;
+  const last = rows[rows.length - 1].avg;
+  const parts = [
+    `<svg class="plot-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}">`,
+    `<title>${esc(name)}</title>`,
+    `<text class="series" x="${LEFT}" y="12">${esc(name)}</text>`,
+    `<text class="last" x="${W - RIGHT}" y="12" text-anchor="end">${esc(fmt(last))}</text>`,
+    `<line class="grid" x1="${LEFT}" y1="${TOP}" x2="${W - RIGHT}" y2="${TOP}"></line>`,
+    `<line class="grid" x1="${LEFT}" y1="${TOP + ph}" x2="${W - RIGHT}" y2="${TOP + ph}"></line>`,
+    `<text class="ylabel" x="${LEFT - 4}" y="${TOP + 4}" text-anchor="end">${esc(fmt(ymax))}</text>`,
+    `<text class="ylabel" x="${LEFT - 4}" y="${TOP + ph}" text-anchor="end">${esc(fmt(ymin))}</text>`,
+  ];
+  const groups = runs(xs);
+  if (rows.some((r) => r.hi > r.lo)) {
+    for (const g of groups) {
+      if (g.length < 2) continue;
+      const top = g.map((i) => `${n1(X(rows[i].x))},${n1(Y(rows[i].hi))}`);
+      const bottom = g.slice().reverse().map((i) => `${n1(X(rows[i].x))},${n1(Y(rows[i].lo))}`);
+      parts.push(`<polygon class="band" points="${top.concat(bottom).join(" ")}"></polygon>`);
+    }
+  }
+  const d = groups.map((g) => line(g.map((i) => [X(rows[i].x), Y(rows[i].avg)]))).join("");
+  parts.push(`<path class="avg" d="${d}"></path>`);
+  if (timed) {
+    for (const { t, label } of timeTicks(x0, x1)) {
+      const x = X(t);
+      const anchor = x < LEFT + 16 ? "start" : x > W - RIGHT - 16 ? "end" : "middle";
+      parts.push(`<line class="tick" x1="${n1(x)}" y1="${TOP + ph}" x2="${n1(x)}" y2="${TOP + ph + 3}"></line>`);
+      parts.push(`<text class="tlabel" x="${n1(x)}" y="${H - 3}" text-anchor="${anchor}">${esc(label)}</text>`);
+    }
+  }
+  parts.push("</svg>");
+  return parts.join("");
+}
+
+function noData(name, why) {
+  return `<p class="nodata">${name ? `${esc(name)}: ` : ""}${esc(why || "no data")}</p>`;
+}
+
+// seriesData (the history form): [{name, points: [[ts, min, avg, max], ...], error?}]. For the inline
+// form it is not needed: the numbers are in spec.series.
+export function renderChart(spec, seriesData) {
+  const items = [];
+  if (spec && spec.series && typeof spec.series === "object" && !Array.isArray(spec.series)) {
+    for (const [name, values] of Object.entries(spec.series)) {
+      const nums = Array.isArray(values) ? values.filter(finite) : [];
+      items.push({ name, rows: nums.map((v, i) => ({ x: i, lo: v, avg: v, hi: v })), timed: false });
+    }
+  } else {
+    for (const s of Array.isArray(seriesData) ? seriesData : []) {
+      const rows = (Array.isArray(s.points) ? s.points : [])
+        .filter((p) => Array.isArray(p) && p.length >= 4 && p.slice(0, 4).every(finite))
+        .map(([x, lo, avg, hi]) => ({ x, lo: Math.min(lo, avg, hi), avg, hi: Math.max(lo, avg, hi) }))
+        .sort((a, b) => a.x - b.x);
+      items.push({ name: String(s.name ?? ""), rows, timed: true, error: s.error });
+    }
+  }
+  if (!items.some((it) => it.rows.length)) {
+    const why = items.map((it) => it.error).find(Boolean);
+    return noData("", why ? `no data (${why})` : "no data");
+  }
+  return items.map((it) => (it.rows.length ? plot(it.name, it.rows, it.timed) : noData(it.name, it.error))).join("");
+}

@@ -1,0 +1,564 @@
+// The page: the verdict, the findings with their fix buttons, the notes, one card per watched thing, the
+// tools with a form each (design section 5). Data comes from the same-origin JSON API (hkcore/web.py).
+//
+// The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
+// renderMarkdown or renderChart, which escape every piece of tool text. Fix buttons exist only where those
+// renderers or this file made them, and each one confirms with the tool, host and arguments it will run.
+import { confirmText, renderMarkdown, safeHref } from "./md.js";
+import { renderChart } from "./chart.js";
+
+const POLL_MS = 15000;
+const CHART_CACHE_MS = 60000;
+const $ = (id) => document.getElementById(id);
+
+let lastStatus = null;    // the last good /api/status and when it arrived (local ms)
+let lastAt = 0;
+let toolsLoaded = false;
+let polling = false;
+const cardCache = new Map();    // card id -> {sig, el}
+const chartCache = new Map();    // data-spec -> {at, data}
+let panelAbort = null;
+
+// -- small helpers ------------------------------------------------------------------------------------------
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === "class") e.className = v;
+    else e.setAttribute(k, v === true ? "" : String(v));
+  }
+  for (const kid of kids.flat()) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    e.append(kid instanceof Node ? kid : String(kid));
+  }
+  return e;
+}
+
+export function ago(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 45) return "just now";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return `${Math.floor(s / 86400)} d ago`;
+}
+
+// The server's "now": its last `generated` plus the time since it arrived (so ages keep moving between polls
+// and a skewed phone clock does not matter).
+function serverNow() {
+  if (!lastStatus) return Date.now() / 1000;
+  return (lastStatus.generated || Date.now() / 1000) + (Date.now() - lastAt) / 1000;
+}
+
+async function errorText(res) {
+  let msg = res.statusText || "error";
+  try {
+    const body = await res.json();
+    if (body && typeof body.error === "string") msg = body.error;
+  } catch {
+    // not JSON: keep the status text
+  }
+  return `${res.status} ${msg}`;
+}
+
+const TONE = { fail: "red", warn: "amber", note: "blue", ok: "green" };
+
+// -- the verdict and the findings ------------------------------------------------------------------------------
+
+function actionButton(a) {
+  const action = { label: a.label, tool: a.tool, host: a.host || null, args: a.args || {} };
+  return el("button", { class: "action", type: "button", "data-action": JSON.stringify(action) }, a.label);
+}
+
+function findingEl(f, now) {
+  const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
+  return el("li", { class: `finding lvl-${f.level}` },
+    el("span", { class: "dot" }),
+    el("div", { class: "fbody" },
+      el("div", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null, f.text),
+      el("div", { class: "fmeta" }, f.tool, f.since ? ` · since ${ago(now - f.since).replace(" ago", "")}` : ""),
+      actions.length ? el("div", { class: "actions" }, actions.map(actionButton)) : null));
+}
+
+function renderSummary(s, now) {
+  const findings = s.findings || [];
+  const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
+  const notes = findings.filter((f) => f.level === "note");
+  const tone = need.some((f) => f.level === "fail") ? "red" : need.length ? "amber" : notes.length ? "blue" : "green";
+  $("verdict").className = `verdict t-${tone}`;
+  $("verdict-text").textContent = (s.verdict && s.verdict.text) || "All good";
+  $("need").replaceChildren(...need.map((f) => findingEl(f, now)));
+  $("notes").replaceChildren(...notes.map((f) => findingEl(f, now)));
+  document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
+}
+
+// -- cards ----------------------------------------------------------------------------------------------------
+
+function ageSpan(updated) {
+  return el("span", { class: "age", "data-updated": updated || "" }, updated ? "" : "no data");
+}
+
+function cardEl(card) {
+  const sections = card.sections || [];
+  const many = sections.length > 1;
+  const color = card.color || "grey";
+  const head = el("header", { class: "chead" },
+    el("span", { class: `dot c-${color}` }),
+    el("h3", {}, card.title || card.id),
+    !many && sections[0] ? ageSpan(sections[0].updated) : null);
+  const art = el("article", { class: `card c-${color}`, tabindex: "0", role: "button", "data-id": card.id,
+    "aria-label": `${card.title || card.id}: show details` }, head);
+  for (const sec of sections) {
+    const box = el("div", { class: "section", "data-host": sec.host || "" });
+    if (many) {
+      box.append(el("div", { class: "shead" }, el("span", { class: `dot c-${sec.color || "grey"}` }),
+        el("span", { class: "shost" }, sec.host), ageSpan(sec.updated)));
+    }
+    if (sec.grey) box.append(el("p", { class: "grey" }, sec.grey));
+    if (sec.markdown) {
+      const body = el("div", { class: "md" });
+      body.innerHTML = renderMarkdown(sec.markdown, { runId: sec.run_id, card: true, host: sec.host });
+      fillCharts(body);
+      box.append(body);
+    } else if (!sec.grey) {
+      box.append(el("p", { class: "dim" }, "no data yet"));
+    }
+    art.append(box);
+  }
+  return art;
+}
+
+function renderCards(s) {
+  const cards = (s.cards || []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const seen = new Set();
+  const els = cards.map((card) => {
+    seen.add(card.id);
+    const sig = JSON.stringify(card);
+    const hit = cardCache.get(card.id);
+    if (hit && hit.sig === sig) return hit.el;    // unchanged: keep its DOM (open folds stay open)
+    const e = cardEl(card);
+    cardCache.set(card.id, { sig, el: e, card });
+    return e;
+  });
+  for (const id of [...cardCache.keys()]) if (!seen.has(id)) cardCache.delete(id);
+  $("cards").replaceChildren(...els);
+}
+
+function updateAges() {
+  const now = serverNow();
+  for (const span of document.querySelectorAll(".age[data-updated]")) {
+    const t = Number(span.dataset.updated);
+    if (t) span.textContent = ago(now - t);
+  }
+  if (lastStatus) {
+    const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
+    $("fresh").textContent = late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "";
+  }
+}
+
+// -- charts ---------------------------------------------------------------------------------------------------
+
+function historyUrl(metric, spec) {
+  const q = new URLSearchParams({ metric: String(metric) });
+  if (spec.host) q.set("host", String(spec.host));
+  if (spec.from || spec.to) {
+    if (spec.from) q.set("from", String(spec.from));
+    if (spec.to) q.set("to", String(spec.to));
+  } else {
+    q.set("since", String(spec.since || "24h"));
+  }
+  return "/api/history?" + q.toString();
+}
+
+async function chartData(spec, key) {
+  const hit = chartCache.get(key);
+  if (hit && Date.now() - hit.at < CHART_CACHE_MS) return hit.data;
+  const names = Array.isArray(spec.metrics) ? spec.metrics : [spec.metric];
+  const data = await Promise.all(names.filter(Boolean).map(async (name) => {
+    try {
+      const res = await fetch(historyUrl(name, spec), { credentials: "same-origin" });
+      if (!res.ok) return { name: String(name), points: [], error: await errorText(res) };
+      const body = await res.json();
+      return { name: String(name), points: Array.isArray(body.points) ? body.points : [] };
+    } catch (e) {
+      return { name: String(name), points: [], error: "could not load" };
+    }
+  }));
+  chartCache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+// Draws every chart placeholder under `root` (a card, or a finished run: a run's charts wait for its end).
+function fillCharts(root) {
+  for (const fig of root.querySelectorAll("figure.chart[data-spec]")) {
+    const plot = fig.querySelector(".plot");
+    let spec;
+    try {
+      spec = JSON.parse(fig.dataset.spec);
+    } catch {
+      continue;
+    }
+    if (spec.series && typeof spec.series === "object") {
+      plot.innerHTML = renderChart(spec);
+      continue;
+    }
+    chartData(spec, fig.dataset.spec).then((data) => {
+      plot.innerHTML = renderChart(spec, data);
+    });
+  }
+}
+
+// -- streamed runs --------------------------------------------------------------------------------------------
+
+function doneText(done) {
+  if (!done) return { text: "The run ended without a result (connection lost?).", bad: true };
+  const secs = typeof done.wall_s === "number" ? `${done.wall_s.toFixed(1)} s` : "";
+  if (done.unreachable) return { text: `Host unreachable${done.reason ? ": " + done.reason : ""}.`, bad: true };
+  if (done.timed_out) return { text: `Timed out after ${secs}${done.reason ? ": " + done.reason : ""}.`, bad: true };
+  if (done.exit !== 0) return { text: `Failed (exit ${done.exit})${done.reason ? ": " + done.reason : ""}.`, bad: true };
+  return { text: `Done in ${secs}.`, bad: false };
+}
+
+// POSTs `req` to /api/run and draws the output into `box` as it arrives. Resolves to the `done` object, or null.
+async function streamRun(box, req, signal) {
+  const out = el("div", { class: "md" });
+  const foot = el("p", { class: "run-foot" }, "Running…");
+  box.replaceChildren(out, foot);
+  let text = "";
+  let runId = null;
+  let finished = false;
+  let queued = false;
+  const draw = (final) => {
+    const upto = final ? text : text.slice(0, text.lastIndexOf("\n") + 1);    // whole lines while it runs
+    const open = [...out.querySelectorAll("details")].map((d) => d.open);
+    out.innerHTML = renderMarkdown(upto, { runId, host: req.host || null });
+    out.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
+    if (final) fillCharts(out);
+  };
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => {
+      queued = false;
+      if (!finished) draw(false);
+    });
+  };
+  let res;
+  try {
+    res = await fetch("/api/run", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(req), signal, credentials: "same-origin" });
+  } catch (e) {
+    if (signal && signal.aborted) return null;
+    foot.textContent = "Could not reach housekeepd.";
+    foot.className = "run-foot bad";
+    return null;
+  }
+  if (!res.ok) {
+    foot.textContent = await errorText(res);
+    foot.className = "run-foot bad";
+    return null;
+  }
+  let done = null;
+  try {
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done: end } = await reader.read();
+      if (end) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg && typeof msg.out === "string") {
+          text += msg.out;
+          schedule();
+        } else if (msg && msg.done && typeof msg.done === "object") {
+          done = msg.done;
+        }
+      }
+    }
+  } catch (e) {
+    if (signal && signal.aborted) return null;
+  }
+  finished = true;
+  runId = done && done.run_id !== undefined ? done.run_id : null;
+  draw(true);
+  const d = doneText(done);
+  foot.textContent = d.text;
+  foot.className = d.bad ? "run-foot bad" : "run-foot";
+  return done;
+}
+
+// -- the detail panel -----------------------------------------------------------------------------------------
+
+function openPanel(title) {
+  if (panelAbort) panelAbort.abort();
+  panelAbort = new AbortController();
+  $("panel-title").textContent = title;
+  const body = $("panel-body");
+  body.replaceChildren();
+  const dlg = $("panel");
+  if (!dlg.open) dlg.showModal();
+  body.scrollTop = 0;
+  return { body, signal: panelAbort.signal };
+}
+
+function closePanel() {
+  if (panelAbort) panelAbort.abort();
+  panelAbort = null;
+  const dlg = $("panel");
+  if (dlg.open) dlg.close();
+}
+
+function openDetail(card, hosts) {
+  const title = card.title || card.id;
+  const one = hosts.length === 1 && (card.sections || []).length > 1;
+  const { body, signal } = openPanel(one ? `${title} · ${hosts[0]}` : title);
+  for (const host of hosts) {
+    const box = el("div", { class: "run" });
+    body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, host), box) : box);
+    streamRun(box, { tool: card.tool, host, detail: true }, signal);
+  }
+}
+
+async function runAction(a) {
+  if (!window.confirm(confirmText(a))) return;
+  const { body, signal } = openPanel(a.label);
+  const box = el("div", { class: "run" });
+  body.append(el("p", { class: "dim" }, confirmText(a).replace(/\?$/, "")), box);
+  const req = { tool: a.tool, args: a.args || {}, confirm: true };
+  if (a.host) req.host = a.host;
+  const done = await streamRun(box, req, signal);
+  if (done) poll();    // the engine re-runs that host's cards after a fix
+}
+
+// -- tools ----------------------------------------------------------------------------------------------------
+
+function localDate(offsetDays = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function select(name, choices, value) {
+  const s = el("select", { name, "data-param": name });
+  if (!value) s.append(el("option", { value: "" }, "choose…"));
+  for (const c of choices) {
+    s.append(el("option", { value: c, selected: value && c.toLowerCase() === String(value).toLowerCase() }, c));
+  }
+  return s;
+}
+
+function paramInput(name, p) {
+  const def = p.default ?? "";
+  switch (p.type) {
+    case "date": {
+      const low = String(def).toLowerCase();
+      const value = low === "today" ? localDate() : low === "yesterday" ? localDate(-1)
+        : /^\d{4}-\d{2}-\d{2}$/.test(def) ? def : "";
+      return el("input", { type: "date", name, "data-param": name, value });
+    }
+    case "int":
+      return el("input", { type: "number", step: "1", inputmode: "numeric", name, "data-param": name, value: def });
+    case "number":
+      return el("input", { type: "number", step: "any", inputmode: "decimal", name, "data-param": name, value: def });
+    case "bool":
+      return el("input", { type: "checkbox", name, "data-param": name, "data-bool": "1",
+        checked: String(def).toLowerCase() === "true" });
+    case "choice":
+    case "host":
+      return select(name, p.choices || [], def);
+    default:
+      return el("input", { type: "text", name, "data-param": name, value: def, autocomplete: "off" });
+  }
+}
+
+function field(id, labelText, input, hint) {
+  input.id = id;
+  const bool = input.type === "checkbox";
+  return el("div", { class: bool ? "field check" : "field" },
+    bool ? input : null,
+    el("label", { for: id }, labelText),
+    bool ? null : input,
+    hint ? el("small", {}, hint) : null);
+}
+
+let fieldIds = 0;
+
+function toolEl(t) {
+  const d = el("details", { class: "tool" },
+    el("summary", {}, el("span", { class: "tname" }, t.title || t.name),
+      t.title && t.title !== t.name ? el("code", {}, t.name) : null,
+      t.changes ? el("span", { class: "badge" }, "changes") : null));
+  if (t.description) d.append(el("p", { class: "tdesc" }, t.description));
+  if (t.error) {
+    d.append(el("p", { class: "error" }, `Broken: ${t.error}`));
+    return d;
+  }
+  const hosts = t.hosts || [];
+  if (!hosts.length) {
+    d.append(el("p", { class: "dim" }, "Runs on no host."));
+    return d;
+  }
+  const form = el("form", { class: "tform" });
+  let hostSelect = null;
+  if (hosts.length > 1) {
+    hostSelect = select("host", hosts, "");
+    hostSelect.removeAttribute("data-param");
+    hostSelect.required = true;
+    form.append(field(`f${fieldIds++}`, "host", hostSelect));
+  } else {
+    form.append(el("p", { class: "dim" }, `on ${hosts[0]}`));
+  }
+  for (const [name, p] of Object.entries(t.params || {})) {
+    form.append(field(`f${fieldIds++}`, name, paramInput(name, p), [p.description, p.default ? `default ${p.default}` : ""]
+      .filter(Boolean).join(" · ")));
+  }
+  const button = el("button", { type: "submit", class: "run-button" }, "Run");
+  form.append(el("div", { class: "tbuttons" }, button));
+  const out = el("div", { class: "run tout" });
+  let abort = null;
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const args = {};
+    for (const input of form.querySelectorAll("[data-param]")) {
+      const v = input.dataset.bool ? (input.checked ? "true" : "false") : input.value.trim();
+      if (v !== "") args[input.dataset.param] = v;    // empty: the tool's default applies
+    }
+    const host = hostSelect ? hostSelect.value : hosts[0];
+    const req = { tool: t.name, host, args, detail: true };
+    if (t.changes) {
+      if (!window.confirm(confirmText({ tool: t.name, host, args }))) return;
+      req.confirm = true;
+    }
+    if (abort) abort.abort();
+    abort = new AbortController();
+    button.disabled = true;
+    try {
+      const done = await streamRun(out, req, abort.signal);
+      if (done && t.changes) poll();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  d.append(form, out);
+  return d;
+}
+
+async function loadTools() {
+  try {
+    const res = await fetch("/api/tools", { credentials: "same-origin" });
+    if (!res.ok) throw new Error(await errorText(res));
+    const tools = await res.json();
+    const list = (Array.isArray(tools) ? tools : []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0) ||
+      String(a.name).localeCompare(String(b.name)));
+    $("tools").replaceChildren(...(list.length ? list.map(toolEl) : [el("p", { class: "dim" }, "No tools.")]));
+    toolsLoaded = true;
+  } catch (e) {
+    $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
+  }
+}
+
+// -- polling --------------------------------------------------------------------------------------------------
+
+function banner(text) {
+  const b = $("banner");
+  b.textContent = text || "";
+  b.hidden = !text;
+}
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    const res = await fetch("/api/status", { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) throw new Error(await errorText(res));
+    const s = await res.json();
+    lastStatus = s;
+    lastAt = Date.now();
+    banner("");
+    const now = serverNow();
+    renderSummary(s, now);
+    renderCards(s);
+    const shell = $("shell");
+    const href = s.links && safeHref(s.links.zellij);
+    if (href && /^https?:/i.test(href)) {
+      shell.href = href;
+      shell.hidden = false;
+    } else {
+      shell.hidden = true;
+    }
+  } catch (e) {
+    const age = lastStatus ? ` Showing what it said ${ago((Date.now() - lastAt) / 1000)}.` : "";
+    banner(`Status unavailable (${e.message}).${age}`);
+    if (!lastStatus) $("verdict-text").textContent = "No status";
+  } finally {
+    polling = false;
+    updateAges();
+  }
+  if (!toolsLoaded) loadTools();
+}
+
+// -- events ---------------------------------------------------------------------------------------------------
+
+function cardFor(target) {
+  const art = target.closest("article.card");
+  if (!art) return null;
+  const hit = cardCache.get(art.dataset.id);
+  if (!hit) return null;
+  const sec = target.closest(".section[data-host]");
+  const hosts = (hit.card.sections || []).map((s) => s.host).filter(Boolean);
+  const host = sec && sec.dataset.host && hosts.length > 1 ? [sec.dataset.host] : hosts;
+  return { card: hit.card, hosts: host };
+}
+
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("button.action");
+  if (button) {
+    e.preventDefault();
+    let a;
+    try {
+      a = JSON.parse(button.dataset.action);
+    } catch {
+      return;
+    }
+    runAction(a);
+    return;
+  }
+  if (e.target.closest("a, summary, button, input, select, label")) return;    // its own job
+  const hit = cardFor(e.target);
+  if (hit && hit.hosts.length) openDetail(hit.card, hit.hosts);
+});
+
+document.addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches && e.target.matches("article.card")) {
+    e.preventDefault();
+    const hit = cardFor(e.target);
+    if (hit && hit.hosts.length) openDetail(hit.card, hit.hosts);
+  }
+});
+
+$("panel-close").addEventListener("click", closePanel);
+$("panel").addEventListener("close", () => {
+  if (panelAbort) panelAbort.abort();
+  panelAbort = null;
+});
+$("panel").addEventListener("click", (e) => {
+  if (e.target === $("panel")) closePanel();    // a tap on the backdrop
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") poll();
+});
+
+poll();
+setInterval(poll, POLL_MS);
+setInterval(updateAges, 30000);

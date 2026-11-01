@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- housekeepd's page (design section 5). No inline script or style: the CSP allows only /static files. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="referrer" content="no-referrer">
+<title>Housekeeping</title>
+<link rel="stylesheet" href="/static/style.css">
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header class="top">
+  <span class="brand">housekeeping</span>
+  <span id="fresh" class="fresh"></span>
+  <a id="shell" class="shell" target="_blank" rel="noopener noreferrer" hidden>Shell</a>
+</header>
+<main>
+  <p id="banner" class="banner" role="alert" hidden></p>
+  <section class="summary" aria-live="polite">
+    <h1 id="verdict" class="verdict"><span class="dot"></span><span id="verdict-text">Loading…</span></h1>
+    <ul id="need" class="flist"></ul>
+    <ul id="notes" class="flist notes"></ul>
+  </section>
+  <section id="cards" class="cards" aria-label="Cards"></section>
+  <section class="tools">
+    <h2>Tools</h2>
+    <div id="tools"><p class="dim">Loading…</p></div>
+  </section>
+</main>
+<dialog id="panel" class="panel" aria-labelledby="panel-title">
+  <div class="panel-head">
+    <h2 id="panel-title"></h2>
+    <button id="panel-close" class="close" type="button" aria-label="Close">Close</button>
+  </div>
+  <div id="panel-body" class="panel-body"></div>
+</dialog>
+<noscript><p class="banner">This page needs JavaScript.</p></noscript>
+</body>
+</html>
