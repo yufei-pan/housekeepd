@@ -59,29 +59,45 @@ def test_hosts_in_hosts_toml_all_have_a_line():
 
 # -- disks -----------------------------------------------------------------------------------------
 
-MOUNTS = """\
-/dev/sda1 / ext4 rw,relatime 0 0
-/dev/sda2 /boot ext4 rw 0 0
-proc /proc proc rw 0 0
-tmpfs /run tmpfs rw 0 0
-/dev/loop0 /snap/core squashfs ro 0 0
-srv:/x /srv/nfs nfs4 rw 0 0
-//nas/x /srv/smb cifs rw 0 0
-mergerfs /srv/pool fuse.mergerfs rw 0 0
-/dev/sdb1 /srv/pool_data/a1 f2fs rw 0 0
-/dev/sdc1 /srv/pool_parity/p1 ext4 rw 0 0
-/dev/sdd1 /srv/parity/p1 xfs rw 0 0
-mergerfs /srv/storage fuse.mergerfs rw 0 0
-/dev/sde1 /srv/rodata ext4 ro,relatime 0 0
-/dev/sda1 /var/lib/bindmount ext4 rw 0 0
-/dev/sdf1 /srv/with\\040space ext4 rw 0 0
-cgroup2 /sys/fs/cgroup cgroup2 rw 0 0
-"""
+def mountinfo(rows):
+    """mountinfo text from (source, target, fstype, options, major:minor, root) rows."""
+    lines = []
+    for i, (source, target, fstype, opts, dev, root) in enumerate(rows):
+        lines.append("%d 1 %s %s %s %s - %s %s %s" % (i + 10, dev, root.replace(" ", "\\040"), target.replace(" ", "\\040"),
+                                                  opts, fstype, source.replace(" ", "\\040"), opts))
+    return "\n".join(lines) + "\n"
+
+
+MOUNTS = mountinfo([
+    ("/dev/sda1", "/", "ext4", "rw,relatime", "8:1", "/"),
+    ("/dev/sda2", "/boot", "ext4", "rw", "8:2", "/"),
+    ("proc", "/proc", "proc", "rw", "0:5", "/"),
+    ("tmpfs", "/run", "tmpfs", "rw", "0:6", "/"),
+    ("/dev/loop0", "/snap/core", "squashfs", "ro", "7:0", "/"),
+    ("srv:/x", "/srv/nfs", "nfs4", "rw", "0:30", "/"),
+    ("//nas/x", "/srv/smb", "cifs", "rw", "0:31", "/"),
+    ("mergerfs", "/srv/pool", "fuse.mergerfs", "rw", "0:40", "/"),
+    ("/dev/sdb1", "/srv/pool_data/a1", "f2fs", "rw", "8:17", "/"),
+    ("/dev/sdc1", "/srv/pool_parity/p1", "ext4", "rw", "8:33", "/"),
+    ("/dev/sdd1", "/srv/parity/p1", "xfs", "rw", "8:49", "/"),
+    ("mergerfs", "/srv/storage", "fuse.mergerfs", "rw", "0:41", "/"),
+    ("/dev/sde1", "/srv/rodata", "ext4", "ro,relatime", "8:65", "/"),
+    ("/dev/sda1", "/var/lib/bindmount", "ext4", "rw", "8:1", "/var/lib/x"),
+    ("/dev/sdf1", "/srv/with space", "ext4", "rw", "8:81", "/"),
+    ("cgroup2", "/sys/fs/cgroup", "cgroup2", "rw", "0:27", "/"),
+    ("/dev/nvme0n1p1", "/tmp", "ext4", "rw", "259:1", "/tmp"),
+    ("/dev/nvme0n1p1", "/srv/fast", "ext4", "rw", "259:1", "/"),
+    ("/dev/nvme0n1p1", "/root", "ext4", "rw", "259:1", "/root"),
+    ("/dev/fuse", "/etc/pve", "fuse", "rw", "0:50", "/"),
+    ("/dev/fuse", "/srv/other-fuse", "fuse", "rw", "0:51", "/"),
+])
 
 
 def test_disk_targets_skip_virtual_readonly_and_pool():
     targets = host.disk_targets(host.read_mounts(MOUNTS))
-    assert targets == ["/", "/boot", "/srv/storage", "/srv/with space"]
+    # fast is named by the mount of its whole tree, not /tmp; a bind of /var/lib/x is not a second disk;
+    # two fuse filesystems are never merged
+    assert targets == ["/", "/boot", "/etc/pve", "/srv/storage", "/srv/fast", "/srv/other-fuse", "/srv/with space"]
 
 
 def test_pool_paths_are_never_statted():
@@ -89,11 +105,11 @@ def test_pool_paths_are_never_statted():
 
     def statvfs(path):
         stat_calls.append(path)
-        return (100, 50)    # total, free
+        return (50, 50)    # used, available
 
     usage = host.collect_disks(host.read_mounts(MOUNTS), statvfs)
     assert not [p for p in stat_calls if "pool" in p or "parity" in p]
-    assert set(usage) == {"/", "/boot", "/srv/storage", "/srv/with space"}
+    assert set(usage) == {"/", "/boot", "/etc/pve", "/srv/storage", "/srv/fast", "/srv/other-fuse", "/srv/with space"}
     assert usage["/"] == (50, 100)    # used, total
 
 
@@ -104,6 +120,25 @@ def test_disk_levels():
     assert ("warn", "disk:/ok") not in keys(f) and ("fail", "disk:/ok") not in keys(f)
     text = {fi.key: fi.text for fi in f.findings}
     assert text["disk:/"] == "/ at 96% (4 B free)"
+
+
+def test_disk_percent_counts_like_df(monkeypatch):
+    class St:    # an ext4 root: 1000 blocks, 100 free, only 50 of them for non-root users
+        f_blocks, f_bfree, f_bavail, f_frsize = 1000, 100, 50, 1
+
+    class Over(St):
+        f_blocks, f_bfree, f_bavail, f_frsize = 1000, 60, 40, 1
+
+    monkeypatch.setattr(host.os, "statvfs", lambda path: St)
+    usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
+                               host.real_statvfs(host.Path("/")))
+    assert usage == {"/": (900, 950)}    # df: 900 / (900 + 50) = 94.7 %
+    f = host.judge_disks(usage)
+    assert [(x.level, x.text) for x in f.findings] == [("warn", "/ at 94% (50 B free)")]
+    monkeypatch.setattr(host.os, "statvfs", lambda path: Over)
+    usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
+                               host.real_statvfs(host.Path("/")))
+    assert usage == {"/": (940, 980)} and keys(host.judge_disks(usage)) == [("fail", "disk:/")]    # 95.9 %
 
 
 def test_disk_free_text():
@@ -131,6 +166,14 @@ def test_nvme_wear_and_media_errors_warn():
     f = host.judge_nvme([nvme("nvme1", critical_warning=0, percent_used=90, media_errors=3),
                          nvme("nvme2", critical_warning=0, percent_used=89, media_errors=0), nvme("nvme3")])
     assert keys(f) == [("warn", "nvme-wear:nvme1"), ("warn", "nvme-media:nvme1")]
+
+
+def test_nvme_garbage_values_are_unknown_not_a_crash():
+    bad = [nvme("nvme0", critical_warning=None, percent_used=1), nvme("nvme1", percent_used="x"),
+           nvme("nvme2", media_errors=[1]), nvme("nvme3", critical_warning=True), {"ctrl": "nvme4", "smart": []},
+           {"ctrl": "nvme5", "smart": None}, nvme("nvme6")]
+    assert host.judge_nvme(bad).findings == []
+    assert host.nvme_summary(bad + [nvme("nvme7", critical_warning=0)]) == "ok (1) · 7 unknown"
 
 
 def test_read_nvme_json_via_run_cmd(tmp_path):
@@ -208,10 +251,29 @@ def test_activating_core_service_is_not_failed():
 
 
 def test_stopped_core_service_is_fail():
-    st = {"llm.service": ("loaded", "inactive"), "sshd.service": ("loaded", "active"), "gone.service": ("not-found", "inactive")}
-    r = host.judge_units("gpu1", [], st, ["llm.service", "sshd.service", "gone.service"])
+    st = {"llm.service": ("loaded", "inactive"), "sshd.service": ("loaded", "active")}
+    r = host.judge_units("gpu1", [], st, ["llm.service", "sshd.service"])
     assert keys(r) == [("fail", "core:llm.service")]
     assert r.findings[0].text == "llm.service is not running"
+
+
+def test_core_unit_not_found_is_a_warn_about_hosts_txt():
+    r = host.judge_units("gpu1", [], {"gone.service": ("not-found", "inactive")}, ["gone.service"])
+    assert keys(r) == [("warn", "core:gone.service")]
+    assert r.findings[0].text == "gone.service not found on this host (check hosts.txt)"
+
+
+def test_core_unit_in_auto_restart_is_fail():
+    st = {"llm.service": host.State("loaded", "activating", "auto-restart", "enabled", "llm.service"),
+          "frps.service": host.State("loaded", "activating", "start", "enabled", "frps.service")}
+    r = host.judge_units("gpu1", [], st, ["llm.service", "frps.service"])
+    assert keys(r) == [("fail", "core:llm.service")] and r.findings[0].text == "llm.service keeps restarting"
+
+
+def test_failed_core_unit_matches_through_its_alias():
+    st = {"sshd.service": host.State("loaded", "failed", "failed", "enabled", "ssh.service")}
+    r = host.judge_units("vps", ["ssh.service"], st, ["sshd.service"])
+    assert keys(r) == [("fail", "unit:ssh.service")]
 
 
 def test_a_failed_core_unit_is_reported_once():
@@ -220,14 +282,25 @@ def test_a_failed_core_unit_is_reported_once():
     assert keys(r) == [("fail", "unit:llm.service")]
 
 
+TS_INACTIVE = host.State("loaded", "inactive", "dead", "enabled")
+
+
+def test_tailscaled_installed_but_disabled_is_left_alone():
+    for enabled in ("disabled", "static", "masked", ""):
+        off = host.State("loaded", "inactive", "dead", enabled)
+        assert host.judge_units("router", [], {"tailscaled.service": off}, []).findings == []
+    on = host.State("loaded", "inactive", "dead", "enabled-runtime")
+    assert keys(host.judge_units("router", [], {"tailscaled.service": on}, [])) == [("fail", "tailscaled")]
+
+
 def test_tailscaled_down_is_fail_and_absent_is_fine():
-    down = host.judge_units("vps", [], {"tailscaled.service": ("loaded", "inactive")}, [])
+    down = host.judge_units("vps", [], {"tailscaled.service": TS_INACTIVE}, [])
     assert keys(down) == [("fail", "tailscaled")] and down.findings[0].text == "tailscaled is inactive"
-    r = host.judge_units("vps", ["tailscaled.service"], {"tailscaled.service": ("loaded", "failed")}, [])
+    r = host.judge_units("vps", ["tailscaled.service"], {"tailscaled.service": host.State("loaded", "failed", "failed", "enabled")}, [])
     assert keys(r) == [("fail", "tailscaled")]    # once, with the button
     assert r.actions[0].args == {"host": "vps", "unit": "tailscaled.service"} and r.actions[0].for_key == "tailscaled"
     for ok in ("active", "activating", "reloading"):
-        assert host.judge_units("vps", [], {"tailscaled.service": ("loaded", ok)}, []).findings == []
+        assert host.judge_units("vps", [], {"tailscaled.service": host.State("loaded", ok, "", "enabled")}, []).findings == []
     assert host.judge_units("router", [], {"tailscaled.service": ("not-found", "inactive")}, []).findings == []
     assert host.judge_units("router", [], {}, []).findings == []
 
@@ -248,10 +321,11 @@ def test_nextcloud_container_ignored_while_update_runs():
 def test_parse_show_pairs_by_order_so_aliases_match():
     text = "Id=ssh.service\nLoadState=loaded\nActiveState=active\n\nId=nope.service\nLoadState=not-found\nActiveState=inactive\n"
     st = host.parse_show(text, ["sshd.service", "nope.service"])
-    assert st == {"sshd.service": ("loaded", "active"), "nope.service": ("not-found", "inactive")}
+    assert st["sshd.service"] == host.State("loaded", "active", "", "", "ssh.service")
+    assert st["nope.service"].load == "not-found" and st["nope.service"].active == "inactive"
     # a count mismatch falls back to the Id
     st = host.parse_show("Id=a.service\nLoadState=loaded\nActiveState=active\n", ["a.service", "b.service"])
-    assert st == {"a.service": ("loaded", "active")}
+    assert list(st) == ["a.service"] and st["a.service"].active == "active"
 
 
 def test_parse_failed():
@@ -265,10 +339,19 @@ def test_collect_units_makes_one_show_call(tmp_path):
     run = fake_run({("systemctl", "list-units"): (0, "x.service loaded failed failed X\n", ""),
                     ("systemctl", "show"): (0, show, "")}, calls)
     failed, st = host.collect_units(["a.service"], run)
-    assert failed == ["x.service"] and st["tailscaled.service"] == ("loaded", "active")
+    assert failed == ["x.service"] and st["tailscaled.service"].active == "active"
     shows = [c for c in calls if c[:2] == ["systemctl", "show"]]
-    assert len(shows) == 1 and shows[0][:4] == ["systemctl", "show", "-p", "Id,LoadState,ActiveState"]
+    assert len(shows) == 1 and shows[0][:4] == ["systemctl", "show", "-p", "Id,LoadState,ActiveState,SubState,UnitFileState"]
     assert shows[0][4:] == ["a.service", "tailscaled.service", "update.service"]
+
+
+def test_container_only_a_real_answer_counts():
+    def one(rc, out="", err=""):
+        return host.collect_containers(["c"], fake_run({("docker",): (rc, out, err)}))["c"]
+    assert one(0, "true\n") is True and one(0, "false\n") is False
+    assert one(1, "", "Error response from daemon: No such object: c") is False
+    assert one(1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock") is None
+    assert one(126) is None and one(124) is None and one(127) is None
 
 
 # -- cpu, net, processes -----------------------------------------------------------------------------
@@ -300,6 +383,17 @@ def test_cpu_and_net_rates_from_two_snapshots(tmp_path):
     rates = host.net_rates(s1, s2, 2.0, tmp_path)
     assert rates["eth0"] == (1000.0, 500.0)
     assert host.net_totals(rates, tmp_path) == (1000.0, 500.0)    # lo, veth, docker and br- are skipped
+
+
+def test_tunnels_are_not_summed(tmp_path):
+    for name in ("eth0", "tailscale0", "wg0", "tun1"):
+        write(tmp_path / "sys/class/net" / name / "statistics/rx_bytes", "10\n")
+        write(tmp_path / "sys/class/net" / name / "statistics/tx_bytes", "10\n")
+    s1 = host.net_snapshot(tmp_path)
+    for name in ("eth0", "tailscale0", "wg0", "tun1"):
+        write(tmp_path / "sys/class/net" / name / "statistics/rx_bytes", "110\n")
+    rates = host.net_rates(s1, host.net_snapshot(tmp_path), 1.0, tmp_path)
+    assert host.net_totals(rates, tmp_path) == (100.0, 0.0)
 
 
 def test_bridge_with_ports_is_not_summed_twice(tmp_path):
@@ -355,7 +449,9 @@ def build_root(tmp_path):
     write(tmp_path / "proc/loadavg", "1.50 1.00 0.50 1/100 1234\n")
     write(tmp_path / "proc/cpuinfo", "model name\t: Test CPU\ncpu MHz\t\t: 3100.0\n")
     (tmp_path / "boot").mkdir()
-    write(tmp_path / "proc/self/mounts", "/dev/sda1 / ext4 rw 0 0\n/dev/sda2 /boot ext4 rw 0 0\nmergerfs /srv/pool fuse.mergerfs rw 0 0\n")
+    write(tmp_path / "proc/self/mountinfo", mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+                                                       ("/dev/sda2", "/boot", "ext4", "rw", "8:2", "/"),
+                                                       ("mergerfs", "/srv/pool", "fuse.mergerfs", "rw", "0:40", "/")]))
     proc(tmp_path, 7, "worker", 100, 5000)
     write(tmp_path / "sys/class/net/eth0/statistics/rx_bytes", "1000\n")
     write(tmp_path / "sys/class/net/eth0/statistics/tx_bytes", "1000\n")
@@ -419,6 +515,45 @@ def test_main_detail_has_the_tables(tmp_path, monkeypatch):
     for word in ("Filesystems", "NVMe", "SATA/SAS SSD", "HDDs: watched by smartd", "Interfaces", "Top processes", "Failed units"):
         assert word in text, word
     assert "| eth0 |" in text and "veth9" not in text and "| lo |" not in text
+
+
+def test_main_samples_before_it_runs_any_command(tmp_path, monkeypatch):
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    events = []
+    real_cpu = host.cpu_times
+    monkeypatch.setattr(host, "cpu_times", lambda r: (events.append("cpu"), real_cpu(r))[1])
+    inner = fake_run(RUN_TABLE)
+
+    def run(argv, timeout=10):
+        events.append("cmd")
+        return inner(argv, timeout)
+    host.main([], root=root, run=run, interval=0, out=io.StringIO())
+    assert events[:2] == ["cpu", "cpu"] and "cmd" in events[2:]
+
+
+def test_unchecked_devices_are_not_counted_as_ok():
+    assert host.ssd_summary({"a": "ok", "b": "ok", "c": None, "d": "standby"}) == "ok (2) · 2 unknown"
+    assert host.ssd_summary({"a": "fail", "b": "ok"}) == "a failing"
+    assert host.ssd_summary({"a": "ok"}) == "ok (1)"
+
+
+def test_no_interfaces_table_when_only_plumbing_is_up(tmp_path, monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    write(tmp_path / "sys/class/net/lo/statistics/rx_bytes", "1\n")
+    write(tmp_path / "sys/class/net/lo/statistics/tx_bytes", "1\n")
+    out = io.StringIO()
+    host.main(["--detail"], root=tmp_path, run=fake_run(), interval=0, out=out)
+    assert "Interfaces" not in out.getvalue()
+
+
+def test_docker_silence_is_said_in_the_detail_view(tmp_path, monkeypatch):
+    monkeypatch.setenv("HK_HOST", "web1")
+    out = io.StringIO()
+    host.main(["--detail"], root=tmp_path, run=fake_run({("docker",): (1, "", "Cannot connect to the Docker daemon")}),
+              interval=0, out=out)
+    assert "Docker did not answer for: nextcloud-aio-nextcloud" in out.getvalue()
+    assert "container:" not in out.getvalue()
 
 
 def test_main_survives_an_empty_root(tmp_path, monkeypatch):
