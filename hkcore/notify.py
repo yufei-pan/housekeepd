@@ -1,0 +1,194 @@
+"""The notifier: ntfy pushes with a rate limit, a daily cap and retries, and the daily digest.
+
+`queue` only writes a row (the engine calls it under its lock). `pump` and `maybe_digest` do the HTTP, on
+the daemon's own threads, and never touch the engine. Everything that must survive a restart (the queue, the
+retry times, the day of the last digest) lives in the Store."""
+import base64
+import datetime
+import threading
+import time
+import urllib.error
+import urllib.request
+from zoneinfo import ZoneInfo
+
+WINDOW_S = 600
+WINDOW_MAX = 4
+DAILY_CAP = 100
+RETRY_DELAYS = (60, 120, 240, 480, 960)
+BODY_MAX = 4000    # bytes
+TITLE_MAX = 250
+PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3, "summary": 3}
+REFUSED = (401, 403, 429)
+RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
+
+
+class PushError(Exception):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
+def _row(push_id, kind, title, body, priority):
+    """The fields _attempt reads, for a push row this module just inserted."""
+    return {"id": push_id, "kind": kind, "title": title, "body": body, "priority": priority, "attempts": 0,
+            "error": None}
+
+
+def _oneline(text):
+    return " ".join(str(text).split())
+
+
+def _header(text):
+    """A header-safe value: one line, and RFC 2047 encoded when it is not plain ASCII (ntfy decodes it)."""
+    text = _oneline(text)
+    if text.isascii():
+        return text
+    return "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
+
+
+def _cut_bytes(text, limit):
+    return text.encode()[:limit].decode(errors="ignore")
+
+
+def send_ntfy(url, title, body, priority, click, timeout=10):
+    headers = {"Title": _header(_oneline(title)[:TITLE_MAX]), "Priority": str(int(priority)),
+               "Content-Type": "text/plain; charset=utf-8"}
+    if click:
+        headers["Click"] = _header(click)
+    request = urllib.request.Request(url, data=_cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as r:
+            r.read()
+    except urllib.error.HTTPError as e:
+        raise PushError("ntfy answered %d" % e.code, e.code)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        raise PushError("ntfy unreachable: %s" % e, None)
+
+
+def next_digest(now, at, tz):
+    """The next local time `at` strictly after `now` (a timestamp), as a timestamp."""
+    zone = ZoneInfo(tz)
+    day = datetime.datetime.fromtimestamp(now, zone).date()
+    while True:
+        t = datetime.datetime.combine(day, at.replace(tzinfo=None), tzinfo=zone).timestamp()
+        if t > now:
+            return t
+        day += datetime.timedelta(days=1)
+
+
+def digest_text(status, pushes_24h, events_24h, page_url):
+    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes, the 24 h
+    numbers and the page link; cut at a line when over BODY_MAX bytes."""
+    rank = {"fail": 0, "warn": 1, "note": 2}
+    rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
+    lines = [_oneline("%s %s: %s" % (f["level"], f["host"], f["text"]))[:300] for f in rows]
+    footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
+        pushes_24h.get("sent", 0), pushes_24h.get("resolved", 0), pushes_24h.get("held", 0),
+        pushes_24h.get("failed", 0)), "Events in the last 24 h: %d" % events_24h]
+    if page_url:
+        footer.append(page_url)
+
+    def build(n):
+        more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
+        return "\n".join(lines[:n] + more + footer)
+
+    n = len(lines)
+    while n > 0 and len(build(n).encode()) > BODY_MAX:
+        n -= 1
+    return "housekeepd: " + status["verdict"]["text"], build(n)
+
+
+class Notifier:
+    def __init__(self, store, config, *, clock=time.time, send=send_ntfy):
+        self.store, self.config, self.clock, self.send = store, config, clock, send
+        self.zone = ZoneInfo(config.timezone)
+        self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
+
+    def queue(self, kind, title, body, priority):
+        return self.store.queue_push(kind, title, body, priority, self.clock())
+
+    # -- sending -------------------------------------------------------------------------------------
+
+    def _midnight(self, now):
+        day = datetime.datetime.fromtimestamp(now, self.zone).date()
+        return datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
+
+    def _attempt(self, p, now):
+        """One send of push row `p`. Returns True when it went out; False when it was not sent (refused,
+        failed, waiting for a retry) with the row updated; None when ntfy could not be reached at all."""
+        try:
+            self.send(self.config.ntfy_url, p["title"], p["body"], p["priority"], self.config.page_url)
+        except PushError as e:
+            if e.status in REFUSED:
+                self.store.update_push(p["id"], status="refused", error=str(e))
+            elif p["attempts"] < len(RETRY_DELAYS):
+                self.store.update_push(p["id"], attempts=p["attempts"] + 1, error=str(e),
+                                       next_try=now + RETRY_DELAYS[p["attempts"]])
+            else:
+                self.store.update_push(p["id"], status="failed", error=str(e))
+            return None if e.status is None else False
+        self.store.update_push(p["id"], status="sent", sent=now, error=None)
+        return True
+
+    def pump(self, now):
+        with self._lock:
+            due = self.store.due_pushes(now)
+            if not due:
+                return
+            if not self.config.ntfy_url:
+                for p in due:
+                    self.store.update_push(p["id"], status="disabled")
+                return
+            sent_today = self.store.sent_since(self._midnight(now))
+            in_window = self.store.sent_since(now - WINDOW_S)
+
+            waiting = [p for p in due if p["kind"] != "digest" and p["error"] == RATE_LIMITED]
+            if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
+                titles = "\n".join(_oneline(p["title"]) for p in waiting)
+                summary = self.store.queue_push("summary", "housekeepd: %d more alerts" % len(waiting), titles,
+                                                PRIORITY["summary"], now)
+                for p in waiting:
+                    self.store.update_push(p["id"], status="merged")
+                due = [_row(summary, "summary", "housekeepd: %d more alerts" % len(waiting), titles,
+                            PRIORITY["summary"])] + [p for p in due if p not in waiting]
+            for p in due:
+                if sent_today >= DAILY_CAP:
+                    self.store.update_push(p["id"], status="held")
+                    continue
+                if p["kind"] != "digest" and in_window >= WINDOW_MAX:
+                    if p["error"] != RATE_LIMITED:
+                        self.store.update_push(p["id"], error=RATE_LIMITED)
+                    continue
+                result = self._attempt(p, now)
+                if result:
+                    sent_today += 1
+                    in_window += 1
+                elif result is None:
+                    break    # ntfy is unreachable: the rest wait for their own turn instead of each timing out
+
+    # -- the digest ----------------------------------------------------------------------------------
+
+    def maybe_digest(self, now, status):
+        """Sends today's digest when it is past `digest_at` local time and none went out today. True when
+        one was made (sent, or recorded as held/disabled)."""
+        with self._lock:
+            local = datetime.datetime.fromtimestamp(now, self.zone)
+            today = local.date().isoformat()
+            at = datetime.datetime.combine(local.date(), self.config.digest_at.replace(tzinfo=None), tzinfo=self.zone)
+            if self.store.meta_get("digest_day") == today or now < at.timestamp():
+                return False
+            self.store.meta_set("digest_day", today)    # before sending: a crash never sends it twice
+            counts = self.store.push_counts(now - 86400)
+            kinds = self.store.push_kinds(now - 86400)
+            title, body = digest_text(
+                status, {"sent": sum(kinds.values()), "resolved": kinds.get("resolved", 0),
+                         "held": counts.get("held", 0), "failed": counts.get("failed", 0)},
+                len(self.store.events(now - 86400)), self.config.page_url)
+            pid = self.store.queue_push("digest", title, body, PRIORITY["digest"], now)
+            if not self.config.ntfy_url:
+                self.store.update_push(pid, status="disabled")
+            elif self.store.sent_since(self._midnight(now)) >= DAILY_CAP:
+                self.store.update_push(pid, status="held")
+            else:
+                self._attempt(_row(pid, "digest", title, body, PRIORITY["digest"]), now)
+            return True

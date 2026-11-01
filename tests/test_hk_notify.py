@@ -1,0 +1,320 @@
+import base64
+import datetime
+from email.header import decode_header, make_header
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from hk_testlib import FakeNtfy
+from hkcore import engine, notify
+from hkcore.config import Config
+from hkcore.notify import (BODY_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
+                           digest_text, next_digest, send_ntfy)
+from hkcore.store import Store
+
+T = 1793520000.0    # 2026-11-01 08:00 UTC
+VPS = ZoneInfo("America/Los_Angeles")
+PAGE = "https://page/"
+
+
+def ts(text):
+    return datetime.datetime.fromisoformat(text).timestamp()
+
+
+def iso(t, zone=VPS):
+    return datetime.datetime.fromtimestamp(t, zone).isoformat()
+
+
+def decoded(value):
+    return str(make_header(decode_header(value)))
+
+
+@pytest.fixture
+def ntfy():
+    server = FakeNtfy().start()
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "h.sqlite")
+    yield s
+    s.close()
+
+
+def make(store, ntfy, tz="UTC", url=True, **kw):
+    cfg = Config(ntfy_url=ntfy.url if url else "", page_url=PAGE, timezone=tz)
+    return Notifier(store, cfg, **kw)
+
+
+def statuses_of(store):
+    return [r["status"] for r in store._dicts("SELECT status FROM pushes ORDER BY id")]
+
+
+STATUS = {"verdict": {"text": "1 thing needs you · 2 notes", "need_you": 1, "notes": 2},
+          "findings": [
+              {"tool": "updates", "host": "gpu1", "key": "k1", "level": "warn",
+               "text": "daily update failed at agent-runner (ops)"},
+              {"tool": "reboot", "host": "hub", "key": "k2", "level": "note", "text": "reboot pending (kernel 7.0)"},
+              {"tool": "x", "host": "vps", "key": "k3", "level": "note", "text": "something\nelse"}]}
+GOOD = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "findings": []}
+
+
+# -- send_ntfy ---------------------------------------------------------------------------------------
+
+def test_send_ntfy_headers_and_no_token(ntfy):
+    send_ntfy(ntfy.url, "vps: frps.service failed", "body", 4, "https://page/")
+    path, headers, body = ntfy.posts[0]
+    assert path == "/hk-topic" and body == "body"
+    assert headers["Title"] == "vps: frps.service failed" and headers["Priority"] == "4"
+    assert headers["Click"] == "https://page/" and "Authorization" not in headers
+    assert headers["Content-Type"] == "text/plain; charset=utf-8"
+
+
+def test_send_ntfy_header_safe_title_and_cut_body(ntfy):
+    send_ntfy(ntfy.url, "a\r\nb" + "x" * 400 + "·", "é" * 3000, 3, "")
+    _, headers, body = ntfy.posts[0]
+    assert "Click" not in headers and "\n" not in headers["Title"]
+    title = decoded(headers["Title"])
+    assert title.startswith("a b") and len(title) <= 250
+    assert len(body.encode()) <= BODY_MAX and set(body) == {"é"}
+    send_ntfy(ntfy.url, "digest · 1 thing", "b", 3, "")
+    assert decoded(ntfy.posts[1][1]["Title"]) == "digest · 1 thing"
+
+
+def test_send_ntfy_errors(ntfy):
+    ntfy.statuses = [403, 500]
+    with pytest.raises(PushError) as e:
+        send_ntfy(ntfy.url, "t", "b", 3, "")
+    assert e.value.status == 403
+    with pytest.raises(PushError) as e:
+        send_ntfy(ntfy.url, "t", "b", 3, "")
+    assert e.value.status == 500
+    ntfy.stop()
+    with pytest.raises(PushError) as e:
+        send_ntfy(ntfy.url, "t", "b", 3, "", timeout=2)
+    assert e.value.status is None
+
+
+# -- the queue, window, cap, retries ---------------------------------------------------------------------
+
+def test_no_ntfy_url_records_disabled(ntfy, store):
+    n = make(store, ntfy, url=False, clock=lambda: T)
+    n.queue("fail", "vps: down", "b", 4)
+    n.pump(T)
+    assert statuses_of(store) == ["disabled"] and ntfy.posts == []
+    assert n.maybe_digest(T, GOOD) is True and ntfy.posts == []
+    assert statuses_of(store) == ["disabled", "disabled"]
+
+
+def test_queue_only_enqueues(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    pid = n.queue("fail", "vps: down", "b", 4)
+    assert statuses_of(store) == ["queued"] and ntfy.posts == []
+    assert store.due_pushes(T)[0]["id"] == pid
+
+
+def test_window_sends_four_then_one_summary(ntfy, store):
+    n = make(store, ntfy)
+    for i in range(7):
+        store.queue_push("fail", "host%d: down" % i, "b%d" % i, 4, T)
+    n.pump(T)
+    assert len(ntfy.posts) == WINDOW_MAX == 4
+    n.pump(T + 300)
+    assert len(ntfy.posts) == 4
+    n.pump(T + WINDOW_S + 1)
+    assert len(ntfy.posts) == 5
+    _, headers, body = ntfy.posts[4]
+    assert headers["Title"] == "housekeepd: 3 more alerts" and headers["Priority"] == "3"
+    assert body.splitlines() == ["host4: down", "host5: down", "host6: down"]
+    assert statuses_of(store) == ["sent"] * 4 + ["merged"] * 3 + ["sent"]
+    n.pump(T + 2 * WINDOW_S + 5)
+    assert len(ntfy.posts) == 5
+
+
+def test_single_waiting_push_is_sent_as_itself(ntfy, store):
+    n = make(store, ntfy)
+    for i in range(5):
+        store.queue_push("fail", "host%d: down" % i, "b", 4, T)
+    n.pump(T)
+    n.pump(T + WINDOW_S + 1)
+    assert [p[1]["Title"] for p in ntfy.posts][4] == "host4: down"
+
+
+def test_new_push_after_window_is_sent_at_once(ntfy, store):
+    n = make(store, ntfy)
+    for i in range(4):
+        store.queue_push("fail", "a%d" % i, "b", 4, T)
+    n.pump(T)
+    store.queue_push("fail", "late", "b", 4, T + 700)
+    n.pump(T + 700)
+    assert ntfy.posts[4][1]["Title"] == "late"
+
+
+def test_daily_cap_holds_the_rest(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 3)
+    n = make(store, ntfy)
+    for i in range(5):
+        store.queue_push("fail", "h%d" % i, "b", 4, T)
+    n.pump(T)
+    assert len(ntfy.posts) == 3 and statuses_of(store) == ["sent"] * 3 + ["held"] * 2
+    store.queue_push("fail", "later", "b", 4, T + 2000)
+    n.pump(T + 2000)
+    assert len(ntfy.posts) == 3 and statuses_of(store)[-1] == "held"
+    store.queue_push("fail", "next day", "b", 4, T + 86400)
+    n.pump(T + 86400)
+    assert len(ntfy.posts) == 4
+
+
+def test_refused_is_not_retried_and_errors_are(ntfy, store):
+    n = make(store, ntfy)
+    ntfy.statuses = [403]
+    pid = store.queue_push("fail", "a", "b", 4, T)
+    n.pump(T)
+    n.pump(T + 5000)
+    assert len(ntfy.posts) == 1 and statuses_of(store) == ["refused"]
+    ntfy.statuses = [500, 500, 200]
+    store.queue_push("fail", "b", "b", 4, T + 6000)
+    n.pump(T + 6000)
+    assert statuses_of(store)[-1] == "queued" and len(ntfy.posts) == 2
+    n.pump(T + 6059)
+    assert len(ntfy.posts) == 2
+    n.pump(T + 6060)
+    assert len(ntfy.posts) == 3
+    n.pump(T + 6060 + 119)
+    assert len(ntfy.posts) == 3
+    n.pump(T + 6060 + 120)
+    assert len(ntfy.posts) == 4 and statuses_of(store)[-1] == "sent"
+    assert store._dicts("SELECT attempts FROM pushes ORDER BY id")[-1]["attempts"] == 2
+
+
+def test_retries_end_in_failed(ntfy, store):
+    n = make(store, ntfy)
+    ntfy.statuses = [500] * 10
+    store.queue_push("fail", "a", "b", 4, T)
+    t = T
+    n.pump(t)
+    for d in RETRY_DELAYS:
+        assert statuses_of(store) == ["queued"]
+        t += d
+        n.pump(t)
+    assert statuses_of(store) == ["failed"] and len(ntfy.posts) == 1 + len(RETRY_DELAYS)
+    n.pump(t + 10000)
+    assert len(ntfy.posts) == 1 + len(RETRY_DELAYS)
+
+
+def test_unreachable_ntfy_retries(ntfy, store):
+    n = make(store, ntfy)
+    ntfy.stop()
+    store.queue_push("fail", "a", "b", 4, T)
+    store.queue_push("fail", "b", "b", 4, T)
+    n.pump(T)
+    rows = store._dicts("SELECT status, attempts FROM pushes ORDER BY id")
+    assert rows[0] == {"status": "queued", "attempts": 1}
+
+
+def test_priorities_live_in_one_place():
+    assert engine.PRIORITY is PRIORITY and PRIORITY == {"fail": 4, "event": 4, "resolved": 3, "digest": 3,
+                                                        "summary": 3}
+    assert DAILY_CAP == 100 and engine.DAILY_CAP == 100
+
+
+# -- the digest ------------------------------------------------------------------------------------------
+
+def test_next_digest_across_dst():
+    assert iso(next_digest(ts("2026-11-01T07:00:00-07:00"), datetime.time(8), "America/Los_Angeles")) \
+        == "2026-11-01T08:00:00-08:00"
+    assert iso(next_digest(ts("2026-03-08T01:00:00-08:00"), datetime.time(8), "America/Los_Angeles")) \
+        == "2026-03-08T08:00:00-07:00"
+    # strictly after: at 08:00 sharp, the next one is tomorrow's (and a 25 h / 23 h day is handled)
+    assert iso(next_digest(ts("2026-11-01T08:00:00-08:00"), datetime.time(8), "America/Los_Angeles")) \
+        == "2026-11-02T08:00:00-08:00"
+    assert iso(next_digest(ts("2026-03-07T09:00:00-08:00"), datetime.time(8), "America/Los_Angeles")) \
+        == "2026-03-08T08:00:00-07:00"
+
+
+def test_digest_once_per_day_and_catch_up(ntfy, store):
+    n = make(store, ntfy, tz="America/Los_Angeles")
+    assert n.maybe_digest(ts("2026-11-01T07:59:00-08:00"), GOOD) is False
+    assert n.maybe_digest(ts("2026-11-01T08:00:00-08:00"), STATUS) is True
+    assert len(ntfy.posts) == 1
+    _, headers, _ = ntfy.posts[0]
+    assert decoded(headers["Title"]) == "housekeepd: 1 thing needs you · 2 notes"
+    assert headers["Priority"] == "3" and headers["Click"] == PAGE
+    assert n.maybe_digest(ts("2026-11-01T08:30:00-08:00"), STATUS) is False
+    assert n.maybe_digest(ts("2026-11-02T10:00:00-08:00"), STATUS) is True    # daemon was down at 08:00
+    assert len(ntfy.posts) == 2
+
+
+def test_digest_not_sent_twice_across_restart(ntfy, store):
+    make(store, ntfy, tz="America/Los_Angeles").maybe_digest(ts("2026-11-01T08:00:00-08:00"), GOOD)
+    n2 = make(store, ntfy, tz="America/Los_Angeles")
+    assert n2.maybe_digest(ts("2026-11-01T09:00:00-08:00"), GOOD) is False
+    assert len(ntfy.posts) == 1
+
+
+def test_digest_on_dst_days_once(ntfy, store):
+    n = make(store, ntfy, tz="America/Los_Angeles")
+    for day, t in (("2026-11-01", "08:00:00-08:00"), ("2026-03-08", "08:00:00-07:00")):
+        assert n.maybe_digest(ts(day + "T07:59:00" + t[8:]), GOOD) is False
+        assert n.maybe_digest(ts(day + "T" + t), GOOD) is True
+        assert n.maybe_digest(ts(day + "T12:00:00" + t[8:]), GOOD) is False
+
+
+def test_digest_sent_when_all_good(ntfy, store):
+    n = make(store, ntfy)
+    n.maybe_digest(T, GOOD)
+    _, headers, body = ntfy.posts[0]
+    assert headers["Title"] == "housekeepd: All good"
+    assert body.splitlines() == ["Pushed in the last 24 h: 0 (0 resolved), held 0, failed 0",
+                                 "Events in the last 24 h: 0", PAGE]
+
+
+def test_digest_bypasses_window(ntfy, store):
+    n = make(store, ntfy)
+    for i in range(4):
+        store.queue_push("fail", "a%d" % i, "b", 4, T)
+    n.pump(T)
+    assert n.maybe_digest(T + 1, GOOD) is True and len(ntfy.posts) == 5
+
+
+def test_digest_does_not_bypass_the_daily_cap(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 1)
+    n = make(store, ntfy)
+    store.queue_push("fail", "a", "b", 4, T)
+    n.pump(T)
+    assert n.maybe_digest(T + 1, GOOD) is True    # recorded, listed as held, not sent
+    assert len(ntfy.posts) == 1 and statuses_of(store) == ["sent", "held"]
+
+
+def test_digest_counts_agree_with_the_store(ntfy, store):
+    n = make(store, ntfy)
+    a = store.queue_push("resolved", "r", "b", 3, T)
+    store.queue_push("fail", "f", "b", 4, T)
+    store.queue_push("fail", "g", "b", 4, T)
+    n.pump(T)
+    store.update_push(store.queue_push("fail", "h", "b", 4, T), status="held")
+    store.update_push(store.queue_push("fail", "i", "b", 4, T), status="failed")
+    store.add_event(T - 10, "c", "s", "gpu1", "t", "b", False, None)
+    n.maybe_digest(T + 100, GOOD)
+    body = ntfy.posts[-1][2]
+    assert "Pushed in the last 24 h: 3 (1 resolved), held 1, failed 1" in body
+    assert "Events in the last 24 h: 1" in body
+
+
+def test_digest_text_lists_warns_then_notes_and_cuts(ntfy):
+    title, body = digest_text(STATUS, {"sent": 2, "resolved": 1}, 3, "https://page/")
+    assert title == "housekeepd: 1 thing needs you · 2 notes"
+    lines = body.splitlines()
+    assert lines[0] == "warn gpu1: daily update failed at agent-runner (ops)"
+    assert lines[1] == "note hub: reboot pending (kernel 7.0)" and lines[2] == "note vps: something else"
+    assert lines[3:] == ["Pushed in the last 24 h: 2 (1 resolved), held 0, failed 0", "Events in the last 24 h: 3",
+                         "https://page/"]
+    many = dict(STATUS, findings=[{"tool": "t", "host": "h%d" % i, "key": "k%d" % i, "level": "note",
+                                   "text": "x" * 200} for i in range(100)])
+    _, body = digest_text(many, {}, 0, PAGE)
+    assert len(body.encode()) <= BODY_MAX and body.endswith(PAGE)
+    lines = body.splitlines()
+    shown = sum(l.startswith("note ") for l in lines)
+    assert lines[shown] == "... and %d more on the page" % (100 - shown) and 0 < shown < 100

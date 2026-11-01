@@ -21,18 +21,17 @@ import zoneinfo
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, parse
 from hkcore.config import find_host
+from hkcore.notify import DAILY_CAP, PRIORITY
 from hkcore.runner import RunResult, run_tool
 
 GREY_WARN_S = 600
 DEBOUNCE_RUNS = 2
 UNREACHABLE_AFTER_S = 180
 EVENT_KEEP_S = 86400
-PUSH_DAILY_CAP = 100    # the notifier's daily cap, reported by self_stats
 
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
 UNREACHABLE = "hk:unreachable"
-PRIORITY = {"fail": 4, "event": 4, "resolved": 3}
 
 
 def _core_ident(ident):
@@ -529,7 +528,7 @@ class Engine:
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
                            "queued": self.store.push_counts(0).get("queued", 0),
-                           "sent_today": self.store.sent_since(midnight), "daily_cap": PUSH_DAILY_CAP,
+                           "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},
                 "tools": tools,
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items()) if t.error]}
