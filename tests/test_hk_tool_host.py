@@ -215,6 +215,34 @@ def test_read_nvme_json_via_run_cmd(tmp_path):
     assert calls == [["nvme", "smart-log", "/dev/nvme0", "-o", "json"]]
 
 
+def test_nvme_mounts_name_the_filesystem_each_controller_holds():
+    mounts = host.read_mounts(mountinfo([
+        ("/dev/nvme1n1", "/srv/b", "f2fs", "rw", "259:1", "/"), ("/dev/nvme1n1", "/srv/a", "f2fs", "rw", "259:1", "/"),
+        ("/dev/nvme2n1p3", "/var", "ext4", "rw", "259:3", "/"), ("/dev/nvme3n1", "/srv/unmeasured", "xfs", "rw", "259:4", "/"),
+        ("/dev/nvme10n1", "/srv/ten", "f2fs", "rw", "259:5", "/"), ("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+        ("/dev/nvme4n1-fake", "/srv/fake", "f2fs", "rw", "259:6", "/")]))
+    usage = {"/srv/a": (10, 100), "/srv/b": (20, 100), "/var": (5, 50), "/srv/ten": (1, 2), "/srv/fake": (1, 1), "/": (1, 1)}
+    assert host.nvme_mounts(mounts, usage) == {"nvme1": ("/srv/a", 10, 100), "nvme2": ("/var", 5, 50), "nvme10": ("/srv/ten", 1, 2)}
+
+
+def test_nvme_detail_has_power_on_hours_and_the_mount(tmp_path, monkeypatch):
+    """Found in the live check: hwstat's NVMe table had Hours, Mount and Used."""
+    root = build_root(tmp_path)
+    write(root / "proc/self/mountinfo", mountinfo([("/dev/nvme0n1p2", "/boot", "ext4", "rw", "259:2", "/"),
+                                                   ("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]))
+    smart = {"critical_warning": 0, "percent_used": 2, "media_errors": 0, "power_on_hours": 14400}
+    table = {**RUN_TABLE, ("nvme", "smart-log", "/dev/nvme0"): (0, json.dumps(smart), "")}
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(table), interval=0, out=out)
+    section = out.getvalue().split("### NVMe")[1].split("###")[0]
+    assert "| Device | Model | Health | Temp | Wear | Media errors | Power-on hours | Mount | Used |" in section
+    assert re.search(r"\| nvme0 \| NV1 \| ok \| - \| 2% \| 0 \| 14400 \| /boot \| \S+ \w+ of \S+ \w+ \|", section), section
+    bare = io.StringIO()    # no power_on_hours and no NVMe mount: dashes, not a crash
+    host.main(["--detail"], root=build_root(tmp_path / "other"), run=fake_run(RUN_TABLE), interval=0, out=bare)
+    assert re.search(r"\| nvme0 \| NV1 \| ok \| - \| 2% \| 0 \| - \| - \| - \|", bare.getvalue())
+
+
 def sys_block(tmp_path, name, rotational):
     d = tmp_path / "sys/block" / name / "queue"
     d.mkdir(parents=True)

@@ -550,6 +550,16 @@ def judge_disks(usage):
     return j
 
 
+def nvme_mounts(mounts, usage):
+    """{"nvme1": (mount point, used, total)} for the NVMe controllers that hold a mounted, measured filesystem."""
+    out = {}
+    for m in sorted(mounts, key=lambda m: m.target):
+        hit = re.fullmatch(r"/dev/(nvme\d+)n\d+(?:p\d+)?", m.source)
+        if hit and m.target in usage and hit.group(1) not in out:
+            out[hit.group(1)] = (m.target,) + tuple(usage[m.target])
+    return out
+
+
 def nvme_values(smart):
     """(critical_warning, percent_used, media_errors) as ints (a missing key is 0), or None when the log is empty or a
     value is not a number: that controller is then unknown, never a finding."""
@@ -772,10 +782,15 @@ def render_detail(report, d):
         for n in d["nvme"]:
             vals = nvme_values(n.get("smart"))
             health = "unknown" if vals is None else "critical warning" if vals[0] else "ok"
+            hours = (n.get("smart") or {}).get("power_on_hours")
+            mount, used, total = d.get("nvme_mounts", {}).get(n["ctrl"], ("-", None, None))
             rows.append((n["ctrl"], cell(n["model"], 30), health,
                          "%d °C" % round(n["temp"]) if n["temp"] is not None else "-",
-                         "-" if vals is None else "%d%%" % vals[1], "-" if vals is None else vals[2]))
-        report.md("### NVMe\n\n" + table(["Device", "Model", "Health", "Temp", "Wear", "Media errors"], rows))
+                         "-" if vals is None else "%d%%" % vals[1], "-" if vals is None else vals[2],
+                         "%d" % hours if isinstance(hours, (int, float)) and not isinstance(hours, bool) else "-",
+                         cell(mount, 60), "-" if not total else "%s of %s" % (size(used), size(total))))
+        report.md("### NVMe\n\n" + table(["Device", "Model", "Health", "Temp", "Wear", "Media errors", "Power-on hours",
+                                          "Mount", "Used"], rows))
     if d["ssd"]:
         rows = [(dev, {"ok": "ok", "fail": "FAILED", "standby": "standby"}.get(s, "unknown")) for dev, s in sorted(d["ssd"].items())]
         report.md("### SATA/SAS SSD\n\n" + table(["Device", "Health"], rows))
@@ -853,7 +868,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "mem_avail": mem_avail, "mem_cache": meminfo.get("Cached"), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "fstypes": {m.target: m.fstype for m in mounts},
-        "nvme": nvme_devs, "ssd": ssd, "hdds": hdds, "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
+        "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
+        "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
         "failed": failed,
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
