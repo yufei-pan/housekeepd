@@ -1,0 +1,215 @@
+"""bin/housekeepd as a subprocess: a temp config, tiny local tools, a FakeNtfy, the events listener on a free
+loopback port. No real host, nothing leaves this machine."""
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import pytest
+
+from hk_testlib import HK, FakeNtfy, make_tool, unix_request
+from hkcore.store import Store
+
+DAEMON = HK / "bin" / "housekeepd"
+CALM = '#!/bin/sh\nprintf "## Calm\\n\\n\\`\\`\\`status\\nok all fine\\n\\`\\`\\`\\n"\n'
+WORRY = ('#!/bin/sh\nprintf "## Worry\\n\\n\\`\\`\\`status\\nwarn [disk] disk at 91%%\\n\\`\\`\\`\\n'
+         '\\`\\`\\`metrics\\nused_pct 91\\n\\`\\`\\`\\n"\n')
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Daemon:
+    def __init__(self, base, ntfy_url):
+        self.base = base
+        self.port = free_port()
+        self.sock = base / "run" / "web.sock"
+        self.token_file = base / "run" / "cli.token"
+        self.log = base / "daemon.log"
+        tools = base / "tools"
+        (tools / "_lib").mkdir(parents=True)
+        shutil.copy(HK / "tools" / "_lib" / "hktool.py", tools / "_lib" / "hktool.py")
+        (base / "hosts.toml").write_text("[hub]\nlocal = true\n")
+        (base / "hk.toml").write_text(
+            'user_login = "owner@example.com"\nntfy_url = "%s"\nevents_listen = "127.0.0.1:%d"\n'
+            'page_url = "https://page/"\n[tokens]\nvps-firewatcher = "t-vps"\n'
+            '[paths]\nsocket = "%s"\ncli_token = "%s"\ndb = "%s"\nout = "%s"\ntools = "%s"\nhosts = "%s"\nweb = "%s"\n'
+            % (ntfy_url, self.port, self.sock, self.token_file, base / "db" / "h.sqlite", base / "out", tools,
+               base / "hosts.toml", base / "web"))
+        self.tools = tools
+        self.proc = None
+
+    def start(self):
+        with open(self.log, "ab") as log:
+            self.proc = subprocess.Popen([sys.executable, str(DAEMON), "--config", str(self.base / "hk.toml")],
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                         start_new_session=True)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            assert self.proc.poll() is None, self.log.read_text()
+            try:
+                if unix_request(self.sock, "GET", "/api/health", timeout=2)[0] == 200:
+                    return self
+            except OSError:
+                pass
+            time.sleep(0.1)
+        raise AssertionError("housekeepd did not start:\n" + self.log.read_text())
+
+    def get(self, path):
+        token = self.token_file.read_text().strip()
+        code, _, body = unix_request(self.sock, "GET", path, headers={"Authorization": "Bearer " + token})
+        assert code == 200, body
+        return json.loads(body)
+
+    def stop(self):
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        try:
+            os.killpg(self.proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        self.proc.wait(10)
+
+
+def wait_for(check, timeout, step=0.2):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = check()
+        if value or time.monotonic() > deadline:
+            return value
+        time.sleep(step)
+
+
+@pytest.fixture
+def daemon():
+    base = Path(tempfile.mkdtemp(prefix="hkd-", dir="/tmp"))    # unix socket paths are limited to 108 bytes
+    ntfy = FakeNtfy().start()
+    d = None
+    try:
+        d = Daemon(base, ntfy.url)
+        d.ntfy = ntfy
+        yield d
+    finally:
+        if d is not None:
+            d.stop()
+        ntfy.stop()
+        for pidfile in base.glob("*.pid"):    # a tool the daemon failed to stop
+            try:
+                os.kill(int(pidfile.read_text()), signal.SIGKILL)
+            except (ValueError, ProcessLookupError):
+                pass
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def card_colors(status):
+    return {c["tool"]: c["color"] for c in status["cards"]}
+
+
+def test_daemon_starts_runs_cards_and_serves_status(daemon):
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nevery = "60s"\nhost = "hub"\n', CALM)
+    make_tool(daemon.tools, "worry", 'title = "Worry"\ncard = true\nevery = "60s"\nhost = "hub"\n', WORRY)
+    (daemon.base / "db").mkdir()
+    store = Store(daemon.base / "db" / "h.sqlite")
+    store.set_latest("gone", "hub", 907, "kept by latest", time.time(), None, None)
+    store.close()
+    old = time.time() - 8 * 86400
+    for name in ("905", "907"):
+        (daemon.base / "out" / name).mkdir(parents=True)
+        (daemon.base / "out" / name / "x.png").write_bytes(b"png")
+        os.utime(daemon.base / "out" / name, (old, old))
+    (daemon.base / "out" / "906").mkdir()
+    daemon.start()
+
+    assert stat.S_IMODE(os.stat(daemon.token_file).st_mode) == 0o600 and len(daemon.token_file.read_text()) >= 32
+    assert stat.S_IMODE(os.stat(daemon.sock).st_mode) == 0o600
+    status = wait_for(lambda: (lambda s: s if len(s["cards"]) == 2 and "grey" not in card_colors(s).values()
+                               and card_colors(s)["worry"] == "amber" else None)(daemon.get("/api/status")), 15)
+    assert status, daemon.get("/api/status")
+    assert card_colors(status) == {"calm": "green", "worry": "amber"}
+    assert [f["text"] for f in status["findings"]] == ["disk at 91%"] and status["verdict"]["need_you"] == 1
+    points = wait_for(lambda: daemon.get("/api/history?metric=worry.used_pct&since=1h")["points"], 3)
+    assert points and points[0][1:] == [91.0, 91.0, 91.0]    # (a sample's time is rounded to the second)
+    assert daemon.get("/api/self")["pid"] == daemon.proc.pid
+
+    # the hourly out-folder cleanup ran at start: old folders go, except one `latest` names
+    assert sorted(p.name for p in (daemon.base / "out").iterdir()) == ["906", "907"]
+
+    # the loopback listener: health and events, and an event push reaches the (fake) ntfy
+    conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
+    conn.request("POST", "/api/events", body=json.dumps({"title": "disk stall", "body": "sdw", "host": "vps"}),
+                 headers={"Authorization": "Bearer t-vps"})
+    r = conn.getresponse()
+    assert (r.status, json.loads(r.read())) == (202, {"id": 1})
+    conn.request("GET", "/api/status", headers={"Authorization": "Bearer " + daemon.token_file.read_text()})
+    assert conn.getresponse().status == 404
+    conn.close()
+    assert wait_for(lambda: daemon.ntfy.posts, 20, 0.5), "no push within 20 s"
+    path, headers, body = daemon.ntfy.posts[0]
+    assert path == "/hk-topic" and headers["Title"] == "vps: disk stall" and body == "sdw"
+    assert len(daemon.ntfy.posts) == 1    # the warn is digest-only
+
+
+def test_daemon_survives_a_broken_tool(daemon):
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
+    make_tool(daemon.tools, "bad", 'title = "Bad\ncard = true\n', CALM)    # invalid TOML
+    make_tool(daemon.tools, "crashy", 'title = "Crashy"\ncard = true\nhost = "hub"\n', "#!/bin/sh\nexit 3\n")
+    daemon.start()
+    tools = {t["name"]: t for t in daemon.get("/api/tools")}
+    assert tools["bad"]["error"] and tools["calm"]["error"] is None
+    status = wait_for(lambda: (lambda s: s if s["cards"] and all(sec["updated"] or sec["grey"] for c in s["cards"]
+                                                               for sec in c["sections"]) else None)(
+        daemon.get("/api/status")), 15)
+    colors = card_colors(status)
+    assert colors["calm"] == "green" and colors["crashy"] == "grey" and colors.get("bad") in ("grey", None)
+    assert unix_request(daemon.sock, "GET", "/api/health")[0] == 200 and daemon.proc.poll() is None
+
+
+def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
+    slow, manual = daemon.base / "slow.pid", daemon.base / "manual.pid"
+    make_tool(daemon.tools, "slow", 'title = "Slow"\ncard = true\ntimeout = "120s"\nhost = "hub"\n',
+              "#!/bin/sh\necho $$ > %s\nexec sleep 307\n" % slow)
+    make_tool(daemon.tools, "manual", 'title = "Manual"\ntimeout = "120s"\nhost = "hub"\n',    # no card: run by hand
+              "#!/bin/sh\necho started\necho $$ > %s\nexec sleep 308\n" % manual)
+    daemon.start()
+    answers = []
+    token = daemon.token_file.read_text()
+    client = threading.Thread(target=lambda: answers.append(unix_request(
+        daemon.sock, "POST", "/api/run", body={"tool": "manual"}, headers={"Authorization": "Bearer " + token},
+        timeout=20)))
+    client.start()
+    assert wait_for(lambda: slow.exists() and slow.read_text().strip() and manual.exists() and
+                    manual.read_text().strip(), 10)
+    pids = [int(slow.read_text()), int(manual.read_text())]
+    for pid in pids:
+        os.kill(pid, 0)    # running
+    t = time.monotonic()
+    daemon.proc.send_signal(signal.SIGTERM)
+    assert daemon.proc.wait(10) == 0
+    assert time.monotonic() - t < 10
+    for pid in pids:
+        assert wait_for(lambda: not Path("/proc/%d" % pid).exists(), 3), "a tool is still running"
+    client.join(20)
+    if answers:    # the stream may end with its done line, or be cut as the daemon exits
+        assert answers[0][0] == 200 and answers[0][2].startswith(b'{"out": "started\\n"}')
+    assert not daemon.sock.exists()
+    log = daemon.log.read_text()
+    assert "Traceback" not in log and "housekeepd: stopped\n" in log
+
+
+def test_daemon_bad_config_exits_with_the_reason(tmp_path):
+    cfg = tmp_path / "hk.toml"
+    cfg.write_text('digest_at = "25:00"\n')
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "digest_at" in r.stderr and "Traceback" not in r.stderr

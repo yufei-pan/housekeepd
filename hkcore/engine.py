@@ -504,6 +504,10 @@ class Engine:
     def history(self, metric, host, since, until):
         return self.store.history(metric, host, since, until)
 
+    def metric_hosts(self, metric):
+        """The hosts that have history for `metric` (the API's host is optional when there is one)."""
+        return self.store.metric_hosts(metric)
+
     def self_stats(self, now):
         stat = Path("/proc/self/stat").read_text()
         fields = stat[stat.rindex(")") + 2:].split()    # fields[0] is field 3 (state) of proc(5)

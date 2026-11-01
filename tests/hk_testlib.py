@@ -1,12 +1,16 @@
 """Shared test helpers for housekeepd. `python3 hk_testlib.py fake-ntfy --port P --log FILE` serves a
 FakeNtfy that appends each POST as a JSON line (nothing leaves this machine)."""
 import argparse
+from dataclasses import dataclass, field
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import threading
@@ -92,8 +96,129 @@ def make_fake_ssh(dir):
     return ssh
 
 
-def unix_request(socket, method, path, body=None, headers=None):
-    raise NotImplementedError("filled in by Task 6")
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """An HTTP/1.1 connection to a unix socket (housekeepd's web.sock)."""
+
+    def __init__(self, path, timeout=10):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = str(path)
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        try:
+            s.connect(self.unix_path)
+        except OSError:
+            s.close()
+            raise
+        self.sock = s
+
+
+def unix_request(sock_path, method, path, body=None, headers=None, timeout=10):
+    """One request over a unix socket: (status, headers with lower-case names, body bytes). A dict or list
+    body goes as JSON."""
+    headers = dict(headers or {})
+    if isinstance(body, (dict, list)):
+        body = json.dumps(body).encode()
+        headers.setdefault("Content-Type", "application/json")
+    conn = UnixHTTPConnection(sock_path, timeout)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        r = conn.getresponse()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
+    finally:
+        conn.close()
+
+
+@dataclass
+class FakeRun:
+    """A scripted manual run for FakeEngine.run_now. `error` is raised before the run (LookupError,
+    ArgError, ...); `gate`, when set, holds the run after its first line until it is set."""
+    lines: list = field(default_factory=list)
+    exit: object = 0
+    timed_out: bool = False
+    unreachable: bool = False
+    reason: object = None
+    changes: bool = False
+    error: object = None
+    gate: object = None
+
+
+class FakeEngine:
+    """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
+    Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]},
+    history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun}."""
+
+    def __init__(self):
+        self.last_tick = time.time()
+        self.calls = []    # (method name, *arguments)
+        self.events = []    # (client, payload, now)
+        self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
+                              "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""}}
+        self.inventory_result = []
+        self.self_result = {"pid": 1}
+        self.metric_hosts_result = {}
+        self.history_result = {}
+        self.runs = {}
+        self._run_ids = itertools.count(1)
+        self._lock = threading.Lock()
+
+    def _call(self, *call):
+        with self._lock:
+            self.calls.append(call)
+
+    def status(self, now):
+        self._call("status", now)
+        return self.status_result
+
+    def inventory(self):
+        self._call("inventory")
+        return self.inventory_result
+
+    def self_stats(self, now):
+        self._call("self_stats", now)
+        return self.self_result
+
+    def metric_hosts(self, metric):
+        self._call("metric_hosts", metric)
+        return list(self.metric_hosts_result.get(metric, []))
+
+    def history(self, metric, host, since, until):
+        self._call("history", metric, host, since, until)
+        return list(self.history_result.get((metric, host), []))
+
+    def on_event(self, client, payload, now):
+        self._call("on_event", client, payload, now)
+        if not isinstance(payload, dict) or not isinstance(payload.get("title"), str) or not payload["title"].strip():
+            raise ValueError("title: required text")
+        with self._lock:
+            self.events.append((client, payload, now))
+            return len(self.events)
+
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
+        from hkcore.runner import RunResult
+        self._call("run_now", tool_name, host_name, dict(raw_args), detail, confirm)
+        run = self.runs.get(tool_name)
+        if run is None:
+            raise LookupError("unknown tool %r" % tool_name)
+        if run.error is not None:
+            raise run.error
+        if run.changes and not confirm:
+            raise PermissionError("confirm required")
+        started = time.time()
+
+        def emit():    # like the runner: on_output is called from another thread
+            for i, line in enumerate(run.lines):
+                if i == 1 and run.gate is not None:
+                    run.gate.wait(10)
+                on_output(line)
+
+        reader = threading.Thread(target=emit)
+        reader.start()
+        reader.join()
+        return RunResult(tool_name, host_name or "hub", started, time.time(), run.exit, run.timed_out,
+                         run.unreachable, "".join(run.lines), False, "", None, None, run.reason,
+                         run_id=next(self._run_ids))
 
 
 class FakeNtfy(ThreadingHTTPServer):
