@@ -25,7 +25,7 @@ Row = namedtuple("Row", "label unit result when age reboot")
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 STEP_PATTERNS = (re.compile(r"^\s*FAILED\s+(\S.*)$"), re.compile(r"^== (.+): FAILED$"), re.compile(r"^!! (.+) failed$"))
-WHEN = re.compile(r"^(\w{3}) (\d{4}-\d\d-\d\d) (\d\d:\d\d)")
+WHEN = re.compile(r"^(\w{3}) (\d{4}-\d\d-\d\d) (\d\d:\d\d)(?::\d\d)?(?: ([A-Za-z][A-Za-z0-9+-]{0,7}))?(?: |$)")
 MAX_STEPS = 5
 
 
@@ -54,12 +54,15 @@ def failed_steps(journal):
 
 
 def when_text(when, short=False):
-    """`Sun 2026-11-01 04:01` (`Sun 04:01` when short) from systemd's `Sun 2026-11-01 04:01:34 PST`; any other
-    shape is shown as it is."""
+    """`Sun 2026-11-01 04:01 PST` (`Sun 04:01 PST` when short) from systemd's `Sun 2026-11-01 04:01:34 PST`; the zone
+    stays because the hosts differ (kvm runs UTC) and is left out when systemd printed none. Any other shape is
+    shown as it is."""
     m = WHEN.match(when or "")
     if not m:
         return clean_step(when or "never ran")
-    return "%s %s" % (m.group(1), m.group(3)) if short else "%s %s %s" % m.groups()
+    day, date, hhmm, zone = m.groups()
+    text = "%s %s" % (day, hhmm) if short else "%s %s %s" % (day, date, hhmm)
+    return text + (" " + zone if zone else "")
 
 
 def parse_when(when):

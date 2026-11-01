@@ -34,7 +34,7 @@ def test_gpu1_agent-runner_failure_is_a_warn():
     assert "Result=exit-code" in GPU1_SHOW and GPU1_WHEN in GPU1_SHOW
     f = mod.judge_updates([row(result="exit-code")], {"update.service": GPU1_JOURNAL})
     assert tuples(f) == [("warn", "update:update.service",
-                          "daily update failed at agent-runner (ops) (update.service ended 'exit-code', Sun 2026-11-01 04:01)")]
+                          "daily update failed at agent-runner (ops) (update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)")]
 
 
 def test_web1_and_vps_item_lines():
@@ -57,7 +57,7 @@ def test_a_step_named_twice_is_one_step_in_order():
 def test_no_step_found_says_only_that_the_update_failed():
     f = mod.judge_updates([row("apt-daily-upgrade.service", "exit-code")], {"apt-daily-upgrade.service": "nothing useful\n"})
     assert tuples(f) == [("warn", "update:apt-daily-upgrade.service",
-                          "daily update failed (apt-daily-upgrade.service ended 'exit-code', Sun 2026-11-01 04:01)")]
+                          "daily update failed (apt-daily-upgrade.service ended 'exit-code', Sun 2026-11-01 04:01 PST)")]
     assert mod.judge_updates([row(result="timeout")], {})[0].text.startswith("daily update failed (update.service ended 'timeout'")
 
 
@@ -137,7 +137,7 @@ def test_vps_needs_restarting_rc_1_is_a_reboot():
 
 def test_stale_and_never_ran():
     stale = mod.judge_updates([row(age=37 * 3600, when="Fri 2026-10-30 03:00:12 PDT")])
-    assert tuples(stale) == [("warn", "update-stale:update.service", "update.service has not run since Fri 2026-10-30 03:00")]
+    assert tuples(stale) == [("warn", "update-stale:update.service", "update.service has not run since Fri 2026-10-30 03:00 PDT")]
     assert mod.judge_updates([row(age=36 * 3600 - 1)]) == []
     never = mod.judge_updates([row("dnf-automatic.service", when="", age=None)])
     assert tuples(never) == [("warn", "update-never:dnf-automatic.service", "dnf-automatic.service has never run (is its timer enabled?)")]
@@ -154,8 +154,10 @@ def test_unit_choice():
 
 
 def test_when_text_formats():
-    assert mod.when_text(GPU1_WHEN) == "Sun 2026-11-01 04:01"
-    assert mod.when_text(GPU1_WHEN, short=True) == "Sun 04:01"
+    assert mod.when_text(GPU1_WHEN) == "Sun 2026-11-01 04:01 PST"
+    assert mod.when_text(GPU1_WHEN, short=True) == "Sun 04:01 PST"
+    assert mod.when_text("Sat 2026-10-31 12:03:00 UTC", short=True) == "Sat 12:03 UTC"    # kvm runs on UTC
+    assert mod.when_text("Sat 2026-10-31 12:03:00") == "Sat 2026-10-31 12:03" and mod.when_text("Sat 2026-10-31 12:03:00", short=True) == "Sat 12:03"    # no zone printed, none shown
     assert mod.when_text("") == "never ran"
     assert mod.when_text("yesterday-ish") == "yesterday-ish"
     t = mod.parse_when(GPU1_WHEN)
@@ -212,9 +214,9 @@ def test_whole_run_gpu1_reads_the_last_invocation_only(monkeypatch):
     sd = Systemd(GPU1_UNITS, {"78e637ec5fb6486e9faa50d8ef56360b": GPU1_JOURNAL})
     rc, text = go([], sd)
     assert rc == 0
-    assert text.startswith("**gpu1** · update failed · Sun 04:01\n")
+    assert text.startswith("**gpu1** · update failed · Sun 04:01 PST\n")
     assert blocks(text)["status"] == ["warn [update:update.service] daily update failed at agent-runner (ops) "
-                                      "(update.service ended 'exit-code', Sun 2026-11-01 04:01)"]
+                                      "(update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)"]
     journal_calls = [c for c in sd.calls if c[0] == "journalctl"]
     assert journal_calls == [["journalctl", "_SYSTEMD_INVOCATION_ID=78e637ec5fb6486e9faa50d8ef56360b", "-n", "2000", "-o", "cat", "--no-pager"]]
 
@@ -245,7 +247,7 @@ def test_a_healthy_host_prints_one_line_and_no_findings(monkeypatch):
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
     sd = Systemd(units, pacman="linux 7.2.12.arch1-1\n")
     rc, text = go([], sd)
-    assert text.splitlines()[0] == "**vm1** · update ok · Sun 04:01 · reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"
+    assert text.splitlines()[0] == "**vm1** · update ok · Sun 04:01 PST · reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"
     assert blocks(text)["status"] == ["note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"]
     assert not [c for c in sd.calls if c[0] == "journalctl"]    # a good run reads no journal
 
@@ -255,7 +257,7 @@ def test_timer_stands_in_when_the_unit_forgot_its_last_run(monkeypatch):
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": ""},
              "update.timer": {"LastTriggerUSec": "Sat 2026-10-31 03:00:01 PDT"}}
     rc, text = go([], Systemd(units), release="7.2.11-arch1-1")
-    assert text.startswith("**hub** · update ok · Sat 03:00")
+    assert text.startswith("**hub** · update ok · Sat 03:00 PDT")
     units["update.timer"]["LastTriggerUSec"] = "n/a"
     rc, text = go([], Systemd(units))
     assert text.startswith("**hub** · update never ran\n") and "update-never:update.service" in text
@@ -270,7 +272,7 @@ def test_kvm_uses_boot_time(tmp_path, monkeypatch):
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": ""}, "update.timer": {"LastTriggerUSec": "n/a"}}
     now = time.mktime((2026, 11, 1, 10, 30, 0, 0, 0, -1))
     rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", kvm_update=str(kvm), uptime=str(up))
-    assert rows[0].when.endswith(time.strftime("%Z", time.localtime(now))) and mod.when_text(rows[0].when, short=True) == "Sun 08:30"
+    assert rows[0].when.endswith(time.strftime("%Z", time.localtime(now))) and mod.when_text(rows[0].when, short=True) == "Sun 08:30 " + time.strftime("%Z", time.localtime(now))
     assert rows[0].age == 7200
     rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", kvm_update=str(tmp_path / "nope"), uptime=str(up))
     assert rows[0].when == ""    # not a kvm: never ran
@@ -283,7 +285,7 @@ def test_apps_line_beside_apt_and_dnf(monkeypatch, tmp_path):
     now = mod.parse_when(GPU1_WHEN) + 3600
     rc, text = go([], Systemd(units), has=has_only("apt-get", "unattended-upgrade"), now=now, tmp=tmp_path)
     lines = text.splitlines()
-    assert lines[0] == "**web1** · update ok · Sat 06:12" and lines[1] == "apps · update ok · Sun 04:01"
+    assert lines[0] == "**web1** · update ok · Sat 06:12 UTC" and lines[1] == "apps · update ok · Sun 04:01 PST"
     # a host whose update.service is the package update has no apps line, and one without the unit neither
     units["update.service"]["LoadState"] = "not-found"
     rc, text = go([], Systemd(units), has=has_only("apt-get", "unattended-upgrade"), now=now, tmp=tmp_path)
