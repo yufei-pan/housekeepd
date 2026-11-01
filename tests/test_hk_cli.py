@@ -1,0 +1,413 @@
+"""bin/hk and hkcore.cli: `bin/hk` runs as a subprocess against make_servers + FakeEngine on a temp socket."""
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from hk_testlib import HK, FakeEngine, FakeRun
+from hkcore import cli, web
+from hkcore.config import Config
+from hkcore.toolspec import ArgError
+from test_hk_term import NOW, host_status
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+TOKEN = "cli-test-token"
+
+
+@pytest.fixture
+def srv():
+    base = Path(tempfile.mkdtemp(prefix="hkc-", dir="/tmp"))
+    try:
+        (base / "web").mkdir()
+        (base / "out").mkdir()
+        config = Config(user_login="owner@example.com", socket=base / "run" / "web.sock", cli_token=base / "cli.token",
+                        web_dir=base / "web", out_dir=base / "out", events_listen=None, timezone="UTC",
+                        page_url="https://hub.example.ts.net:8443/")
+        config.cli_token.write_text(TOKEN + "\n")
+        engine = FakeEngine()
+        engine.status_result = host_status()
+        servers = web.make_servers(engine, config)
+        for s in servers:
+            threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        try:
+            yield SimpleNamespace(engine=engine, sock=str(config.socket), token_file=str(config.cli_token), base=base)
+        finally:
+            for s in servers:
+                s.shutdown()
+                s.server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def base_env(extra=None):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("HK_", "HWSTAT_", "COLUMNS", "NO_COLOR"))}
+    env.update(extra or {})
+    return env
+
+
+def run_hk(argv, srv=None, *, prog="hk", env=None, sock=None, token_file=None, stdin=subprocess.DEVNULL, timeout=30):
+    """(exit code, stdout, stderr) of bin/hk (symlinked as `prog`) with --socket/--token-file prepended."""
+    base = Path(tempfile.mkdtemp(prefix="hkp-", dir="/tmp"))
+    try:
+        exe = base / prog
+        exe.symlink_to(HK / "bin" / "hk")
+        head = ["--socket", sock or srv.sock, "--token-file", token_file or srv.token_file]
+        r = subprocess.run([sys.executable, str(exe), *head, *argv], capture_output=True, text=True, env=base_env(env),
+                           stdin=stdin, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_hwstat_old_options_still_parse():
+    for argv in (["--watch"], ["-n", "2"], ["--no-gpu", "--no-ai", "--no-bak"], ["ops@gpu1"], ["--color=never"],
+                 ["--no-color"], ["-h"], ["--color"], ["--interval", "0.5"], ["--", "gpu1"], ["-n2"],
+                 ["--interval=3"], ["--color=ALWAYS"], ["--watch", "-n", "5", "--no-ai", "gpu1"]):
+        assert cli.parse_dashboard(argv, prog="hwstat") is not None, argv
+    o = cli.parse_dashboard(["--no-gpu", "--no-ai", "--no-bak", "-n", "3", "ops@gpu1", "--no-color"], prog="hwstat")
+    assert (o.hide, o.interval, o.host, o.color) == ({"gpus", "ai", "backups"}, 3.0, "ops@gpu1", "never")
+    assert cli.parse_dashboard(["--watch"], prog="hwstat").interval == 2.0
+    assert cli.parse_dashboard([], prog="hwstat").interval is None
+    assert cli.parse_dashboard(["--color"], prog="hwstat").color == "always"
+    assert cli.parse_dashboard(["-h"], prog="hwstat").help
+
+
+@pytest.mark.parametrize("argv,message", [
+    (["--bogus"], "hwstat: unknown option: --bogus"),
+    (["-n", "0"], "hwstat: interval must be a positive number of seconds (got: 0)"),
+    (["-n", "abc"], "hwstat: interval must be a positive number of seconds (got: abc)"),
+    (["--interval", "-3"], "hwstat: interval must be a positive number of seconds (got: -3)"),
+    (["-n", "nan"], "hwstat: interval must be a positive number of seconds (got: nan)"),
+    (["-n"], "hwstat: -n needs a seconds value"),
+    (["--color=blue"], "hwstat: --color must be auto, always, or never (got: blue)"),
+    (["gpu1", "vm1"], None),
+])
+def test_hwstat_errors_keep_their_wording(srv, argv, message):
+    code, out, err = run_hk(argv, srv, prog="hwstat")
+    lines = err.splitlines()
+    assert code == 2 and out == ""
+    assert lines[-1] == ("Usage: hwstat [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] "
+                         "[--color=auto|always|never] [[user@]host]")
+    assert (lines[0] == message) if message else len(lines) == 1
+    assert srv.engine.calls == []    # nothing was asked of the daemon
+
+
+def test_hwstat_help_prints_usage_and_exits_0(srv):
+    code, out, err = run_hk(["-h"], srv, prog="hwstat")
+    assert code == 0 and "Usage: hwstat" in out and "--no-bak" in out and "--watch" in out and err == ""
+    code, out, _ = run_hk(["dashboard", "--help"], srv)
+    assert code == 0 and "Usage: hk dashboard" in out
+
+
+def test_dashboard_shows_verdict_findings_cards(srv):
+    code, out, err = run_hk([], srv, env={"COLUMNS": "120"})
+    assert code == 0 and err == ""
+    assert out.splitlines()[0].startswith("2 things need you · 1 note")
+    assert "gpu1: daily update failed" in out and "╭" in out and "\x1b" not in out    # a pipe: no colour
+    assert "→ hk run unit-restart --host hub unit=smbd" in out
+    assert run_hk(["dashboard"], srv, env={"COLUMNS": "120"})[1] == out == run_hk([], srv, prog="hwstat",
+                                                                                   env={"COLUMNS": "120"})[1]
+
+
+def test_dashboard_host_filter_and_hide_flags(srv):
+    env = {"COLUMNS": "100"}
+    code, out, _ = run_hk(["ops@gpu1", "--no-ai"], srv, prog="hwstat", env=env)
+    assert code == 0 and "gpu1: daily update failed" in out and "hub" not in out.replace("Host · hub", "X").split("Host")[0]
+    assert "smbd" not in out and "AI accounts" not in out and "Host · gpu1" in out and "Host · hub" not in out
+    out = run_hk(["--no-gpu", "--no-ai", "--no-bak"], srv, prog="hwstat", env=env)[1]
+    assert "GPUs and models" not in out and "AI accounts" not in out and "Backups" not in out and "Power" in out
+    assert "AI accounts" in run_hk([], srv, env=env)[1]
+    code, out, err = run_hk(["nosuchhost"], srv, env=env)
+    assert code == 2 and err.startswith("hk: unknown host: nosuchhost (known: hub, gpu1, vm1)")
+
+
+def test_dashboard_narrow_is_one_column_and_fits(srv):
+    code, out, _ = run_hk([], srv, env={"COLUMNS": "60"})
+    lines = out.splitlines()
+    assert code == 0 and max(len(l) for l in lines) <= 60
+    assert not any(l.count("╭") > 1 for l in lines) and sum(l.startswith("╭") for l in lines) == 6
+    wide = run_hk([], srv, env={"COLUMNS": "140"})[1].splitlines()
+    assert max(len(l) for l in wide) <= 140 and any(l.count("╭") == 2 for l in wide)
+    assert max(len(l) for l in run_hk([], srv, env={"COLUMNS": "garbage"})[1].splitlines()) <= 80    # default 80
+
+
+def test_dashboard_colour_rules(srv):
+    env = {"COLUMNS": "100"}
+    assert "\x1b[" in run_hk(["--color=always"], srv, env=env)[1] and "\x1b[" in run_hk(["--color"], srv, env=env)[1]
+    assert "\x1b" not in run_hk(["--color=never"], srv, env=env)[1]
+    assert "\x1b" not in run_hk(["--no-color", "--color=auto"], srv, env=env)[1]
+    assert "\x1b" not in run_hk([], srv, env=env)[1]
+    assert "\x1b" not in run_hk(["--color=auto"], srv, env={**env, "NO_COLOR": "1"})[1]
+    assert "\x1b[" in run_hk(["--color=always"], srv, env={**env, "NO_COLOR": "1"})[1]    # explicit beats ambient
+    assert "\x1b" not in run_hk([], srv, env={**env, "HWSTAT_COLOR": "always"})[1]    # old HWSTAT_* are ignored
+
+
+def test_dashboard_colour_on_a_tty_and_under_watch(srv, tmp_path):
+    out = tty_run(["--socket", srv.sock, "--token-file", srv.token_file], {"COLUMNS": "100", "TERM": "xterm"})
+    assert "\x1b[" in out and "2 things need you" in ANSI.sub("", out)
+    out = tty_run(["--socket", srv.sock, "--token-file", srv.token_file], {"COLUMNS": "100", "TERM": "dumb"})
+    assert "\x1b[" not in out
+    # parent is watch(1): colour on although stdout is a pipe
+    if shutil.which("watch"):
+        outfile = tmp_path / "w.out"
+        cmd = "%s %s --socket %s --token-file %s > %s" % (sys.executable, HK / "bin" / "hk", srv.sock,
+                                                         srv.token_file, outfile)
+        tty_run_cmd(["watch", "-t", "-n", "100", "sh", "-c", cmd], {"TERM": "xterm", "COLUMNS": "100"},
+                    wait_for=outfile)
+        assert "\x1b[" in outfile.read_text()
+
+
+def tty_run(args, env, *, stdin_input=None, timeout=20):
+    return tty_run_cmd([sys.executable, str(HK / "bin" / "hk"), *args], env, timeout=timeout)
+
+
+def tty_run_cmd(cmd, env, *, timeout=20, wait_for=None):
+    """Runs cmd with a pty as stdout/stdin; returns what it printed (kills it if wait_for appears)."""
+    master, slave = pty.openpty()
+    p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=base_env(env), close_fds=True)
+    os.close(slave)
+    data = b""
+    end = time.time() + timeout
+    try:
+        while time.time() < end:
+            if wait_for is not None and Path(wait_for).exists() and Path(wait_for).stat().st_size:
+                break
+            r, _, _ = select.select([master], [], [], 0.1)
+            if r:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                data += chunk
+            elif p.poll() is not None:
+                break
+    finally:
+        p.kill()
+        p.wait()
+        os.close(master)
+    return data.decode(errors="replace")
+
+
+def test_watch_redraws_and_hides_the_cursor_on_a_tty(srv):
+    out = tty_run(["--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.2"], {"COLUMNS": "100"}, timeout=2)
+    assert out.count("\x1b[H\x1b[2J") >= 3 and "\x1b[?25l" in out and out.count("2 things need you") >= 3
+
+
+def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
+    cmd = [sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.2"]
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base_env({"COLUMNS": "100"}), text=True)
+    try:
+        time.sleep(0.7)
+        assert p.poll() is None
+    finally:
+        p.terminate()
+        out, err = p.communicate(timeout=10)
+    assert p.returncode == 0 and out.count("\x1b[H\x1b[2J") >= 2    # SIGTERM ends it quietly
+    # first frame cannot be drawn: exit 3 at once
+    code, _, err = run_hk(["--watch"], sock=str(tmp_path / "none.sock"), token_file=str(tmp_path / "t"), timeout=10)
+    assert code == 3 and err.startswith("hk: housekeepd is not answering on ")
+
+
+def test_status_exit_codes(srv):
+    code, out, _ = run_hk(["status"], srv, env={"COLUMNS": "100"})
+    assert code == 1 and out.splitlines()[0] == "2 things need you · 1 note" and "╭" not in out
+    assert "● gpu1: daily update failed" in out
+    st = host_status()
+    st["findings"] = [f for f in st["findings"] if f["level"] == "note"]
+    st["verdict"] = {"text": "All good · 1 note", "need_you": 0, "notes": 1}
+    srv.engine.status_result = st
+    assert run_hk(["status"], srv)[0] == 0
+    code, out, _ = run_hk(["status", "--json"], srv)
+    assert code == 0 and json.loads(out)["verdict"]["notes"] == 1
+    srv.engine.status_result = host_status()
+    code, out, _ = run_hk(["status", "--json"], srv)
+    assert code == 1 and json.loads(out)["verdict"]["need_you"] == 2    # raw JSON, same exit rule
+
+
+def test_list_one_line_per_tool(srv):
+    srv.engine.inventory_result = [
+        {"name": "power-day", "title": "Power on a day", "description": "d", "card": False, "order": 100, "every": None,
+         "timeout": 10, "changes": False, "hosts": ["hub"], "user": "root",
+         "params": {"day": {"type": "date", "default": "today", "choices": None, "description": ""}}, "error": None},
+        {"name": "unit-restart", "title": "Restart a unit", "description": "d", "card": False, "order": 100,
+         "every": None, "timeout": 30, "changes": True, "hosts": ["hub", "vps"], "user": "root",
+         "params": {"unit": {"type": "text", "default": None, "choices": None, "description": ""},
+                    "mode": {"type": "choice", "default": "restart", "choices": ["restart", "start"],
+                             "description": ""}}, "error": None},
+        {"name": "broken", "title": "Broken", "description": "", "card": False, "order": 100, "every": None,
+         "timeout": 30, "changes": False, "hosts": [], "user": "root", "params": {}, "error": "tool.toml: bad"}]
+    for cmd in ("list", "ls", "LIST"):
+        code, out, _ = run_hk([cmd], srv)
+        assert code == 0
+    lines = out.splitlines()
+    assert len(lines) == 3
+    day = next(l for l in lines if l.startswith("power-day"))
+    assert day.split()[1] == "reads" and "hub" in day and "day:date=today" in day and day.rstrip().endswith("Power on a day")
+    restart = next(l for l in lines if l.startswith("unit-restart"))
+    assert restart.split()[1] == "changes" and "hub,vps" in restart and "unit:text" in restart
+    assert "mode:restart|start=restart" in restart
+    broken = next(l for l in lines if l.startswith("broken"))
+    assert "broken: tool.toml: bad" in broken
+    assert json.loads(run_hk(["list", "--json"], srv)[1])[1]["name"] == "unit-restart"
+
+
+def test_run_streams_and_returns_tool_exit(srv):
+    srv.engine.runs["demo"] = FakeRun(lines=["## Demo\n", "line two\n"], exit=3)
+    code, out, err = run_hk(["run", "demo", "--host", "hub", "--detail", "unit=smbd", "--mode", "fast", "--dry"],
+                            srv)
+    assert code == 3 and out == "## Demo\nline two\n"
+    assert srv.engine.calls[-1] == ("run_now", "demo", "hub", {"unit": "smbd", "mode": "fast", "dry": "true"},
+                                    True, True)
+    run_hk(["run", "demo", "--host=gpu1", "host=vm1", "k=a=b", "--n=5"], srv)
+    # host=... is the host as well (the last one wins); everything else is a parameter
+    assert srv.engine.calls[-1][1:4] == ("demo", "vm1", {"k": "a=b", "n": "5"})
+    srv.engine.runs["slow"] = FakeRun(lines=["a\n"], exit=None, timed_out=True, reason="timed out after 30 s")
+    code, out, err = run_hk(["run", "slow"], srv)
+    assert code == 124 and out == "a\n" and "timed out after 30 s" in err
+    srv.engine.runs["off"] = FakeRun(lines=[], exit=None, unreachable=True, reason="ssh: connection refused")
+    code, _, err = run_hk(["run", "off", "--host", "vps"], srv)
+    assert code == 255 and "ssh: connection refused" in err
+    srv.engine.runs["ok"] = FakeRun(lines=["fine\n"], exit=0)
+    assert run_hk(["run", "ok"], srv)[0] == 0
+
+
+def test_run_argument_errors_use_the_servers_message(srv):
+    srv.engine.runs["need"] = FakeRun(error=ArgError("unit: required (expected text)"))
+    code, out, err = run_hk(["run", "need"], srv)
+    assert code == 2 and out == "" and err == "hk: unit: required (expected text)\n"
+    code, _, err = run_hk(["run", "nosuch"], srv)
+    assert code == 2 and "unknown tool 'nosuch'" in err
+    code, _, err = run_hk(["run"], srv)
+    assert code == 2 and "Usage: hk run <tool>" in err and srv.engine.calls == [("run_now", "need", None, {}, False, True),
+                                                                                  ("run_now", "nosuch", None, {}, False, True)]
+
+
+def test_run_changes_tool_sends_confirm(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], srv)
+    assert code == 0 and out == "restarted\n"
+    assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
+
+
+def test_run_raw_when_not_a_tty(srv):
+    md = "## Pack\n\n```status\nwarn [p] pack low\n```\n```metrics\nv 1\n```\n"
+    srv.engine.runs["pack"] = FakeRun(lines=[md[:9], md[9:]], exit=0)
+    code, out, _ = run_hk(["run", "pack"], srv)
+    assert code == 0 and out == md
+    assert run_hk(["run", "pack", "--raw"], srv)[1] == md
+
+
+def test_run_renders_on_a_tty_unless_raw(srv):
+    md = "## Pack\n```status\nwarn [p] pack low\n```\n```metrics\nv 1\n```\n"
+    srv.engine.runs["pack"] = FakeRun(lines=[md[:20], md[20:]], exit=0)
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = tty_run(base + ["run", "pack"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
+    assert "\x1b[1m## Pack\x1b[0m" in out and "● pack low" in out and "metrics" not in out and "```" not in out
+    out = tty_run(base + ["run", "pack", "--raw"], {"COLUMNS": "80", "TERM": "xterm"}).replace("\r\n", "\n")
+    assert out == md
+
+
+def test_run_chart_fetches_history_from_the_daemon(srv):
+    srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
+    srv.engine.history_result = {("power.pack_v", "hub"): [(NOW + i, i, i, i) for i in range(8)]}
+    chart = '```chart\n{"title": "Pack", "metric": "power.pack_v", "since": "6h"}\n```\n'
+    srv.engine.runs["c"] = FakeRun(lines=[chart])
+    base = ["--socket", srv.sock, "--token-file", srv.token_file]
+    out = tty_run(base + ["run", "c"], {"COLUMNS": "80", "TERM": "dumb"})
+    assert "Pack: ▁▂▃▄▅▆▇█" in out
+    call = next(c for c in srv.engine.calls if c[0] == "history")
+    assert call[1:3] == ("power.pack_v", "hub") and abs((call[4] - call[3]) - 6 * 3600) < 60
+
+
+def test_history_sparkline_and_json(srv):
+    srv.engine.metric_hosts_result = {"power.pack_v": ["hub"]}
+    pts = [(NOW + 60 * i, 50.0 + i, 51.0 + i, 52.0 + i) for i in range(8)]
+    srv.engine.history_result = {("power.pack_v", "hub"): pts}
+    code, out, _ = run_hk(["history", "power.pack_v", "--since", "2h"], srv, env={"COLUMNS": "60"})
+    lines = out.splitlines()
+    assert code == 0 and "power.pack_v" in lines[0] and "hub" in lines[0] and "8 points" in lines[0]
+    assert "▁" in out and "█" in out and "min 50" in out and "avg 54.5" in out and "max 59" in out
+    call = srv.engine.calls[-1]
+    assert call[0] == "history" and abs((call[4] - call[3]) - 7200) < 60
+    code, out, _ = run_hk(["hist", "power.pack_v", "--host", "HUB", "--json"], srv)
+    data = json.loads(out)
+    assert code == 0 and data["metric"] == "power.pack_v" and data["points"][0][1:] == [50.0, 51.0, 52.0]
+    code, out, _ = run_hk(["history", "power.pack_v", "--from", "2026-11-01T00:00", "--to", "2026-11-01T06:00"], srv)
+    assert code == 0 and srv.engine.calls[-1][4] - srv.engine.calls[-1][3] == 6 * 3600
+    code, out, err = run_hk(["history", "nosuch.metric"], srv)
+    assert code == 2 and err.strip() == "hk: no history for nosuch.metric"
+    srv.engine.metric_hosts_result["m"] = ["hub"]
+    code, out, _ = run_hk(["history", "m"], srv)
+    assert code == 0 and "no data" in out
+    code, _, err = run_hk(["history", "power.pack_v", "--since", "forever"], srv)
+    assert code == 2 and err.startswith("hk: since:")
+    assert run_hk(["history"], srv)[0] == 2
+
+
+def test_not_answering_is_exit_3(tmp_path):
+    tok = tmp_path / "tok"
+    tok.write_text("x")
+    for argv in ([], ["status"], ["list"], ["run", "x"], ["history", "m"]):
+        code, out, err = run_hk(argv, sock=str(tmp_path / "none.sock"), token_file=str(tok))
+        assert code == 3 and out == ""
+        assert err == "hk: housekeepd is not answering on %s (systemctl status housekeepd)\n" % (tmp_path / "none.sock")
+    # a socket file nobody listens on
+    import socket
+    dead = tmp_path / "dead.sock"
+    s = socket.socket(socket.AF_UNIX)
+    s.bind(str(dead))
+    s.close()
+    assert run_hk(["status"], sock=str(dead), token_file=str(tok))[0] == 3
+    # no token file at all: housekeepd is not running (it writes the file at start)
+    assert run_hk(["status"], sock=str(dead), token_file=str(tmp_path / "gone"))[0] == 3
+
+
+def test_permission_error_is_run_as_root(srv, tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can read everything")
+    code, out, err = run_hk(["status"], srv)
+    assert code == 3 and err == "hk: run as root\n"
+
+
+def test_wrong_token_is_refused_with_exit_3(srv, tmp_path):
+    bad = tmp_path / "bad"
+    bad.write_text("not-the-token")
+    code, out, err = run_hk(["status"], srv, token_file=str(bad))
+    assert code == 3 and "refused the token" in err and str(bad) in err
+
+
+def test_env_defaults_for_socket_and_token(srv):
+    exe = HK / "bin" / "hk"
+    env = base_env({"HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file})
+    r = subprocess.run([sys.executable, str(exe), "status", "--json"], capture_output=True, text=True, env=env,
+                       stdin=subprocess.DEVNULL, timeout=30)
+    assert r.returncode == 1 and json.loads(r.stdout)["verdict"]["need_you"] == 2
+
+
+def test_hk_help_and_unknown_command(srv):
+    code, out, _ = run_hk(["-h"], srv)
+    assert code == 0 and all(w in out for w in ("dashboard", "status", "list", "run", "history"))
+    assert run_hk(["help"], srv)[0] == 0
+    code, out, err = run_hk(["status", "--bogus"], srv)
+    assert code == 2 and err.splitlines()[0] == "hk: unknown option: --bogus"
+    code, out, err = run_hk(["--bogus"], srv)
+    assert code == 2 and err.splitlines()[0] == "hk: unknown option: --bogus"
+
+
+def test_bin_hk_finds_hkcore_beside_it_and_names_itself_from_argv0():
+    text = (HK / "bin" / "hk").read_text()
+    assert "/usr/local/lib/housekeepd" in text and "basename" in text
+    assert os.access(HK / "bin" / "hk", os.X_OK)

@@ -1,0 +1,340 @@
+"""The terminal side of housekeepd: the markdown stream and the dashboard drawn as boxes (design section 5).
+
+Everything here is a pure function from text or the status JSON to text. Tool output is untrusted (journal
+lines, process names): control characters are replaced before anything is drawn, so planted escape sequences
+never reach the user's terminal. Colour is only added around text that has already been wrapped or clipped,
+so no line ever counts an escape sequence toward its width."""
+import math
+import re
+import shlex
+import time
+import unicodedata
+from types import SimpleNamespace
+
+from hkcore.blocks import parse, segments, verdict_text
+from hkcore.config import find_host
+
+SPARKS = "▁▂▃▄▅▆▇█"
+CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
+LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
+CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
+LOG_TAIL = 20
+TWO_COLUMNS = 100    # columns from which the cards go side by side
+MIN_WIDTH = 20
+_ERROR = re.compile(r"(?i)error|fail|fatal|panic")
+_HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
+_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f‎‏‪-‮⁦-⁩]")
+
+
+def safe(text):
+    """`text` with tabs expanded and every control character (ESC, BEL, C1 and bidi overrides) replaced by U+FFFD."""
+    return _CONTROL.sub("�", str(text).replace("\t", "    "))
+
+
+def paint(text, style, color):
+    if not color or not style or not text:
+        return text
+    return "\x1b[%sm%s\x1b[0m" % (";".join(CODES[s] for s in style.split()), text)
+
+
+# -- widths -----------------------------------------------------------------------------------------
+
+def _cw(ch):
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def vwidth(text):
+    """Columns `text` takes on a terminal (plain text: no escape sequences)."""
+    return sum(_cw(c) for c in text)
+
+
+def clip(text, width):
+    """`text` cut to `width` columns, with … where it was cut."""
+    if vwidth(text) <= width:
+        return text
+    out, n = "", 0
+    for c in text:
+        if n + _cw(c) > width - 1:
+            break
+        out, n = out + c, n + _cw(c)
+    return out + "…"
+
+
+def wrap(text, width, indent=""):
+    """`text` as lines of at most `width` columns (words kept whole when they fit); the lead of the first line is
+    kept and the following lines start with `indent`."""
+    prefix = text[:len(text) - len(text.lstrip(" "))]
+    cur, lines = "", []
+    for word in text.split():
+        while True:
+            room = width - vwidth(prefix) - vwidth(cur) - (1 if cur else 0)
+            if vwidth(word) <= room:
+                cur += (" " if cur else "") + word
+                break
+            if cur:
+                lines.append(prefix + cur)
+                prefix, cur = indent, ""
+                continue
+            take, n = "", 0
+            for c in word:    # a word longer than a whole line is cut
+                if n + _cw(c) > max(1, width - vwidth(prefix)):
+                    break
+                take, n = take + c, n + _cw(c)
+            take = take or word[0]
+            lines.append(prefix + take)
+            prefix, word = indent, word[len(take):]
+    if cur or not lines:
+        lines.append(prefix + cur)
+    return lines
+
+
+# -- sparkline --------------------------------------------------------------------------------------
+
+def sparkline(values, width):
+    """`values` as ▁▂▃▄▅▆▇█ in exactly `width` columns: averaged down when there are more points than columns,
+    stretched when there are fewer. Values that are not finite numbers are left out."""
+    v = [float(x) for x in values if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)]
+    if not v or width < 1:
+        return ""
+    n = len(v)
+    if n > width:
+        v = [sum(v[i * n // width:(i + 1) * n // width]) / len(v[i * n // width:(i + 1) * n // width])
+             for i in range(width)]
+    else:
+        v = [v[i * n // width] for i in range(width)]
+    lo, hi = min(v), max(v)
+    if hi == lo:
+        return SPARKS[3] * width
+    return "".join(SPARKS[round((x - lo) / (hi - lo) * (len(SPARKS) - 1))] for x in v)
+
+
+# -- the markdown stream ----------------------------------------------------------------------------
+
+def run_command(tool, host, args):
+    """The `hk run` command line that does what an action button does."""
+    parts = ["hk", "run", tool] + (["--host", host] if host else []) + ["%s=%s" % kv for kv in args.items()]
+    return " ".join(shlex.quote(p) for p in parts)
+
+
+def _fenced(kind, body):
+    """`body` as a fenced `kind` block whose fence is longer than any backtick run inside it."""
+    fence = "`" * max(3, max((len(m) for m in re.findall(r"`+", body)), default=0) + 1)
+    return "%s%s\n%s\n%s" % (fence, kind, body, fence)
+
+
+def _emit(out, text, style, wrap_to, mode="wrap", indent=""):
+    text = safe(text)
+    if wrap_to is None:
+        out.append((text, style))
+    elif mode == "clip":
+        out.append((clip(text, wrap_to), style))
+    else:
+        out.extend((line, style) for line in wrap(text, wrap_to, indent))
+
+
+def _numbers(values):
+    return [x for x in values if isinstance(x, (int, float))] if isinstance(values, list) else None
+
+
+def _chart(out, spec, width, history, wrap_to):
+    title = str(spec.get("title") or "")
+    if isinstance(spec.get("series"), dict):
+        series = [(str(name), _numbers(vals)) for name, vals in spec["series"].items()]
+    else:
+        names = spec.get("metrics") if isinstance(spec.get("metrics"), list) else [spec.get("metric")]
+        series = []
+        for name in (str(n) for n in names if n):
+            try:
+                vals = history(name, spec) if history else None
+            except Exception:    # a chart that cannot be drawn is "(no data)", never a failed run
+                vals = None
+            series.append((name, vals))
+    if len(series) > 1 and title:
+        _emit(out, title, "bold", wrap_to, "clip")
+    for name, vals in series:
+        label = title if len(series) == 1 and title else name
+        room = (wrap_to or width) - vwidth(safe(label)) - 2
+        cap = max(8, min(40, room))    # a few points are not stretched across the line
+        line = safe(label) + ": " + (sparkline(vals, min(cap, len(vals))) if vals else "(no data)")
+        _emit(out, line, None, wrap_to, "clip")
+
+
+def stream_lines(text, width, history=None, *, wrap_to=None):
+    """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
+    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them."""
+    out = []
+    for seg in segments(text):
+        kind = seg.kind
+        if kind == "markdown":
+            for line in seg.body.split("\n"):
+                if _HEADING.match(line):
+                    _emit(out, line, "bold", wrap_to)
+                elif line.lstrip().startswith("|"):
+                    _emit(out, line, None, wrap_to, "clip")
+                else:
+                    m = _BULLET.match(line)
+                    lead = len(line) - len(line.lstrip(" "))
+                    _emit(out, line, None, wrap_to, indent=" " * (m.end() if m else lead))
+        elif kind == "status":
+            p = parse(_fenced("status", seg.body))
+            for f in p.findings:
+                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, indent="  ")
+            for line in p.bad_lines:
+                _emit(out, line, None, wrap_to)
+        elif kind == "log":
+            lines = seg.body.rstrip("\n").split("\n") if seg.body.strip() else []
+            for line in lines[-LOG_TAIL:]:
+                _emit(out, line, "red" if _ERROR.search(line) else None, wrap_to, "clip")
+        elif kind == "chart":
+            p = parse(_fenced("chart", seg.body))
+            for spec in p.charts:
+                _chart(out, spec, width, history, wrap_to)
+            for line in p.bad_lines:
+                _emit(out, line, None, wrap_to)
+        elif kind == "action":
+            p = parse(_fenced("action", seg.body))
+            for a in p.actions:
+                _emit(out, "[%s] %s" % (a.label, run_command(a.tool, a.host, a.args)), None, wrap_to, "clip")
+            for line in p.bad_lines:
+                _emit(out, line, None, wrap_to)
+        elif kind == "code":
+            for line in seg.body.split("\n"):
+                _emit(out, line, None, wrap_to, "clip")
+        # metrics: history for charts and agents, nothing to read on a screen
+    return out
+
+
+def render_stream(text, width, color, history=None):
+    """A tool's markdown for a terminal. `history(metric, spec)` returns the numbers a chart block plots (or None);
+    without it charts say "(no data)"."""
+    return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history))
+
+
+# -- the dashboard ----------------------------------------------------------------------------------
+
+def resolve_host(status, text):
+    """The name of the host `text` (name, user@name, address or alias) points at in the status JSON, else None."""
+    hosts = [SimpleNamespace(name=h["name"], address=h.get("address") or "", aliases=h.get("aliases") or [])
+             for h in status.get("hosts") or []]
+    h = find_host(hosts, text)
+    return h.name if h else None
+
+
+def _age(seconds):
+    s = max(0, int(seconds))
+    if s < 60:
+        return "%ds ago" % s
+    if s < 3600:
+        return "%dm ago" % (s // 60)
+    if s < 86400:
+        return "%dh ago" % (s // 3600)
+    return "%dd ago" % (s // 86400)
+
+
+def _head(status, host, width):
+    """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines."""
+    findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
+    need = [f for f in findings if f["level"] in ("warn", "fail")]
+    notes = [f for f in findings if f["level"] == "note"]
+    if host is None and isinstance(status.get("verdict"), dict) and status["verdict"].get("text"):
+        verdict = status["verdict"]["text"]
+    else:
+        verdict = verdict_text(len(need), len(notes))
+    top = "red" if any(f["level"] == "fail" for f in need) else "yellow" if need else "blue" if notes else "green"
+    lines = []
+    _emit(lines, verdict, "bold " + top, width)
+    for group in (need, notes):
+        if group:
+            lines.append(("", None))
+        for f in group:
+            _emit(lines, "● " + (f["host"] + ": " if f.get("host") else "") + f["text"], LEVEL_STYLE[f["level"]],
+                  width, indent="  ")
+            for a in f.get("actions") or []:
+                _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
+                      indent="    ")
+    return lines
+
+
+def render_status(status, width, color, *, host=None):
+    """Just the verdict and the findings (what `hk status` prints)."""
+    return "".join(paint(t, s, color) + "\n" for t, s in _head(status, host, max(MIN_WIDTH, width)))
+
+
+def _box(title, dot, edge, right, body, width, color, height=0):
+    """A card as lines of exactly `width` columns: ╭─ ● title ──── right ─╮, the body rows, ╰──╯."""
+    title = clip(safe(title), max(1, width - 9))
+    right = right if right and 7 + 2 + vwidth(title) + 2 + vwidth(right) <= width else ""
+    fill = width - 7 - 2 - vwidth(title) - (1 + vwidth(right) if right else 0)
+    e = lambda t: paint(t, edge, color)
+    top = (e("╭─ ") + paint("●", dot, color) + " " + paint(title, "bold", color) + " " + e("─" * fill)
+           + (" " + paint(right, "dim", color) + e(" ─╮") if right else e("──╮")))
+    rows = []
+    for text, style in body:
+        text = clip(text, width - 4)
+        rows.append(e("│") + " " + paint(text, style, color) + " " * (width - 4 - vwidth(text)) + " " + e("│"))
+    while len(rows) + 2 < height:
+        rows.append(e("│") + " " * (width - 2) + e("│"))
+    return [top] + rows + [e("╰" + "─" * (width - 2) + "╯")]
+
+
+def _card_body(card, sections, inner, now, history):
+    """(body lines, header age) of a card: each section's grey reason and markdown; with several sections, a
+    line naming the host and the age of each."""
+    body = []
+    many = len(sections) > 1
+    for sec in sections:
+        age = _age(now - sec["updated"]) if sec.get("updated") else None
+        if many:
+            if body:
+                body.append(("", None))
+            body.append((clip(safe("%s · %s" % (sec["host"], age or "no data")), inner), "bold"))
+        if sec.get("grey"):
+            _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
+        if sec.get("markdown"):
+            here = history and (lambda metric, spec, h=sec["host"]: history(metric, {"host": h, **spec}))
+            body.extend(stream_lines(sec["markdown"], inner, here, wrap_to=inner))
+        elif not sec.get("grey"):
+            body.append(("(no data yet)", "dim"))
+    while body and not body[-1][0].strip():
+        body.pop()
+    return body, (None if many else (age if sections else None))
+
+
+def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None):
+    """The terminal view of the home page: the verdict, the findings, then the cards as boxes (two columns from
+    100 columns, one below). `host` (any spelling find_host takes) keeps only that host's findings and sections;
+    `hide` drops cards by id or tool name. LookupError for a host the status does not know."""
+    width = max(MIN_WIDTH, width)
+    name = None
+    if host is not None:
+        name = resolve_host(status, host)
+        if name is None:
+            raise LookupError("unknown host: %s" % host)
+    hidden = {h.lower() for h in hide}
+    now = status.get("generated") or time.time()
+    columns = 2 if width >= TWO_COLUMNS else 1
+    box_w = (width - 1) // 2 if columns == 2 else width
+    prepared = []
+    for card in status.get("cards") or []:
+        if card.get("id", "").lower() in hidden or card.get("tool", "").lower() in hidden:
+            continue
+        sections = [s for s in card.get("sections") or [] if name is None or s.get("host") == name]
+        if not sections:
+            continue
+        body, age = _card_body(card, sections, box_w - 4, now, history)
+        color_name = card.get("color")
+        edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
+        prepared.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
+    out = [paint(t, s, color) for t, s in _head(status, name, width)]
+    if prepared:
+        out.append("")
+    for i in range(0, len(prepared), columns):
+        row = prepared[i:i + columns]
+        height = max(len(c[4]) for c in row) + 2
+        boxes = [_box(t, d, e, a, b, box_w, color, height) for t, d, e, a, b in row]
+        for lines in zip(*boxes):
+            out.append(" ".join(lines))
+    return "\n".join(out) + "\n"

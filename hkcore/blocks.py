@@ -20,6 +20,16 @@ def parse_level(word):
     return _SYNONYMS.get(w)
 
 
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def verdict_text(need_you, notes):
+    head = "All good" if not need_you else "%s %s you" % (_plural(need_you, "thing"),
+                                                          "needs" if need_you == 1 else "need")
+    return head + (" · " + _plural(notes, "note") if notes else "")
+
+
 @dataclass
 class Segment:
     kind: str    # markdown, status, metrics, chart, log, action, code
@@ -67,6 +77,29 @@ def segments(text):
             i += 1
     flush_md()
     return out
+
+
+def settled(text):
+    """How many characters at the start of `text` are whole lines outside any fence: what a live view can draw
+    now while the rest (a partial line, or a fence still open) waits for more output. Same fence rules as
+    segments()."""
+    fence = None
+    start = end = 0
+    for m in _LINES.finditer(text):
+        line = text[start:m.start()]
+        start = m.end()
+        if fence is None:
+            o = _OPEN.match(line)
+            if o and not (o.group(1)[0] == "`" and "`" in o.group(2)):
+                fence = o.group(1)
+            else:
+                end = start
+        else:
+            c = _CLOSE.match(line)
+            if c and c.group(1)[0] == fence[0] and len(c.group(1)) >= len(fence):
+                fence = None
+                end = start
+    return end
 
 
 @dataclass

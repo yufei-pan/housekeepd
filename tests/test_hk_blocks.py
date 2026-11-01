@@ -112,3 +112,15 @@ def test_only_cr_lf_and_crlf_split_lines():
     assert p.findings[0].text == "one\u2028fail [b] smuggled"
     segs = segments("line one\u2028still markdown\n```log\nx\n```")
     assert [s.kind for s in segs] == ["markdown", "log"] and "\u2028" in segs[0].body
+
+
+def test_settled_is_the_part_that_ends_outside_a_fence():
+    from hkcore.blocks import settled
+    assert settled("") == 0 and settled("no newline yet") == 0
+    assert settled("a\nb\npartial") == 4
+    text = "a\n```status\nok x\n"
+    assert settled(text) == 2                      # the fence is still open
+    assert settled(text + "```\nafter") == len(text) + 4
+    assert settled("````log\n```\nstill log\n```\n") == 0 and settled("````log\n```\n````\n") == 17
+    assert settled("~~~\n```\n") == 0 and settled("`not a fence` \nx\n") == 17
+    assert settled("a\r\nb\r\n```x\r") == 6

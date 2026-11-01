@@ -1,0 +1,650 @@
+"""`hk`: the command line over housekeepd's API (design section 8), and `hwstat`, the terminal view of the home
+page (section 5). The same program: `hwstat` is `hk dashboard` with hwstat's own options.
+
+    hk [dashboard] [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
+    hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
+    hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
+
+Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
+0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
+server's message for a refused argument), 3 housekeepd not answering or refusing us, and for `run` the tool's own
+exit, 124 timed out, 255 host unreachable."""
+import http.client
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import socket
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlencode
+
+from hkcore import term
+from hkcore.blocks import settled
+
+DEFAULT_SOCKET = "/run/housekeepd/web.sock"
+DEFAULT_TOKEN = "/run/housekeepd/cli.token"
+GET_TIMEOUT_S = 15
+HIDE = {"gpus": "--no-gpu", "ai": "--no-ai", "backups": "--no-bak"}    # the cards the hide flags drop
+DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
+RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
+HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
+STATUS_USAGE = "Usage: hk status [--json]"
+LIST_USAGE = "Usage: hk list [--json]"
+HELP = """Usage: hk [command] [options]
+
+Commands:
+  dashboard   the verdict, what needs you, then a box per thing housekeepd watches (the default; this is
+              also what the `hwstat` command shows).  hk dashboard -h  lists its options.
+  status      the verdict and the findings; exit 1 when something needs you.  --json for the raw answer.
+  list        every tool: reads or changes, hosts, parameters, title (also: ls).  --json for the raw answer.
+  run         run a tool and stream its output:
+                hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
+              exit = the tool's exit, 124 timed out, 255 host unreachable, 2 a refused argument.
+  history     a metric over time as a sparkline with min/avg/max (also: hist):
+                hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
+
+Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
+                           --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
+
+
+class UsageError(Exception):
+    """A wrong command line: `<prog>: <message>` (when there is one) and the usage line, exit 2."""
+
+    def __init__(self, message, usage):
+        super().__init__(message)
+        self.message, self.usage = message, usage
+
+
+class Fail(Exception):
+    """`hk: <message>` on stderr and this exit code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+# -- the daemon -------------------------------------------------------------------------------------
+
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        try:
+            s.connect(self.path)
+        except BaseException:
+            s.close()
+            raise
+        self.sock = s
+
+
+class Client:
+    def __init__(self, sock, token_file):
+        self.sock, self.token_file = sock, token_file
+
+    def _down(self):
+        return Fail(3, "housekeepd is not answering on %s (systemctl status housekeepd)" % self.sock)
+
+    def _token(self):
+        try:
+            token = Path(self.token_file).read_text().strip()
+        except PermissionError:
+            raise Fail(3, "run as root")
+        except FileNotFoundError:
+            raise self._down()    # housekeepd writes the token when it starts
+        except (OSError, UnicodeDecodeError) as e:
+            raise Fail(3, "cannot read %s: %s" % (self.token_file, getattr(e, "strerror", None) or e))
+        if not token or not token.isascii() or not token.isprintable():
+            raise Fail(3, "%s does not hold a token" % self.token_file)
+        return token
+
+    def open(self, method, path, body=None, timeout=GET_TIMEOUT_S):
+        """(connection, response) of one request; any answer other than 200 is raised as Fail."""
+        headers = {"Authorization": "Bearer " + self._token()}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        conn = _UnixConnection(self.sock, timeout)
+        try:
+            conn.request(method, path, body=data, headers=headers)
+            resp = conn.getresponse()
+            if resp.status != 200:
+                self._refused(resp.status, resp.read())
+        except PermissionError:
+            conn.close()
+            raise Fail(3, "run as root")
+        except (OSError, http.client.HTTPException):
+            conn.close()
+            raise self._down()
+        except BaseException:
+            conn.close()
+            raise
+        return conn, resp
+
+    def _refused(self, status, raw):
+        try:
+            message = str(json.loads(raw)["error"])
+        except (ValueError, KeyError, TypeError):
+            message = "housekeepd answered HTTP %d" % status
+        if status in (401, 403):
+            raise Fail(3, "housekeepd refused the token in %s (run as root)" % self.token_file)
+        raise Fail(2 if 400 <= status < 500 else 1, message)
+
+    def get_json(self, path):
+        conn, resp = self.open("GET", path)
+        try:
+            return json.loads(resp.read())
+        except (OSError, http.client.HTTPException):
+            raise self._down()
+        except ValueError:
+            raise Fail(1, "housekeepd sent something that is not JSON")
+        finally:
+            conn.close()
+
+    def stream_run(self, payload):
+        """The events of POST /api/run, one dict per line, as they arrive."""
+        conn, resp = self.open("POST", "/api/run", payload, timeout=None)
+        try:
+            while True:
+                line = resp.readline()
+                if not line:
+                    return
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(event, dict):
+                    yield event
+        except (OSError, http.client.HTTPException):
+            raise Fail(3, "housekeepd stopped answering on %s before the run finished" % self.sock)
+        finally:
+            conn.close()
+
+
+# -- options ----------------------------------------------------------------------------------------
+
+@dataclass
+class DashOptions:
+    interval: object = None    # seconds between frames; None draws once
+    hide: set = field(default_factory=set)
+    color: str = "auto"
+    host: object = None
+    help: bool = False
+
+
+def dash_usage(name):
+    return "Usage: %s %s" % (name, DASH_ARGS)
+
+
+DASH_HELP = """%s
+
+The verdict, what needs you, then a box per thing housekeepd watches, fitted to the terminal
+(COLUMNS, or the tty, default 80; two columns from 100).
+
+Options:
+  --watch                 Redraw every 2 s (or -n).
+  -n|--interval SEC       Seconds between redraws (implies --watch).
+  --no-gpu                Hide the GPUs and models card.
+  --no-ai                 Hide the AI accounts card.
+  --no-bak                Hide the Backups card.
+  --color=auto|always|never, --no-color
+                          Colour is on for a terminal, or when the parent is watch(1); NO_COLOR turns it off.
+  [user@]host             Only that host's findings and cards.
+
+Exit: 0 shown, 2 wrong options, 3 housekeepd not answering."""
+
+
+def parse_dashboard(argv, prog="hk", usage_name=None):
+    """The options of `hk dashboard` / `hwstat`, the way hwstat read them. UsageError for a wrong command line."""
+    usage = dash_usage(usage_name or prog)
+    opts = DashOptions()
+    interval = None
+    positional = []
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        name, eq, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        low = name.lower() if a.startswith("--") else a
+        if a in ("-h", "--help"):
+            opts.help = True
+            return opts
+        if low == "--watch":
+            interval = interval if interval is not None else "2"
+        elif low in ("-n", "--interval") or (re.fullmatch(r"-n.+", a) and not a.startswith("--")):
+            if low in ("-n", "--interval") and not eq:
+                if i >= len(args):
+                    raise UsageError("%s needs a seconds value" % a, usage)
+                interval, i = args[i], i + 1
+            else:
+                interval = value if eq else a[2:].lstrip("=")
+        elif low == "--no-gpu":
+            opts.hide.add("gpus")
+        elif low == "--no-ai":
+            opts.hide.add("ai")
+        elif low == "--no-bak":
+            opts.hide.add("backups")
+        elif low == "--color":
+            opts.color = value.lower() if eq else "always"
+            if eq and opts.color not in ("auto", "always", "never"):
+                raise UsageError("--color must be auto, always, or never (got: %s)" % value, usage)
+        elif low == "--no-color":
+            opts.color = "never"
+        elif a == "--":
+            positional.extend(args[i:])
+            break
+        elif a.startswith("-"):
+            raise UsageError("unknown option: %s" % a, usage)
+        else:
+            positional.append(a)
+    if len(positional) > 1:
+        raise UsageError(None, usage)
+    opts.host = positional[0] if positional else None
+    if interval is not None:
+        try:
+            seconds = float(interval)
+        except ValueError:
+            seconds = 0.0
+        if not (math.isfinite(seconds) and seconds > 0):
+            raise UsageError("interval must be a positive number of seconds (got: %s)" % interval, usage)
+        opts.interval = seconds
+    return opts
+
+
+def split_options(argv, usage, *, flags=(), valued=()):
+    """({'--name': True | value}, positionals). `--name=value` and `--name value` both work; names are not case
+    sensitive; anything else starting with a dash is an unknown option."""
+    found, positional = {}, []
+    args = list(argv)
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            positional.extend(args[i:])
+            break
+        if a in ("-h", "--help"):
+            found["--help"] = True
+            continue
+        if not a.startswith("-"):
+            positional.append(a)
+            continue
+        name, eq, value = a.partition("=")
+        low = name.lower()
+        if low in flags:
+            found[low] = True
+        elif low in valued:
+            if not eq:
+                if i >= len(args):
+                    raise UsageError("%s needs a value" % name, usage)
+                value, i = args[i], i + 1
+            found[low] = value
+        else:
+            raise UsageError("unknown option: %s" % a, usage)
+    return found, positional
+
+
+# -- terminal helpers -------------------------------------------------------------------------------
+
+def under_watch():
+    """watch(1) pipes our stdout, so isatty() says no: look at the parents."""
+    pid = os.getppid()
+    for _ in range(4):
+        if pid <= 1:
+            return False
+        try:
+            if Path("/proc/%d/comm" % pid).read_text().strip() == "watch":
+                return True
+            pid = int(Path("/proc/%d/stat" % pid).read_text().rsplit(")", 1)[1].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+    return False
+
+
+def want_color(mode):
+    if mode == "always":    # an explicit choice beats the ambient NO_COLOR, as in ls(1)
+        return True
+    if mode == "never" or "NO_COLOR" in os.environ:
+        return False
+    if os.environ.get("TERM", "") in ("", "dumb"):
+        return False
+    return sys.stdout.isatty() or under_watch()
+
+
+def term_width():
+    return max(term.MIN_WIDTH, shutil.get_terminal_size(fallback=(80, 24)).columns)
+
+
+def history_values(client):
+    """The `history` callback of term: the averages of a chart's metric (None when the daemon has none)."""
+    def fetch(metric, spec):
+        q = {"metric": metric}
+        for key in ("host", "since", "from", "to"):
+            if spec.get(key):
+                q[key] = str(spec[key])
+        try:
+            return [p[2] for p in client.get_json("/api/history?" + urlencode(q))["points"]]
+        except Fail:
+            return None
+    return fetch
+
+
+def say(text, file=None):
+    f = file or sys.stdout
+    f.write(text)
+    f.flush()
+
+
+# -- commands ---------------------------------------------------------------------------------------
+
+def frame(client, opts):
+    status = client.get_json("/api/status")
+    if opts.host is not None and term.resolve_host(status, opts.host) is None:
+        known = ", ".join(h["name"] for h in status.get("hosts") or [])
+        raise Fail(2, "unknown host: %s (known: %s)" % (opts.host, known))
+    return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
+                                 history=history_values(client))
+
+
+def cmd_dashboard(client, opts, usage_name):
+    if opts.help:
+        say(DASH_HELP % dash_usage(usage_name) + "\n")
+        return 0
+    if opts.interval is None:
+        say(frame(client, opts))
+        return 0
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    tty = sys.stdout.isatty()
+    if tty:
+        say("\x1b[?25l")    # no cursor while redrawing
+    drawn = False
+    try:
+        while True:
+            started = time.monotonic()
+            try:
+                text = frame(client, opts)
+                drawn = True
+            except Fail as e:
+                if not drawn or e.code == 2:
+                    raise
+                text = "hk: %s\n" % e.message    # a blip once it is running: keep trying
+            say("\x1b[H\x1b[2J" + text)
+            time.sleep(max(0.0, opts.interval - (time.monotonic() - started)))
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        if tty:
+            say("\x1b[?25h")
+
+
+def cmd_status(client, argv):
+    found, extra = split_options(argv, STATUS_USAGE, flags=("--json", "--color", "--no-color"))
+    if found.get("--help"):
+        say(STATUS_USAGE + "\n\nThe verdict and the findings; exit 1 when something needs you.\n")
+        return 0
+    if extra:
+        raise UsageError("unexpected argument: %s" % extra[0], STATUS_USAGE)
+    status = client.get_json("/api/status")
+    if "--json" in found:
+        say(json.dumps(status) + "\n")
+    else:
+        mode = "never" if "--no-color" in found else "always" if "--color" in found else "auto"
+        say(term.render_status(status, term_width(), want_color(mode)))
+    verdict = status.get("verdict") if isinstance(status.get("verdict"), dict) else {}
+    return 1 if verdict.get("need_you") else 0
+
+
+def param_text(name, p):
+    kind = "|".join(map(str, p["choices"])) if p.get("choices") else str(p.get("type", "?"))
+    default = p.get("default")
+    return "%s:%s%s" % (name, kind, "" if default is None else "=%s" % default)
+
+
+def cmd_list(client, argv):
+    found, extra = split_options(argv, LIST_USAGE, flags=("--json",))
+    if found.get("--help"):
+        say(LIST_USAGE + "\n\nEvery tool: name, reads or changes, hosts, parameters (name:type=default), title.\n")
+        return 0
+    if extra:
+        raise UsageError("unexpected argument: %s" % extra[0], LIST_USAGE)
+    tools = client.get_json("/api/tools")
+    if "--json" in found:
+        say(json.dumps(tools) + "\n")
+        return 0
+    rows = []
+    for t in tools:
+        name = term.safe(t["name"])
+        if t.get("error"):
+            rows.append((name, "broken: " + term.safe(t["error"]), None, None, None))
+            continue
+        hosts = t.get("hosts")
+        rows.append((name, "changes" if t.get("changes") else "reads",
+                     term.safe(hosts if isinstance(hosts, str) else ",".join(hosts or [])),
+                     term.safe(" ".join(param_text(n, p) for n, p in (t.get("params") or {}).items())),
+                     term.safe(t.get("title") or "")))
+    widths = [max((term.vwidth(r[i]) for r in rows if r[i] is not None), default=0) for i in range(4)]
+    out = []
+    for r in rows:
+        cells = [r[i] + " " * (widths[i] - term.vwidth(r[i])) for i in range(4) if r[i] is not None] \
+            if r[2] is not None else [r[0] + " " * (widths[0] - term.vwidth(r[0])), r[1]]
+        out.append("  ".join(cells + ([r[4]] if r[4] else [])).rstrip() + "\n")
+    say("".join(out))
+    return 0
+
+
+def _kv(token):
+    m = re.fullmatch(r"([A-Za-z_][\w.-]*)=(.*)", token, re.S)
+    return (m.group(1), m.group(2)) if m else None
+
+
+def parse_run(argv):
+    """(tool, host, args, detail, raw) of `hk run`; `--key value`, `--key=value` and `key=value` are parameters."""
+    tool = host = None
+    args, detail, raw = {}, False, False
+    rest = list(argv)
+    i = 0
+    only_positional = False
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if not only_positional and a == "--":
+            only_positional = True
+        elif not only_positional and a in ("-h", "--help"):
+            return None
+        elif not only_positional and a.startswith("--"):
+            name, eq, value = a[2:].partition("=")
+            low = name.lower()
+            if low == "host":
+                if not eq:
+                    if i >= len(rest):
+                        raise UsageError("--host needs a value", RUN_USAGE)
+                    value, i = rest[i], i + 1
+                host = value
+            elif low in ("detail", "raw") and not eq:
+                detail, raw = detail or low == "detail", raw or low == "raw"
+            else:
+                if not eq:
+                    nxt = rest[i] if i < len(rest) else None
+                    if nxt is not None and not nxt.startswith("--") and _kv(nxt) is None:
+                        value, i = nxt, i + 1
+                    else:
+                        value = "true"    # a flag: `--dry` is dry=true
+                args[name] = value
+        elif not only_positional and a.startswith("-") and len(a) > 1:
+            raise UsageError("unknown option: %s" % a, RUN_USAGE)
+        elif tool is None:
+            tool = a
+        elif _kv(a):
+            key, value = _kv(a)
+            if key.lower() == "host":
+                host = value
+            else:
+                args[key] = value
+        else:
+            raise UsageError("unexpected argument: %s (parameters are key=value)" % a, RUN_USAGE)
+    if tool is None:
+        raise UsageError("a tool name is needed (see: hk list)", RUN_USAGE)
+    return tool, host, args, detail, raw
+
+
+def cmd_run(client, argv):
+    parsed = parse_run(argv)
+    if parsed is None:
+        say(RUN_USAGE + "\n\nRuns the tool on housekeepd and streams its output (rendered on a terminal, raw markdown\n"
+            "otherwise or with --raw). A tool that changes something is run: typing the command is the confirmation.\n"
+            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument.\n")
+        return 0
+    tool, host, args, detail, raw = parsed
+    payload = {"tool": tool, "args": args, "detail": detail, "confirm": True}
+    if host:
+        payload["host"] = host
+    render = sys.stdout.isatty() and not raw
+    color, width, history = want_color("auto"), term_width(), history_values(client)
+    pending, done = "", None
+    for event in client.stream_run(payload):
+        if isinstance(event.get("done"), dict):
+            done = event["done"]
+        elif isinstance(event.get("out"), str):
+            if not render:
+                say(event["out"])
+                continue
+            pending += event["out"]
+            n = settled(pending)    # draw whole lines outside a fence; the rest waits for more
+            if n:
+                say(term.render_stream(pending[:n], width, color, history))
+                pending = pending[n:]
+    if pending:
+        say(term.render_stream(pending, width, color, history))
+    if done is None:
+        raise Fail(3, "housekeepd closed the connection before the run finished")
+    return _run_exit(done)
+
+
+def _run_exit(done):
+    reason = done.get("reason")
+    if done.get("timed_out"):
+        say("hk: %s\n" % (reason or "timed out"), sys.stderr)
+        return 124
+    if done.get("unreachable"):
+        say("hk: %s\n" % (reason or "host unreachable"), sys.stderr)
+        return 255
+    code = done.get("exit")
+    if not isinstance(code, int) or isinstance(code, bool):
+        return 1
+    return code if 0 <= code <= 255 else 128 - code if code < 0 else 1
+
+
+def _num(x):
+    return ("%.2f" % x).rstrip("0").rstrip(".") or "0"
+
+
+def cmd_history(client, argv):
+    found, positional = split_options(argv, HISTORY_USAGE, flags=("--json",),
+                                      valued=("--host", "--since", "--from", "--to"))
+    if found.get("--help"):
+        say(HISTORY_USAGE + "\n\nA sparkline of the metric with min/avg/max; --json for the points\n"
+            "([time, min, avg, max] each). --since takes 30m, 24h, 7d (default 24h); --from/--to take ISO times.\n")
+        return 0
+    if len(positional) != 1:
+        raise UsageError("one metric name is needed" if not positional else "unexpected argument: %s" % positional[1],
+                         HISTORY_USAGE)
+    q = {"metric": positional[0]}
+    for key in ("host", "since", "from", "to"):
+        if found.get("--" + key):
+            q[key] = found["--" + key]
+    data = client.get_json("/api/history?" + urlencode(q))
+    if "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    points = data.get("points") or []
+    where = "%s on %s" % (term.safe(data.get("metric", positional[0])), term.safe(data.get("host", "?")))
+    span = "from %s to %s" % (q.get("from", "24h ago"), q.get("to", "now")) if "from" in q or "to" in q \
+        else "last %s" % q.get("since", "24h")
+    if not points:
+        say("%s · %s · no data\n" % (where, span))
+        return 0
+    avgs = [p[2] for p in points]
+    width = min(len(avgs), 60, term_width())
+    say("%s · %s · %d points\n%s\nmin %s  avg %s  max %s\n" % (
+        where, span, len(points), term.sparkline(avgs, width), _num(min(p[1] for p in points)),
+        _num(sum(avgs) / len(avgs)), _num(max(p[3] for p in points))))
+    return 0
+
+
+# -- entry ------------------------------------------------------------------------------------------
+
+def take_globals(argv):
+    """(argv without --socket/--token-file, socket, token file)."""
+    sock = os.environ.get("HK_SOCKET") or DEFAULT_SOCKET
+    token = os.environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
+    rest = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        i += 1
+        if a == "--":
+            rest.extend(argv[i - 1:])
+            break
+        name, eq, value = a.partition("=")
+        if name in ("--socket", "--token-file"):
+            if not eq:
+                if i >= len(argv):
+                    raise UsageError("%s needs a value" % name, "Usage: hk [command] [options]   (hk -h)")
+                value, i = argv[i], i + 1
+            if name == "--socket":
+                sock = value
+            else:
+                token = value
+        else:
+            rest.append(a)
+    return rest, sock, token
+
+
+COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "run": "run",
+            "history": "history", "hist": "history"}
+
+
+def main(argv, prog="hk"):
+    """Runs one command line and returns the exit code."""
+    try:
+        sys.stdout.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    try:
+        argv, sock, token = take_globals(list(argv))
+        client = Client(sock, token)
+        if prog == "hwstat":    # hwstat's own options, whatever the first word is
+            return cmd_dashboard(client, parse_dashboard(argv, prog), prog)
+        word = argv[0].lower() if argv else ""
+        command = COMMANDS.get(word)
+        if word in ("help", "-h", "--help"):
+            say(HELP + "\n")
+            return 0
+        if command == "dashboard":
+            return cmd_dashboard(client, parse_dashboard(argv[1:], prog, "hk dashboard"), "hk dashboard")
+        if command is None:    # no command: the dashboard, with whatever options and host were typed
+            return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
+        return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history}[command](client, argv[1:])
+    except UsageError as e:
+        if e.message:
+            say("%s: %s\n" % (prog, e.message), sys.stderr)
+        say(e.usage + "\n", sys.stderr)
+        return 2
+    except Fail as e:
+        say("hk: %s\n" % e.message, sys.stderr)
+        return e.code
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())    # `hk run x | head`: no traceback at exit
+        return 141
+    except KeyboardInterrupt:
+        return 130

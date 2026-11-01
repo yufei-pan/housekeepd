@@ -19,7 +19,7 @@ import traceback
 import zoneinfo
 
 from hkcore import toolspec
-from hkcore.blocks import LEVEL_ORDER, parse
+from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
 from hkcore.config import find_host
 from hkcore.notify import DAILY_CAP, PRIORITY
 from hkcore.runner import RunResult, run_tool
@@ -46,16 +46,6 @@ def _color(rank, grey):
     if grey:
         return "grey"
     return "blue" if rank == LEVEL_ORDER["note"] else "green"
-
-
-def _plural(n, word):
-    return "%d %s%s" % (n, word, "" if n == 1 else "s")
-
-
-def verdict_text(need_you, notes):
-    head = "All good" if not need_you else "%s %s you" % (_plural(need_you, "thing"),
-                                                          "needs" if need_you == 1 else "need")
-    return head + (" · " + _plural(notes, "note") if notes else "")
 
 
 def _tree_bytes(path):

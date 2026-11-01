@@ -1,0 +1,14 @@
+#!/usr/bin/python3
+"""hk: the command line over housekeepd (status, list, run, history), and, run as `hwstat`, the terminal view
+of the home page with hwstat's options. See hkcore/cli.py, or `hk -h`."""
+import os
+from pathlib import Path
+import sys
+
+here = Path(__file__).resolve().parents[1]    # hkcore beside bin/, in the repo or installed
+sys.path.insert(0, str(here) if (here / "hkcore").is_dir() else "/usr/local/lib/housekeepd")
+
+from hkcore import cli    # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main(sys.argv[1:], prog=os.path.basename(sys.argv[0])))
