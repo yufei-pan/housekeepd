@@ -1,5 +1,6 @@
 """hkcore.web: the HTTP API on a temp unix socket and a loopback listener, with a FakeEngine (no tools run)."""
 import datetime
+import errno
 import http.client
 import json
 import os
@@ -573,20 +574,24 @@ def local_address():
     return None if address.startswith("127.") else address
 
 
-def nonlocal_bind():
+def nonlocal_bind(version=4):
+    """True when net.ipv<version>.ip_nonlocal_bind is on (every address of that family then binds)."""
     try:
-        return Path("/proc/sys/net/ipv4/ip_nonlocal_bind").read_text().strip() != "0"
+        return Path("/proc/sys/net/ipv%d/ip_nonlocal_bind" % version).read_text().strip() != "0"
     except OSError:
         return False
 
 
 def test_own_address_is_whatever_binds_here():
-    if nonlocal_bind():
+    if nonlocal_bind(4):
         pytest.skip("ip_nonlocal_bind is on: every address binds (identity is then refused for all)")
     for own in ("127.0.0.1", "127.9.9.9", "::1", "[::1]", "::ffff:127.0.0.1", "0.0.0.0", "not-an-address", ""):
         assert web.is_own_address(own), own
-    for other in ("100.64.0.9", "203.0.113.8", "fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]", "::ffff:203.0.113.8"):
+    for other in ("100.64.0.9", "203.0.113.8", "::ffff:203.0.113.8"):
         assert not web.is_own_address(other), other
+    if not nonlocal_bind(6):
+        for other in ("fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]"):
+            assert not web.is_own_address(other), other
     address = local_address()
     if address:
         assert web.is_own_address(address) and web.is_own_address("::ffff:" + address)
@@ -746,3 +751,27 @@ def test_a_client_gone_before_the_answer_is_one_log_line(srv, capfd):
     err = capfd.readouterr().err
     assert "Traceback" not in err and err.count("connection lost") == 1, err
     assert srv.engine.calls == []
+
+
+def test_any_byte_after_a_content_length_is_never_a_500(srv, capfd):
+    for b in range(256):
+        request = b"GET /api/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5" + bytes([b]) + b"\r\n\r\nhello"
+        got, _ = raw_exchange(srv.sock, request)
+        assert got.startswith(b"HTTP/1.1 ") and not got.startswith(b"HTTP/1.1 500"), (b, got[:40])
+    assert "Traceback" not in capfd.readouterr().err
+
+
+def test_a_socket_that_cannot_be_made_counts_as_own(srv, monkeypatch, capfd):
+    real = socket.socket
+
+    def no_udp(family=socket.AF_INET, type=socket.SOCK_STREAM, *args, **kwargs):
+        if type == socket.SOCK_DGRAM:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        return real(family, type, *args, **kwargs)
+
+    monkeypatch.setattr(socket, "socket", no_udp)
+    assert web.is_own_address("fd7a:115c:a1e0::9") and web.is_own_address("100.64.0.9")
+    headers = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "fd7a:115c:a1e0::9"}
+    assert status_of(srv, "GET", "/api/status", headers) == 403    # fails closed, not a 500
+    assert status_of(srv, "GET", "/api/status", user(srv)) == 200
+    assert "Traceback" not in capfd.readouterr().err

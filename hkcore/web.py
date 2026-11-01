@@ -100,11 +100,11 @@ def _ip(text):
 def _bindable(ip):
     """True when `ip` can be bound here, i.e. it is one of this host's addresses right now. Only
     EADDRNOTAVAIL means it is not: any other failure counts as ours (fails closed)."""
-    with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as s:
-        try:
+    try:
+        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.bind((str(ip), 0))
-        except OSError as e:
-            return e.errno != errno.EADDRNOTAVAIL
+    except OSError as e:    # also a socket that cannot be made (no IPv6, EMFILE, a unit's address filter)
+        return e.errno != errno.EADDRNOTAVAIL
     return True
 
 
@@ -272,9 +272,10 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, "unsupported Transfer-Encoding")
             self._chunked = True
         elif cl:
-            if not (cl[0].strip().isascii() and cl[0].strip().isdigit()):
+            value = cl[0].strip(" \t")    # str.strip() would also take \x1c-\x1f, which int() refuses
+            if not (value.isascii() and value.isdigit()):
                 raise _Reply(400, "bad Content-Length")
-            self._length = int(cl[0])
+            self._length = int(value)
 
     def _drain(self):
         """Reads and drops an unread request body of up to DISCARD_MAX bytes (the connection closes anyway)."""
