@@ -1,0 +1,774 @@
+#!/usr/bin/env python3
+"""One card per server (housekeepd tool `host`): CPU, memory, disks, NVMe/SSD health, network, top
+processes, failed units, core services and tailscaled. Python 3.9 (it runs on vps).
+
+Ported from the old hwstat script's readers. Every reader takes its inputs as text or a root Path and
+main() wires the real paths and commands, so the tests feed it fixtures. Process names, mount points,
+model strings and unit names are untrusted: they go through clean() and are never findings or actions
+(except a unit name from systemd, which the restart button validates again)."""
+from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
+import glob
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import time
+
+import hktool
+from hktool import Report, fmt_bytes, run_cmd
+
+NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
+SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
+           "autofs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs", "pstore", "bpf", "tracefs", "debugfs",
+           "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "efivarfs", "rpc_pipefs", "nsfs", "ramfs", "fuse.lxcfs",
+           "fuse.gvfsd-fuse", "fuse.portal", "9p", "selinuxfs"}
+# hwstat never stats these: statvfs on pool's mergerfs asks every disk behind it and wakes the sleeping HDDs.
+NEVER_STAT = ("/srv/pool", "/srv/pool_data", "/srv/pool_parity", "/srv/parity")
+UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
+WARN_PCT, FAIL_PCT = 90, 95
+WEAR_WARN = 90
+CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+
+Finding = namedtuple("Finding", "level key text")
+Action = namedtuple("Action", "label tool args for_key")
+
+
+class Judged:
+    """What a judge decided: findings (level, key, text) and fix-button actions."""
+
+    def __init__(self):
+        self.findings = []
+        self.actions = []
+
+    def add(self, level, key, text):
+        self.findings.append(Finding(level, key, text))
+
+    def restart_button(self, host_name, unit, key):
+        self.actions.append(Action("Restart %s" % unit, "unit-restart", {"host": host_name, "unit": unit}, key))
+
+    def extend(self, other):
+        self.findings += other.findings
+        self.actions += other.actions
+
+
+def apply(report, judged):
+    for f in judged.findings:
+        report.status(f.level, f.text, f.key)
+    for a in judged.actions:
+        report.action(a.label, a.tool, a.args, a.for_key)
+
+
+def clean(text, limit=40):
+    """Untrusted text made safe for markdown and for one status line: only word characters and . + : @ / = , # % ~ -
+    survive, anything else (backticks, pipes, brackets, spaces, newlines) becomes ? or _."""
+    s = "".join("_" if c == " " else c if (c.isalnum() or c in "_.+:@/=,#%~-") else "?" for c in str(text))
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+# -- readers ------------------------------------------------------------------------------------------
+
+def read_text(path):
+    try:
+        with open(str(path), encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    t = read_text(path)
+    try:
+        return int(t) if t is not None else None
+    except ValueError:
+        return None
+
+
+def parse_hosts(text):
+    """{host: {"purpose": str, "core": [unit], "container": [name]}} from hosts.txt text."""
+    out = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        name, kind, rest = parts[0].lower(), parts[1].lower(), parts[2:]
+        entry = out.setdefault(name, {"purpose": "", "core": [], "container": []})
+        if kind == "purpose":
+            entry["purpose"] = " ".join(rest)
+        elif kind in ("core", "container"):
+            entry[kind] += rest
+    return out
+
+
+def load_hosts(path=None):
+    p = Path(path) if path else Path(__file__).resolve().with_name("hosts.txt")
+    return parse_hosts(p.read_text(encoding="utf-8"))
+
+
+def cpu_times(root):
+    """(total ticks, idle ticks) from the first line of proc/stat."""
+    try:
+        nums = [int(x) for x in (read_text(root / "proc/stat") or "").splitlines()[0].split()[1:]]
+        return sum(nums), nums[3] + nums[4]
+    except (IndexError, ValueError):
+        return 0, 0
+
+
+def cpu_pct(before, after):
+    total, idle = after[0] - before[0], after[1] - before[1]
+    return 0.0 if total <= 0 else max(0.0, min(100.0, (1.0 - idle / total) * 100.0))
+
+
+def proc_snapshot(root, self_pid=None):
+    """{pid: (cpu ticks, comm, rss pages)}, leaving out this tool."""
+    self_pid = os.getpid() if self_pid is None else self_pid
+    out = {}
+    try:
+        entries = os.listdir(str(root / "proc"))
+    except OSError:
+        return out
+    for entry in entries:
+        if not entry.isdigit() or int(entry) == self_pid:
+            continue
+        line = read_text(root / "proc" / entry / "stat")
+        if not line:
+            continue
+        lp, rp = line.find("("), line.rfind(")")
+        if lp < 0 or rp < lp:
+            continue
+        fields = line[rp + 2:].split()
+        try:
+            ticks = int(fields[11]) + int(fields[12])    # utime, stime (state is fields[0])
+        except (IndexError, ValueError):
+            continue
+        statm = (read_text(root / "proc" / entry / "statm") or "").split()
+        try:
+            rss = int(statm[1])
+        except (IndexError, ValueError):
+            rss = 0
+        out[int(entry)] = (ticks, line[lp + 1:rp], rss)
+    return out
+
+
+def top_procs(s1, s2, dt, clk_tck=CLK_TCK, page_size=PAGE_SIZE, n=3):
+    """([(cpu % of one core, pid, name)], [(rss bytes, pid, name)]), the n busiest and the n biggest."""
+    cpu = []
+    if dt > 0:
+        for pid, (ticks, comm, _) in s2.items():
+            before = s1.get(pid)
+            if before is not None and ticks > before[0]:
+                cpu.append(((ticks - before[0]) / clk_tck / dt * 100.0, pid, comm))
+    mem = [(rss * page_size, pid, comm) for pid, (_, comm, rss) in s2.items() if rss > 0]
+    cpu.sort(reverse=True)
+    mem.sort(reverse=True)
+    return cpu[:n], mem[:n]
+
+
+def net_snapshot(root):
+    out = {}
+    for path in glob.glob(str(root / "sys/class/net/*")):
+        rx = read_int(path + "/statistics/rx_bytes")
+        tx = read_int(path + "/statistics/tx_bytes")
+        if rx is not None and tx is not None:
+            out[os.path.basename(path)] = (rx, tx)
+    return out
+
+
+def net_rates(s1, s2, dt, root):
+    """{iface: (rx B/s, tx B/s)} for interfaces that are up (or unknown) in both snapshots."""
+    out = {}
+    if dt <= 0:
+        return out
+    for name, (rx, tx) in s2.items():
+        before = s1.get(name)
+        if before is None:
+            continue
+        if (read_text(root / "sys/class/net" / name / "operstate") or "unknown") not in ("up", "unknown"):
+            continue
+        out[name] = (max(0, rx - before[0]) / dt, max(0, tx - before[1]) / dt)
+    return out
+
+
+def is_bridge_with_ports(root, name):
+    try:
+        return bool(os.listdir(str(root / "sys/class/net" / name / "brif")))
+    except OSError:
+        return False
+
+
+def net_totals(rates, root):
+    """(rx, tx) summed over the interfaces that are not plumbing; a bridge with ports is left out because its
+    ports already carry the same bytes."""
+    rx = tx = 0.0
+    for name, (r, t) in rates.items():
+        if NET_SKIP.match(name) or is_bridge_with_ports(root, name):
+            continue
+        rx, tx = rx + r, tx + t
+    return rx, tx
+
+
+def rapl_snapshot(root):
+    """{path: energy_uj} of the package domains (the :N:M subdomains are one core's energy on AMD)."""
+    out = {}
+    for path in sorted(glob.glob(str(root / "sys/class/powercap/intel-rapl:*"))):
+        if re.fullmatch(r"intel-rapl:\d+", os.path.basename(path)):
+            e = read_int(path + "/energy_uj")
+            if e is not None:
+                out[path] = e
+    return out
+
+
+def rapl_watts(before, after, dt):
+    if dt <= 0:
+        return None
+    total, seen = 0.0, False
+    for path, start in before.items():
+        end = after.get(path)
+        if end is None:
+            continue
+        delta = end - start
+        if delta < 0:    # the counter wrapped at max_energy_range_uj
+            span = read_int(path + "/max_energy_range_uj")
+            if not span:
+                continue
+            delta += span
+        total += delta
+        seen = True
+    return total / 1e6 / dt if seen else None
+
+
+def read_meminfo(root):
+    out = {}
+    for line in (read_text(root / "proc/meminfo") or "").splitlines():
+        try:
+            key, val = line.split(":", 1)
+            out[key] = int(val.split()[0]) * 1024
+        except (ValueError, IndexError):
+            pass
+    return out
+
+
+def mem_stats(info):
+    """(used %, total, available, swap used) in bytes; used % is None without a MemTotal."""
+    total, avail = info.get("MemTotal", 0), info.get("MemAvailable", 0)
+    swap = max(0, info.get("SwapTotal", 0) - info.get("SwapFree", 0))
+    return ((total - avail) / total * 100.0 if total else None), total, avail, swap
+
+
+def read_cpu_mhz(root):
+    freqs = [v / 1000.0 for v in (read_int(p) for p in glob.glob(
+        str(root / "sys/devices/system/cpu/cpu[0-9]*/cpufreq/scaling_cur_freq"))) if v is not None]
+    if not freqs:
+        for line in (read_text(root / "proc/cpuinfo") or "").splitlines():
+            if line.startswith("cpu MHz") and ":" in line:
+                try:
+                    freqs.append(float(line.split(":", 1)[1]))
+                except ValueError:
+                    pass
+    return sum(freqs) / len(freqs) if freqs else None
+
+
+def read_load1(root):
+    try:
+        return float((read_text(root / "proc/loadavg") or "").split()[0])
+    except (IndexError, ValueError):
+        return None
+
+
+def _first_temp(block):
+    if not isinstance(block, dict):
+        return None
+    for key, value in block.items():
+        if key.endswith("_input") and isinstance(value, (int, float)):
+            return float(value)
+    for value in block.values():
+        if isinstance(value, dict):
+            t = _first_temp(value)
+            if t is not None:
+                return t
+    return None
+
+
+def parse_sensors(text, root=None):
+    """{"cpu_temp": C or None, "dimm_temp": hottest C or None} from `sensors -j` text. The CPU temperature is
+    k10temp's Tctl, else coretemp's package, else a *_thermal chip, else thermal_zone0."""
+    try:
+        data = json.loads(text) if text and text.strip() else {}
+    except ValueError:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    cpu = None
+    for name, chip in data.items():
+        if not isinstance(chip, dict):
+            continue
+        if name.startswith("k10temp-") and cpu is None:
+            cpu = _first_temp(chip.get("Tctl"))
+        elif name.startswith("coretemp-") and cpu is None:
+            cpu = _first_temp(chip.get("Package id 0"))
+    if cpu is None:
+        for name, chip in data.items():
+            if re.match(r"(cpu|soc|cpu_thermal|soc_thermal)[-_]?", name) and isinstance(chip, dict):
+                cpu = _first_temp(chip)
+                if cpu is not None:
+                    break
+    if cpu is None and root is not None:
+        raw = read_int(root / "sys/class/thermal/thermal_zone0/temp")
+        cpu = raw / 1000.0 if raw is not None and raw > 1000 else None
+    dimms = [t for t in (_first_temp(c) for n, c in data.items() if n.startswith("spd5118-")) if t is not None]
+    return {"cpu_temp": cpu, "dimm_temp": max(dimms) if dimms else None}
+
+
+def unescape_mount(s):
+    return s.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
+
+
+def read_mounts(text):
+    """[(source, target, fstype, options)] from proc/self/mounts text."""
+    out = []
+    for line in text.splitlines():
+        p = line.split()
+        if len(p) >= 4:
+            out.append((unescape_mount(p[0]), unescape_mount(p[1]), p[2], p[3]))
+    return out
+
+
+def never_stat(target):
+    return any(target == p or target.startswith(p + "/") for p in NEVER_STAT)
+
+
+def disk_targets(mounts):
+    """The mount points to look at: real, writable filesystems, one per block device (a bind or subvolume of the
+    same device is not listed twice), never anything of pool's."""
+    chosen = {}
+    for source, target, fstype, opts in mounts:
+        if fstype in SKIP_FS or fstype.startswith("fuse.lxcfs") or "ro" in opts.split(",") or never_stat(target):
+            continue
+        key = source if source.startswith("/dev/") else target
+        if key not in chosen or len(target) < len(chosen[key]):
+            chosen[key] = target
+    return sorted(set(chosen.values()))
+
+
+def collect_disks(mounts, statvfs):
+    """{mount: (used, total)}. statvfs(path) -> (total, free) or None; it is never called on a path of pool's."""
+    usage = {}
+    for target in disk_targets(mounts):
+        if never_stat(target):
+            continue
+        try:
+            r = statvfs(target)
+        except OSError:
+            r = None
+        if r and r[0] > 0:
+            usage[target] = (r[0] - r[1], r[0])
+    return usage
+
+
+def real_statvfs(root):
+    def statvfs(target):
+        st = os.statvfs(str(root / target.lstrip("/")) if str(root) != "/" else target)
+        return st.f_blocks * st.f_frsize, st.f_bfree * st.f_frsize
+    return statvfs
+
+
+def slug(mount):
+    return "root" if mount == "/" else (re.sub(r"[^A-Za-z0-9]+", "_", mount).strip("_") or "root")
+
+
+def collect_nvme(root, run):
+    """[{"ctrl", "model", "temp", "smart"}] for each controller; smart is {} when it cannot be read."""
+    devs = []
+    for ctrl in sorted(glob.glob(str(root / "sys/class/nvme/nvme*"))):
+        name = os.path.basename(ctrl)
+        if not re.fullmatch(r"nvme\d+", name):
+            continue
+        temp = None
+        for path in sorted(glob.glob(ctrl + "/hwmon*/temp1_input")):
+            raw = read_int(path)
+            if raw is not None:
+                temp = raw / 1000.0
+                break
+        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?", "temp": temp, "smart": {}})
+
+    def smart(dev):
+        rc, out, _ = run(["nvme", "smart-log", "/dev/" + dev["ctrl"], "-o", "json"], timeout=10)
+        try:
+            data = json.loads(out) if rc == 0 and out.strip() else {}
+        except ValueError:
+            data = {}
+        return data if isinstance(data, dict) else {}
+
+    if devs:
+        with ThreadPoolExecutor(max_workers=min(8, len(devs))) as pool:
+            for dev, data in zip(devs, pool.map(smart, devs)):
+                dev["smart"] = data
+    return devs
+
+
+def list_sd_disks(root):
+    """(non-rotational sdX, rotational sdX); only the first are ever queried."""
+    ssds, hdds = [], []
+    for path in sorted(glob.glob(str(root / "sys/block/sd*"))):
+        name = os.path.basename(path)
+        if not re.fullmatch(r"sd[a-z]+", name):
+            continue
+        rot = read_int(path + "/queue/rotational")
+        if rot == 0:
+            ssds.append(name)
+        elif rot == 1:
+            hdds.append(name)
+    return ssds, hdds
+
+
+def ssd_health(run, dev):
+    """"ok", "fail", "standby" or None (cannot tell). Only for non-rotational disks."""
+    rc, out, err = run(["smartctl", "-n", "standby", "-H", "-j", "/dev/" + dev], timeout=8)
+    if rc == 127:
+        return None
+    if "STANDBY" in (out + err).upper() and not out.lstrip().startswith("{"):
+        return "standby"
+    try:
+        data = json.loads(out)
+        passed = data["smart_status"]["passed"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    if passed is False:
+        return "fail"
+    return "ok" if passed is True else None
+
+
+def collect_ssd_health(ssds, run):
+    if not ssds:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(8, len(ssds))) as pool:
+        return dict(zip(ssds, pool.map(lambda d: ssd_health(run, d), ssds)))
+
+
+def parse_failed(text):
+    out = []
+    for line in text.splitlines():
+        p = line.split()
+        if p and p[0] in ("●", "*", "x"):
+            p = p[1:]
+        if p and re.fullmatch(r"[\w@:.\\-]+\.[a-z]+", p[0]):
+            out.append(p[0])
+    return out
+
+
+def parse_show(text, units):
+    """{unit: (LoadState, ActiveState)} from `systemctl show -p Id,LoadState,ActiveState <units>`. systemctl prints
+    one block per unit in argument order, so an alias (sshd -> ssh.service) is matched by position; if the counts
+    differ the Id decides."""
+    blocks = []
+    for chunk in re.split(r"\n\s*\n", text.strip()):
+        kv = {}
+        for line in chunk.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                kv[k.strip()] = v.strip()
+        if kv:
+            blocks.append(kv)
+    out = {}
+    if len(blocks) == len(units):
+        pairs = zip(units, blocks)
+    else:
+        pairs = [(b.get("Id"), b) for b in blocks if b.get("Id") in units]
+    for unit, b in pairs:
+        out[unit] = (b.get("LoadState", ""), b.get("ActiveState", ""))
+    return out
+
+
+def collect_units(core, run):
+    """(failed units, {unit: (load, active)} for the core units, tailscaled and update.service), one show call."""
+    rc, out, _ = run(["systemctl", "list-units", "--failed", "--plain", "--no-legend"], timeout=10)
+    failed = parse_failed(out) if rc == 0 else []
+    units = list(core) + [u for u in ("tailscaled.service", "update.service") if u not in core]
+    rc, out, _ = run(["systemctl", "show", "-p", "Id,LoadState,ActiveState"] + units, timeout=10)
+    return failed, (parse_show(out, units) if rc == 0 else {})
+
+
+def collect_containers(names, run):
+    """{name: True/False, or None when docker cannot be asked}."""
+    out = {}
+    for name in names:
+        rc, text, _ = run(["docker", "inspect", "-f", "{{.State.Running}}", name], timeout=10)
+        out[name] = None if rc == 127 else text.strip() == "true"
+    return out
+
+
+# -- judges -------------------------------------------------------------------------------------------
+
+def judge_disks(usage):
+    j = Judged()
+    for mount, (used, total) in sorted(usage.items()):
+        pct = used / total * 100.0
+        level = "fail" if pct >= FAIL_PCT else "warn" if pct >= WARN_PCT else None
+        if level:
+            j.add(level, "disk:" + mount, "%s at %d%% (%s free)" % (clean(mount, 80), round(pct), fmt_bytes(total - used)))
+    return j
+
+
+def judge_nvme(devs):
+    j = Judged()
+    for d in devs:
+        s, name = d.get("smart") or {}, d["ctrl"]
+        if s.get("critical_warning", 0):
+            j.add("fail", "nvme:" + name, "%s critical warning 0x%x" % (name, int(s["critical_warning"])))
+        if s.get("percent_used", 0) >= WEAR_WARN:
+            j.add("warn", "nvme-wear:" + name, "%s is %d%% worn" % (name, s["percent_used"]))
+        if s.get("media_errors", 0) > 0:
+            j.add("warn", "nvme-media:" + name, "%s has %d media errors" % (name, s["media_errors"]))
+    return j
+
+
+def judge_ssds(health):
+    j = Judged()
+    for dev, state in sorted(health.items()):
+        if state == "fail":
+            j.add("fail", "smart:" + dev, "%s SMART health check failed" % dev)
+    return j
+
+
+def judge_units(host_name, failed, states, core, containers=None):
+    """Failed units, stopped core units, tailscaled and core containers.
+    states: {unit: (LoadState, ActiveState)}; containers: {name: running True/False/None}."""
+    j = Judged()
+    core = set(core)
+    ts_state = states.get("tailscaled.service")
+    ts_bad = bool(ts_state and ts_state[0] == "loaded" and ts_state[1] not in ("active", "activating", "reloading"))
+    for unit in failed:
+        if unit in UPDATE_UNITS:
+            continue
+        if unit == "tailscaled.service" and ts_bad:
+            continue    # reported once below, with the button
+        key = "unit:" + unit
+        j.add("fail" if unit in core else "warn", key, "%s failed" % clean(unit, 80))
+        if re.fullmatch(r"[A-Za-z0-9@._:\-]+", unit) and not unit.startswith("-"):
+            j.restart_button(host_name, unit, key)
+    for unit in sorted(core):
+        st = states.get(unit)
+        if st and st[0] == "loaded" and st[1] == "inactive":
+            j.add("fail", "core:" + unit, "%s is not running" % clean(unit, 80))
+    if ts_bad:
+        j.add("fail", "tailscaled", "tailscaled is %s" % clean(ts_state[1], 20))
+        j.restart_button(host_name, "tailscaled.service", "tailscaled")
+    upd = states.get("update.service")
+    updating = bool(upd and upd[1] in ("activating", "active"))
+    for name, running in sorted((containers or {}).items()):
+        if running is False and not updating:
+            j.add("fail", "container:" + name, "%s is not running" % clean(name, 80))
+    return j
+
+
+# -- rendering ----------------------------------------------------------------------------------------
+
+def size(n):
+    n = float(n)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB", "PiB"):
+        if n < 1024 or unit == "PiB":
+            return ("%d %s" if unit == "B" or n >= 10 else "%.1f %s") % (n if unit == "B" or n < 10 else round(n), unit)
+        n /= 1024.0
+
+
+def rate(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return ("%d %s/s" if n >= 10 or unit == "B" else "%.1f %s/s") % (n, unit)
+        n /= 1024.0
+
+
+def table(headers, rows):
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    lines += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return "\n".join(lines)
+
+
+def disk_summary(usage):
+    """"ok (12)" or the worst ones."""
+    bad = sorted(((u / t * 100.0, m) for m, (u, t) in usage.items() if u / t * 100.0 >= WARN_PCT), reverse=True)
+    if not bad:
+        return "ok (%d)" % len(usage)
+    return ", ".join("%s %d%%" % (clean(m, 30), round(p)) for p, m in bad[:3])
+
+
+def nvme_summary(devs):
+    bad = []
+    for d in devs:
+        s = d.get("smart") or {}
+        if s.get("critical_warning", 0):
+            bad.append("%s critical warning" % d["ctrl"])
+        elif s.get("percent_used", 0) >= WEAR_WARN:
+            bad.append("%s %d%% worn" % (d["ctrl"], s["percent_used"]))
+        elif s.get("media_errors", 0) > 0:
+            bad.append("%s %d media errors" % (d["ctrl"], s["media_errors"]))
+    return ", ".join(bad[:3]) if bad else "ok (%d)" % len(devs)
+
+
+def ssd_summary(health):
+    bad = [d for d, s in sorted(health.items()) if s == "fail"]
+    return "%s failing" % ", ".join(bad[:3]) if bad else "ok (%d)" % len(health)
+
+
+def render(report, d, detail):
+    """Add the card lines (and with detail the tables) to the report. d is the dict main() collects."""
+    if d["purpose"]:
+        report.md(clean_purpose(d["purpose"]))
+    cpu = ["CPU %d%%" % round(d["cpu_pct"])]
+    if d.get("mhz"):
+        cpu.append("%.1f GHz" % (d["mhz"] / 1000.0))
+    if d.get("cpu_temp") is not None:
+        cpu.append("%d °C" % round(d["cpu_temp"]))
+    if d.get("cpu_w") is not None:
+        cpu.append("%d W" % round(d["cpu_w"]))
+    lines = [" · ".join(cpu)]
+    if d.get("mem_pct") is not None:
+        mem = ["MEM %d%% of %s" % (round(d["mem_pct"]), size(d["mem_total"])), "swap %s" % size(d["swap_used"])]
+        if d.get("dimm_temp") is not None:
+            mem.append("DIMM %d °C" % round(d["dimm_temp"]))
+        lines.append(" · ".join(mem))
+    disks = []
+    if d["usage"] or not (d["nvme"] or d["ssd"]):
+        disks.append("Disks " + disk_summary(d["usage"]))
+    if d["nvme"]:
+        disks.append("NVMe " + nvme_summary(d["nvme"]))
+    if d["ssd"]:
+        disks.append("SSD " + ssd_summary(d["ssd"]))
+    lines.append(" · ".join(disks))
+    if d.get("net_rx") is not None:
+        lines.append("Net ↓%s ↑%s" % (rate(d["net_rx"]), rate(d["net_tx"])))
+    if d["top_cpu"]:
+        lines.append("Top CPU: " + ", ".join("%s %d%%" % (clean(n, 20), round(p)) for p, _, n in d["top_cpu"]))
+    if d["top_mem"]:
+        lines.append("Top mem: " + ", ".join("%s %s" % (clean(n, 20), size(b)) for b, _, n in d["top_mem"]))
+    report.md("\n".join(lines))
+    if detail:
+        render_detail(report, d)
+
+
+def clean_purpose(text):
+    return " ".join(str(text).split())
+
+
+def render_detail(report, d):
+    usage = d["usage"]
+    if usage:
+        rows = [(clean(m, 60), d["fstypes"].get(m, ""), size(t), size(u), size(t - u), "%d%%" % round(u / t * 100))
+                for m, (u, t) in sorted(usage.items())]
+        report.md("### Filesystems\n\n" + table(["Mount", "Type", "Size", "Used", "Free", "Full"], rows))
+    if d["nvme"]:
+        rows = []
+        for n in d["nvme"]:
+            s = n.get("smart") or {}
+            health = "unknown" if not s else "critical warning" if s.get("critical_warning", 0) else "ok"
+            rows.append((n["ctrl"], clean(n["model"], 30), health,
+                         "%d °C" % round(n["temp"]) if n["temp"] is not None else "-",
+                         "%s%%" % s["percent_used"] if "percent_used" in s else "-",
+                         s.get("media_errors", "-")))
+        report.md("### NVMe\n\n" + table(["Device", "Model", "Health", "Temp", "Wear", "Media errors"], rows))
+    if d["ssd"]:
+        rows = [(dev, {"ok": "ok", "fail": "FAILED", "standby": "standby"}.get(s, "unknown")) for dev, s in sorted(d["ssd"].items())]
+        report.md("### SATA/SAS SSD\n\n" + table(["Device", "Health"], rows))
+    if d["hdds"]:
+        report.md("HDDs: watched by smartd (%d, never queried here)" % len(d["hdds"]))
+    if d["ifaces"]:    # guest and container plumbing (lo, veth, tap, docker, br-) stays out of the table
+        rows = [(clean(n, 30), d["links"].get(n, "-"), rate(rx), rate(tx), size(d["net_snap"][n][0]), size(d["net_snap"][n][1]))
+                for n, (rx, tx) in sorted(d["ifaces"].items()) if not NET_SKIP.match(n)]
+        report.md("### Interfaces\n\n" + table(["Interface", "Link", "RX/s", "TX/s", "RX total", "TX total"], rows))
+    rows = [(clean(n, 30), pid, "%d%%" % round(p)) for p, pid, n in d["top_cpu"]]
+    mrows = [(clean(n, 30), pid, size(b)) for b, pid, n in d["top_mem"]]
+    report.md("### Top processes\n\n" + table(["By CPU", "PID", "CPU"], rows or [("-", "-", "-")]) + "\n\n"
+              + table(["By memory", "PID", "RSS"], mrows or [("-", "-", "-")]))
+    if d["failed"]:
+        rows = [(clean(u, 60), "Updates card" if u in UPDATE_UNITS else "listed above") for u in d["failed"]]
+        report.md("### Failed units\n\n" + table(["Unit", "Reported"], rows))
+    else:
+        report.md("### Failed units\n\nnone")
+
+
+def link_speed(root, name):
+    speed = read_int(root / "sys/class/net" / name / "speed")
+    if speed is None or speed <= 0:
+        return "-"
+    return "%dGb/s" % (speed // 1000) if speed >= 1000 else "%dMb/s" % speed
+
+
+def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs=None, hosts_path=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    root = Path(root)
+    detail = hktool.detail(argv)
+    name = hktool.host()
+    entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": []})
+    core, containers = entry["core"], entry["container"]
+    statvfs = statvfs or real_statvfs(root)
+    mounts = read_mounts(read_text(root / "proc/self/mounts") or "")
+
+    with ThreadPoolExecutor(max_workers=6) as pool:    # the slow commands run while the rates sample
+        f_sensors = pool.submit(run, ["sensors", "-j"], 15)
+        f_nvme = pool.submit(collect_nvme, root, run)
+        ssds, hdds = list_sd_disks(root)
+        f_ssd = pool.submit(collect_ssd_health, ssds, run)
+        f_units = pool.submit(collect_units, core, run)
+        f_cont = pool.submit(collect_containers, containers, run)
+        f_disks = pool.submit(collect_disks, mounts, statvfs)
+
+        t1 = time.monotonic()
+        c1, p1, n1, r1 = cpu_times(root), proc_snapshot(root), net_snapshot(root), rapl_snapshot(root)
+        if interval > 0:
+            time.sleep(interval)
+        c2, p2, n2, r2 = cpu_times(root), proc_snapshot(root), net_snapshot(root), rapl_snapshot(root)
+        dt = time.monotonic() - t1
+
+        rc, sensors_text, _ = f_sensors.result()
+        nvme_devs = f_nvme.result()
+        ssd = f_ssd.result()
+        failed, states = f_units.result()
+        cont = f_cont.result()
+        usage = f_disks.result()
+
+    sens = parse_sensors(sensors_text if rc == 0 else "", root)
+    top_cpu, top_mem = top_procs(p1, p2, dt)
+    ifaces = net_rates(n1, n2, dt, root)
+    net_rx, net_tx = net_totals(ifaces, root) if dt > 0 else (None, None)
+    mem_pct, mem_total, mem_avail, swap_used = mem_stats(read_meminfo(root))
+    d = {
+        "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
+        "cpu_w": rapl_watts(r1, r2, dt), "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used,
+        "dimm_temp": sens["dimm_temp"], "usage": usage, "fstypes": {t: f for _, t, f, _ in mounts},
+        "nvme": nvme_devs, "ssd": ssd, "hdds": hdds, "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
+        "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
+        "failed": failed,
+    }
+
+    report = Report()
+    render(report, d, detail)
+    judged = Judged()
+    for j in (judge_disks(usage), judge_nvme(nvme_devs), judge_ssds(ssd),
+              judge_units(name, failed, states, core, cont)):
+        judged.extend(j)
+    apply(report, judged)
+    report.metric("cpu_pct", round(d["cpu_pct"], 2))
+    load1 = read_load1(root)
+    for metric, value in (("load1", load1), ("cpu_mhz", d["mhz"]), ("cpu_temp_c", d["cpu_temp"]), ("cpu_w", d["cpu_w"]),
+                          ("mem_used_pct", mem_pct), ("mem_avail_bytes", mem_avail if mem_total else None),
+                          ("swap_used_bytes", swap_used if mem_total else None), ("dimm_temp_c", d["dimm_temp"]),
+                          ("net_rx_bps", net_rx), ("net_tx_bps", net_tx)):
+        if value is not None:
+            report.metric(metric, round(value, 2))
+    for mount, (used, total) in sorted(usage.items()):
+        report.metric("disk_pct." + slug(mount), round(used / total * 100.0, 2))
+    for dev in nvme_devs:
+        if dev["temp"] is not None:
+            report.metric("nvme_temp_c." + dev["ctrl"], round(dev["temp"], 2))
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

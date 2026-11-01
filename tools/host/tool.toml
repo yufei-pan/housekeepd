@@ -1,0 +1,8 @@
+title = "{host}"
+description = "One card per server: CPU, memory, disks and NVMe/SSD health, network, top processes, failed units, core services and tailscaled."
+card = "per-host"
+order = 100
+every = "60s"
+timeout = "30s"
+host = "all"
+user = "root"

@@ -1,0 +1,8 @@
+title = "Restart a unit"
+description = "Restart one systemd unit on a host and show its status afterwards."
+changes = true
+host = "any"
+timeout = "60s"
+
+[params]
+unit = { type = "text", description = "systemd unit, e.g. smbd or smbd.service" }
