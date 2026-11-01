@@ -1,0 +1,169 @@
+from datetime import date
+
+import pytest
+
+from hk_testlib import make_tool
+from hkcore.toolspec import ArgError, load_tools, inventory, parse_duration, resolve_args
+
+HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
+RUN = "#!/bin/sh\necho hi\n"
+
+
+def test_durations():
+    assert [parse_duration(x) for x in ("60s", "5m", "1h", "1h30m", "90", 90, " 2M ")] == [60, 300, 3600, 5400, 90, 90, 120]
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", True, None])
+def test_bad_durations(bad):
+    with pytest.raises(ValueError):
+        parse_duration(bad)
+
+
+def test_tool_loads_with_defaults(tmp_path):
+    make_tool(tmp_path, "power", 'title = "Power"\ncard = true\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["power"]
+    assert (t.card, t.every, t.timeout, t.changes, t.hosts, t.user, t.error) == ("one", 60, 30, False, ["hub"], "root", None)
+    assert t.order == 1000 and t.title == "Power" and t.path == tmp_path / "power"
+
+
+def test_non_card_tool_is_not_scheduled_and_changes_ignores_every(tmp_path):
+    make_tool(tmp_path, "plain", 'title = "P"\n', RUN)
+    make_tool(tmp_path, "fix", 'title = "F"\ncard = true\nchanges = true\nevery = "5m"\n', RUN)
+    make_tool(tmp_path, "slow", 'title = "S"\nevery = "5m"\ntimeout = "2m"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["plain"].every is None
+    assert tools["fix"].every is None and tools["fix"].changes
+    assert tools["slow"].every == 300 and tools["slow"].timeout == 120
+
+
+def test_host_all_and_per_host(tmp_path):
+    make_tool(tmp_path, "host", 'title = "Host"\nhost = "all"\ncard = "per-host"\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["host"]
+    assert t.hosts == HOSTS and t.card == "per-host"
+
+
+def test_host_list_and_any(tmp_path):
+    make_tool(tmp_path, "two", 'title = "T"\nhost = ["vm1", "gpu1"]\n', RUN)
+    make_tool(tmp_path, "anyone", 'title = "A"\nhost = "Any"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["two"].hosts == ["vm1", "gpu1"] and tools["anyone"].hosts == "any"
+
+
+def test_unknown_host_is_an_error(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\nhost = "nowhere"\n', RUN)
+    assert "nowhere" in load_tools(tmp_path, HOSTS)["t"].error
+
+
+@pytest.mark.parametrize("value,expected", [('"per_host"', "per-host"), ('"Per-Host"', "per-host"), ("true", "one"),
+                                            ("false", ""), ('"one"', "one"), ('"PER HOST"', "per-host")])
+def test_card_accepts_variants(tmp_path, value, expected):
+    make_tool(tmp_path, "t", 'title = "T"\ncard = %s\n' % value, RUN)
+    t = load_tools(tmp_path, HOSTS)["t"]
+    assert (t.card, t.error) == (expected, None)
+
+
+def test_broken_tool_is_listed_not_raised(tmp_path):
+    make_tool(tmp_path, "bad", "this is [not toml", RUN)
+    make_tool(tmp_path, "renamed", 'name = "other"\ntitle = "X"\n', RUN)
+    noexec = make_tool(tmp_path, "noexec", 'title = "X"\n', RUN)
+    (noexec / "run").chmod(0o644)
+    (tmp_path / "norun").mkdir()
+    (tmp_path / "norun" / "tool.toml").write_text('title = "X"\n')
+    (tmp_path / "notoml").mkdir()
+    tools = load_tools(tmp_path, HOSTS)
+    assert all(tools[n].error for n in ("bad", "renamed", "noexec", "norun", "notoml"))
+    assert tools["bad"].name == "bad" and tools["bad"].title == "bad"
+
+
+def test_good_tool_next_to_broken_one_still_loads(tmp_path):
+    make_tool(tmp_path, "bad", "[[[", RUN)
+    make_tool(tmp_path, "good", 'title = "G"\n', RUN)
+    assert load_tools(tmp_path, HOSTS)["good"].error is None
+
+
+def test_underscore_and_dot_folders_are_not_tools(tmp_path):
+    make_tool(tmp_path, "_lib", 'title = "x"\n', RUN)
+    make_tool(tmp_path, ".hidden", 'title = "x"\n', RUN)
+    make_tool(tmp_path, "real", 'title = "x"\n', RUN)
+    (tmp_path / "file.txt").write_text("x")
+    assert list(load_tools(tmp_path, HOSTS)) == ["real"]
+
+
+def test_missing_tools_dir_is_empty(tmp_path):
+    assert load_tools(tmp_path / "none", HOSTS) == {}
+
+
+PARAMS = '''title = "Power day"
+[params]
+day = { type = "date", default = "today" }
+n = { type = "int", default = 5 }
+mode = { type = "choice", choices = ["fast", "slow"], default = "fast", description = "How" }
+who = { type = "host" }
+flag = { type = "bool", default = false }
+x = { type = "number", default = "1.5" }
+'''
+
+
+@pytest.fixture
+def power_day(tmp_path):
+    make_tool(tmp_path, "power-day", PARAMS, RUN)
+    return load_tools(tmp_path, HOSTS)["power-day"]
+
+
+def test_params_load(power_day):
+    assert power_day.error is None
+    assert power_day.params["mode"].choices == ["fast", "slow"] and power_day.params["mode"].description == "How"
+    assert power_day.params["n"].default == "5" and power_day.params["who"].default is None
+
+
+def test_resolve_args_date_defaults_and_errors(power_day):
+    d = date(2026, 11, 1)
+    base = {"who": "hub"}
+    assert resolve_args(power_day, base, d) == {"day": "2026-11-01", "n": "5", "mode": "fast", "who": "hub",
+                                                "flag": "false", "x": "1.5"}
+    assert resolve_args(power_day, dict(base, DAY="yesterday"), d)["day"] == "2026-10-31"
+    assert resolve_args(power_day, dict(base, day=" 2026-10-02 "), d)["day"] == "2026-10-02"
+    assert resolve_args(power_day, dict(base, Day="TODAY"), d)["day"] == "2026-11-01"
+    with pytest.raises(ArgError, match="day"):
+        resolve_args(power_day, dict(base, day="11/01"), d)
+    with pytest.raises(ArgError, match="color"):
+        resolve_args(power_day, dict(base, color="x"), d)
+
+
+def test_resolve_args_types(power_day):
+    d = date(2026, 11, 1)
+    r = resolve_args(power_day, {"who": "hub", "n": "7", "mode": "SLOW", "flag": "Yes", "x": "2"}, d)
+    assert (r["n"], r["mode"], r["flag"], r["x"]) == ("7", "slow", "true", "2")
+    for key, bad in (("n", "7.5"), ("mode", "medium"), ("flag", "maybe"), ("x", "abc"), ("x", "nan")):
+        with pytest.raises(ArgError, match=key):
+            resolve_args(power_day, {"who": "hub", key: bad}, d)
+
+
+def test_missing_required_names_the_key(power_day):
+    with pytest.raises(ArgError, match="who"):
+        resolve_args(power_day, {}, date(2026, 11, 1))
+
+
+def test_host_param_must_be_a_known_host(power_day):
+    d = date(2026, 11, 1)
+    assert resolve_args(power_day, {"who": "GPU1"}, d)["who"] == "gpu1"
+    with pytest.raises(ArgError, match="who"):
+        resolve_args(power_day, {"who": "nowhere"}, d)
+
+
+def test_bad_param_definition_is_a_tool_error(tmp_path):
+    make_tool(tmp_path, "a", 'title = "x"\n[params]\np = { type = "wat" }\n', RUN)
+    make_tool(tmp_path, "b", 'title = "x"\n[params]\np = { type = "choice" }\n', RUN)
+    make_tool(tmp_path, "c", 'title = "x"\n[params]\np = { type = "date", default = "soon" }\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert all(tools[n].error for n in "abc")
+
+
+def test_inventory_shape(tmp_path, power_day):
+    make_tool(tmp_path, "a-first", 'title = "A"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    inv = inventory(tools)
+    assert [i["name"] for i in inv] == ["a-first", "power-day"]
+    assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "hosts",
+                           "user", "params", "error"}
+    assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}

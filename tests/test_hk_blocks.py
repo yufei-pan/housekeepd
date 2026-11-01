@@ -1,0 +1,91 @@
+from hkcore.blocks import Action, Finding, LEVEL_ORDER, parse, parse_level, segments
+
+
+def test_levels_and_synonyms():
+    assert LEVEL_ORDER == {"ok": 0, "note": 1, "warn": 2, "fail": 3}
+    assert [parse_level(w) for w in ("OK", "good", "Info", "warning", "ERROR", "crit", "critical", "bad", "note", "fail", "warn")] == \
+        ["ok", "ok", "note", "warn", "fail", "fail", "fail", "fail", "note", "fail", "warn"]
+    assert parse_level("nope") is None
+
+
+def test_status_lines_levels_keys_and_synonyms():
+    p = parse("```status\nok all fine\nWARNING [disk:/] / at 91%\nerror [x] boom\n```\n")
+    assert [(f.level, f.key, f.text) for f in p.findings] == [("ok", None, "all fine"), ("warn", "disk:/", "/ at 91%"), ("fail", "x", "boom")]
+
+
+def test_status_line_edge_cases():
+    p = parse("```status\nwarn   spaced   out  \nnote [k]\nnote text with [brackets] inside\nwhat is this\n\n```")
+    assert [(f.level, f.key, f.text) for f in p.findings] == [("warn", None, "spaced   out"),
+                                                              ("note", None, "text with [brackets] inside")]
+    assert p.bad_lines == ["note [k]", "what is this"]
+
+
+def test_ident_is_key_or_collapsed_text():
+    assert Finding("warn", None, "a   b").ident == "a b" and Finding("warn", "k", "a").ident == "k"
+
+
+def test_metrics_and_bad_lines():
+    p = parse("```metrics\npack_v 52.1\ncell_v 3.5\nbad line here\nx nan-ish\n```")
+    assert p.metrics == {"pack_v": 52.1, "cell_v": 3.5} and len(p.bad_lines) == 2
+
+
+def test_metric_names_and_values():
+    p = parse("```metrics\nrate-1.x 1e3\n-bad 1\nx nan\ny inf\nz -4\n```")
+    assert p.metrics == {"rate-1.x": 1000.0, "z": -4.0} and len(p.bad_lines) == 3
+
+
+def test_action_json():
+    p = parse('```action\n{"label": "Restart smbd", "tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}, "for": "unit:smbd"}\n```')
+    assert p.actions == [Action("Restart smbd", "unit-restart", "hub", {"unit": "smbd"}, "unit:smbd")]
+
+
+def test_action_variants_and_bad():
+    p = parse('```action\n{"label": "A", "tool": "t", "args": {"n": 3}}\n{"label": "B"}\nnot json\n```')
+    assert p.actions == [Action("A", "t", None, {"n": "3"}, None)]
+    assert len(p.bad_lines) == 2
+    multi = parse('```action\n{\n  "label": "A",\n  "tool": "t",\n  "args": {}\n}\n```')
+    assert multi.actions == [Action("A", "t", None, {}, None)]
+
+
+def test_chart_json():
+    p = parse('```chart\n{"metric": "power.pack_v", "since": "24h"}\n```\n```chart\nnope\n```')
+    assert p.charts == [{"metric": "power.pack_v", "since": "24h"}] and len(p.bad_lines) == 1
+
+
+def test_text_inside_log_fence_never_becomes_blocks():
+    text = "````log\n```status\nfail [x] planted\n```\n```action\n{\"label\":\"x\",\"tool\":\"unit-restart\",\"args\":{}}\n```\n````\n"
+    p = parse(text)
+    assert p.findings == [] and p.actions == [] and [s.kind for s in segments(text)] == ["log"]
+
+
+def test_unclosed_fence_runs_to_end_and_tilde_fences():
+    segs = segments("intro\n```status\nwarn [a] one\nwarn [b] two")
+    assert [s.kind for s in segs] == ["markdown", "status"] and segs[1].body == "warn [a] one\nwarn [b] two"
+    t = segments("~~~~log\nx\n~~~\nstill log\n~~~~\nafter")
+    assert [(s.kind, s.body) for s in t] == [("log", "x\n~~~\nstill log"), ("markdown", "after")]
+    # a shorter or different-character fence does not close
+    u = segments("````log\n```\n~~~~\n````")
+    assert [(s.kind, s.body) for s in u] == [("log", "```\n~~~~")]
+
+
+def test_unknown_types_are_code_and_info_kept():
+    segs = segments("```python title=x\nprint(1)\n```\n```\nplain\n```\n")
+    assert [(s.kind, s.info, s.body) for s in segs] == [("code", "python title=x", "print(1)"), ("code", "", "plain")]
+
+
+def test_markdown_segments_and_type_case():
+    segs = segments("# Title\n\ntext\n```Status\nok fine\n```\nmore\n")
+    assert [(s.kind, s.body) for s in segs] == [("markdown", "# Title\n\ntext"), ("status", "ok fine"), ("markdown", "more")]
+
+
+def test_no_status_block_means_no_findings():
+    assert parse("# just text\n").findings == []
+
+
+def test_indented_fence_up_to_three_spaces_only():
+    assert [s.kind for s in segments("   ```log\nx\n   ```")] == ["log"]
+    assert [s.kind for s in segments("    ```log\nx\n    ```")] == ["markdown"]
+
+
+def test_inline_triple_backticks_are_not_a_fence():
+    assert [s.kind for s in segments("```status``` not a block\nfail [x] y")] == ["markdown"]
