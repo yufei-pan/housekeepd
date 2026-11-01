@@ -16,10 +16,12 @@ import sys
 import tempfile
 import threading
 import time
+import zoneinfo
 
 import pytest
 
 from hk_testlib import HK, FakeNtfy, make_tool, unix_request
+from hkcore.config import _system_timezone
 from hkcore.store import Store
 
 DAEMON = HK / "bin" / "housekeepd"
@@ -45,18 +47,22 @@ class Daemon:
         (tools / "_lib").mkdir(parents=True)
         shutil.copy(HK / "tools" / "_lib" / "hktool.py", tools / "_lib" / "hktool.py")
         (base / "hosts.toml").write_text("[hub]\nlocal = true\n")
-        # the digest is pinned 12 hours from now, so no test depends on the time of day (a test that needs it sets it)
-        digest_at = (datetime.datetime.now() + datetime.timedelta(hours=12)).strftime("%H:%M")
         (base / "hk.toml").write_text(
             'user_login = "owner@example.com"\nntfy_url = "%s"\nevents_listen = "127.0.0.1:%d"\n'
-            'digest_at = "%s"\npage_url = "https://page/"\n[tokens]\nvps-firewatcher = "t-vps"\n'
+            'page_url = "https://page/"\n[tokens]\nvps-firewatcher = "t-vps"\n'
             '[paths]\nsocket = "%s"\ncli_token = "%s"\ndb = "%s"\nout = "%s"\ntools = "%s"\nhosts = "%s"\nweb = "%s"\n'
-            % (ntfy_url, self.port, digest_at, self.sock, self.token_file, base / "db" / "h.sqlite", base / "out", tools,
+            % (ntfy_url, self.port, self.sock, self.token_file, base / "db" / "h.sqlite", base / "out", tools,
                base / "hosts.toml", base / "web"))
         self.tools = tools
         self.proc = None
 
     def start(self):
+        # Today's digest counts as sent, so it is never the push a test waits for, whatever the time of day.
+        (self.base / "db").mkdir(exist_ok=True)
+        zone = zoneinfo.ZoneInfo(_system_timezone())    # the zone the daemon reads its day in
+        store = Store(self.base / "db" / "h.sqlite")
+        store.meta_set("digest_day", datetime.datetime.now(zone).date().isoformat())
+        store.close()
         with open(self.log, "ab") as log:
             self.proc = subprocess.Popen([sys.executable, str(DAEMON), "--config", str(self.base / "hk.toml")],
                                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,

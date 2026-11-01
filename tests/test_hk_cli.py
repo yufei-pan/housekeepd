@@ -528,6 +528,10 @@ def test_run_arguments_are_read_tolerantly():
     for no in ("no", "false", "0", "off"):
         assert cli.parse_run(["t", "--detail=" + no, "--raw=" + no]) == ("t", None, {}, False, False)
     assert cli.parse_run(["--Detail", "t"]) == ("t", None, {}, True, False)
+    assert cli.parse_run(["--dry", "unit-restart"]) == ("unit-restart", None, {"dry": "true"}, False, False)
+    assert cli.parse_run(["--dry", "--mode=fast", "unit-restart", "--unit", "smbd", "--flag"]) == (
+        "unit-restart", None, {"dry": "true", "mode": "fast", "unit": "smbd", "flag": "true"}, False, False)
+    assert cli.parse_run(["--host", "hub", "--dry", "unit-restart"])[:3] == ("unit-restart", "hub", {"dry": "true"})
     with pytest.raises(cli.UsageError) as e:
         cli.parse_run(["t", "--detail=maybe"])
     assert e.value.message.startswith("--detail: expected true or false")

@@ -500,7 +500,8 @@ def parse_run(argv):
             else:
                 if not eq:
                     nxt = rest[i] if i < len(rest) else None
-                    if nxt is not None and not nxt.startswith("--") and _kv(nxt) is None:
+                    # before the tool name a bare --flag is a flag (`--dry unit-restart`); a value then needs `=`
+                    if tool is not None and nxt is not None and not nxt.startswith("--") and _kv(nxt) is None:
                         value, i = nxt, i + 1
                     else:
                         value = "true"    # a flag: `--dry` is dry=true
