@@ -1,0 +1,10 @@
+# /etc/hk-watchdog.conf
+[watchdog]
+health_url = https://hub.example.ts.net:8443/api/health
+hub = 100.64.0.12:22          ; hub's tailnet address, to tell "hub down" from "housekeepd down"
+home = router.example.net:443          ; router's public address (frps), to tell "home offline"
+ntfy_url =                       ; firewatcher's topic; empty = log only
+page_url = https://hub.example.ts.net:8443/
+state = /var/lib/hk-watchdog/state.json
+fail_after = 3                   ; consecutive failed checks (one a minute) before the push
+timeout = 10

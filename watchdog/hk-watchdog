@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""hk-watchdog: runs on vps, once a minute (hk-watchdog.timer). Checks that housekeepd on hub answers and
+pushes to the phone through ntfy when it stops answering, and again when it is back. Python 3.9, stdlib only.
+Always exits 0 (the timer keeps going)."""
+import argparse
+import base64
+import configparser
+import json
+import os
+import socket
+import sys
+import tempfile
+import time
+import urllib.request
+
+DEFAULTS = {
+    "health_url": "https://hub.example.ts.net:8443/api/health",
+    "hub": "100.64.0.12:22",
+    "home": "router.example.net:443",
+    "ntfy_url": "",
+    "page_url": "https://hub.example.ts.net:8443/",
+    "state": "/var/lib/hk-watchdog/state.json",
+    "fail_after": "3",
+    "timeout": "10",
+}
+FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+
+
+def log(text):
+    sys.stderr.write("hk-watchdog: %s\n" % text)
+    sys.stderr.flush()
+
+
+def load_config(path):
+    parser = configparser.ConfigParser(inline_comment_prefixes=(";",), interpolation=None)
+    try:
+        with open(path) as f:
+            parser.read_file(f)
+    except (OSError, configparser.Error) as e:
+        log("config %s not used (%s); using defaults" % (path, e))
+    cfg = dict(DEFAULTS)
+    if parser.has_section("watchdog"):
+        for key in DEFAULTS:
+            if parser.has_option("watchdog", key):
+                cfg[key] = parser.get("watchdog", key).strip()
+    for key in ("fail_after", "timeout"):
+        try:
+            cfg[key] = max(1, int(float(cfg[key])))
+        except ValueError:
+            log("%s=%r is not a number; using %s" % (key, cfg[key], DEFAULTS[key]))
+            cfg[key] = int(DEFAULTS[key])
+    return cfg
+
+
+def load_state(path):
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+    except (OSError, ValueError) as e:
+        log("no usable state at %s (%s); starting fresh" % (path, e))
+        return dict(FRESH)
+    state = dict(FRESH)
+    state.update({k: data[k] for k in FRESH if k in data})
+    if not isinstance(state["fails"], int) or isinstance(state["fails"], bool):
+        state["fails"] = 0
+    if not isinstance(state["pending"], dict):
+        state["pending"] = None
+    return state
+
+
+def save_state(path, state):
+    tmp = None
+    try:
+        folder = os.path.dirname(path) or "."
+        os.makedirs(folder, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".state.", dir=folder)
+        with os.fdopen(fd, "w") as f:
+            json.dump(state, f)
+        os.replace(tmp, path)
+    except OSError as e:
+        log("cannot write state %s: %s" % (path, e))
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def is_up(url, timeout):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status == 200 and json.loads(r.read().decode("utf-8", "replace")).get("ok") is True
+    except Exception:    # any failure to get a good answer is "down"
+        return False
+
+
+def tcp_ok(address, timeout):
+    try:
+        host, port = address.rsplit(":", 1)
+        with socket.create_connection((host.strip("[] "), int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
+def reason(cfg):
+    if not tcp_ok(cfg["home"], cfg["timeout"]):
+        return "home is offline (router's public address does not answer)"
+    if not tcp_ok(cfg["hub"], cfg["timeout"]):
+        return "hub is down (no answer over the tailnet)"
+    return "housekeepd is not answering (hub is up)"
+
+
+def _header(text):
+    text = " ".join(str(text).split())
+    return text if text.isascii() else "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
+
+
+def push(cfg, pending):
+    """POST the pending push to ntfy, anonymously. True when ntfy took it."""
+    headers = {"Title": _header(pending["title"]), "Priority": str(int(pending["priority"])),
+               "Content-Type": "text/plain; charset=utf-8"}
+    if cfg["page_url"]:
+        headers["Click"] = _header(cfg["page_url"])
+    request = urllib.request.Request(cfg["ntfy_url"], data=str(pending["body"]).encode(), headers=headers,
+                                     method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=cfg["timeout"]) as r:
+            r.read()
+        return True
+    except Exception as e:
+        log("push failed (%s); will retry next run" % e)
+        return False
+
+
+def flush(cfg, state):
+    """Send the pending push if there is one (and a topic); keep it in the state when it fails."""
+    pending = state["pending"]
+    if not pending or not cfg["ntfy_url"]:
+        return
+    if push(cfg, pending):
+        log("pushed: %s" % pending["title"])
+        state["pending"] = None
+
+
+def minutes(seconds):
+    return max(0, int(round(seconds / 60.0)))
+
+
+def run(cfg, now):
+    state = load_state(cfg["state"])
+    flush(cfg, state)    # a push that failed last time gets its retry first
+    if is_up(cfg["health_url"], cfg["timeout"]):
+        if state["fails"] or state["down_since"] is not None:
+            took = minutes(now - state["down_since"]) if state["down_since"] is not None else 0
+            if state["pushed"] and state["pending"] is None:
+                state["pending"] = {"title": "hub: housekeepd is back (down %d min)" % took,
+                                    "body": "housekeepd answers again after %d min." % took, "priority": 3}
+            log("housekeepd is back (down %d min)" % took)
+            state.update(fails=0, down_since=None, pushed=False)
+            if state["pending"] and state["pending"].get("priority") != 3:
+                state["pending"] = None    # the down push never got out; nobody needs to hear both
+    else:
+        if state["fails"] == 0:
+            state["down_since"] = now
+            log("housekeepd does not answer")
+        state["fails"] += 1
+        if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
+            why = reason(cfg)
+            state["pushed"] = True
+            state["pending"] = {"title": "hub: " + why, "priority": 5,
+                                "body": "%s. %d checks in a row failed (one a minute)." % (why, state["fails"])}
+            log("down: " + why)
+    flush(cfg, state)
+    save_state(cfg["state"], state)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Watch housekeepd on hub and push through ntfy when it is down.")
+    ap.add_argument("--config", default="/etc/hk-watchdog.conf")
+    args = ap.parse_args(argv)
+    try:
+        run(load_config(args.config), time.time())
+    except Exception as e:    # fail working: the next tick tries again
+        log("run failed: %r" % (e,))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

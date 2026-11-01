@@ -1,0 +1,7 @@
+[Unit]
+Description=Check that housekeepd on hub answers and push through ntfy when it does not
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hk-watchdog
+StateDirectory=hk-watchdog
