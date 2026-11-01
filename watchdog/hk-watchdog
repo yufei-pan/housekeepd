@@ -11,6 +11,8 @@ import socket
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 DEFAULTS = {
@@ -32,42 +34,59 @@ def log(text):
 
 
 def load_config(path):
-    parser = configparser.ConfigParser(inline_comment_prefixes=(";",), interpolation=None)
+    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
     try:
         with open(path) as f:
             parser.read_file(f)
     except (OSError, configparser.Error) as e:
         log("config %s not used (%s); using defaults" % (path, e))
     cfg = dict(DEFAULTS)
-    if parser.has_section("watchdog"):
-        for key in DEFAULTS:
-            if parser.has_option("watchdog", key):
-                cfg[key] = parser.get("watchdog", key).strip()
+    for section in parser.sections():
+        if section.strip().lower() == "watchdog":
+            for key in DEFAULTS:
+                if parser.has_option(section, key):
+                    cfg[key] = parser.get(section, key).strip()
     for key in ("fail_after", "timeout"):
         try:
             cfg[key] = max(1, int(float(cfg[key])))
-        except ValueError:
+        except (ValueError, OverflowError):
             log("%s=%r is not a number; using %s" % (key, cfg[key], DEFAULTS[key]))
             cfg[key] = int(DEFAULTS[key])
     return cfg
+
+
+def _int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _valid(d):
+    """True when `d` has the whole state shape: fails (int >= 0), down_since (number or null), pushed (bool),
+    pending (null or {title, body, priority, tries?})."""
+    if not isinstance(d, dict) or not all(k in d for k in FRESH):
+        return False
+    if not (_int(d["fails"]) and d["fails"] >= 0):
+        return False
+    if not (d["down_since"] is None or (isinstance(d["down_since"], (int, float)) and not isinstance(d["down_since"], bool))):
+        return False
+    if not isinstance(d["pushed"], bool):
+        return False
+    p = d["pending"]
+    if p is None:
+        return True
+    return (isinstance(p, dict) and isinstance(p.get("title"), str) and isinstance(p.get("body"), str)
+            and _int(p.get("priority")) and (p.get("tries") is None or (_int(p["tries"]) and p["tries"] >= 0)))
 
 
 def load_state(path):
     try:
         with open(path) as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            raise ValueError("not an object")
+        if not _valid(data):
+            raise ValueError("unexpected content")
     except (OSError, ValueError) as e:
         log("no usable state at %s (%s); starting fresh" % (path, e))
         return dict(FRESH)
-    state = dict(FRESH)
-    state.update({k: data[k] for k in FRESH if k in data})
-    if not isinstance(state["fails"], int) or isinstance(state["fails"], bool):
-        state["fails"] = 0
-    if not isinstance(state["pending"], dict):
-        state["pending"] = None
-    return state
+    return {k: data[k] for k in FRESH}
 
 
 def save_state(path, state):
@@ -88,12 +107,23 @@ def save_state(path, state):
                 pass
 
 
-def is_up(url, timeout):
+def check(url, timeout):
+    """"up" (200 with "ok": true), "stuck" (it answers, but its body says "ok": false, as the 503 of a daemon
+    whose checks stopped), or "down" (anything else)."""
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
-            return r.status == 200 and json.loads(r.read().decode("utf-8", "replace")).get("ok") is True
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                status, body = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, body = e.code, e.read()
+        ok = json.loads(body.decode("utf-8", "replace")).get("ok")
+        if ok is True and status == 200:
+            return "up"
+        if ok is False:
+            return "stuck"
     except Exception:    # any failure to get a good answer is "down"
-        return False
+        pass
+    return "down"
 
 
 def tcp_ok(address, timeout):
@@ -101,15 +131,37 @@ def tcp_ok(address, timeout):
         host, port = address.rsplit(":", 1)
         with socket.create_connection((host.strip("[] "), int(port)), timeout=timeout):
             return True
-    except (OSError, ValueError):
+    except (OSError, ValueError, OverflowError):
         return False
 
 
-def reason(cfg):
-    if not tcp_ok(cfg["home"], cfg["timeout"]):
+def ntfy_address(url):
+    """host:port of the ntfy server in `url`, or None."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if not parts.hostname:
+            return None
+        return "%s:%d" % (parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
+    except ValueError:
+        return None
+
+
+def vps_is_offline(cfg, home_ok):
+    """True when vps itself has no network: it reaches neither home nor ntfy's host (home alone when there is
+    no ntfy_url)."""
+    if home_ok:
+        return False
+    address = ntfy_address(cfg["ntfy_url"]) if cfg["ntfy_url"] else None
+    return address is None or not tcp_ok(address, cfg["timeout"])
+
+
+def reason(cfg, kind, home_ok):
+    if kind == "stuck":
+        return "housekeepd is stuck (its checks stopped; hub is up)"
+    if not home_ok:
         return "home is offline (router's public address does not answer)"
     if not tcp_ok(cfg["hub"], cfg["timeout"]):
-        return "hub is down (no answer over the tailnet)"
+        return "hub is down or vps cannot reach it over the tailnet (no answer at %s)" % cfg["hub"]
     return "housekeepd is not answering (hub is up)"
 
 
@@ -119,7 +171,7 @@ def _header(text):
 
 
 def push(cfg, pending):
-    """POST the pending push to ntfy, anonymously. True when ntfy took it."""
+    """POST the pending push to ntfy, anonymously. Returns None when ntfy took it, else the error."""
     headers = {"Title": _header(pending["title"]), "Priority": str(int(pending["priority"])),
                "Content-Type": "text/plain; charset=utf-8"}
     if cfg["page_url"]:
@@ -129,51 +181,73 @@ def push(cfg, pending):
     try:
         with urllib.request.urlopen(request, timeout=cfg["timeout"]) as r:
             r.read()
-        return True
+        return None
     except Exception as e:
-        log("push failed (%s); will retry next run" % e)
-        return False
+        return e
 
 
 def flush(cfg, state):
-    """Send the pending push if there is one (and a topic); keep it in the state when it fails."""
+    """Send the pending push if there is one (and a topic); a failed one stays in the state with its try count.
+    Returns None when nothing was attempted, else True (sent) or False (failed)."""
     pending = state["pending"]
     if not pending or not cfg["ntfy_url"]:
-        return
-    if push(cfg, pending):
-        log("pushed: %s" % pending["title"])
+        return None
+    tries = (pending.get("tries") or 0) + 1
+    error = push(cfg, pending)
+    if error is None:
+        log("pushed: %s" % pending["title"] if tries == 1 else "pushed after %d tries: %s" % (tries, pending["title"]))
         state["pending"] = None
+        return True
+    pending["tries"] = tries
+    if tries == 1:    # the first failure only; the retries stay quiet
+        log("push failed (%s); will retry every run: %s" % (error, pending["title"]))
+    return False
 
 
-def minutes(seconds):
-    return max(0, int(round(seconds / 60.0)))
+def duration(seconds):
+    """Whole minutes, rounded down, at least 1; from an hour on, "8 h 7 min"."""
+    m = max(1, int(seconds // 60))
+    return "%d min" % m if m < 60 else "%d h %d min" % (m // 60, m % 60)
 
 
 def run(cfg, now):
     state = load_state(cfg["state"])
-    flush(cfg, state)    # a push that failed last time gets its retry first
-    if is_up(cfg["health_url"], cfg["timeout"]):
+    first = state["pending"]
+    first_result = flush(cfg, state)    # a push that failed last time gets its retry first
+    kind = check(cfg["health_url"], cfg["timeout"])
+    if kind == "up":
         if state["fails"] or state["down_since"] is not None:
-            took = minutes(now - state["down_since"]) if state["down_since"] is not None else 0
+            took = duration(now - state["down_since"]) if state["down_since"] is not None else duration(0)
             if state["pushed"] and state["pending"] is None:
-                state["pending"] = {"title": "hub: housekeepd is back (down %d min)" % took,
-                                    "body": "housekeepd answers again after %d min." % took, "priority": 3}
-            log("housekeepd is back (down %d min)" % took)
+                state["pending"] = {"title": "hub: housekeepd is back (down %s)" % took,
+                                    "body": "housekeepd answers again after %s." % took, "priority": 3}
+            log("housekeepd is back (down %s)" % took)
             state.update(fails=0, down_since=None, pushed=False)
-            if state["pending"] and state["pending"].get("priority") != 3:
+            if state["pending"] and state["pending"]["priority"] != 3:
                 state["pending"] = None    # the down push never got out; nobody needs to hear both
     else:
-        if state["fails"] == 0:
-            state["down_since"] = now
-            log("housekeepd does not answer")
-        state["fails"] += 1
-        if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
-            why = reason(cfg)
-            state["pushed"] = True
-            state["pending"] = {"title": "hub: " + why, "priority": 5,
-                                "body": "%s. %d checks in a row failed (one a minute)." % (why, state["fails"])}
-            log("down: " + why)
-    flush(cfg, state)
+        home_ok = tcp_ok(cfg["home"], cfg["timeout"])
+        if vps_is_offline(cfg, home_ok):
+            log("vps itself is offline; not counted")
+        else:
+            if state["fails"] == 0:
+                state["down_since"] = now
+                log("housekeepd does not answer")
+            state["fails"] += 1
+            if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
+                why = reason(cfg, kind, home_ok)
+                state["pushed"] = True
+                if state["pending"] and state["pending"]["priority"] == 3:
+                    # a back push is still waiting: the last message the phone got says "down" already
+                    state["pending"] = None
+                    log("down again before the back push got out: " + why)
+                else:
+                    state["pending"] = {"title": "hub: " + why, "priority": 5,
+                                        "body": "%s. %d checks in a row failed (one a minute)."
+                                                % (why, state["fails"])}
+                    log("down: " + why + ("" if cfg["ntfy_url"] else " (ntfy_url empty: not pushed)"))
+    if not (first_result is False and state["pending"] is first):    # not twice for the same failed push
+        flush(cfg, state)
     save_state(cfg["state"], state)
 
 

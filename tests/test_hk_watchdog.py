@@ -13,13 +13,14 @@ from hk_testlib import HK, FakeNtfy, py39
 
 SCRIPT = HK / "watchdog" / "hk-watchdog"
 HOME_OFFLINE = "hub: home is offline (router's public address does not answer)"
-HUB_DOWN = "hub: hub is down (no answer over the tailnet)"
+HUB_DOWN = "hub: hub is down or vps cannot reach it over the tailnet (no answer at %s)"
+STUCK = "hub: housekeepd is stuck (its checks stopped; hub is up)"
 HK_DOWN = "hub: housekeepd is not answering (hub is up)"
 
 
 class Health(ThreadingHTTPServer):
-    """Stands in for housekeepd's /api/health: `mode` is "ok" (200 {"ok": true}), "bad" (200 {"ok": false}) or
-    "error" (503)."""
+    """Stands in for housekeepd's /api/health: `mode` is "ok" (200 {"ok": true}), "stuck" (503 {"ok": false}),
+    "bad" (200 {"ok": false}) or "broken" (500, not JSON)."""
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _HealthHandler)
@@ -34,8 +35,8 @@ class Health(ThreadingHTTPServer):
 class _HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         mode = self.server.mode
-        body = json.dumps({"ok": mode == "ok"}).encode()
-        self.send_response(503 if mode == "error" else 200)
+        body = b"oops" if mode == "broken" else json.dumps({"ok": mode == "ok"}).encode()
+        self.send_response({"stuck": 503, "broken": 500}.get(mode, 200))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -123,7 +124,7 @@ def test_up_does_nothing(env):
 
 
 def test_push_once_after_three_failures_with_reason(env):
-    env.health.mode = "error"
+    env.health.mode = "broken"
     env.run_n(2)
     assert env.ntfy.posts == []
     assert env.saved()["fails"] == 2
@@ -142,17 +143,25 @@ def test_push_once_after_three_failures_with_reason(env):
     assert isinstance(state["down_since"], float)
 
 
-def test_ok_false_counts_as_down(env):
+def test_ok_false_with_503_is_stuck(env):
+    env.health.mode = "stuck"
+    env.run_n(3)
+    assert env.titles() == [STUCK]
+    assert env.ntfy.posts[0][1]["Priority"] == "5"
+
+
+def test_ok_false_with_200_is_stuck_too(env):
     env.health.mode = "bad"
     env.run_n(3)
-    assert env.titles() == [HK_DOWN]
+    assert env.titles() == [STUCK]
 
 
 def test_hub_down_and_home_offline_reasons(env):
-    env.health.mode = "error"
-    env.write_conf(hub=closed_address())
+    env.health.mode = "broken"
+    gone = closed_address()
+    env.write_conf(hub=gone)
     env.run_n(3)
-    assert env.titles() == [HUB_DOWN]
+    assert env.titles() == [HUB_DOWN % gone]
     env.ntfy.posts.clear()
     env.state.unlink()
     env.write_conf(hub=closed_address(), home=closed_address())    # home wins when both are unreachable
@@ -161,7 +170,7 @@ def test_hub_down_and_home_offline_reasons(env):
 
 
 def test_back_push_after_a_down_push(env):
-    env.health.mode = "error"
+    env.health.mode = "broken"
     env.run_n(3)
     state = env.saved()
     state["down_since"] = time.time() - 180
@@ -178,7 +187,7 @@ def test_back_push_after_a_down_push(env):
 
 
 def test_failed_push_is_retried_next_run(env):
-    env.health.mode = "error"
+    env.health.mode = "broken"
     env.ntfy.statuses = [500]
     env.run_n(3)
     assert len(env.ntfy.posts) == 1
@@ -192,7 +201,7 @@ def test_failed_push_is_retried_next_run(env):
 
 
 def test_no_back_push_when_never_pushed(env):
-    env.health.mode = "error"
+    env.health.mode = "broken"
     env.run_n(2)
     env.health.mode = "ok"
     env.run()
@@ -201,7 +210,7 @@ def test_no_back_push_when_never_pushed(env):
 
 
 def test_down_push_that_never_got_out_is_dropped_on_recovery(env):
-    env.health.mode = "error"
+    env.health.mode = "broken"
     env.ntfy.statuses = [500, 500]
     env.run_n(3)
     env.health.mode = "ok"
@@ -212,7 +221,7 @@ def test_down_push_that_never_got_out_is_dropped_on_recovery(env):
 
 def test_empty_ntfy_url_logs_only(env):
     env.write_conf(ntfy_url="")
-    env.health.mode = "error"
+    env.health.mode = "broken"
     env.run_n(3)
     assert env.ntfy.posts == []
     assert "down: housekeepd is not answering" in env.stderr
@@ -228,13 +237,109 @@ def test_unreadable_state_starts_fresh_and_logs_once(env):
     assert not [p for p in env.state.parent.iterdir() if p.name != "state.json"]    # no temp files left
 
 
-def test_missing_config_does_not_crash(tmp_path):
-    py = py39()
-    if py is None:
-        pytest.skip("no Python 3.9 (uv python find 3.9)")
-    r = subprocess.run([py, str(SCRIPT), "--config", str(tmp_path / "nope.conf")], capture_output=True, text=True,
-                       timeout=60)
-    assert r.returncode == 0
+def load_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("hk_watchdog", str(SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def test_missing_config_gives_the_defaults(tmp_path, capsys):
+    # in-process on purpose: running the script on defaults would touch the real state path and live hosts
+    cfg = load_module().load_config(str(tmp_path / "nope.conf"))
+    assert cfg["state"] == "/var/lib/hk-watchdog/state.json" and cfg["fail_after"] == 3
+    assert "using defaults" in capsys.readouterr().err
+
+
+def test_config_tolerance(tmp_path, capsys):
+    conf = tmp_path / "c.conf"
+    conf.write_text("[Watchdog]\nntfy_url = https://ntfy.example/topic   # firewatcher's topic\nhub = 203.0.113.4:22 ; tailnet\n"
+                    "fail_after = inf\ntimeout = nan\n")
+    cfg = load_module().load_config(str(conf))
+    assert cfg["ntfy_url"] == "https://ntfy.example/topic" and cfg["hub"] == "203.0.113.4:22"
+    assert cfg["fail_after"] == 3 and cfg["timeout"] == 10
+    assert capsys.readouterr().err.count("is not a number") == 2
+
+
+def test_vps_offline_is_not_counted_and_never_pushes(env):
+    dead = closed_address()
+    env.health.mode = "broken"
+    env.write_conf(home=dead, ntfy_url="http://%s/t" % closed_address())
+    env.run_n(5)
+    assert env.stderr.count("vps itself is offline; not counted") == 5
+    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    env.health.mode = "ok"
+    env.write_conf()
+    env.run()
+    assert env.ntfy.posts == []
+    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+
+
+def test_home_offline_while_ntfy_answers_is_pushed(env):
+    env.health.mode = "broken"
+    env.write_conf(home=closed_address())
+    env.run_n(3)
+    assert env.titles() == [HOME_OFFLINE]
+
+
+def test_vps_offline_with_no_ntfy_url_uses_home_alone(env):
+    env.health.mode = "broken"
+    env.write_conf(home=closed_address(), ntfy_url="")
+    env.run_n(4)
+    assert env.stderr.count("vps itself is offline") == 4
+    assert env.saved()["fails"] == 0
+
+
+def test_flap_during_ntfy_failure_does_not_queue_a_second_down(env):
+    env.health.mode = "broken"
+    env.run_n(3)    # "down" delivered
+    env.health.mode = "ok"
+    env.write_conf(ntfy_url="http://%s/t" % closed_address())
+    env.run()    # back is queued but cannot be sent
+    assert env.saved()["pending"]["title"].startswith("hub: housekeepd is back")
+    env.health.mode = "broken"
+    env.run_n(3)    # down again; the phone's last message already says down
+    state = env.saved()
+    assert state["pending"] is None and state["pushed"] is True and state["fails"] == 3
+    env.health.mode = "ok"
+    env.write_conf()
+    env.run()    # recovery: one back push
+    assert env.titles()[0] == HK_DOWN and len(env.titles()) == 2 and "is back" in env.titles()[1]
+
+
+def test_state_shape_is_checked_whole(env):
+    env.state.parent.mkdir(parents=True)
+    for bad in ({"fails": 1, "down_since": time.time(), "pushed": True, "pending": {"body": "b", "priority": 5}},
+                {"fails": 4, "down_since": "x", "pushed": True, "pending": None},
+                {"fails": -1, "down_since": None, "pushed": False, "pending": None},
+                {"fails": 0, "down_since": None, "pushed": "no", "pending": None},
+                {"fails": 0, "pushed": False, "pending": None}):
+        env.state.write_text(json.dumps(bad))
+        before = env.stderr
+        env.run()
+        assert env.stderr[len(before):].count("starting fresh") == 1, bad
+        assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+
+
+def test_push_failure_logging_and_tries(env):
+    env.health.mode = "broken"
+    env.ntfy.statuses = [500, 500, 500]
+    env.run_n(3)    # the push fails once at the third check
+    assert env.stderr.count("push failed") == 1 and env.saved()["pending"]["tries"] == 1
+    env.run_n(2)    # two more failures, quiet; one attempt a run (no double flush)
+    assert env.stderr.count("push failed") == 1
+    assert len(env.ntfy.posts) == 3
+    env.run()
+    assert len(env.ntfy.posts) == 4
+    assert "pushed after 4 tries" in env.stderr
+
+
+def test_durations(env):
+    d = load_module().duration
+    assert [d(s) for s in (0, 59, 60, 119, 840, 3599, 3600, 29240)] == [
+        "1 min", "1 min", "1 min", "1 min", "14 min", "59 min", "1 h 0 min", "8 h 7 min"]
 
 
 def test_units_parse(tmp_path):
@@ -262,11 +367,7 @@ def test_units_parse(tmp_path):
 
 
 def test_example_config_parses_to_the_defaults():
-    import importlib.machinery
-    import importlib.util
-    loader = importlib.machinery.SourceFileLoader("hk_watchdog", str(SCRIPT))
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
+    module = load_module()
     cfg = module.load_config(str(HK / "watchdog" / "hk-watchdog.conf.example"))
     assert cfg == {**module.DEFAULTS, "fail_after": 3, "timeout": 10}
     assert cfg["ntfy_url"] == "" and cfg["hub"] == "100.64.0.12:22"
