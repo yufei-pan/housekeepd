@@ -166,6 +166,10 @@ def _parity_texts():
     # line endings and odd characters between lines
     for sep in ("\n", "\r\n", "\r", "\u2028", "\x85", "\x0b", "\x1c"):
         texts.append(sep.join(["a", "```status", "fail [k] t", "```", "b"]))
+    # level words: the real ones, their synonyms, and names a JS object inherits
+    words = ["ok", "note", "warn", "fail", "OK", "Warning", "crit", "critical", "error", "info", "good", "bad",
+             "constructor", "__proto__", "toString", "hasOwnProperty", "valueOf", "prototype", "length"]
+    texts.append("```status\n" + "\n".join(w + sep + "[k] text" for w in words for sep in (" ", ": ", ":")) + "\n```")
     # status lines with every odd character around the level, key and text
     for sp in ODD:
         texts.append("```status\n" + "\n".join(["fail" + sp + "[k]" + sp + "text", sp + "warn [k] t" + sp,

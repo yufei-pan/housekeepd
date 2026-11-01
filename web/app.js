@@ -17,6 +17,8 @@ let lastStatus = null;    // the last good /api/status and when it arrived (loca
 let lastAt = 0;
 let toolsAt = 0;    // when /api/tools last answered (local ms)
 const toolCache = new Map();    // tool name -> {sig, el}: an unchanged tool keeps its form and what was typed
+const toolsRunning = new Set();    // names of tools whose form has a run streaming: never rebuilt under it
+const toolsStale = new Set();    // of those, the ones whose inventory changed meanwhile (rebuilt when it ends)
 const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
 const cardCache = new Map();    // card id -> {sig, el}
@@ -66,6 +68,33 @@ async function errorText(res) {
 }
 
 const TONE = { fail: "red", warn: "amber", note: "blue", ok: "green" };
+
+// Makes `parent`'s children exactly `els`, moving only what changed, so an element that stays keeps its place
+// and whoever has focus in it keeps focus and caret (a phone's keyboard stays open).
+function syncChildren(parent, els) {
+  const kids = parent.children;
+  if (kids.length === els.length && els.every((e, i) => kids[i] === e)) return;
+  const focused = document.activeElement;
+  let caret = null;
+  try {
+    if (focused && typeof focused.selectionStart === "number") caret = [focused.selectionStart, focused.selectionEnd];
+  } catch {
+    // inputs without a caret (date, number, checkbox) throw on selectionStart in some browsers
+  }
+  const keep = new Set(els);
+  for (const k of [...kids]) if (!keep.has(k)) k.remove();    // first, so what stays in order never moves
+  els.forEach((e, i) => {
+    if (kids[i] !== e) parent.insertBefore(e, kids[i] || null);
+  });
+  if (focused && focused !== document.activeElement && focused.isConnected && parent.contains(focused)) {
+    focused.focus({ preventScroll: true });
+    try {
+      if (caret) focused.setSelectionRange(caret[0], caret[1]);
+    } catch {
+      // as above
+    }
+  }
+}
 
 // -- the verdict and the findings ------------------------------------------------------------------------------
 
@@ -144,6 +173,7 @@ function renderCards(s) {
     try {
       e = cardEl(card);
     } catch (err) {
+      console.error("housekeepd card:", err);
       e = el("article", { class: "card c-grey", "data-id": card.id }, el("header", { class: "chead" },
         el("span", { class: "dot c-grey" }), el("h3", {}, card.title || card.id)),
         el("p", { class: "error" }, `This card could not be drawn: ${err.message}`));
@@ -152,7 +182,7 @@ function renderCards(s) {
     return e;
   });
   for (const id of [...cardCache.keys()]) if (!seen.has(id)) cardCache.delete(id);
-  $("cards").replaceChildren(...els);
+  syncChildren($("cards"), els);
 }
 
 function updateAges() {
@@ -199,6 +229,11 @@ async function chartData(spec, key) {
   return data;
 }
 
+function chartFailed(plot, err) {
+  console.error("housekeepd chart:", err);
+  plot.textContent = `chart unavailable: ${err && err.message ? err.message : err}`;    // text, never markup
+}
+
 // Draws every chart placeholder under `root` (a card, or a finished run: a run's charts wait for its end).
 function fillCharts(root) {
   for (const fig of root.querySelectorAll("figure.chart[data-spec]")) {
@@ -214,15 +249,13 @@ function fillCharts(root) {
         plot.innerHTML = renderChart(spec);
         continue;
       }
-    } catch {
-      plot.textContent = "chart unavailable";
+    } catch (err) {
+      chartFailed(plot, err);
       continue;
     }
     chartData(spec, fig.dataset.spec).then((data) => {
       plot.innerHTML = renderChart(spec, data);
-    }).catch(() => {
-      plot.textContent = "chart unavailable";
-    });
+    }).catch((err) => chartFailed(plot, err));
   }
 }
 
@@ -258,16 +291,20 @@ async function streamRun(box, req, signal) {
     timer = null;
     if (finished) return;
     lastDraw = Date.now();
+    // Open folds follow their text: settled text starts where the last tail started, so the tail's folds are
+    // the first folds of a new settled part; with nothing settled they are the tail's again.
+    const open = [...tail.querySelectorAll("details")].map((d) => d.open);
+    let target = tail;
     if (fresh) {
       const part = el("div");
       part.innerHTML = renderMarkdown(fresh, ctx());
       out.append(part);
       fresh = "";
+      target = part;
     }
     const held = settler.held.slice(0, settler.held.lastIndexOf("\n") + 1);    // whole lines only
-    const open = [...tail.querySelectorAll("details")].map((d) => d.open);
     tail.innerHTML = renderMarkdown(held, ctx());
-    tail.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
+    target.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
   };
   const schedule = () => {
     if (timer === null) timer = setTimeout(drawLive, Math.max(0, DRAW_EVERY_MS - (Date.now() - lastDraw)));
@@ -275,8 +312,10 @@ async function streamRun(box, req, signal) {
   const drawFinal = () => {
     finished = true;
     if (timer !== null) clearTimeout(timer);
+    const open = [...box.querySelectorAll("details")].map((d) => d.open);    // by order: the same folds
     tail.replaceChildren();
     out.innerHTML = renderMarkdown(text, ctx());
+    out.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
     fillCharts(out);
   };
   let res;
@@ -473,11 +512,17 @@ function toolEl(t) {
     if (abort) abort.abort();
     abort = new AbortController();
     button.disabled = true;
+    toolsRunning.add(t.name);
     try {
       const done = await streamRun(out, req, abort.signal);
       if (done && t.changes) poll();
     } finally {
       button.disabled = false;
+      toolsRunning.delete(t.name);
+      if (toolsStale.delete(t.name)) {
+        toolsAt = 0;    // its inventory changed during the run: fetch and rebuild it now
+        loadTools();
+      }
     }
   });
   d.append(form, out);
@@ -502,12 +547,21 @@ async function loadTools() {
       const sig = JSON.stringify(t);
       const hit = toolCache.get(t.name);
       if (hit && hit.sig === sig) return hit.el;    // unchanged: keep the form, what was typed and any run
+      if (hit && toolsRunning.has(t.name)) {    // changed, but its run is still streaming: after the run
+        toolsStale.add(t.name);
+        return hit.el;
+      }
       const e = toolEl(t);
+      if (hit) {    // a rebuilt tool keeps its fold state and the output of its last run
+        e.open = hit.el.open;
+        const old = hit.el.querySelector(".tout");
+        if (old) e.querySelector(".tout")?.replaceChildren(...old.childNodes);
+      }
       toolCache.set(t.name, { sig, el: e });
       return e;
     });
     for (const name of [...toolCache.keys()]) if (!seen.has(name)) toolCache.delete(name);
-    $("tools").replaceChildren(...(els.length ? els : [el("p", { class: "dim" }, "No tools.")]));
+    syncChildren($("tools"), els.length ? els : [el("p", { class: "dim" }, "No tools.")]);
   } catch (e) {
     if (!toolsAt) $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
   } finally {

@@ -41,8 +41,8 @@ export function pySplit(s) {
 
 export function parseLevel(word) {
   const w = pyStrip(word).toLowerCase();
-  if (w in LEVELS) return w;
-  return SYNONYMS[w] || null;
+  if (Object.hasOwn(LEVELS, w)) return w;    // own names only: never "constructor" or "__proto__"
+  return Object.hasOwn(SYNONYMS, w) ? SYNONYMS[w] : null;
 }
 
 // -- segments (hkcore/blocks.py segments()) ---------------------------------------------------------------

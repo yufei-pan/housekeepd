@@ -2,7 +2,7 @@
 // it may become HTML, a finding or a button except through the renderers' own fixed tags.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { esc, renderMarkdown, confirmText, segments, parseStatus, Settler } from "../../web/md.js";
+import { esc, renderMarkdown, confirmText, segments, parseLevel, parseStatus, Settler } from "../../web/md.js";
 import { chartMetrics, downsample, makeLimiter, MAX_METRICS, renderChart } from "../../web/chart.js";
 
 const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
@@ -295,4 +295,13 @@ test("the limiter keeps at most n running", async () => {
   assert.equal(results.length, 20);
   await assert.rejects(limit(async () => { throw new Error("boom"); }), /boom/);
   assert.equal(await limit(async () => 7), 7);    // a failure frees its slot
+});
+
+test("only the four levels and their synonyms are levels, never inherited names", () => {
+  for (const w of ["constructor", "__proto__", "toString", "hasOwnProperty", "valueOf", "isPrototypeOf"]) {
+    assert.equal(parseLevel(w), null, w);
+  }
+  assert.deepEqual(["OK", " warning ", "Crit", "info", "bad"].map(parseLevel), ["ok", "warn", "fail", "note", "fail"]);
+  const h = renderMarkdown("```status\n__proto__ planted\nconstructor [k] x\ntoString y\n```", {});
+  assert(!/class="lvl-/.test(h) && h.includes('class="raw"'), h);
 });
