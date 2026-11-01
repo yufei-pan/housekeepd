@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 
@@ -49,8 +50,44 @@ def make_tool(dir, name, toml, run):
     return folder
 
 
+_FAKE_SSH = '''#!%(python)s
+"""A stand-in for ssh: skips -o X and -l U, logs its argv, refuses down.invalid, else runs the command."""
+import json, os, sys
+args = sys.argv[1:]
+with open(%(log)r, "a") as f:
+    f.write(json.dumps(args) + "\\n")
+rest = []
+i = 0
+while i < len(args):
+    if args[i] in ("-o", "-l"):
+        i += 2
+        continue
+    rest.append(args[i])
+    i += 1
+address, command = rest[0], " ".join(rest[1:])
+if address == "down.invalid":
+    sys.stderr.write("ssh: connect to host down.invalid port 22: Connection refused\\n")
+    sys.exit(255)
+os.execve("/bin/sh", ["sh", "-c", command], dict(os.environ, PATH=%(bin)r + ":/usr/bin:/bin"))
+'''
+
+
 def make_fake_ssh(dir):
-    raise NotImplementedError("filled in by Task 2")
+    """Write <dir>/ssh (see _FAKE_SSH) and <dir>/bin/python3 -> py39(); returns the ssh path.
+    Skips the calling test when there is no Python 3.9."""
+    py = py39()
+    if py is None:
+        import pytest
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    dir = Path(dir)
+    (dir / "bin").mkdir(parents=True, exist_ok=True)
+    link = dir / "bin" / "python3"
+    if not link.exists():
+        link.symlink_to(py)
+    ssh = dir / "ssh"
+    ssh.write_text(_FAKE_SSH % {"python": sys.executable, "log": str(dir / "ssh.log"), "bin": str(dir / "bin")})
+    ssh.chmod(0o755)
+    return ssh
 
 
 def unix_request(socket, method, path, body=None, headers=None):

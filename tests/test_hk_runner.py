@@ -1,0 +1,284 @@
+import io
+import os
+import signal
+import tarfile
+import time
+
+import pytest
+
+from hk_testlib import HK, make_fake_ssh, make_tool
+from hkcore.config import Host, load_hosts
+from hkcore import runner
+from hkcore.runner import OUTPUT_CAP, bundle, run_tool, ssh_argv, wrapper_argv
+from hkcore.toolspec import load_tools
+
+LIB = HK / "tools" / "_lib"
+HUB = Host("hub", True, "hub", [], False, [])
+VPS = Host("vps", False, "vps", [], False, [])
+DOWN = Host("router", False, "down.invalid", [], False, [])
+
+ECHO = """#!/usr/bin/env python3
+import os, sys
+print("argv=" + " ".join(sys.argv[1:]))
+print("HK_HOST=" + os.environ.get("HK_HOST", ""))
+print("HK_TOOL=" + os.environ.get("HK_TOOL", ""))
+print("HK_OUT=" + os.environ.get("HK_OUT", "-"))
+print("cwd=" + os.getcwd())
+print("Python " + sys.version.split()[0])
+"""
+
+
+def tool_of(tmp_path, run, toml="", name="t"):
+    make_tool(tmp_path / "tools", name, toml, run)
+    t = load_tools(tmp_path / "tools", ["hub", "vps", "router"])[name]
+    assert t.error is None, t.error
+    return t
+
+
+def run_on(host, t, tmp_path, args=None, detail=False, **kw):
+    kw.setdefault("env", {})
+    kw.setdefault("out_dir", tmp_path / "out" if host.local else None)
+    if not host.local:
+        kw.setdefault("ssh", str(make_fake_ssh(tmp_path / "ssh")))
+    return run_tool(t, host, args or {}, detail, lib_dir=LIB, **kw)
+
+
+def sleepers(seconds):
+    """PIDs of running `sleep <seconds>` processes."""
+    found = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % d, "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if len(argv) >= 2 and os.path.basename(argv[0]) == b"sleep" and argv[1] == str(seconds).encode():
+            found.append(int(d))
+    return found
+
+
+def kill_sleepers(seconds):
+    for pid in sleepers(seconds):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+@pytest.fixture(params=["local", "remote"])
+def host(request):
+    return HUB if request.param == "local" else VPS
+
+
+def test_local_tool_runs_and_reports_rusage(tmp_path):
+    t = tool_of(tmp_path, '#!/bin/sh\necho hello\nprintf \'```status\\nok all fine\\n```\\n\'\n')
+    r = run_on(HUB, t, tmp_path)
+    assert r.ok, r
+    assert "hello" in r.output and "```status" in r.output
+    assert r.tool == "t" and r.host == "hub" and r.exit == 0 and r.reason is None
+    assert r.cpu_s is not None and r.maxrss_kb > 0
+    assert "HK-RUSAGE" not in r.stderr_tail
+    assert 0 <= r.wall_s < 10 and r.ended >= r.started
+
+
+def test_detail_and_args_reach_the_tool(tmp_path, host):
+    t = tool_of(tmp_path, ECHO)
+    r = run_on(host, t, tmp_path, {"day": "2026-11-01", "unit": "smbd"}, detail=True)
+    assert r.ok, r
+    assert "argv=--detail day=2026-11-01 unit=smbd" in r.output
+    assert "HK_HOST=%s" % host.name in r.output and "HK_TOOL=t" in r.output
+
+
+def test_out_dir_is_hk_out_locally_and_unset_remotely(tmp_path, host):
+    t = tool_of(tmp_path, ECHO)
+    r = run_on(host, t, tmp_path)
+    expected = str(tmp_path / "out") if host.local else "-"
+    assert "HK_OUT=%s\n" % expected in r.output
+
+
+def test_tool_imports_hktool(tmp_path, host):
+    run = "#!/usr/bin/env python3\nimport hktool\nr = hktool.Report()\nr.status('ok', 'from ' + hktool.host())\nr.emit()\n"
+    t = tool_of(tmp_path, run)
+    r = run_on(host, t, tmp_path)
+    assert r.ok, r
+    assert "ok from %s" % host.name in r.output
+
+
+def test_remote_tool_runs_through_fake_ssh_on_python_39(tmp_path):
+    t = tool_of(tmp_path, ECHO)
+    r = run_on(VPS, t, tmp_path)
+    assert r.ok, r
+    assert "Python 3.9" in r.output
+    assert r.cpu_s is not None and r.maxrss_kb > 0
+    log = (tmp_path / "ssh" / "ssh.log").read_text()
+    assert '"-l", "root", "vps"' in log and '"BatchMode=yes"' in log
+
+
+def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
+    t = tool_of(tmp_path, ECHO)
+    nasty = "a; touch %s/x$(id) `id` 'q' \"d\" \\ *" % tmp_path
+    r = run_on(host, t, tmp_path, {"unit": nasty})
+    assert r.ok, r
+    assert "unit=" + nasty in r.output
+    assert not list(tmp_path.glob("x*"))
+
+
+def test_timeout_kills_process_group_and_is_124(tmp_path, host):
+    t = tool_of(tmp_path, "#!/bin/sh\nsleep 607 &\nsleep 607\n", 'timeout = "1s"\n')
+    try:
+        r = run_on(host, t, tmp_path)
+        assert r.timed_out and r.exit == 124 and not r.ok
+        assert r.reason == "timed out after 1 s"
+        assert r.wall_s < 10
+        assert sleepers(607) == []
+    finally:
+        kill_sleepers(607)
+
+
+def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner, "SSH_SETUP_S", 0.5)
+    hung = tmp_path / "hung-python"
+    hung.write_text("#!/bin/sh\nexec sleep 609\n")
+    hung.chmod(0o755)
+    t = tool_of(tmp_path, ECHO, 'timeout = "1s"\n')
+    try:
+        r = run_on(HUB, t, tmp_path, local_python=str(hung))
+        assert r.timed_out and r.exit is None and not r.ok
+        assert r.reason == "timed out after 1.5 s" and r.wall_s < 5
+        assert sleepers(609) == []
+    finally:
+        kill_sleepers(609)
+
+
+def test_detached_child_is_killed_after_a_normal_exit(tmp_path, host):
+    # the subshell exits at once, so its sleep is re-parented to init: only the process-group kill finds it
+    t = tool_of(tmp_path, "#!/bin/sh\n( sleep 608 >/dev/null 2>&1 & )\necho started\n")
+    try:
+        r = run_on(host, t, tmp_path)
+        assert r.ok and "started" in r.output, r
+        assert sleepers(608) == []
+    finally:
+        kill_sleepers(608)
+
+
+def test_temp_dir_is_removed(tmp_path, host):
+    tmp = tmp_path / "t"
+    tmp.mkdir()
+    t = tool_of(tmp_path, ECHO)
+    r = run_on(host, t, tmp_path, env={"TMPDIR": str(tmp)})
+    assert r.ok, r
+    assert "cwd=%s/hk-" % tmp in r.output
+    assert list(tmp.iterdir()) == []
+
+
+def test_unreachable_host(tmp_path):
+    t = tool_of(tmp_path, ECHO)
+    r = run_on(DOWN, t, tmp_path)
+    assert r.unreachable and not r.ok and r.exit == 255 and not r.timed_out
+    assert r.reason == "unreachable: ssh: connect to host down.invalid port 22: Connection refused"
+    assert r.cpu_s is None and r.output == ""
+
+
+def test_remote_tool_exiting_255_is_not_unreachable(tmp_path):
+    t = tool_of(tmp_path, "#!/bin/sh\necho gone >&2\nexit 255\n")
+    r = run_on(VPS, t, tmp_path)
+    assert not r.unreachable and r.exit == 255 and r.reason == "exit 255: gone"
+
+
+def test_nonzero_exit_reason_uses_last_stderr_line(tmp_path, host):
+    t = tool_of(tmp_path, "#!/bin/sh\necho out\necho first >&2\necho 'the last line' >&2\nexit 3\n")
+    r = run_on(host, t, tmp_path)
+    assert not r.ok and r.exit == 3 and not r.timed_out and not r.unreachable
+    assert r.reason == "exit 3: the last line"
+    assert "first\nthe last line" in r.stderr_tail and "HK-RUSAGE" not in r.stderr_tail
+    assert r.output == "out\n"
+
+
+def test_run_killed_by_a_signal_exits_128_plus_signal(tmp_path):
+    t = tool_of(tmp_path, "#!/bin/sh\nkill -9 $$\n")
+    r = run_on(HUB, t, tmp_path)
+    assert r.exit == 137 and r.reason == "exit 137"
+
+
+def test_output_is_capped(tmp_path):
+    t = tool_of(tmp_path, "#!/usr/bin/env python3\nimport sys\nsys.stdout.write(('x' * 1023 + '\\n') * 3072)\n"
+                          "print('the end')\n")
+    seen = []
+    r = run_on(HUB, t, tmp_path, on_output=seen.append)
+    assert r.ok and r.truncated, r.reason
+    assert len(r.output.encode()) <= OUTPUT_CAP and len(r.output) > OUTPUT_CAP - 2048
+    assert "the end" not in r.output
+    assert "".join(seen) == r.output
+
+
+def test_invalid_utf8_is_replaced(tmp_path):
+    t = tool_of(tmp_path, "#!/bin/sh\nprintf 'caf\\303\\251 \\377 ok\\n'\n")
+    r = run_on(HUB, t, tmp_path)
+    assert r.output == "café � ok\n" and not r.truncated
+
+
+def test_on_output_streams_lines_before_the_end(tmp_path):
+    t = tool_of(tmp_path, "#!/usr/bin/env python3\nimport time\nprint('first', flush=True)\ntime.sleep(2)\n"
+                          "print('second')\n")
+    seen = []
+    r = run_on(HUB, t, tmp_path, on_output=lambda line: seen.append((time.monotonic(), line)))
+    end = time.monotonic()
+    assert r.ok, r
+    assert [line for _, line in seen] == ["first\n", "second\n"]
+    assert seen[0][0] < end - 1.5
+
+
+def test_a_failing_on_output_does_not_stop_the_run(tmp_path):
+    def boom(line):
+        raise RuntimeError("client went away")
+    t = tool_of(tmp_path, "#!/bin/sh\necho one\necho two\n")
+    r = run_on(HUB, t, tmp_path, on_output=boom)
+    assert r.ok and r.output == "one\ntwo\n"
+
+
+@pytest.mark.skipif(os.geteuid() != 0, reason="runuser needs root")
+def test_local_tool_runs_as_its_user(tmp_path):
+    t = tool_of(tmp_path, "#!/bin/sh\nid -un\n", 'user = "nobody"\n')
+    r = run_on(HUB, t, tmp_path, env={"TMPDIR": "/tmp"})
+    assert r.ok and r.output == "nobody\n", r
+
+
+def test_missing_python_is_a_reason_not_a_crash(tmp_path):
+    t = tool_of(tmp_path, ECHO)
+    r = run_on(HUB, t, tmp_path, local_python=str(tmp_path / "no-python"))
+    assert not r.ok and r.exit is None and r.reason.startswith("cannot start: ")
+
+
+def test_run_that_cannot_start_is_127(tmp_path):
+    t = tool_of(tmp_path, "no shebang, no program\n")
+    r = run_on(HUB, t, tmp_path)
+    assert r.exit == 127 and r.reason.startswith("exit 127: ")
+
+
+def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
+    folder = make_tool(tmp_path, "t", "", "#!/bin/sh\n")
+    (folder / "data").mkdir()
+    (folder / "data" / "x.txt").write_text("x")
+    (folder / "__pycache__").mkdir()
+    (folder / "__pycache__" / "run.pyc").write_bytes(b"pyc")
+    with tarfile.open(fileobj=io.BytesIO(bundle(folder, LIB))) as tar:
+        members = {m.name: m for m in tar.getmembers()}
+    assert set(members) == {"run", "tool.toml", "data", "data/x.txt", "hktool.py"}
+    assert members["run"].mode & 0o111 and not members["tool.toml"].mode & 0o111
+    assert members["hktool.py"].size == (LIB / "hktool.py").stat().st_size
+
+
+def test_wrapper_argv_shape():
+    argv = wrapper_argv("python3", 30.0, "vps", "disk", True, None, {"day": "2026-11-01"})
+    assert argv[:2] == ["python3", "-c"] and argv[3:] == ["30.0", "vps", "disk", "1", "-", "day=2026-11-01"]
+    assert wrapper_argv("p", 5, "h", "t", False, "/o", {})[3:] == ["5", "h", "t", "0", "/o"]
+
+
+def test_kvm_ssh_argv():
+    kvm = {h.name: h for h in load_hosts(HK / "hosts.toml")}["kvm"]
+    assert ssh_argv(kvm, "root", ["true"]) == [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=kvm",
+        "-o", "StrictHostKeyChecking=yes", "-l", "root", "100.64.0.7", "true"]
+    assert ssh_argv(VPS, "u", ["echo", "a b", "$x"], ssh="/f/ssh")[-1] == "echo 'a b' '$x'"
