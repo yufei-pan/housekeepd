@@ -23,8 +23,24 @@ export function esc(s) {
   return String(s).replace(UNSAFE, "\ufffd").replace(/[&<>"'=`]/g, (c) => HTML_CHARS[c]);
 }
 
+// Python's whitespace (str.isspace, re's \s): what blocks.py's strip(), split() and \s mean. JS's own \s and
+// trim() differ (they take U+FEFF, and leave \x1c-\x1f and \x85), so every rule that decides a block's kind
+// or a finding uses these instead -- the page must read tool output exactly as the core does.
+const WS = "\\t-\\r\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
+const WS_RUN = new RegExp(`[${WS}]+`);
+const WS_EDGES = new RegExp(`^[${WS}]+|[${WS}]+$`, "g");
+
+export function pyStrip(s) {
+  return String(s).replace(WS_EDGES, "");
+}
+
+export function pySplit(s) {
+  const t = pyStrip(s);
+  return t ? t.split(WS_RUN) : [];
+}
+
 export function parseLevel(word) {
-  const w = String(word).trim().toLowerCase();
+  const w = pyStrip(word).toLowerCase();
   if (w in LEVELS) return w;
   return SYNONYMS[w] || null;
 }
@@ -32,7 +48,7 @@ export function parseLevel(word) {
 // -- segments (hkcore/blocks.py segments()) ---------------------------------------------------------------
 
 const LINES = /\r\n|\r|\n/;
-const OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/s;    // s: "." takes U+2028/U+2029 too, as Python's does
 const CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
 export function segments(text) {
@@ -40,7 +56,7 @@ export function segments(text) {
   const md = [];
   const flush = () => {
     const body = md.join("\n");
-    if (body.trim()) out.push({ kind: "markdown", info: "", body: body.replace(/^\n+|\n+$/g, "") });
+    if (pyStrip(body)) out.push({ kind: "markdown", info: "", body: body.replace(/^\n+|\n+$/g, "") });
     md.length = 0;
   };
   const lines = String(text).split(LINES);
@@ -50,7 +66,7 @@ export function segments(text) {
     const m = OPEN.exec(lines[i]);
     if (m && !(m[1][0] === "`" && m[2].includes("`"))) {
       const fence = m[1];
-      const info = m[2].trim();
+      const info = pyStrip(m[2]);
       const body = [];
       i += 1;
       while (i < lines.length) {
@@ -63,7 +79,7 @@ export function segments(text) {
         i += 1;
       }
       flush();
-      const word = info ? info.split(/\s+/)[0].toLowerCase() : "";
+      const word = info ? pySplit(info)[0].toLowerCase() : "";
       out.push({ kind: KINDS.includes(word) ? word : "code", info, body: body.join("\n") });
     } else {
       md.push(lines[i]);
@@ -74,9 +90,56 @@ export function segments(text) {
   return out;
 }
 
+// blocks.py Settler: feed() returns the part of the output so far that is whole lines outside any fence (it
+// renders the same alone as within the whole), and holds the rest -- a partial line, or a fence still open.
+export class Settler {
+  constructor() {
+    this.held = "";
+    this.pos = 0;    // where the next unscanned line starts in held
+    this.fence = null;
+  }
+
+  feed(piece) {
+    this.held += piece;
+    const stop = this.held.endsWith("\r") ? this.held.length - 1 : this.held.length;    // "\r" may be half of "\r\n"
+    const re = /\r\n|\r|\n/g;
+    re.lastIndex = this.pos;
+    let settled = 0;
+    let m;
+    while ((m = re.exec(this.held)) && m.index < stop) {
+      const line = this.held.slice(this.pos, m.index);
+      this.pos = m.index + m[0].length;
+      if (this.fence === null) {
+        const o = OPEN.exec(line);
+        if (o && !(o[1][0] === "`" && o[2].includes("`"))) this.fence = o[1];
+        else settled = this.pos;
+      } else {
+        const c = CLOSE.exec(line);
+        if (c && c[1][0] === this.fence[0] && c[1].length >= this.fence.length) {
+          this.fence = null;
+          settled = this.pos;
+        }
+      }
+    }
+    const out = this.held.slice(0, settled);
+    this.held = this.held.slice(settled);
+    this.pos -= settled;
+    return out;
+  }
+
+  // Everything still held (the stream ended).
+  rest() {
+    const h = this.held;
+    this.held = "";
+    this.pos = 0;
+    this.fence = null;
+    return h;
+  }
+}
+
 // -- inline markdown --------------------------------------------------------------------------------------
 
-const IMAGE_NAME = /^(?:\.\/)?([A-Za-z0-9_.-]+\.(?:png|jpe?g|webp|svg|ico))$/i;    // what /out/<run>/ serves
+const IMAGE_NAME = /^(?:\.\/)?([A-Za-z0-9_.-]+\.(?:svg|png|ico|jpg|webp))$/;    // exactly web.py's _OUT_NAME
 
 // A link target: http(s), or relative (no scheme). Anything a browser could read differently (spaces,
 // controls, backslashes, an entity) is dropped rather than guessed at.
@@ -238,25 +301,34 @@ function markdown(body, ctx) {
 
 // -- typed blocks -----------------------------------------------------------------------------------------
 
-const STATUS = /^(\S+?):?(?:\s+\[([^\]]+)\])?(?:\s+(\S.*))?$/;
+const STATUS = new RegExp(`^([^${WS}]+?):?(?:[${WS}]+\\[([^\\]]+)\\])?(?:[${WS}]+([^${WS}].*))?$`, "s");    // blocks.py _STATUS
+
+// blocks.py _parse_status: [{level, key, text}] for the finding lines, and the lines that are not findings.
+export function parseStatus(body) {
+  const findings = [];
+  const bad = [];
+  for (const raw of String(body).split(LINES)) {
+    const line = pyStrip(raw);
+    if (!line) continue;
+    const m = STATUS.exec(line);
+    const level = m ? parseLevel(m[1]) : null;
+    const key = m && m[2] ? pyStrip(m[2]) : null;
+    const text = m && m[3] ? pyStrip(m[3]) : key;
+    if (!level || !text) bad.push(line);
+    else findings.push({ level, key: key || null, text });
+  }
+  return { findings, bad };
+}
 
 function statusBlock(body, ctx) {
   const items = [];
   let worst = "ok";
-  for (const raw of body.split(LINES)) {
-    const line = raw.trim();
-    if (!line) continue;
-    const m = STATUS.exec(line);
-    const level = m ? parseLevel(m[1]) : null;
-    const key = m && m[2] ? m[2].trim() : null;
-    const text = m && m[3] ? m[3].trim() : key;
-    if (!level || !text) {
-      items.push(`<li class="raw">${esc(line)}</li>`);
-      continue;
-    }
-    if (LEVELS[level] > LEVELS[worst]) worst = level;
-    items.push(`<li class="lvl-${level}">${esc(text)}</li>`);
+  const { findings, bad } = parseStatus(body);
+  for (const f of findings) {
+    if (LEVELS[f.level] > LEVELS[worst]) worst = f.level;
+    items.push(`<li class="lvl-${f.level}">${esc(f.text)}</li>`);
   }
+  for (const line of bad) items.push(`<li class="raw">${esc(line)}</li>`);
   if (LEVELS[worst] > LEVELS[ctx.worst || "ok"]) ctx.worst = worst;
   return `<ul class="findings" data-worst="${worst}">${items.join("")}</ul>`;
 }
@@ -265,9 +337,9 @@ function metricsBlock(body, ctx) {
   if (ctx.card) return "";
   const rows = [];
   for (const raw of body.split(LINES)) {
-    const line = raw.trim();
+    const line = pyStrip(raw);
     if (!line) continue;
-    const parts = line.split(/\s+/);
+    const parts = pySplit(line);
     rows.push(parts.length === 2 ? `<tr><th>${esc(parts[0])}</th><td>${esc(parts[1])}</td></tr>`
       : `<tr><td colspan="2">${esc(line)}</td></tr>`);
   }
@@ -277,7 +349,7 @@ function metricsBlock(body, ctx) {
 const ERROR = /error|fail|fatal|panic/i;
 
 function logBlock(seg) {
-  const title = seg.info.split(/\s+/).slice(1).join(" ");
+  const title = pySplit(seg.info).slice(1).join(" ");
   const lines = seg.body.replace(/\n+$/, "").trim() ? seg.body.replace(/\n+$/, "").split("\n") : [];
   const show = (ls) => ls.map((l) => (ERROR.test(l) ? `<span class="err">${esc(l)}</span>` : esc(l))).join("\n");
   let h = `<div class="log">` + (title ? `<div class="log-title">${esc(title)}</div>` : "");
@@ -303,7 +375,7 @@ function codeBlock(body) {
 
 function chartBlock(seg, ctx) {
   const spec = loads(seg.body);
-  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return seg.body.trim() ? codeBlock(seg.body) : "";
+  if (!spec || typeof spec !== "object" || Array.isArray(spec)) return pyStrip(seg.body) ? codeBlock(seg.body) : "";
   if (ctx.host && spec.host === undefined && spec.series === undefined) spec.host = ctx.host;
   const title = typeof spec.title === "string" ? spec.title : "";
   return `<figure class="chart" data-spec="${esc(JSON.stringify(spec))}">` +
@@ -322,7 +394,7 @@ export function makeAction(item) {
   if (!item || typeof item !== "object" || Array.isArray(item)) return null;
   const { label, tool } = item;
   const args = item.args === undefined ? {} : item.args;
-  if (typeof label !== "string" || !label.trim() || typeof tool !== "string" || !tool.trim()) return null;
+  if (typeof label !== "string" || !pyStrip(label) || typeof tool !== "string" || !pyStrip(tool)) return null;
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;
   if (!(item.for === undefined || item.for === null || typeof item.for === "string")) return null;
   const clean = {};
@@ -333,7 +405,7 @@ export function makeAction(item) {
   }
   const host = clean.host === undefined ? null : clean.host;
   delete clean.host;
-  return { label: label.trim(), tool: tool.trim(), host, args: clean };
+  return { label: pyStrip(label), tool: pyStrip(tool), host, args: clean };
 }
 
 export function actionButton(a) {
@@ -341,7 +413,7 @@ export function actionButton(a) {
 }
 
 function actionBlock(body, ctx) {
-  if (ctx.card || !body.trim()) return "";
+  if (ctx.card || !pyStrip(body)) return "";
   const whole = loads(body);
   const items = [];
   const bad = [];
@@ -349,15 +421,16 @@ function actionBlock(body, ctx) {
     items.push(...(Array.isArray(whole) ? whole : [whole]));
   } else {
     for (const line of body.split(LINES)) {
-      if (!line.trim()) continue;
+      if (!pyStrip(line)) continue;
       const item = loads(line);
-      if (item === undefined) bad.push(line.trim());
+      if (item === undefined) bad.push(pyStrip(line));
       else items.push(item);
     }
   }
   const buttons = [];
   for (const item of items) {
     const a = makeAction(item);
+    if (a && !a.host && ctx.host) a.host = ctx.host;    // as the core does: the host the output came from
     if (a) buttons.push(actionButton(a));
     else bad.push(JSON.stringify(item));
   }

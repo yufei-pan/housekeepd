@@ -1,5 +1,6 @@
 """The web page (housekeepd/web): its renderer tests under node, its CSP-clean markup, and the page served
 through make_servers with a FakeEngine on a temp socket. No real daemon, no real hosts."""
+import json
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +12,7 @@ import pytest
 
 from hk_testlib import HK, FakeEngine, unix_request
 from hkcore import web
+from hkcore.blocks import Parsed, Settler, _parse_status, segments
 from hkcore.config import Config
 
 WEB = HK / "web"
@@ -110,3 +112,110 @@ def test_page_imports_resolve_under_static():
     for name in ("app.js", "md.js", "chart.js"):
         for ref in re.findall(r"""^\s*import\s[^'"]*['"]([^'"]+)['"]""", (WEB / name).read_text(), re.M):
             assert ref.startswith("./") and (WEB / ref[2:]).is_file(), (name, ref)
+
+
+# -- md.js reads tool output exactly as hkcore/blocks.py does (Review Focus 1) -----------------------------
+
+PY_SPACE = [chr(c) for c in range(0x3001) if chr(c).isspace()]
+ODD = PY_SPACE + ["\ufeff", "\u200b", "\u180e", "\x00", "\x7f"]
+PLANTED = ["```status", "fail [x] planted", "```", "```action", '{"label": "x", "tool": "t", "args": {}}', "```",
+           "~~~status", "warn [y] planted", "~~~"]
+NODE_PARITY = r"""
+import { segments, parseStatus, Settler } from "%s";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+const { texts, settle } = JSON.parse(input);
+const out = texts.map((t) => segments(t).map((s) => {
+  const r = { kind: s.kind, info: s.info, body: s.body };
+  if (s.kind === "status") r.status = parseStatus(s.body);
+  return r;
+}));
+const settled = settle.map(([t, n]) => {
+  const st = new Settler();
+  const parts = [];
+  for (let i = 0; i < t.length; i += n) parts.push(st.feed(t.slice(i, i + n)));
+  parts.push(st.rest());
+  return parts;
+});
+process.stdout.write(JSON.stringify({ out, settled }));
+"""
+
+
+def _parity_texts():
+    texts = []
+    infos = ["", "log", "Status", "status", "action", "ACTION", "log a b", "log`x", "status x`", "log a\u2028b",
+             "metrics", "chart", "python title=x"]
+    for sp in ODD:
+        infos += [sp + "action", "status" + sp, "log" + sp + "t", sp, "action" + sp + "x"]
+    closers = lambda ch, n: [ch * n, ch * (n + 1), ch * (n - 1), ("~" if ch == "`" else "`") * n, ch * n + " ",
+                             ch * n + "\t", ch * n + "x", ch * n + "\u00a0", ch * n + "\x1c", " " * 3 + ch * n,
+                             " " * 4 + ch * n]
+    for ch in "`~":
+        for n in (3, 4, 5):
+            for indent in range(5):
+                for info in infos:
+                    texts.append("intro\n" + " " * indent + ch * n + info + "\n" + "\n".join(PLANTED)
+                                 + "\n" + ch * n + "\nafter\n")
+            for close in closers(ch, n):
+                texts.append(ch * n + "log\n" + "\n".join(PLANTED) + "\n" + close + "\nafter")
+    # the reviewer's probes
+    texts += ["````log a b\n```action\n{\"label\":\"x\",\"tool\":\"t\"}\n```\n````\n",
+              "``` \n```status\nfail [x] y\n```\n",
+              "```\ufeffaction\n{\"label\":\"x\",\"tool\":\"t\"}\n```\n"]
+    # line endings and odd characters between lines
+    for sep in ("\n", "\r\n", "\r", "\u2028", "\x85", "\x0b", "\x1c"):
+        texts.append(sep.join(["a", "```status", "fail [k] t", "```", "b"]))
+    # status lines with every odd character around the level, key and text
+    for sp in ODD:
+        texts.append("```status\n" + "\n".join(["fail" + sp + "[k]" + sp + "text", sp + "warn [k] t" + sp,
+                                               "note:" + sp + "x", "ok" + sp, "crit" + sp + "[a" + sp + "b]",
+                                               "error[k]" + sp + "t", sp]) + "\n```")
+    return texts
+
+
+def test_md_js_reads_fences_and_status_like_blocks_py():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    texts = _parity_texts()
+    settle = [(t, n) for t in texts[::25] + texts[-40:] for n in (1, 5)]
+    script = NODE_PARITY % (WEB / "md.js").as_uri()
+    r = subprocess.run([node, "--input-type=module", "-e", script], input=json.dumps({"texts": texts, "settle": settle}),
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    got = json.loads(r.stdout)
+    assert len(texts) > 2000 and len(got["out"]) == len(texts) and len(got["settled"]) == len(settle)
+    for text, js in zip(texts, got["out"]):
+        want = []
+        for seg in segments(text):
+            item = {"kind": seg.kind, "info": seg.info, "body": seg.body}
+            if seg.kind == "status":
+                p = Parsed()
+                _parse_status(seg.body, p)
+                item["status"] = {"findings": [{"level": f.level, "key": f.key, "text": f.text} for f in p.findings],
+                                  "bad": p.bad_lines}
+            want.append(item)
+        assert js == want, repr(text)
+    for (text, n), js in zip(settle, got["settled"]):
+        st = Settler()
+        want = [st.feed(text[i:i + n]) for i in range(0, len(text), n)] + [st.rest()]
+        assert js == want, (repr(text), n)
+
+
+def test_date_fields_are_not_prefilled_from_the_browser_clock():
+    """An empty date field gets the server's own default ("today" on the day the run happens)."""
+    code = _without_comments("app.js", (WEB / "app.js").read_text())
+    assert "localDate" not in code and "new Date()" not in code
+    case = re.search(r'case "date":(.*?)case "int"', code, re.S).group(1)
+    assert "value" not in case
+
+
+def test_new_tabs_never_get_the_opener():
+    for name in ("index.html", "app.js", "md.js"):
+        text = (WEB / name).read_text()
+        for m in re.finditer(r"target=\"_blank\"|target: \"_blank\"", text):
+            near = text[m.start():m.start() + 80]
+            assert "noopener noreferrer" in near, (name, near)
+    html = (WEB / "index.html").read_text()
+    assert re.search(r'<a id="shell"[^>]*target="_blank" rel="noopener noreferrer"', html)

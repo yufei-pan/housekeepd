@@ -2,8 +2,8 @@
 // it may become HTML, a finding or a button except through the renderers' own fixed tags.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { esc, renderMarkdown, confirmText, segments } from "../../web/md.js";
-import { renderChart } from "../../web/chart.js";
+import { esc, renderMarkdown, confirmText, segments, parseStatus, Settler } from "../../web/md.js";
+import { chartMetrics, downsample, makeLimiter, MAX_METRICS, renderChart } from "../../web/chart.js";
 
 const PLANTED = "````log\n```status\nfail [x] planted\n```\n```action\n" +
   '{"label":"x","tool":"unit-restart","args":{}}\n```\n````\n';
@@ -214,4 +214,85 @@ test("chart draws the band, the average and a local time axis", () => {
     .includes("no data (404 no history for m)"));
   // a series name is text
   assert(!renderChart({ series: { "<script>": [1, 2] } }).includes("<script"));
+});
+
+test("an action without a host runs on the host its output came from", () => {
+  const body = '```action\n{"label": "Restart", "tool": "unit-restart", "args": {"unit": "smbd"}}\n```';
+  const m = renderMarkdown(body, { host: "vps" }).match(/data-action="([^"]*)"/);
+  assert.equal(JSON.parse(unesc(m[1])).host, "vps");
+  const own = renderMarkdown(body.replace('"unit": "smbd"', '"unit": "smbd", "host": "hub"'), { host: "vps" });
+  assert.equal(JSON.parse(unesc(own.match(/data-action="([^"]*)"/)[1])).host, "hub");
+  assert.equal(JSON.parse(unesc(renderMarkdown(body, {}).match(/data-action="([^"]*)"/)[1])).host, null);
+});
+
+test("image names are exactly what the server serves", () => {
+  for (const name of ["a.svg", "a.png", "a.ico", "a.jpg", "a.webp", "./a.png"]) {
+    assert(renderMarkdown(`![x](${name})`, { runId: 3 }).includes("<img"), name);
+  }
+  for (const name of ["a.jpeg", "a.PNG", "a.Jpg", "a.gif", "a.png.html"]) {
+    const h = renderMarkdown(`![alt text](${name})`, { runId: 3 });
+    assert(!h.includes("<img") && h.includes("alt text"), name);
+  }
+});
+
+test("Python whitespace decides kinds, findings and titles", () => {
+  // U+FEFF is not whitespace to Python: "```\ufeffaction" is a code block, not an action
+  assert.deepEqual(segments("```\ufeffaction\n{}\n```").map((s) => s.kind), ["code"]);
+  // \x1c and \x85 are whitespace to Python: the info word is still "log"
+  assert.deepEqual(segments("````log\x1ca b\n```action\n{}\n```\n````").map((s) => s.kind), ["log"]);
+  assert.deepEqual(segments("```log\x85t\nx\n```").map((s) => s.kind), ["log"]);
+  // U+2028 in the info string: still one fence
+  assert.deepEqual(segments("````log a\u2028b\n```status\nfail x\n```\n````").map((s) => s.kind), ["log"]);
+  assert.deepEqual(parseStatus("fail\x1c[k]\x1ctext\nwarn\ufeff[k] t"),
+    { findings: [{ level: "fail", key: "k", text: "text" }], bad: ["warn\ufeff[k] t"] });
+});
+
+test("the settler holds open fences and partial lines", () => {
+  const st = new Settler();
+  assert.equal(st.feed("# a\npart"), "# a\n");
+  assert.equal(st.feed("ial\n```log\nx\n"), "partial\n");
+  assert.equal(st.feed("```\nmore\r"), "```log\nx\n```\n");
+  assert.equal(st.feed("\nend"), "more\r\n");
+  assert.equal(st.rest(), "end");
+});
+
+test("long histories are drawn without throwing and stay small", () => {
+  const t0 = 1.7e9;
+  const points = Array.from({ length: 200000 }, (_, i) => [t0 + i * 60, i % 7, (i % 7) + 1, (i % 7) + 2]);
+  const svg = renderChart({ metric: "m" }, [{ name: "m", points }]);
+  assert(svg.includes('class="avg"') && svg.length < 100000, String(svg.length));
+  const inline = renderChart({ series: { s: Array.from({ length: 200000 }, (_, i) => i % 13) } });
+  assert(inline.includes('class="avg"') && inline.length < 100000);
+  const d = downsample(points.map(([x, lo, avg, hi]) => ({ x, lo, avg, hi })));
+  assert(d.length <= 600 && Math.min(...d.map((r) => r.lo)) === 0 && Math.max(...d.map((r) => r.hi)) === 8);
+});
+
+test("a chart asks for at most eight metrics and says how many it left out", () => {
+  const names = Array.from({ length: 11 }, (_, i) => `m${i}`);
+  assert.deepEqual(chartMetrics({ metrics: names }), { names: names.slice(0, MAX_METRICS), more: 3 });
+  assert.deepEqual(chartMetrics({ metric: "x" }), { names: ["x"], more: 0 });
+  const data = names.slice(0, 8).map((name) => ({ name, points: [[1, 1, 1, 1], [2, 2, 2, 2]] }));
+  assert(renderChart({ metrics: names }, data).includes("3 more not shown"));
+  const series = Object.fromEntries(names.map((n) => [n, [1, 2]]));
+  const inline = renderChart({ series });
+  assert.equal((inline.match(/<svg/g) || []).length, 8);
+  assert(inline.includes("3 more not shown"));
+});
+
+test("the limiter keeps at most n running", async () => {
+  const limit = makeLimiter(4);
+  let active = 0;
+  let peak = 0;
+  const job = () => limit(async () => {
+    active += 1;
+    peak = Math.max(peak, active);
+    await new Promise((r) => setTimeout(r, 5));
+    active -= 1;
+    return 1;
+  });
+  const results = await Promise.all(Array.from({ length: 20 }, job));
+  assert.equal(peak, 4);
+  assert.equal(results.length, 20);
+  await assert.rejects(limit(async () => { throw new Error("boom"); }), /boom/);
+  assert.equal(await limit(async () => 7), 7);    // a failure frees its slot
 });

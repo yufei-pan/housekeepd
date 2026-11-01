@@ -4,16 +4,20 @@
 // The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
 // renderMarkdown or renderChart, which escape every piece of tool text. Fix buttons exist only where those
 // renderers or this file made them, and each one confirms with the tool, host and arguments it will run.
-import { confirmText, renderMarkdown, safeHref } from "./md.js";
-import { renderChart } from "./chart.js";
+import { confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
+import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
 
 const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
+const TOOLS_EVERY_MS = 600000;    // the tool list is fetched again at most this often (and when the tab shows)
+const DRAW_EVERY_MS = 250;    // a streaming run is redrawn at most this often
 const $ = (id) => document.getElementById(id);
 
 let lastStatus = null;    // the last good /api/status and when it arrived (local ms)
 let lastAt = 0;
-let toolsLoaded = false;
+let toolsAt = 0;    // when /api/tools last answered (local ms)
+const toolCache = new Map();    // tool name -> {sig, el}: an unchanged tool keeps its form and what was typed
+const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
 const cardCache = new Map();    // card id -> {sig, el}
 const chartCache = new Map();    // data-spec -> {at, data}
@@ -136,7 +140,14 @@ function renderCards(s) {
     const sig = JSON.stringify(card);
     const hit = cardCache.get(card.id);
     if (hit && hit.sig === sig) return hit.el;    // unchanged: keep its DOM (open folds stay open)
-    const e = cardEl(card);
+    let e;
+    try {
+      e = cardEl(card);
+    } catch (err) {
+      e = el("article", { class: "card c-grey", "data-id": card.id }, el("header", { class: "chead" },
+        el("span", { class: "dot c-grey" }), el("h3", {}, card.title || card.id)),
+        el("p", { class: "error" }, `This card could not be drawn: ${err.message}`));
+    }
     cardCache.set(card.id, { sig, el: e, card });
     return e;
   });
@@ -173,10 +184,10 @@ function historyUrl(metric, spec) {
 async function chartData(spec, key) {
   const hit = chartCache.get(key);
   if (hit && Date.now() - hit.at < CHART_CACHE_MS) return hit.data;
-  const names = Array.isArray(spec.metrics) ? spec.metrics : [spec.metric];
-  const data = await Promise.all(names.filter(Boolean).map(async (name) => {
+  const { names } = chartMetrics(spec);
+  const data = await Promise.all(names.map(async (name) => {
     try {
-      const res = await fetch(historyUrl(name, spec), { credentials: "same-origin" });
+      const res = await historyLimit(() => fetch(historyUrl(name, spec), { credentials: "same-origin" }));
       if (!res.ok) return { name: String(name), points: [], error: await errorText(res) };
       const body = await res.json();
       return { name: String(name), points: Array.isArray(body.points) ? body.points : [] };
@@ -198,12 +209,19 @@ function fillCharts(root) {
     } catch {
       continue;
     }
-    if (spec.series && typeof spec.series === "object") {
-      plot.innerHTML = renderChart(spec);
+    try {
+      if (spec.series && typeof spec.series === "object") {
+        plot.innerHTML = renderChart(spec);
+        continue;
+      }
+    } catch {
+      plot.textContent = "chart unavailable";
       continue;
     }
     chartData(spec, fig.dataset.spec).then((data) => {
       plot.innerHTML = renderChart(spec, data);
+    }).catch(() => {
+      plot.textContent = "chart unavailable";
     });
   }
 }
@@ -222,26 +240,44 @@ function doneText(done) {
 // POSTs `req` to /api/run and draws the output into `box` as it arrives. Resolves to the `done` object, or null.
 async function streamRun(box, req, signal) {
   const out = el("div", { class: "md" });
+  const tail = el("div", { class: "md" });
   const foot = el("p", { class: "run-foot" }, "Running…");
-  box.replaceChildren(out, foot);
+  box.replaceChildren(out, tail, foot);
+  // While it runs: the settled output (whole lines outside any fence, which render the same alone) is drawn
+  // once, piece by piece; only the open tail (a fence still open) is redrawn, at most every DRAW_EVERY_MS. At
+  // the end the whole output is drawn once more as one, so lists and tables split between pieces join up.
+  const settler = new Settler();
   let text = "";
+  let fresh = "";    // settled, not drawn yet
   let runId = null;
   let finished = false;
-  let queued = false;
-  const draw = (final) => {
-    const upto = final ? text : text.slice(0, text.lastIndexOf("\n") + 1);    // whole lines while it runs
-    const open = [...out.querySelectorAll("details")].map((d) => d.open);
-    out.innerHTML = renderMarkdown(upto, { runId, host: req.host || null });
-    out.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
-    if (final) fillCharts(out);
+  let timer = null;
+  let lastDraw = 0;
+  const ctx = () => ({ runId, host: req.host || null });
+  const drawLive = () => {
+    timer = null;
+    if (finished) return;
+    lastDraw = Date.now();
+    if (fresh) {
+      const part = el("div");
+      part.innerHTML = renderMarkdown(fresh, ctx());
+      out.append(part);
+      fresh = "";
+    }
+    const held = settler.held.slice(0, settler.held.lastIndexOf("\n") + 1);    // whole lines only
+    const open = [...tail.querySelectorAll("details")].map((d) => d.open);
+    tail.innerHTML = renderMarkdown(held, ctx());
+    tail.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
   };
   const schedule = () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => {
-      queued = false;
-      if (!finished) draw(false);
-    });
+    if (timer === null) timer = setTimeout(drawLive, Math.max(0, DRAW_EVERY_MS - (Date.now() - lastDraw)));
+  };
+  const drawFinal = () => {
+    finished = true;
+    if (timer !== null) clearTimeout(timer);
+    tail.replaceChildren();
+    out.innerHTML = renderMarkdown(text, ctx());
+    fillCharts(out);
   };
   let res;
   try {
@@ -280,6 +316,7 @@ async function streamRun(box, req, signal) {
         }
         if (msg && typeof msg.out === "string") {
           text += msg.out;
+          fresh += settler.feed(msg.out);
           schedule();
         } else if (msg && msg.done && typeof msg.done === "object") {
           done = msg.done;
@@ -287,11 +324,14 @@ async function streamRun(box, req, signal) {
       }
     }
   } catch (e) {
-    if (signal && signal.aborted) return null;
+    if (signal && signal.aborted) {
+      finished = true;
+      if (timer !== null) clearTimeout(timer);
+      return null;
+    }
   }
-  finished = true;
   runId = done && done.run_id !== undefined ? done.run_id : null;
-  draw(true);
+  drawFinal();
   const d = doneText(done);
   foot.textContent = d.text;
   foot.className = d.bad ? "run-foot bad" : "run-foot";
@@ -343,12 +383,6 @@ async function runAction(a) {
 
 // -- tools ----------------------------------------------------------------------------------------------------
 
-function localDate(offsetDays = 0) {
-  const d = new Date();
-  d.setDate(d.getDate() + offsetDays);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-}
-
 function select(name, choices, value) {
   const s = el("select", { name, "data-param": name });
   if (!value) s.append(el("option", { value: "" }, "choose…"));
@@ -361,12 +395,8 @@ function select(name, choices, value) {
 function paramInput(name, p) {
   const def = p.default ?? "";
   switch (p.type) {
-    case "date": {
-      const low = String(def).toLowerCase();
-      const value = low === "today" ? localDate() : low === "yesterday" ? localDate(-1)
-        : /^\d{4}-\d{2}-\d{2}$/.test(def) ? def : "";
-      return el("input", { type: "date", name, "data-param": name, value });
-    }
+    case "date":    // left empty: the server fills in its default (its own "today", on the day it runs)
+      return el("input", { type: "date", name, "data-param": name });
     case "int":
       return el("input", { type: "number", step: "1", inputmode: "numeric", name, "data-param": name, value: def });
     case "number":
@@ -454,17 +484,34 @@ function toolEl(t) {
   return d;
 }
 
+let toolsBusy = false;
+
 async function loadTools() {
+  if (toolsBusy) return;
+  toolsBusy = true;
   try {
     const res = await fetch("/api/tools", { credentials: "same-origin" });
     if (!res.ok) throw new Error(await errorText(res));
     const tools = await res.json();
     const list = (Array.isArray(tools) ? tools : []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0) ||
       String(a.name).localeCompare(String(b.name)));
-    $("tools").replaceChildren(...(list.length ? list.map(toolEl) : [el("p", { class: "dim" }, "No tools.")]));
-    toolsLoaded = true;
+    toolsAt = Date.now();
+    const seen = new Set();
+    const els = list.map((t) => {
+      seen.add(t.name);
+      const sig = JSON.stringify(t);
+      const hit = toolCache.get(t.name);
+      if (hit && hit.sig === sig) return hit.el;    // unchanged: keep the form, what was typed and any run
+      const e = toolEl(t);
+      toolCache.set(t.name, { sig, el: e });
+      return e;
+    });
+    for (const name of [...toolCache.keys()]) if (!seen.has(name)) toolCache.delete(name);
+    $("tools").replaceChildren(...(els.length ? els : [el("p", { class: "dim" }, "No tools.")]));
   } catch (e) {
-    $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
+    if (!toolsAt) $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
+  } finally {
+    toolsBusy = false;
   }
 }
 
@@ -505,7 +552,7 @@ async function poll() {
     polling = false;
     updateAges();
   }
-  if (!toolsLoaded) loadTools();
+  if (Date.now() - toolsAt > TOOLS_EVERY_MS) loadTools();
 }
 
 // -- events ---------------------------------------------------------------------------------------------------
@@ -556,7 +603,10 @@ $("panel").addEventListener("click", (e) => {
   if (e.target === $("panel")) closePanel();    // a tap on the backdrop
 });
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") poll();
+  if (document.visibilityState === "visible") {
+    poll();
+    loadTools();
+  }
 });
 
 poll();

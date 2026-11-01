@@ -14,7 +14,36 @@ const TOP = 18;
 const BOTTOM = 18;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+const MAX_ROWS = 600;
+export const MAX_METRICS = 8;    // per chart: a tool's chart block cannot fan out into many history requests
+
 const finite = (v) => typeof v === "number" && Number.isFinite(v);
+
+// The metric names a history chart asks for: at most MAX_METRICS, and how many more were left out.
+export function chartMetrics(spec) {
+  const names = (Array.isArray(spec.metrics) ? spec.metrics : [spec.metric])
+    .filter((n) => (typeof n === "string" && n) || finite(n)).map(String);
+  return { names: names.slice(0, MAX_METRICS), more: Math.max(0, names.length - MAX_METRICS) };
+}
+
+// limit(fn) runs fn() with at most `n` of them in flight at once (page-wide, for history fetches).
+export function makeLimiter(n) {
+  let active = 0;
+  const waiting = [];
+  const next = () => {
+    if (active >= n || !waiting.length) return;
+    active += 1;
+    const { fn, resolve, reject } = waiting.shift();
+    Promise.resolve().then(fn).then(resolve, reject).finally(() => {
+      active -= 1;
+      next();
+    });
+  };
+  return (fn) => new Promise((resolve, reject) => {
+    waiting.push({ fn, resolve, reject });
+    next();
+  });
+}
 
 export function fmt(v) {
   if (!finite(v)) return "";
@@ -76,11 +105,42 @@ function line(pts) {
   return pts.map(([x, y], i) => `${i ? "L" : "M"}${n1(x)} ${n1(y)}`).join("");
 }
 
+// At most `n` rows: equal slices of the x range, each the min of its lows, the mean of its averages and the
+// max of its highs (a year of 5-minute history is ~105k rows; the chart is 346 units wide).
+export function downsample(rows, n = MAX_ROWS) {
+  if (rows.length <= n) return rows;
+  const x0 = rows[0].x;
+  const span = rows[rows.length - 1].x - x0 || 1;
+  const out = [];
+  let cur = null;
+  let slot = -1;
+  for (const r of rows) {
+    const k = Math.min(n - 1, Math.floor(((r.x - x0) / span) * n));
+    if (k !== slot) {
+      if (cur) out.push({ x: cur.x / cur.n, lo: cur.lo, avg: cur.sum / cur.n, hi: cur.hi });
+      cur = { x: 0, n: 0, lo: Infinity, sum: 0, hi: -Infinity };
+      slot = k;
+    }
+    cur.x += r.x;
+    cur.n += 1;
+    cur.sum += r.avg;
+    if (r.lo < cur.lo) cur.lo = r.lo;
+    if (r.hi > cur.hi) cur.hi = r.hi;
+  }
+  out.push({ x: cur.x / cur.n, lo: cur.lo, avg: cur.sum / cur.n, hi: cur.hi });
+  return out;
+}
+
 // One series as an <svg>. rows: [{x, lo, avg, hi}] sorted by x; timed: x is a Unix time.
-function plot(name, rows, timed) {
+function plot(name, all, timed) {
+  const rows = downsample(all);
   const xs = rows.map((r) => r.x);
-  const lo = Math.min(...rows.map((r) => r.lo));
-  const hi = Math.max(...rows.map((r) => r.hi));
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const r of rows) {    // a loop, not Math.min(...rows): spreading 100k+ arguments throws
+    if (r.lo < lo) lo = r.lo;
+    if (r.hi > hi) hi = r.hi;
+  }
   const [ymin, ymax] = hi > lo ? [lo, hi] : [lo - 1, hi + 1];
   const x0 = xs[0];
   const x1 = xs[xs.length - 1];
@@ -88,7 +148,7 @@ function plot(name, rows, timed) {
   const ph = H - TOP - BOTTOM;
   const X = (x) => LEFT + (x1 > x0 ? ((x - x0) / (x1 - x0)) * pw : pw / 2);
   const Y = (v) => TOP + ((ymax - v) / (ymax - ymin)) * ph;
-  const last = rows[rows.length - 1].avg;
+  const last = all[all.length - 1].avg;
   const parts = [
     `<svg class="plot-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(name)}">`,
     `<title>${esc(name)}</title>`,
@@ -130,23 +190,28 @@ function noData(name, why) {
 // form it is not needed: the numbers are in spec.series.
 export function renderChart(spec, seriesData) {
   const items = [];
+  let more = 0;
   if (spec && spec.series && typeof spec.series === "object" && !Array.isArray(spec.series)) {
-    for (const [name, values] of Object.entries(spec.series)) {
+    const all = Object.entries(spec.series);
+    more = Math.max(0, all.length - MAX_METRICS);
+    for (const [name, values] of all.slice(0, MAX_METRICS)) {
       const nums = Array.isArray(values) ? values.filter(finite) : [];
       items.push({ name, rows: nums.map((v, i) => ({ x: i, lo: v, avg: v, hi: v })), timed: false });
     }
   } else {
-    for (const s of Array.isArray(seriesData) ? seriesData : []) {
+    more = spec ? chartMetrics(spec).more : 0;
+    for (const s of (Array.isArray(seriesData) ? seriesData : []).slice(0, MAX_METRICS)) {
       const rows = (Array.isArray(s.points) ? s.points : [])
-        .filter((p) => Array.isArray(p) && p.length >= 4 && p.slice(0, 4).every(finite))
+        .filter((p) => Array.isArray(p) && p.length >= 4 && finite(p[0]) && finite(p[1]) && finite(p[2]) && finite(p[3]))
         .map(([x, lo, avg, hi]) => ({ x, lo: Math.min(lo, avg, hi), avg, hi: Math.max(lo, avg, hi) }))
         .sort((a, b) => a.x - b.x);
       items.push({ name: String(s.name ?? ""), rows, timed: true, error: s.error });
     }
   }
+  const note = more ? `<p class="nodata">\u2026 ${more} more not shown</p>` : "";
   if (!items.some((it) => it.rows.length)) {
     const why = items.map((it) => it.error).find(Boolean);
-    return noData("", why ? `no data (${why})` : "no data");
+    return noData("", why ? `no data (${why})` : "no data") + note;
   }
-  return items.map((it) => (it.rows.length ? plot(it.name, it.rows, it.timed) : noData(it.name, it.error))).join("");
+  return items.map((it) => (it.rows.length ? plot(it.name, it.rows, it.timed) : noData(it.name, it.error))).join("") + note;
 }
