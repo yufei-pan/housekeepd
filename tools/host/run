@@ -268,11 +268,31 @@ def read_cpu_mhz(root):
     return sum(freqs) / len(freqs) if freqs else None
 
 
-def read_load1(root):
+def read_loadavg(root):
+    """[1, 5, 15 minute load averages], or [] when /proc/loadavg cannot be read."""
     try:
-        return float((read_text(root / "proc/loadavg") or "").split()[0])
-    except (IndexError, ValueError):
-        return None
+        return [float(x) for x in (read_text(root / "proc/loadavg") or "").split()[:3]]
+    except ValueError:
+        return []
+
+
+def read_cpu_facts(root):
+    """The CPU model (as hwstat shortened it), cores, threads and frequency governor; a missing piece is None."""
+    model, threads, cores = None, 0, set()
+    package = None
+    for line in (read_text(root / "proc/cpuinfo") or "").splitlines():
+        key, _, val = line.partition(":")
+        key, val = key.strip(), val.strip()
+        if key == "model name" and model is None:
+            model = re.sub(r"\s*\d+-Core Processor\s*$", "", val).replace("AMD ", "") or None
+        elif key == "processor":
+            threads += 1
+        elif key == "physical id":
+            package = val
+        elif key == "core id":
+            cores.add((package, val))
+    governor = (read_text(root / "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor") or "").strip() or None
+    return {"model": model, "threads": threads or None, "cores": len(cores) or None, "governor": governor}
 
 
 def _first_temp(block):
@@ -290,18 +310,21 @@ def _first_temp(block):
 
 
 def parse_sensors(text, root=None):
-    """{"cpu_temp": C or None, "dimm_temp": hottest C or None} from `sensors -j` text. The CPU temperature is
-    k10temp's Tctl, else coretemp's package, else a *_thermal chip, else thermal_zone0."""
+    """{"cpu_temp": C or None, "dimm_temp": hottest C or None, "dimm_temps": every DIMM's, "ccd_temps": every CCD's}
+    from `sensors -j` text. The CPU temperature is k10temp's Tctl, else coretemp's package, else a *_thermal chip,
+    else thermal_zone0."""
     try:
         data = json.loads(text) if text and text.strip() else {}
     except ValueError:
         data = {}
     if not isinstance(data, dict):
         data = {}
-    cpu = None
+    cpu, ccds = None, []
     for name, chip in data.items():
         if not isinstance(chip, dict):
             continue
+        if name.startswith("k10temp-"):
+            ccds = [t for t in (_first_temp(v) for k, v in sorted(chip.items()) if re.fullmatch(r"Tccd\d+", k)) if t is not None]
         if name.startswith("k10temp-") and cpu is None:
             cpu = _first_temp(chip.get("Tctl"))
         elif name.startswith("coretemp-") and cpu is None:
@@ -316,7 +339,7 @@ def parse_sensors(text, root=None):
         raw = read_int(root / "sys/class/thermal/thermal_zone0/temp")
         cpu = raw / 1000.0 if raw is not None and raw > 1000 else None
     dimms = [t for t in (_first_temp(c) for n, c in data.items() if n.startswith("spd5118-")) if t is not None]
-    return {"cpu_temp": cpu, "dimm_temp": max(dimms) if dimms else None}
+    return {"cpu_temp": cpu, "dimm_temp": max(dimms) if dimms else None, "dimm_temps": dimms, "ccd_temps": ccds}
 
 
 def unescape_mount(s):
@@ -678,6 +701,8 @@ def render(report, d, detail):
         cpu.append("%d °C" % round(d["cpu_temp"]))
     if d.get("cpu_w") is not None:
         cpu.append("%d W" % round(d["cpu_w"]))
+    if d.get("load"):
+        cpu.append("load " + " ".join("%.2f" % x for x in d["load"]))
     lines = [" · ".join(cpu)]
     if d.get("mem_pct") is not None:
         mem = ["MEM %d%% of %s" % (round(d["mem_pct"]), size(d["mem_total"])), "swap %s" % size(d["swap_used"])]
@@ -707,7 +732,36 @@ def clean_purpose(text):
     return " ".join(str(text).split())
 
 
+def cpu_memory_rows(d):
+    """(item, value) rows of the detail view's CPU and memory table: what hwstat's CPU and MEM lines carried
+    beyond the card's headline."""
+    rows = []
+    facts = d.get("cpu_facts") or {}
+    if facts.get("model"):
+        shape = ", ".join(x for x in ("%d cores" % facts["cores"] if facts.get("cores") else "",
+                                      "%d threads" % facts["threads"] if facts.get("threads") else "") if x)
+        rows.append(("CPU", cell(facts["model"], 60) + (" (%s)" % shape if shape else "")))
+    if facts.get("governor"):
+        rows.append(("Frequency governor", cell(facts["governor"], 30)))
+    if d.get("load"):
+        rows.append(("Load average 1/5/15 min", " ".join("%.2f" % x for x in d["load"])))
+    if d.get("ccd_temps"):
+        rows.append(("CCD temperatures", " / ".join("%d °C" % round(t) for t in d["ccd_temps"])))
+    if d.get("mem_total"):
+        rows.append(("Memory used", "%s of %s" % (size(d["mem_total"] - d["mem_avail"]), size(d["mem_total"]))))
+        if d.get("mem_cache") is not None:
+            rows.append(("Page cache", size(d["mem_cache"])))
+        if d.get("swap_total"):
+            rows.append(("Swap used", "%s of %s" % (size(d["swap_used"]), size(d["swap_total"]))))
+    if d.get("dimm_temps"):
+        rows.append(("DIMM temperatures", " / ".join("%d °C" % round(t) for t in d["dimm_temps"])))
+    return rows
+
+
 def render_detail(report, d):
+    rows = cpu_memory_rows(d)
+    if rows:
+        report.md("### CPU and memory\n\n" + table(["Item", "Value"], rows))
     usage = d["usage"]
     if usage:
         rows = [(cell(m, 60), cell(d["fstypes"].get(m, ""), 20), size(d["sizes"].get(m, t)), size(u), size(t - u), "%d%%" % int(u / t * 100))
@@ -790,11 +844,15 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     top_cpu, top_mem = top_procs(p1, p2, dt)
     ifaces = net_rates(n1, n2, dt, root)
     net_rx, net_tx = net_totals(ifaces, root) if dt > 0 else (None, None)
-    mem_pct, mem_total, mem_avail, swap_used = mem_stats(read_meminfo(root))
+    meminfo = read_meminfo(root)
+    mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         "cpu_w": rapl_watts(r1, r2, dt), "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used,
-        "dimm_temp": sens["dimm_temp"], "usage": usage, "sizes": sizes, "fstypes": {m.target: m.fstype for m in mounts},
+        "dimm_temp": sens["dimm_temp"], "dimm_temps": sens["dimm_temps"], "ccd_temps": sens["ccd_temps"],
+        "mem_avail": mem_avail, "mem_cache": meminfo.get("Cached"), "swap_total": meminfo.get("SwapTotal"),
+        "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
+        "usage": usage, "sizes": sizes, "fstypes": {m.target: m.fstype for m in mounts},
         "nvme": nvme_devs, "ssd": ssd, "hdds": hdds, "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
         "failed": failed,
@@ -809,7 +867,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         judged.extend(j)
     apply(report, judged)
     report.metric("cpu_pct", round(d["cpu_pct"], 2))
-    load1 = read_load1(root)
+    load1 = d["load"][0] if d["load"] else None
     for metric, value in (("load1", load1), ("cpu_mhz", d["mhz"]), ("cpu_temp_c", d["cpu_temp"]), ("cpu_w", d["cpu_w"]),
                           ("mem_used_pct", mem_pct), ("mem_avail_bytes", mem_avail if mem_total else None),
                           ("swap_used_bytes", swap_used if mem_total else None), ("dimm_temp_c", d["dimm_temp"]),

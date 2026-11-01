@@ -547,6 +547,44 @@ def test_main_detail_has_the_tables(tmp_path, monkeypatch):
     assert "| eth0 |" in text and "veth9" not in text and "| lo |" not in text
 
 
+def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
+    """Found in the live check: hwstat's CPU and MEM lines had the load averages, the CPU model with its cores and
+    threads, the governor, the CCD temperatures, the page cache, the swap size and every DIMM's temperature."""
+    root = build_root(tmp_path)
+    write(root / "proc/cpuinfo", "processor\t: 0\nmodel name\t: AMD Ryzen 5 7600 6-Core Processor\nphysical id\t: 0\ncore id\t\t: 0\n"
+                                 "cpu MHz\t\t: 3100.0\n\nprocessor\t: 1\nmodel name\t: AMD Ryzen 5 7600 6-Core Processor\n"
+                                 "physical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3100.0\n\nprocessor\t: 2\nphysical id\t: 0\ncore id\t\t: 1\n")
+    write(root / "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "powersave\n")
+    write(root / "proc/loadavg", "2.87 3.17 3.95 1/100 1234\n")
+    write(root / "proc/meminfo", "MemTotal: 4194304 kB\nMemAvailable: 1048576 kB\nCached: 524288 kB\n"
+                                 "SwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n")
+    sensors = dict(SENSORS)
+    sensors["k10temp-pci-00c3"] = dict(SENSORS["k10temp-pci-00c3"], Tccd2={"temp4_input": 61.0})
+    table = {**RUN_TABLE, ("sensors", "-j"): (0, json.dumps(sensors), "")}
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(table), interval=0, out=out)
+    text = out.getvalue()
+    assert re.search(r"^CPU .* · load 2\.87 3\.17 3\.95$", text, re.M)
+    section = text.split("### CPU and memory")[1].split("###")[0]
+    for row in ("| CPU | Ryzen 5 7600 (2 cores, 3 threads) |", "| Frequency governor | powersave |",
+                "| Load average 1/5/15 min | 2.87 3.17 3.95 |", "| CCD temperatures | 50 °C / 61 °C |",
+                "| Memory used | 3.0 GiB of 4.0 GiB |", "| Page cache | 512 MiB |", "| Swap used | 1.0 GiB of 2.0 GiB |",
+                "| DIMM temperatures | 47 °C / 48 °C |"):
+        assert row in section, row
+    plain = io.StringIO()
+    host.main([], root=root, run=fake_run(table), interval=0, out=plain)
+    assert "### CPU and memory" not in plain.getvalue()
+
+
+def test_cpu_facts_and_load_survive_missing_files(tmp_path):
+    assert host.read_loadavg(tmp_path) == []
+    write(tmp_path / "proc/loadavg", "garbage\n")
+    assert host.read_loadavg(tmp_path) == []
+    assert host.read_cpu_facts(tmp_path) == {"model": None, "threads": None, "cores": None, "governor": None}
+    assert host.cpu_memory_rows({}) == []
+
+
 def test_main_samples_before_it_runs_any_command(tmp_path, monkeypatch):
     root = build_root(tmp_path)
     monkeypatch.setenv("HK_HOST", "hub")
