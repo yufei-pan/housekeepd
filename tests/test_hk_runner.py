@@ -43,8 +43,8 @@ def run_on(host, t, tmp_path, args=None, detail=False, **kw):
     return run_tool(t, host, args or {}, detail, lib_dir=LIB, **kw)
 
 
-def sleepers(seconds):
-    """PIDs of running `sleep <seconds>` processes."""
+def procs(match):
+    """PIDs of running processes whose argv makes match(argv) true."""
     found = []
     for d in os.listdir("/proc"):
         if not d.isdigit():
@@ -54,9 +54,22 @@ def sleepers(seconds):
                 argv = f.read().split(b"\0")
         except OSError:
             continue
-        if len(argv) >= 2 and os.path.basename(argv[0]) == b"sleep" and argv[1] == str(seconds).encode():
+        if match(argv):
             found.append(int(d))
     return found
+
+
+def sleepers(seconds):
+    """PIDs of running `sleep <seconds>` processes."""
+    return procs(lambda a: len(a) >= 2 and os.path.basename(a[0]) == b"sleep" and a[1] == str(seconds).encode())
+
+
+def kill_pids(pids):
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
 
 
 def kill_sleepers(seconds):
@@ -135,6 +148,41 @@ def test_timeout_kills_process_group_and_is_124(tmp_path, host):
         assert sleepers(607) == []
     finally:
         kill_sleepers(607)
+
+
+def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
+    t = tool_of(tmp_path, "#!/bin/sh\necho 'df: timed out after 10 s' >&2\nexit 124\n")
+    r = run_on(host, t, tmp_path)
+    assert not r.timed_out and r.exit == 124 and not r.ok
+    assert r.reason == "exit 124: df: timed out after 10 s"
+
+
+def test_leftover_ignoring_sigterm_is_killed_after_2_s(tmp_path):
+    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; exec sleep 610 ) >/dev/null 2>&1 &\necho started\n")
+    try:
+        r = run_on(HUB, t, tmp_path)
+        assert r.ok and "started" in r.output, r
+        assert 1.8 <= r.wall_s < 4
+        assert sleepers(610) == []
+    finally:
+        kill_sleepers(610)
+
+
+def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
+    # setsid takes it out of the run's process group, so only closing the pipes stops it
+    marker = "hk-straggler-%d" % os.getpid()
+    t = tool_of(tmp_path, "#!/bin/sh\nsetsid sh -c 'sleep 1; while :; do echo x; done' %s &\necho started\n" % marker)
+    mine = lambda: procs(lambda a: marker.encode() in a)
+    try:
+        r = run_on(host, t, tmp_path)
+        assert r.ok and r.output.startswith("started\n"), r.reason
+        deadline = time.monotonic() + 5
+        while mine() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert mine() == []    # its pipes were closed, so its next echo got SIGPIPE
+        assert r.wall_s < runner.DRAIN_S + 1.5
+    finally:
+        kill_pids(mine())
 
 
 def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):

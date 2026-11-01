@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import select
 import shlex
 import subprocess
 import tarfile
@@ -19,7 +20,7 @@ from hkcore.toolspec import Tool
 
 OUTPUT_CAP = 1 << 20
 STDERR_TAIL = 4096
-SSH_SETUP_S = 15       # the core-side limit is tool.timeout + this
+SSH_SETUP_S = 25       # core-side limit = tool.timeout + this: ssh connect (10 s) + the wrapper's 5 s grace + margin
 DRAIN_S = 2            # how long the readers may take once the wrapper has exited
 RUSAGE = b"HK-RUSAGE "
 
@@ -69,18 +70,21 @@ def main(argv):
         except OSError as e:
             sys.stderr.write("cannot start run: %s\n" % e)
             return 127
+        timed_out = False
         try:
             proc.wait(timeout)
             code = proc.returncode
             end_group(proc, 2)       # sweeps up what run left behind, even re-parented to init
         except subprocess.TimeoutExpired:
             end_group(proc, 5)
-            code = 124
+            code, timed_out = 124, True
         if code < 0:
             code = 128 - code
         u = resource.getrusage(resource.RUSAGE_CHILDREN)
-        sys.stderr.write("\nHK-RUSAGE %s\n" % json.dumps(
-            {"utime": u.ru_utime, "stime": u.ru_stime, "maxrss_kb": u.ru_maxrss}))
+        ru = {"utime": u.ru_utime, "stime": u.ru_stime, "maxrss_kb": u.ru_maxrss}
+        if timed_out:
+            ru["timed_out"] = True
+        sys.stderr.write("\nHK-RUSAGE %s\n" % json.dumps(ru))
         return code
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -146,9 +150,11 @@ def ssh_argv(host: Host, user: str, remote: list[str], ssh: str = "ssh") -> list
 
 class _Output:
     """Keeps stdout up to OUTPUT_CAP bytes and passes each kept line to on_output."""
+    limit = 1 << 16
 
     def __init__(self, on_output):
         self.parts, self.size, self.truncated, self.on_output = [], 0, False, on_output
+        self.decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def add(self, text):
         if not text or self.truncated:
@@ -165,28 +171,62 @@ class _Output:
             except Exception:
                 self.on_output = None    # a broken listener must not stall the run
 
-    def read(self, stream):
-        dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
-        for piece in iter(lambda: stream.readline(1 << 16), b""):
-            self.add(dec.decode(piece))
-        self.add(dec.decode(b"", final=True))
+    def piece(self, data):
+        self.add(self.decoder.decode(data))
+
+    def end(self):
+        self.add(self.decoder.decode(b"", final=True))
 
 
 class _Stderr:
     """Keeps the last STDERR_TAIL bytes of stderr and the wrapper's HK-RUSAGE line (taken out of the tail)."""
+    limit = STDERR_TAIL
 
     def __init__(self):
         self.tail, self.rusage = b"", None
 
-    def read(self, stream):
-        for piece in iter(lambda: stream.readline(STDERR_TAIL), b""):
-            if piece.startswith(RUSAGE) and piece.endswith(b"\n"):
-                try:
-                    self.rusage = json.loads(piece[len(RUSAGE):])
-                    continue
-                except ValueError:
-                    pass
-            self.tail = (self.tail + piece)[-STDERR_TAIL:]
+    def piece(self, data):
+        if data.startswith(RUSAGE) and data.endswith(b"\n"):
+            try:
+                self.rusage = json.loads(data[len(RUSAGE):])
+                return
+            except ValueError:
+                pass
+        self.tail = (self.tail + data)[-STDERR_TAIL:]
+
+    def end(self):
+        pass
+
+
+def _pump(stream, sink, stop):
+    """Feeds sink.piece() each line of stream (a line longer than sink.limit in sink.limit pieces) until EOF
+    or `stop` is set, then closes the stream: a straggler still writing gets SIGPIPE instead of blocking."""
+    fd, buf = stream.fileno(), b""
+    try:
+        while not stop.is_set():
+            if not select.select([fd], [], [], 0.1)[0]:
+                continue
+            chunk = os.read(fd, 1 << 16)
+            if not chunk:
+                break
+            buf += chunk
+            start = 0
+            while True:
+                i = buf.find(b"\n", start, start + sink.limit)
+                if i >= 0:
+                    cut = i + 1
+                elif len(buf) - start >= sink.limit:
+                    cut = start + sink.limit
+                else:
+                    break
+                sink.piece(buf[start:cut])
+                start = cut
+            buf = buf[start:]
+        if buf:
+            sink.piece(buf)
+        sink.end()
+    finally:
+        stream.close()
 
 
 def _thread(target, *args):
@@ -207,7 +247,9 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
              env: dict[str, str], on_output: Callable[[str], None] | None = None, ssh: str = "ssh",
              local_python: str = "/usr/bin/python3") -> RunResult:
     """Run `tool` on `host` and wait for it. Never raises for a failing tool or host: the result says what
-    happened. on_output gets each line of output (with its newline) as it arrives, from a reader thread."""
+    happened. on_output is called from a reader thread with each line of output as it arrives, newline
+    included (so the pieces join to `output`); a single line longer than 64 KiB arrives in 64 KiB pieces.
+    Output past OUTPUT_CAP is neither kept nor passed on."""
     if host.local:
         argv = wrapper_argv(local_python, tool.timeout, host.name, tool.name, detail,
                             str(out_dir) if out_dir is not None else None, args)
@@ -226,7 +268,8 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     except OSError as e:
         return RunResult(tool.name, host.name, started, time.time(), None, False, False, "", False, "", None, None,
                          "cannot start: %s" % e)
-    readers = [_thread(out.read, proc.stdout), _thread(err.read, proc.stderr)]
+    stop = threading.Event()
+    readers = [_thread(_pump, proc.stdout, out, stop), _thread(_pump, proc.stderr, err, stop)]
     _thread(_feed, proc.stdin, data)
     killed = False
     try:
@@ -235,15 +278,19 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
         proc.kill()
         proc.wait()
         killed = True
+    drained = time.monotonic() + DRAIN_S
     for r in readers:
-        r.join(DRAIN_S)
+        r.join(max(0.0, drained - time.monotonic()))
+    stop.set()    # a straggler that escaped the group kill may still hold the pipes: close them
+    for r in readers:
+        r.join(1)
     ended = time.time()
-    out.on_output = None    # a straggler holding the pipe adds nothing after we return
+    out.on_output = None
     code = None if killed else (128 - proc.returncode if proc.returncode < 0 else proc.returncode)
     tail = err.tail.decode("utf-8", errors="replace").strip()
     last = tail.splitlines()[-1].strip() if tail else ""
     unreachable = not host.local and code == 255 and err.rusage is None
-    timed_out = killed or code == 124
+    timed_out = killed or bool(isinstance(err.rusage, dict) and err.rusage.get("timed_out"))
     if timed_out:
         reason = "timed out after %g s" % (limit if killed else tool.timeout)
     elif unreachable:
@@ -252,7 +299,7 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
         reason = "exit %d" % code + (": " + last if last else "")
     else:
         reason = None
-    ru = err.rusage or {}
+    ru = err.rusage if isinstance(err.rusage, dict) else {}
     try:
         cpu_s = float(ru["utime"]) + float(ru["stime"])
         maxrss_kb = int(ru["maxrss_kb"])

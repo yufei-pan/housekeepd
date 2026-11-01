@@ -68,7 +68,9 @@ address, command = rest[0], " ".join(rest[1:])
 if address == "down.invalid":
     sys.stderr.write("ssh: connect to host down.invalid port 22: Connection refused\\n")
     sys.exit(255)
-os.execve("/bin/sh", ["sh", "-c", command], dict(os.environ, PATH=%(bin)r + ":/usr/bin:/bin"))
+env = {k: os.environ[k] for k in ("HOME", "TMPDIR") if k in os.environ}    # like ssh: not the caller's env
+env["PATH"] = %(bin)r + ":/usr/bin:/bin"
+os.execve("/bin/sh", ["sh", "-c", command], env)
 '''
 
 
