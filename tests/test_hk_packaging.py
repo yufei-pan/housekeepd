@@ -1,0 +1,102 @@
+"""The packaging of housekeepd: manifest lines, tool folders, the unit, the example config."""
+import configparser
+from pathlib import Path
+
+from hkcore.config import load_config, load_hosts
+from hkcore.toolspec import load_tools
+from hk_testlib import HK
+
+REPO = HK.parent
+HOST_NAMES = [h.name for h in load_hosts(HK / "hosts.toml")]
+
+
+def manifest_rows():
+    rows = []
+    for line in (REPO / "install" / "files.tsv").read_text().splitlines():
+        if line.strip() and not line.startswith("#"):
+            rows.append(tuple(line.split("\t")))
+    return rows
+
+
+def test_manifest_lists_every_housekeepd_entry_point():
+    rows = {r[3]: r for r in manifest_rows()}
+    expected = {
+        "/usr/local/lib/housekeepd/hkcore": ("hub", "dir", "housekeepd/hkcore", "housekeepd.service"),
+        "/usr/local/lib/housekeepd/tools": ("hub", "dir", "housekeepd/tools", "housekeepd.service"),
+        "/usr/local/lib/housekeepd/web": ("hub", "dir", "housekeepd/web", "-"),
+        "/usr/local/lib/housekeepd/hosts.toml": ("hub", "0644", "housekeepd/hosts.toml", "housekeepd.service"),
+        "/usr/local/lib/housekeepd/bin/housekeepd": ("hub", "0755", "housekeepd/bin/housekeepd", "housekeepd.service"),
+        "/usr/local/bin/hk": ("hub", "0755", "housekeepd/bin/hk", "-"),
+        "/etc/systemd/system/housekeepd.service": ("hub", "0644", "housekeepd/systemd/housekeepd.service", "housekeepd.service"),
+        "/usr/local/sbin/hk-watchdog": ("vps", "0755", "housekeepd/watchdog/hk-watchdog", "-"),
+        "/etc/systemd/system/hk-watchdog.service": ("vps", "0644", "housekeepd/watchdog/hk-watchdog.service", "-"),
+        "/etc/systemd/system/hk-watchdog.timer": ("vps", "0644", "housekeepd/watchdog/hk-watchdog.timer", "hk-watchdog.timer"),
+    }
+    for dest, (host, mode, src, restart) in expected.items():
+        assert dest in rows, dest
+        assert (rows[dest][0], rows[dest][1], rows[dest][2], rows[dest][4]) == (host, mode, src, restart)
+        path = REPO / src
+        assert path.is_dir() if mode == "dir" else path.is_file(), src
+    # no manifest source is missing, and no destination is listed twice for one host
+    for r in manifest_rows():
+        assert len(r) == 5, r
+        path = REPO / r[2]
+        assert path.is_dir() if r[1] == "dir" else path.is_file(), r
+    keys = [(r[0], r[3]) for r in manifest_rows() if "quiet.conf" not in r[3]]
+    assert len(keys) == len(set(keys))
+    # the old hwstat lines stay until the swap
+    assert rows["/usr/local/bin/hwstat"][2] == "hwstat/hwstat"
+
+
+def test_directory_installs_ship_no_tests_or_symlinks_out_of_tree():
+    for r in manifest_rows():
+        if r[1] != "dir":
+            continue
+        root = (REPO / r[2]).resolve()
+        for p in (REPO / r[2]).rglob("*"):
+            if p.is_symlink():
+                assert root in p.resolve().parents, "%s points outside %s" % (p, r[2])
+    ai = HK / "tools" / "site-a" / "extra.py"
+    assert ai.is_file() and not ai.is_symlink()
+
+
+def test_every_tool_folder_is_valid():
+    tools = load_tools(HK / "tools", HOST_NAMES)
+    assert [n for n, t in tools.items() if t.error] == []
+    assert {"host", "updates", "security", "guests", "gpus",
+            "housekeepd", "unit-restart"} <= set(tools)
+
+
+def test_card_orders_are_unique():
+    tools = load_tools(HK / "tools", HOST_NAMES)
+    orders = [t.order for t in tools.values() if t.card]
+    assert len(orders) == len(set(orders)), sorted(orders)
+
+
+def test_example_config_loads():
+    c = load_config(HK / "housekeepd.toml.example")
+    d = load_config(None)
+    assert c == d    # every key shown is its default, so nothing changes
+    assert c.tokens == {} and c.zellij_url == "" and c.ntfy_url == ""
+    text = (HK / "housekeepd.toml.example").read_text()
+    for key in ("user_login", "page_url", "zellij_url", "ntfy_url", "digest_at", "timezone", "events_listen",
+                "[tokens]", "[paths]", "vps-firewatcher", "hub-firewatcher"):
+        assert key in text, key
+    assert "never paste it anywhere else" in text
+
+
+def test_unit_file_keys():
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str
+    cp.read(HK / "systemd" / "housekeepd.service")
+    s = cp["Service"]
+    assert s["ExecStart"] == "/usr/bin/python3 /usr/local/lib/housekeepd/bin/housekeepd"
+    assert s["Restart"] == "always" and s["RestartSec"] == "5"
+    assert s["RuntimeDirectory"] == "housekeepd" and s["RuntimeDirectoryMode"] == "0700"
+    assert s["StateDirectory"] == "housekeepd"
+    assert s["Environment"] == "HOME=/root" and s["Nice"] == "5"
+    assert cp["Install"]["WantedBy"] == "multi-user.target"
+    assert cp["Unit"]["After"] == "network-online.target tailscaled.service"
+    # R27b: the own-address check binds at request time, so no sandbox may make that fail
+    assert not any(k.startswith(("RestrictAddressFamilies", "SocketBind", "PrivateNetwork", "IPAddress"))
+                   for k in s)

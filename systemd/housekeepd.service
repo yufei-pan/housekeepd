@@ -1,0 +1,19 @@
+[Unit]
+Description=housekeepd: the fleet watcher (cards, history, pushes, the status page)
+After=network-online.target tailscaled.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/housekeepd/bin/housekeepd
+Restart=always
+RestartSec=5
+RuntimeDirectory=housekeepd
+RuntimeDirectoryMode=0700
+StateDirectory=housekeepd
+Environment=HOME=/root
+Nice=5
+# Deliberately no address-family, bind or other sandbox limits: the web layer decides whether an
+# X-Forwarded-For address is hub's own by bind()ing it at request time, and any sandbox that makes
+# that fail would refuse the user on every page request.
+
+[Install]
+WantedBy=multi-user.target

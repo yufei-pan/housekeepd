@@ -1,0 +1,39 @@
+# housekeepd's settings. Install as /etc/housekeepd/housekeepd.toml, mode 0600 (it holds the event
+# tokens). Every key is shown with its default; a missing key means that default.
+
+# Your Tailscale login (e.g. "you@example.com"): the only identity the page lets in over `tailscale serve`.
+user_login = ""
+
+# The page's address, as the phone opens it (e.g. "https://hub.example.ts.net:8443/"); every push links here.
+page_url = ""
+
+# The URL you open a terminal with (zellij web); leave empty to hide the link. Filled in at deploy time.
+zellij_url = ""
+
+# firewatcher's topic, from /etc/firewatcher/firewatcher.conf [notify] ntfy_url; never paste it anywhere else.
+ntfy_url = ""
+
+# When the daily digest goes out, in the time zone below (sent every day, even when all is good).
+digest_at = "08:00"
+
+# Time zone for the digest and day ranges; empty means this machine's (TZ, else /etc/localtime, else UTC).
+timezone = ""
+
+# Where firewatcher on this machine posts events ("host:port"; "" or false turns the listener off).
+events_listen = "127.0.0.1:8446"
+
+# One token per client allowed to post events (firewatcher on vps through serve, firewatcher on hub here).
+# Make each with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+[tokens]
+# vps-firewatcher = "<python3 -c 'import secrets; print(secrets.token_urlsafe(32))'>"
+# hub-firewatcher = "<python3 -c 'import secrets; print(secrets.token_urlsafe(32))'>"
+
+# Where things live; the defaults match the manifest and the unit, so there is rarely a reason to set these.
+[paths]
+# socket = "/run/housekeepd/web.sock"           # the page's unix socket (tailscale serve points at it)
+# cli_token = "/run/housekeepd/cli.token"       # root-only token `hk` reads; made at each start
+# db = "/var/lib/housekeepd/history.sqlite"     # findings, samples and push state
+# out = "/var/lib/housekeepd/out"               # each run's output folder
+# tools = "/usr/local/lib/housekeepd/tools"     # the installed tools (never the working tree)
+# hosts = "/usr/local/lib/housekeepd/hosts.toml"
+# web = "/usr/local/lib/housekeepd/web"
