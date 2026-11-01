@@ -1,0 +1,8 @@
+title = "Updates"
+description = "Each server's daily update: when it last ran, whether it worked, which step failed, and whether a reboot is pending."
+card = true
+order = 30
+every = "10m"
+timeout = "60s"
+host = "all"
+user = "root"

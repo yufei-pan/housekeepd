@@ -1,0 +1,8 @@
+title = "Security"
+description = "Listening sockets reachable beyond loopback and the tailnet, checked against each host's expected list."
+card = true
+order = 40
+every = "5m"
+timeout = "30s"
+host = "all"
+user = "root"

@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""The Updates card (housekeepd tool `updates`; Python 3.9, it runs on vps): when the host's daily update last
+ran, whether it worked, which step failed, and whether a reboot is pending.
+
+Ported from the PROBE in update-status/update-status: the same unit choice, last-run time and reboot detection.
+The readers and judges take their inputs as values (Row, journal text), so the tests feed them fixtures; main()
+wires the real commands. Journal lines are untrusted: the failed-step names go into the one-line warn text
+through clean_step(), and --detail shows the journal in a log block."""
+from collections import namedtuple
+import os
+import re
+import shutil
+import sys
+import time
+
+import hktool
+from hktool import Report, run_cmd
+
+STALE = 36 * 3600    # a daily job that has not run for this long counts as failed
+Finding = namedtuple("Finding", "level key text")
+# label: "" for the package update, "apps" for update.service beside apt or dnf; unit: the systemd unit; result: its
+# Result; when: the last-run time as systemd prints it ("Sun 2026-11-01 04:01:34 PST"), "" when it never ran; age:
+# seconds since then (None when unknown); reboot: why a reboot is pending ("" when none).
+Row = namedtuple("Row", "label unit result when age reboot")
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+STEP_PATTERNS = (re.compile(r"^\s*FAILED\s+(\S.*)$"), re.compile(r"^== (.+): FAILED$"), re.compile(r"^!! (.+) failed$"))
+WHEN = re.compile(r"^(\w{3}) (\d{4}-\d\d-\d\d) (\d\d:\d\d)")
+MAX_STEPS = 5
+
+
+# -- readers ---------------------------------------------------------------------------------------------
+
+def clean_step(text, limit=60):
+    """A failed step's name as one short printable line (it came from a journal)."""
+    s = "".join(c if c.isprintable() else " " for c in str(text))
+    s = " ".join(s.split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def failed_steps(journal):
+    """The failed steps named in a unit's journal, in order of first appearance, each once. The update scripts
+    name a failure twice (`!! x failed` while running, `  FAILED  x` in the summary): that is one step."""
+    steps = []
+    for raw in ANSI.sub("", journal or "").replace("\r", "").split("\n"):
+        for pattern in STEP_PATTERNS:
+            m = pattern.match(raw)
+            if m:
+                step = clean_step(m.group(1))
+                if step and step not in steps:
+                    steps.append(step)
+                break
+    return steps
+
+
+def when_text(when, short=False):
+    """`Sun 2026-11-01 04:01` (`Sun 04:01` when short) from systemd's `Sun 2026-11-01 04:01:34 PST`; any other
+    shape is shown as it is."""
+    m = WHEN.match(when or "")
+    if not m:
+        return clean_step(when or "never ran")
+    return "%s %s" % (m.group(1), m.group(3)) if short else "%s %s %s" % m.groups()
+
+
+def parse_when(when):
+    """Epoch seconds of systemd's local-time stamp (`Sun 2026-11-01 04:01:34 PST`), or None. The zone name is
+    dropped and the time read in the host's own zone, which is the zone systemd printed it in."""
+    parts = (when or "").split()
+    if len(parts) < 3:
+        return None
+    try:
+        return time.mktime(time.strptime(" ".join(parts[1:3]), "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return None
+
+
+def version_key(name):
+    """A sort key that orders kernel versions the way `sort -V` does."""
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.findall(r"\d+|\D+", name)]
+
+
+def show(run, unit, *props):
+    """{property: value} from `systemctl show`."""
+    argv = ["systemctl", "show", unit]
+    for p in props:
+        argv += ["-p", p]
+    rc, out, _ = run(argv, 10)
+    values = {}
+    for line in out.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            values[k] = v.strip()
+    return values
+
+
+def pick_unit(has):
+    """The daily update unit for this host, or None. has(program) says whether a program is installed."""
+    if has("pacman"):
+        return "update.service"
+    if has("apt-get"):
+        # unattended-upgrades does apt where it is installed (web1); elsewhere update.sh does (hub)
+        return "apt-daily-upgrade.service" if has("unattended-upgrade") else "update.service"
+    if has("dnf"):
+        return "dnf-automatic.service"
+    return None
+
+
+def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
+    """Why a reboot is pending ("" when none), exactly as the PROBE decided."""
+    if has("pacman"):
+        rc, out, _ = run(["pacman", "-Q", "linux"], 10)
+        fields = out.split()
+        k = fields[1].replace(".arch", "-arch", 1) if rc == 0 and len(fields) > 1 else ""
+        if k and k != release and k + "-rpi" != release:
+            return "kernel %s -> %s" % (release, k)
+        return ""
+    if has("apt-get"):
+        # Proxmox kernels never set reboot-required, so the newest kernel in /boot is compared too
+        try:
+            names = [n[len("vmlinuz-"):] for n in os.listdir(boot_dir) if n.startswith("vmlinuz-")]
+        except OSError:
+            names = []
+        k = sorted(names, key=version_key)[-1] if names else ""
+        if k and k != release:
+            return "kernel %s -> %s" % (release, k)
+        try:
+            with open(os.path.join(flag_dir, "reboot-required")):
+                pass
+        except OSError:
+            return ""
+        try:
+            with open(os.path.join(flag_dir, "reboot-required.pkgs"), errors="replace") as f:
+                pkgs = sorted(set(line.strip() for line in f if line.strip()))
+        except OSError:
+            pkgs = []
+        return "for " + ",".join(clean_step(p, 40) for p in pkgs)
+    if has("dnf"):
+        rc, _, _ = run(["dnf", "-q", "needs-restarting", "-r"], 30)
+        return "core packages updated since boot" if rc == 1 else ""
+    return ""
+
+
+def last_run(run, unit, kvm_boot=None):
+    """When the unit last ran, as systemd prints it: its own ExecMainExitTimestamp, else the timer's
+    LastTriggerUSec (a unit only remembers its last run since boot, the timer across boots), else, on a kvm
+    (tmpfs journal and unit state, erased by the reboot its update ends with), the boot time. "" = never ran."""
+    when = show(run, unit, "ExecMainExitTimestamp").get("ExecMainExitTimestamp", "")
+    if not when:
+        timer = unit[:-len(".service")] + ".timer" if unit.endswith(".service") else unit + ".timer"
+        when = show(run, timer, "LastTriggerUSec").get("LastTriggerUSec", "")
+        if when == "n/a":
+            when = ""
+    if not when and kvm_boot:
+        when = kvm_boot
+    return when
+
+
+def boot_time_text(now, uptime):
+    return time.strftime("%a %Y-%m-%d %H:%M:%S %Z", time.localtime(now - uptime))
+
+
+def read_journal(run, unit, invocation):
+    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. Even
+    the invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool."""
+    if invocation:
+        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "2000", "-o", "cat", "--no-pager"], 20)
+        if rc == 0 and out.strip():
+            return out
+    rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
+    return out if rc == 0 else ""
+
+
+# -- judges ----------------------------------------------------------------------------------------------
+
+def judge_updates(rows, journals=None):
+    """Findings for the rows. journals: {unit: journal text} for the units whose last run to read."""
+    journals = journals or {}
+    findings = []
+    for r in rows:
+        if r.result != "success":
+            steps = failed_steps(journals.get(r.unit, ""))
+            shown = ", ".join(steps[:MAX_STEPS]) + (" +%d more" % (len(steps) - MAX_STEPS) if len(steps) > MAX_STEPS else "")
+            findings.append(Finding("warn", "update:" + r.unit, "daily update failed%s (%s ended '%s', %s)" % (
+                " at " + shown if steps else "", r.unit, clean_step(r.result, 30), when_text(r.when))))
+        elif not r.when:
+            findings.append(Finding("warn", "update-never:" + r.unit, "%s has never run (is its timer enabled?)" % r.unit))
+        elif r.age is not None and r.age > STALE:
+            findings.append(Finding("warn", "update-stale:" + r.unit, "%s has not run since %s" % (r.unit, when_text(r.when))))
+        if r.reboot:
+            findings.append(Finding("note", "reboot", "reboot pending (%s)" % r.reboot))
+    return findings
+
+
+def card_lines(host_name, rows):
+    """The card text: one line for the package update, one beneath for the apps update."""
+    lines = []
+    for r in rows:
+        if r.result != "success":
+            state = "update failed"
+        elif not r.when:
+            state = "update never ran"
+        elif r.age is not None and r.age > STALE:
+            state = "update stale"
+        else:
+            state = "update ok"
+        parts = [r.label if r.label else "**%s**" % host_name, state]
+        if r.when:
+            parts.append(when_text(r.when, short=True))
+        if r.reboot:
+            parts.append("reboot pending (%s)" % r.reboot)
+        lines.append(" · ".join(parts))
+    return lines
+
+
+# -- main ------------------------------------------------------------------------------------------------
+
+def collect(run, has, now, release, kvm_update="/usr/bin/pikvm-update", uptime="/proc/uptime", boot_dir="/boot",
+            flag_dir="/var/run"):
+    """The rows for this host, in the PROBE's order: the package update, then update.service beside apt or dnf."""
+    unit = pick_unit(has)
+    if unit is None:
+        return []
+    kvm_boot = None
+    if os.access(kvm_update, os.X_OK):
+        try:
+            with open(uptime) as f:
+                kvm_boot = boot_time_text(now, float(f.read().split()[0]))
+        except (OSError, ValueError, IndexError):
+            kvm_boot = None
+    units = [("", unit, pending_reboot(has, run, release, boot_dir, flag_dir))]
+    if unit != "update.service" and show(run, "update.service", "LoadState").get("LoadState") == "loaded":
+        units.append(("apps", "update.service", ""))
+    rows = []
+    for label, u, reboot in units:
+        result = show(run, u, "Result").get("Result", "")
+        when = last_run(run, u, kvm_boot)
+        t = parse_when(when)
+        rows.append(Row(label, u, result or "unknown", when, now - t if t is not None else None, reboot))
+    return rows
+
+
+def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, **paths):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    name = hktool.host()
+    now = time.time() if now is None else now
+    rows = collect(run, has, now, release or os.uname().release, **paths)
+    if any(r.result == "unknown" for r in rows):
+        sys.stderr.write("systemctl gave no Result for %s\n" % ", ".join(r.unit for r in rows if r.result == "unknown"))
+        return 1
+    report = Report()
+    if not rows:
+        report.md("**%s** · no pacman, apt or dnf found, update status unknown" % name)
+        report.status("note", "no package manager found, update status unknown", "update-unknown")
+        report.emit(out)
+        return 0
+    report.md("\n".join(card_lines(name, rows)))
+    journals = {}
+    for r in rows:
+        failed = r.result != "success"
+        stale = r.when and r.age is not None and r.age > STALE
+        if failed or (stale and hktool.detail(argv)):
+            invocation = show(run, r.unit, "InvocationID").get("InvocationID", "")
+            journals[r.unit] = read_journal(run, r.unit, invocation)
+    for f in judge_updates(rows, journals):
+        report.status(f.level, f.text, f.key)
+    if hktool.detail(argv):
+        for u, text in journals.items():
+            lines = ANSI.sub("", text).replace("\r", "").rstrip("\n").split("\n")[-40:]
+            report.log(lines, "%s, last 40 journal lines" % u)
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

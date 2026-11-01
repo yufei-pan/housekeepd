@@ -1,0 +1,317 @@
+"""The Security card tool (housekeepd/tools/security/run): the parser, the judge against each host's expected
+list on `ss -Hltnup` fixtures, and whole runs."""
+import io
+import os
+import subprocess
+import textwrap
+
+import pytest
+
+from hk_testlib import HK, load_run, py39
+
+mod = load_run("security")
+TOOL = HK / "tools" / "security"
+HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
+
+# `systemctl list-sockets --all --no-legend --plain`: cockpit holds *:9090 (dual stack, listed as [::]:9090), a backup relay holds 10091
+SOCKET_UNITS = """\
+0.0.0.0:111                                rpcbind.socket                          rpcbind.service
+[::]:111                                   rpcbind.socket                          rpcbind.service
+[::]:9090                                  cockpit.socket                          cockpit.service
+0.0.0.0:22                                 ssh.socket                              ssh.service
+[::]:22                                    ssh.socket                              ssh.service
+192.0.2.18:10091                            backup-relay.socket                   backup-relay.service
+@ISCSIADM_ABSTRACT_NAMESPACE               iscsid.socket                           iscsid.service
+audit 1                                    systemd-journald-audit.socket           systemd-journald.service
+kobject-uevent 1                           systemd-udevd-kernel.socket             systemd-udevd.service
+/run/cockpit/session                       cockpit-session.socket                  -
+/run/dbus/system_bus_socket                dbus.socket                             dbus.service
+"""
+
+
+def fixture(host):
+    return (HK / "tests" / "fixtures" / "ss" / (host + ".txt")).read_text()
+
+
+def ss(*lines):
+    return "\n".join(lines) + "\n"
+
+
+def tcp(local, users=""):
+    return "tcp   LISTEN 0      4096   %-30s 0.0.0.0:*  %s" % (local, users)
+
+
+def udp(local, users=""):
+    return "udp   UNCONN 0      0      %-30s 0.0.0.0:*  %s" % (local, users)
+
+
+def u(*names):
+    return "users:(%s)" % ",".join('("%s",pid=%d,fd=3)' % (n, 100 + i) for i, n in enumerate(names))
+
+
+def warn_keys(findings):
+    return {f.key for f in findings if f.level == "warn"}
+
+
+def expect(*lines):
+    return mod.parse_expected("\n".join(lines) + "\n")
+
+
+def judge(text, expected, host="h"):
+    return mod.judge(mod.parse_ss(text), expected, host, SOCKET_UNITS)
+
+
+# -- the seeded lists against the 2026-11-01 listeners ------------------------------------------------------
+
+@pytest.mark.parametrize("host,expected", [
+    ("hub", {"tcp/9090", "tcp/11079", "tcp/8000", "tcp/9443"}),
+    ("web1", {"tcp/9090", "tcp/61209"}),
+    ("router", {"tcp/9090"}), ("vps", {"tcp/9090"}),
+    ("vm1", set()), ("gpu1", set()), ("kvm", set())])
+def test_live_test_cases_from_the_2026_11_01_listeners(host, expected):
+    f = mod.judge(mod.parse_ss(fixture(host)), mod.load_expected(TOOL / "expected" / ("%s.txt" % host)), host, sockets=SOCKET_UNITS)
+    assert {k.split(":", 1)[1] for k in warn_keys(f)} == expected
+    assert not [x for x in f if x.level != "warn"]    # nothing else: every host has a list
+
+
+def test_every_host_has_a_list_with_the_header():
+    assert sorted(p.stem for p in (TOOL / "expected").glob("*.txt")) == sorted(HOSTS)
+    for host in HOSTS:
+        text = (TOOL / "expected" / (host + ".txt")).read_text()
+        assert text.startswith("# %s: listeners reachable beyond loopback and the tailnet that are expected here.\n"
+                               "# proto port process. port * = any port (daemons that pick a random port); process - = any;\n"
+                               "# kernel = a socket with no process (nfsd, lockd). Every entry was seeded from what was listening\n"
+                               "# on 2026-11-01 and has NOT been reviewed: green on the Security card means \"not new\", not \"checked\".\n"
+                               "# Reviewing them is a phase 2/3 test item. Firewalls are ignored: a port a firewall blocks on purpose\n"
+                               "# is listed here with a comment saying so.\n" % host)
+
+
+def test_every_seeded_entry_is_marked_unreviewed():
+    for p in (TOOL / "expected").glob("*.txt"):
+        lines = mod.entry_lines(p.read_text())
+        assert lines
+        for line in lines:
+            assert line.rstrip().endswith("seeded 2026-11-01, not reviewed"), (p.name, line)
+        assert len(mod.parse_expected(p.read_text())) == len(lines)    # every line is a well-formed entry
+
+
+def test_the_left_out_sockets_are_not_on_any_list():
+    hub = mod.load_expected(TOOL / "expected" / "hub.txt")
+    ports = {(e.proto, e.port) for e in hub}
+    assert not ports & {("tcp", 9090), ("tcp", 8000), ("tcp", 9443), ("tcp", 11079)}
+    for host in ("router", "web1", "vps"):
+        assert ("tcp", 9090) not in {(e.proto, e.port) for e in mod.load_expected(TOOL / "expected" / (host + ".txt"))}
+    assert ("tcp", 61209) not in {(e.proto, e.port) for e in mod.load_expected(TOOL / "expected" / "web1.txt")}
+
+
+def test_cockpit_is_named_by_its_socket_unit():
+    f = mod.judge(mod.parse_ss(fixture("hub")), mod.load_expected(TOOL / "expected" / "hub.txt"), "hub", sockets=SOCKET_UNITS)
+    text = next(x.text for x in f if x.key == "listen:tcp/9090")
+    assert text == "cockpit.socket listens on * port 9090/tcp, not on the expected list"
+    # without the socket list the process is all there is
+    f = mod.judge(mod.parse_ss(fixture("router")), mod.load_expected(TOOL / "expected" / "router.txt"), "router")
+    assert f[0].text == "systemd listens on * port 9090/tcp, not on the expected list"
+
+
+def test_socket_relay_is_expected_by_its_process_or_its_socket_unit():
+    line = tcp("192.0.2.18:10091", u("systemd"))
+    assert judge(line, expect("tcp 10091 systemd")) == []
+    assert judge(line, expect("tcp 10091 backup-relay.socket")) == []
+    assert warn_keys(judge(line, expect("tcp 2223 systemd"))) == {"listen:tcp/10091"}
+
+
+# -- what counts as beyond ------------------------------------------------------------------------------------
+
+def test_loopback_and_tailnet_are_ignored():
+    text = ss(tcp("127.0.0.1:10728", u("x")), tcp("127.9.9.9:1", u("x")), tcp("[::1]:2", u("x")), tcp("127.0.0.53%lo:53", u("x")),
+              tcp("100.64.0.1:3", u("x")), tcp("100.127.255.254:4", u("x")), tcp("100.64.0.12%tailscale0:5", u("x")),
+              tcp("[fd7a:115c:a1e0:ab12::1]:6", u("x")), tcp("[fd7a:115c:a1e0::14]%tailscale0:7", u("x")),
+              tcp("[::ffff:127.0.0.1]:8", u("x")))
+    assert judge(text, expect("tcp 22 sshd")) == []
+    assert mod.classify(mod.parse_ss(text), []) == []
+
+
+def test_link_local_and_lan_count_as_beyond():
+    text = ss(udp("[fe80::21]%eth0:546", u("systemd-network")), tcp("192.0.2.2:53", u("dnsmasq")),
+              tcp("100.128.0.1:9", u("a")), tcp("[fd7b::1]:10", u("b")), tcp("10.0.0.5:11", u("c")), tcp("192.0.2.18:12", u("d")),
+              udp("0.0.0.0%eth1:67", u("dnsmasq")), tcp("*:13", u("e")), tcp("[::]:14", u("f")), tcp("0.0.0.0:15", u("g")))
+    assert {m.sock.port for m in mod.classify(mod.parse_ss(text), [])} == {546, 53, 9, 10, 11, 12, 67, 13, 14, 15}
+    assert judge(text, expect("udp 546 systemd-network", "tcp 53 dnsmasq", "udp 67 dnsmasq")) != []    # the rest warn
+    assert warn_keys(judge(text, expect("udp 546 systemd-network", "tcp 53 dnsmasq", "udp 67 dnsmasq"))) == {
+        "listen:tcp/%d" % p for p in (9, 10, 11, 12, 13, 14, 15)}
+
+
+# -- matching ------------------------------------------------------------------------------------------------
+
+def test_random_port_entry_and_process_prefix_match():
+    exp = expect("udp * rpc.statd", "tcp 10429 pveproxy", "tcp 10130 spiceproxy")
+    text = ss(udp("0.0.0.0:10936", u("rpc.statd")), udp("[::]:10962", u("rpc.statd")),
+              tcp("*:10429", u("pveproxy worker", "pveproxy")), tcp("*:10130", u("spiceproxy work", "spiceproxy")))
+    assert judge(text, exp) == []
+    # a prefix must end at a space: "pveproxy" is not "pveproxyX", and the proto must agree
+    assert warn_keys(judge(ss(tcp("*:10429", u("pveproxyX"))), exp)) == {"listen:tcp/10429"}
+    assert warn_keys(judge(ss(tcp("0.0.0.0:10936", u("rpc.statd"))), exp)) == {"listen:tcp/10936"}
+    assert warn_keys(judge(ss(udp("0.0.0.0:53", u("rpc.statdx"))), exp)) == {"listen:udp/53"}
+
+
+def test_process_dash_matches_any_and_the_port_must_equal():
+    assert judge(ss(tcp("0.0.0.0:80", u("anything"))), expect("tcp 80 -")) == []
+    assert judge(ss(tcp("0.0.0.0:80", u("anything"))), expect("tcp 80")) == []    # no process = any
+    assert warn_keys(judge(ss(tcp("0.0.0.0:81", u("anything"))), expect("tcp 80 -"))) == {"listen:tcp/81"}
+
+
+def test_any_of_the_socket_users_can_match():
+    text = ss(tcp("0.0.0.0:111", u("rpcbind", "systemd")), tcp("0.0.0.0:22", u("sshd", "systemd")))
+    assert judge(text, expect("tcp 111 rpcbind", "tcp 22 sshd")) == []
+    assert judge(text, expect("tcp 111 systemd", "tcp 22 systemd")) == []
+
+
+def test_kernel_socket_without_process():
+    text = ss(tcp("0.0.0.0:10078"), tcp("[::]:10078"), tcp("0.0.0.0:11027"), udp("0.0.0.0:11092"))
+    assert [s.names for s in mod.parse_ss(text)] == [["kernel"]] * 4
+    assert judge(text, expect("tcp 10078 kernel", "tcp * kernel", "udp * kernel")) == []
+    f = judge(text, expect("tcp 10078 kernel"))
+    assert warn_keys(f) == {"listen:tcp/11027", "listen:udp/11092"}
+    assert next(x.text for x in f if x.key == "listen:tcp/11027") == "kernel listens on 0.0.0.0 port 11027/tcp, not on the expected list"
+
+
+def test_one_warn_per_proto_and_port_with_every_address():
+    text = ss(tcp("0.0.0.0:8000", u("docker-proxy")), tcp("[::]:8000", u("docker-proxy")), udp("0.0.0.0:8000", u("docker-proxy")))
+    f = judge(text, expect("tcp 22 sshd"))
+    assert [(x.key, x.text) for x in f] == [
+        ("listen:tcp/8000", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list"),
+        ("listen:udp/8000", "docker-proxy listens on 0.0.0.0 port 8000/udp, not on the expected list")]
+
+
+def test_no_list_file_warns_everything_and_notes():
+    assert mod.load_expected(TOOL / "expected" / "nosuchhost.txt") is None
+    text = ss(tcp("0.0.0.0:22", u("sshd")), tcp("127.0.0.1:1", u("x")), udp("[::]:10195", u("avahi-daemon")))
+    f = judge(text, None, "newbox")
+    assert [(x.level, x.key) for x in f] == [("warn", "listen:tcp/22"), ("warn", "listen:udp/10195"), ("note", "no-list")]
+    assert next(x.text for x in f if x.key == "no-list") == "no expected list for newbox"
+    assert mod.card_line("newbox", mod.classify(mod.parse_ss(text), None)) == \
+        "**newbox** · 2 listeners beyond loopback and the tailnet, 2 not expected"
+
+
+def test_parser_is_tolerant_of_odd_lines_and_names_with_spaces():
+    text = "garbage\n\nnetid state\n" + tcp("0.0.0.0:abc", u("x")) + "\n" + tcp("*:10429", u("pveproxy worker", "pveproxy worker", "pveproxy")) + "\n"
+    s = mod.parse_ss(text)
+    assert len(s) == 1 and s[0].names == ["pveproxy worker", "pveproxy"] and s[0].port == 10429
+    e = mod.parse_expected("TCP   22   sshd  # c\nbad line\nudp x y\n# tcp 1 z\n\nudp * -\ntcp 7 \n")
+    assert [(x.proto, x.port, x.process, x.comment) for x in e] == [("tcp", 22, "sshd", "c"), ("udp", "*", "-", ""), ("tcp", 7, "-", "")]
+
+
+def test_the_same_socket_on_two_lines_is_one_listener():
+    text = ss(tcp("203.0.113.4:7878", u("turnserver")), tcp("203.0.113.4:7878", u("turnserver", "other")))
+    m = mod.classify(mod.parse_ss(text), expect("tcp 7878 turnserver"))
+    assert len(m) == 1 and m[0].sock.names == ["turnserver", "other"]
+
+
+# -- card line and detail ---------------------------------------------------------------------------------------
+
+def test_card_line_all_expected_carries_the_unreviewed_mark():
+    exp = mod.load_expected(TOOL / "expected" / "gpu1.txt")
+    line = mod.card_line("gpu1", mod.classify(mod.parse_ss(fixture("gpu1")), exp))
+    assert line == "**gpu1** · 5 listeners beyond loopback and the tailnet, all expected (seeded 2026-11-01, not reviewed)"
+    reviewed = mod.parse_expected("tcp 22 sshd # checked\ntcp 8888 .llm-wrapped\nudp 41641 tailscaled\n")
+    assert mod.card_line("gpu1", mod.classify(mod.parse_ss(fixture("gpu1")), reviewed)).endswith("5 listeners beyond loopback and the tailnet, all expected")
+
+
+def test_card_line_with_unexpected_ones_and_none():
+    exp = mod.load_expected(TOOL / "expected" / "web1.txt")
+    line = mod.card_line("web1", mod.classify(mod.parse_ss(fixture("web1")), exp, SOCKET_UNITS))
+    assert line == "**web1** · 32 listeners beyond loopback and the tailnet, 2 not expected"
+    assert mod.card_line("x", []) == "**x** · no listeners beyond loopback and the tailnet"
+    assert mod.card_line("x", mod.classify(mod.parse_ss(ss(tcp("*:1", u("a")))), [])) == "**x** · 1 listener beyond loopback and the tailnet, 1 not expected"
+
+
+def test_detail_lists_every_beyond_socket_with_its_entry():
+    exp = mod.load_expected(TOOL / "expected" / "router.txt")
+    lines = mod.detail_lines(mod.classify(mod.parse_ss(fixture("router")), exp, SOCKET_UNITS))
+    assert len(lines) == 14
+    assert "tcp 192.0.2.2:53  dnsmasq  = tcp 53 dnsmasq  # 192.0.2.2, LAN DNS; seeded 2026-11-01, not reviewed" in lines
+    assert "tcp *:9090  systemd (cockpit.socket)  NOT EXPECTED" in lines
+    assert any(l.startswith("udp 0.0.0.0%eth1:67  dnsmasq  = udp 67 dnsmasq  # DHCP on eth1") for l in lines)
+
+
+# -- whole runs -------------------------------------------------------------------------------------------------
+
+def fake_run(ss_text, sockets_text=SOCKET_UNITS, rc=0):
+    def run(argv, timeout=10):
+        if argv[0] == "ss":
+            return rc, ss_text, "" if rc == 0 else "ss: boom"
+        if argv[:2] == ["systemctl", "list-sockets"]:
+            return 0, sockets_text, ""
+        return 127, "", "not found"
+    return run
+
+
+def go(host, ss_text, argv=(), expected_dir=None, **kw):
+    out = io.StringIO()
+    rc = mod.main(list(argv), run=fake_run(ss_text, **kw), expected_dir=expected_dir or TOOL / "expected", out=out)
+    return rc, out.getvalue()
+
+
+def test_whole_run_hub_fixture(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    rc, text = go("hub", fixture("hub"))
+    assert rc == 0
+    assert text.splitlines()[0] == "**hub** · 72 listeners beyond loopback and the tailnet, 6 not expected"
+    from hkcore import blocks
+    parsed = blocks.parse(text)
+    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/11079", "listen:tcp/8000", "listen:tcp/9090", "listen:tcp/9443"]
+    assert all(f.level == "warn" for f in parsed.findings) and not parsed.actions and not parsed.bad_lines
+    assert "```log" not in text
+
+
+def test_whole_run_detail_and_no_list_host(monkeypatch, tmp_path):
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    rc, text = go("gpu1", fixture("gpu1"), ["--detail"])
+    assert "```log listeners beyond loopback and the tailnet" in text and "tcp 0.0.0.0:8888  .llm-wrapped  = tcp 8888 .llm-wrapped" in text
+    monkeypatch.setenv("HK_HOST", "Newbox.example")
+    rc, text = go("newbox", fixture("gpu1"), expected_dir=tmp_path)
+    assert text.splitlines()[0].startswith("**newbox** · 5 listeners") and "note [no-list] no expected list for newbox" in text
+
+
+def test_ss_failing_fails_the_tool(monkeypatch, capsys):
+    monkeypatch.setenv("HK_HOST", "hub")
+    rc, text = go("hub", "", rc=127)
+    assert rc == 1 and text == "" and "ss -Hltnup failed" in capsys.readouterr().err
+
+
+def test_process_name_with_backticks_stays_text(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    names = {31337: "a```b", 31338: "fail [evil] pwned", 31339: "<script>alert(1)</script>",
+             31340: '{"label":"x","tool":"unit-restart","args":{}}', 31341: 'javascript:alert(1)'}
+    text = ss(*[tcp("0.0.0.0:%d" % port, u(name)) for port, name in names.items()])
+    from hkcore import blocks
+    for argv in ([], ["--detail"]):
+        rc, out = go("hub", text, argv)
+        parsed = blocks.parse(out)
+        assert [(f.level, f.key) for f in parsed.findings] == [("warn", "listen:tcp/%d" % p) for p in names]
+        assert not parsed.actions and not parsed.bad_lines
+        assert next(f.text for f in parsed.findings if f.key == "listen:tcp/31337") == \
+            "a```b listens on 0.0.0.0 port 31337/tcp, not on the expected list"
+
+
+def test_whole_tool_on_python_39(tmp_path):
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    shim = textwrap.dedent('''
+        import sys
+        sys.path.insert(0, %(lib)r)
+        sys.path.insert(0, %(tests)r)
+        from hk_testlib import load_run
+        mod = load_run("security")
+        SS = open(%(ss)r).read()
+        def run(argv, timeout=10):
+            if argv[0] == "ss":
+                return 0, SS, ""
+            return 0, "[::]:9090  cockpit.socket  cockpit.service\\n", ""
+        sys.exit(mod.main(["--detail"], run=run))
+    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "ss": str(HK / "tests" / "fixtures" / "ss" / "hub.txt")}
+    r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list" in r.stdout
+    assert r.stdout.startswith("**hub** · 72 listeners")
