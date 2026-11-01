@@ -96,8 +96,11 @@ def test_cpu_percent_over_the_sampling_window(tmp_path):
 def test_guest_names_are_untrusted(tmp_path):
     qemu(tmp_path, "110", "```| fail [x] <script>", pid=4242)
     text, parsed = go(tmp_path)
-    assert "```" not in text.split("```metrics")[0] and parsed.findings == [] and not parsed.bad_lines
-    assert "| 110 | ?" in text
+    assert [seg.kind for seg in blocks.segments(text)] == ["markdown", "metrics"] and parsed.findings == [] and not parsed.bad_lines
+    row = [l for l in text.splitlines() if l.startswith("| 110 ")][0]
+    import re
+    assert len(re.split(r"(?<!\\)\|", row.strip()[1:-1])) == 6    # one row of six cells
+    assert "```\\| fail [x] <script>" in row
 
 
 def test_no_guests(tmp_path):
@@ -122,3 +125,7 @@ def test_guests_on_python_39(tmp_path):
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
     assert "| 100 | vm1 | VM |" in r.stdout and "note [stopped:120]" in r.stdout
+
+
+def test_uptime_under_a_minute_is_seconds():
+    assert [mod.duration(s) for s in (30, 59, 60, 61, 3599, 3600, 86399, 90000)] == ["30s", "59s", "1m0s", "1m1s", "59m59s", "1h0m", "23h59m", "1d1h"]

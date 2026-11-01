@@ -10,7 +10,7 @@ import pytest
 from hkcore.blocks import Action, parse, segments
 import hktool
 from hk_testlib import HK
-from hktool import Report, fence_for, fmt_age, fmt_bytes, run_cmd
+from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, run_cmd
 
 
 def emit(r):
@@ -255,3 +255,13 @@ def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe():
     finally:
         for pid in procs_running("sleep " + unique):
             os.kill(pid, signal.SIGKILL)
+
+
+def test_cell_is_one_line_and_escapes_only_the_pipe():
+    assert cell("a\n\tb   c\r\x00d") == "a b c d"
+    assert cell("  spaced (and) `ticks` ```  ") == "spaced (and) `ticks` ```"
+    assert cell("x | y|z") == "x \\| y\\|z"
+    assert cell("fail [k] <script>{}") == "fail [k] <script>{}"    # kept: it is a cell, never a block
+    assert cell("") == "" and cell(None) == "None" and cell(12) == "12"
+    assert cell("abcdefghij", 5) == "abcd…" and cell("abcde", 5) == "abcde"
+    assert cell("a|" * 40, 10) == "a\\|a\\|a\\|a\\|a…" and "\n" not in cell("\n" * 100 + "x")

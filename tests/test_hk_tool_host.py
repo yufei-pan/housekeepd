@@ -460,10 +460,10 @@ def test_top_processes(tmp_path):
 
 
 def test_process_names_stay_text():
-    assert host.clean("a`b\nfail [x] y") == "a?b?fail_?x?_y"
+    assert host.cell("a`b\nfail [x] y") == "a`b fail [x] y"    # one line: it cannot start a block or a finding
     for bad in ("```", "\n```status", "| x |", "<script>", "javascript:", "{\"label\"}"):
-        c = host.clean(bad)
-        assert "`" not in c and "\n" not in c and "|" not in c and "<" not in c and "{" not in c
+        c = host.cell(bad)
+        assert "\n" not in c and c == c.strip() and "|" not in c.replace("\\|", "")
 
 
 # -- the whole run -----------------------------------------------------------------------------------

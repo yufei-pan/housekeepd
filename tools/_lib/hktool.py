@@ -185,6 +185,17 @@ def _signal_all(pids, sig):
             pass
 
 
+def cell(text, limit=60):
+    """Untrusted text as one markdown table cell: every run of whitespace or control characters (newlines included)
+    becomes one space, the ends are trimmed, the text is cut at `limit` characters with an ellipsis, and `|` is
+    written `\\|` (the page splits a row on an unescaped `|` only). Everything else is kept: it is text, and a cell
+    or a status line is one line, so backticks cannot open a block."""
+    s = " ".join(re.sub(r"[\x00-\x1f\x7f\s]+", " ", str(text)).split())
+    if len(s) > limit:
+        s = s[:max(0, limit - 1)] + "…"
+    return s.replace("|", "\\|")
+
+
 def fmt_bytes(n):
     n = float(n)
     if n < 1024:

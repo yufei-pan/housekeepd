@@ -3,7 +3,7 @@
 their CPU, memory and uptime, read the way hwstat reads them: the configs in /etc/pve, the QEMU pid files in
 /run/qemu-server and the lxc cgroups. Never `qm` or `pct`: a Perl start costs far more than reading a pid file.
 
-Guest names come from config files and are untrusted: they go through clean() before they reach markdown."""
+Guest names come from config files and are untrusted: they go through cell() before they reach markdown."""
 import glob
 import os
 from pathlib import Path
@@ -11,17 +11,10 @@ import sys
 import time
 
 import hktool
-from hktool import Report
+from hktool import Report, cell
 
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
-
-
-def clean(text, limit=30):
-    """Text made safe for markdown and for one status line (anything but word characters and . + : @ / = , # % ~ -
-    becomes ? or _)."""
-    s = "".join("_" if c == " " else c if (c.isalnum() or c in "_.+:@/=,#%~-") else "?" for c in str(text))
-    return s if len(s) <= limit else s[:limit - 1] + "…"
 
 
 def read_text(path):
@@ -200,7 +193,9 @@ def duration(seconds):
     mins = rem // 60
     if days:
         return "%dd%dh" % (days, hours)
-    return "%dh%dm" % (hours, mins) if hours else "%dm%ds" % (mins, rem % 60)
+    if hours:
+        return "%dh%dm" % (hours, mins)
+    return "%dm%ds" % (mins, rem % 60) if mins else "%ds" % rem
 
 
 def table(headers, rows):
@@ -223,12 +218,12 @@ def main(argv=None, root=Path("/"), interval=1.0, now=None, out=None):
     rows, stopped = [], []
     for g in guests:
         if not g["running"]:
-            stopped.append("%s %s" % (g["vmid"], clean(g["name"])))
+            stopped.append("%s %s" % (g["vmid"], cell(g["name"])))
             continue
         mem = memory(root, g)
         up = uptime_s(root, g, now)
         pct = pcts.get(g["vmid"])
-        rows.append([g["vmid"], clean(g["name"]), "VM" if g["kind"] == "qemu" else "CT",
+        rows.append([g["vmid"], cell(g["name"]), "VM" if g["kind"] == "qemu" else "CT",
                      "n/a" if pct is None else "%.0f%%" % pct,
                      "n/a" if mem is None else size_short(mem[0]) + ("/" + size_short(mem[1]) if mem[1] else ""),
                      "n/a" if up is None else duration(up)])
@@ -244,7 +239,7 @@ def main(argv=None, root=Path("/"), interval=1.0, now=None, out=None):
     report.md("\n\n".join(lines) if lines else "No guests on this host.")
     for g in guests:
         if not g["running"] and g["onboot"]:
-            report.status("note", "%s %s is stopped but set to start on boot" % (g["vmid"], clean(g["name"])), "stopped:" + g["vmid"])
+            report.status("note", "%s %s is stopped but set to start on boot" % (g["vmid"], cell(g["name"])), "stopped:" + g["vmid"])
     report.emit(out)
     return 0
 
