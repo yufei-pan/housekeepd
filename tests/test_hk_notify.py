@@ -1,5 +1,7 @@
 import base64
 import datetime
+import socket
+import threading
 from email.header import decode_header, make_header
 from zoneinfo import ZoneInfo
 
@@ -83,6 +85,40 @@ def test_send_ntfy_header_safe_title_and_cut_body(ntfy):
     assert decoded(ntfy.posts[1][1]["Title"]) == "digest · 1 thing"
 
 
+def test_control_characters_never_reach_the_title(ntfy):
+    send_ntfy(ntfy.url, "vps: \x1b[31mfrps failed\x1b[0m \x00x\x7f", "b", 4, "")
+    title = ntfy.posts[0][1]["Title"]
+    assert title == "vps: [31mfrps failed [0m x" and not any(ord(c) < 32 or ord(c) == 127 for c in title)
+
+
+def test_garbage_reply_is_a_retryable_error(store):
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(5)
+
+    def serve():
+        while True:
+            try:
+                c, _ = srv.accept()
+            except OSError:
+                return
+            c.recv(65536)
+            c.sendall(b"this is not http\r\n\r\n")
+            c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    url = "http://127.0.0.1:%d/t" % srv.getsockname()[1]
+    try:
+        with pytest.raises(PushError) as e:
+            send_ntfy(url, "t", "b", 3, "", timeout=2)
+        assert e.value.status is None
+        n = Notifier(store, Config(ntfy_url=url, timezone="UTC"))
+        store.queue_push("fail", "a", "b", 4, T)
+        n.pump(T)
+        assert store._dicts("SELECT status, attempts FROM pushes") == [{"status": "queued", "attempts": 1}]
+    finally:
+        srv.close()
+
+
 def test_send_ntfy_errors(ntfy):
     ntfy.statuses = [403, 500]
     with pytest.raises(PushError) as e:
@@ -126,10 +162,30 @@ def test_window_sends_four_then_one_summary(ntfy, store):
     n.pump(T + WINDOW_S + 1)
     assert len(ntfy.posts) == 5
     _, headers, body = ntfy.posts[4]
-    assert headers["Title"] == "housekeepd: 3 more alerts" and headers["Priority"] == "3"
+    assert headers["Title"] == "housekeepd: 3 more alerts" and headers["Priority"] == "4"    # the merged fails' priority
     assert body.splitlines() == ["host4: down", "host5: down", "host6: down"]
     assert statuses_of(store) == ["sent"] * 4 + ["merged"] * 3 + ["sent"]
     n.pump(T + 2 * WINDOW_S + 5)
+    assert len(ntfy.posts) == 5
+
+
+def test_summary_takes_the_highest_priority(ntfy, store):
+    n = make(store, ntfy)
+    for i in range(4):
+        store.queue_push("event", "a%d" % i, "b", 3, T)
+    store.queue_push("event", "low", "b", 3, T)
+    store.queue_push("fail", "bad", "b", 4, T)
+    n.pump(T)
+    n.pump(T + WINDOW_S + 1)
+    assert ntfy.posts[4][1]["Title"] == "housekeepd: 2 more alerts" and ntfy.posts[4][1]["Priority"] == "4"
+
+
+def test_digest_does_not_use_a_window_slot(ntfy, store):
+    n = make(store, ntfy)
+    n.maybe_digest(T, GOOD)
+    for i in range(4):
+        store.queue_push("fail", "a%d" % i, "b", 4, T + 60)
+    n.pump(T + 60)
     assert len(ntfy.posts) == 5
 
 
@@ -215,8 +271,7 @@ def test_unreachable_ntfy_retries(ntfy, store):
 
 
 def test_priorities_live_in_one_place():
-    assert engine.PRIORITY is PRIORITY and PRIORITY == {"fail": 4, "event": 4, "resolved": 3, "digest": 3,
-                                                        "summary": 3}
+    assert engine.PRIORITY is PRIORITY and PRIORITY == {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
     assert DAILY_CAP == 100 and engine.DAILY_CAP == 100
 
 
@@ -247,11 +302,16 @@ def test_digest_once_per_day_and_catch_up(ntfy, store):
     assert len(ntfy.posts) == 2
 
 
-def test_digest_not_sent_twice_across_restart(ntfy, store):
+def test_digest_not_sent_twice_across_restart(ntfy, tmp_path):
+    path = tmp_path / "restart.sqlite"
+    store = Store(path)
     make(store, ntfy, tz="America/Los_Angeles").maybe_digest(ts("2026-11-01T08:00:00-08:00"), GOOD)
+    store.close()
+    store = Store(path)
     n2 = make(store, ntfy, tz="America/Los_Angeles")
     assert n2.maybe_digest(ts("2026-11-01T09:00:00-08:00"), GOOD) is False
     assert len(ntfy.posts) == 1
+    store.close()
 
 
 def test_digest_on_dst_days_once(ntfy, store):
@@ -301,6 +361,14 @@ def test_digest_counts_agree_with_the_store(ntfy, store):
     body = ntfy.posts[-1][2]
     assert "Pushed in the last 24 h: 3 (1 resolved), held 1, failed 1" in body
     assert "Events in the last 24 h: 1" in body
+
+
+def test_digest_numbers_do_not_count_yesterdays_digest(ntfy, store):
+    n = make(store, ntfy)
+    n.maybe_digest(T + 5, GOOD)
+    n.maybe_digest(T + 86400 + 1, GOOD)    # timer jitter: yesterday's digest is still inside 24 h
+    assert len(ntfy.posts) == 2
+    assert "Pushed in the last 24 h: 0 (0 resolved)" in ntfy.posts[1][2]
 
 
 def test_digest_text_lists_warns_then_notes_and_cuts(ntfy):

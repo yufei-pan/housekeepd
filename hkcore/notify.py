@@ -5,8 +5,10 @@ the daemon's own threads, and never touch the engine. Everything that must survi
 retry times, the day of the last digest) lives in the Store."""
 import base64
 import datetime
+import http.client
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from zoneinfo import ZoneInfo
@@ -17,7 +19,7 @@ DAILY_CAP = 100
 RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
-PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3, "summary": 3}
+PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
 REFUSED = (401, 403, 429)
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
 
@@ -35,7 +37,7 @@ def _row(push_id, kind, title, body, priority):
 
 
 def _oneline(text):
-    return " ".join(str(text).split())
+    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text)).split())
 
 
 def _header(text):
@@ -61,7 +63,7 @@ def send_ntfy(url, title, body, priority, click, timeout=10):
             r.read()
     except urllib.error.HTTPError as e:
         raise PushError("ntfy answered %d" % e.code, e.code)
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise PushError("ntfy unreachable: %s" % e, None)
 
 
@@ -140,17 +142,18 @@ class Notifier:
                     self.store.update_push(p["id"], status="disabled")
                 return
             sent_today = self.store.sent_since(self._midnight(now))
-            in_window = self.store.sent_since(now - WINDOW_S)
+            in_window = self.store.sent_since(now - WINDOW_S, exclude_kinds=("digest",))
 
             waiting = [p for p in due if p["kind"] != "digest" and p["error"] == RATE_LIMITED]
             if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
                 titles = "\n".join(_oneline(p["title"]) for p in waiting)
+                top = max(p["priority"] for p in waiting)    # a merged fail still pops over
                 summary = self.store.queue_push("summary", "housekeepd: %d more alerts" % len(waiting), titles,
-                                                PRIORITY["summary"], now)
+                                                top, now)
                 for p in waiting:
                     self.store.update_push(p["id"], status="merged")
                 due = [_row(summary, "summary", "housekeepd: %d more alerts" % len(waiting), titles,
-                            PRIORITY["summary"])] + [p for p in due if p not in waiting]
+                            top)] + [p for p in due if p not in waiting]
             for p in due:
                 if sent_today >= DAILY_CAP:
                     self.store.update_push(p["id"], status="held")
@@ -177,13 +180,17 @@ class Notifier:
             at = datetime.datetime.combine(local.date(), self.config.digest_at.replace(tzinfo=None), tzinfo=self.zone)
             if self.store.meta_get("digest_day") == today or now < at.timestamp():
                 return False
-            self.store.meta_set("digest_day", today)    # before sending: a crash never sends it twice
             counts = self.store.push_counts(now - 86400)
             kinds = self.store.push_kinds(now - 86400)
-            title, body = digest_text(
-                status, {"sent": sum(kinds.values()), "resolved": kinds.get("resolved", 0),
-                         "held": counts.get("held", 0), "failed": counts.get("failed", 0)},
+            title, body = digest_text(    # yesterday's digest is not one of the "pushed" numbers
+                status, {"sent": sum(v for k, v in kinds.items() if k != "digest"),
+                         "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),
+                         "failed": counts.get("failed", 0)},
                 len(self.store.events(now - 86400)), self.config.page_url)
+            # The day is marked before the row is queued, so a restart does not make a second digest. Delivery
+            # is at-least-once, like every push: a crash after ntfy accepted it but before the row says
+            # `sent` resends it from the queue.
+            self.store.meta_set("digest_day", today)
             pid = self.store.queue_push("digest", title, body, PRIORITY["digest"], now)
             if not self.config.ntfy_url:
                 self.store.update_push(pid, status="disabled")

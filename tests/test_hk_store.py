@@ -209,6 +209,11 @@ def test_due_pushes_respects_next_try(store):
     assert store.push_counts(0) == {"sent": 1, "failed": 1}
     assert store.push_counts(101.0) == {}
     assert store.sent_since(100.0) == 1 and store.sent_since(106.0) == 0
+    d = store.queue_push("digest", "d", "b", 3, 100.0)
+    store.update_push(d, status="sent", sent=105.0)
+    assert store.sent_since(100.0) == 2
+    assert store.sent_since(100.0, exclude_kinds=("digest",)) == 1
+    assert store.sent_since(100.0, exclude_kinds=("digest", "fail")) == 0
 
 
 def test_update_push_rejects_unknown_columns(store):

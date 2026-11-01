@@ -226,8 +226,13 @@ class Store:
                            (since,))
         return {r[0]: r[1] for r in rows}
 
-    def sent_since(self, ts: float) -> int:
-        return self._query("SELECT count(*) FROM pushes WHERE status='sent' AND sent >= ?", (ts,))[0][0]
+    def sent_since(self, ts: float, exclude_kinds=()) -> int:
+        """Pushes sent at or after `ts`, not counting the given kinds."""
+        marks = ",".join("?" * len(exclude_kinds))
+        sql = "SELECT count(*) FROM pushes WHERE status='sent' AND sent >= ?"
+        if marks:
+            sql += " AND kind NOT IN (%s)" % marks
+        return self._query(sql, (ts, *exclude_kinds))[0][0]
 
     # -- meta and size -----------------------------------------------------------------------------
 
