@@ -1,0 +1,8 @@
+title = "housekeepd"
+description = "The watcher watching itself: tools that fail, run slowly or cost a lot, its own memory and database, and push health."
+card = true
+order = 200
+every = "60s"
+timeout = "15s"
+host = "hub"
+user = "root"

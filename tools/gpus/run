@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""The GPUs and models card (housekeepd tool `gpus`; Python 3.9): amdgpu hwmon readings, the card's memory, and the
+local llama-server / llm model servers, read on vm1 and gpu1 themselves.
+
+This file is hwstat's GUEST_PY (the probe hwstat shipped over ssh) and its GPU/LLM rendering. The runner already ships
+the tool folder to the host, so there is no loader: the probe runs where the files and the localhost endpoints are.
+Only GET requests are made, to the server's own /props, /slots and /metrics. The readers take the roots they read
+(`sys_root`, `proc_root`) and the HTTP and lspci functions, so the tests feed them fixtures."""
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from collections import namedtuple
+from pathlib import Path
+
+import hktool
+from hktool import Report, cell
+
+# hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
+TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
+GUFO_NAMES = ("gufo", ".gufo-wrapped")
+GUFO_NON_TEXT = ("tts", "asr", "image", "video")
+GIB = 1024.0 ** 3
+
+Finding = namedtuple("Finding", "level key text")
+
+
+# -- primitives (hwstat's GUEST_PY) ------------------------------------------------------------------------------
+
+def read_text(path):
+    try:
+        with open(str(path)) as handle:
+            return handle.read().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def read_int(path):
+    text = read_text(path)
+    if text is None:
+        return None
+    try:
+        return int(text.split()[0])
+    except (IndexError, ValueError):
+        return None
+
+
+def http_request(url, key):
+    return urllib.request.Request(url, headers={"Authorization": "Bearer " + key} if key else {})
+
+
+def http_text(url, timeout=1.0, key=None):
+    """The body of a GET, or None when the server does not answer with a 2xx."""
+    try:
+        with urllib.request.urlopen(http_request(url, key), timeout=timeout) as resp:
+            return resp.read().decode("utf-8", "replace")
+    except (OSError, urllib.error.URLError, ValueError):    # URLError, HTTPError and timeouts are OSErrors too
+        return None
+
+
+def http_json(url, timeout=1.0, key=None):
+    text = http_text(url, timeout, key)
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def parse_metrics(text):
+    out = {}
+    if not text:
+        return out
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        parts = line.rsplit(None, 1)
+        if len(parts) != 2:
+            continue
+        key, raw = parts
+        key = key.split("{", 1)[0]
+        try:
+            out[key] = float(raw)
+        except ValueError:
+            continue
+    return out
+
+
+# -- the cards ---------------------------------------------------------------------------------------------------
+
+def amd_display_devices(sys_root):
+    """PCI addresses of AMD display controllers, in bus order."""
+    out = []
+    for path in sorted(glob.glob(str(Path(sys_root) / "bus/pci/devices/*"))):
+        try:
+            vendor = int(read_text(path + "/vendor") or "", 16)
+            base = int(read_text(path + "/class") or "", 16) >> 16 & 0xFF
+        except ValueError:
+            continue
+        if vendor == 0x1002 and base == 0x03:
+            out.append(os.path.basename(path))
+    return out
+
+
+def amdgpu_hwmon(dev_path):
+    for path in sorted(glob.glob(dev_path + "/hwmon/hwmon*")):
+        if read_text(path + "/name") == "amdgpu":
+            return path
+    return None
+
+
+def drm_device(sys_root, dev_path):
+    """The /sys/class/drm/cardN/device symlink for this PCI device, if any."""
+    real = os.path.realpath(dev_path)
+    for path in glob.glob(str(Path(sys_root) / "class/drm/card*/device")):
+        if os.path.realpath(path) == real:
+            return path
+    return None
+
+
+def lspci_line(bus):
+    try:
+        proc = subprocess.run(["lspci", "-s", bus], check=False, capture_output=True, text=True, timeout=5)
+        return next((ln for ln in proc.stdout.splitlines() if ":" in ln), "")
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def card_name(bus, lspci=lspci_line):
+    """A short SKU from lspci, e.g. 'Radeon AI PRO R9600D' or 'Radeon 780M'."""
+    line = lspci(bus)
+    desc = line.split(":", 1)[1].strip() if line else ""
+    brackets = re.findall(r"\[([^\]]+)\]", desc)
+    raw = (brackets[-1] if brackets else desc) or "AMD GPU"
+    skus = re.findall(r"Radeon(?: AI PRO)? \S+", raw)
+    return skus[-1] if skus else raw
+
+
+def celsius(raw):
+    """hwmon temperatures are millidegrees."""
+    return None if raw is None else raw / 1000.0
+
+
+def collect_cards(sys_root=Path("/sys"), lspci=lspci_line):
+    records = []
+    for bus in amd_display_devices(sys_root):
+        dev_path = str(Path(sys_root) / "bus/pci/devices" / bus)
+        hwmon = amdgpu_hwmon(dev_path)
+        if not hwmon:
+            continue
+        edge, hotspot = read_int(hwmon + "/temp1_input"), read_int(hwmon + "/temp2_input")
+        if edge is None and hotspot is None:
+            continue
+        drm = drm_device(sys_root, dev_path)
+        power_uw = read_int(hwmon + "/power1_average")
+        records.append({
+            "name": card_name(bus, lspci),
+            "bus": bus.split(":", 1)[1] if len(bus.split(":")) == 3 else bus,
+            "edge": celsius(edge),
+            "hotspot": celsius(hotspot),
+            "mem": celsius(read_int(hwmon + "/temp3_input")),
+            "power": None if power_uw is None else power_uw // 1000000,
+            "activity": read_int(drm + "/gpu_busy_percent") if drm else None,
+            "vram_used": read_int(drm + "/mem_info_vram_used") if drm else None,
+            "vram_total": read_int(drm + "/mem_info_vram_total") if drm else None,
+            "gtt_used": read_int(drm + "/mem_info_gtt_used") if drm else None,
+            "gtt_total": read_int(drm + "/mem_info_gtt_total") if drm else None,
+        })
+    return records
+
+
+# -- the model servers -------------------------------------------------------------------------------------------
+
+def cmdline_of(proc_root, pid):
+    try:
+        with open(str(Path(proc_root) / str(pid) / "cmdline"), "rb") as handle:
+            parts = handle.read().split(b"\0")
+        return [p.decode("utf-8", "replace") for p in parts if p]
+    except OSError:
+        return []
+
+
+def arg_value(argv, names):
+    found = None
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        matched = False
+        for name in names:
+            if a == name and i + 1 < len(argv):
+                found = argv[i + 1]
+                i += 2
+                matched = True
+                break
+            if a.startswith(name + "="):
+                found = a.split("=", 1)[1]
+                i += 1
+                matched = True
+                break
+        if not matched:
+            i += 1
+    return found
+
+
+def short_model_name(path, alias, ftype):
+    base = os.path.basename(path or "") or (alias or "").rsplit("/", 1)[-1]
+    base = re.sub(r"\.gguf$", "", base, flags=re.I)
+    base = re.sub(r"-\d{5}-of-\d{5}$", "", base)
+    base = re.sub(r"-Uncensored", "", base, flags=re.I)
+    m = re.search(r"-(UD-)?Q[\w+]+$", base, re.I)
+    if m:
+        return "%s %s" % (base[:m.start()], base[m.start() + 1:])
+    if ftype:
+        return ("%s %s" % (base, ftype)).strip()
+    return alias or base or "model"
+
+
+def slot_tokens(slot):
+    prompt = slot.get("n_prompt_tokens") or 0
+    decoded = 0
+    nxt = slot.get("next_token")
+    if isinstance(nxt, list) and nxt and isinstance(nxt[0], dict):
+        decoded = nxt[0].get("n_decoded") or 0
+    elif isinstance(nxt, dict):
+        decoded = nxt.get("n_decoded") or 0
+    try:
+        return int(prompt) + int(decoded)
+    except (TypeError, ValueError):
+        return 0
+
+
+def server_engine(comm, argv):
+    """'llama.cpp' or 'gufo' for a text model server, else None. gufo answers llama-server's /props, /slots and
+    /metrics; its container runs it as /bin/gufo serve, the Nix wrapper exec'ing .gufo-wrapped."""
+    if comm == "llama-server" or any(os.path.basename(a) == "llama-server" for a in argv):
+        return "llama.cpp"
+    if (comm in GUFO_NAMES or (argv and os.path.basename(argv[0]) in GUFO_NAMES)) and (
+            "serve" in argv[1:2] and not any(a in GUFO_NON_TEXT for a in argv[2:])):
+        return "gufo"
+    return None
+
+
+def api_key_of(argv):
+    """The server's own bearer key: gufo takes --api-key, and Unsloth Studio starts llama-server with
+    --api-key-file; both then refuse /metrics without it."""
+    key = arg_value(argv, ("--api-key",))
+    if key:
+        return key.split(",", 1)[0]
+    path = arg_value(argv, ("--api-key-file",))
+    text = read_text(path) if path else None
+    return text.splitlines()[0].strip() if text else None
+
+
+def to_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def collect_models(proc_root=Path("/proc"), get_json=http_json, get_text=http_text):
+    models = []
+    seen_ports = set()
+    try:
+        pids = os.listdir(str(proc_root))
+    except OSError:
+        return models
+    for entry in sorted(pids):
+        if not entry.isdigit():
+            continue
+        comm = read_text(Path(proc_root) / entry / "comm") or ""
+        argv = cmdline_of(proc_root, entry)
+        engine = server_engine(comm, argv)
+        if engine is None:
+            continue
+        port = arg_value(argv, ("--port",)) or "8080"
+        if port in seen_ports:
+            continue
+        seen_ports.add(port)
+        key = api_key_of(argv)
+        base = "http://127.0.0.1:%s" % port
+        props = get_json(base + "/props", key=key)
+        slots = get_json(base + "/slots", key=key)
+        metrics_text = get_text(base + "/metrics", key=key)
+        answers = props is not None or slots is not None or metrics_text is not None
+        props = props if isinstance(props, dict) else {}
+        slots = [s for s in slots if isinstance(s, dict)] if isinstance(slots, list) else []
+        metrics = parse_metrics(metrics_text)
+        path = props.get("model_path") or arg_value(argv, ("-m", "--model")) or ""
+        alias = props.get("model_alias") or arg_value(argv, ("--alias",)) or ""
+        ftype = props.get("model_ftype") or ""
+        n_ctx = None
+        dgs = props.get("default_generation_settings") or {}
+        if isinstance(dgs, dict) and dgs.get("n_ctx"):
+            n_ctx = to_int(dgs["n_ctx"])
+        if n_ctx is None:
+            n_ctx = to_int(arg_value(argv, ("-c", "--ctx-size", "--context")))
+        total_slots = props.get("total_slots")
+        if not total_slots:
+            par = arg_value(argv, ("--sessions", "-j") if engine == "gufo" else ("--parallel", "-np"))
+            total_slots = to_int(par) or len(slots) or 1
+        busy = sum(1 for s in slots if s.get("is_processing"))
+        prompt_s = metrics.get("llamacpp:prompt_seconds_total") or 0
+        pred_s = metrics.get("llamacpp:tokens_predicted_seconds_total") or 0
+        prompt_tok = metrics.get("llamacpp:prompt_tokens_total") or 0
+        pred_tok = metrics.get("llamacpp:tokens_predicted_total") or 0
+        draft = metrics.get("llamacpp:spec_decode_num_draft_tokens_total") or 0
+        accepted = metrics.get("llamacpp:spec_decode_num_accepted_tokens_total") or 0
+        models.append({
+            "name": short_model_name(path, alias, ftype),
+            "engine": engine,
+            "port": to_int(port) or port,
+            "answers": answers,
+            "n_ctx": n_ctx,
+            "ctx_used": max([slot_tokens(s) for s in slots] or [0]),
+            "slots_busy": busy,
+            "slots_total": int(total_slots),
+            "pp_tps": (prompt_tok / prompt_s) if prompt_s > 0 else None,
+            "tg_tps": (pred_tok / pred_s) if pred_s > 0 else None,
+            "spec_accept": (accepted / draft) if draft > 0 else None,
+        })
+    return models
+
+
+# -- rendering ---------------------------------------------------------------------------------------------------
+
+def tokens_short(n):
+    """6.1k, 200k: a context length in one field."""
+    v = float(n)
+    if abs(v) < 1000:
+        return str(int(round(v)))
+    k = v / 1000.0
+    return "%.0fk" % k if abs(k) >= 100 else ("%.1fk" % k).replace(".0k", "k")
+
+
+def gib_text(n):
+    return "%.0f" % (n / GIB) if n / GIB >= 100 else "%.1f" % (n / GIB)
+
+
+def mem_kind(card):
+    """('GTT'|'VRAM', used, total): an APU with unified memory works out of GTT with a tiny carved VRAM."""
+    vram_used, vram_total = card.get("vram_used"), card.get("vram_total")
+    gtt_used, gtt_total = card.get("gtt_used"), card.get("gtt_total")
+    prefer_gtt = gtt_used is not None and (vram_used is None or (gtt_total or 0) > (vram_total or 0) * 2
+                                           or (gtt_used or 0) > (vram_used or 0))
+    return ("GTT", gtt_used, gtt_total) if prefer_gtt else ("VRAM", vram_used, vram_total)
+
+
+def used_pct(used, total):
+    return None if used is None or not total else used / total * 100.0
+
+
+def temp_of(card):
+    return card["edge"] if card.get("edge") is not None else card.get("hotspot")
+
+
+def gpu_line(card):
+    parts = ["GPU " + cell(card.get("name") or "GPU", 40).split()[-1]]
+    temp = temp_of(card)
+    if temp is not None:
+        parts.append("%d °C" % round(temp))
+    if card.get("power") is not None:
+        parts.append("%d W" % card["power"])
+    kind, used, total = mem_kind(card)
+    if used is not None:
+        parts.append("%s %s/%s GiB" % (kind, gib_text(used), gib_text(total)) if total else "%s %s GiB" % (kind, gib_text(used)))
+    return " · ".join(parts)
+
+
+def model_line(m):
+    parts = ["LLM " + cell(m.get("name") or "model", 60), m.get("engine") or "model server"]
+    if not m["answers"]:
+        parts.append("not answering")
+        return " · ".join(parts)
+    if m.get("slots_total"):
+        parts.append("%d/%d slots busy" % (m.get("slots_busy") or 0, m["slots_total"]))
+    if m.get("n_ctx"):
+        parts.append("ctx %s/%s" % (tokens_short(m.get("ctx_used") or 0), tokens_short(m["n_ctx"])))
+    if m.get("tg_tps"):
+        parts.append("%.0f t/s" % m["tg_tps"])
+    if m.get("pp_tps"):
+        parts.append("pp %.0f t/s" % m["pp_tps"])
+    if m.get("spec_accept"):
+        parts.append("mtp %.0f%%" % (m["spec_accept"] * 100))
+    return " · ".join(parts)
+
+
+# -- judging -----------------------------------------------------------------------------------------------------
+
+def key_of(bus):
+    return re.sub(r"[^A-Za-z0-9._:-]+", "-", str(bus)) or "gpu"
+
+
+def judge(cards, models):
+    """warn when hwstat colours a temperature red, or when a model server runs but its HTTP API does not answer."""
+    out = []
+    for card in cards:
+        for sensor, label, red in TEMP_RED_C:
+            value = card.get(sensor)
+            if value is not None and value >= red:
+                out.append(Finding("warn", "gpu-temp:" + key_of(card.get("bus")), "GPU %s %s is %d °C, at or above the %d °C red line"
+                                   % (cell(card.get("name") or "GPU", 40), label, round(value), red)))
+                break
+    silent = [m for m in models if not m["answers"]]
+    if silent:
+        out.append(Finding("warn", "model-server", "the %s on port %s is running but its HTTP API does not answer"
+                           % (silent[0]["engine"], ", ".join(str(m["port"]) for m in silent))))
+    return out
+
+
+def metrics(cards, models):
+    """(name, value) pairs for the first card and the first model server that answers."""
+    out = []
+    if cards:
+        card = cards[0]
+        kind, used, total = mem_kind(card)
+        pct = used_pct(used, total)
+        out += [("gpu_temp_c", temp_of(card)), ("gpu_power_w", card.get("power")),
+                ("gtt_used_pct" if kind == "GTT" else "vram_used_pct", pct)]
+    live = next((m for m in models if m["answers"]), None)
+    if live:
+        out += [("gen_tps", live.get("tg_tps")), ("prompt_tps", live.get("pp_tps")), ("slots_busy", live.get("slots_busy"))]
+    return [(n, v) for n, v in out if v is not None]
+
+
+# -- main --------------------------------------------------------------------------------------------------------
+
+def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get_json=http_json, get_text=http_text,
+         out=None):
+    cards = collect_cards(sys_root, lspci)
+    models = collect_models(proc_root, get_json, get_text)
+    report = Report()
+    lines = [gpu_line(c) for c in cards] or ["GPU none found"]
+    lines += [model_line(m) for m in models] or ["LLM no model server"]
+    report.md("\n".join(lines))
+    if not cards:
+        report.status("warn", "no AMD GPU with amdgpu hwmon readings found", "no-gpu")
+    for f in judge(cards, models):
+        report.status(f.level, f.text, f.key)
+    for name, value in metrics(cards, models):
+        report.metric(name, round(value, 2))
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import threading
 
 import pytest
@@ -46,6 +47,7 @@ class FakeRunner:
     def __init__(self, clock):
         self.clock = clock
         self.calls = []
+        self.envs = []
         self.script = {}
         self.gate = None
         self.ungated = {"unit-restart"}
@@ -54,6 +56,7 @@ class FakeRunner:
     def __call__(self, tool, host, args, detail, *, lib_dir, out_dir, env, on_output=None):
         with self._lock:
             self.calls.append((tool.name, host.name, dict(args), detail, out_dir))
+            self.envs.append((host.name, dict(env)))
         if out_dir is not None:
             assert out_dir.is_dir()
         if self.gate is not None and tool.name not in self.ungated:
@@ -811,6 +814,15 @@ def test_self_stats_shape(engine):
                            "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
                            "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE}]
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
+
+
+def test_local_tools_learn_the_api_socket_and_token_from_the_config(engine):
+    engine.config.socket, engine.config.cli_token = Path("/run/x/w.sock"), Path("/run/x/c.token")
+    engine.run_now("host", "hub", {}, False, None)    # local
+    engine.run_now("host", "vps", {}, False, None)    # over ssh: nothing to tell
+    local, remote = engine.runner.envs
+    assert local == ("hub", {"HK_TEST": "1", "HK_SOCKET": "/run/x/w.sock", "HK_TOKEN_FILE": "/run/x/c.token"})
+    assert remote == ("vps", {"HK_TEST": "1"})
 
 
 def test_runs_ended_by_shutdown_are_not_applied(engine):

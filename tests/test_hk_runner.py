@@ -111,6 +111,13 @@ def test_out_dir_is_hk_out_locally_and_unset_remotely(tmp_path, host):
     assert "HK_OUT=%s\n" % expected in r.output
 
 
+def test_env_from_the_caller_reaches_a_local_tool(tmp_path):    # the engine adds HK_SOCKET and HK_TOKEN_FILE for local runs
+    t = tool_of(tmp_path, "#!/bin/sh\necho \"sock=$HK_SOCKET token=$HK_TOKEN_FILE\"\n")
+    r = run_on(HUB, t, tmp_path, env={"HK_SOCKET": "/run/x/w.sock", "HK_TOKEN_FILE": "/run/x/c.token"})
+    assert r.ok, r
+    assert "sock=/run/x/w.sock token=/run/x/c.token" in r.output
+
+
 def test_tool_imports_hktool(tmp_path, host):
     run = "#!/usr/bin/env python3\nimport hktool\nr = hktool.Report()\nr.status('ok', 'from ' + hktool.host())\nr.emit()\n"
     t = tool_of(tmp_path, run)

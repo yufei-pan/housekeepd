@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""The housekeepd card (housekeepd tool `housekeepd`; Python 3.9): the daemon watching itself, from its own /api/self.
+
+The runner starts local tools with HK_SOCKET and HK_TOKEN_FILE set from the daemon's config (the defaults are
+/run/housekeepd/web.sock and /run/housekeepd/cli.token, as `hk` uses them). The request is HTTP/1.1 over that unix
+socket with the CLI token as bearer. The daemon serves it from a thread of its own that never waits for a run, so a
+run of this tool asking the daemon that runs it cannot block. `judge_self` takes the parsed answer, so the tests feed
+it fixtures."""
+import http.client
+import json
+import os
+import socket
+import sys
+from collections import namedtuple
+
+import hktool
+from hktool import Report, cell
+
+DEFAULT_SOCKET = "/run/housekeepd/web.sock"
+DEFAULT_TOKEN = "/run/housekeepd/cli.token"
+FAILING_RUNS = 3              # failed or timed-out runs in the last hour (unreachable runs have the host's finding)
+SLOW_FRACTION = 0.5           # mean wall time against the tool's timeout
+HEAVY_RSS_KB = 262144         # 256 MiB
+HEAVY_CPU_S = 120.0           # CPU seconds in the last hour
+RSS_WARN_KB = 512 * 1024
+DB_WARN_BYTES = 5 * 1024 ** 3
+PUSH_CAP_WARN = 80
+API_TIMEOUT_S = 8
+
+Finding = namedtuple("Finding", "level key text")
+
+
+# -- the API ---------------------------------------------------------------------------------------------------
+
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        try:
+            s.connect(self.unix_path)
+        except OSError:
+            s.close()
+            raise
+        self.sock = s
+
+
+def fetch_self(environ=None, timeout=API_TIMEOUT_S):
+    """GET /api/self as a dict; raises OSError / ValueError with a plain message when it cannot."""
+    environ = os.environ if environ is None else environ
+    sock = environ.get("HK_SOCKET") or DEFAULT_SOCKET
+    token_file = environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
+    with open(token_file, encoding="utf-8") as f:
+        token = f.read().strip()
+    conn = _UnixConnection(sock, timeout)
+    try:
+        conn.request("GET", "/api/self", headers={"Authorization": "Bearer " + token})
+        r = conn.getresponse()
+        body = r.read()
+    finally:
+        conn.close()
+    if r.status != 200:
+        raise ValueError("/api/self answered %d" % r.status)
+    data = json.loads(body.decode("utf-8", "replace"))
+    if not isinstance(data, dict):
+        raise ValueError("/api/self did not answer with an object")
+    return data
+
+
+# -- judging ---------------------------------------------------------------------------------------------------
+
+def num(value, default=0):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
+
+
+def judge_self(data):
+    """Findings from the /api/self answer: tools that fail, run long or cost a lot, broken tools, the daemon's own
+    memory and database, and push health."""
+    out = []
+    for t in data.get("tools") or []:
+        tool, host = cell(t.get("tool"), 40), cell(t.get("host"), 40)
+        at = "%s@%s" % (tool, host)
+        runs, failed = num(t.get("runs_1h")), num(t.get("failures_1h"))
+        # the store's failures already include timeouts, and unreachable runs are not in them
+        if failed >= FAILING_RUNS:
+            out.append(Finding("warn", "tool:" + at, "%s on %s keeps failing (%d of %d runs)" % (tool, host, failed, runs)))
+        timeout, mean = t.get("timeout_s"), t.get("mean_wall_s")
+        if num(timeout) > 0 and num(mean, None) is not None and mean >= SLOW_FRACTION * timeout:
+            out.append(Finding("warn", "slow:" + at, "%s on %s takes %.1f s on average, over half its %g s timeout"
+                               % (tool, host, mean, timeout)))
+        rss, cpu = num(t.get("max_rss_kb")), num(t.get("cpu_s_1h"))
+        if rss >= HEAVY_RSS_KB or cpu >= HEAVY_CPU_S:
+            why = "%d MiB of memory" % (rss // 1024) if rss >= HEAVY_RSS_KB else "%.0f CPU s in the last hour" % cpu
+            out.append(Finding("warn", "heavy:" + at, "%s on %s is heavy: %s" % (tool, host, why)))
+    for b in data.get("broken_tools") or []:
+        name = cell(b.get("name"), 40)
+        out.append(Finding("warn", "broken:" + name, "tool %s is broken: %s" % (name, cell(b.get("error") or "no reason given", 120))))
+    if num(data.get("rss_kb")) >= RSS_WARN_KB:
+        out.append(Finding("warn", "rss", "housekeepd uses %d MiB of memory" % (data["rss_kb"] // 1024)))
+    if num(data.get("db_bytes")) >= DB_WARN_BYTES:
+        out.append(Finding("warn", "db", "the history database is %.1f GiB" % (data["db_bytes"] / 1024.0 ** 3)))
+    p = data.get("pushes") or {}
+    failed, refused = num(p.get("failed_24h")), num(p.get("refused_24h"))
+    if failed or refused:
+        parts = ["%d failed" % failed] if failed else []
+        parts += ["%d refused" % refused] if refused else []
+        out.append(Finding("warn", "push-failed", "pushes in the last 24 h: " + ", ".join(parts)))
+    if num(p.get("sent_today")) >= PUSH_CAP_WARN:
+        out.append(Finding("warn", "push-cap", "%d pushes sent today, near the daily cap of %d"
+                           % (p["sent_today"], num(p.get("daily_cap"), 100))))
+    if p.get("ntfy_url_set") is False:
+        out.append(Finding("note", "ntfy-off", "no ntfy URL is set, so nothing can be pushed to the phone"))
+    return out
+
+
+def summary(data):
+    tools = data.get("tools") or []
+    names = {t.get("tool") for t in tools}
+    runs = sum(num(t.get("runs_1h")) for t in tools)
+    cpu_min = sum(num(t.get("cpu_s_1h")) for t in tools) / 60.0
+    db = num(data.get("db_bytes"))
+    db_text = "%.0f MB" % (db / 1e6) if db < 1e9 else "%.1f GB" % (db / 1e9)
+    return "%d tools · %d runs/h · %.1f CPU s/min · RSS %.0f MiB · DB %s" % (
+        len(names), runs, cpu_min, num(data.get("rss_kb")) / 1024.0, db_text)
+
+
+def detail_table(data):
+    rows = ["| Tool | Host | Runs | Failed | Timed out | Unreachable | Mean s | Max s | Timeout s | CPU s | Max RSS MiB | Last problem |",
+            "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"]
+    for t in data.get("tools") or []:
+        rss = num(t.get("max_rss_kb"))
+        rows.append("| %s | %s | %d | %d | %d | %d | %.1f | %.1f | %s | %.1f | %.0f | %s |" % (
+            cell(t.get("tool"), 40), cell(t.get("host"), 40), num(t.get("runs_1h")), num(t.get("failures_1h")),
+            num(t.get("timeouts_1h")), num(t.get("unreachable_1h")), num(t.get("mean_wall_s")), num(t.get("max_wall_s")),
+            "%g" % t["timeout_s"] if num(t.get("timeout_s"), None) is not None else "-", num(t.get("cpu_s_1h")), rss / 1024.0,
+            cell(t.get("last_reason") or "", 60)))
+    return "\n".join(rows)
+
+
+def metrics(data):
+    tools = data.get("tools") or []
+    p = data.get("pushes") or {}
+    return [("rss_mb", num(data.get("rss_kb")) / 1024.0), ("cpu_s", num(data.get("cpu_s"))),
+            ("db_mb", num(data.get("db_bytes")) / 1e6), ("runs_1h", sum(num(t.get("runs_1h")) for t in tools)),
+            ("failures_1h", sum(num(t.get("failures_1h")) for t in tools)), ("pushes_24h", num(p.get("sent_24h")))]
+
+
+# -- main ------------------------------------------------------------------------------------------------------
+
+def main(argv=None, environ=None, out=None):
+    try:
+        data = fetch_self(environ)
+    except (OSError, ValueError) as e:
+        sys.stderr.write("cannot read /api/self: %s\n" % e)
+        return 1
+    report = Report()
+    report.md(summary(data))
+    if hktool.detail(argv or []):
+        report.md(detail_table(data))
+    for f in judge_self(data):
+        report.status(f.level, f.text, f.key)
+    for name, value in metrics(data):
+        report.metric(name, round(value, 3))
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

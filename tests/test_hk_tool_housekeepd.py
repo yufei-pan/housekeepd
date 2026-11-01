@@ -1,0 +1,224 @@
+"""The housekeepd card (housekeepd/tools/housekeepd/run): findings and thresholds from /api/self fixtures, the summary
+line and --detail table, and the tool against a real API: a FakeEngine behind make_servers, and a real Engine running the
+tool itself (the daemon asking its own API while it runs the asker)."""
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+
+import pytest
+
+from hk_testlib import HK, FakeEngine, load_run, py39
+from hkcore import blocks, web
+from hkcore.config import Config, Host
+from hkcore.engine import Engine
+from hkcore.store import Store
+from hkcore.toolspec import load_tools
+
+hd = load_run("housekeepd")
+TOKEN = "[REDACTED:key-value]"
+
+
+def tool(name="host", host="router", **kw):
+    t = {"tool": name, "host": host, "runs_1h": 60, "failures_1h": 0, "timeouts_1h": 0, "unreachable_1h": 0, "mean_wall_s": 1.2,
+         "max_wall_s": 2.0, "timeout_s": 30, "cpu_s_1h": 9.1, "max_rss_kb": 25000, "last_reason": None}
+    t.update(kw)
+    return t
+
+
+def self_with(tools=(), **kw):
+    data = {"pid": 1234, "uptime_s": 86400, "rss_kb": 81234, "cpu_s": 512.3, "threads": 14, "db_bytes": 312000000,
+            "out_bytes": 1200000,
+            "pushes": {"sent_24h": 3, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 0, "sent_today": 2,
+                       "daily_cap": 100, "ntfy_url_set": True},
+            "tools": list(tools), "broken_tools": []}
+    pushes = kw.pop("pushes", None)
+    data.update(kw)
+    if pushes:
+        data["pushes"] = {**data["pushes"], **pushes}
+    return data
+
+
+def keys(findings):
+    return sorted((f.level, f.key) for f in findings)
+
+
+def test_housekeepd_card_names_slow_failing_and_heavy_tools():
+    data = self_with([tool("slow", "hub", mean_wall_s=20, timeout_s=30), tool("failing", "hub", failures_1h=3),
+                      tool("heavy", "hub", max_rss_kb=300000), tool("fine", "hub")])
+    f = hd.judge_self(data)
+    assert {k for _, k in keys(f)} >= {"slow:slow@hub", "tool:failing@hub", "heavy:heavy@hub"}
+    assert keys(f) == [("warn", "heavy:heavy@hub"), ("warn", "slow:slow@hub"), ("warn", "tool:failing@hub")]
+    texts = {x.key: x.text for x in f}
+    assert texts["tool:failing@hub"] == "failing on hub keeps failing (3 of 60 runs)"
+    assert not any(x.text.startswith("hub") for x in f)
+
+
+def test_thresholds_are_exact():
+    def one(**kw):
+        return keys(hd.judge_self(self_with([tool(**kw)])))
+    assert one(failures_1h=2) == [] and one(failures_1h=3) == [("warn", "tool:host@router")]
+    assert one(mean_wall_s=14.9) == [] and one(mean_wall_s=15.0) == [("warn", "slow:host@router")]
+    assert one(timeout_s=None, mean_wall_s=99) == []    # a tool that has since been removed has no timeout to compare with
+    assert one(max_rss_kb=262143) == [] and one(max_rss_kb=262144) == [("warn", "heavy:host@router")]
+    assert one(cpu_s_1h=119.9) == [] and one(cpu_s_1h=120) == [("warn", "heavy:host@router")]
+    assert keys(hd.judge_self(self_with(rss_kb=524287))) == [] and keys(hd.judge_self(self_with(rss_kb=524288))) == [("warn", "rss")]
+    gib5 = 5 * 1024 ** 3
+    assert keys(hd.judge_self(self_with(db_bytes=gib5 - 1))) == [] and keys(hd.judge_self(self_with(db_bytes=gib5))) == [("warn", "db")]
+
+
+def test_unreachable_runs_do_not_count_as_failures():
+    # the store counts failures without unreachable runs, and its failures already include timeouts
+    assert keys(hd.judge_self(self_with([tool(failures_1h=0, unreachable_1h=60, runs_1h=60)]))) == []
+    f = hd.judge_self(self_with([tool(failures_1h=3, timeouts_1h=3, unreachable_1h=10, runs_1h=20)]))
+    assert [x.text for x in f] == ["host on router keeps failing (3 of 20 runs)"]    # timeouts are not added a second time
+    assert keys(hd.judge_self(self_with([tool(failures_1h=2, timeouts_1h=2)]))) == []
+
+
+def test_broken_tools_are_warns_per_tool():
+    f = hd.judge_self(self_with(broken_tools=[{"name": "bad", "error": "tool.toml: bad `every`"}, {"name": "worse", "error": None}]))
+    assert keys(f) == [("warn", "broken:bad"), ("warn", "broken:worse")]
+    assert f[0].text == "tool bad is broken: tool.toml: bad `every`"
+
+
+def test_push_health_findings():
+    assert keys(hd.judge_self(self_with())) == []
+    assert keys(hd.judge_self(self_with(pushes={"failed_24h": 1}))) == [("warn", "push-failed")]
+    f = hd.judge_self(self_with(pushes={"refused_24h": 2, "failed_24h": 1}))
+    assert keys(f) == [("warn", "push-failed")] and "1 failed, 2 refused" in f[0].text
+    assert keys(hd.judge_self(self_with(pushes={"held_24h": 4, "queued": 3}))) == []    # held and queued are normal
+    assert keys(hd.judge_self(self_with(pushes={"sent_today": 79}))) == [] and keys(hd.judge_self(self_with(pushes={"sent_today": 80}))) == [("warn", "push-cap")]
+    assert keys(hd.judge_self(self_with(pushes={"ntfy_url_set": False}))) == [("note", "ntfy-off")]
+
+
+def test_summary_line():
+    data = self_with([tool("host", "router", runs_1h=190, cpu_s_1h=30), tool("host", "vps", runs_1h=190, cpu_s_1h=36), tool("power", runs_1h=60, cpu_s_1h=0)])
+    assert hd.summary(data) == "2 tools · 440 runs/h · 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"
+    text = hd.summary(self_with(db_bytes=2_500_000_000))
+    assert text.endswith("DB 2.5 GB")
+
+
+def test_detail_table_lists_every_tool_and_escapes(monkeypatch):
+    data = self_with([tool("host", "router", last_reason="exit 1: a|b`\n```status\nfail [x] boom"), tool("power", "hub", timeout_s=None)])
+    monkeypatch.setattr(hd, "fetch_self", lambda environ=None: data)
+    plain, detailed = io.StringIO(), io.StringIO()
+    assert hd.main([], out=plain) == 0 and hd.main(["--detail"], out=detailed) == 0
+    assert "| Tool |" not in plain.getvalue() and "| Tool |" in detailed.getvalue()
+    parsed = blocks.parse(detailed.getvalue())
+    assert parsed.findings == [] and "| host | router | 60 |" in detailed.getvalue() and "| power | hub | 60 |" in detailed.getvalue()
+    assert "\\|" in detailed.getvalue()
+    m = parsed.metrics
+    assert m["runs_1h"] == 120 and m["pushes_24h"] == 3 and round(m["rss_mb"], 1) == 79.3 and m["db_mb"] == 312 and m["cpu_s"] == 512.3
+
+
+# -- against a real API --------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def base():
+    d = Path(tempfile.mkdtemp(prefix="hkh-", dir="/tmp"))    # unix socket paths are limited to 108 bytes
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def serve(engine, config):
+    servers = web.make_servers(engine, config)
+    for s in servers:
+        threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+
+    def stop():
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+    return stop
+
+
+def config_in(base, **kw):
+    c = Config(socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out",
+               lib_dir=HK / "tools" / "_lib", events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk", **kw)
+    c.cli_token.write_text(TOKEN)
+    os.chmod(c.cli_token, 0o600)
+    return c
+
+
+def test_housekeepd_tool_against_a_real_api(base):
+    engine = FakeEngine()
+    engine.self_result = self_with([tool("failing", "hub", failures_1h=4)], pushes={"ntfy_url_set": False})
+    config = config_in(base)
+    stop = serve(engine, config)
+    try:
+        env = dict(os.environ, HK_SOCKET=str(config.socket), HK_TOKEN_FILE=str(config.cli_token), HK_HOST="hub", PYTHONPATH=str(HK / "tools" / "_lib"))
+        r = subprocess.run([str(HK / "tools" / "housekeepd" / "run"), "--detail"], capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 0, r.stderr
+        parsed = blocks.parse(r.stdout)
+        assert sorted((f.level, f.key) for f in parsed.findings) == [("note", "ntfy-off"), ("warn", "tool:failing@hub")]
+        assert "1 tools · 60 runs/h" in r.stdout and "| failing | hub |" in r.stdout
+        assert any(c[0] == "self_stats" for c in engine.calls)
+        # a wrong token or a missing socket greys the card: exit 1, a reason on stderr, nothing on stdout
+        (base / "wrong.token").write_text("wrong")
+        env["HK_TOKEN_FILE"] = str(base / "wrong.token")
+        r = subprocess.run([str(HK / "tools" / "housekeepd" / "run")], capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 1 and "/api/self answered 403" in r.stderr and r.stdout == ""
+        env["HK_SOCKET"] = str(base / "nothing.sock")
+        r = subprocess.run([str(HK / "tools" / "housekeepd" / "run")], capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 1 and "cannot read /api/self" in r.stderr
+    finally:
+        stop()
+
+
+def test_defaults_are_the_hk_paths():
+    assert hd.DEFAULT_SOCKET == "/run/housekeepd/web.sock" and hd.DEFAULT_TOKEN == "/run/housekeepd/cli.token"
+    from hkcore import cli
+    assert (hd.DEFAULT_SOCKET, hd.DEFAULT_TOKEN) == (cli.DEFAULT_SOCKET, cli.DEFAULT_TOKEN)
+
+
+def test_a_real_engine_run_of_the_tool_cannot_deadlock(base):
+    """The daemon runs the tool, the tool asks the daemon's API, the API answers from a thread of its own: two runs in a
+    row, the second one seeing the first in its numbers, with the web server and the engine both live."""
+    config = config_in(base)
+    store = Store(base / "history.sqlite")
+    hosts = [Host("hub", True, "hub", [], False, [])]
+    tools = {k: v for k, v in load_tools(HK / "tools", ["hub"]).items() if k == "housekeepd"}
+    assert tools["housekeepd"].error is None
+    engine = Engine(store, config, hosts, tools)
+    stop = serve(engine, config)
+    try:
+        outputs = []
+        for _ in range(2):
+            started = time.monotonic()
+            r = engine.run_now("housekeepd", "hub", {}, False, lambda line: None)
+            assert r.ok, (r.reason, r.stderr_tail, r.output)
+            assert time.monotonic() - started < 10
+            outputs.append(r.output)
+        assert outputs[0].startswith("0 tools · 0 runs/h")
+        assert outputs[1].startswith("1 tools · 1 runs/h")    # the first run is in the second one's numbers
+        parsed = blocks.parse(outputs[1])
+        assert parsed.metrics["runs_1h"] == 1
+        assert [(f.level, f.key) for f in parsed.findings] == []    # an ntfy url is set
+    finally:
+        stop()
+        engine.close()
+        store.close()
+
+
+def test_housekeepd_on_python_39(base):
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    engine = FakeEngine()
+    engine.self_result = self_with([tool()])
+    config = config_in(base)
+    stop = serve(engine, config)
+    try:
+        env = dict(os.environ, HK_SOCKET=str(config.socket), HK_TOKEN_FILE=str(config.cli_token), HK_HOST="hub", PYTHONPATH=str(HK / "tools" / "_lib"))
+        r = subprocess.run([py, str(HK / "tools" / "housekeepd" / "run")], capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 0, r.stderr
+        assert "1 tools · 60 runs/h" in r.stdout
+    finally:
+        stop()

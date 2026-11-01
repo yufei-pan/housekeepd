@@ -190,6 +190,13 @@ class Engine:
                 self._rerun.discard(key)
                 self.next_due[key] = 0 if rerun else self.clock() + tool.every
 
+    def _tool_env(self, host):
+        """The environment for a run: a local tool also learns where this daemon's API socket and CLI token are
+        (the configured paths, so the housekeepd card can read /api/self the way `hk` does)."""
+        if not host.local:
+            return self.env
+        return {**self.env, "HK_SOCKET": str(self.config.socket), "HK_TOKEN_FILE": str(self.config.cli_token)}
+
     def _run(self, tool, host, args, detail, on_output, scheduled):
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
         out_dir = Path(self.config.out_dir) / str(run_id) if host.local else None
@@ -197,8 +204,8 @@ class Engine:
         try:
             if out_dir is not None:
                 out_dir.mkdir(parents=True, exist_ok=True)
-            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir, env=self.env,
-                            on_output=on_output)
+            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir,
+                            env=self._tool_env(host), on_output=on_output)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
