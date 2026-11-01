@@ -47,7 +47,7 @@ def serve(engine, base):
                     page_url=PAGE)
     token = "cli-secret-123"
     config.cli_token.write_text(token)
-    servers = web.make_servers(engine, config, own_addresses=web.OwnAddresses(lambda: OWN))
+    servers = web.make_servers(engine, config)
     for s in servers:
         threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
@@ -541,13 +541,15 @@ def test_page_origin_with_its_default_port(srv):
     ("100.64.0.9, 127.0.0.1", 403),
     ("not-an-address", 403),
 ])
-def test_identity_from_this_host_itself_is_refused(srv, xff, code):
+def test_identity_from_this_host_itself_is_refused(srv, monkeypatch, xff, code):
+    monkeypatch.setattr(web, "_bindable", lambda ip: str(ip) in OWN)    # stands in for "this host's address"
     headers = {"Tailscale-User-Login": OWNER, **({"X-Forwarded-For": xff} if xff is not None else {})}
     assert status_of(srv, "GET", "/api/status", headers) == code
     assert status_of(srv, "GET", "/api/status", {**user(srv), **({"X-Forwarded-For": xff} if xff else {})}) == 200
 
 
-def test_two_forwarded_for_headers_use_the_last_entry(srv):
+def test_two_forwarded_for_headers_use_the_last_entry(srv, monkeypatch):
+    monkeypatch.setattr(web, "_bindable", lambda ip: False)
     conn = UnixHTTPConnection(srv.sock)
     try:
         conn.putrequest("GET", "/api/status")
@@ -560,26 +562,45 @@ def test_two_forwarded_for_headers_use_the_last_entry(srv):
         conn.close()
 
 
-def test_own_addresses_probe_failure_refuses_loopback_only(capfd):
-    def broken():
-        raise OSError("no ip")
-    own = web.OwnAddresses(broken)
-    own.refresh()
-    own.refresh()
-    assert own.is_own("127.0.0.1") and own.is_own("::1") and not own.is_own("100.64.0.5")
-    assert capfd.readouterr().err.count("no ip") == 1    # logged once
-    good = iter([{"100.64.0.5"}, {"100.64.0.6"}])
-    own = web.OwnAddresses(lambda: next(good))
-    assert own.is_own("100.64.0.5")
-    own.refresh()
-    assert own.is_own("100.64.0.6") and not own.is_own("100.64.0.5")
+def local_address():
+    """A non-loopback address of this host (the source of a route out), or None."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        try:
+            u.connect(("192.0.2.1", 9))    # TEST-NET-1: a route lookup only, nothing is sent
+        except OSError:
+            return None
+        address = u.getsockname()[0]
+    return None if address.startswith("127.") else address
 
 
-def test_ip_addresses_reads_this_hosts_addresses():
-    if not shutil.which("ip"):
-        pytest.skip("no iproute2")
-    found = web.ip_addresses()
-    assert "127.0.0.1" in found and all(isinstance(a, str) for a in found)
+def nonlocal_bind():
+    try:
+        return Path("/proc/sys/net/ipv4/ip_nonlocal_bind").read_text().strip() != "0"
+    except OSError:
+        return False
+
+
+def test_own_address_is_whatever_binds_here():
+    if nonlocal_bind():
+        pytest.skip("ip_nonlocal_bind is on: every address binds (identity is then refused for all)")
+    for own in ("127.0.0.1", "127.9.9.9", "::1", "[::1]", "::ffff:127.0.0.1", "0.0.0.0", "not-an-address", ""):
+        assert web.is_own_address(own), own
+    for other in ("100.64.0.9", "203.0.113.8", "fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]", "::ffff:203.0.113.8"):
+        assert not web.is_own_address(other), other
+    address = local_address()
+    if address:
+        assert web.is_own_address(address) and web.is_own_address("::ffff:" + address)
+
+
+def test_identity_through_serve_uses_the_real_check(srv):
+    if nonlocal_bind():
+        pytest.skip("ip_nonlocal_bind is on")
+    get = lambda xff: status_of(srv, "GET", "/api/status", {"Tailscale-User-Login": OWNER, "X-Forwarded-For": xff})
+    assert get("127.0.0.1") == 403 and get("::1") == 403
+    assert get("100.64.0.9") == 200    # a tailnet peer: not an address of this host
+    address = local_address()
+    if address:
+        assert get(address) == 403 and get("100.64.0.9, " + address) == 403
 
 
 def test_quiet_successful_health_and_status_polls(srv, capfd):
@@ -659,3 +680,69 @@ def wait_until(check, timeout=5):
             return False
         time.sleep(0.02)
     return True
+
+
+@pytest.mark.parametrize("path", ["unix", "tcp"])
+def test_unicode_digits_in_content_length_are_400(srv, path, capfd):
+    request = b"GET /api/health HTTP/1.1\r\nHost: x\r\nContent-Length: \xb2\r\n\r\n"
+    if path == "unix":
+        got, closed = raw_exchange(srv.sock, request)
+    else:
+        with socket.create_connection(srv.tcp, timeout=3) as c:
+            c.sendall(request)
+            got, closed = b"", True
+            while chunk := c.recv(65536):
+                got += chunk
+    assert closed and got.startswith(b"HTTP/1.1 400") and got.count(b"HTTP/1.1 ") == 1
+    assert "Traceback" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("line", [b"Content-Length : %d\r\n", b"Junk\r\nContent-Length: %d\r\n",
+                                  b"X-Folded: a\r\n  b\r\n\x00Content-Length: %d\r\n",
+                                  b": empty name\r\nContent-Length: %d\r\n"])
+def test_malformed_header_lines_are_400_and_closed(srv, line):
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    request = b"GET /api/health HTTP/1.1\r\nHost: x\r\n" + line % len(SMUGGLED) + b"\r\n" + SMUGGLED
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.startswith(b"HTTP/1.1 400") and got.count(b"HTTP/1.1 ") == 1
+    assert srv.engine.calls == []
+
+
+def test_a_live_socket_with_a_full_queue_is_in_use():
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    clients = []
+    try:
+        path = base / "busy.sock"
+        busy = socket.socket(socket.AF_UNIX)
+        busy.bind(str(path))
+        busy.listen(0)    # never accepts: the queue fills
+        for _ in range(64):
+            c = socket.socket(socket.AF_UNIX)
+            c.setblocking(False)
+            clients.append(c)
+            try:
+                c.connect(str(path))
+            except BlockingIOError:
+                break
+        else:
+            pytest.fail("the accept queue never filled")
+        assert web.socket_in_use(path)
+        busy.close()
+        assert not web.socket_in_use(path)    # a dead socket file
+        assert not web.socket_in_use(base / "missing.sock")
+    finally:
+        for c in clients:
+            c.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def test_a_client_gone_before_the_answer_is_one_log_line(srv, capfd):
+    ours, theirs = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+    theirs.sendall(b"POST /api/events HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n"
+                   b"Content-Length: 2000000\r\n\r\n" + b"x" * 1000)
+    theirs.close()    # gone: the 401 cannot be written
+    with ours:
+        web._Handler(ours, "", srv.servers[0])
+    err = capfd.readouterr().err
+    assert "Traceback" not in err and err.count("connection lost") == 1, err
+    assert srv.engine.calls == []

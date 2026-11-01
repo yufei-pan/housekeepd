@@ -13,6 +13,8 @@ other than page_url's, or `Sec-Fetch-Site` cross-site/same-site): a web page the
 send that without a CORS preflight, which is never answered. A request body is always read in full or the
 connection closes, so its bytes are never taken for a next request."""
 import datetime
+import email.errors
+import errno
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
@@ -25,7 +27,6 @@ import re
 import socket
 import socketserver
 import stat
-import subprocess
 import sys
 import threading
 import time
@@ -51,6 +52,8 @@ _STATIC = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|svg|png|ico)")
 _OUT = re.compile(r"/out/(\d+)/([^/]+)")
 _OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(svg|png|ico|jpg|webp)")    # images only: a tool's file is never a script
 _SURROGATE = re.compile("[\ud800-\udfff]")
+_LINE_DEFECTS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.FirstHeaderLineIsContinuationDefect,
+                 email.errors.InvalidHeaderDefect)    # not the MIME-body ones a multipart Content-Type gives
 
 
 class _Reply(Exception):
@@ -89,49 +92,30 @@ def _origin(url):
     return scheme, u.hostname.lower(), port or _DEFAULT_PORTS[scheme]
 
 
-def ip_addresses():
-    """This host's addresses, from `ip -j addr` (iproute2)."""
-    out = subprocess.run(["ip", "-j", "addr"], capture_output=True, text=True, timeout=10, check=True).stdout
-    return {a["local"] for link in json.loads(out) for a in link.get("addr_info", []) if a.get("local")}
-
-
 def _ip(text):
     ip = ipaddress.ip_address(text.strip().strip("[]").split("%")[0])
     return ip.ipv4_mapped or ip if ip.version == 6 else ip
 
 
-class OwnAddresses:
-    """This host's own addresses (refreshed by the daemon every hour). When the probe fails the last known
-    set stays (none at first), so loopback is always refused; the failure is logged once."""
-
-    def __init__(self, probe=ip_addresses):
-        self.probe = probe
-        self._addresses = frozenset()
-        self._logged = False
-        self.refresh()
-
-    def refresh(self):
+def _bindable(ip):
+    """True when `ip` can be bound here, i.e. it is one of this host's addresses right now. Only
+    EADDRNOTAVAIL means it is not: any other failure counts as ours (fails closed)."""
+    with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as s:
         try:
-            found = set()
-            for a in self.probe():
-                try:
-                    found.add(_ip(a))
-                except ValueError:
-                    pass
-            self._addresses = frozenset(found)
-        except Exception as e:
-            if not self._logged:
-                sys.stderr.write("housekeepd: web: cannot list this host's addresses (%s); refusing the "
-                                 "identity of loopback requests only\n" % e)
-                self._logged = True
+            s.bind((str(ip), 0))
+        except OSError as e:
+            return e.errno != errno.EADDRNOTAVAIL
+    return True
 
-    def is_own(self, text):
-        """True for loopback, one of this host's addresses, or text that is no address at all."""
-        try:
-            ip = _ip(text)
-        except ValueError:
-            return True
-        return ip.is_loopback or ip in self._addresses
+
+def is_own_address(text):
+    """True for loopback, an address of this host (checked at the moment of asking, so a tailnet address
+    that appeared after boot counts), or text that is no address at all."""
+    try:
+        ip = _ip(text)
+    except ValueError:
+        return True
+    return ip.is_loopback or _bindable(ip)
 
 
 def _done(r):
@@ -190,6 +174,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _json(self, status, value):
         self._send(status, "application/json", json.dumps(value).encode())
 
+    def handle_one_request(self):
+        try:
+            super().handle_one_request()
+        except OSError as e:    # the client went away before the answer was written
+            self.close_connection = True
+            sys.stderr.write("housekeepd: web %s: connection lost: %s\n" % (self.address_string(), e))
+
     def do_GET(self):
         self._handle("GET")
 
@@ -210,7 +201,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._drain()    # so the client gets to read the answer instead of a broken pipe
             self._json(r.status, {"error": r.error})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
-            self.close_connection = True    # the client went away
+            raise    # the client went away: handle_one_request logs one line
         except Exception as e:
             self.close_connection = True
             sys.stderr.write("housekeepd: web %s: %s\n%s" % (self.requestline.translate(self._control_char_table), e,
@@ -248,7 +239,7 @@ class _Handler(BaseHTTPRequestHandler):
         forwarded = ",".join(self.headers.get_all("X-Forwarded-For") or [])
         if not forwarded.strip():
             return False
-        return self.server.own_addresses.is_own(forwarded.split(",")[-1])
+        return is_own_address(forwarded.split(",")[-1])
 
     def _post_guard(self):
         """POSTs from another web origin are refused, and every POST must be JSON (see the module text)."""
@@ -270,6 +261,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _framing(self):
         """How the request body is framed (RFC 9112 section 6): chunked, a Content-Length, or none. Anything
         two parties could read differently (both headers, two lengths, another coding) is 400 and closes."""
+        if any(isinstance(d, _LINE_DEFECTS) for d in self.headers.defects):
+            raise _Reply(400, "malformed header line")    # http.client drops every header after it, lengths too
         te = self.headers.get_all("Transfer-Encoding") or []
         cl = self.headers.get_all("Content-Length") or []
         if (te and cl) or len(cl) > 1:
@@ -279,7 +272,7 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, "unsupported Transfer-Encoding")
             self._chunked = True
         elif cl:
-            if not cl[0].strip().isdigit():
+            if not (cl[0].strip().isascii() and cl[0].strip().isdigit()):
                 raise _Reply(400, "bad Content-Length")
             self._length = int(cl[0])
 
@@ -595,18 +588,16 @@ def socket_in_use(path):
         s.settimeout(2)
         try:
             s.connect(str(path))
-            return True
-        except TimeoutError:
-            return True    # alive, only busy
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False    # nothing there, or a dead socket file
         except OSError:
-            return False
+            return True    # alive but busy (a full accept queue is EAGAIN or a timeout), or not ours to judge
+        return True
 
 
-def make_servers(engine, config, *, clock=time.time, own_addresses=None):
+def make_servers(engine, config, *, clock=time.time):
     """The unix-socket server on config.socket and, when config.events_listen is set, the loopback
-    listener (health and events only). Not started: the caller runs serve_forever on each. Both share
-    `own_addresses` (an OwnAddresses, probed now when not given), as `.own_addresses`."""
-    own = own_addresses if own_addresses is not None else OwnAddresses()
+    listener (health and events only). Not started: the caller runs serve_forever on each."""
     servers = [_UnixServer(config.socket, engine, config, clock)]
     if config.events_listen:
         try:
@@ -614,6 +605,4 @@ def make_servers(engine, config, *, clock=time.time, own_addresses=None):
         except BaseException:
             servers[0].server_close()
             raise
-    for s in servers:
-        s.own_addresses = own
     return servers

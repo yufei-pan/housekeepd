@@ -199,8 +199,7 @@ def main(argv=None):
     loops = [every("pump", 15, notifier.pump, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now)), stop),
              every("thin", 3600, store.thin, stop),
-             every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop),
-             every("addresses", 3600, lambda now: servers[0].own_addresses.refresh(), stop)]
+             every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
     log("started: %d tools (%d broken), %d hosts, socket %s%s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
         ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else ""))
