@@ -1,6 +1,7 @@
 """bin/housekeepd as a subprocess: a temp config, tiny local tools, a FakeNtfy, the events listener on a free
 loopback port. No real host, nothing leaves this machine."""
 import contextlib
+import datetime
 import http.client
 import json
 import os
@@ -44,11 +45,13 @@ class Daemon:
         (tools / "_lib").mkdir(parents=True)
         shutil.copy(HK / "tools" / "_lib" / "hktool.py", tools / "_lib" / "hktool.py")
         (base / "hosts.toml").write_text("[hub]\nlocal = true\n")
+        # the digest is pinned 12 hours from now, so no test depends on the time of day (a test that needs it sets it)
+        digest_at = (datetime.datetime.now() + datetime.timedelta(hours=12)).strftime("%H:%M")
         (base / "hk.toml").write_text(
             'user_login = "owner@example.com"\nntfy_url = "%s"\nevents_listen = "127.0.0.1:%d"\n'
-            'page_url = "https://page/"\n[tokens]\nvps-firewatcher = "t-vps"\n'
+            'digest_at = "%s"\npage_url = "https://page/"\n[tokens]\nvps-firewatcher = "t-vps"\n'
             '[paths]\nsocket = "%s"\ncli_token = "%s"\ndb = "%s"\nout = "%s"\ntools = "%s"\nhosts = "%s"\nweb = "%s"\n'
-            % (ntfy_url, self.port, self.sock, self.token_file, base / "db" / "h.sqlite", base / "out", tools,
+            % (ntfy_url, self.port, digest_at, self.sock, self.token_file, base / "db" / "h.sqlite", base / "out", tools,
                base / "hosts.toml", base / "web"))
         self.tools = tools
         self.proc = None
