@@ -108,9 +108,13 @@ def _zone(value):
         return ""    # empty means the system's zone
     try:
         zoneinfo.ZoneInfo(name)
+        return name
     except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
-        raise ValueError("unknown time zone %r" % name)
-    return name
+        pass
+    for known in zoneinfo.available_timezones():
+        if known.lower() == name.lower():
+            return known
+    raise ValueError("unknown time zone %r" % name)
 
 
 def _time(value):
@@ -124,17 +128,19 @@ def _time(value):
 
 
 def _listen(value):
-    if isinstance(value, bool) or (isinstance(value, str) and value.strip().lower() in _BOOL):
-        if not parse_bool(value):
-            return None
-        return ("127.0.0.1", 8446)
-    if isinstance(value, str) and not value.strip():
+    expected = 'expected "host:port" (or "" / false to turn it off), got %r' % (value,)
+    if not isinstance(value, (str, int)):
+        raise ValueError(expected)
+    text = str(value).strip()
+    if not text:
         return None
-    if isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit()):
-        value = ":%d" % int(value)
-    host, sep, port = str(value).strip().rpartition(":") if isinstance(value, str) else ("", "", "")
-    if not sep or not port.isdigit() or int(port) > 65535:
-        raise ValueError('expected "host:port" (or "" / false to turn it off), got %r' % (value,))
+    if text.lower() in _BOOL:    # true/false/on/off/yes/no and 1/0, whether a string or an integer
+        return ("127.0.0.1", 8446) if _BOOL[text.lower()] else None
+    if text.isdigit():
+        text = ":" + text
+    host, sep, port = text.rpartition(":")
+    if not sep or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError(expected)
     return (host or "127.0.0.1", int(port))
 
 

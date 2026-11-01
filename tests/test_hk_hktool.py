@@ -164,9 +164,6 @@ def test_run_cmd_timeout_kills_the_children_too(tmp_path):
     while alive(pid) and time.time() < deadline:
         time.sleep(0.05)
     assert not alive(pid)
-    # a background child holding the pipe open is also cleaned up
-    t0 = time.time()
-    assert run_cmd(["sh", "-c", "sleep 30 &"], timeout=0.5)[0] in (0, 124) and time.time() - t0 < 5
 
 
 def procs_running(needle):
@@ -235,11 +232,26 @@ def test_fmt_age_floors_hours_like_days():
 
 
 def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe():
-    unique = "296.%d" % os.getpid()
+    unique = "441.%d" % os.getpid()
     t0 = time.time()
     try:
-        rc, out, err = run_cmd(["sh", "-c", "(setsid sleep %s &); sleep 30" % unique], timeout=0.5)
+        rc, out, err = run_cmd(["sh", "-c", "echo printed-before; (setsid sleep %s &); sleep 30" % unique],
+                               timeout=0.5)
         assert rc == 124 and time.time() - t0 < 8
+        assert "printed-before" in out
+    finally:
+        for pid in procs_running("sleep " + unique):
+            os.kill(pid, signal.SIGKILL)
+
+
+def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe():
+    # a child whose parent already exited is re-parented to init and escapes run_cmd's own kill (the Task 2
+    # wrapper kills the tool's whole process group after the run); run_cmd only guarantees it returns
+    unique = "495.%d" % os.getpid()
+    t0 = time.time()
+    try:
+        assert run_cmd(["sh", "-c", "sleep %s &" % unique], timeout=0.5)[0] == 124
+        assert time.time() - t0 < 6
     finally:
         for pid in procs_running("sleep " + unique):
             os.kill(pid, signal.SIGKILL)

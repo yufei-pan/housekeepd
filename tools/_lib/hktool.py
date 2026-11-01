@@ -102,9 +102,11 @@ class Report:
 
 
 def run_cmd(argv, timeout=10):
-    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout (the child and all its
-    descendants are killed); never raises. The child stays in the tool's own process group, so the
-    runner's kill of the tool reaches it too."""
+    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout; never raises.
+    On timeout the child and the descendants still linked to it are killed; one that detached (its parent
+    exited first) is not found here, and the runner's kill of the tool's process group after the run sweeps
+    it up. The child stays in the tool's own process group so that kill reaches it. Returns within about
+    4 s of the timeout even if a detached process holds the pipes (the output read so far is returned)."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, errors="replace")
@@ -119,20 +121,26 @@ def run_cmd(argv, timeout=10):
         pass
     victims = _family(proc.pid)
     _signal_all(victims, signal.SIGTERM)
-    deadline = time.time() + 2
-    while time.time() < deadline and any(_alive(p) for p in victims):
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and any(_alive(p) for p in victims):
         time.sleep(0.05)
     _signal_all(victims | _family(proc.pid), signal.SIGKILL)
     try:
         out, err = proc.communicate(timeout=2)
-    except subprocess.TimeoutExpired:    # something that escaped still holds the pipes
+    except subprocess.TimeoutExpired as e:    # something that escaped still holds the pipes
+        out, err = _decode(e.output), _decode(e.stderr)
         for pipe in (proc.stdout, proc.stderr):
             try:
                 pipe.close()
             except OSError:
                 pass
-        out, err = "", ""
     return 124, out or "", err or ""
+
+
+def _decode(data):
+    if isinstance(data, bytes):
+        return data.decode("utf-8", "replace")
+    return data or ""
 
 
 def _parents():

@@ -224,6 +224,6 @@ def test_empty_default_is_no_default_except_for_text(tmp_path):
                            'd = { type = "date", default = "" }\n', RUN)
     t = load_tools(tmp_path, HOSTS)["t"]
     assert t.error is None and t.params["n"].default is None and t.params["s"].default == ""
-    with pytest.raises(ArgError, match="n"):
+    with pytest.raises(ArgError, match=r"^n: required"):
         resolve_args(t, {"d": "today"}, date(2026, 11, 1))
     assert resolve_args(t, {"n": "3", "d": "today"}, date(2026, 11, 1))["s"] == ""

@@ -160,3 +160,20 @@ def test_integer_digest_and_numeric_string_port(tmp_path):
     g = write(tmp_path, "hk2.toml", 'digest_at = 25\n')
     with pytest.raises(ValueError, match="digest_at"):
         load_config(g)
+
+
+def test_events_listen_integers_read_like_the_strings(tmp_path):
+    for value, expected in (("0", None), ('"0"', None), ("1", ("127.0.0.1", 8446)), ('"1"', ("127.0.0.1", 8446)),
+                            ("9000", ("127.0.0.1", 9000)), ('"h:9001"', ("h", 9001))):
+        f = write(tmp_path, "hk.toml", "events_listen = %s\n" % value)
+        assert load_config(f).events_listen == expected, value
+    for bad in ('":0"', '"h:0"', "70000", '"h:65536"'):
+        with pytest.raises(ValueError, match="events_listen"):
+            load_config(write(tmp_path, "hk.toml", "events_listen = %s\n" % bad))
+
+
+def test_timezone_is_matched_case_insensitively(tmp_path):
+    f = write(tmp_path, "hk.toml", 'timezone = "europe/berlin"\n')
+    assert load_config(f).timezone == "Europe/Berlin"
+    with pytest.raises(ValueError, match="unknown time zone 'europe/nowhere'"):
+        load_config(write(tmp_path, "hk2.toml", 'timezone = "europe/nowhere"\n'))
