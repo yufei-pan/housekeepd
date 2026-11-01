@@ -9,6 +9,7 @@ RestartSec=5
 RuntimeDirectory=housekeepd
 RuntimeDirectoryMode=0700
 StateDirectory=housekeepd
+StateDirectoryMode=0700
 Environment=HOME=/root
 Nice=5
 # Deliberately no address-family, bind or other sandbox limits: the web layer decides whether an

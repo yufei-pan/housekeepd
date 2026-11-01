@@ -42,7 +42,7 @@ def test_manifest_lists_every_housekeepd_entry_point():
         assert len(r) == 5, r
         path = REPO / r[2]
         assert path.is_dir() if r[1] == "dir" else path.is_file(), r
-    keys = [(r[0], r[3]) for r in manifest_rows() if "quiet.conf" not in r[3]]
+    keys = [(r[0], r[3]) for r in manifest_rows()]
     assert len(keys) == len(set(keys))
     # the old hwstat lines stay until the swap
     assert rows["/usr/local/bin/hwstat"][2] == "hwstat/hwstat"
@@ -94,6 +94,7 @@ def test_unit_file_keys():
     assert s["Restart"] == "always" and s["RestartSec"] == "5"
     assert s["RuntimeDirectory"] == "housekeepd" and s["RuntimeDirectoryMode"] == "0700"
     assert s["StateDirectory"] == "housekeepd"
+    assert s["StateDirectoryMode"] == "0700"    # the history database and run outputs are root's alone (R51)
     assert s["Environment"] == "HOME=/root" and s["Nice"] == "5"
     assert cp["Install"]["WantedBy"] == "multi-user.target"
     assert cp["Unit"]["After"] == "network-online.target tailscaled.service"
