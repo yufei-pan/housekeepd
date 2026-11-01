@@ -136,3 +136,27 @@ def test_tz_that_is_a_path_falls_through_to_localtime(tmp_path, monkeypatch):
     monkeypatch.delenv("TZ")
     monkeypatch.setattr(config_mod, "LOCALTIME", str(tmp_path / "missing"))
     assert load_config(tmp_path / "none.toml").timezone == "UTC"
+
+
+def test_empty_timezone_means_the_system_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    for value in ('""', '"   "'):
+        f = write(tmp_path, "hk.toml", "timezone = %s\n" % value)
+        assert load_config(f).timezone == "Europe/Berlin"
+
+
+def test_unknown_timezone_is_named(tmp_path):
+    f = write(tmp_path, "hk.toml", 'timezone = "Amercia/VPS"\n')
+    with pytest.raises(ValueError, match=r"hk\.toml: timezone: unknown time zone 'Amercia/VPS'"):
+        load_config(f)
+    g = write(tmp_path, "hk2.toml", 'timezone = "America/Los_Angeles"\n')
+    assert load_config(g).timezone == "America/Los_Angeles"
+
+
+def test_integer_digest_and_numeric_string_port(tmp_path):
+    f = write(tmp_path, "hk.toml", 'digest_at = 8\nevents_listen = "9000"\n')
+    c = load_config(f)
+    assert c.digest_at == time(8, 0) and c.events_listen == ("127.0.0.1", 9000)
+    g = write(tmp_path, "hk2.toml", 'digest_at = 25\n')
+    with pytest.raises(ValueError, match="digest_at"):
+        load_config(g)

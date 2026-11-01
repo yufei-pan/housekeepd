@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shlex
 import tomllib
+import zoneinfo
 
 INSTALL_DIR = Path("/usr/local/lib/housekeepd")
 LOCALTIME = "/etc/localtime"
@@ -101,10 +102,22 @@ def _system_timezone():
         return "UTC"
 
 
+def _zone(value):
+    name = str(value).strip()
+    if not name:
+        return ""    # empty means the system's zone
+    try:
+        zoneinfo.ZoneInfo(name)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+        raise ValueError("unknown time zone %r" % name)
+    return name
+
+
 def _time(value):
     if isinstance(value, datetime.time):
         return value.replace(second=0, microsecond=0)
-    m = re.fullmatch(r"(\d{1,2})(?::(\d{2})(?::\d{2})?)?", str(value).strip()) if isinstance(value, str) else None
+    text = str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2})(?::\d{2})?)?", text)
     if m and int(m.group(1)) < 24 and int(m.group(2) or 0) < 60:
         return datetime.time(int(m.group(1)), int(m.group(2) or 0))
     raise ValueError('expected a time like "08:00", got %r' % (value,))
@@ -117,8 +130,8 @@ def _listen(value):
         return ("127.0.0.1", 8446)
     if isinstance(value, str) and not value.strip():
         return None
-    if isinstance(value, int):
-        value = ":%d" % value
+    if isinstance(value, int) or (isinstance(value, str) and value.strip().isdigit()):
+        value = ":%d" % int(value)
     host, sep, port = str(value).strip().rpartition(":") if isinstance(value, str) else ("", "", "")
     if not sep or not port.isdigit() or int(port) > 65535:
         raise ValueError('expected "host:port" (or "" / false to turn it off), got %r' % (value,))
@@ -174,8 +187,9 @@ def load_config(path=None):
         return Path(v)
 
     c = Config(timezone=_system_timezone())
-    for key in ("user_login", "page_url", "zellij_url", "ntfy_url", "timezone"):
+    for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
         get(key, text, lambda v, key=key: setattr(c, key, v))
+    get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
     get("events_listen", _listen, lambda v: setattr(c, "events_listen", v))
     tokens = data.get("tokens", {})

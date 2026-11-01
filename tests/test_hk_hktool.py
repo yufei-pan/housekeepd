@@ -1,11 +1,15 @@
 import io
 import os
+import signal
+import subprocess
+import sys
 import time
 
 import pytest
 
 from hkcore.blocks import Action, parse, segments
 import hktool
+from hk_testlib import HK
 from hktool import Report, fence_for, fmt_age, fmt_bytes, run_cmd
 
 
@@ -163,3 +167,79 @@ def test_run_cmd_timeout_kills_the_children_too(tmp_path):
     # a background child holding the pipe open is also cleaned up
     t0 = time.time()
     assert run_cmd(["sh", "-c", "sleep 30 &"], timeout=0.5)[0] in (0, 124) and time.time() - t0 < 5
+
+
+def procs_running(needle):
+    """Pids (not zombies) whose command line contains needle."""
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit() or int(name) == os.getpid():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % name, "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode("utf-8", "replace")
+            if needle in cmd and alive(int(name)):
+                found.append(int(name))
+        except OSError:
+            pass
+    return found
+
+
+def wait_until(cond, seconds=5):
+    deadline = time.time() + seconds
+    while not cond() and time.time() < deadline:
+        time.sleep(0.05)
+    return cond()
+
+
+def test_run_cmd_timeout_kills_background_children():
+    unique = "299.%d" % os.getpid()
+    t0 = time.time()
+    rc, out, err = run_cmd(["sh", "-c", "sleep %s & sleep %s" % (unique, unique)], timeout=1)
+    assert rc == 124 and time.time() - t0 < 6
+    assert wait_until(lambda: not procs_running("sleep " + unique))
+
+
+def test_run_cmd_children_stay_in_the_tools_process_group():
+    rc, out, err = run_cmd(["sh", "-c", "echo $(ps -o pgid= -p $$)"], timeout=5)
+    assert int(out.strip()) == os.getpgid(0)
+
+
+def test_killing_the_tools_group_kills_run_cmd_children():
+    # the Task 2 wrapper runs a tool in its own session and killpg()s it on timeout
+    unique = "297.%d" % os.getpid()
+    code = "import sys; sys.path.insert(0, %r); import hktool; hktool.run_cmd(['sleep', %r], timeout=60)" % (
+        str(HK / "tools" / "_lib"), unique)
+    tool = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    try:
+        assert wait_until(lambda: procs_running("sleep " + unique))
+        os.killpg(tool.pid, signal.SIGTERM)
+        tool.wait(timeout=10)
+        assert wait_until(lambda: not procs_running("sleep " + unique))
+    finally:
+        if tool.poll() is None:
+            os.killpg(tool.pid, signal.SIGKILL)
+            tool.wait()
+
+
+def test_metric_bool_is_written_as_a_number():
+    r = Report()
+    r.metric("up", True)
+    r.metric("down", False)
+    p = parse(emit(r))
+    assert p.metrics == {"up": 1.0, "down": 0.0} and p.bad_lines == []
+
+
+def test_fmt_age_floors_hours_like_days():
+    assert fmt_age(23.96 * 3600) == "23.9 h" and fmt_age(3 * 3600 + 59) == "3.0 h"
+
+
+def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe():
+    unique = "296.%d" % os.getpid()
+    t0 = time.time()
+    try:
+        rc, out, err = run_cmd(["sh", "-c", "(setsid sleep %s &); sleep 30" % unique], timeout=0.5)
+        assert rc == 124 and time.time() - t0 < 8
+    finally:
+        for pid in procs_running("sleep " + unique):
+            os.kill(pid, signal.SIGKILL)

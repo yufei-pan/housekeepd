@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
@@ -65,6 +66,8 @@ class Report:
             raise ValueError("empty metric name")
         if n[0] in ".-":
             n = "_" + n[1:]
+        if isinstance(value, bool):
+            value = int(value)
         self._metrics.append("%s %s" % (n, repr(float(value)) if not isinstance(value, int) else value))
 
     def log(self, lines, title=None):
@@ -99,11 +102,12 @@ class Report:
 
 
 def run_cmd(argv, timeout=10):
-    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout (the whole process
-    group is killed); never raises."""
+    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout (the child and all its
+    descendants are killed); never raises. The child stays in the tool's own process group, so the
+    runner's kill of the tool reaches it too."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, errors="replace", start_new_session=True)
+                                text=True, errors="replace")
     except FileNotFoundError:
         return 127, "", "%s: not found" % argv[0]
     except (OSError, ValueError) as e:
@@ -112,21 +116,65 @@ def run_cmd(argv, timeout=10):
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
-        _killpg(proc.pid, signal.SIGTERM)
-        try:
-            out, err = proc.communicate(timeout=2)
-        except subprocess.TimeoutExpired:
-            _killpg(proc.pid, signal.SIGKILL)
-            out, err = proc.communicate()
-        _killpg(proc.pid, signal.SIGKILL)    # anything that outlived the leader
-        return 124, out or "", err or ""
-
-
-def _killpg(pgid, sig):
-    try:
-        os.killpg(pgid, sig)
-    except OSError:
         pass
+    victims = _family(proc.pid)
+    _signal_all(victims, signal.SIGTERM)
+    deadline = time.time() + 2
+    while time.time() < deadline and any(_alive(p) for p in victims):
+        time.sleep(0.05)
+    _signal_all(victims | _family(proc.pid), signal.SIGKILL)
+    try:
+        out, err = proc.communicate(timeout=2)
+    except subprocess.TimeoutExpired:    # something that escaped still holds the pipes
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+        out, err = "", ""
+    return 124, out or "", err or ""
+
+
+def _parents():
+    """{pid: parent pid} for every process in /proc."""
+    out = {}
+    for name in os.listdir("/proc"):
+        if name.isdigit():
+            try:
+                with open("/proc/%s/stat" % name) as f:
+                    out[int(name)] = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
+    return out
+
+
+def _family(pid):
+    """pid and every descendant of it, found through the parent pids in /proc."""
+    parents = _parents()
+    family, grew = {pid}, True
+    while grew:
+        grew = False
+        for child, parent in parents.items():
+            if parent in family and child not in family:
+                family.add(child)
+                grew = True
+    return family
+
+
+def _alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _signal_all(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
 
 
 def fmt_bytes(n):
@@ -146,7 +194,7 @@ def fmt_age(seconds):
     if s < 3600:
         return "%d min" % (s // 60)
     if s < 86400:
-        return "%.1f h" % (s / 3600.0)
+        return "%.1f h" % (int(s // 360) / 10.0)
     if s < 10 * 86400:
         return "%.1f d" % (int(s // 8640) / 10.0)    # floored, so 47 h is 1.9 d
     return "%d d" % (s // 86400)

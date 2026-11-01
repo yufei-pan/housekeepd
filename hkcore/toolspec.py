@@ -145,8 +145,11 @@ def _params(table, host_names, today):
             choices = list(host_names)
         if ptype == "choice" and not choices:
             raise _SpecError("param %s: type choice needs choices" % name)
-        p = Param(name.lower(), ptype, _default_text(spec.get("default")), choices, str(spec.get("description", "")))
-        if p.default is not None and p.default != "":
+        default = _default_text(spec.get("default"))
+        if default == "" and ptype != "text":
+            default = None    # an empty default on a typed param means "no default"
+        p = Param(name.lower(), ptype, default, choices, str(spec.get("description", "")))
+        if p.default:
             try:
                 _coerce(p, p.default, today)
             except ArgError as e:

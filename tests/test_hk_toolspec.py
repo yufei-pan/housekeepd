@@ -217,3 +217,13 @@ def test_inventory_shape(tmp_path, power_day):
     assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "hosts",
                            "user", "params", "error"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
+
+
+def test_empty_default_is_no_default_except_for_text(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\n[params]\nn = { type = "int", default = "" }\ns = { type = "text", default = "" }\n'
+                           'd = { type = "date", default = "" }\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["t"]
+    assert t.error is None and t.params["n"].default is None and t.params["s"].default == ""
+    with pytest.raises(ArgError, match="n"):
+        resolve_args(t, {"d": "today"}, date(2026, 11, 1))
+    assert resolve_args(t, {"n": "3", "d": "today"}, date(2026, 11, 1))["s"] == ""
