@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import time
 
@@ -31,6 +32,9 @@ WARN_PCT, FAIL_PCT = 90, 95
 WEAR_WARN = 90
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+MSR_RAPL_PWR_UNIT = 0xC0010299      # AMD Zen: the energy status unit
+MSR_CORE_ENERGY_STAT = 0xC001029A   # AMD Zen: one core's energy counter, 32 bits wide
+ENERGY_COUNTER_MASK = 0xFFFFFFFF
 
 Finding = namedtuple("Finding", "level key text")
 State = namedtuple("State", "load active sub enabled id", defaults=("", "", ""))    # one unit, from systemctl show
@@ -237,6 +241,67 @@ def rapl_watts(before, after, dt):
     return total / 1e6 / dt if seen else None
 
 
+def msr_read(root, cpu, msr):
+    """One 64-bit MSR of `cpu` through root/dev/cpu/<cpu>/msr, or None when the device is missing or the read is
+    refused (VMs, Intel, no msr module). The module is never loaded here: an absent device just costs the field."""
+    try:
+        with open(str(root / "dev/cpu" / str(cpu) / "msr"), "rb", buffering=0) as handle:
+            return struct.unpack("<Q", os.pread(handle.fileno(), 8, msr))[0]
+    except (OSError, struct.error):
+        return None
+
+
+def core_cpus(root):
+    """One cpu per physical core (SMT siblings share the core energy counter, so counting both would double every
+    core); [] without /dev/cpu/0/msr."""
+    if not (root / "dev/cpu/0/msr").exists():
+        return []
+    reps = {}
+    for path in glob.glob(str(root / "sys/devices/system/cpu/cpu[0-9]*/topology/core_id")):
+        topology = os.path.dirname(path)
+        cpu = os.path.basename(os.path.dirname(topology))[3:]
+        core, package = read_int(path), read_int(topology + "/physical_package_id")
+        if not cpu.isdigit() or core is None or package is None:
+            continue
+        key = (package, core)
+        reps[key] = min(reps.get(key, 1 << 30), int(cpu))
+    return sorted(reps.values())
+
+
+def core_energy_unit(root, cpus):
+    """Joules per counter tick, from the ESU field of the RAPL unit MSR; None when it cannot be read."""
+    raw = msr_read(root, cpus[0], MSR_RAPL_PWR_UNIT) if cpus else None
+    return None if raw is None else 1.0 / (1 << ((raw >> 8) & 0x1F))
+
+
+def core_energy_snapshot(root, cpus, unit):
+    """{cpu: 32-bit core energy counter}, or {} when any read fails (a partial sum would understate the cores)."""
+    if unit is None:
+        return {}
+    out = {}
+    for cpu in cpus:
+        raw = msr_read(root, cpu, MSR_CORE_ENERGY_STAT)
+        if raw is None:
+            return {}
+        out[cpu] = raw & ENERGY_COUNTER_MASK
+    return out
+
+
+def core_watts(before, after, dt, unit):
+    """Mean power of all cores between two snapshots. Each counter is 32 bits and wraps every couple of hours, so
+    the difference is masked per core before summing: one wrapped core would otherwise swamp the total."""
+    if dt <= 0 or unit is None:
+        return None
+    ticks, seen = 0, False
+    for cpu, start in before.items():
+        end = after.get(cpu)
+        if end is None:
+            continue
+        ticks += (end - start) & ENERGY_COUNTER_MASK
+        seen = True
+    return ticks * unit / dt if seen else None
+
+
 def read_meminfo(root):
     out = {}
     for line in (read_text(root / "proc/meminfo") or "").splitlines():
@@ -246,6 +311,12 @@ def read_meminfo(root):
         except (ValueError, IndexError):
             pass
     return out
+
+
+def buff_cache(info):
+    """free's buff/cache: Cached + Buffers + SReclaimable in bytes; None when meminfo has none of them."""
+    parts = [info[k] for k in ("Cached", "Buffers", "SReclaimable") if k in info]
+    return sum(parts) if parts else None
 
 
 def mem_stats(info):
@@ -709,8 +780,9 @@ def render(report, d, detail):
         cpu.append("%.1f GHz" % (d["mhz"] / 1000.0))
     if d.get("cpu_temp") is not None:
         cpu.append("%d °C" % round(d["cpu_temp"]))
-    if d.get("cpu_w") is not None:
-        cpu.append("%d W" % round(d["cpu_w"]))
+    if d.get("cpu_w") is not None:    # cores/package, as hwstat showed it; the gap is the IO die and the fabric
+        cpu.append(("%d/%d W" % (round(d["core_w"]), round(d["cpu_w"]))) if d.get("core_w") is not None
+                   else "%d W" % round(d["cpu_w"]))
     if d.get("load"):
         cpu.append("load " + " ".join("%.2f" % x for x in d["load"]))
     lines = [" · ".join(cpu)]
@@ -755,12 +827,15 @@ def cpu_memory_rows(d):
         rows.append(("Frequency governor", cell(facts["governor"], 30)))
     if d.get("load"):
         rows.append(("Load average 1/5/15 min", " ".join("%.2f" % x for x in d["load"])))
+    if d.get("core_w") is not None:
+        rows.append(("Power, cores / package", "%d W / %s" % (round(d["core_w"]),
+                                                              "%d W" % round(d["cpu_w"]) if d.get("cpu_w") is not None else "-")))
     if d.get("ccd_temps"):
         rows.append(("CCD temperatures", " / ".join("%d °C" % round(t) for t in d["ccd_temps"])))
     if d.get("mem_total"):
         rows.append(("Memory used", "%s of %s" % (size(d["mem_total"] - d["mem_avail"]), size(d["mem_total"]))))
         if d.get("mem_cache") is not None:
-            rows.append(("Page cache", size(d["mem_cache"])))
+            rows.append(("Cache (buff/cache)", size(d["mem_cache"])))
         if d.get("swap_total"):
             rows.append(("Swap used", "%s of %s" % (size(d["swap_used"]), size(d["swap_total"]))))
     if d.get("dimm_temps"):
@@ -832,11 +907,15 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
 
     # The sampling window comes first, with nothing of ours running: cpu_pct, cpu_w and the rates would otherwise
     # count this tool's own commands.
+    cores = core_cpus(root)
+    unit = core_energy_unit(root, cores)
     t1 = time.monotonic()
     c1, p1, n1, r1 = cpu_times(root), proc_snapshot(root), net_snapshot(root), rapl_snapshot(root)
+    e1 = core_energy_snapshot(root, cores, unit)
     if interval > 0:
         time.sleep(interval)
     c2, p2, n2, r2 = cpu_times(root), proc_snapshot(root), net_snapshot(root), rapl_snapshot(root)
+    e2 = core_energy_snapshot(root, cores, unit)
     dt = time.monotonic() - t1
 
     ssds, hdds = list_sd_disks(root)
@@ -863,9 +942,10 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
-        "cpu_w": rapl_watts(r1, r2, dt), "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used,
+        "cpu_w": rapl_watts(r1, r2, dt), "core_w": core_watts(e1, e2, dt, unit),
+        "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used,
         "dimm_temp": sens["dimm_temp"], "dimm_temps": sens["dimm_temps"], "ccd_temps": sens["ccd_temps"],
-        "mem_avail": mem_avail, "mem_cache": meminfo.get("Cached"), "swap_total": meminfo.get("SwapTotal"),
+        "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
         "usage": usage, "sizes": sizes, "fstypes": {m.target: m.fstype for m in mounts},
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
@@ -885,6 +965,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     report.metric("cpu_pct", round(d["cpu_pct"], 2))
     load1 = d["load"][0] if d["load"] else None
     for metric, value in (("load1", load1), ("cpu_mhz", d["mhz"]), ("cpu_temp_c", d["cpu_temp"]), ("cpu_w", d["cpu_w"]),
+                          ("cpu_core_w", d["core_w"]),
                           ("mem_used_pct", mem_pct), ("mem_avail_bytes", mem_avail if mem_total else None),
                           ("swap_used_bytes", swap_used if mem_total else None), ("dimm_temp_c", d["dimm_temp"]),
                           ("net_rx_bps", net_rx), ("net_tx_bps", net_tx)):

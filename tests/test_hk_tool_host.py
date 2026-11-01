@@ -2,6 +2,7 @@
 import io
 import json
 import re
+import struct
 import subprocess
 import textwrap
 
@@ -584,8 +585,8 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
                                  "physical id\t: 0\ncore id\t\t: 0\ncpu MHz\t\t: 3100.0\n\nprocessor\t: 2\nphysical id\t: 0\ncore id\t\t: 1\n")
     write(root / "sys/devices/system/cpu/cpu0/cpufreq/scaling_governor", "powersave\n")
     write(root / "proc/loadavg", "2.87 3.17 3.95 1/100 1234\n")
-    write(root / "proc/meminfo", "MemTotal: 4194304 kB\nMemAvailable: 1048576 kB\nCached: 524288 kB\n"
-                                 "SwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n")
+    write(root / "proc/meminfo", "MemTotal: 4194304 kB\nMemAvailable: 1048576 kB\nCached: 524288 kB\nBuffers: 65536 kB\n"
+                                 "SReclaimable: 131072 kB\nSwapTotal: 2097152 kB\nSwapFree: 1048576 kB\n")
     sensors = dict(SENSORS)
     sensors["k10temp-pci-00c3"] = dict(SENSORS["k10temp-pci-00c3"], Tccd2={"temp4_input": 61.0})
     table = {**RUN_TABLE, ("sensors", "-j"): (0, json.dumps(sensors), "")}
@@ -597,12 +598,18 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
     section = text.split("### CPU and memory")[1].split("###")[0]
     for row in ("| CPU | Ryzen 5 7600 (2 cores, 3 threads) |", "| Frequency governor | powersave |",
                 "| Load average 1/5/15 min | 2.87 3.17 3.95 |", "| CCD temperatures | 50 °C / 61 °C |",
-                "| Memory used | 3.0 GiB of 4.0 GiB |", "| Page cache | 512 MiB |", "| Swap used | 1.0 GiB of 2.0 GiB |",
+                "| Memory used | 3.0 GiB of 4.0 GiB |", "| Cache (buff/cache) | 704 MiB |", "| Swap used | 1.0 GiB of 2.0 GiB |",
                 "| DIMM temperatures | 47 °C / 48 °C |"):
         assert row in section, row
     plain = io.StringIO()
     host.main([], root=root, run=fake_run(table), interval=0, out=plain)
     assert "### CPU and memory" not in plain.getvalue()
+
+
+def test_cache_is_free_s_buff_cache():
+    assert host.buff_cache({"Cached": 100, "Buffers": 20, "SReclaimable": 3, "Shmem": 999}) == 123
+    assert host.buff_cache({"Cached": 100}) == 100
+    assert host.buff_cache({}) is None
 
 
 def test_cpu_facts_and_load_survive_missing_files(tmp_path):
@@ -611,6 +618,143 @@ def test_cpu_facts_and_load_survive_missing_files(tmp_path):
     assert host.read_loadavg(tmp_path) == []
     assert host.read_cpu_facts(tmp_path) == {"model": None, "threads": None, "cores": None, "governor": None}
     assert host.cpu_memory_rows({}) == []
+
+
+# -- core power from the MSR -----------------------------------------------------------------------
+
+UNIT_MSR, CORE_MSR = host.MSR_RAPL_PWR_UNIT, host.MSR_CORE_ENERGY_STAT
+ESU = 16    # 1 / 2**16 J per tick
+
+
+def msr_root(tmp_path, monkeypatch, counters=None):
+    """build_root plus a 4-thread, 2-core CPU (cpu0/cpu1 and cpu2/cpu3 are SMT siblings), an msr device node for cpu0
+    and a fake reader for it. Returns (root, registers): registers maps (cpu, msr) to the value read there, and a
+    register that is missing reads as refused (None)."""
+    root = build_root(tmp_path)
+    for cpu, core in ((0, 0), (1, 0), (2, 1), (3, 1)):
+        write(root / ("sys/devices/system/cpu/cpu%d/topology/core_id" % cpu), "%d\n" % core)
+        write(root / ("sys/devices/system/cpu/cpu%d/topology/physical_package_id" % cpu), "0\n")
+    write(root / "dev/cpu/0/msr", "")
+    registers = {(cpu, UNIT_MSR): ESU << 8 for cpu in range(4)}
+    registers.update({(cpu, CORE_MSR): value for cpu, value in (counters or {0: 0, 2: 0}).items()})
+    monkeypatch.setattr(host, "msr_read", lambda root, cpu, msr: registers.get((cpu, msr)))
+    return root, registers
+
+
+def test_msr_read_reads_the_register_at_its_file_offset(tmp_path):
+    path = tmp_path / "dev/cpu/3/msr"
+    path.parent.mkdir(parents=True)
+    with open(str(path), "wb") as f:    # a sparse file: the msr driver takes the register number as the offset
+        f.seek(CORE_MSR)
+        f.write(struct.pack("<Q", 0xDEADBEEF12))
+    assert host.msr_read(tmp_path, 3, CORE_MSR) == 0xDEADBEEF12
+    assert host.msr_read(tmp_path, 3, CORE_MSR + 4096) is None    # a short read
+    assert host.msr_read(tmp_path, 4, CORE_MSR) is None    # no such device
+
+
+def test_core_cpus_are_one_per_physical_core(tmp_path, monkeypatch):
+    root, _ = msr_root(tmp_path, monkeypatch)
+    assert host.core_cpus(root) == [0, 2]
+    write(root / "sys/devices/system/cpu/cpu1/topology/physical_package_id", "1\n")    # a second socket's core 0
+    assert host.core_cpus(root) == [0, 1, 2]
+
+
+def test_core_cpus_need_the_msr_device_to_exist_already(tmp_path):
+    root = build_root(tmp_path)    # topology but no /dev/cpu/0/msr: nothing is probed, nothing is loaded
+    write(root / "sys/devices/system/cpu/cpu0/topology/core_id", "0\n")
+    write(root / "sys/devices/system/cpu/cpu0/topology/physical_package_id", "0\n")
+    assert host.core_cpus(root) == []
+    assert host.msr_read(root, 0, UNIT_MSR) is None
+    assert host.core_energy_unit(root, []) is None
+
+
+def test_core_energy_unit_and_snapshot_read_the_msrs(tmp_path, monkeypatch):
+    root, _ = msr_root(tmp_path, monkeypatch, {0: 1234, 2: 0x1_0000_0005})    # the counter is 32 bits: high bits are masked
+    assert host.core_energy_unit(root, [0, 2]) == pytest.approx(1 / 65536)
+    assert host.core_energy_snapshot(root, [0, 2], 1 / 65536) == {0: 1234, 2: 5}
+    assert host.core_energy_snapshot(root, [0, 2], None) == {}
+
+
+def test_core_watts_survive_a_wrapped_32_bit_counter():
+    unit = 1 / 65536
+    before = {0: 0xFFFFFF00, 2: 1000}
+    after = {0: 0x00000100, 2: 1000 + 65536 * 10}    # core 0 wrapped: 0x200 ticks; core 2 used 10 J
+    assert host.core_watts(before, after, 2.0, unit) == pytest.approx((512 * unit + 10) / 2.0)
+    assert host.core_watts(before, before, 2.0, unit) == 0.0
+
+
+def test_core_watts_without_data_is_none():
+    assert host.core_watts({}, {}, 2.0, 1.0) is None
+    assert host.core_watts({0: 1}, {0: 2}, 0, 1.0) is None
+    assert host.core_watts({0: 1}, {0: 2}, 2.0, None) is None
+    assert host.core_watts({0: 1}, {1: 2}, 2.0, 1.0) is None    # no core in both snapshots
+
+
+def test_a_refused_msr_read_drops_the_snapshot(tmp_path, monkeypatch):
+    root, registers = msr_root(tmp_path, monkeypatch)
+    del registers[(2, CORE_MSR)]    # one core refuses
+    assert host.core_energy_snapshot(root, [0, 2], 1.0) == {}    # a partial sum would understate the cores
+    del registers[(0, UNIT_MSR)]
+    assert host.core_energy_unit(root, [0, 2]) is None
+
+
+class FakeTime:
+    """host.time stand-in: sleeping runs `on_sleep` (the counters advance) and the clock moves by the interval."""
+
+    def __init__(self, on_sleep):
+        self.now, self.on_sleep = 100.0, on_sleep
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.on_sleep()
+        self.now += seconds
+
+
+def test_main_shows_cores_over_package_and_the_metric(tmp_path, monkeypatch):
+    root, registers = msr_root(tmp_path, monkeypatch)
+    write(root / "sys/class/powercap/intel-rapl:0/energy_uj", "0\n")
+
+    def advance():    # over the 2 s window: cores use 40 J (2 * 20 J), the package 100 J
+        registers[(0, CORE_MSR)] = registers[(2, CORE_MSR)] = 20 * 65536
+        write(root / "sys/class/powercap/intel-rapl:0/energy_uj", "100000000\n")
+    monkeypatch.setattr(host, "time", FakeTime(advance))
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=2, out=out)
+    text = out.getvalue()
+    assert re.search(r"^CPU .* · 20/50 W", text, re.M), text
+    assert "| Power, cores / package | 20 W / 50 W |" in text
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert float(metrics["cpu_core_w"]) == pytest.approx(20.0) and float(metrics["cpu_w"]) == pytest.approx(50.0)
+
+
+def test_host_without_msr_shows_the_package_alone_and_no_finding(tmp_path, monkeypatch):
+    root = build_root(tmp_path)    # a VM, a Pi, a VPS: no /dev/cpu/*/msr
+    write(root / "sys/class/powercap/intel-rapl:0/energy_uj", "0\n")
+    monkeypatch.setattr(host, "time", FakeTime(lambda: write(root / "sys/class/powercap/intel-rapl:0/energy_uj", "100000000\n")))
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=2, out=out)
+    text = out.getvalue()
+    assert re.search(r"^CPU .* · 50 W", text, re.M) and "/50 W" not in text and "Power, cores" not in text
+    metrics = dict(l.split() for l in parse_output(text)["metrics"][0].splitlines())
+    assert "cpu_core_w" not in metrics and metrics["cpu_w"] == "50.0"
+    assert all("frps.service" in l for l in parse_output(text)["status"][0].splitlines())    # only the fixture's own unit
+
+
+def test_a_refused_msr_in_main_leaves_the_field_out(tmp_path, monkeypatch):
+    root, registers = msr_root(tmp_path, monkeypatch)
+    del registers[(2, CORE_MSR)]    # the device node exists but the read is refused (a VM exposing a fake msr)
+    write(root / "sys/class/powercap/intel-rapl:0/energy_uj", "0\n")
+    monkeypatch.setattr(host, "time", FakeTime(lambda: write(root / "sys/class/powercap/intel-rapl:0/energy_uj", "100000000\n")))
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main([], root=root, run=fake_run(RUN_TABLE), interval=2, out=out)
+    text = out.getvalue()
+    assert re.search(r"^CPU .* · 50 W", text, re.M) and "cpu_core_w" not in text and "/50 W" not in text
+    assert all("frps.service" in l for l in parse_output(text)["status"][0].splitlines())
 
 
 def test_main_samples_before_it_runs_any_command(tmp_path, monkeypatch):
