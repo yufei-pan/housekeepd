@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""The hub guests card (housekeepd tool `guests`; Python 3.9): the Proxmox VMs and containers on this host with
+their CPU, memory and uptime, read the way hwstat reads them: the configs in /etc/pve, the QEMU pid files in
+/run/qemu-server and the lxc cgroups. Never `qm` or `pct`: a Perl start costs far more than reading a pid file.
+
+Guest names come from config files and are untrusted: they go through clean() before they reach markdown."""
+import glob
+import os
+from pathlib import Path
+import sys
+import time
+
+import hktool
+from hktool import Report
+
+CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
+PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
+
+
+def clean(text, limit=30):
+    """Text made safe for markdown and for one status line (anything but word characters and . + : @ / = , # % ~ -
+    becomes ? or _)."""
+    s = "".join("_" if c == " " else c if (c.isalnum() or c in "_.+:@/=,#%~-") else "?" for c in str(text))
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def read_text(path):
+    try:
+        with open(str(path), encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    t = read_text(path)
+    try:
+        return int(t.split()[0]) if t else None
+    except (ValueError, IndexError):
+        return None
+
+
+def pve_conf(path):
+    """A guest config as {key: value}. Snapshots and pending changes live in later [sections]; the current
+    config is everything above the first one."""
+    conf = {}
+    for line in (read_text(path) or "").splitlines():
+        if line.startswith("["):
+            break
+        key, sep, value = line.partition(":")
+        if sep and not key.startswith("#"):
+            conf[key.strip()] = value.strip()
+    return conf
+
+
+def pve_ids(directory):
+    for path in sorted(glob.glob(os.path.join(str(directory), "*.conf"))):
+        vmid = os.path.basename(path)[:-5]
+        if vmid.isdigit():
+            yield vmid, path
+
+
+def qemu_pid(root, vmid):
+    """The pid in /run/qemu-server/<vmid>.pid, or 0. The command line must carry `-id <vmid>`, so a recycled pid
+    cannot pass."""
+    pid = (read_text(root / "run/qemu-server" / ("%s.pid" % vmid)) or "").strip()
+    if not pid.isdigit() or pid == "0":
+        return 0
+    try:
+        with open(str(root / "proc" / pid / "cmdline"), "rb") as f:
+            cmdline = f.read().decode("utf-8", "replace")
+    except OSError:
+        return 0
+    return int(pid) if "-id\0%s\0" % vmid in cmdline else 0
+
+
+def conf_mem_mb(conf):
+    """`memory: 32768`, or PVE 9's `memory: current=32768,max=...`."""
+    for part in conf.get("memory", "").split(","):
+        key, sep, value = part.partition("=")
+        if not sep:
+            return int(key.strip()) if key.strip().isdigit() else 512
+        if key.strip() == "current" and value.strip().isdigit():
+            return int(value.strip())
+    return 512
+
+
+def collect(root):
+    """The guests: dicts with kind, vmid, name, running, mem_mb, pid and onboot, in VMID order."""
+    root = Path(root)
+    guests = []
+    for vmid, path in pve_ids(root / "etc/pve/qemu-server"):
+        conf = pve_conf(path)
+        pid = qemu_pid(root, vmid)
+        guests.append({"kind": "qemu", "vmid": vmid, "name": conf.get("name") or "-", "running": bool(pid), "pid": pid,
+                       "mem_mb": conf_mem_mb(conf), "onboot": conf.get("onboot", "").strip() == "1"})
+    for vmid, path in pve_ids(root / "etc/pve/lxc"):
+        conf = pve_conf(path)
+        # the cgroup is where CPU and memory are read from, so it is also the honest answer to "is it running"
+        running = os.path.isdir(str(root / "sys/fs/cgroup/lxc" / vmid))
+        guests.append({"kind": "lxc", "vmid": vmid, "name": conf.get("hostname") or "-", "running": running, "pid": 0,
+                       "mem_mb": None, "onboot": conf.get("onboot", "").strip() == "1"})
+    return sorted(guests, key=lambda g: int(g["vmid"]))
+
+
+def proc_ticks(root, pid):
+    """utime + stime of a process, in clock ticks; None when it is gone."""
+    line = read_text(root / "proc" / str(pid) / "stat")
+    if not line or ")" not in line:
+        return None
+    try:
+        fields = line.rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+    except (IndexError, ValueError):
+        return None
+
+
+def cgroup_usec(root, vmid):
+    for line in (read_text(root / "sys/fs/cgroup/lxc" / vmid / "cpu.stat") or "").splitlines():
+        if line.startswith("usage_usec"):
+            try:
+                return int(line.split()[1])
+            except (IndexError, ValueError):
+                return None
+    return None
+
+
+def sample(root, guests):
+    """CPU counters of the running guests: {vmid: ticks or microseconds}."""
+    out = {}
+    for g in guests:
+        if not g["running"]:
+            continue
+        v = proc_ticks(root, g["pid"]) if g["kind"] == "qemu" else cgroup_usec(root, g["vmid"])
+        if v is not None:
+            out[g["vmid"]] = v
+    return out
+
+
+def cpu_pcts(guests, before, after, dt):
+    """CPU % of one core over the window, per VMID."""
+    out = {}
+    for g in guests:
+        a, b = before.get(g["vmid"]), after.get(g["vmid"])
+        if a is None or b is None or dt <= 0:
+            continue
+        used = (max(0, b - a) / CLK_TCK) if g["kind"] == "qemu" else max(0, b - a) / 1e6
+        out[g["vmid"]] = used / dt * 100.0
+    return out
+
+
+def memory(root, g):
+    """(bytes in use, bytes allocated or None) for a running guest, None when unreadable."""
+    if g["kind"] == "qemu":
+        fields = (read_text(root / "proc" / str(g["pid"]) / "statm") or "").split()
+        try:
+            return int(fields[1]) * PAGE_SIZE, g["mem_mb"] * 1024 * 1024
+        except (IndexError, ValueError):
+            return None
+    base = root / "sys/fs/cgroup/lxc" / g["vmid"]
+    current = read_int(base / "memory.current")
+    if current is None:
+        return None
+    limit = read_text(base / "memory.max") or ""
+    return current, int(limit) if limit.isdigit() else None
+
+
+def uptime_s(root, g, now):
+    """Seconds since a QEMU guest started, from its process start time; None when unknown (or for a container)."""
+    if g["kind"] != "qemu" or not g["pid"]:
+        return None
+    btime = None
+    for line in (read_text(root / "proc/stat") or "").splitlines():
+        if line.startswith("btime"):
+            try:
+                btime = int(line.split()[1])
+            except (IndexError, ValueError):
+                pass
+            break
+    line = read_text(root / "proc" / str(g["pid"]) / "stat") or ""
+    try:
+        started = btime + int(line.rsplit(")", 1)[1].split()[19]) / CLK_TCK
+    except (TypeError, IndexError, ValueError):
+        return None
+    return max(0.0, now - started)
+
+
+def size_short(n):
+    v = float(n)
+    for unit in ("B", "K", "M", "G", "T"):
+        if abs(v) < 1024.0 or unit == "T":
+            return "%dB" % v if unit == "B" else ("%.0f%s" if v >= 100 else "%.1f%s") % (v, unit)
+        v /= 1024.0
+
+
+def duration(seconds):
+    total = int(seconds)
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    mins = rem // 60
+    if days:
+        return "%dd%dh" % (days, hours)
+    return "%dh%dm" % (hours, mins) if hours else "%dm%ds" % (mins, rem % 60)
+
+
+def table(headers, rows):
+    lines = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    return "\n".join(lines + ["| " + " | ".join(str(c) for c in r) + " |" for r in rows])
+
+
+def main(argv=None, root=Path("/"), interval=1.0, now=None, out=None):
+    root = Path(root)
+    guests = collect(root)
+    t1 = time.monotonic()
+    before = sample(root, guests)
+    if interval > 0 and before:
+        time.sleep(interval)
+    after = sample(root, guests)
+    dt = time.monotonic() - t1
+    now = time.time() if now is None else now
+    pcts = cpu_pcts(guests, before, after, dt)
+    report = Report()
+    rows, stopped = [], []
+    for g in guests:
+        if not g["running"]:
+            stopped.append("%s %s" % (g["vmid"], clean(g["name"])))
+            continue
+        mem = memory(root, g)
+        up = uptime_s(root, g, now)
+        pct = pcts.get(g["vmid"])
+        rows.append([g["vmid"], clean(g["name"]), "VM" if g["kind"] == "qemu" else "CT",
+                     "n/a" if pct is None else "%.0f%%" % pct,
+                     "n/a" if mem is None else size_short(mem[0]) + ("/" + size_short(mem[1]) if mem[1] else ""),
+                     "n/a" if up is None else duration(up)])
+        if pct is not None:
+            report.metric("cpu_pct." + g["vmid"], round(pct, 2))
+        if mem is not None:
+            report.metric("mem_bytes." + g["vmid"], mem[0])
+    lines = []
+    if rows:
+        lines.append(table(["VMID", "Name", "Kind", "CPU", "Memory", "Uptime"], rows))
+    if stopped:
+        lines.append("stopped: " + ", ".join(stopped))
+    report.md("\n\n".join(lines) if lines else "No guests on this host.")
+    for g in guests:
+        if not g["running"] and g["onboot"]:
+            report.status("note", "%s %s is stopped but set to start on boot" % (g["vmid"], clean(g["name"])), "stopped:" + g["vmid"])
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
