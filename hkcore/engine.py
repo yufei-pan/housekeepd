@@ -1,0 +1,496 @@
+"""The engine (design sections 5 and 6): schedules every card tool on each of its hosts, turns each run's
+findings into open findings with the debounce and push rules, tracks unreachable hosts and grey cards,
+takes events, and builds the status JSON the page and `hk` show.
+
+The findings' state (streaks, the pushed flag) lives in the store, so a restart neither pushes an open
+`fail` again nor reports anything resolved because the daemon was away. Runs happen on a thread pool;
+everything that changes findings holds one lock, so two runs on the same host cannot both open (and push)
+its unreachable finding. `on_output` callbacks go straight to the runner, which calls them from a reader
+thread: the engine itself never touches them."""
+from concurrent.futures import ThreadPoolExecutor
+import datetime
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+import traceback
+import zoneinfo
+
+from hkcore import toolspec
+from hkcore.blocks import LEVEL_ORDER, parse
+from hkcore.config import find_host
+from hkcore.runner import run_tool
+
+GREY_WARN_S = 600
+DEBOUNCE_RUNS = 2
+UNREACHABLE_AFTER_S = 180
+EVENT_KEEP_S = 86400
+PUSH_DAILY_CAP = 100    # the notifier's daily cap, reported by self_stats
+
+HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
+GREY = "hk:grey"
+UNREACHABLE = "hk:unreachable"
+PRIORITY = {"fail": 4, "event": 4, "resolved": 3}
+
+
+def _core_ident(ident):
+    """Idents the core owns: a tool's output can never open, refresh or close one of these."""
+    return ident.startswith("hk:") or ident.startswith("event:")
+
+
+def _color(rank, grey):
+    if rank >= LEVEL_ORDER["warn"]:
+        return "red" if rank == LEVEL_ORDER["fail"] else "amber"
+    if grey:
+        return "grey"
+    return "blue" if rank == LEVEL_ORDER["note"] else "green"
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def verdict_text(need_you, notes):
+    head = "All good" if not need_you else "%s %s you" % (_plural(need_you, "thing"),
+                                                          "needs" if need_you == 1 else "need")
+    return head + (" · " + _plural(notes, "note") if notes else "")
+
+
+def _tree_bytes(path):
+    total = 0
+    try:
+        entries = os.scandir(path)
+    except OSError:
+        return 0
+    with entries:
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    total += _tree_bytes(e.path)
+                else:
+                    total += e.stat(follow_symlinks=False).st_size
+            except OSError:
+                pass
+    return total
+
+
+class Engine:
+    def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
+                 pool_size=8, env=None):
+        self.store, self.config, self.hosts, self.tools = store, config, list(hosts), tools
+        self.runner, self.notifier, self.clock = runner, notifier, clock
+        self.env = dict(env or {})
+        try:
+            self.zone = zoneinfo.ZoneInfo(config.timezone or "UTC")
+        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
+            self.zone = datetime.timezone.utc
+        self.here = next((h.name for h in self.hosts if h.local), "hub")
+        self.next_due = {}    # (tool, host) -> when it is due; missing means due now
+        self._running = set()
+        self._last_ok = {}    # host -> time of its latest ok run; startup counts as ok
+        self._lock = threading.RLock()
+        self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
+        self.started = clock()
+        self.last_tick = self.started
+        self._close_departed()
+
+    def close(self):
+        """Waits for running tools and stops the pool."""
+        self._pool.shutdown(wait=True, cancel_futures=True)
+
+    # -- hosts and tools -------------------------------------------------------------------------
+
+    def _hosts_of(self, tool):
+        if tool.hosts == "any":
+            return list(self.hosts)
+        return [h for h in self.hosts if h.name in tool.hosts]
+
+    def _schedulable(self, tool):
+        return tool.every is not None and not tool.changes
+
+    def instances(self):
+        tools = sorted(self.tools.values(), key=lambda t: (t.order, t.name))
+        return [(t, h) for t in tools if self._schedulable(t) and not t.error for h in self._hosts_of(t)]
+
+    def _close_departed(self):
+        """Findings of a tool (or host) that left the inventory close silently. A broken tool keeps its
+        findings until it is fixed and runs again."""
+        pairs = {(t.name, h.name) for t in self.tools.values() if self._schedulable(t) for h in self._hosts_of(t)}
+        names = {h.name for h in self.hosts}
+        now = self.clock()
+        for row in self.store.open_findings():
+            if row["ident"].startswith("event:"):
+                continue
+            keep = row["host"] in names if row["tool"] == HOSTS_TOOL else (row["tool"], row["host"]) in pairs
+            if not keep:
+                self.store.close_finding(row["id"], now)
+
+    def _card_title(self, tool_name, host):
+        tool = self.tools.get(tool_name)
+        if tool is None:
+            return tool_name
+        if tool.card != "per-host":
+            return tool.title
+        return tool.title.replace("{host}", host) if "{host}" in tool.title else "%s · %s" % (tool.title, host)
+
+    @staticmethod
+    def _label(tool):
+        """The tool's title without its host, for finding texts (which never start with the host)."""
+        return tool.title.replace("{host}", "").strip(" ·:-") or tool.name
+
+    def _today(self):
+        return datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
+
+    # -- scheduling ------------------------------------------------------------------------------
+
+    def tick(self, now):
+        """Starts every due instance that is not already running; returns their futures."""
+        self.last_tick = now
+        try:
+            with self._lock:
+                self._expire(now)
+        except Exception as e:
+            self._log("expiring findings", e)
+        futures = []
+        for tool, host in self.instances():
+            key = (tool.name, host.name)
+            with self._lock:
+                if key in self._running or self.next_due.get(key, 0) > now:
+                    continue
+                self._running.add(key)
+            try:
+                futures.append(self._pool.submit(self._scheduled_run, tool, host))
+            except RuntimeError:    # the pool is shut down: the daemon is stopping
+                with self._lock:
+                    self._running.discard(key)
+        return futures
+
+    def _scheduled_run(self, tool, host):
+        key = (tool.name, host.name)
+        try:
+            try:
+                args = toolspec.resolve_args(tool, {}, self._today())
+                run_id, r = self._run(tool, host, args, False, None, True)
+            except Exception as e:
+                self._error(tool, host, e, self.clock())
+                return
+            self.apply(tool, host, run_id, r, self.clock())
+        finally:
+            with self._lock:
+                self._running.discard(key)
+                self.next_due[key] = self.clock() + tool.every
+
+    def _run(self, tool, host, args, detail, on_output, scheduled):
+        run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
+        out_dir = None
+        if host.local:
+            out_dir = Path(self.config.out_dir) / str(run_id)
+            out_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir, env=self.env,
+                            on_output=on_output)
+        finally:
+            if out_dir is not None:
+                try:
+                    out_dir.rmdir()    # most runs write nothing there
+                except OSError:
+                    pass
+        return run_id, r
+
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
+        """A manual run: never touches findings or the card's latest output."""
+        tool = self.tools.get(tool_name) or next(
+            (t for n, t in self.tools.items() if n.lower() == str(tool_name).strip().lower()), None)
+        if tool is None:
+            raise LookupError("unknown tool %r" % tool_name)
+        if tool.error:
+            raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
+        hosts = self._hosts_of(tool)
+        if not host_name:
+            if len(hosts) != 1:
+                raise LookupError("%s runs on several hosts: name one of %s" % (tool.name,
+                                                                                 ", ".join(h.name for h in hosts)))
+            host = hosts[0]
+        else:
+            host = find_host(self.hosts, host_name)
+            if host is None:
+                raise LookupError("unknown host %r" % host_name)
+            if host not in hosts:
+                raise LookupError("%s does not run on %s (only %s)" % (tool.name, host.name,
+                                                                        ", ".join(h.name for h in hosts)))
+        args = toolspec.resolve_args(tool, raw_args, self._today())
+        if tool.changes and not confirm:
+            raise PermissionError("confirm required")
+        run_id, r = self._run(tool, host, args, detail, on_output, False)
+        self.apply(tool, host, run_id, r, self.clock(), scheduled=False)
+        if tool.changes:
+            with self._lock:
+                for t, h in self.instances():
+                    if h.name == host.name:
+                        self.next_due[(t.name, h.name)] = 0
+        return r
+
+    # -- applying a run ----------------------------------------------------------------------------
+
+    def apply(self, tool, host, run_id, r, now, scheduled=True):
+        """Records the run; a scheduled run also updates the card and the findings. Never raises."""
+        try:
+            self.store.finish_run(run_id, r)
+            if not scheduled:
+                return
+            with self._lock:
+                if r.ok:
+                    self._apply_ok(tool, host, run_id, r, now)
+                elif r.unreachable:
+                    self._apply_unreachable(tool, host, r, now)
+                else:
+                    self._set_grey(tool, host, r.reason or "failed", now)
+        except Exception as e:
+            self._error(tool, host, e, now)
+
+    def _apply_ok(self, tool, host, run_id, r, now):
+        parsed = parse(r.output)
+        if parsed.metrics:
+            self.store.add_samples(tool.name, host.name, parsed.metrics, now)
+        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None)
+        current = {}
+        for f in parsed.findings:
+            if f.level == "ok" or _core_ident(f.ident):
+                continue
+            seen = current.get(f.ident)
+            if seen is None or LEVEL_ORDER[f.level] > LEVEL_ORDER[seen.level]:
+                current[f.ident] = f
+        rows = {row["ident"]: row for row in self.store.open_findings()
+                if row["tool"] == tool.name and row["host"] == host.name}
+        if GREY in rows:
+            self._close(rows[GREY], now)
+        for ident, f in current.items():
+            self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
+                          now=now)
+        for ident, row in rows.items():
+            if ident in current or _core_ident(ident):
+                continue
+            missing = row["missing_streak"] + 1
+            if missing >= DEBOUNCE_RUNS:
+                self._close(row, now)
+            else:
+                self.store.update_finding(row["id"], missing_streak=missing)
+        self._last_ok[host.name] = now
+        down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
+        if down:
+            self._close(down, now)
+
+    def _apply_unreachable(self, tool, host, r, now):
+        self._set_grey(tool, host, r.reason or "unreachable", now, warn=False)
+        row = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
+        if row is None and now - self._last_ok.get(host.name, self.started) < UNREACHABLE_AFTER_S:
+            return
+        reason = (r.reason or "").removeprefix("unreachable:").strip() or "no answer"
+        self._observe(HOSTS_TOOL, host.name, UNREACHABLE, row, key=UNREACHABLE,
+                      level="warn" if host.may_be_off else "fail",
+                      text="unreachable from %s (%s)" % (self.here, reason), now=now, debounce=False)
+        if row is None:    # one finding per host: its cards' grey warnings go
+            for other in self.store.open_findings():
+                if other["host"] == host.name and other["ident"] == GREY:
+                    self.store.close_finding(other["id"], now)
+
+    def _set_grey(self, tool, host, reason, now, warn=True):
+        """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
+        (not while the host is unreachable: its one host finding says it all)."""
+        latest = self.store.latest(tool.name, host.name) or {}
+        since = latest.get("grey_since") or now
+        self.store.set_latest(tool.name, host.name, latest.get("run_id"), latest.get("output"),
+                              latest.get("updated"), since, reason)
+        if warn and now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
+            text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
+            self._observe(tool.name, host.name, GREY, self._find(tool.name, host.name, GREY), key=GREY,
+                          level="warn", text=text, now=now)
+
+    def _error(self, tool, host, exc, now):
+        self._log("%s on %s" % (tool.name, host.name), exc)
+        try:
+            with self._lock:
+                self._set_grey(tool, host, "housekeepd error: %s" % exc, now)
+        except Exception as e:
+            self._log("greying %s on %s" % (tool.name, host.name), e)
+
+    @staticmethod
+    def _log(what, exc):
+        sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+
+    # -- findings ----------------------------------------------------------------------------------
+
+    def _find(self, tool, host, ident):
+        return next((r for r in self.store.open_findings()
+                     if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
+
+    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None):
+        """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
+        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push."""
+        seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
+        fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
+                                        seen_streak=seen, missing_streak=0, expires=expires)
+        pushed = prev["pushed"] if prev else 0
+        since = prev["first_seen"] if prev else now
+        if level == "fail" and not pushed and (seen >= DEBOUNCE_RUNS or not debounce):
+            self._push("fail", tool, host, text, since)
+            self.store.set_pushed(fid, 1)
+        elif level != "fail" and pushed:
+            self._push("resolved", tool, host, text, since)
+            self.store.set_pushed(fid, 0)
+
+    def _close(self, row, now):
+        self.store.close_finding(row["id"], now)
+        if row["pushed"]:
+            self._push("resolved", row["tool"], row["host"], row["text"], row["first_seen"])
+            self.store.set_pushed(row["id"], 0)
+
+    def _push(self, kind, tool, host, text, since):
+        if self.notifier is None:
+            return
+        title = "%s%s: %s" % ("Resolved: " if kind == "resolved" else "", host, text)
+        at = datetime.datetime.fromtimestamp(since, self.zone).strftime("%H:%M")
+        lines = ["%s · since %s" % (self._card_title(tool, host), at), self.config.page_url]
+        self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind])
+
+    def _expire(self, now):
+        """Expired (event) findings close silently."""
+        for row in self.store.open_findings():
+            if row["expires"] is not None and row["expires"] <= now:
+                self.store.close_finding(row["id"], now)
+
+    # -- events ------------------------------------------------------------------------------------
+
+    def on_event(self, client, payload, now):
+        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, pushed when asked."""
+        if not isinstance(payload, dict):
+            raise ValueError("an event is a JSON object")
+        title = payload.get("title")
+        if not isinstance(title, str) or not title.strip():
+            raise ValueError("title: required text")
+        fields = {}
+        for name, default in (("host", client), ("body", ""), ("source", "firewatcher")):
+            value = payload.get(name, default)
+            if not isinstance(value, str):
+                raise ValueError("%s: expected text" % name)
+            fields[name] = value.strip() if name != "body" else value
+        push = payload.get("push", True)
+        if not isinstance(push, bool):
+            raise ValueError("push: expected true or false")
+        known = find_host(self.hosts, fields["host"]) if fields["host"] else None
+        host = known.name if known else fields["host"] or client
+        title = title.strip()
+        source = fields["source"] or "firewatcher"
+        with self._lock:
+            eid = self.store.add_event(now, client, source, host, title, fields["body"], push, payload)
+            self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
+                                      text=title + (" (pushed)" if push else ""), now=now, seen_streak=1,
+                                      missing_streak=0, expires=now + EVENT_KEEP_S)
+        if push and self.notifier is not None:
+            self.notifier.queue("event", "%s: %s" % (host, title), fields["body"], PRIORITY["event"])
+        return eid
+
+    # -- status --------------------------------------------------------------------------------------
+
+    def status(self, now):
+        rows = [r for r in self.store.open_findings() if r["expires"] is None or r["expires"] > now]
+        latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
+        host_rank = {h.name: i for i, h in enumerate(self.hosts)}
+
+        def card_order(name):
+            if name == HOSTS_TOOL:
+                return -1    # a host being down explains everything else on it
+            tool = self.tools.get(name)
+            return tool.order if tool else toolspec.DEFAULT_ORDER
+
+        rows.sort(key=lambda r: (-LEVEL_ORDER.get(r["level"], 0), card_order(r["tool"]),
+                                 host_rank.get(r["host"], len(host_rank)), r["first_seen"], r["id"]))
+        need = sum(r["level"] in ("warn", "fail") for r in rows)
+        notes = sum(r["level"] == "note" for r in rows)
+        actions = {}
+        findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
+                     "since": r["first_seen"], "actions": self._actions(r, latest, actions)} for r in rows]
+        worst = {}
+        for r in rows:
+            k = (r["tool"], r["host"])
+            worst[k] = max(worst.get(k, 0), LEVEL_ORDER.get(r["level"], 0))
+        down = {r["host"] for r in rows if r["tool"] == HOSTS_TOOL and r["ident"] == UNREACHABLE}
+        cards = []
+        for tool in sorted(self.tools.values(), key=lambda t: (t.order, t.name)):
+            if not tool.card or tool.changes:
+                continue
+            hosts = self._hosts_of(tool)
+            groups = [[h] for h in hosts] if tool.card == "per-host" else [hosts]
+            for group in groups:
+                sections = [self._section(tool, h, latest, worst, down) for h in group]
+                rank = max((worst.get((tool.name, h.name), 0) for h in group), default=0)
+                per_host = tool.card == "per-host"
+                cards.append({"id": "%s@%s" % (tool.name, group[0].name) if per_host else tool.name,
+                              "tool": tool.name,
+                              "title": self._card_title(tool.name, group[0].name) if per_host else tool.title,
+                              "order": tool.order, "color": _color(rank, any(s["grey"] for s in sections)),
+                              "sections": sections})
+        return {"verdict": {"text": verdict_text(need, notes), "need_you": need, "notes": notes},
+                "generated": now, "findings": findings, "cards": cards,
+                "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
+                "links": {"page": self.config.page_url, "zellij": self.config.zellij_url}}
+
+    def _section(self, tool, host, latest, worst, down):
+        row = latest.get((tool.name, host.name)) or {}
+        if host.name in down:
+            grey = "unreachable"
+        elif tool.error:
+            grey = tool.error
+        else:
+            grey = row.get("grey_reason") if row.get("grey_since") else None
+        return {"host": host.name, "run_id": row.get("run_id"), "markdown": row.get("output"),
+                "updated": row.get("updated"), "grey": grey,
+                "color": _color(worst.get((tool.name, host.name), 0), grey)}
+
+    @staticmethod
+    def _actions(row, latest, cache):
+        """The fix buttons of the latest ok output whose `for` names this finding."""
+        k = (row["tool"], row["host"])
+        if k not in cache:
+            output = (latest.get(k) or {}).get("output")
+            cache[k] = parse(output).actions if output else []
+        return [{"label": a.label, "tool": a.tool, "host": a.host or row["host"], "args": dict(a.args)}
+                for a in cache[k] if a.for_key == row["ident"]]
+
+    # -- delegates -----------------------------------------------------------------------------------
+
+    def inventory(self):
+        return toolspec.inventory(self.tools)
+
+    def history(self, metric, host, since, until):
+        return self.store.history(metric, host, since, until)
+
+    def self_stats(self, now):
+        stat = Path("/proc/self/stat").read_text()
+        fields = stat[stat.rindex(")") + 2:].split()    # fields[0] is field 3 (state) of proc(5)
+        tck = os.sysconf("SC_CLK_TCK")
+        utime, stime, threads, start = int(fields[11]), int(fields[12]), int(fields[17]), int(fields[19])
+        boot = float(Path("/proc/uptime").read_text().split()[0])
+        rss_pages = int(Path("/proc/self/statm").read_text().split()[1])
+        counts = self.store.push_counts(now - 86400)
+        day = datetime.datetime.fromtimestamp(now, self.zone).date()
+        midnight = datetime.datetime.combine(day, datetime.time(0), tzinfo=self.zone).timestamp()
+        tools = []
+        for s in self.store.run_stats(now - 3600):
+            tool = self.tools.get(s["tool"])
+            tools.append({"tool": s["tool"], "host": s["host"], "runs_1h": s["runs"], "failures_1h": s["failures"],
+                          "timeouts_1h": s["timeouts"], "unreachable_1h": s["unreachable"],
+                          "mean_wall_s": s["mean_wall_s"], "max_wall_s": s["max_wall_s"],
+                          "timeout_s": tool.timeout if tool else None, "cpu_s_1h": s["cpu_s"],
+                          "max_rss_kb": s["max_rss_kb"], "last_reason": s["last_reason"]})
+        return {"pid": os.getpid(), "uptime_s": max(0, int(boot - start / tck)),
+                "rss_kb": rss_pages * os.sysconf("SC_PAGE_SIZE") // 1024, "cpu_s": round((utime + stime) / tck, 2),
+                "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": _tree_bytes(self.config.out_dir),
+                "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
+                           "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
+                           "queued": self.store.push_counts(0).get("queued", 0),
+                           "sent_today": self.store.sent_since(midnight), "daily_cap": PUSH_DAILY_CAP,
+                           "ntfy_url_set": bool(self.config.ntfy_url)},
+                "tools": tools,
+                "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items()) if t.error]}

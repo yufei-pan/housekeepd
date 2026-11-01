@@ -1,0 +1,672 @@
+import os
+import threading
+
+import pytest
+
+from hk_testlib import HK, make_tool
+from hkcore.config import Config, find_host, load_hosts
+from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE_AFTER_S, Engine
+from hkcore.runner import RunResult
+from hkcore.store import Store
+from hkcore.toolspec import ArgError, load_tools
+
+NOW = 1793520000.0
+HOSTS = load_hosts(HK / "hosts.toml")
+RUN = "#!/bin/sh\necho never run in these tests\n"
+PAGE = "https://page/"
+NO_ROUTE = "unreachable: ssh: connect to host router port 22: No route to host"
+FRPS = "fail [unit:frps.service] frps.service failed"
+
+
+class Clock:
+    def __init__(self, t):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class FakeNotifier:
+    def __init__(self):
+        self.calls = []
+
+    def queue(self, kind, title, body, priority):
+        self.calls.append((kind, title, body, priority))
+        return len(self.calls)
+
+
+def result(tool, host, t, output="", exit=0, unreachable=False, reason=None, timed_out=False):
+    return RunResult(tool, host, t - 1, t, exit, timed_out, unreachable, output, False, "", 0.1, 1000, reason)
+
+
+class FakeRunner:
+    """Scripted output per (tool, host): a str (an ok run), a RunResult, or an exception to raise.
+    `gate`, when set, holds every run until it is released."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.calls = []
+        self.script = {}
+        self.gate = None
+        self._lock = threading.Lock()
+
+    def __call__(self, tool, host, args, detail, *, lib_dir, out_dir, env, on_output=None):
+        with self._lock:
+            self.calls.append((tool.name, host.name, dict(args), detail, out_dir))
+        if out_dir is not None:
+            assert out_dir.is_dir()
+        if self.gate is not None:
+            assert self.gate.wait(10)
+        spec = self.script.get((tool.name, host.name), "")
+        if isinstance(spec, Exception):
+            raise spec
+        if isinstance(spec, RunResult):
+            return spec
+        if on_output:
+            on_output(spec)
+        return result(tool.name, host.name, self.clock(), spec)
+
+
+def make_tools(folder):
+    make_tool(folder, "power", 'title = "Power"\ncard = true\norder = 10\nhost = "hub"\n', RUN)
+    make_tool(folder, "updates", 'title = "Updates"\ncard = true\norder = 30\nevery = "10m"\nhost = "all"\n', RUN)
+    make_tool(folder, "security", 'title = "Security"\ncard = true\norder = 40\nevery = "5m"\nhost = "all"\n', RUN)
+    make_tool(folder, "host", 'title = "{host}"\ncard = "per-host"\norder = 100\nhost = "all"\n', RUN)
+    make_tool(folder, "unit-restart", 'title = "Restart a unit"\nchanges = true\nhost = "any"\n'
+                                      '[params]\nunit = { type = "text" }\n', RUN)
+    make_tool(folder, "power-day", 'title = "Power day"\nhost = "hub"\n'
+                                   '[params]\nday = { type = "date", default = "today" }\n', RUN)
+    bad = make_tool(folder, "bad", 'title = "Bad"\nevery = "60s"\nhost = "hub"\n', RUN)
+    (bad / "run").chmod(0o644)
+    return load_tools(folder, [h.name for h in HOSTS])
+
+
+def make_engine(tmp_path, store=None, notifier=None, tools=None):
+    clock = Clock(NOW)
+    config = Config(page_url=PAGE, zellij_url="https://zellij/", ntfy_url="https://ntfy/hk", timezone="UTC",
+                    out_dir=tmp_path / "out", lib_dir=tmp_path / "lib")
+    tools = tools if tools is not None else make_tools(tmp_path / "tools")
+    store = store or Store(tmp_path / "history.sqlite")
+    return Engine(store, config, HOSTS, tools, runner=FakeRunner(clock), notifier=notifier or FakeNotifier(),
+                  clock=clock, env={"HK_TEST": "1"})
+
+
+@pytest.fixture
+def engine(tmp_path):
+    e = make_engine(tmp_path)
+    yield e
+    e.close()
+    e.store.close()
+
+
+def host_of(name):
+    return find_host(HOSTS, name)
+
+
+def status_block(lines):
+    return ("```status\n" + "\n".join(lines) + "\n```\n") if lines else "all quiet\n"
+
+
+def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reason=None, step=60):
+    """One scheduled run of `tool` on `host`, `step` seconds after the previous one."""
+    engine.clock.t += step
+    now = engine.clock.t
+    run_id = engine.store.start_run(tool, host, True, now - 1)
+    r = result(tool, host, now, status_block(lines) + extra, exit=exit, unreachable=unreachable, reason=reason)
+    engine.apply(engine.tools[tool], host_of(host), run_id, r, now)
+    return run_id
+
+
+def calls(engine):
+    return engine.notifier.calls
+
+
+def kinds(engine):
+    return [c[0] for c in engine.notifier.calls]
+
+
+def open_rows(engine):
+    return engine.store.open_findings()
+
+
+def open_idents(engine):
+    return {r["ident"] for r in open_rows(engine)}
+
+
+def findings(engine):
+    return engine.status(engine.clock.t)["findings"]
+
+
+def level_of(engine, host, key):
+    found = [f["level"] for f in findings(engine) if f["host"] == host and f["key"] == key]
+    return found[0] if found else None
+
+
+def card(engine, card_id):
+    return next(c for c in engine.status(engine.clock.t)["cards"] if c["id"] == card_id)
+
+
+def section(engine, tool, host):
+    for c in engine.status(engine.clock.t)["cards"]:
+        if c["tool"] == tool:
+            for s in c["sections"]:
+                if s["host"] == host:
+                    return s
+    raise KeyError((tool, host))
+
+
+def due(engine, tool, host):
+    return engine.next_due.get((tool, host), 0) <= engine.clock.t
+
+
+# -- findings and pushes --------------------------------------------------------------------------
+
+
+def test_findings_open_and_close_after_two_missing_runs(engine):
+    feed(engine, "updates", "gpu1", ["warn [update] daily update failed", "ok [reboot] no reboot needed"])
+    assert open_idents(engine) == {"update"}    # ok lines are not findings
+    row = open_rows(engine)[0]
+    assert (row["seen_streak"], row["missing_streak"], row["level"]) == (1, 0, "warn")
+    feed(engine, "updates", "gpu1", ["warn [update] daily update failed"])
+    assert open_rows(engine)[0]["seen_streak"] == 2
+    feed(engine, "updates", "gpu1", [])
+    assert open_rows(engine)[0]["missing_streak"] == 1
+    feed(engine, "updates", "gpu1", ["warn [update] daily update failed"])    # back: the miss count restarts
+    assert (open_rows(engine)[0]["seen_streak"], open_rows(engine)[0]["missing_streak"]) == (3, 0)
+    feed(engine, "updates", "gpu1", [])
+    assert open_idents(engine) == {"update"}
+    feed(engine, "updates", "gpu1", [])
+    assert open_idents(engine) == set() and DEBOUNCE_RUNS == 2
+    assert calls(engine) == []
+
+
+def test_fail_pushes_only_after_two_runs(engine):
+    feed(engine, "host", "vps", [FRPS])
+    assert calls(engine) == []
+    feed(engine, "host", "vps", [FRPS])
+    assert kinds(engine) == ["fail"]
+    first = engine.store.open_findings()[0]["first_seen"]
+    assert first == NOW + 60
+    assert calls(engine)[0] == ("fail", "vps: frps.service failed", "vps · since 08:01\n" + PAGE, 4)
+    feed(engine, "host", "vps", [FRPS])
+    assert len(calls(engine)) == 1    # a refresh never re-pushes
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    assert kinds(engine) == ["fail", "resolved"]
+    assert calls(engine)[1][1:] == ("Resolved: vps: frps.service failed", "vps · since 08:01\n" + PAGE, 3)
+
+
+def test_one_fail_after_a_long_warn_does_not_push(engine):
+    for _ in range(5):
+        feed(engine, "host", "vps", ["warn [unit:frps.service] frps.service activating"])
+    feed(engine, "host", "vps", [FRPS])    # one observation at fail
+    assert calls(engine) == []
+    feed(engine, "host", "vps", [FRPS])
+    assert kinds(engine) == ["fail"]
+
+
+def test_warn_and_note_never_push(engine):
+    for _ in range(4):
+        feed(engine, "updates", "gpu1", ["warn [update] daily update failed", "note [reboot] reboot pending"])
+    feed(engine, "updates", "gpu1", [])
+    feed(engine, "updates", "gpu1", [])
+    assert calls(engine) == [] and open_idents(engine) == set()
+
+
+def test_key_keeps_identity_when_numbers_change(engine):
+    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
+    feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
+    feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
+    rows = open_rows(engine)
+    assert len(rows) == 1 and rows[0]["text"] == "/ at 97%" and rows[0]["seen_streak"] == 3
+    assert kinds(engine) == ["fail"] and calls(engine)[0][1] == "hub: / at 97%"
+
+
+def test_keyless_finding_is_known_by_its_text(engine):
+    feed(engine, "host", "hub", ["warn  smartd   says hi"])
+    feed(engine, "host", "hub", ["warn smartd says hi"])
+    assert open_idents(engine) == {"smartd says hi"} and open_rows(engine)[0]["seen_streak"] == 2
+
+
+def test_fail_dropping_to_warn_sends_resolved(engine):
+    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
+    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
+    feed(engine, "host", "hub", ["warn [disk:/] / at 93%"])
+    assert kinds(engine) == ["fail", "resolved"] and calls(engine)[1][1] == "Resolved: hub: / at 93%"
+    assert level_of(engine, "hub", "disk:/") == "warn"
+    assert open_rows(engine)[0]["pushed"] == 0
+    feed(engine, "host", "hub", ["warn [disk:/] / at 93%"])
+    feed(engine, "host", "hub", [])
+    feed(engine, "host", "hub", [])
+    assert kinds(engine) == ["fail", "resolved"]    # closing an unpushed warn sends nothing
+
+
+def test_failed_run_keeps_findings_and_greys(engine):
+    feed(engine, "power", "hub", ["warn [x] pack low"])
+    for _ in range(11):    # 10 minutes of failed runs: grey, but not yet a warning
+        feed(engine, "power", "hub", [], exit=1, reason="exit 1: boom")
+    assert open_idents(engine) == {"x"} and section(engine, "power", "hub")["grey"] == "exit 1: boom"
+    assert card(engine, "power")["color"] == "amber"
+    feed(engine, "power", "hub", [], exit=1, reason="exit 1: boom")    # 11 minutes
+    assert open_idents(engine) >= {"x", "hk:grey"} and card(engine, "power")["color"] == "amber"
+    grey = next(f for f in findings(engine) if f["key"] == "hk:grey")
+    assert (grey["tool"], grey["host"], grey["level"]) == ("power", "hub", "warn")
+    assert grey["text"] == "Power: no fresh data for 11 min (exit 1: boom)"
+    s = section(engine, "power", "hub")
+    assert "pack low" in s["markdown"] and s["updated"] == NOW + 60 and s["color"] == "amber"
+    row = next(r for r in open_rows(engine) if r["ident"] == "x")
+    assert row["missing_streak"] == 0    # failed runs leave findings as they are
+    feed(engine, "power", "hub", ["warn [x] pack low"])
+    assert open_idents(engine) == {"x"} and section(engine, "power", "hub")["grey"] is None
+    assert calls(engine) == [] and GREY_WARN_S == 600
+
+
+def test_failed_run_without_findings_is_a_grey_card(engine):
+    feed(engine, "power", "hub", [], exit=None, reason="timed out after 45 s")
+    s = section(engine, "power", "hub")
+    assert s["grey"] == "timed out after 45 s" and s["markdown"] is None and card(engine, "power")["color"] == "grey"
+    feed(engine, "power", "hub", ["note [n] something"])
+    assert card(engine, "power")["color"] == "blue"
+    feed(engine, "power", "hub", [])
+    assert card(engine, "power")["color"] == "blue"    # one miss: still open
+    feed(engine, "power", "hub", [])
+    assert card(engine, "power")["color"] == "green"
+
+
+def unreachable_minutes(engine, host, minutes, check=None):
+    for minute in range(minutes):
+        for tool in ("host", "updates", "security"):
+            feed(engine, tool, host, [], exit=255, unreachable=True,
+                 reason=NO_ROUTE.replace("router", host), step=20)
+        if check:
+            check(minute + 1)
+
+
+def test_unreachable_host_is_one_finding_and_no_grey_warns(engine):
+    def early(minute):
+        if minute == 2:    # 120 s: not yet
+            assert [f for f in findings(engine) if f["host"] == "router"] == []
+        if minute == 3:
+            assert level_of(engine, "router", "hk:unreachable") == "fail" and kinds(engine) == ["fail"]
+
+    unreachable_minutes(engine, "router", 15, early)
+    unreachable_minutes(engine, "vm1", 15)
+    router = [f for f in findings(engine) if f["host"] == "router"]
+    assert len(router) == 1 and (router[0]["key"], router[0]["level"], router[0]["tool"]) == ("hk:unreachable", "fail", "hosts")
+    assert router[0]["text"] == "unreachable from hub (ssh: connect to host router port 22: No route to host)"
+    assert level_of(engine, "vm1", "hk:unreachable") == "warn"
+    assert [c[3] for c in calls(engine) if c[0] == "fail"] == [4]
+    assert calls(engine)[0][1] == "router: " + router[0]["text"]
+    assert "hk:grey" not in open_idents(engine) and len(findings(engine)) == 2
+    assert section(engine, "updates", "router")["grey"] == "unreachable"
+    assert section(engine, "host", "vm1")["grey"] == "unreachable" and card(engine, "host@router")["color"] == "grey"
+    feed(engine, "host", "router", [])    # router answers again
+    assert level_of(engine, "router", "hk:unreachable") is None
+    assert calls(engine)[-1][:2] == ("resolved", "Resolved: router: " + router[0]["text"]) and calls(engine)[-1][3] == 3
+    assert section(engine, "host", "router")["grey"] is None
+    assert section(engine, "updates", "router")["grey"] == NO_ROUTE    # until updates itself runs again
+    feed(engine, "host", "vm1", [])
+    assert kinds(engine) == ["fail", "resolved"]    # the may-be-off warn closes silently
+    assert UNREACHABLE_AFTER_S == 180
+
+
+def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
+    feed(engine, "host", "router", [])
+    for _ in range(12):
+        feed(engine, "updates", "router", [], exit=1, reason="exit 1: apt broke")
+        feed(engine, "host", "router", [], step=0)    # router itself answers
+    assert "hk:grey" in open_idents(engine)
+    unreachable_minutes(engine, "router", 4)
+    assert open_idents(engine) == {"hk:unreachable"}
+
+
+def test_restart_does_not_repush_or_resolve(tmp_path):
+    notifier = FakeNotifier()
+    a = make_engine(tmp_path, notifier=notifier)
+    feed(a, "host", "vps", [FRPS])
+    feed(a, "host", "vps", [FRPS])
+    assert kinds(a) == ["fail"]
+    a.close()
+    a.store.close()
+    b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"), notifier=notifier)
+    b.clock.t = a.clock.t
+    try:
+        feed(b, "host", "vps", [FRPS])
+        assert kinds(b) == ["fail"]
+        feed(b, "host", "vps", [])
+        assert kinds(b) == ["fail"]    # one missing run is not "resolved"
+        feed(b, "host", "vps", [])
+        assert kinds(b) == ["fail", "resolved"]
+    finally:
+        b.close()
+        b.store.close()
+
+
+def test_restart_keeps_unreachable_state(tmp_path):
+    notifier = FakeNotifier()
+    a = make_engine(tmp_path, notifier=notifier)
+    unreachable_minutes(a, "router", 4)
+    a.close()
+    a.store.close()
+    b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"), notifier=notifier)
+    b.clock.t = a.clock.t
+    try:
+        unreachable_minutes(b, "router", 1)
+        assert kinds(b) == ["fail"] and level_of(b, "router", "hk:unreachable") == "fail"
+    finally:
+        b.close()
+        b.store.close()
+
+
+def test_findings_of_departed_tools_close_silently_at_startup(tmp_path):
+    store = Store(tmp_path / "history.sqlite")
+    kw = dict(key=None, level="fail", text="t", now=NOW, seen_streak=2, missing_streak=0, expires=None)
+    gone = store.upsert_finding("gone", "hub", "x", **kw)
+    store.set_pushed(gone, 1)
+    moved = store.upsert_finding("power", "router", "x", **kw)    # power runs on hub only now
+    store.upsert_finding("power", "hub", "x", **kw)
+    store.upsert_finding("hosts", "router", "hk:unreachable", **kw)
+    store.upsert_finding("firewatcher", "vps", "event:1", **{**kw, "level": "note", "expires": NOW + 100})
+    e = make_engine(tmp_path, store=store)
+    try:
+        assert {(r["tool"], r["host"]) for r in open_rows(e)} == {("power", "hub"), ("hosts", "router"),
+                                                                  ("firewatcher", "vps")}
+        assert calls(e) == [] and gone and moved
+    finally:
+        e.close()
+        store.close()
+
+
+def test_metrics_are_stored_per_host(engine):
+    feed(engine, "host", "router", [], extra="```metrics\ncpu_pct 12.5\nmem_pct 40\n```\n")
+    t = engine.clock.t
+    assert engine.store.history("host.cpu_pct", "router", t - 10, t + 10) == [(t, 12.5, 12.5, 12.5)]
+    assert engine.store.history("host.cpu_pct", "vps", 0, t + 10) == []
+    assert engine.store.metric_hosts("host.mem_pct") == ["router"]
+
+
+def test_failed_runs_store_no_metrics(engine):
+    feed(engine, "host", "router", [], extra="```metrics\ncpu_pct 12.5\n```\n", exit=1, reason="exit 1")
+    assert engine.store.metric_hosts("host.cpu_pct") == []
+
+
+# -- manual runs ----------------------------------------------------------------------------------
+
+
+def test_manual_and_detail_runs_do_not_touch_findings(engine):
+    feed(engine, "host", "vps", [FRPS])
+    before_rows, before_latest = open_rows(engine), engine.store.latest("host", "vps")
+    engine.runner.script[("host", "vps")] = status_block([FRPS, "warn [other] new thing"]) + "```metrics\nx 1\n```\n"
+    pieces = []
+    for detail in (False, True, True):
+        r = engine.run_now("host", "vps", {}, detail, pieces.append)
+        assert r.ok
+    assert open_rows(engine) == before_rows and engine.store.latest("host", "vps") == before_latest
+    assert calls(engine) == [] and engine.store.metric_hosts("host.x") == []
+    assert [c[3] for c in engine.runner.calls] == [False, True, True]
+    assert pieces == [engine.runner.script[("host", "vps")]] * 3
+    runs = engine.store._dicts("SELECT scheduled, ended FROM runs ORDER BY id")
+    assert [r["scheduled"] for r in runs] == [1, 0, 0, 0] and all(r["ended"] for r in runs)
+
+
+def test_manual_run_passes_args_and_out_dir(engine):
+    engine.run_now("POWER-DAY", None, {"day": "2026-10-31"}, False, None)
+    engine.run_now("host", "root@ROUTER", {}, False, None)
+    (_, host1, args1, _, out1), (_, host2, _, _, out2) = engine.runner.calls
+    assert (host1, args1, host2, out2) == ("hub", {"day": "2026-10-31"}, "router", None)
+    assert out1.parent == engine.config.out_dir and out1.name.isdigit()
+    assert not out1.exists()    # an empty out folder is removed after the run
+
+
+def test_run_now_lookup_and_arg_errors(engine):
+    with pytest.raises(LookupError):
+        engine.run_now("nope", "hub", {}, False, None)
+    with pytest.raises(LookupError):
+        engine.run_now("host", "nowhere", {}, False, None)
+    with pytest.raises(LookupError):
+        engine.run_now("power", "router", {}, False, None)    # power runs on hub only
+    with pytest.raises(LookupError):
+        engine.run_now("host", None, {}, False, None)    # seven hosts: which one?
+    with pytest.raises(LookupError):
+        engine.run_now("bad", None, {}, False, None)    # a broken tool
+    with pytest.raises(ArgError):
+        engine.run_now("power-day", None, {"day": "someday"}, False, None)
+    with pytest.raises(ArgError):
+        engine.run_now("unit-restart", "hub", {}, False, None, confirm=True)
+    assert engine.runner.calls == []
+    engine.run_now("power", None, {}, False, None)
+    assert [c[:2] for c in engine.runner.calls] == [("power", "hub")]
+
+
+def test_changes_tool_needs_confirm_and_reruns_host_cards(engine):
+    for tool, host in (("host", "hub"), ("security", "hub"), ("power", "hub"), ("host", "router")):
+        engine.next_due[(tool, host)] = engine.clock.t + 300
+    assert not any(due(engine, t, "hub") for t in ("host", "security", "power"))
+    with pytest.raises(PermissionError, match="confirm required"):
+        engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None)
+    assert engine.runner.calls == []
+    engine.run_now("unit-restart", "hub", {"unit": "smbd"}, False, None, confirm=True)
+    assert engine.runner.calls[0][:3] == ("unit-restart", "hub", {"unit": "smbd"})
+    assert all(due(engine, t, "hub") for t in ("host", "security", "power"))
+    assert not due(engine, "host", "router")
+
+
+def test_changes_tools_are_never_scheduled(engine):
+    names = {(t.name, h.name) for t, h in engine.instances()}
+    assert {t for t, _ in names} == {"power", "updates", "security", "host"}    # not unit-restart, power-day, bad
+    assert len(names) == 1 + 7 * 3
+    for f in engine.tick(engine.clock.t):
+        f.result(10)
+    assert {c[0] for c in engine.runner.calls} == {"power", "updates", "security", "host"}
+
+
+# -- events ---------------------------------------------------------------------------------------
+
+
+def test_event_becomes_note_and_push(engine):
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "body": "...", "push": True}, NOW)
+    assert ("event", "vps: coturn crashed", "...", 4) in calls(engine) and level_of(engine, "vps", f"event:{eid}") == "note"
+    f = next(f for f in findings(engine) if f["key"] == f"event:{eid}")
+    assert (f["tool"], f["text"]) == ("firewatcher", "coturn crashed (pushed)")
+    ev = engine.store.events(0)[0]
+    assert (ev["client"], ev["source"], ev["host"], ev["push"]) == ("vps-firewatcher", "firewatcher", "vps", 1)
+    engine.clock.t = NOW + EVENT_KEEP_S - 1
+    engine.tick(engine.clock.t)
+    assert level_of(engine, "vps", f"event:{eid}") == "note"
+    engine.clock.t = NOW + 25 * 3600
+    assert findings(engine) == []    # gone from the page even before a tick closes it
+    engine.tick(engine.clock.t)
+    assert open_rows(engine) == [] and kinds(engine) == ["event"]
+
+
+def test_event_with_push_false_is_only_a_note(engine):
+    eid = engine.on_event("hub-firewatcher", {"title": "earlyoom killed a test", "push": False,
+                                               "source": "earlyoom"}, NOW)
+    assert calls(engine) == []
+    f = findings(engine)[0]
+    assert (f["host"], f["tool"], f["key"], f["text"], f["level"]) == \
+        ("hub-firewatcher", "earlyoom", f"event:{eid}", "earlyoom killed a test", "note")
+
+
+def test_event_host_is_matched_tolerantly(engine):
+    engine.on_event("c", {"host": "VPS", "title": "x", "push": False}, NOW)
+    assert findings(engine)[0]["host"] == "vps"
+
+
+@pytest.mark.parametrize("payload", [{"host": "vps"}, {"title": "x", "push": "yes"}, {"title": 5}, {"title": "  "},
+                                     {"title": "x", "body": 3}, {"title": "x", "host": ["vps"]},
+                                     {"title": "x", "source": None}, ["title"], "coturn crashed"])
+def test_bad_event_payload_raises(engine, payload):
+    with pytest.raises(ValueError):
+        engine.on_event("vps-firewatcher", payload, NOW)
+    assert engine.store.events(0) == [] and calls(engine) == []
+
+
+# -- status ---------------------------------------------------------------------------------------
+
+
+def test_status_shape_verdict_and_order(engine):
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "updates", "gpu1", ["warn [update] daily update failed at agent-runner (ops)"])
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
+    s = engine.status(NOW + 1000)
+    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links"} and s["generated"] == NOW + 1000
+    assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
+    assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
+    f = s["findings"][0]
+    assert f == {"tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
+                 "text": "frps.service failed", "since": NOW + 60, "actions": []}
+    assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
+    assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
+    vps = next(c for c in s["cards"] if c["id"] == "host@vps")
+    assert set(vps) == {"id", "tool", "title", "order", "color", "sections"}
+    assert (vps["tool"], vps["title"], vps["order"], vps["color"]) == ("host", "vps", 100, "red")
+    sec = vps["sections"][0]
+    assert set(sec) == {"host", "run_id", "markdown", "updated", "grey", "color"}
+    assert (sec["host"], sec["grey"], sec["color"], sec["updated"]) == ("vps", None, "red", NOW + 120)
+    assert sec["run_id"] == engine.store.latest("host", "vps")["run_id"] and "frps" in sec["markdown"]
+    updates = next(c for c in s["cards"] if c["id"] == "updates")
+    assert [x["host"] for x in updates["sections"]] == [h.name for h in HOSTS] and updates["color"] == "amber"
+    assert [x["color"] for x in updates["sections"]] == ["green", "green", "green", "amber", "green", "green", "green"]
+    assert s["hosts"][2] == {"name": "vm1", "address": "vm1", "aliases": ["192.0.2.74"]}
+    assert len(s["hosts"]) == 7 and s["links"] == {"page": PAGE, "zellij": "https://zellij/"}
+
+
+def test_findings_sort_by_level_then_card_then_host(engine):
+    feed(engine, "updates", "gpu1", ["warn [u] gpu1 update"])
+    feed(engine, "updates", "router", ["warn [u] router update"])
+    feed(engine, "power", "hub", ["warn [p] pack low"])
+    feed(engine, "host", "web1", ["note [reboot] reboot pending"])
+    feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
+    unreachable_minutes(engine, "vps", 4)
+    order = [(f["level"], f["tool"], f["host"]) for f in findings(engine)]
+    assert order == [("fail", "hosts", "vps"), ("fail", "host", "hub"), ("warn", "power", "hub"),
+                     ("warn", "updates", "router"), ("warn", "updates", "gpu1"), ("note", "host", "web1")]
+
+
+def test_verdict_all_good_and_notes_only(engine):
+    assert engine.status(NOW)["verdict"] == {"text": "All good", "need_you": 0, "notes": 0}
+    for i in range(3):
+        engine.on_event("c", {"host": "vps", "title": "n%d" % i, "push": False}, NOW)
+    assert engine.status(NOW)["verdict"]["text"] == "All good · 3 notes"
+    feed(engine, "power", "hub", ["warn [p] pack low"])
+    assert engine.status(NOW)["verdict"] == {"text": "1 thing needs you · 3 notes", "need_you": 1, "notes": 3}
+    engine.tick(NOW + 2 * EVENT_KEEP_S)
+    assert engine.status(NOW + 2 * EVENT_KEEP_S)["verdict"]["text"] == "1 thing needs you"
+
+
+def test_actions_attach_to_their_finding(engine):
+    actions = ("```action\n"
+               '{"label": "Restart smbd", "tool": "unit-restart", "args": {"unit": "smbd"}, "for": "unit:smbd.service"}\n'
+               '{"label": "Restart nmbd on router", "tool": "unit-restart", "args": {"host": "router", "unit": "nmbd"},'
+               ' "for": "unit:smbd.service"}\n'
+               '{"label": "Other", "tool": "unit-restart", "args": {"unit": "x"}, "for": "unit:x.service"}\n'
+               '{"label": "Loose", "tool": "unit-restart", "args": {"unit": "y"}}\n'
+               "```\n")
+    feed(engine, "host", "hub", ["warn [unit:smbd.service] smbd.service failed"], extra=actions)
+    f = findings(engine)[0]
+    assert f["actions"] == [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}},
+                            {"label": "Restart nmbd on router", "tool": "unit-restart", "host": "router",
+                             "args": {"unit": "nmbd"}}]
+    feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # the last ok output still holds the actions
+    assert len(findings(engine)[0]["actions"]) == 2
+
+
+def test_broken_card_tool_is_grey(tmp_path):
+    tools_dir = tmp_path / "tools"
+    folder = make_tool(tools_dir, "gpus", 'title = "GPUs"\ncard = true\norder = 50\nhost = ["vm1", "gpu1"]\n', RUN)
+    (folder / "run").chmod(0o644)
+    e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    try:
+        c = e.status(NOW)["cards"][0]
+        assert (c["id"], c["color"]) == ("gpus", "grey") and c["sections"][0]["grey"] == "run is not executable"
+        assert e.instances() == []
+    finally:
+        e.close()
+        e.store.close()
+
+
+# -- scheduling and errors ------------------------------------------------------------------------
+
+
+def test_tick_runs_due_instances_once_and_skips_running(engine):
+    engine.runner.gate = threading.Event()
+    futures = engine.tick(NOW)
+    assert len(futures) == len(engine.instances()) == 22 and engine.last_tick == NOW
+    assert engine.tick(NOW + 5) == []    # all of them are still running
+    engine.runner.gate.set()
+    for f in futures:
+        f.result(10)
+    assert len(engine.runner.calls) == 22
+    assert engine.tick(NOW + 59) == []
+    assert engine.next_due[("power", "hub")] == NOW + 60 and engine.next_due[("updates", "router")] == NOW + 600
+    engine.clock.t = NOW + 60
+    for f in engine.tick(NOW + 60):
+        f.result(10)
+    second = sorted(c[:2] for c in engine.runner.calls[22:])
+    assert second == sorted([("power", "hub")] + [("host", h.name) for h in HOSTS])
+    assert engine.store.latest("host", "kvm")["output"] == "" and engine.last_tick == NOW + 60
+    assert all((c[4] is not None) == (c[1] == "hub") for c in engine.runner.calls)    # out folders on hub only
+
+
+def test_scheduled_run_uses_param_defaults(tmp_path):
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "daily", 'title = "D"\ncard = true\nhost = "hub"\n'
+                                  '[params]\nday = { type = "date", default = "today" }\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    try:
+        for f in e.tick(NOW):
+            f.result(10)
+        assert e.runner.calls[0][2] == {"day": "2026-11-01"}
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_engine_errors_grey_the_instance_and_never_raise(engine, monkeypatch, capsys):
+    def broken(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(engine.store, "add_samples", broken)
+    feed(engine, "host", "router", [], extra="```metrics\ncpu 1\n```\n")    # no exception
+    assert engine.store.latest("host", "router")["grey_reason"] == "housekeepd error: disk full"
+    engine.runner.script[("power", "hub")] = OSError("no such interpreter")
+    futures = engine.tick(engine.clock.t)
+    for f in futures:
+        assert f.result(10) is None
+    assert engine.store.latest("power", "hub")["grey_reason"] == "housekeepd error: no such interpreter"
+    assert due(engine, "power", "hub") is False    # rescheduled, not spinning
+    assert "disk full" in capsys.readouterr().err
+
+
+# -- delegates and self stats ---------------------------------------------------------------------
+
+
+def test_inventory_and_history_delegate(engine):
+    assert [t["name"] for t in engine.inventory()] == sorted(engine.tools)
+    feed(engine, "host", "router", [], extra="```metrics\ncpu_pct 3\n```\n")
+    t = engine.clock.t
+    assert engine.history("host.cpu_pct", "router", t - 1, t + 1) == [(t, 3, 3, 3)]
+
+
+def test_self_stats_shape(engine):
+    feed(engine, "host", "router", [])
+    feed(engine, "host", "router", [], exit=1, reason="exit 1: nope")
+    feed(engine, "host", "router", [], exit=255, unreachable=True, reason=NO_ROUTE)
+    engine.store.queue_push("fail", "t", "b", 4, engine.clock.t)
+    sid = engine.store.queue_push("fail", "t", "b", 4, engine.clock.t)
+    engine.store.update_push(sid, status="sent", sent=engine.clock.t)
+    (engine.config.out_dir / "7").mkdir(parents=True)
+    (engine.config.out_dir / "7" / "a.png").write_bytes(b"x" * 100)
+    s = engine.self_stats(engine.clock.t)
+    assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "threads", "db_bytes", "out_bytes", "pushes", "tools",
+                      "broken_tools"}
+    assert s["pid"] == os.getpid() and s["rss_kb"] > 1000 and s["threads"] >= 1 and s["uptime_s"] >= 0
+    assert s["cpu_s"] > 0 and s["db_bytes"] > 0 and s["out_bytes"] == 100
+    assert s["pushes"] == {"sent_24h": 1, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 1,
+                           "sent_today": 1, "daily_cap": 100, "ntfy_url_set": True}
+    assert s["tools"] == [{"tool": "host", "host": "router", "runs_1h": 3, "failures_1h": 1, "timeouts_1h": 0,
+                           "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
+                           "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE}]
+    assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
