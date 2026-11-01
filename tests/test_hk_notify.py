@@ -91,6 +91,23 @@ def test_control_characters_never_reach_the_title(ntfy):
     assert title == "vps: [31mfrps failed [0m x" and not any(ord(c) < 32 or ord(c) == 127 for c in title)
 
 
+def test_lone_surrogates_are_replaced_not_raised(ntfy):
+    send_ntfy(ntfy.url, "a\ud800b", "x\udfffy", 4, "https://p/\ud800")
+    _, headers, body = ntfy.posts[0]
+    assert decoded(headers["Title"]) == "a\ufffdb" and body == "x\ufffdy"
+
+
+def test_digest_retry_does_not_use_a_window_slot(ntfy, store):
+    n = make(store, ntfy)
+    ntfy.statuses = [500]
+    assert n.maybe_digest(T, GOOD) is True    # the first attempt fails, the retry is due at T + 60
+    assert len(ntfy.posts) == 1
+    for i in range(4):
+        store.queue_push("fail", "a%d" % i, "b", 4, T + 60)
+    n.pump(T + 60)
+    assert len(ntfy.posts) == 1 + 1 + 4 and statuses_of(store) == ["sent"] * 5
+
+
 def test_garbage_reply_is_a_retryable_error(store):
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
@@ -116,6 +133,7 @@ def test_garbage_reply_is_a_retryable_error(store):
         n.pump(T)
         assert store._dicts("SELECT status, attempts FROM pushes") == [{"status": "queued", "attempts": 1}]
     finally:
+        srv.shutdown(socket.SHUT_RDWR)
         srv.close()
 
 

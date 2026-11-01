@@ -36,8 +36,13 @@ def _row(push_id, kind, title, body, priority):
             "error": None}
 
 
+def _clean(text):
+    """`text` as str with lone surrogates (which cannot be encoded) turned into U+FFFD."""
+    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
+
+
 def _oneline(text):
-    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text)).split())
+    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in _clean(text)).split())
 
 
 def _header(text):
@@ -49,7 +54,7 @@ def _header(text):
 
 
 def _cut_bytes(text, limit):
-    return text.encode()[:limit].decode(errors="ignore")
+    return _clean(text).encode()[:limit].decode(errors="ignore")
 
 
 def send_ntfy(url, title, body, priority, click, timeout=10):
@@ -165,7 +170,8 @@ class Notifier:
                 result = self._attempt(p, now)
                 if result:
                     sent_today += 1
-                    in_window += 1
+                    if p["kind"] != "digest":
+                        in_window += 1
                 elif result is None:
                     break    # ntfy is unreachable: the rest wait for their own turn instead of each timing out
 
