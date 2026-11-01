@@ -96,7 +96,7 @@ def test_oneshot_that_failed_is_fail():
 
 def test_restart_that_timed_out_while_starting_is_a_note():
     rc, out = go(["unit=slow"], Fake({"ActiveState": "activating", "SubState": "start"}, restart_rc=124))
-    assert re.search(r"^note \[restart\] slow\.service is still starting", out, re.M)
+    assert re.search(r"^note \[restart\] slow\.service is still restarting", out, re.M)
     rc, out = go(["unit=slow"], Fake({"ActiveState": "activating"}, restart_rc=0))
     assert "fail [restart]" in out    # a clean restart that is still "activating" is not a timeout
 
@@ -111,3 +111,14 @@ def test_flags_are_not_taken_for_the_unit():
     assert rc == 0 and fake.calls[0] == ["systemctl", "restart", "--", "smbd.service"]
     assert go(["--detail"], Fake())[0] == 2
     assert go(["--detail", "unit=-x"], Fake())[0] == 2
+
+
+def test_cut_restart_states():
+    rc, out = go(["unit=slow"], Fake({"ActiveState": "deactivating", "SubState": "stop-sigterm"}, restart_rc=124))
+    assert re.search(r"^note \[restart\] slow\.service is still restarting", out, re.M)
+    rc, out = go(["unit=slow"], Fake({"ActiveState": "active"}, restart_rc=124))
+    assert "ok [restart] slow.service is active" in out
+    rc, out = go(["unit=slow"], Fake({"ActiveState": "failed", "Result": "timeout"}, restart_rc=124))
+    assert "fail [restart]" in out
+    rc, out = go(["unit=slow"], Fake({"ActiveState": "inactive"}, restart_rc=124))
+    assert "fail [restart]" in out

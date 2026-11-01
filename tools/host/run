@@ -351,23 +351,23 @@ def never_stat(target):
 
 def disk_targets(mounts):
     """The mount points to look at: real, writable filesystems, one per device (major:minor). A device mounted
-    twice (a bind of a subdirectory, another mount of the same disk) is named by the mount of its whole tree
-    ("root" is /), then by the shortest path. Anonymous devices (major 0: fuse, pools) are never merged. Never
-    anything of pool's."""
+    twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named by the mount
+    of its whole tree (root is /), then by the shortest path. Never anything of pool's."""
     chosen = {}
     for m in mounts:
         if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or never_stat(m.target):
             continue
-        key = m.target if m.dev.startswith("0:") else m.dev
+        key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
         rank = (m.root != "/", len(m.target), m.target)
         if key not in chosen or rank < chosen[key][0]:
             chosen[key] = (rank, m.target)
     return sorted(t for _, t in chosen.values())
 
 
-def collect_disks(mounts, statvfs):
+def collect_disks(mounts, statvfs, sizes=None):
     """{mount: (used, total)} the way df counts: total = used + what a non-root user can still use (blocks reserved
-    for root are neither). statvfs(path) -> (used, avail) or None; it is never called on a path of pool's."""
+    for root are neither). statvfs(path) -> (used, avail[, filesystem size]) or None; it is never called on a path
+    of pool's. When `sizes` is a dict it receives each mount's filesystem size (df's Size column)."""
     usage = {}
     for target in disk_targets(mounts):
         if never_stat(target):
@@ -378,13 +378,15 @@ def collect_disks(mounts, statvfs):
             r = None
         if r and r[0] + r[1] > 0:
             usage[target] = (r[0], r[0] + r[1])
+            if sizes is not None:
+                sizes[target] = r[2] if len(r) > 2 else r[0] + r[1]
     return usage
 
 
 def real_statvfs(root):
     def statvfs(target):
         st = os.statvfs(str(root / target.lstrip("/")) if str(root) != "/" else target)
-        return (st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize
+        return ((st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
     return statvfs
 
 
@@ -598,7 +600,7 @@ def judge_units(host_name, failed, states, core, containers=None):
             j.add("warn", "core:" + unit, "%s not found on this host (check hosts.txt)" % clean(unit, 80))
         elif st.load == "loaded" and st.active == "inactive":
             j.add("fail", "core:" + unit, "%s is not running" % clean(unit, 80))
-        elif st.load == "loaded" and st.sub == "auto-restart":
+        elif st.load == "loaded" and st.sub.startswith("auto-restart"):
             j.add("fail", "core:" + unit, "%s keeps restarting" % clean(unit, 80))
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % clean(ts.active, 20))
@@ -715,7 +717,7 @@ def clean_purpose(text):
 def render_detail(report, d):
     usage = d["usage"]
     if usage:
-        rows = [(clean(m, 60), clean(d["fstypes"].get(m, ""), 20), size(t), size(u), size(t - u), "%d%%" % int(u / t * 100))
+        rows = [(clean(m, 60), clean(d["fstypes"].get(m, ""), 20), size(d["sizes"].get(m, t)), size(u), size(t - u), "%d%%" % int(u / t * 100))
                 for m, (u, t) in sorted(usage.items())]
         report.md("### Filesystems\n\n" + table(["Mount", "Type", "Size", "Used", "Free", "Full"], rows))
     if d["nvme"]:
@@ -782,7 +784,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
-        f_disks = pool.submit(collect_disks, mounts, statvfs)
+        sizes = {}
+        f_disks = pool.submit(collect_disks, mounts, statvfs, sizes)
         rc, sensors_text, _ = f_sensors.result()
         nvme_devs = f_nvme.result()
         ssd = f_ssd.result()
@@ -798,7 +801,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
         "cpu_w": rapl_watts(r1, r2, dt), "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used,
-        "dimm_temp": sens["dimm_temp"], "usage": usage, "fstypes": {m.target: m.fstype for m in mounts},
+        "dimm_temp": sens["dimm_temp"], "usage": usage, "sizes": sizes, "fstypes": {m.target: m.fstype for m in mounts},
         "nvme": nvme_devs, "ssd": ssd, "hdds": hdds, "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
         "failed": failed,

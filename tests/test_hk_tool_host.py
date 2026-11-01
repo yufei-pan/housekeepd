@@ -122,6 +122,31 @@ def test_disk_levels():
     assert text["disk:/"] == "/ at 96% (4 B free)"
 
 
+def test_btrfs_subvolumes_are_one_disk():
+    mounts = host.read_mounts(mountinfo([
+        ("/dev/sdb1", "/", "btrfs", "rw", "0:30", "/@"),
+        ("/dev/sdb1", "/home", "btrfs", "rw", "0:30", "/@home"),
+        ("/dev/sdb1", "/var/log", "btrfs", "rw", "0:30", "/@log"),
+        ("/dev/sdc1", "/data", "btrfs", "rw", "0:31", "/@data"),
+        ("/dev/fuse", "/srv/a", "fuse.x", "rw", "0:32", "/"),
+        ("/dev/fuse", "/srv/b", "fuse.x", "rw", "0:33", "/")]))
+    assert host.disk_targets(mounts) == ["/", "/data", "/srv/a", "/srv/b"]
+
+
+def test_detail_size_is_the_filesystem_size_not_the_df_total(tmp_path, monkeypatch):
+    # 1000 blocks, 100 free, 50 available to non-root: df says Size 1000, Used 900, Avail 50, Use% 94
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+              statvfs=lambda p: (900, 50, 1000))
+    assert "| / | ext4 | 1000 B | 900 B | 50 B | 94% |" in out.getvalue()
+    sizes = {}
+    usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
+                               lambda p: (900, 50, 1000), sizes)
+    assert usage == {"/": (900, 950)} and sizes == {"/": 1000}
+
+
 def test_disk_percent_counts_like_df(monkeypatch):
     class St:    # an ext4 root: 1000 blocks, 100 free, only 50 of them for non-root users
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 100, 50, 1
@@ -268,6 +293,11 @@ def test_core_unit_in_auto_restart_is_fail():
           "frps.service": host.State("loaded", "activating", "start", "enabled", "frps.service")}
     r = host.judge_units("gpu1", [], st, ["llm.service", "frps.service"])
     assert keys(r) == [("fail", "core:llm.service")] and r.findings[0].text == "llm.service keeps restarting"
+
+
+def test_auto_restart_queued_counts_too():
+    st = {"llm.service": host.State("loaded", "activating", "auto-restart-queued", "enabled", "llm.service")}
+    assert keys(host.judge_units("gpu1", [], st, ["llm.service"])) == [("fail", "core:llm.service")]
 
 
 def test_failed_core_unit_matches_through_its_alias():

@@ -52,12 +52,12 @@ def main(argv=None, run=run_cmd, out=None):
         report.log((err.strip() or "systemctl restart exited %d" % rc).splitlines(), "restart error")
     st = unit_state(run, unit)
     active, result = st.get("ActiveState", "") or "unknown", st.get("Result", "")
-    if rc == 0 and active in ("active", "reloading"):
+    if active in ("active", "reloading") and (rc == 0 or rc == 124):    # the cut came after it was up
         report.status("ok", "%s is %s" % (unit, active), "restart")
     elif rc == 0 and active == "inactive" and st.get("Type") == "oneshot" and result == "success":
         report.status("ok", "%s ran and finished" % unit, "restart")    # a oneshot is inactive once it is done
-    elif rc == 124 and active == "activating":
-        report.status("note", "%s is still starting" % unit, "restart")
+    elif rc == 124 and active in ("activating", "deactivating"):
+        report.status("note", "%s is still restarting" % unit, "restart")
     else:
         report.status("fail", "%s is %s after restart%s" % (unit, active, "" if rc == 0 else " (restart failed)"), "restart")
     report.emit(out)
