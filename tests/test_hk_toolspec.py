@@ -13,7 +13,13 @@ def test_durations():
     assert [parse_duration(x) for x in ("60s", "5m", "1h", "1h30m", "90", 90, " 2M ")] == [60, 300, 3600, 5400, 90, 90, 120]
 
 
-@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", True, None])
+def test_duration_synonyms():
+    assert [parse_duration(x) for x in ("5min", "2 sec", "1 hour", "3 hrs", "10 mins", "30 seconds", "1 day", "2d",
+                                         "1 hour 30 minutes", "1.5h", "2 Days")] == \
+        [300, 2, 3600, 10800, 600, 30, 86400, 172800, 5400, 5400, 172800]
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", "1h 5", True, None])
 def test_bad_durations(bad):
     with pytest.raises(ValueError):
         parse_duration(bad)
@@ -149,6 +155,50 @@ def test_host_param_must_be_a_known_host(power_day):
     assert resolve_args(power_day, {"who": "GPU1"}, d)["who"] == "gpu1"
     with pytest.raises(ArgError, match="who"):
         resolve_args(power_day, {"who": "nowhere"}, d)
+
+
+def test_empty_value_means_use_the_default(power_day):
+    d = date(2026, 11, 1)
+    r = resolve_args(power_day, {"who": "hub", "day": "", "n": "  ", "mode": ""}, d)
+    assert (r["day"], r["n"], r["mode"]) == ("2026-11-01", "5", "fast")
+    with pytest.raises(ArgError, match="who"):
+        resolve_args(power_day, {"who": ""}, d)
+
+
+def test_host_param_offers_the_known_hosts_in_the_inventory(power_day):
+    assert power_day.params["who"].choices == HOSTS
+    assert inventory({"power-day": power_day})[0]["params"]["who"]["choices"] == HOSTS
+    assert not hasattr(power_day, "host_names")
+
+
+@pytest.mark.parametrize("value", ['"false"', '"No"', '"off"', "false", "0"])
+def test_changes_false_spellings_are_false(tmp_path, value):
+    make_tool(tmp_path, "t", 'title = "T"\ncard = true\nchanges = %s\n' % value, RUN)
+    t = load_tools(tmp_path, HOSTS)["t"]
+    assert (t.changes, t.every, t.error) == (False, 60, None)
+
+
+def test_changes_true_spellings_and_garbage(tmp_path):
+    make_tool(tmp_path, "yes", 'title = "T"\ncard = true\nchanges = "Yes"\n', RUN)
+    make_tool(tmp_path, "junk", 'title = "T"\nchanges = "maybe"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["yes"].changes and tools["yes"].every is None
+    assert "changes" in tools["junk"].error
+
+
+def test_choices_may_be_one_string(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\n[params]\nm = { type = "choice", choices = "only" }\n', RUN)
+    assert load_tools(tmp_path, HOSTS)["t"].params["m"].choices == ["only"]
+
+
+def test_broken_tool_keeps_the_fields_it_parsed(tmp_path):
+    folder = make_tool(tmp_path, "t", 'title = "Nice"\ncard = "per-host"\norder = 7\nhost = "all"\n', RUN)
+    (folder / "run").chmod(0o644)
+    t = load_tools(tmp_path, HOSTS)["t"]
+    assert t.error and (t.title, t.card, t.order, t.hosts) == ("Nice", "per-host", 7, HOSTS)
+    make_tool(tmp_path, "r", 'name = "other"\ntitle = "R"\ncard = true\n', RUN)
+    r = load_tools(tmp_path, HOSTS)["r"]
+    assert r.error and r.title == "R" and r.card == "one"
 
 
 def test_bad_param_definition_is_a_tool_error(tmp_path):

@@ -3,9 +3,34 @@ from dataclasses import dataclass, field
 import datetime
 import os
 from pathlib import Path
+import re
+import shlex
 import tomllib
 
 INSTALL_DIR = Path("/usr/local/lib/housekeepd")
+LOCALTIME = "/etc/localtime"
+
+_BOOL = {"true": True, "yes": True, "on": True, "y": True, "1": True,
+         "false": False, "no": False, "off": False, "n": False, "0": False}
+
+
+def parse_bool(value):
+    """True/False from a TOML bool or a tolerant spelling (true, Yes, on, 1, ...). ValueError otherwise."""
+    if isinstance(value, bool):
+        return value
+    key = str(value).strip().lower()
+    if isinstance(value, (bool, int, str)) and key in _BOOL:
+        return _BOOL[key]
+    raise ValueError("expected true or false, got %r" % (value,))
+
+
+def str_list(value):
+    """A list of strings from a list or a single string. ValueError otherwise."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in value):
+        return [str(v) for v in value]
+    raise ValueError("expected a list of strings, got %r" % (value,))
 
 
 @dataclass
@@ -20,15 +45,31 @@ class Host:
 
 def load_hosts(path):
     """The hosts in file order. address defaults to the name."""
-    data = tomllib.loads(Path(path).read_text())
+    path = Path(path)
+    try:
+        data = tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise ValueError("%s: %s" % (path, e))
     hosts = []
     for name, t in data.items():
         if not isinstance(t, dict):
             continue
-        hosts.append(Host(name=name, local=bool(t.get("local", False)), address=str(t.get("address", name)),
-                          ssh_options=[str(o) for o in t.get("ssh_options", [])],
-                          may_be_off=bool(t.get("may_be_off", False)),
-                          aliases=[str(a) for a in t.get("aliases", [])]))
+
+        def field_of(key, convert, default):
+            if key not in t:
+                return default
+            try:
+                return convert(t[key])
+            except ValueError as e:
+                raise ValueError("%s: [%s] %s: %s" % (path, name, key, e))
+
+        def options(v):
+            return shlex.split(v) if isinstance(v, str) else str_list(v)
+
+        hosts.append(Host(name=name, local=field_of("local", parse_bool, False),
+                          address=field_of("address", str, name), ssh_options=field_of("ssh_options", options, []),
+                          may_be_off=field_of("may_be_off", parse_bool, False),
+                          aliases=field_of("aliases", str_list, [])))
     return hosts
 
 
@@ -43,28 +84,44 @@ def find_host(hosts, text):
     return None
 
 
+def _zone_after_marker(target):
+    marker = "zoneinfo/"
+    return target.split(marker, 1)[1] if marker in target else None
+
+
 def _system_timezone():
     tz = os.environ.get("TZ", "").strip().lstrip(":")
+    if tz.startswith("/"):    # a path, not a zone name: take what follows zoneinfo/, else ask /etc/localtime
+        tz = _zone_after_marker(tz) or ""
     if tz:
         return tz
     try:
-        target = os.readlink("/etc/localtime")
+        return _zone_after_marker(os.readlink(LOCALTIME)) or "UTC"
     except OSError:
         return "UTC"
-    marker = "zoneinfo/"
-    return target.split(marker, 1)[1] if marker in target else "UTC"
 
 
-def _time(text):
-    h, m = str(text).strip().split(":")[:2]
-    return datetime.time(int(h), int(m))
+def _time(value):
+    if isinstance(value, datetime.time):
+        return value.replace(second=0, microsecond=0)
+    m = re.fullmatch(r"(\d{1,2})(?::(\d{2})(?::\d{2})?)?", str(value).strip()) if isinstance(value, str) else None
+    if m and int(m.group(1)) < 24 and int(m.group(2) or 0) < 60:
+        return datetime.time(int(m.group(1)), int(m.group(2) or 0))
+    raise ValueError('expected a time like "08:00", got %r' % (value,))
 
 
-def _listen(text):
-    text = str(text).strip()
-    if not text:
+def _listen(value):
+    if isinstance(value, bool) or (isinstance(value, str) and value.strip().lower() in _BOOL):
+        if not parse_bool(value):
+            return None
+        return ("127.0.0.1", 8446)
+    if isinstance(value, str) and not value.strip():
         return None
-    host, _, port = text.rpartition(":")
+    if isinstance(value, int):
+        value = ":%d" % value
+    host, sep, port = str(value).strip().rpartition(":") if isinstance(value, str) else ("", "", "")
+    if not sep or not port.isdigit() or int(port) > 65535:
+        raise ValueError('expected "host:port" (or "" / false to turn it off), got %r' % (value,))
     return (host or "127.0.0.1", int(port))
 
 
@@ -89,23 +146,47 @@ class Config:
 
 
 def load_config(path=None):
-    """Read housekeepd.toml; a missing file (or None) gives all defaults."""
+    """Read housekeepd.toml; a missing file (or None) gives all defaults. A bad value raises one
+    ValueError naming the file and the key."""
     data = {}
     if path is not None and Path(path).exists():
-        data = tomllib.loads(Path(path).read_text())
-    c = Config(timezone=str(data.get("timezone") or _system_timezone()))
-    for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
-        if key in data:
-            setattr(c, key, str(data[key]))
-    if "digest_at" in data:
-        c.digest_at = _time(data["digest_at"])
-    if "events_listen" in data:
-        c.events_listen = _listen(data["events_listen"])
-    c.tokens = {str(k): str(v) for k, v in data.get("tokens", {}).items()}
+        try:
+            data = tomllib.loads(Path(path).read_text())
+        except tomllib.TOMLDecodeError as e:
+            raise ValueError("%s: %s" % (path, e))
+
+    def get(key, convert, setter, table=data, prefix=""):
+        if key not in table:
+            return
+        try:
+            setter(convert(table[key]))
+        except ValueError as e:
+            raise ValueError("%s: %s%s: %s" % (path, prefix, key, e))
+
+    def text(v):
+        if isinstance(v, (dict, list)):
+            raise ValueError("expected text, got %r" % (v,))
+        return str(v)
+
+    def as_path(v):
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("expected a path string, got %r" % (v,))
+        return Path(v)
+
+    c = Config(timezone=_system_timezone())
+    for key in ("user_login", "page_url", "zellij_url", "ntfy_url", "timezone"):
+        get(key, text, lambda v, key=key: setattr(c, key, v))
+    get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
+    get("events_listen", _listen, lambda v: setattr(c, "events_listen", v))
+    tokens = data.get("tokens", {})
+    if not isinstance(tokens, dict):
+        raise ValueError("%s: tokens: expected a table of client = token" % path)
+    c.tokens = {str(k): str(v) for k, v in tokens.items()}
     paths = data.get("paths", {})
+    if not isinstance(paths, dict):
+        raise ValueError("%s: paths: expected a table" % path)
     for attr, key in (("socket", "socket"), ("cli_token", "cli_token"), ("db", "db"), ("out_dir", "out"),
                       ("tools_dir", "tools"), ("hosts_file", "hosts"), ("web_dir", "web")):
-        if key in paths:
-            setattr(c, attr, Path(paths[key]))
+        get(key, as_path, lambda v, attr=attr: setattr(c, attr, v), table=paths, prefix="paths.")
     c.lib_dir = c.tools_dir / "_lib"
     return c

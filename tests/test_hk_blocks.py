@@ -16,8 +16,15 @@ def test_status_lines_levels_keys_and_synonyms():
 def test_status_line_edge_cases():
     p = parse("```status\nwarn   spaced   out  \nnote [k]\nnote text with [brackets] inside\nwhat is this\n\n```")
     assert [(f.level, f.key, f.text) for f in p.findings] == [("warn", None, "spaced   out"),
+                                                              ("note", "k", "k"),
                                                               ("note", None, "text with [brackets] inside")]
-    assert p.bad_lines == ["note [k]", "what is this"]
+    assert p.bad_lines == ["what is this"]
+
+
+def test_level_alone_is_a_bad_line_but_level_and_key_uses_the_key_as_text():
+    p = parse("```status\nfail\nok [restic]\nfail [restic]   \n```")
+    assert [(f.level, f.key, f.text) for f in p.findings] == [("ok", "restic", "restic"), ("fail", "restic", "restic")]
+    assert p.bad_lines == ["fail"]
 
 
 def test_ident_is_key_or_collapsed_text():
@@ -89,3 +96,19 @@ def test_indented_fence_up_to_three_spaces_only():
 
 def test_inline_triple_backticks_are_not_a_fence():
     assert [s.kind for s in segments("```status``` not a block\nfail [x] y")] == ["markdown"]
+
+
+def test_deeply_nested_json_never_raises():
+    deep = "[" * 200000
+    p = parse("```chart\n%s\n```\n```action\n%s\n```\n```action\n{\"label\": 1}\n%s\n```" % (deep, deep, deep))
+    assert p.charts == [] and p.actions == [] and len(p.bad_lines) >= 3
+
+
+def test_only_cr_lf_and_crlf_split_lines():
+    # U+2028 and friends are not line breaks in CommonMark, so they must not split lines here either
+    text = "```status\nwarn [a] one\u2028fail [b] smuggled\r\nok [c] fine\rok [d] cr\n```\n"
+    p = parse(text)
+    assert [(f.level, f.key) for f in p.findings] == [("warn", "a"), ("ok", "c"), ("ok", "d")]
+    assert p.findings[0].text == "one\u2028fail [b] smuggled"
+    segs = segments("line one\u2028still markdown\n```log\nx\n```")
+    assert [s.kind for s in segs] == ["markdown", "log"] and "\u2028" in segs[0].body

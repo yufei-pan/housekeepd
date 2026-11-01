@@ -27,6 +27,7 @@ class Segment:
     body: str
 
 
+_LINES = re.compile(r"\r\n|\r|\n")    # CommonMark line endings; not U+2028, \x0b, \x1c and the rest of splitlines()
 _OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
 
@@ -41,7 +42,9 @@ def segments(text):
         if body.strip():
             out.append(Segment("markdown", "", body.strip("\n")))
 
-    lines = text.splitlines()
+    lines = _LINES.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
     i = 0
     while i < len(lines):
         m = _OPEN.match(lines[i])
@@ -95,7 +98,7 @@ class Parsed:
     bad_lines: list = field(default_factory=list)
 
 
-_STATUS = re.compile(r"^(\S+?):?(?:\s+\[([^\]]+)\])?\s+(\S.*)$")
+_STATUS = re.compile(r"^(\S+?):?(?:\s+\[([^\]]+)\])?(?:\s+(\S.*))?$")
 _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
 
@@ -114,21 +117,22 @@ def parse(text):
 
 
 def _parse_status(body, p):
-    for line in body.splitlines():
+    for line in _LINES.split(body):
         line = line.strip()
         if not line:
             continue
         m = _STATUS.match(line)
         level = parse_level(m.group(1)) if m else None
-        if level is None or (m.group(2) is None and re.fullmatch(r"\[[^\]]*\]", m.group(3))):
+        key = m.group(2).strip() if m and m.group(2) else None
+        text = m.group(3).strip() if m and m.group(3) else key    # `fail [restic]`: the key is the text
+        if level is None or not text:
             p.bad_lines.append(line)
             continue
-        key = m.group(2).strip() if m.group(2) else None
-        p.findings.append(Finding(level, key or None, m.group(3).strip()))
+        p.findings.append(Finding(level, key or None, text))
 
 
 def _parse_metrics(body, p):
-    for line in body.splitlines():
+    for line in _LINES.split(body):
         line = line.strip()
         if not line:
             continue
@@ -144,32 +148,43 @@ def _parse_metrics(body, p):
 
 
 def _parse_chart(body, p):
-    try:
-        spec = json.loads(body)
-    except ValueError:
-        spec = None
+    spec = _loads(body)
     if isinstance(spec, dict):
         p.charts.append(spec)
     elif body.strip():
-        p.bad_lines.append(body.strip().splitlines()[0])
+        p.bad_lines.append(_LINES.split(body.strip())[0][:200])
+
+
+def _loads(text):
+    """json.loads, or None when the text is not JSON (deep nesting counts as not JSON)."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
 
 
 def _json_objects(body):
     """The block as one JSON document (object or list), else one JSON object per non-empty line."""
-    try:
-        whole = json.loads(body)
+    whole = _loads(body)
+    if whole is not None:
         return (whole if isinstance(whole, list) else [whole]), []
-    except ValueError:
-        pass
     items, bad = [], []
-    for line in body.splitlines():
+    for line in _LINES.split(body):
         if not line.strip():
             continue
-        try:
-            items.append(json.loads(line))
-        except ValueError:
-            bad.append(line.strip())
+        item = _loads(line)
+        if item is None:
+            bad.append(line.strip()[:200])
+        else:
+            items.append(item)
     return items, bad
+
+
+def _brief(item):
+    try:
+        return json.dumps(item)[:200]
+    except (ValueError, RecursionError):
+        return "(unreadable JSON)"
 
 
 def _str_arg(v):
@@ -188,7 +203,7 @@ def _parse_actions(body, p):
     for item in items:
         action = _make_action(item)
         if action is None:
-            p.bad_lines.append(json.dumps(item)[:200])
+            p.bad_lines.append(_brief(item))
         else:
             p.actions.append(action)
 

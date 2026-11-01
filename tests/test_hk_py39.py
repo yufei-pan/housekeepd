@@ -8,16 +8,25 @@ from hk_testlib import HK, py39
 TOOL_FILES = sorted(list((HK / "tools").glob("*/run")) + list((HK / "tools" / "_lib").glob("*.py")))
 
 
-def test_tools_and_wrapper_compile_on_python_39(tmp_path):
+COMPILE_ALL = "import sys\nfor f in sys.argv[1:]:\n    compile(open(f).read(), f, 'exec')\n"
+
+
+def compile_on_39(tmp_path, files):
     py = py39()
     if py is None:
         pytest.skip("no Python 3.9 (uv python find 3.9)")
-    files = [str(f) for f in TOOL_FILES]
-    code = "import sys\nfor f in sys.argv[1:]:\n    compile(open(f).read(), f, 'exec')\n"
     script = tmp_path / "compile_all.py"
-    script.write_text(code)
-    r = subprocess.run([py, str(script)] + files, capture_output=True, text=True)
+    script.write_text(COMPILE_ALL)
+    r = subprocess.run([py, str(script)] + [str(f) for f in files], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_tools_compile_on_python_39(tmp_path):
+    assert TOOL_FILES
+    compile_on_39(tmp_path, TOOL_FILES)
+
+
+def test_wrapper_compiles_on_python_39(tmp_path):
     try:
         from hkcore import runner
     except ImportError:
@@ -27,8 +36,7 @@ def test_tools_and_wrapper_compile_on_python_39(tmp_path):
         pytest.skip("hkcore.runner has no WRAPPER yet")
     w = tmp_path / "wrapper.py"
     w.write_text(wrapper)
-    r = subprocess.run([py, str(script), str(w)], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+    compile_on_39(tmp_path, [w])
 
 
 def test_tools_parse_with_feature_version_39():

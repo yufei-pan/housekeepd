@@ -1,7 +1,10 @@
 from datetime import time
 from pathlib import Path
 
+import pytest
+
 from hk_testlib import HK
+import hkcore.config as config_mod
 from hkcore.config import find_host, load_config, load_hosts
 
 
@@ -73,3 +76,63 @@ def test_events_listen_empty_turns_it_off(tmp_path):
     f = tmp_path / "hk.toml"
     f.write_text('events_listen = ""\n')
     assert load_config(f).events_listen is None
+
+
+def write(tmp_path, name, text):
+    f = tmp_path / name
+    f.write_text(text)
+    return f
+
+
+def test_hosts_booleans_and_lists_are_tolerant(tmp_path):
+    f = write(tmp_path, "hosts.toml", '[a]\nlocal = "false"\nmay_be_off = "Yes"\naliases = "203.0.113.4"\n'
+                                       'ssh_options = "-o Foo=bar"\n[b]\nlocal = "true"\n')
+    a, b = load_hosts(f)
+    assert (a.local, a.may_be_off, a.aliases, a.ssh_options) == (False, True, ["203.0.113.4"], ["-o", "Foo=bar"])
+    assert b.local is True
+
+
+def test_bad_hosts_value_names_file_and_key(tmp_path):
+    f = write(tmp_path, "hosts.toml", '[a]\nlocal = "maybe"\n')
+    with pytest.raises(ValueError, match=r"hosts\.toml.*\[a\].*local"):
+        load_hosts(f)
+    g = write(tmp_path, "h2.toml", '[a]\naliases = 5\n')
+    with pytest.raises(ValueError, match=r"h2\.toml.*\[a\].*aliases"):
+        load_hosts(g)
+    h = write(tmp_path, "h3.toml", "[a\n")
+    with pytest.raises(ValueError, match="h3.toml"):
+        load_hosts(h)
+
+
+@pytest.mark.parametrize("line", ['digest_at = "8am"', 'digest_at = "25:00"', 'digest_at = 8.5', 'events_listen = "h:abc"',
+                                  'events_listen = "nocolon"', 'events_listen = "h:99999"', "[paths]\ndb = 5"])
+def test_bad_config_names_file_and_key(tmp_path, line):
+    f = write(tmp_path, "hk.toml", line + "\n")
+    key = line.split("=")[0].strip("[] \n").split("\n")[-1] if not line.startswith("[") else "db"
+    with pytest.raises(ValueError, match=r"hk\.toml.*" + key):
+        load_config(f)
+
+
+def test_tolerant_config_forms(tmp_path):
+    f = write(tmp_path, "hk.toml", 'digest_at = "8"\nevents_listen = false\n')
+    c = load_config(f)
+    assert c.digest_at == time(8, 0) and c.events_listen is None
+    g = write(tmp_path, "hk2.toml", 'digest_at = 08:30:00\nevents_listen = "off"\n')
+    assert (load_config(g).digest_at, load_config(g).events_listen) == (time(8, 30), None)
+    h = write(tmp_path, "hk3.toml", 'digest_at = "7:05"\nevents_listen = ":9100"\n')
+    assert (load_config(h).digest_at, load_config(h).events_listen) == (time(7, 5), ("127.0.0.1", 9100))
+
+
+def test_tz_that_is_a_path_falls_through_to_localtime(tmp_path, monkeypatch):
+    link = tmp_path / "localtime"
+    link.symlink_to("/usr/share/zoneinfo/Asia/Tokyo")
+    monkeypatch.setattr(config_mod, "LOCALTIME", str(link))
+    monkeypatch.setenv("TZ", ":/etc/localtime")
+    assert load_config(tmp_path / "none.toml").timezone == "Asia/Tokyo"
+    monkeypatch.setenv("TZ", "/usr/share/zoneinfo/Europe/Berlin")
+    assert load_config(tmp_path / "none.toml").timezone == "Europe/Berlin"
+    monkeypatch.setenv("TZ", "")
+    assert load_config(tmp_path / "none.toml").timezone == "Asia/Tokyo"
+    monkeypatch.delenv("TZ")
+    monkeypatch.setattr(config_mod, "LOCALTIME", str(tmp_path / "missing"))
+    assert load_config(tmp_path / "none.toml").timezone == "UTC"

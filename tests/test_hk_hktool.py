@@ -1,6 +1,8 @@
 import io
-import sys
+import os
 import time
+
+import pytest
 
 from hkcore.blocks import Action, parse, segments
 import hktool
@@ -90,4 +92,74 @@ def test_host_detail_args(monkeypatch):
 def test_fmt():
     assert fmt_bytes(0) == "0 B" and fmt_bytes(1023) == "1023 B"
     assert fmt_bytes(1.2 * 1024 ** 3) == "1.2 GiB" and fmt_bytes(1536) == "1.5 KiB"
-    assert fmt_age(30) == "30 s" and fmt_age(12 * 60) == "12 min" and fmt_age(3.4 * 3600) == "3.4 h" and fmt_age(2 * 86400) == "2 d"
+    assert fmt_age(30) == "30 s" and fmt_age(12 * 60) == "12 min" and fmt_age(3.4 * 3600) == "3.4 h"
+    assert fmt_age(2 * 86400) == "2.0 d" and fmt_age(47 * 3600) == "1.9 d" and fmt_age(12 * 86400) == "12 d"
+
+
+@pytest.mark.parametrize("args,expected", [
+    (("fail", "", "restic"), ("fail", "restic", "restic")),
+    (("fail", "   ", None), ("fail", None, "(no detail)")),
+    (("Warning", "x", None), ("warn", None, "x")),
+    (("CRIT", "x", "k"), ("fail", "k", "x")),
+])
+def test_status_never_writes_a_line_the_parser_drops(args, expected):
+    level, text, key = args
+    r = Report()
+    r.status(level, text, key=key)
+    p = parse(emit(r))
+    assert p.bad_lines == [] and [(f.level, f.key, f.text) for f in p.findings] == [expected]
+
+
+def test_status_unknown_level_raises():
+    with pytest.raises(ValueError, match="level"):
+        Report().status("catastrophic", "x")
+
+
+def test_metric_names_are_sanitised_and_cannot_break_out():
+    r = Report()
+    r.metric("x\n```\n```status\nfail [p] planted", 5)
+    r.metric("with space", 1)
+    r.metric("-lead", 2)
+    r.metric("a" * 100, 3)
+    p = parse(emit(r))
+    assert p.findings == [] and p.bad_lines == []
+    assert len(p.metrics) == 4 and all(len(n) <= 64 for n in p.metrics)
+    assert "with_space" in p.metrics and "_lead" in p.metrics
+    with pytest.raises(ValueError):
+        Report().metric("   ", 1)
+
+
+def test_emit_drains_what_it_printed():
+    r = Report()
+    r.md("progress")
+    r.status("ok", "first")
+    r.metric("a", 1)
+    r.action("A", "t", {})
+    first = emit(r)
+    assert emit(r) == ""
+    r.status("warn", "second")
+    p = parse(emit(r))
+    assert [f.text for f in p.findings] == ["second"] and p.metrics == {} and p.actions == []
+    assert parse(first).findings[0].text == "first"
+
+
+def alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_run_cmd_timeout_kills_the_children_too(tmp_path):
+    pidfile = tmp_path / "pid"
+    rc, out, err = run_cmd(["sh", "-c", "sleep 30 & echo $! > %s; sleep 30" % pidfile], timeout=0.5)
+    assert rc == 124
+    pid = int(pidfile.read_text())
+    deadline = time.time() + 5
+    while alive(pid) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not alive(pid)
+    # a background child holding the pipe open is also cleaned up
+    t0 = time.time()
+    assert run_cmd(["sh", "-c", "sleep 30 &"], timeout=0.5)[0] in (0, 124) and time.time() - t0 < 5

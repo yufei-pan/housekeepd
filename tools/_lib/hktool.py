@@ -5,8 +5,12 @@ block per action. Put untrusted text (journal lines, process names) in log(), ne
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+
+_LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
+           "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
 
 
 def host():
@@ -48,11 +52,20 @@ class Report:
         self._parts.append(str(text).rstrip("\n"))
 
     def status(self, level, text, key=None):
+        lv = _LEVELS.get(str(level).strip().lower())
+        if lv is None:
+            raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
         k = _one_line(key).replace("]", ")") if key else ""
-        self._findings.append("%s%s %s" % (level, " [%s]" % k if k else "", _one_line(text)))
+        t = _one_line(text) or k or "(no detail)"
+        self._findings.append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):
-        self._metrics.append("%s %s" % (name, repr(float(value)) if not isinstance(value, int) else value))
+        n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name).strip())[:64]
+        if not n:
+            raise ValueError("empty metric name")
+        if n[0] in ".-":
+            n = "_" + n[1:]
+        self._metrics.append("%s %s" % (n, repr(float(value)) if not isinstance(value, int) else value))
 
     def log(self, lines, title=None):
         body = lines if isinstance(lines, str) else "\n".join(str(x) for x in lines)
@@ -70,6 +83,7 @@ class Report:
         self._actions.append(json.dumps(item))
 
     def emit(self, out=None):
+        """Print what was added since the last emit (a tool may emit progress, then more)."""
         out = out or sys.stdout
         blocks = list(self._parts)
         if self._findings:
@@ -78,29 +92,41 @@ class Report:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
             blocks.append("```action\n%s\n```" % a)
+        self._parts, self._findings, self._metrics, self._actions = [], [], [], []
         if blocks:
             out.write("\n\n".join(blocks) + "\n")
             out.flush()
 
 
 def run_cmd(argv, timeout=10):
-    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout; never raises."""
+    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout (the whole process
+    group is killed); never raises."""
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, errors="replace", timeout=timeout,
-                           stdin=subprocess.DEVNULL)
-        return r.returncode, r.stdout, r.stderr
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace", start_new_session=True)
     except FileNotFoundError:
         return 127, "", "%s: not found" % argv[0]
-    except subprocess.TimeoutExpired as e:
-        return 124, _text(e.stdout), _text(e.stderr)
     except (OSError, ValueError) as e:
         return 127, "", str(e)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return proc.returncode, out, err
+    except subprocess.TimeoutExpired:
+        _killpg(proc.pid, signal.SIGTERM)
+        try:
+            out, err = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            _killpg(proc.pid, signal.SIGKILL)
+            out, err = proc.communicate()
+        _killpg(proc.pid, signal.SIGKILL)    # anything that outlived the leader
+        return 124, out or "", err or ""
 
 
-def _text(v):
-    if v is None:
-        return ""
-    return v.decode("utf-8", "replace") if isinstance(v, bytes) else v
+def _killpg(pgid, sig):
+    try:
+        os.killpg(pgid, sig)
+    except OSError:
+        pass
 
 
 def fmt_bytes(n):
@@ -121,4 +147,6 @@ def fmt_age(seconds):
         return "%d min" % (s // 60)
     if s < 86400:
         return "%.1f h" % (s / 3600.0)
+    if s < 10 * 86400:
+        return "%.1f d" % (int(s // 8640) / 10.0)    # floored, so 47 h is 1.9 d
     return "%d d" % (s // 86400)

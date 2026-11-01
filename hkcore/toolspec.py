@@ -7,28 +7,44 @@ from pathlib import Path
 import re
 import tomllib
 
+from hkcore.config import parse_bool, str_list
+
 PARAM_TYPES = ("date", "int", "number", "text", "bool", "choice", "host")
 DEFAULT_EVERY = 60.0
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_ORDER = 1000
 
-_DURATION = re.compile(r"^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s?)?$")
+_UNITS = {}
+for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),
+                      (("h", "hr", "hrs", "hour", "hours"), 3600), (("d", "day", "days"), 86400)):
+    _UNITS.update({n: _secs for n in _names})
+_PART = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*")
 
 
 def parse_duration(text):
-    """'60s', '5m', '1h', '1h30m', '90' or 90 -> seconds. ValueError otherwise."""
+    """'60s', '5 min', '1 hour', '1h30m', '2d', '90' or 90 -> seconds. ValueError otherwise."""
     if isinstance(text, bool) or not isinstance(text, (str, int, float)):
         raise ValueError("not a duration: %r" % (text,))
     if isinstance(text, (int, float)):
         if not math.isfinite(text) or text < 0:
             raise ValueError("not a duration: %r" % (text,))
         return float(text)
-    t = "".join(text.split()).lower()
-    m = _DURATION.match(t) if t else None
-    if not m or not any(m.groups()):
-        raise ValueError("not a duration: %r (use 60s, 5m, 1h, 1h30m)" % text)
-    h, mi, s = (float(g) if g else 0.0 for g in m.groups())
-    return h * 3600 + mi * 60 + s
+    t = text.strip().lower()
+    total, pos, parts = 0.0, 0, 0
+    while pos < len(t):
+        m = _PART.match(t, pos)
+        if not m or m.end() == pos:
+            break
+        number, unit = float(m.group(1)), m.group(2)
+        if unit == "" and not (parts == 0 and m.end() == len(t)):
+            break    # a bare number is seconds only when it is the whole text
+        if unit != "" and unit not in _UNITS:
+            break
+        total += number * _UNITS.get(unit, 1)
+        pos, parts = m.end(), parts + 1
+    if not t or pos != len(t):
+        raise ValueError("not a duration: %r (use 60s, 5 min, 1h30m, 2 days)" % text)
+    return total
 
 
 @dataclass
@@ -55,7 +71,6 @@ class Tool:
     params: dict
     path: Path
     error: object    # str | None
-    host_names: list = field(default_factory=list)    # every known host, for `host` params
 
 
 class ArgError(ValueError):
@@ -67,18 +82,20 @@ class _SpecError(Exception):
 
 
 def _card(value):
-    if value is True:
-        return "one"
-    if value is False or value is None:
+    if value is None:
         return ""
-    if isinstance(value, str):
-        v = re.sub(r"[\s_]+", "-", value.strip().lower())
-        if v in ("", "false", "no"):
-            return ""
-        if v in ("one", "true", "yes"):
-            return "one"
+    if isinstance(value, (bool, str)):
+        v = re.sub(r"[\s_]+", "-", str(value).strip().lower())
         if v in ("per-host", "perhost"):
             return "per-host"
+        if v == "one":
+            return "one"
+        if v == "":
+            return ""
+        try:
+            return "one" if parse_bool(v) else ""
+        except ValueError:
+            pass
     raise _SpecError("card must be true, false or \"per-host\", not %r" % (value,))
 
 
@@ -120,86 +137,93 @@ def _params(table, host_names, today):
         ptype = str(spec.get("type", "text")).strip().lower()
         if ptype not in PARAM_TYPES:
             raise _SpecError("param %s: unknown type %r (one of %s)" % (name, ptype, ", ".join(PARAM_TYPES)))
-        choices = spec.get("choices", [])
-        if not isinstance(choices, list) or not all(isinstance(c, (str, int)) for c in choices):
+        try:
+            choices = str_list(spec.get("choices", []))
+        except ValueError:
             raise _SpecError("param %s: choices must be a list" % name)
-        choices = [str(c) for c in choices]
+        if ptype == "host":
+            choices = list(host_names)
         if ptype == "choice" and not choices:
             raise _SpecError("param %s: type choice needs choices" % name)
         p = Param(name.lower(), ptype, _default_text(spec.get("default")), choices, str(spec.get("description", "")))
-        if p.default is not None:
+        if p.default is not None and p.default != "":
             try:
-                _coerce(p, p.default, today, host_names)
+                _coerce(p, p.default, today)
             except ArgError as e:
                 raise _SpecError("bad default: %s" % e)
         out[p.name] = p
     return out
 
 
-def _load_one(folder, host_names, today):
-    name = folder.name
-    toml_path = folder / "tool.toml"
-    if not toml_path.is_file():
-        raise _SpecError("no tool.toml")
+def _flag(data, key):
     try:
-        data = tomllib.loads(toml_path.read_text())
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
-        raise _SpecError("tool.toml: %s" % e)
-    declared = data.get("name")
-    if declared is not None and declared != name:
-        raise _SpecError("name %r differs from the folder name %r" % (declared, name))
-    run = folder / "run"
-    if not run.is_file():
-        raise _SpecError("no run program")
-    if not os.access(run, os.X_OK):
-        raise _SpecError("run is not executable")
+        return parse_bool(data.get(key, False))
+    except ValueError as e:
+        raise _SpecError("%s: %s" % (key, e))
+
+
+def _fill(tool, data, host_names, today):
+    """Set the tool's fields from tool.toml, one by one, so a later error leaves the earlier ones in place."""
+    tool.title = str(data.get("title", tool.name))
+    tool.description = str(data.get("description", ""))
+    tool.card = _card(data.get("card", False))
+    order = data.get("order", DEFAULT_ORDER)
+    if isinstance(order, bool) or not isinstance(order, int):
+        raise _SpecError("order must be a whole number")
+    tool.order = order
+    tool.changes = _flag(data, "changes")
+    tool.hosts = _hosts(data.get("host"), host_names)
+    tool.user = str(data.get("user", "root"))
     try:
-        card = _card(data.get("card", False))
-        changes = bool(data.get("changes", False))
-        timeout = parse_duration(data.get("timeout", DEFAULT_TIMEOUT))
-        if changes:
-            every = None
+        tool.timeout = parse_duration(data.get("timeout", DEFAULT_TIMEOUT))
+        if tool.changes:
+            tool.every = None
         elif "every" in data:
-            every = parse_duration(data["every"])
+            tool.every = parse_duration(data["every"])
         else:
-            every = DEFAULT_EVERY if card else None
-        order = data.get("order", DEFAULT_ORDER)
-        if isinstance(order, bool) or not isinstance(order, int):
-            raise _SpecError("order must be a whole number")
+            tool.every = DEFAULT_EVERY if tool.card else None
     except ValueError as e:
         raise _SpecError(str(e))
-    return Tool(name=name, title=str(data.get("title", name)), description=str(data.get("description", "")),
-                card=card, order=order, every=every, timeout=timeout, changes=changes,
-                hosts=_hosts(data.get("host"), host_names), user=str(data.get("user", "root")),
-                params=_params(data.get("params", {}), host_names, today), path=folder, error=None,
-                host_names=list(host_names))
+    tool.params = _params(data.get("params", {}), host_names, today)
+
+
+def _load_one(folder, host_names, today):
+    tool = Tool(name=folder.name, title=folder.name, description="", card="", order=DEFAULT_ORDER, every=None,
+                timeout=DEFAULT_TIMEOUT, changes=False, hosts=[], user="root", params={}, path=folder, error=None)
+    try:
+        toml_path = folder / "tool.toml"
+        if not toml_path.is_file():
+            raise _SpecError("no tool.toml")
+        try:
+            data = tomllib.loads(toml_path.read_text())
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
+            raise _SpecError("tool.toml: %s" % e)
+        _fill(tool, data, host_names, today)
+        declared = data.get("name")
+        if declared is not None and declared != folder.name:
+            raise _SpecError("name %r differs from the folder name %r" % (declared, folder.name))
+        run = folder / "run"
+        if not run.is_file():
+            raise _SpecError("no run program")
+        if not os.access(run, os.X_OK):
+            raise _SpecError("run is not executable")
+    except _SpecError as e:
+        tool.error = str(e)
+    return tool
 
 
 def load_tools(tools_dir, host_names):
     """One Tool per subfolder (not _* or .*). A broken tool is listed with `error` set; this never raises."""
-    tools = {}
     tools_dir = Path(tools_dir)
     try:
         folders = sorted(p for p in tools_dir.iterdir() if p.is_dir() and p.name[0] not in "_.")
     except OSError:
-        return tools
+        return {}
     today = datetime.date.today()
-    for folder in folders:
-        try:
-            tools[folder.name] = _load_one(folder, host_names, today)
-        except _SpecError as e:
-            tools[folder.name] = Tool(name=folder.name, title=folder.name, description="", card="",
-                                      order=DEFAULT_ORDER, every=None, timeout=DEFAULT_TIMEOUT, changes=False,
-                                      hosts=[], user="root", params={}, path=folder, error=str(e),
-                                      host_names=list(host_names))
-    return tools
+    return {f.name: _load_one(f, host_names, today) for f in folders}
 
 
-_BOOL = {"true": "true", "yes": "true", "on": "true", "1": "true", "y": "true",
-         "false": "false", "no": "false", "off": "false", "0": "false", "n": "false"}
-
-
-def _coerce(param, value, today, host_names):
+def _coerce(param, value, today):
     v = str(value).strip()
     t = param.type
     expected = t
@@ -211,29 +235,26 @@ def _coerce(param, value, today, host_names):
                 return today.isoformat()
             if low == "yesterday":
                 return (today - datetime.timedelta(days=1)).isoformat()
-            return datetime.date.fromisoformat(v).isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", v) else _bad()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+                raise ValueError
+            return datetime.date.fromisoformat(v).isoformat()
         if t == "int":
-            return str(int(v)) if re.fullmatch(r"[+-]?\d+", v) else _bad()
+            if not re.fullmatch(r"[+-]?\d+", v):
+                raise ValueError
+            return str(int(v))
         if t == "number":
-            return v if math.isfinite(float(v)) else _bad()
+            if not math.isfinite(float(v)):
+                raise ValueError
+            return v
         if t == "bool":
             expected = "bool (true or false)"
-            return _BOOL[v.lower()]
-        if t == "choice":
+            return "true" if parse_bool(v) else "false"
+        if t in ("choice", "host"):
             expected = "one of " + ", ".join(param.choices)
             return {c.lower(): c for c in param.choices}[v.lower()]
-        if t == "host":
-            expected = "a host name (%s)" % ", ".join(host_names)
-            return {h.lower(): h for h in host_names}[v.lower()]
     except (ValueError, KeyError):
         raise ArgError("%s: expected %s, got %r" % (param.name, expected, value))
-    if not v:
-        raise ArgError("%s: expected text, got nothing" % param.name)
     return v
-
-
-def _bad():
-    raise ValueError
 
 
 def resolve_args(tool, raw, today):
@@ -247,11 +268,11 @@ def resolve_args(tool, raw, today):
     out = {}
     for name, p in tool.params.items():
         value = given.get(name)
-        if value is None:
+        if value is None or not str(value).strip():    # untouched form field: use the default
             value = p.default
         if value is None:
             raise ArgError("%s: required (expected %s)" % (name, p.type))
-        out[name] = _coerce(p, value, today, tool.host_names)
+        out[name] = _coerce(p, value, today)
     return out
 
 
