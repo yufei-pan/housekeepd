@@ -67,28 +67,28 @@ SLOTS = [{"id": i, "is_processing": i == 0, "n_prompt_tokens": 5000 if i == 0 el
 
 
 class Net:
-    """Stub localhost endpoints; records (url, key) of every request."""
+    """Stub localhost endpoints; records (url, key) of every request. A value is None (nothing answers), an int (that
+    HTTP status with no body), a str (200 with that text) or anything else (200 with it as JSON)."""
 
     def __init__(self, props=None, slots=None, metrics=None):
-        self.props, self.slots, self.metrics, self.calls = props, slots, metrics, []
+        self.values = {"/props": props, "/slots": slots, "/metrics": metrics}
+        self.calls = []
 
-    def get_text(self, url, timeout=1.0, key=None):
+    def get(self, url, timeout=1.0, key=None):
         self.calls.append((url, key))
-        return self.metrics
-
-
-def net_json(net):
-    def get_json(url, timeout=1.0, key=None):
-        net.calls.append((url, key))
-        return net.props if url.endswith("/props") else net.slots
-    return get_json
+        v = self.values["/" + url.rsplit("/", 1)[1]]
+        if v is None:
+            return None, ""
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v, ""
+        return 200, v if isinstance(v, str) else json.dumps(v)
 
 
 def run_main(tmp_path, sys_root, proc_root, net=None, lspci_line=LSPCI):
     net = net or Net()
     out = io.StringIO()
     assert gpus.main([], sys_root=sys_root, proc_root=proc_root, lspci=lambda bus: lspci_line,
-                     get_json=net_json(net), get_text=net.get_text, out=out) == 0
+                     get=net.get, out=out) == 0
     return out.getvalue(), blocks.parse(out.getvalue())
 
 
@@ -130,6 +130,63 @@ def test_model_server_not_answering_is_warn(tmp_path):
     assert "the llama.cpp on port 8080 is running but its HTTP API does not answer" in text
     assert "LLM x Q4_K_M · llama.cpp · not answering" in text
     assert not {"gen_tps", "prompt_tps", "slots_busy"} & dict(parsed.metrics).keys()
+
+
+def test_http_error_statuses_are_answers_not_silence(tmp_path):
+    proc = make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "--api-key", "SECRET-KEY", "-m", "/m/x-Q4_K_M.gguf")))
+    sys_root = make_sys(tmp_path)
+    text, parsed = run_main(tmp_path, sys_root, proc, Net(props=503, slots=503, metrics=503))    # loading a model
+    assert "LLM x Q4_K_M · llama.cpp · loading" in text and finding_keys(text) == []
+    text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # the key was not found
+    assert "LLM x Q4_K_M · llama.cpp · API key not found" in text and finding_keys(text) == []
+    assert "SECRET-KEY" not in text and "gen_tps" not in dict(parsed.metrics)
+    text, _ = run_main(tmp_path, sys_root, proc, Net(props=401, slots=None, metrics=503))    # mixed: still there
+    assert finding_keys(text) == [] and "loading" in text
+    text, _ = run_main(tmp_path, sys_root, proc, Net(props=404, slots=404, metrics=404))
+    assert finding_keys(text) == [] and "unexpected HTTP answer" in text
+    text, _ = run_main(tmp_path, sys_root, proc, Net())    # a refused port or a timeout: the real warn
+    assert finding_keys(text) == [("warn", "model-server")]
+
+
+def test_http_get_treats_a_status_as_an_answer_and_a_refusal_as_silence():
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            code = {"/ok": 200, "/loading": 503, "/nokey": 401}[self.path]
+            body = b'{"error": "Loading model"}' if code == 503 else b"[]"
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base = "http://127.0.0.1:%d" % srv.server_port
+        assert gpus.http_get(base + "/ok") == (200, "[]")
+        assert gpus.http_get(base + "/loading")[0] == 503 and gpus.http_get(base + "/nokey")[0] == 401
+        assert gpus.json_of(*gpus.http_get(base + "/loading")) is None and gpus.json_of(*gpus.http_get(base + "/ok")) == []
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    assert gpus.http_get(base + "/ok", timeout=0.5) == (None, "")    # refused
+
+
+def test_a_process_that_merely_names_llama_server_is_not_a_server(tmp_path):
+    proc = make_proc(tmp_path, (1, "journalctl", ("journalctl", "-fu", "llama-server")),
+                     (2, "watch", ("watch", "pidof", "llama-server")), (3, "tail", ("/usr/bin/tail", "-f", "/var/log/llama-server")),
+                     (4, "bash", ("/opt/bin/llama-server", "--port", "8082")))    # argv[0] is the server's name: counts
+    models = gpus.collect_models(proc, Net(props={}, slots=[], metrics="").get)
+    assert [m["port"] for m in models] == [8082]
+    sub = tmp_path / "only"
+    sub.mkdir()
+    text, _ = run_main(sub, make_sys(sub), make_proc(sub, (1, "journalctl", ("journalctl", "-fu", "llama-server"))))
+    assert "LLM no model server" in text and finding_keys(text) == []
 
 
 def test_one_endpoint_answering_is_enough(tmp_path):

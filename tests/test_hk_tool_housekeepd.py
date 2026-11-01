@@ -21,7 +21,7 @@ from hkcore.store import Store
 from hkcore.toolspec import load_tools
 
 hd = load_run("housekeepd")
-TOKEN = "[REDACTED:key-value]"
+TOKEN = "test-cli-token"
 
 
 def tool(name="host", host="router", **kw):
@@ -32,7 +32,7 @@ def tool(name="host", host="router", **kw):
 
 
 def self_with(tools=(), **kw):
-    data = {"pid": 1234, "uptime_s": 86400, "rss_kb": 81234, "cpu_s": 512.3, "threads": 14, "db_bytes": 312000000,
+    data = {"pid": 1234, "uptime_s": 86400, "rss_kb": 81234, "cpu_s": 512.3, "cpu_s_1h": None, "threads": 14, "db_bytes": 312000000,
             "out_bytes": 1200000,
             "pushes": {"sent_24h": 3, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 0, "sent_today": 2,
                        "daily_cap": 100, "ntfy_url_set": True},
@@ -80,6 +80,14 @@ def test_unreachable_runs_do_not_count_as_failures():
     assert keys(hd.judge_self(self_with([tool(failures_1h=2, timeouts_1h=2)]))) == []
 
 
+def test_own_cpu_is_judged_like_a_heavy_tool():    # R46
+    assert keys(hd.judge_self(self_with())) == []    # no cpu_s_1h yet: None before 10 minutes of samples
+    assert keys(hd.judge_self(self_with(cpu_s_1h=None))) == [] and keys(hd.judge_self(self_with(cpu_s_1h=119.9))) == []
+    f = hd.judge_self(self_with(cpu_s_1h=120))
+    assert keys(f) == [("warn", "cpu")] and f[0].text == "housekeepd used 120 CPU s in the last hour"
+    assert ("cpu_s_1h", 12.5) in hd.metrics(self_with(cpu_s_1h=12.5)) and "cpu_s_1h" not in dict(hd.metrics(self_with(cpu_s_1h=None)))
+
+
 def test_broken_tools_are_warns_per_tool():
     f = hd.judge_self(self_with(broken_tools=[{"name": "bad", "error": "tool.toml: bad `every`"}, {"name": "worse", "error": None}]))
     assert keys(f) == [("warn", "broken:bad"), ("warn", "broken:worse")]
@@ -98,7 +106,7 @@ def test_push_health_findings():
 
 def test_summary_line():
     data = self_with([tool("host", "router", runs_1h=190, cpu_s_1h=30), tool("host", "vps", runs_1h=190, cpu_s_1h=36), tool("power", runs_1h=60, cpu_s_1h=0)])
-    assert hd.summary(data) == "2 tools · 440 runs/h · 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"
+    assert hd.summary(data) == "2 tools · 440 runs/h · tools 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"
     text = hd.summary(self_with(db_bytes=2_500_000_000))
     assert text.endswith("DB 2.5 GB")
 

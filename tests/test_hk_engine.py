@@ -804,7 +804,7 @@ def test_self_stats_shape(engine):
     (engine.config.out_dir / "7").mkdir(parents=True)
     (engine.config.out_dir / "7" / "a.png").write_bytes(b"x" * 100)
     s = engine.self_stats(engine.clock.t)
-    assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "threads", "db_bytes", "out_bytes", "pushes", "tools",
+    assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
                       "broken_tools"}
     assert s["pid"] == os.getpid() and s["rss_kb"] > 1000 and s["threads"] >= 1 and s["uptime_s"] >= 0
     assert s["cpu_s"] > 0 and s["db_bytes"] > 0 and s["out_bytes"] == 100
@@ -814,6 +814,27 @@ def test_self_stats_shape(engine):
                            "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
                            "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE}]
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
+
+
+def test_own_cpu_over_the_last_hour(engine, monkeypatch):    # R46
+    now = [1000.0]
+    engine._mono = lambda: now[0]
+    cpu = engine._own_cpu_1h
+    assert cpu(10.0) is None    # the first sample
+    now[0] += 590
+    assert cpu(15.0) is None    # under 10 minutes of history
+    now[0] += 10                # 600 s: 6 CPU s over 600 s is 36 an hour
+    assert cpu(16.0) == 36.0
+    now[0] += 30                # a sample is kept at most once a minute; the answer still uses the reading it is given
+    assert cpu(16.5) == pytest.approx(6.5 * 3600 / 630, abs=0.01)
+    assert len(engine._cpu_samples) == 2
+    for minute in range(1, 120):    # a long quiet run: the window slides to the last hour
+        now[0] += 60
+        cpu(16.5 + minute * 0.5)
+    assert len(engine._cpu_samples) <= 62
+    assert engine._cpu_samples[0][0] <= now[0] - 3600 < engine._cpu_samples[1][0]
+    last = 16.5 + 119 * 0.5
+    assert cpu(last) == pytest.approx(30.0, abs=0.6)    # 0.5 CPU s a minute
 
 
 def test_local_tools_learn_the_api_socket_and_token_from_the_config(engine):

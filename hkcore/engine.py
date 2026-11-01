@@ -7,6 +7,7 @@ The findings' state (streaks, the pushed flag) lives in the store, so a restart 
 everything that changes findings holds one lock, so two runs on the same host cannot both open (and push)
 its unreachable finding. `on_output` callbacks go straight to the runner, which calls them from a reader
 thread: the engine itself never touches them."""
+import collections
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import datetime
@@ -72,6 +73,9 @@ class Engine:
         self.store, self.config, self.hosts, self.tools = store, config, list(hosts), tools
         self.runner, self.notifier, self.clock = runner, notifier, clock
         self.env = dict(env or {})
+        self._cpu_samples = collections.deque()    # (monotonic time, own cpu_s), one a minute for the last hour
+        self._cpu_lock = threading.Lock()
+        self._mono = time.monotonic
         try:
             self.zone = zoneinfo.ZoneInfo(config.timezone or "UTC")
         except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
@@ -518,6 +522,22 @@ class Engine:
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
 
+    def _own_cpu_1h(self, cpu_s):
+        """The daemon's own CPU seconds over the last hour, scaled to an hour when the samples cover less than that
+        but at least 10 minutes; None before that. Samples are kept at most one a minute, back to an hour ago."""
+        mono = self._mono()
+        with self._cpu_lock:
+            samples = self._cpu_samples
+            if not samples or mono - samples[-1][0] >= 60:
+                samples.append((mono, cpu_s))
+            while len(samples) > 1 and samples[1][0] <= mono - 3600:    # keep the newest sample at or before the hour
+                samples.popleft()
+            then, before = samples[0]
+        window = mono - then
+        if window < 600:
+            return None
+        return round(max(0.0, cpu_s - before) * 3600.0 / window, 2)
+
     def self_stats(self, now):
         stat = Path("/proc/self/stat").read_text()
         fields = stat[stat.rindex(")") + 2:].split()    # fields[0] is field 3 (state) of proc(5)
@@ -538,6 +558,7 @@ class Engine:
                           "max_rss_kb": s["max_rss_kb"], "last_reason": s["last_reason"]})
         return {"pid": os.getpid(), "uptime_s": max(0, int(boot - start / tck)),
                 "rss_kb": rss_pages * os.sysconf("SC_PAGE_SIZE") // 1024, "cpu_s": round((utime + stime) / tck, 2),
+                "cpu_s_1h": self._own_cpu_1h((utime + stime) / tck),
                 "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": _tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),

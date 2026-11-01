@@ -7,6 +7,7 @@ the tool folder to the host, so there is no loader: the probe runs where the fil
 Only GET requests are made, to the server's own /props, /slots and /metrics. The readers take the roots they read
 (`sys_root`, `proc_root`) and the HTTP and lspci functions, so the tests feed them fixtures."""
 import glob
+import http.client
 import json
 import os
 import re
@@ -53,18 +54,25 @@ def http_request(url, key):
     return urllib.request.Request(url, headers={"Authorization": "Bearer " + key} if key else {})
 
 
-def http_text(url, timeout=1.0, key=None):
-    """The body of a GET, or None when the server does not answer with a 2xx."""
+def http_get(url, timeout=1.0, key=None):
+    """(status, body) of a GET. Any HTTP status, an error status included, is an answer: the server is there. status
+    is None only when nothing answered (connection refused, timeout, a broken reply)."""
     try:
         with urllib.request.urlopen(http_request(url, key), timeout=timeout) as resp:
-            return resp.read().decode("utf-8", "replace")
-    except (OSError, urllib.error.URLError, ValueError):    # URLError, HTTPError and timeouts are OSErrors too
-        return None
+            return resp.status, resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:    # before OSError: HTTPError is one
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException):
+            body = ""
+        return e.code, body
+    except (OSError, http.client.HTTPException, ValueError):
+        return None, ""
 
 
-def http_json(url, timeout=1.0, key=None):
-    text = http_text(url, timeout, key)
-    if text is None:
+def json_of(status, text):
+    """The parsed body of a 2xx answer, else None."""
+    if status is None or not 200 <= status < 300:
         return None
     try:
         return json.loads(text)
@@ -237,7 +245,7 @@ def slot_tokens(slot):
 def server_engine(comm, argv):
     """'llama.cpp' or 'gufo' for a text model server, else None. gufo answers llama-server's /props, /slots and
     /metrics; its container runs it as /bin/gufo serve, the Nix wrapper exec'ing .gufo-wrapped."""
-    if comm == "llama-server" or any(os.path.basename(a) == "llama-server" for a in argv):
+    if comm == "llama-server" or (argv and os.path.basename(argv[0]) == "llama-server"):
         return "llama.cpp"
     if (comm in GUFO_NAMES or (argv and os.path.basename(argv[0]) in GUFO_NAMES)) and (
             "serve" in argv[1:2] and not any(a in GUFO_NON_TEXT for a in argv[2:])):
@@ -263,7 +271,7 @@ def to_int(value):
         return None
 
 
-def collect_models(proc_root=Path("/proc"), get_json=http_json, get_text=http_text):
+def collect_models(proc_root=Path("/proc"), get=http_get):
     models = []
     seen_ports = set()
     try:
@@ -284,10 +292,20 @@ def collect_models(proc_root=Path("/proc"), get_json=http_json, get_text=http_te
         seen_ports.add(port)
         key = api_key_of(argv)
         base = "http://127.0.0.1:%s" % port
-        props = get_json(base + "/props", key=key)
-        slots = get_json(base + "/slots", key=key)
-        metrics_text = get_text(base + "/metrics", key=key)
-        answers = props is not None or slots is not None or metrics_text is not None
+        replies = [get(base + "/props", key=key), get(base + "/slots", key=key), get(base + "/metrics", key=key)]
+        props, slots = json_of(*replies[0]), json_of(*replies[1])
+        metrics_text = replies[2][1] if replies[2][0] is not None and 200 <= replies[2][0] < 300 else None
+        statuses = [st for st, _ in replies if st is not None]
+        if not statuses:
+            state = "silent"
+        elif any(200 <= st < 300 for st in statuses):
+            state = "ok"
+        elif all(st in (401, 403) for st in statuses):
+            state = "no-key"
+        elif 503 in statuses:
+            state = "loading"
+        else:
+            state = "odd"
         props = props if isinstance(props, dict) else {}
         slots = [s for s in slots if isinstance(s, dict)] if isinstance(slots, list) else []
         metrics = parse_metrics(metrics_text)
@@ -315,7 +333,7 @@ def collect_models(proc_root=Path("/proc"), get_json=http_json, get_text=http_te
             "name": short_model_name(path, alias, ftype),
             "engine": engine,
             "port": to_int(port) or port,
-            "answers": answers,
+            "state": state,
             "n_ctx": n_ctx,
             "ctx_used": max([slot_tokens(s) for s in slots] or [0]),
             "slots_busy": busy,
@@ -374,8 +392,9 @@ def gpu_line(card):
 
 def model_line(m):
     parts = ["LLM " + cell(m.get("name") or "model", 60), m.get("engine") or "model server"]
-    if not m["answers"]:
-        parts.append("not answering")
+    shown = {"silent": "not answering", "no-key": "API key not found", "loading": "loading", "odd": "unexpected HTTP answer"}
+    if m["state"] != "ok":
+        parts.append(shown[m["state"]])
         return " · ".join(parts)
     if m.get("slots_total"):
         parts.append("%d/%d slots busy" % (m.get("slots_busy") or 0, m["slots_total"]))
@@ -406,7 +425,7 @@ def judge(cards, models):
                 out.append(Finding("warn", "gpu-temp:" + key_of(card.get("bus")), "GPU %s %s is %d °C, at or above the %d °C red line"
                                    % (cell(card.get("name") or "GPU", 40), label, round(value), red)))
                 break
-    silent = [m for m in models if not m["answers"]]
+    silent = [m for m in models if m["state"] == "silent"]
     if silent:
         out.append(Finding("warn", "model-server", "the %s on port %s is running but its HTTP API does not answer"
                            % (silent[0]["engine"], ", ".join(str(m["port"]) for m in silent))))
@@ -422,7 +441,7 @@ def metrics(cards, models):
         pct = used_pct(used, total)
         out += [("gpu_temp_c", temp_of(card)), ("gpu_power_w", card.get("power")),
                 ("gtt_used_pct" if kind == "GTT" else "vram_used_pct", pct)]
-    live = next((m for m in models if m["answers"]), None)
+    live = next((m for m in models if m["state"] == "ok"), None)
     if live:
         out += [("gen_tps", live.get("tg_tps")), ("prompt_tps", live.get("pp_tps")), ("slots_busy", live.get("slots_busy"))]
     return [(n, v) for n, v in out if v is not None]
@@ -430,10 +449,9 @@ def metrics(cards, models):
 
 # -- main --------------------------------------------------------------------------------------------------------
 
-def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get_json=http_json, get_text=http_text,
-         out=None):
+def main(argv=None, sys_root=Path("/sys"), proc_root=Path("/proc"), lspci=lspci_line, get=http_get, out=None):
     cards = collect_cards(sys_root, lspci)
-    models = collect_models(proc_root, get_json, get_text)
+    models = collect_models(proc_root, get)
     report = Report()
     lines = [gpu_line(c) for c in cards] or ["GPU none found"]
     lines += [model_line(m) for m in models] or ["LLM no model server"]

@@ -98,6 +98,9 @@ def judge_self(data):
     for b in data.get("broken_tools") or []:
         name = cell(b.get("name"), 40)
         out.append(Finding("warn", "broken:" + name, "tool %s is broken: %s" % (name, cell(b.get("error") or "no reason given", 120))))
+    own_cpu = data.get("cpu_s_1h")    # None until the daemon has 10 minutes of samples
+    if num(own_cpu) >= HEAVY_CPU_S:
+        out.append(Finding("warn", "cpu", "housekeepd used %.0f CPU s in the last hour" % own_cpu))
     if num(data.get("rss_kb")) >= RSS_WARN_KB:
         out.append(Finding("warn", "rss", "housekeepd uses %d MiB of memory" % (data["rss_kb"] // 1024)))
     if num(data.get("db_bytes")) >= DB_WARN_BYTES:
@@ -123,7 +126,7 @@ def summary(data):
     cpu_min = sum(num(t.get("cpu_s_1h")) for t in tools) / 60.0
     db = num(data.get("db_bytes"))
     db_text = "%.0f MB" % (db / 1e6) if db < 1e9 else "%.1f GB" % (db / 1e9)
-    return "%d tools · %d runs/h · %.1f CPU s/min · RSS %.0f MiB · DB %s" % (
+    return "%d tools · %d runs/h · tools %.1f CPU s/min · RSS %.0f MiB · DB %s" % (
         len(names), runs, cpu_min, num(data.get("rss_kb")) / 1024.0, db_text)
 
 
@@ -143,9 +146,11 @@ def detail_table(data):
 def metrics(data):
     tools = data.get("tools") or []
     p = data.get("pushes") or {}
-    return [("rss_mb", num(data.get("rss_kb")) / 1024.0), ("cpu_s", num(data.get("cpu_s"))),
-            ("db_mb", num(data.get("db_bytes")) / 1e6), ("runs_1h", sum(num(t.get("runs_1h")) for t in tools)),
-            ("failures_1h", sum(num(t.get("failures_1h")) for t in tools)), ("pushes_24h", num(p.get("sent_24h")))]
+    out = [("rss_mb", num(data.get("rss_kb")) / 1024.0), ("cpu_s", num(data.get("cpu_s")))]
+    if num(data.get("cpu_s_1h"), None) is not None:
+        out.append(("cpu_s_1h", data["cpu_s_1h"]))
+    return out + [("db_mb", num(data.get("db_bytes")) / 1e6), ("runs_1h", sum(num(t.get("runs_1h")) for t in tools)),
+                  ("failures_1h", sum(num(t.get("failures_1h")) for t in tools)), ("pushes_24h", num(p.get("sent_24h")))]
 
 
 # -- main ------------------------------------------------------------------------------------------------------
