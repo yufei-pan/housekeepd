@@ -194,12 +194,11 @@ class Engine:
 
     def _run(self, tool, host, args, detail, on_output, scheduled):
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
-        out_dir = None
-        if host.local:
-            out_dir = Path(self.config.out_dir) / str(run_id)
-            out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir = Path(self.config.out_dir) / str(run_id) if host.local else None
         started = self.clock()
         try:
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
             r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir, env=self.env,
                             on_output=on_output)
         except Exception as e:    # the run row is finished like any failed run
@@ -266,7 +265,8 @@ class Engine:
                 if r.unreachable:
                     self._apply_unreachable(tool, host, r, now)
                     return
-                self._reached(tool, host, now)
+                if r.exit is not None or r.timed_out:    # the host answered (not "cannot start" on hub)
+                    self._reached(tool, host, now)
                 if r.ok:
                     self._apply_ok(tool, host, run_id, r, now)
                 else:
@@ -303,7 +303,7 @@ class Engine:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
 
     def _reached(self, tool, host, now):
-        """Any run that is not unreachable proves the host answers, whatever the tool's exit."""
+        """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
         self._last_ok[host.name] = now
         down = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if down and self._close(down, now):
@@ -424,7 +424,10 @@ class Engine:
                                       text=title + (" (pushed)" if push else ""), now=now, seen_streak=1,
                                       missing_streak=0, expires=now + EVENT_KEEP_S)
         if push and self.notifier is not None:
-            self.notifier.queue("event", "%s: %s" % (host, title), fields["body"], PRIORITY["event"])
+            try:
+                self.notifier.queue("event", "%s: %s" % (host, title), fields["body"], PRIORITY["event"])
+            except Exception as e:    # the event is recorded; only its push failed, so no resend is asked for
+                self._log("queueing the push of event %d" % eid, e)
         return eid
 
     # -- status --------------------------------------------------------------------------------------

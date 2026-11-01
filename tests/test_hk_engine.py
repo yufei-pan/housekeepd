@@ -108,12 +108,13 @@ def status_block(lines):
     return ("```status\n" + "\n".join(lines) + "\n```\n") if lines else "all quiet\n"
 
 
-def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reason=None, step=60):
+def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reason=None, timed_out=False, step=60):
     """One scheduled run of `tool` on `host`, `step` seconds after the previous one."""
     engine.clock.t += step
     now = engine.clock.t
     run_id = engine.store.start_run(tool, host, True, now - 1)
-    r = result(tool, host, now, status_block(lines) + extra, exit=exit, unreachable=unreachable, reason=reason)
+    r = result(tool, host, now, status_block(lines) + extra, exit=exit, unreachable=unreachable, reason=reason,
+               timed_out=timed_out)
     engine.apply(engine.tools[tool], host_of(host), run_id, r, now)
     return run_id
 
@@ -359,6 +360,26 @@ def test_a_failed_run_closes_the_unreachable_finding(engine):
     assert section(engine, "updates", "router")["grey"] == "exit 1: apt broke"
 
 
+def test_a_run_that_never_left_hub_does_not_reach_the_host(engine, capsys):
+    unreachable_minutes(engine, "router", 4)
+    assert kinds(engine) == ["fail"]
+    feed(engine, "host", "router", [], exit=None, reason="cannot start: [Errno 24] Too many open files")
+    assert kinds(engine) == ["fail"] and level_of(engine, "router", "hk:unreachable") == "fail"
+    assert section(engine, "host", "router")["grey"] == "unreachable"
+    for t in ("updates", "security"):
+        engine.next_due[(t, "router")] = engine.clock.t + 600
+    engine.runner.script[("host", "router")] = OSError("fork failed")    # the runner itself raises
+    for f in engine.tick(engine.clock.t):
+        f.result(10)
+    assert kinds(engine) == ["fail"] and level_of(engine, "router", "hk:unreachable") == "fail"
+    assert not due(engine, "updates", "router")    # nothing marked due either
+    unreachable_minutes(engine, "router", 1)
+    assert kinds(engine) == ["fail"]    # still the one open finding: no second push
+    feed(engine, "host", "router", [], exit=None, timed_out=True, reason="timed out after 55 s")    # router answered
+    assert kinds(engine) == ["fail", "resolved"]
+    assert "fork failed" in capsys.readouterr().err
+
+
 def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
     feed(engine, "host", "router", [])
     for _ in range(12):
@@ -501,6 +522,19 @@ def test_run_now_result_carries_its_run_id(engine):
     assert r.run_id == row["id"] and (row["tool"], row["scheduled"]) == ("power", 0)
 
 
+def test_out_folder_failure_finishes_the_run_row(engine, capsys):
+    engine.config.out_dir.parent.mkdir(parents=True, exist_ok=True)
+    engine.config.out_dir.write_text("a file where the out folder should be")
+    r = engine.run_now("power", None, {}, False, None)
+    assert r.exit is None and r.reason.startswith("housekeepd error: ") and engine.runner.calls == []
+    for f in engine.tick(engine.clock.t):
+        f.result(10)
+    runs = engine.store._dicts("SELECT * FROM runs WHERE host='hub'")
+    assert runs and all(x["ended"] is not None and x["reason"].startswith("housekeepd error: ") for x in runs)
+    assert engine.store.latest("power", "hub")["grey_reason"].startswith("housekeepd error: ")
+    capsys.readouterr()
+
+
 def test_run_now_lookup_and_arg_errors(engine):
     with pytest.raises(LookupError):
         engine.run_now("nope", "hub", {}, False, None)
@@ -571,6 +605,17 @@ def test_event_becomes_note_and_push(engine):
     assert findings(engine) == []    # gone from the page even before a tick closes it
     engine.tick(engine.clock.t)
     assert open_rows(engine) == [] and kinds(engine) == ["event"]
+
+
+def test_event_is_kept_when_its_push_cannot_be_queued(engine, capsys):
+    def broken(*a):
+        raise RuntimeError("queue down")
+
+    engine.notifier.queue = broken
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)
+    assert [e["id"] for e in engine.store.events(0)] == [eid]
+    assert level_of(engine, "vps", f"event:{eid}") == "note"
+    assert "queue down" in capsys.readouterr().err
 
 
 def test_event_with_push_false_is_only_a_note(engine):
