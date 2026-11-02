@@ -11,7 +11,7 @@ from hk_testlib import FakeNtfy
 from hkcore import engine, notify
 from hkcore.config import Config
 from hkcore.notify import (BODY_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
-                           digest_text, next_digest, send_ntfy)
+                           digest_text, send_ntfy)
 from hkcore.store import Store
 
 T = 1793520000.0    # 2026-11-01 08:00 UTC
@@ -308,18 +308,6 @@ def test_priorities_live_in_one_place():
 
 
 # -- the digest ------------------------------------------------------------------------------------------
-
-def test_next_digest_across_dst():
-    assert iso(next_digest(ts("2026-11-01T07:00:00-07:00"), datetime.time(8), "America/Los_Angeles")) \
-        == "2026-11-01T08:00:00-08:00"
-    assert iso(next_digest(ts("2026-03-08T01:00:00-08:00"), datetime.time(8), "America/Los_Angeles")) \
-        == "2026-03-08T08:00:00-07:00"
-    # strictly after: at 08:00 sharp, the next one is tomorrow's (and a 25 h / 23 h day is handled)
-    assert iso(next_digest(ts("2026-11-01T08:00:00-08:00"), datetime.time(8), "America/Los_Angeles")) \
-        == "2026-11-02T08:00:00-08:00"
-    assert iso(next_digest(ts("2026-03-07T09:00:00-08:00"), datetime.time(8), "America/Los_Angeles")) \
-        == "2026-03-08T08:00:00-07:00"
-
 
 def test_digest_once_per_day_and_catch_up(ntfy, store):
     n = make(store, ntfy, tz="America/Los_Angeles")

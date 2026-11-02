@@ -272,8 +272,3 @@ class Store:
             except OSError:
                 pass
         return total
-
-    # -- test-only count -------------------------------------------------------------------------
-
-    def history_raw_count(self) -> int:
-        return self._query("SELECT count(*) FROM samples")[0][0]

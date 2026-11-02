@@ -11,7 +11,6 @@ import time
 import unicodedata
 import urllib.error
 import urllib.request
-from zoneinfo import ZoneInfo
 
 WINDOW_S = 600
 WINDOW_MAX = 4
@@ -70,17 +69,6 @@ def send_ntfy(url, title, body, priority, click, timeout=10):
         raise PushError("ntfy answered %d" % e.code, e.code)
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise PushError("ntfy unreachable: %s" % e, None)
-
-
-def next_digest(now, at, tz):
-    """The next local time `at` strictly after `now` (a timestamp), as a timestamp."""
-    zone = ZoneInfo(tz)
-    day = datetime.datetime.fromtimestamp(now, zone).date()
-    while True:
-        t = datetime.datetime.combine(day, at.replace(tzinfo=None), tzinfo=zone).timestamp()
-        if t > now:
-            return t
-        day += datetime.timedelta(days=1)
 
 
 CLEARED_MAX = 20    # lines of "Cleared since the last digest", then one "… N more"

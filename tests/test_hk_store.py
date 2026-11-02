@@ -58,6 +58,10 @@ def old_samples(store, now, days=15):
     return base
 
 
+def raw_count(store):
+    return store._query("SELECT count(*) FROM samples")[0][0]
+
+
 def test_thin_folds_old_raw_into_5_minute_buckets(store):
     old_samples(store, NOW)
     store.thin(NOW)
@@ -66,13 +70,13 @@ def test_thin_folds_old_raw_into_5_minute_buckets(store):
     assert rows[0][1:] == (1, 3.0, 5)          # bucket 0: values 1..5
     assert rows[1][1:] == (6, 8.0, 10)
     assert rows[1][0] - rows[0][0] == BUCKET_S
-    assert store.history_raw_count() == 0
+    assert raw_count(store) == 0
 
 
 def test_thin_keeps_recent_raw(store):
     store.add_samples("power", "hub", {"pack_v": 3}, NOW - 86400)
     store.thin(NOW)
-    assert store.history_raw_count() == 1
+    assert raw_count(store) == 1
     assert store.history("power.pack_v", "hub", 0, NOW) == [(NOW - 86400, 3, 3, 3)]
 
 
@@ -274,7 +278,7 @@ def test_concurrent_writers_from_threads(store):
     for t in threads:
         t.join()
     assert errors == []
-    assert store.history_raw_count() == 1600
+    assert raw_count(store) == 1600
 
 
 def test_upsert_finding_requires_every_state_field(store):
