@@ -233,7 +233,7 @@ button.action { border-color: var(--amber); font-weight: 500; }
    and a long unbroken path there may break. A table still wider than its card scrolls inside the card. */
 .table { overflow-x: auto; margin: 4px 0; }
 .table th, .table td { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
-.table td:last-child:not(:first-child) { white-space: normal; overflow-wrap: anywhere; }
+.table td:last-child:not(:first-child) { white-space: normal; overflow-wrap: anywhere; min-width: 10ch; }
 .md table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .md th, .md td { text-align: left; padding: 1px 10px 1px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .md thead th { color: var(--muted); font-weight: 600; }
