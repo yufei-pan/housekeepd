@@ -40,6 +40,7 @@ Finding = namedtuple("Finding", "level key text")
 State = namedtuple("State", "load active sub enabled id", defaults=("", "", ""))    # one unit, from systemctl show
 TUNNEL = re.compile(r"^(tailscale\d+|tun\d+|wg\d+)$")    # ride on a NIC that is already counted
 Action = namedtuple("Action", "label tool args for_key")
+NOT_RESTARTABLE = (".scope", ".slice", ".device")    # systemctl restart refuses these unit types
 
 
 class Judged:
@@ -53,6 +54,9 @@ class Judged:
         self.findings.append(Finding(level, key, text))
 
     def restart_button(self, host_name, unit, key):
+        # A transient scope, a slice or a device cannot be restarted: the finding stays, with no button.
+        if unit.endswith(NOT_RESTARTABLE):
+            return
         self.actions.append(Action("Restart %s" % unit, "unit-restart", {"host": host_name, "unit": unit}, key))
 
     def extend(self, other):

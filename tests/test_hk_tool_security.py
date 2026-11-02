@@ -2,6 +2,7 @@
 list on `ss -Hltnup` fixtures, and whole runs."""
 import io
 import os
+import re
 import subprocess
 import textwrap
 
@@ -87,11 +88,14 @@ def test_every_host_has_a_list_with_the_header():
 
 
 def test_every_seeded_entry_is_marked_unreviewed():
+    # Each entry says where it came from: the 2026-11-01 seed (not reviewed) or a later add at the user's request.
+    added = re.compile(r"added \d{4}-\d{2}-\d{2} at the user's request$")
     for p in (TOOL / "expected").glob("*.txt"):
         lines = mod.entry_lines(p.read_text())
         assert lines
         for line in lines:
-            assert line.rstrip().endswith("seeded 2026-11-01, not reviewed"), (p.name, line)
+            line = line.rstrip()
+            assert line.endswith("seeded 2026-11-01, not reviewed") or added.search(line), (p.name, line)
         assert len(mod.parse_expected(p.read_text())) == len(lines)    # every line is a well-formed entry
 
 
