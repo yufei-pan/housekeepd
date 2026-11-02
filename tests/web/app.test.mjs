@@ -139,7 +139,7 @@ test("a poll with the same findings keeps their elements and the focus on a fix 
   const li = need.children[0];
   const fix = button(li);
   assert.ok(fix && fix.textContent === "Restart smbd");
-  assert.match(li.querySelector(".since[data-since]").textContent, /since 5 min/);
+  assert.match(li.querySelector(".since[data-since]").textContent, /· 5 min/);
   fix.focus();
 
   statuses.push(status(T + 600, [SMBD, NOTE]));    // ten minutes later, nothing changed
@@ -147,7 +147,7 @@ test("a poll with the same findings keeps their elements and the focus on a fix 
   await settle();
   assert.equal(need.children[0], li);    // the same element: a tap in progress lands
   assert.equal(document.activeElement, fix);
-  assert.match(li.querySelector(".since[data-since]").textContent, /since 15 min/);    // its age still moves
+  assert.match(li.querySelector(".since[data-since]").textContent, /· 15 min/);    // its age still moves
 
   statuses.push(status(T + 615, [{ ...SMBD, text: "smbd.service failed again" }, NOTE]));
   poll();

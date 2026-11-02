@@ -105,18 +105,19 @@ function actionButton(a) {
 }
 
 function sinceText(since, now) {
-  return ` · since ${ago(now - since).replace(" ago", "")}`;
+  return ` · ${ago(now - since).replace(" ago", "")}`;
 }
 
+// One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
+// tool and how long it has been open, muted at the right.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   return el("li", { class: `finding lvl-${f.level}` },
     el("span", { class: "dot" }),
-    el("div", { class: "fbody" },
-      el("div", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null, f.text),
-      el("div", { class: "fmeta" }, f.tool,
-        f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null),
-      actions.length ? el("div", { class: "actions" }, actions.map(actionButton)) : null));
+    el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null, f.text),
+    actions.length ? el("span", { class: "actions" }, actions.map(actionButton)) : null,
+    el("span", { class: "fmeta" }, f.tool,
+      f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null));
 }
 
 // The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
