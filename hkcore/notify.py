@@ -130,7 +130,7 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None)
 class Notifier:
     def __init__(self, store, config, *, clock=time.time, send=send_ntfy):
         self.store, self.config, self.clock, self.send = store, config, clock, send
-        self.zone = ZoneInfo(config.timezone)
+        self.zone = config.zone
         self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
 
     def queue(self, kind, title, body, priority):

@@ -1,11 +1,13 @@
 """hosts.toml (how to reach each host) and housekeepd.toml (the daemon's own settings)."""
 from dataclasses import dataclass, field
 import datetime
+import functools
 import ipaddress
 import os
 from pathlib import Path
 import re
 import shlex
+import sys
 import tomllib
 import zoneinfo
 
@@ -103,6 +105,17 @@ def _system_timezone():
         return "UTC"
 
 
+@functools.lru_cache(maxsize=None)
+def resolve_zone(name):
+    """The tzinfo of a zone name, once per name. A name this machine cannot load (TZ=UTC0 is a POSIX rule, not a
+    zone; a missing tzdata file) is UTC, said once on stderr: a daemon never stops over its clock's zone."""
+    try:
+        return zoneinfo.ZoneInfo(name or "UTC")
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError) as e:
+        sys.stderr.write("housekeepd: time zone %r cannot be loaded (%s): using UTC\n" % (name, e))
+        return datetime.timezone.utc
+
+
 def _zone(value):
     name = str(value).strip()
     if not name:
@@ -189,6 +202,11 @@ class Config:
     lib_dir: Path = INSTALL_DIR / "tools" / "_lib"
     hosts_file: Path = INSTALL_DIR / "hosts.toml"
     web_dir: Path = INSTALL_DIR / "web"
+
+    @property
+    def zone(self):
+        """`timezone` as a tzinfo (see resolve_zone): what the engine, the notifier and the API reckon days in."""
+        return resolve_zone(self.timezone)
 
 
 def load_config(path=None):

@@ -17,7 +17,6 @@ import sys
 import threading
 import time
 import traceback
-import zoneinfo
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
@@ -76,10 +75,7 @@ class Engine:
         self._cpu_samples = collections.deque()    # (monotonic time, own cpu_s), one a minute for the last hour
         self._cpu_lock = threading.Lock()
         self._mono = time.monotonic
-        try:
-            self.zone = zoneinfo.ZoneInfo(config.timezone or "UTC")
-        except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
-            self.zone = datetime.timezone.utc
+        self.zone = config.zone
         self.here = next((h.name for h in self.hosts if h.local), "hub")
         self.next_due = {}    # (tool, host) -> when it is due; missing means due now
         self._running = set()

@@ -32,7 +32,6 @@ import threading
 import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
-import zoneinfo
 
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.toolspec import parse_duration
@@ -420,10 +419,7 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             raise _Reply(400, "%s: expected an ISO time like 2026-11-01T08:00, got %r" % (name, text))
         if t.tzinfo is None:
-            try:
-                t = t.replace(tzinfo=zoneinfo.ZoneInfo(self.server.config.timezone or "UTC"))
-            except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-                t = t.replace(tzinfo=datetime.timezone.utc)
+            t = t.replace(tzinfo=self.server.config.zone)
         return t.timestamp()
 
     def _run(self):

@@ -195,3 +195,27 @@ def test_bad_page_devices_name_file_and_key(tmp_path, value):
     f = write(tmp_path, "hk.toml", "page_devices = %s\n" % value)
     with pytest.raises(ValueError, match=r"hk\.toml: page_devices: "):
         load_config(f)
+
+
+def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypatch, capsys):    # S4
+    import datetime
+    from hkcore.engine import Engine
+    from hkcore.notify import Notifier
+    from hkcore.store import Store
+
+    config_mod.resolve_zone.cache_clear()
+    monkeypatch.setenv("TZ", "UTC0")    # a POSIX TZ rule, not a zone name
+    c = load_config(tmp_path / "none.toml")
+    assert c.timezone == "UTC0" and c.zone is datetime.timezone.utc
+    store = Store(tmp_path / "h.sqlite")
+    try:
+        assert Notifier(store, c).zone is datetime.timezone.utc    # it raised before, stopping the daemon at start
+        engine = Engine(store, c, [], {})
+        assert engine.zone is datetime.timezone.utc
+        engine.close()
+    finally:
+        store.close()
+    assert capsys.readouterr().err.count("time zone 'UTC0' cannot be loaded") == 1
+    assert load_config(tmp_path / "none.toml").zone is datetime.timezone.utc
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    assert str(load_config(tmp_path / "none.toml").zone) == "Asia/Tokyo"
