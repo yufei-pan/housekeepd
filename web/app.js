@@ -22,6 +22,7 @@ const toolsStale = new Set();    // of those, the ones whose inventory changed m
 const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
 const cardCache = new Map();    // card id -> {sig, el}
+const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
 let panelAbort = null;
 
@@ -103,14 +104,34 @@ function actionButton(a) {
   return el("button", { class: "action", type: "button", "data-action": JSON.stringify(action) }, a.label);
 }
 
+function sinceText(since, now) {
+  return ` · since ${ago(now - since).replace(" ago", "")}`;
+}
+
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   return el("li", { class: `finding lvl-${f.level}` },
     el("span", { class: "dot" }),
     el("div", { class: "fbody" },
       el("div", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null, f.text),
-      el("div", { class: "fmeta" }, f.tool, f.since ? ` · since ${ago(now - f.since).replace(" ago", "")}` : ""),
+      el("div", { class: "fmeta" }, f.tool,
+        f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null),
       actions.length ? el("div", { class: "actions" }, actions.map(actionButton)) : null));
+}
+
+// The findings as elements: one whose JSON is unchanged since the last poll is the same element, so a button the
+// user is pressing or has focused stays put; its "since" age is kept fresh by updateAges.
+function findingEls(list, now, seen) {
+  return list.map((f) => {
+    const id = `${f.tool}|${f.host}|${f.key}`;
+    seen.add(id);
+    const sig = JSON.stringify(f);
+    const hit = findingCache.get(id);
+    if (hit && hit.sig === sig) return hit.el;
+    const e = findingEl(f, now);
+    findingCache.set(id, { sig, el: e });
+    return e;
+  });
 }
 
 function renderSummary(s, now) {
@@ -120,8 +141,10 @@ function renderSummary(s, now) {
   const tone = need.some((f) => f.level === "fail") ? "red" : need.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
   $("verdict-text").textContent = (s.verdict && s.verdict.text) || "All good";
-  $("need").replaceChildren(...need.map((f) => findingEl(f, now)));
-  $("notes").replaceChildren(...notes.map((f) => findingEl(f, now)));
+  const seen = new Set();
+  syncChildren($("need"), findingEls(need, now, seen));
+  syncChildren($("notes"), findingEls(notes, now, seen));
+  for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
   document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
 }
 
@@ -190,6 +213,10 @@ function updateAges() {
   for (const span of document.querySelectorAll(".age[data-updated]")) {
     const t = Number(span.dataset.updated);
     if (t) span.textContent = ago(now - t);
+  }
+  for (const span of document.querySelectorAll(".since[data-since]")) {
+    const t = Number(span.dataset.since);
+    if (t) span.textContent = sinceText(t, now);
   }
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
@@ -519,10 +546,7 @@ function toolEl(t) {
     } finally {
       button.disabled = false;
       toolsRunning.delete(t.name);
-      if (toolsStale.delete(t.name)) {
-        toolsAt = 0;    // its inventory changed during the run: fetch and rebuild it now
-        loadTools();
-      }
+      if (toolsStale.delete(t.name)) loadTools();    // its inventory changed during the run: fetch and rebuild it now
     }
   });
   d.append(form, out);
