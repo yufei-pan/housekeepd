@@ -83,26 +83,48 @@ def next_digest(now, at, tz):
         day += datetime.timedelta(days=1)
 
 
-def digest_text(status, pushes_24h, events_24h, page_url):
-    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes, the 24 h
-    numbers and the page link; cut at a line when over BODY_MAX bytes."""
+CLEARED_MAX = 20    # lines of "Cleared since the last digest", then one "… N more"
+
+
+def _lasted(seconds):
+    minutes = max(0, int(round(seconds / 60.0)))
+    if minutes < 60:
+        return "%d min" % minutes
+    if minutes < 48 * 60:
+        return "%d h %d min" % divmod(minutes, 60) if minutes % 60 else "%d h" % (minutes // 60)
+    return "%d d %d h" % (minutes // 1440, minutes % 1440 // 60)
+
+
+def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None):
+    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes, then the warn and
+    fail findings `cleared` since the last digest (closed store rows: host, text, first seen, how long it lasted),
+    the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go first, then open ones."""
     rank = {"fail": 0, "warn": 1, "note": 2}
+    zone = zone or datetime.timezone.utc
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
     lines = [_oneline("%s %s: %s" % (f["level"], f["host"], f["text"]))[:300] for f in rows]
+    gone = [_oneline("%s %s: %s" % (c["level"], c["host"], c["text"]))[:200] + " (first seen %s, lasted %s)" % (
+        datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
+        _lasted(c["closed"] - c["first_seen"])) for c in cleared]
     footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
         pushes_24h.get("sent", 0), pushes_24h.get("resolved", 0), pushes_24h.get("held", 0),
         pushes_24h.get("failed", 0)), "Events in the last 24 h: %d" % events_24h]
     if page_url:
         footer.append(page_url)
 
-    def build(n):
+    def build(n, k):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
-        return "\n".join(lines[:n] + more + footer)
+        part = (["Cleared since the last digest:"] + gone[:k] + (["… %d more" % (len(gone) - k)] if k < len(gone) else [])
+                if gone else [])
+        return "\n".join(lines[:n] + more + part + footer)
 
-    n = len(lines)
-    while n > 0 and len(build(n).encode()) > BODY_MAX:
-        n -= 1
-    return "housekeepd: " + status["verdict"]["text"], build(n)
+    n, k = len(lines), min(len(gone), CLEARED_MAX)
+    while (n > 0 or k > 0) and len(build(n, k).encode()) > BODY_MAX:
+        if k > 0:
+            k -= 1
+        else:
+            n -= 1
+    return "housekeepd: " + status["verdict"]["text"], build(n, k)
 
 
 class Notifier:
@@ -188,11 +210,13 @@ class Notifier:
                 return False
             counts = self.store.push_counts(now - 86400)
             kinds = self.store.push_kinds(now - 86400)
+            previous = self.store.last_created("digest")
+            cleared = self.store.closed_findings(now - 86400 if previous is None else previous)
             title, body = digest_text(    # yesterday's digest is not one of the "pushed" numbers
                 status, {"sent": sum(v for k, v in kinds.items() if k != "digest"),
                          "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),
                          "failed": counts.get("failed", 0)},
-                len(self.store.events(now - 86400)), self.config.page_url)
+                len(self.store.events(now - 86400)), self.config.page_url, cleared=cleared, zone=self.zone)
             # The day is marked before the row is queued, so a restart does not make a second digest. Delivery
             # is at-least-once, like every push: a crash after ntfy accepted it but before the row says
             # `sent` resends it from the queue.

@@ -179,6 +179,12 @@ class Store:
             sets = ", ".join("%s=?" % name for name in fields)
             self._write("UPDATE findings SET %s WHERE id=?" % sets, (*fields.values(), finding_id))
 
+    def closed_findings(self, since: float, levels=("warn", "fail")) -> list:
+        """Findings at one of `levels` that closed at or after `since`, oldest close first."""
+        marks = ",".join("?" * len(levels))
+        return self._dicts("SELECT * FROM findings WHERE closed IS NOT NULL AND closed >= ? AND level IN (%s) "
+                           "ORDER BY closed, id" % marks, (since, *levels))
+
     def close_finding(self, finding_id: int, now: float) -> None:
         self._write("UPDATE findings SET closed=? WHERE id=? AND closed IS NULL", (now, finding_id))
 
@@ -215,6 +221,10 @@ class Store:
             return
         sets = ", ".join("%s=?" % name for name in fields)
         self._write("UPDATE pushes SET %s WHERE id=?" % sets, (*fields.values(), push_id))
+
+    def last_created(self, kind: str):
+        """When the newest push of this kind was made (whatever became of it), or None."""
+        return self._query("SELECT max(created) FROM pushes WHERE kind=?", (kind,))[0][0]
 
     def push_counts(self, since: float) -> dict:
         rows = self._query("SELECT status, count(*) FROM pushes WHERE created >= ? GROUP BY status", (since,))

@@ -404,3 +404,70 @@ def test_digest_text_lists_warns_then_notes_and_cuts(ntfy):
     lines = body.splitlines()
     shown = sum(l.startswith("note ") for l in lines)
     assert lines[shown] == "... and %d more on the page" % (100 - shown) and 0 < shown < 100
+
+
+def cleared_row(store, host, text, opened, closed, level="warn", tool="host"):
+    fid = store.upsert_finding(tool, host, text, key=text, level=level, text=text, now=opened, seen_streak=1,
+                               missing_streak=0, expires=None)
+    store.close_finding(fid, closed)
+    return fid
+
+
+def test_digest_lists_what_cleared_since_the_last_digest_across_dst(ntfy, store):    # R58
+    n = make(store, ntfy, tz="America/Los_Angeles")
+    assert n.maybe_digest(ts("2026-10-31T08:00:00-07:00"), GOOD) is True
+    cleared_row(store, "hub", "before the last digest", ts("2026-10-31T06:00:00-07:00"), ts("2026-10-31T07:59:00-07:00"))
+    cleared_row(store, "hub", "listener on 0.0.0.0:8123 (python3)", ts("2026-10-31T09:10:00-07:00"),
+                ts("2026-10-31T11:10:00-07:00"), tool="security")
+    # opened before the clocks went back, cleared after: 3.5 real hours
+    cleared_row(store, "vps", "logrotate.service failed", ts("2026-10-31T23:00:00-07:00"),
+                ts("2026-11-01T01:30:00-08:00"))
+    cleared_row(store, "router", "frps.service failed", ts("2026-11-01T03:00:00-08:00"), ts("2026-11-01T03:20:00-08:00"),
+                level="fail")
+    cleared_row(store, "hub", "reboot pending", ts("2026-11-01T01:00:00-08:00"), ts("2026-11-01T02:00:00-08:00"),
+                level="note")    # notes are not listed
+    assert n.maybe_digest(ts("2026-11-01T08:00:00-08:00"), STATUS) is True    # a 25-hour day later
+    lines = ntfy.posts[-1][2].splitlines()
+    at = lines.index("Cleared since the last digest:")
+    assert lines[:at] == ["warn gpu1: daily update failed at agent-runner (ops)", "note hub: reboot pending (kernel 7.0)",
+                          "note vps: something else"]
+    assert lines[at + 1:at + 4] == [
+        "warn hub: listener on 0.0.0.0:8123 (python3) (first seen Sat 09:10, lasted 2 h)",
+        "warn vps: logrotate.service failed (first seen Sat 23:00, lasted 3 h 30 min)",
+        "fail router: frps.service failed (first seen Sun 03:00, lasted 20 min)"]
+    assert lines[at + 4].startswith("Pushed in the last 24 h: ")
+    assert n.maybe_digest(ts("2026-11-02T08:00:00-08:00"), GOOD) is True
+    assert "Cleared since the last digest:" not in ntfy.posts[-1][2]    # each is listed once
+
+
+def test_cleared_across_the_spring_forward_hour(ntfy, store):
+    n = make(store, ntfy, tz="America/Los_Angeles")
+    assert n.maybe_digest(ts("2026-03-07T08:00:00-08:00"), GOOD) is True
+    cleared_row(store, "hub", "spring", ts("2026-03-08T01:30:00-08:00"), ts("2026-03-08T03:30:00-07:00"))
+    assert n.maybe_digest(ts("2026-03-08T08:00:00-07:00"), GOOD) is True    # a 23-hour day later
+    assert "warn hub: spring (first seen Sun 01:30, lasted 1 h)" in ntfy.posts[-1][2].splitlines()
+
+
+def test_the_first_digest_lists_what_cleared_in_the_last_day(ntfy, store):
+    n = make(store, ntfy)
+    cleared_row(store, "vps", "two days ago", T - 2 * 86400, T - 2 * 86400 + 60)
+    cleared_row(store, "vps", "this morning", T - 3600, T - 600)
+    n.maybe_digest(T, GOOD)
+    body = ntfy.posts[-1][2]
+    assert "warn vps: this morning (first seen Sun 07:00, lasted 50 min)" in body and "two days ago" not in body
+
+
+def test_cleared_lines_are_capped_and_fit_the_body(ntfy):
+    def rows(n, size):
+        return [{"level": "warn", "host": "h%d" % i, "text": "x" * size, "first_seen": T - 7200, "closed": T - 3600}
+                for i in range(n)]
+    _, body = digest_text(GOOD, {}, 0, PAGE, cleared=rows(22, 100))
+    lines = body.splitlines()
+    assert lines[0] == "Cleared since the last digest:" and lines[21] == "… 2 more" and len(lines) == 25
+    assert lines[1] == "warn h0: %s (first seen Sun 06:00, lasted 1 h)" % ("x" * 100)
+    _, body = digest_text(STATUS, {}, 0, PAGE, cleared=rows(100, 250))
+    assert len(body.encode()) <= BODY_MAX and body.endswith(PAGE)
+    lines = body.splitlines()
+    assert lines[0].startswith("warn gpu1:") and lines[3] == "Cleared since the last digest:"    # open ones stay
+    shown = sum(l.startswith("warn h") and "first seen" in l for l in lines)
+    assert 0 < shown < 20 and "… %d more" % (100 - shown) in lines
