@@ -181,8 +181,8 @@ def card_line(host_name, matches):
     bad = set((m.sock.proto, m.sock.port) for m in matches if m.entry is None)
     n = len(ports)
     if not n:
-        return "**%s** · no listeners beyond loopback and the tailnet" % host_name
-    head = "**%s** · %d listener%s beyond loopback and the tailnet" % (host_name, n, "" if n == 1 else "s")
+        return "**%s** · no listening ports beyond loopback and the tailnet" % host_name
+    head = "**%s** · %d listening port%s beyond loopback and the tailnet" % (host_name, n, "" if n == 1 else "s")
     if bad:
         return "%s, %d not expected" % (head, len(bad))
     dates = sorted(set(d for m in matches for d in UNREVIEWED.findall(m.entry.comment)))

@@ -190,7 +190,7 @@ def test_no_list_file_warns_everything_and_notes():
     assert [(x.level, x.key) for x in f] == [("warn", "listen:tcp/22"), ("warn", "listen:udp/10195"), ("note", "no-list")]
     assert next(x.text for x in f if x.key == "no-list") == "no expected list for newbox"
     assert mod.card_line("newbox", mod.classify(mod.parse_ss(text), None)) == \
-        "**newbox** · 2 listeners beyond loopback and the tailnet, 2 not expected"
+        "**newbox** · 2 listening ports beyond loopback and the tailnet, 2 not expected"
 
 
 def test_parser_is_tolerant_of_odd_lines_and_names_with_spaces():
@@ -230,7 +230,7 @@ def test_pihole_ftl_random_port_sockets_are_expected(host):
 def test_card_counts_are_per_proto_and_port_like_the_warns():
     text = ss(tcp("0.0.0.0:8000", u("a")), tcp("[::]:8000", u("a")), tcp("0.0.0.0:22", u("sshd")), tcp("[::]:22", u("sshd")))
     exp = expect("tcp 22 sshd")
-    assert mod.card_line("h", mod.classify(mod.parse_ss(text), exp)) == "**h** · 2 listeners beyond loopback and the tailnet, 1 not expected"
+    assert mod.card_line("h", mod.classify(mod.parse_ss(text), exp)) == "**h** · 2 listening ports beyond loopback and the tailnet, 1 not expected"
     assert len(judge(text, exp)) == 1
 
 
@@ -245,17 +245,17 @@ def test_the_same_socket_on_two_lines_is_one_listener():
 def test_card_line_all_expected_carries_the_unreviewed_mark():
     exp = mod.load_expected(TOOL / "expected" / "gpu1.txt")
     line = mod.card_line("gpu1", mod.classify(mod.parse_ss(fixture("gpu1")), exp))
-    assert line == "**gpu1** · 3 listeners beyond loopback and the tailnet, all expected (seeded 2026-11-01, not reviewed)"
+    assert line == "**gpu1** · 3 listening ports beyond loopback and the tailnet, all expected (seeded 2026-11-01, not reviewed)"
     reviewed = mod.parse_expected("tcp 22 sshd # checked\ntcp 8888 .llm-wrapped\nudp 41641 tailscaled\n")
-    assert mod.card_line("gpu1", mod.classify(mod.parse_ss(fixture("gpu1")), reviewed)).endswith("3 listeners beyond loopback and the tailnet, all expected")
+    assert mod.card_line("gpu1", mod.classify(mod.parse_ss(fixture("gpu1")), reviewed)).endswith("3 listening ports beyond loopback and the tailnet, all expected")
 
 
 def test_card_line_with_unexpected_ones_and_none():
     exp = mod.load_expected(TOOL / "expected" / "web1.txt")
     line = mod.card_line("web1", mod.classify(mod.parse_ss(fixture("web1")), exp, SOCKET_UNITS))
-    assert line == "**web1** · 21 listeners beyond loopback and the tailnet, 2 not expected"
-    assert mod.card_line("x", []) == "**x** · no listeners beyond loopback and the tailnet"
-    assert mod.card_line("x", mod.classify(mod.parse_ss(ss(tcp("*:1", u("a")))), [])) == "**x** · 1 listener beyond loopback and the tailnet, 1 not expected"
+    assert line == "**web1** · 21 listening ports beyond loopback and the tailnet, 2 not expected"
+    assert mod.card_line("x", []) == "**x** · no listening ports beyond loopback and the tailnet"
+    assert mod.card_line("x", mod.classify(mod.parse_ss(ss(tcp("*:1", u("a")))), [])) == "**x** · 1 listening port beyond loopback and the tailnet, 1 not expected"
 
 
 def test_detail_lists_every_beyond_socket_with_its_entry():
@@ -289,7 +289,7 @@ def test_whole_run_hub_fixture(monkeypatch):
     monkeypatch.setenv("HK_HOST", "hub")
     rc, text = go("hub", fixture("hub"))
     assert rc == 0
-    assert text.splitlines()[0] == "**hub** · 44 listeners beyond loopback and the tailnet, 4 not expected"
+    assert text.splitlines()[0] == "**hub** · 44 listening ports beyond loopback and the tailnet, 4 not expected"
     from hkcore import blocks
     parsed = blocks.parse(text)
     assert sorted(f.key for f in parsed.findings) == ["listen:tcp/11079", "listen:tcp/8000", "listen:tcp/9090", "listen:tcp/9443"]
@@ -303,7 +303,7 @@ def test_whole_run_detail_and_no_list_host(monkeypatch, tmp_path):
     assert "```log listeners beyond loopback and the tailnet" in text and "tcp 0.0.0.0:8888  .llm-wrapped  = tcp 8888 .llm-wrapped" in text
     monkeypatch.setenv("HK_HOST", "Newbox.example")
     rc, text = go("newbox", fixture("gpu1"), expected_dir=tmp_path)
-    assert text.splitlines()[0].startswith("**newbox** · 3 listeners") and "note [no-list] no expected list for newbox" in text
+    assert text.splitlines()[0].startswith("**newbox** · 3 listening ports") and "note [no-list] no expected list for newbox" in text
 
 
 def test_ss_failing_fails_the_tool(monkeypatch, capsys):
@@ -347,4 +347,4 @@ def test_whole_tool_on_python_39(tmp_path):
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
     assert "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list" in r.stdout
-    assert r.stdout.startswith("**hub** · 44 listeners")
+    assert r.stdout.startswith("**hub** · 44 listening ports")
