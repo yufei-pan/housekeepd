@@ -130,11 +130,14 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .verdict .dot { width: 0.55em; height: 0.55em; }
 
 /* One line per finding: dot, text (it wraps only when it is too long itself), fix buttons, then the muted
-   "tool · age" at the right. */
+   "tool · age" at the right. A grid, so the text column never shrinks below 12em: under 720 px the fix buttons
+   take their own row under the text. */
 .flist { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
 .finding {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: auto minmax(12em, 1fr) auto auto;
+  column-gap: 10px;
+  row-gap: 4px;
   align-items: baseline;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -146,11 +149,17 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .finding.lvl-fail { border-left-color: var(--red); }
 .finding.lvl-warn { border-left-color: var(--amber); }
 .finding.lvl-note { border-left-color: var(--blue); }
-.ftext { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.finding > .dot { grid-column: 1; grid-row: 1; }
+.ftext { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
 .fhost { font-weight: 600; margin-right: 6px; }
-.fmeta { color: var(--muted); font-size: 13px; white-space: nowrap; flex: none; }
-.finding .actions { margin: 0; flex: none; align-self: center; }
+.finding > .actions { grid-column: 3; grid-row: 1; margin: 0; align-self: center; justify-content: flex-end; }
+.fmeta { grid-column: 4; grid-row: 1; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .finding button.action { min-height: 30px; padding: 3px 12px; }
+@media (max-width: 720px) {
+  .finding { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .fmeta { grid-column: 3; }
+  .finding > .actions { grid-column: 2 / -1; grid-row: 2; justify-content: flex-start; }
+}
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 button {
