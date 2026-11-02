@@ -709,9 +709,10 @@ def test_event_is_kept_when_its_push_cannot_be_queued(engine, capsys):
         raise RuntimeError("queue down")
 
     engine.notifier.queue = broken
-    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)
-    assert [e["id"] for e in engine.store.events(0)] == [eid]
-    assert level_of(engine, "vps", f"event:{eid}") == "note"
+    with pytest.raises(RuntimeError, match="queue down"):    # I7: the caller answers 500, so firewatcher pushes it
+        engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)
+    [event] = engine.store.events(0)
+    assert level_of(engine, "vps", "event:%d" % event["id"]) == "note"
     assert "queue down" in capsys.readouterr().err
 
 

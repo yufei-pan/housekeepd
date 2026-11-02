@@ -200,6 +200,18 @@ def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):
     assert json.loads(event["payload"])["extra"] == {"k�": ["�"]}
 
 
+def test_an_event_whose_push_cannot_be_queued_is_500(real_srv, capfd):    # I7: firewatcher then pushes it itself
+    class Broken:
+        def queue(self, *args):
+            raise RuntimeError("queue down")
+
+    real_srv.engine.notifier = Broken()
+    code, _, answer = unix_request(real_srv.sock, "POST", "/api/events", body={"title": "coturn crashed"}, headers=VPS)
+    assert (code, answer) == (500, b'{"error": "internal error"}')
+    assert [e["title"] for e in real_srv.store.events(0)] == ["coturn crashed"]    # kept, as a note
+    assert "queue down" in capfd.readouterr().err
+
+
 def test_loopback_listener_serves_only_health_and_events(srv):
     for path in ("/api/status", "/api/tools", "/api/self", "/", "/static/app.js", "/out/1/x.png"):
         assert tcp_request(srv, "GET", path, user(srv))[0] == 404, path

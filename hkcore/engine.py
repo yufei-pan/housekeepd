@@ -426,7 +426,8 @@ class Engine:
     # -- events ------------------------------------------------------------------------------------
 
     def on_event(self, client, payload, now):
-        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, pushed when asked."""
+        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, pushed when asked. When its
+        push cannot be queued this raises (after storing it), so the sender is told and pushes it itself."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
@@ -453,8 +454,9 @@ class Engine:
         if push and self.notifier is not None:
             try:
                 self.notifier.queue("event", "%s: %s" % (host, title), fields["body"], PRIORITY["event"])
-            except Exception as e:    # the event is recorded; only its push failed, so no resend is asked for
+            except Exception as e:    # the event stays as a note; the error answer makes firewatcher push it itself
                 self._log("queueing the push of event %d" % eid, e)
+                raise
         return eid
 
     # -- status --------------------------------------------------------------------------------------
