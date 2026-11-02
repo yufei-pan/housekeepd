@@ -4,7 +4,7 @@ import unicodedata
 
 import pytest
 
-from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines
+from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOW = 1_800_000_000.0
@@ -185,7 +185,7 @@ def test_dashboard_packs_boxes_into_columns_without_gaps():
 
 def test_three_columns_from_150_and_one_under_100():
     from hkcore.term import columns_for, pack
-    assert [columns_for(w) for w in (99, 100, 149, 150, 200)] == [1, 2, 2, 3, 3]
+    assert [columns_for(w) for w in (99, 100, 149, 150, 239, 240, 257)] == [1, 2, 2, 3, 3, 4, 4]
     assert pack([10, 3, 3, 3, 3, 3], 2) == [0, 1, 1, 1, 1, 0] and pack([4, 4, 4, 1], 3) == [0, 1, 2, 0]
     wide = render_dashboard(host_status(), 160, False, host=None, hide=set()).splitlines()
     assert max(l.count("╭") for l in wide) == 3 and all(vwidth(l) <= 160 for l in wide)
@@ -219,15 +219,21 @@ def test_the_head_is_one_line_per_finding_and_the_notes_are_packed():
     assert full.count("● hub: service") == 11 and "+3 more" not in full
 
 
-def test_a_wide_table_gives_way_from_its_last_column():
+def test_a_wide_table_wraps_its_last_column_then_drops_the_ones_before_it():
     from hkcore.term import fit_columns
-    assert fit_columns([4, 8, 10, 5, 45], 80) == [4, 8, 10, 5, 45]
-    assert fit_columns([4, 8, 10, 5, 45], 55) == [4, 8, 10, 5, 20]
-    assert fit_columns([4, 8, 10, 5, 45], 30) == [4, 8, 10]    # Detail, then Age, are dropped
-    assert fit_columns([40, 3], 20) == [20]
-    md = "| | Volts | Charge | Age | Detail |\n|---|---|---|---|---|\n| BATT | 52.40 V | 54% | 24 s | " + "x" * 50 + " |"
-    rows = [t for t, _ in stream_lines(md, 40, wrap_to=40)]
-    assert all(vwidth(r) <= 40 for r in rows) and rows[1].startswith("BATT  52.40 V  54%     24 s") and rows[1].endswith("…")
+    assert fit_columns([4, 8, 10, 5, 45], 80) == [(0, 4), (1, 8), (2, 10), (3, 5), (4, 45)]
+    assert fit_columns([4, 8, 10, 5, 45], 55) == [(0, 4), (1, 8), (2, 10), (3, 5), (4, 20)]    # the notes wrap
+    assert fit_columns([4, 8, 10, 5, 45], 44) == [(0, 4), (1, 8), (2, 10), (4, 16)]    # Age goes before Detail
+    assert fit_columns([4, 8, 10, 5, 45], 40) == [(0, 4), (1, 8), (4, 24)]
+    assert fit_columns([4, 8, 10, 5, 45], 22) == [(0, 4), (4, 16)]
+    assert fit_columns([40, 3], 20) == [(0, 15), (1, 3)] and fit_columns([5], 3) == [(0, 3)]
+    md = ("| | Volts | Charge | Age | Detail |\n|---|---|---|---|---|\n"
+          "| BATT | 52.40 V | 54% | 24 s | {{warn:+4.4 V over cutoff}} · charger off |")
+    rows = [unmark(t) for t, _ in stream_lines(md, 44, wrap_to=44)]
+    assert rows == ["      Volts     Charge  Detail", "BATT  52.40 V  54%     +4.4 V over cutoff",
+                    "                        · charger off"]    # Age gave way; Detail wraps, nothing clipped
+    rows = [unmark(t) for t, _ in stream_lines(md, 36, wrap_to=36)]
+    assert rows == ["      Volts     Detail", "BATT  52.40 V  +4.4 V over cutoff", "                · charger off"]
 
 
 def test_dashboard_host_filter_and_hide():
@@ -348,13 +354,16 @@ def test_dashboard_draws_tables_as_columns_and_drops_strong_markers(width):    #
     assert all(vwidth(l) <= width for l in lines)
     body = [l[2:-2].rstrip() for l in lines if l.startswith("│")]
     assert body[0].startswith("Backups on hub:") and "**" not in "\n".join(body) and "__" not in "\n".join(body)
-    table = body[body.index(next(l for l in body if l.startswith("Backup "))):][:4]
+    table = body[body.index(next(l for l in body if l.startswith("Backup "))):body.index("after the table")]
     assert not any("|" in l and "a | b" not in l for l in table) and not any("---" in l for l in table)
     col = table[0].index("Job")
-    assert [l[col:col + 8].rstrip() for l in table] == ["Job", "backup", "renderer", "work"]
-    assert table[0].index("State") == table[1].index("ok") == table[2].index("FAILED")
-    assert table[2].endswith("…") and "FAILED 2 h  a | b, and" in table[2]    # clipped to the box
-    assert "after the table" in body
+    assert [l[col:col + 8].rstrip() for l in table if l[col:col + 8].strip()] == ["Job", "backup", "renderer", "work"]
+    rows = [l for l in table if l[:col + 8].strip()]
+    assert rows[0].index("State") == rows[1].index("ok") == rows[2].index("FAILED")
+    # the notes column wraps under itself (as on the page) instead of being clipped
+    note = table[0].index("State") + len("FAILED 2 h  ")
+    notes = " ".join(l[note:].strip() for l in table[table.index(rows[2]):table.index(rows[3])])
+    assert notes == "a | b, and a note long enough to be clipped" and not any(l.endswith("…") for l in table)
 
 
 def test_hk_run_draws_the_same_table():
@@ -404,10 +413,39 @@ def test_a_coloured_table_cell_is_measured_without_its_marks_and_clipped_closed(
     out = render_stream(md, 80, True)
     assert plain(out).split("\n")[1] == "fine  a long warning text  x"
     from hkcore.term import paint, stream_lines
-    rows = [paint(t, s, True) for t, s in stream_lines(md, 80, wrap_to=16)]
-    assert plain(rows[1]) == "fine  a long wa…" and rows[1].endswith("\x1b[33ma long wa…\x1b[0m")
+    rows = [paint(t, s, True) for t, s in stream_lines("| {{warn:a long warning text}} | x |", 80, wrap_to=12)]
+    assert rows == ["\x1b[33ma long w…\x1b[0m  x"]    # a clipped cell's span is closed before the next cell
 
 
 def test_findings_never_carry_spans():
     out = render_stream("```status\nwarn [k] {{warn:x}}\n```", 80, True)
     assert "{{warn:x}}" in plain(out)
+
+
+def test_more_line_is_clipped_like_every_other_line():
+    st = host_status()
+    st["findings"] = [{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "x", "since": NOW,
+                       "actions": []} for i in range(150)]
+    for width in (20, 12):
+        lines = render_dashboard(st, width, False).splitlines()
+        assert all(vwidth(l) <= max(20, width) for l in lines)
+        assert "+142 more (hk status)"[:19] + "…" in lines or "+142 more (hk status)" in lines
+
+
+def test_an_emoji_with_vs16_takes_two_columns():
+    from hkcore.term import clip, vwidth as columns, wrap
+    assert columns("\u26a0\ufe0f") == 2 and columns("\u26a0") == 1 and columns("\U0001f600\ufe0f") == 2
+    assert columns("ok \u26a0\ufe0f ok") == 8
+    assert columns(clip("\u26a0\ufe0f" * 10, 7)) <= 7
+    assert all(columns(l) <= 9 for l in wrap("\u26a0\ufe0f" * 20, 9))
+    st = host_status()
+    st["cards"][0]["sections"][0]["markdown"] = "\u26a0\ufe0f" * 60
+    for width in (40, 80, 120, 239, 257):    # a cut never parts an emoji from its VS16
+        assert all(columns(l) <= width for l in render_dashboard(st, width, False).splitlines())
+        assert not any(l.startswith("│ \ufe0f") for l in render_dashboard(st, width, False).splitlines())
+
+
+@pytest.mark.parametrize("width", [240, 257])
+def test_four_columns_at_the_users_width(width):
+    lines = render_dashboard(host_status(), width, False).splitlines()
+    assert max(l.count("╭") for l in lines) == 4 and all(vwidth(l) <= width for l in lines)

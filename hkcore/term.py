@@ -22,6 +22,7 @@ CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red",
 LOG_TAIL = 20
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
+FOUR_COLUMNS = 240    # and four (the user's zellij is 257 wide): boxes of 59, where Power and Backups keep every column
 MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
@@ -112,7 +113,11 @@ def unmark(text):
 
 # -- widths -----------------------------------------------------------------------------------------
 
-def _cw(ch):
+def _cw(ch, prev=""):
+    """Columns of `ch` after `prev`. VS16 (U+FE0F) turns a one-column base such as ⚠ into a two-column emoji, as
+    terminals draw it, so it adds the second column."""
+    if ch == "\ufe0f":
+        return 1 if prev and _cw(prev) == 1 else 0
     if "\ufdd0" <= ch <= "\ufdef":    # a colour mark
         return 0
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
@@ -122,18 +127,25 @@ def _cw(ch):
 
 def vwidth(text):
     """Columns `text` takes on a terminal (plain text: no escape sequences)."""
-    return sum(_cw(c) for c in text)
+    total, prev = 0, ""
+    for c in text:
+        total += _cw(c, prev)
+        prev = c
+    return total
 
 
 def clip(text, width):
     """`text` cut to `width` columns, with … where it was cut (a colour span cut open is closed after the …)."""
     if vwidth(text) <= width:
         return text
-    out, n = "", 0
+    out, n, prev = "", 0, ""
     for c in text:
-        if n + _cw(c) > width - 1:
+        w = _cw(c, prev)
+        if n + w > width - 1:
+            if c == "\ufe0f" and out:    # an emoji and its VS16 stay together
+                out = out[:-1]
             break
-        out, n = out + c, n + _cw(c)
+        out, n, prev = out + c, n + w, c
     marks = _MARKS.findall(out)
     tail = chr(ord(marks[-1]) - _MARK_OPEN + _MARK_CLOSE) if marks and ord(marks[-1]) < _MARK_CLOSE else ""
     return out + "…" + tail
@@ -156,12 +168,15 @@ def wrap(text, width, indent=""):
                 lines.append(prefix + cur)
                 prefix, cur = indent, ""
                 continue
-            take, n = "", 0
+            take, n, prev = "", 0, ""
             for c in word:    # a word longer than a whole line is cut
-                if n + _cw(c) > max(1, width - vwidth(prefix)):
+                w = _cw(c, prev)
+                if n + w > max(1, width - vwidth(prefix)):
+                    if c == "\ufe0f" and len(take) > 1:    # an emoji and its VS16 stay together
+                        take = take[:-1]
                     break
-                take, n = take + c, n + _cw(c)
-            take = take or word[0]
+                take, n, prev = take + c, n + w, c
+            take = take or word[:2 if word[1:2] == "\ufe0f" else 1]
             lines.append(prefix + take)
             prefix, word = indent, word[len(take):]
     if cur or not lines:
@@ -232,27 +247,36 @@ def _cells(line):
     return [_mark(plain(safe(c.strip().replace("\\|", "|")))) for c in re.split(r"(?<!\\)\|", s)]
 
 
-COLUMN_MIN = 4    # a table column narrower than this is dropped rather than clipped
+LAST_MIN = 16    # the last column (the notes) wraps, as on the page, down to this many columns
 
 
 def fit_columns(widths, room, gap=2):
-    """Column widths that fit `room`: the last columns give way first, clipped down to COLUMN_MIN and then dropped
-    (the first column is only ever clipped). Fewer widths than given means the columns past them are dropped."""
-    widths = list(widths)
-    while widths and sum(widths) + gap * (len(widths) - 1) > room:
-        over = sum(widths) + gap * (len(widths) - 1) - room
-        if len(widths) == 1:
-            widths[0] = max(1, widths[0] - over)
-        elif widths[-1] - over >= min(widths[-1], COLUMN_MIN):
-            widths[-1] -= over
-        else:
-            widths.pop()
-    return widths
+    """[(column index, width)] of a table that fits `room`. The last column is the notes column: it wraps (as on the
+    page) down to LAST_MIN; past that the columns before it give way from the right (the Age before the Detail), the
+    first one last; a first and last column that still do not fit are cut. Every width given fits as it is."""
+    cols = list(enumerate(widths))
+
+    def total():
+        return sum(w for _, w in cols) + gap * (len(cols) - 1)
+
+    if total() <= room:
+        return cols
+    i_last, w_last = cols[-1]
+    floor = min(w_last, LAST_MIN)
+    while len(cols) > 2 and total() - cols[-1][1] + floor > room:
+        cols.pop(-2)    # the column just before the notes
+    cols[-1] = (i_last, max(floor, room - (total() - cols[-1][1])))
+    if total() > room and len(cols) > 1:    # a first and a last column wider than the room: the first is cut
+        cols[0] = (cols[0][0], max(1, cols[0][1] - (total() - room)))
+    if total() > room:    # and then the notes too
+        cols[-1] = (i_last, max(1, cols[-1][1] - (total() - room)))
+    return cols
 
 
 def _table(out, rows, wrap_to):
     """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
-    columns are clipped (each cell with …) or dropped until it fits."""
+    column (the notes) wraps onto more lines and then the columns before it give way (fit_columns); other cells are
+    clipped with …."""
     head = len(rows) > 1 and "-" in rows[1] and bool(_TABLE_SEP.match(rows[1]))
     grid = [_cells(r) for i, r in enumerate(rows) if not (head and i == 1)]
     n = max(len(r) for r in grid)
@@ -260,12 +284,20 @@ def _table(out, rows, wrap_to):
     widths = [max(vwidth(r[i]) for r in grid) for i in range(n)]
     while widths and not any(r[len(widths) - 1] for r in grid):    # an empty last column takes no room
         widths.pop()
-    if wrap_to is not None:
-        widths = fit_columns(widths, wrap_to)
+    cols = fit_columns(widths, wrap_to) if wrap_to is not None else list(enumerate(widths))
     for i, r in enumerate(grid):
-        cells = [clip(c, w) for c, w in zip(r, widths)]
-        line = "  ".join(c + " " * (w - vwidth(c)) for c, w in zip(cells, widths)).rstrip()
-        _emit(out, line, "bold" if head and i == 0 else None, wrap_to, "clip", ready=True)
+        style = "bold" if head and i == 0 else None
+        if not cols:
+            continue
+        lead = [clip(r[j], w) for j, w in cols[:-1]]
+        j_last, w_last = cols[-1]
+        last = r[j_last]
+        tail = wrap(last, w_last) if wrap_to is not None and vwidth(last) > w_last else [last]
+        pad = "  ".join(c + " " * (w - vwidth(c)) for c, (_, w) in zip(lead, cols[:-1]))
+        blank = " " * vwidth(pad)
+        for k, piece in enumerate(tail):
+            line = ((pad if k == 0 else blank) + ("  " if lead else "") + piece).rstrip()
+            _emit(out, line, style, wrap_to, "clip", ready=True)
 
 
 def _numbers(values):
@@ -460,7 +492,7 @@ def _head(status, host, width, compact=False):
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width, "clip")
         if len(need) > NEED_SHOWN:
-            lines.append(("+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim"))
+            _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
         lines.extend(_note_lines(notes, width))
         return lines
     for group in (need, notes):
@@ -515,8 +547,9 @@ def _card_body(card, sections, inner, now, history):
 
 
 def columns_for(width):
-    """How many columns of cards fit `width`: one, two from TWO_COLUMNS, three from THREE_COLUMNS."""
-    return 3 if width >= THREE_COLUMNS else 2 if width >= TWO_COLUMNS else 1
+    """How many columns of cards fit `width`: one, two from TWO_COLUMNS, three from THREE_COLUMNS, four from
+    FOUR_COLUMNS."""
+    return 4 if width >= FOUR_COLUMNS else 3 if width >= THREE_COLUMNS else 2 if width >= TWO_COLUMNS else 1
 
 
 def pack(heights, columns):
@@ -532,7 +565,7 @@ def pack(heights, columns):
 
 def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None):
     """The terminal view of the home page: the verdict, the findings (one line each), then the cards as boxes packed
-    into columns (two from 100 columns, three from 150, one below). `host` (any spelling find_host takes) keeps only
+    into columns (two from 100 columns, three from 150, four from 240, one below). `host` (any spelling find_host takes) keeps only
     that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host the status does
     not know."""
     width = max(MIN_WIDTH, width)
