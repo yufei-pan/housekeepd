@@ -951,9 +951,11 @@ def test_the_card_colours_values_past_hwstat_limits():
         return out.getvalue()
     calm = card()
     assert calm.count("{{") == 1 and "disks {{ok:ok}} (1)" in calm    # normal numbers stay plain; ok is green
-    hot = card(cpu_pct=85.0, cpu_temp=88.0, load=[3.6, 1, 1], mem_pct=95.0, swap_used=2 ** 29, dimm_temp=50.0,
+    hot = card(cpu_pct=99.0, cpu_temp=95.0, load=[8.0, 1, 1], mem_pct=99.0, swap_used=2 ** 30, dimm_temp=70.0,
                usage={"/": (91, 100), "/x": (96, 100)})
-    for span in ("{{warn:10013%}}", "{{fail:88 °C}}", "load {{warn:3.60 1.00 1.00}}", "MEM {{fail:95%}}", "swap {{warn:512 MiB}}",
-                 "DIMM {{warn:50 °C}}", "{{fail:/x 96%}}", "{{warn:/ 91%}}"):
+    for span in ("{{warn:99%}}", "{{warn:95 °C}}", "load {{warn:8.00 1.00 1.00}}", "MEM {{warn:99%}}", "swap {{warn:1.0 GiB}}",
+                 "DIMM {{warn:70 °C}}", "{{fail:/x 96%}}", "{{warn:/ 91%}}"):
         assert span in hot, span
-    assert "load {{fail:6.00" in card(load=[6.0, 1, 1]) and "load 1.00" in card(cpu_facts={})    # no thread count: plain
+    assert hot.count("{{fail:") == 1    # vitals have no finding: amber at most; red is the disk's fail finding
+    edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], mem_pct=85.0, swap_used=2 ** 29, dimm_temp=50.0)
+    assert edge.count("{{warn:") == 6 and "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain

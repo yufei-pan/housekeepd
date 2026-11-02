@@ -30,14 +30,15 @@ NEVER_STAT = ("/srv/pool", "/srv/pool_data", "/srv/pool_parity", "/srv/parity")
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95
 WEAR_WARN = 90
-# The card's colours (amber, red), at hwstat's limits (hwstat/hwstat: graded() of CPU %, Tctl, load per thread, memory,
-# swap and DIMM temperature); the disk ones are the judges' own (WARN_PCT, FAIL_PCT, the NVMe and SMART findings).
-CPU_PCT = (85, 95)
-CPU_TEMP_C = (75, 88)
-LOAD_PER_THREAD_PCT = (90, 150)
-MEM_PCT = (85, 95)
-SWAP_PCT = (50, 80)
-DIMM_TEMP_C = (50, 65)
+# The vitals have no finding, so they are amber at most (the user, 2026-11-01: red means a fail finding exists), from
+# hwstat's yellow limits (hwstat/hwstat: graded() of CPU %, Tctl, load per thread, memory, swap, DIMM temperature).
+# The disks follow their findings' levels (WARN_PCT, FAIL_PCT, the NVMe and SMART judges).
+CPU_PCT = 85
+CPU_TEMP_C = 75
+LOAD_PER_THREAD_PCT = 90
+MEM_PCT = 85
+SWAP_PCT = 50
+DIMM_TEMP_C = 50
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 MSR_RAPL_PWR_UNIT = 0xC0010299      # AMD Zen: the energy status unit
@@ -757,10 +758,15 @@ def table(headers, rows):
 
 
 def graded(text, value, limits):
-    """`text` amber at or above the first limit, red at or above the second, else plain."""
+    """`text` amber at or above the first limit, red at or above the second, else plain (the disks' findings)."""
     if value is None:
         return text
     return color("fail", text) if value >= limits[1] else color("warn", text) if value >= limits[0] else text
+
+
+def amber(text, value, limit):
+    """A vital with no finding of its own: amber at or above `limit`, never red."""
+    return color("warn", text) if value is not None and value >= limit else text
 
 
 def ok_count(n):
@@ -806,29 +812,30 @@ def ssd_summary(health):
 
 def render(report, d, detail):
     """Add the card lines (and with detail the purpose and the tables) to the report. d is the dict main() collects.
-    The card is three lines: CPU, memory, disks and network; values past hwstat's limits are amber or red."""
+    The card is three lines: CPU, memory, disks and network; vitals past hwstat's limits are amber, disks as their
+    findings."""
     if detail and d["purpose"]:
         report.md(clean_purpose(d["purpose"]))
-    cpu = ["CPU " + graded("%d%%" % round(d["cpu_pct"]), d["cpu_pct"], CPU_PCT)]
+    cpu = ["CPU " + amber("%d%%" % round(d["cpu_pct"]), d["cpu_pct"], CPU_PCT)]
     if d.get("mhz"):
         cpu.append("%.1f GHz" % (d["mhz"] / 1000.0))
     if d.get("cpu_temp") is not None:
-        cpu.append(graded("%d °C" % round(d["cpu_temp"]), d["cpu_temp"], CPU_TEMP_C))
+        cpu.append(amber("%d °C" % round(d["cpu_temp"]), d["cpu_temp"], CPU_TEMP_C))
     if d.get("cpu_w") is not None:    # cores/package, as hwstat showed it; the gap is the IO die and the fabric
         cpu.append(("%d/%d W" % (round(d["core_w"]), round(d["cpu_w"]))) if d.get("core_w") is not None
                    else "%d W" % round(d["cpu_w"]))
     if d.get("load"):
         threads = (d.get("cpu_facts") or {}).get("threads")
         per_thread = d["load"][0] / threads * 100.0 if threads else None
-        cpu.append("load " + graded(" ".join("%.2f" % x for x in d["load"]), per_thread, LOAD_PER_THREAD_PCT))
+        cpu.append("load " + amber(" ".join("%.2f" % x for x in d["load"]), per_thread, LOAD_PER_THREAD_PCT))
     lines = [" · ".join(cpu)]
     if d.get("mem_pct") is not None:
         swap_total = d.get("swap_total")
         swap_pct = d["swap_used"] / swap_total * 100.0 if swap_total else None
-        mem = ["MEM %s of %s" % (graded("%d%%" % round(d["mem_pct"]), d["mem_pct"], MEM_PCT), size(d["mem_total"])),
-               "swap " + graded(size(d["swap_used"]), swap_pct, SWAP_PCT)]
+        mem = ["MEM %s of %s" % (amber("%d%%" % round(d["mem_pct"]), d["mem_pct"], MEM_PCT), size(d["mem_total"])),
+               "swap " + amber(size(d["swap_used"]), swap_pct, SWAP_PCT)]
         if d.get("dimm_temp") is not None:
-            mem.append("DIMM " + graded("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
+            mem.append("DIMM " + amber("%d °C" % round(d["dimm_temp"]), d["dimm_temp"], DIMM_TEMP_C))
         lines.append(" · ".join(mem))
     disks = []
     if d["usage"] or not (d["nvme"] or d["ssd"]):

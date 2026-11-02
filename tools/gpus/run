@@ -23,8 +23,6 @@ from hktool import Report, cell, color
 
 # hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
 TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
-TEMP_YELLOW_C = {"edge": 80, "hotspot": 92, "mem": 92}    # and these yellow: the card shows them amber
-SLOTS_PCT = (80, 100)    # hwstat's slots colour
 GUFO_NAMES = ("gufo", ".gufo-wrapped")
 GUFO_NON_TEXT = ("tts", "asr", "image", "video")
 GIB = 1024.0 ** 3
@@ -389,10 +387,10 @@ def temp_of(card):
 
 
 def temp_text(value, sensor):
-    """`63 °C`, amber from hwstat's yellow and red from its red line for that sensor."""
+    """`63 °C`, amber from hwstat's red line for that sensor: the gpu-temp warn's own limit."""
     text = "%d °C" % round(value)
     red = dict((s, r) for s, _, r in TEMP_RED_C)[sensor]
-    return color("fail", text) if value >= red else color("warn", text) if value >= TEMP_YELLOW_C[sensor] else text
+    return color("warn", text) if value >= red else text
 
 
 def gpu_line(card):
@@ -440,13 +438,10 @@ def model_line(m):
     parts = ["LLM " + cell(m.get("name") or "model", 60), m.get("engine") or "model server"]
     shown = {"silent": "not answering", "no-key": "API key not found", "loading": "loading", "odd": "unexpected HTTP answer"}
     if m["state"] != "ok":    # not answering is a warn finding; the others are no finding
-        parts.append(color({"silent": "warn", "loading": "note"}.get(m["state"], "dim"), shown[m["state"]]))
+        parts.append(color("warn", shown[m["state"]]) if m["state"] == "silent" else shown[m["state"]])
         return " · ".join(parts)
     if m.get("slots_total"):
-        busy = m.get("slots_busy") or 0
-        text = "%d/%d slots busy" % (busy, m["slots_total"])
-        pct = busy / m["slots_total"] * 100.0
-        parts.append(color("fail", text) if pct >= SLOTS_PCT[1] else color("warn", text) if pct >= SLOTS_PCT[0] else text)
+        parts.append("%d/%d slots busy" % (m.get("slots_busy") or 0, m["slots_total"]))
     if m.get("n_ctx"):
         parts.append("ctx %s/%s" % (tokens_short(m.get("ctx_used") or 0), tokens_short(m["n_ctx"])))
     if m.get("tg_tps"):

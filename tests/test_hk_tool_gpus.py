@@ -162,9 +162,9 @@ def test_http_error_statuses_are_answers_not_silence(tmp_path):
     proc = make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "--api-key", "SECRET-KEY", "-m", "/m/x-Q4_K_M.gguf")))
     sys_root = make_sys(tmp_path)
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props=503, slots=503, metrics=503))    # loading a model
-    assert "LLM x Q4_K_M · llama.cpp · {{note:loading}}" in text and finding_keys(text) == []
+    assert "LLM x Q4_K_M · llama.cpp · loading" in text and finding_keys(text) == []
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # the key was not found
-    assert "LLM x Q4_K_M · llama.cpp · {{dim:API key not found}}" in text and finding_keys(text) == []
+    assert "LLM x Q4_K_M · llama.cpp · API key not found" in text and finding_keys(text) == []
     assert "SECRET-KEY" not in text and "gen_tps" not in dict(parsed.metrics)
     text, _ = run_main(tmp_path, sys_root, proc, Net(props=None, slots=503, metrics=503))    # mixed: still there
     assert finding_keys(text) == [] and "loading" in text
@@ -290,13 +290,12 @@ def test_gpus_on_python_39(tmp_path):
     assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in r.stdout and "warn [model-server]" in r.stdout
 
 
-def test_temperatures_and_busy_slots_are_coloured_at_hwstat_limits(tmp_path):
-    assert gpus.temp_text(79, "edge") == "79 °C" and gpus.temp_text(80, "edge") == "{{warn:80 °C}}"
-    assert gpus.temp_text(92, "edge") == "{{fail:92 °C}}" and gpus.temp_text(104, "hotspot") == "{{warn:104 °C}}"
+def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
+    assert gpus.temp_text(91, "edge") == "91 °C" and gpus.temp_text(92, "edge") == "{{warn:92 °C}}"
+    assert gpus.temp_text(104, "hotspot") == "104 °C" and gpus.temp_text(105, "hotspot") == "{{warn:105 °C}}"
     sub = tmp_path / "hot"
     sub.mkdir()
-    text, _ = run_main(sub, make_sys(sub, edge=85000, hot=100000, mem=70000), make_proc(sub), argv=["--detail"])
-    assert "GPU R9600D · {{warn:10013 °C}}" in text and "| {{warn:10013 °C}} | {{warn:100 °C}} | 70 °C |" in text
-    assert "{{fail:2/2 slots busy}}" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2,
-                                                         "slots_busy": 2})
-    assert "· 1/2 slots busy" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2, "slots_busy": 1})
+    text, _ = run_main(sub, make_sys(sub, edge=92000, hot=100000, mem=70000), make_proc(sub), argv=["--detail"])
+    assert "GPU R9600D · {{warn:92 °C}}" in text and "| {{warn:92 °C}} | 100 °C | 70 °C |" in text
+    assert "· 2/2 slots busy" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2,
+                                                 "slots_busy": 2})    # busy is no finding
