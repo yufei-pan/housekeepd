@@ -700,6 +700,10 @@ def judge_units(host_name, failed, states, core, containers=None):
             j.add("fail", "core:" + unit, "%s is not running" % cell(unit, 80))
         elif st.load == "loaded" and st.sub.startswith("auto-restart"):
             j.add("fail", "core:" + unit, "%s keeps restarting" % cell(unit, 80))
+        elif st.load not in ("loaded", "not-found", "") and st.active not in ("active", "activating", "reloading",
+                                                                             "deactivating", "failed"):
+            # masked, bad-setting or error: it cannot start (a failed one is already in the failed units)
+            j.add("fail", "core:" + unit, "%s cannot start (%s)" % (cell(unit, 80), cell(st.load, 20)))
     if ts_bad:
         j.add("fail", "tailscaled", "tailscaled is %s" % cell(ts.active, 20))
         j.restart_button(host_name, "tailscaled.service", "tailscaled")

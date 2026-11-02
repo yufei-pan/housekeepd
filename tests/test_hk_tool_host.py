@@ -317,6 +317,16 @@ def test_core_unit_not_found_is_a_warn_about_hosts_txt():
     assert r.findings[0].text == "gone.service not found on this host (check hosts.txt)"
 
 
+@pytest.mark.parametrize("load", ["masked", "bad-setting", "error"])
+def test_a_core_unit_that_cannot_load_and_is_not_running_is_fail(load):    # I8
+    st = {"frps.service": host.State(load, "inactive", "dead", "", "frps.service"),
+          "llm.service": host.State(load, "active", "running", "", "llm.service")}    # masked while running: up
+    r = host.judge_units("gpu1", [], st, ["frps.service", "llm.service"])
+    assert keys(r) == [("fail", "core:frps.service")] and r.findings[0].text == "frps.service cannot start (%s)" % load
+    failed = {"frps.service": host.State(load, "failed", "failed", "", "frps.service")}
+    assert keys(host.judge_units("gpu1", ["frps.service"], failed, ["frps.service"])) == [("fail", "unit:frps.service")]
+
+
 def test_core_unit_in_auto_restart_is_fail():
     st = {"llm.service": host.State("loaded", "activating", "auto-restart", "enabled", "llm.service"),
           "frps.service": host.State("loaded", "activating", "start", "enabled", "frps.service")}
