@@ -43,6 +43,7 @@ def test_hosts_txt_parses_for_all_seven():
     assert hosts["hub"]["core"][0] == "pveproxy.service" and "earlyoom.service" in hosts["hub"]["core"]
     assert hosts["web1"]["container"] == ["nextcloud-aio-nextcloud"]
     assert hosts["gpu1"]["core"] == ["llm.service", "sshd.service"]
+    assert hosts["vps"]["core"][-1] == "hk-watchdog.timer"    # vps watches hub
     assert hosts["router"]["purpose"].startswith("Router and firewall")
 
 
