@@ -279,9 +279,17 @@ def resolve_args(tool, raw, today):
     return out
 
 
+def label(tool):
+    """The tool's title without its `{host}` placeholder (for finding texts and the tool list)."""
+    return tool.title.replace("{host}", "").strip(" ·:-") or tool.name
+
+
 def inventory(tools):
+    """The tool list `hk list` and the page show: a title with `{host}` in it reads "<title> (each host)" there;
+    the cards themselves still put the host in."""
     return [{
-        "name": t.name, "title": t.title, "description": t.description, "card": t.card, "order": t.order,
+        "name": t.name, "title": label(t) + " (each host)" if "{host}" in t.title else t.title,
+        "description": t.description, "card": t.card, "order": t.order,
         "every": t.every, "timeout": t.timeout, "changes": t.changes, "hosts": t.hosts, "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},

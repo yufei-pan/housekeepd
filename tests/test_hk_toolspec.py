@@ -219,6 +219,14 @@ def test_inventory_shape(tmp_path, power_day):
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
 
 
+def test_inventory_says_each_host_for_a_host_title(tmp_path):    # M5
+    make_tool(tmp_path, "host", 'title = "{host}"\ncard = "per-host"\nhost = "all"\n', RUN)
+    make_tool(tmp_path, "disks", 'title = "Disks · {host}"\ncard = "per-host"\nhost = "all"\n', RUN)
+    make_tool(tmp_path, "power", 'title = "Power"\ncard = true\n', RUN)
+    titles = {i["name"]: i["title"] for i in inventory(load_tools(tmp_path, HOSTS))}
+    assert titles == {"host": "host (each host)", "disks": "Disks (each host)", "power": "Power"}
+
+
 def test_empty_default_is_no_default_except_for_text(tmp_path):
     make_tool(tmp_path, "t", 'title = "T"\n[params]\nn = { type = "int", default = "" }\ns = { type = "text", default = "" }\n'
                            'd = { type = "date", default = "" }\n', RUN)

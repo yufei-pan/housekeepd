@@ -142,7 +142,7 @@ class Engine:
     @staticmethod
     def _label(tool):
         """The tool's title without its host, for finding texts (which never start with the host)."""
-        return tool.title.replace("{host}", "").strip(" ·:-") or tool.name
+        return toolspec.label(tool)
 
     def _today(self):
         return datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
