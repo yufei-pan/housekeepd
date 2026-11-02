@@ -44,8 +44,9 @@ def test_manifest_lists_every_housekeepd_entry_point():
         assert path.is_dir() if r[1] == "dir" else path.is_file(), r
     keys = [(r[0], r[3]) for r in manifest_rows()]
     assert len(keys) == len(set(keys))
-    # the old hwstat lines stay until the swap
-    assert rows["/usr/local/bin/hwstat"][2] == "hwstat/hwstat"
+    # the swap (2026-11-01): `hwstat` is hk's terminal view, and the old helper is gone
+    assert rows["/usr/local/bin/hwstat"][2] == "housekeepd/bin/hk"
+    assert "/usr/local/bin/hwstat_extra.py" not in rows
 
 
 def test_directory_installs_ship_no_tests_or_symlinks_out_of_tree():

@@ -79,7 +79,8 @@ def srv():
     try:
         config = Config(user_login="owner@example.com", socket=base / "run" / "web.sock",
                         cli_token=base / "cli.token", web_dir=WEB, out_dir=base / "out",
-                        page_url="https://hub.example.ts.net:8443/", page_devices=("100.64.0.9",))
+                        page_url="https://hub.example.ts.net:8443/", page_devices=("100.64.0.9",),
+                        events_listen=None)    # never the live daemon's 127.0.0.1:8446
         config.cli_token.write_text("cli-token-for-tests")
         servers = web.make_servers(FakeEngine(), config)
         for s in servers:
