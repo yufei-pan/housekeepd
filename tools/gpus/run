@@ -60,12 +60,9 @@ def http_get(url, timeout=1.0, key=None):
     try:
         with urllib.request.urlopen(http_request(url, key), timeout=timeout) as resp:
             return resp.status, resp.read().decode("utf-8", "replace")
-    except urllib.error.HTTPError as e:    # before OSError: HTTPError is one
-        try:
-            body = e.read().decode("utf-8", "replace")
-        except (OSError, http.client.HTTPException):
-            body = ""
-        return e.code, body
+    except urllib.error.HTTPError as e:    # before OSError: HTTPError is one. Its body is never used: not read
+        e.close()
+        return e.code, ""
     except (OSError, http.client.HTTPException, ValueError):
         return None, ""
 
@@ -307,11 +304,12 @@ def collect_models(proc_root=Path("/proc"), get=http_get):
         props, slots = json_of(*replies[0]), json_of(*replies[1])
         metrics_text = replies[2][1] if replies[2][0] is not None and 200 <= replies[2][0] < 300 else None
         statuses = [st for st, _ in replies if st is not None]
+        usable = isinstance(props, dict) or isinstance(slots, list) or bool(parse_metrics(metrics_text))
         if not statuses:
             state = "silent"
-        elif any(200 <= st < 300 for st in statuses):
+        elif usable:
             state = "ok"
-        elif all(st in (401, 403) for st in statuses):
+        elif any(st in (401, 403) for st in statuses):    # nothing to show, and the key was refused somewhere
             state = "no-key"
         elif 503 in statuses:
             state = "loading"

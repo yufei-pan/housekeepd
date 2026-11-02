@@ -166,10 +166,17 @@ def test_http_error_statuses_are_answers_not_silence(tmp_path):
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # the key was not found
     assert "LLM x Q4_K_M · llama.cpp · API key not found" in text and finding_keys(text) == []
     assert "SECRET-KEY" not in text and "gen_tps" not in dict(parsed.metrics)
-    text, _ = run_main(tmp_path, sys_root, proc, Net(props=401, slots=None, metrics=503))    # mixed: still there
+    text, _ = run_main(tmp_path, sys_root, proc, Net(props=None, slots=503, metrics=503))    # mixed: still there
     assert finding_keys(text) == [] and "loading" in text
     text, _ = run_main(tmp_path, sys_root, proc, Net(props=404, slots=404, metrics=404))
     assert finding_keys(text) == [] and "unexpected HTTP answer" in text
+    # M6: no usable 2xx data and any 401/403 is the key, whatever else answered
+    for net in (Net(props=401, slots=None, metrics=503), Net(props=401, slots=404, metrics=401),
+                Net(props="<html>not json</html>", slots=401, metrics=401)):
+        text, _ = run_main(tmp_path, sys_root, proc, net)
+        assert finding_keys(text) == [] and "API key not found" in text, net.values
+    text, _ = run_main(tmp_path, sys_root, proc, Net(props={"model_alias": "x"}, slots=401, metrics=401))
+    assert "API key not found" not in text    # /props answered: there is something to show
     text, _ = run_main(tmp_path, sys_root, proc, Net())    # a refused port or a timeout: the real warn
     assert finding_keys(text) == [("warn", "model-server")]
 
@@ -195,7 +202,7 @@ def test_http_get_treats_a_status_as_an_answer_and_a_refusal_as_silence():
     try:
         base = "http://127.0.0.1:%d" % srv.server_port
         assert gpus.http_get(base + "/ok") == (200, "[]")
-        assert gpus.http_get(base + "/loading")[0] == 503 and gpus.http_get(base + "/nokey")[0] == 401
+        assert gpus.http_get(base + "/loading") == (503, "") and gpus.http_get(base + "/nokey") == (401, "")    # bodies unread
         assert gpus.json_of(*gpus.http_get(base + "/loading")) is None and gpus.json_of(*gpus.http_get(base + "/ok")) == []
     finally:
         srv.shutdown()
