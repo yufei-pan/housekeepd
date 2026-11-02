@@ -240,6 +240,26 @@ def test_a_failed_queue_is_retried_and_does_not_grey(engine, capsys):
     assert "queue down" in capsys.readouterr().err
 
 
+def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit 3
+    silent = "incomplete: systemctl did not answer"
+    feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
+    feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
+    assert kinds(engine) == ["fail"]
+    for _ in range(3):    # systemctl does not answer: the unit findings are not printed
+        feed(engine, "host", "vps", ["warn [disk:/] / at 91% (2 GiB free)"], exit=3, reason=silent)
+    assert open_idents(engine) == {"unit:frps.service", "unit:logrotate.service", "disk:/"}
+    assert kinds(engine) == ["fail"]    # no "Resolved"
+    rows = {r["ident"]: r for r in open_rows(engine)}
+    assert rows["unit:frps.service"]["missing_streak"] == 0 and rows["unit:frps.service"]["pushed"] == 1
+    assert section(engine, "host", "vps")["grey"] is None and "91%" in section(engine, "host", "vps")["markdown"]
+    feed(engine, "host", "vps", ["fail [disk:/] / at 96% (1 GiB free)"], exit=3, reason=silent)
+    feed(engine, "host", "vps", ["fail [disk:/] / at 96% (1 GiB free)"], exit=3, reason=silent)
+    assert kinds(engine) == ["fail", "fail"]    # what an incomplete run prints still counts, and pushes
+    feed(engine, "host", "vps", [])    # systemctl answers again: now gone is gone
+    feed(engine, "host", "vps", [])
+    assert open_idents(engine) == set() and kinds(engine) == ["fail", "fail", "resolved", "resolved"]
+
+
 def test_warn_and_note_never_push(engine):
     for _ in range(4):
         feed(engine, "updates", "gpu1", ["warn [update] daily update failed", "note [reboot] reboot pending"])

@@ -8,7 +8,7 @@ page (section 5). The same program: `hwstat` is `hk dashboard` with hwstat's own
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
 server's message for a refused argument), 3 housekeepd not answering or refusing us, and for `run` the tool's own
-exit, 124 timed out, 255 host unreachable."""
+exit (3 from a tool: it ran, but one of its sources did not answer), 124 timed out, 255 host unreachable."""
 import http.client
 import json
 import math
@@ -43,7 +43,8 @@ Commands:
   list        every tool: reads or changes, hosts, parameters, title (also: ls).  --json for the raw answer.
   run         run a tool and stream its output:
                 hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
-              exit = the tool's exit, 124 timed out, 255 host unreachable, 2 a refused argument.
+              exit = the tool's exit (3: incomplete, a source did not answer), 124 timed out,
+              255 host unreachable, 2 a refused argument.
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
 
@@ -555,7 +556,7 @@ def cmd_run(client, argv):
 
 
 def _run_exit(done):
-    """The exit code of a finished run; a failure says why on stderr (the reason: `exit 3: <last stderr line>`)."""
+    """The exit code of a finished run; a failure says why on stderr (the reason: `exit 1: <last stderr line>`)."""
     code = done.get("exit")
     if done.get("timed_out"):
         code, why = 124, "timed out"

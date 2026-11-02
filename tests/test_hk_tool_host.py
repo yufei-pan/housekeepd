@@ -799,8 +799,33 @@ def test_docker_silence_is_said_in_the_detail_view(tmp_path, monkeypatch):
 def test_main_survives_an_empty_root(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "kvm")
     out = io.StringIO()
-    assert host.main([], root=tmp_path, run=fake_run(), interval=0, out=out) == 0
+    assert host.main([], root=tmp_path, run=fake_run(), interval=0, out=out) == 3    # no systemctl: incomplete
     assert out.getvalue().startswith("KVM")
+
+
+@pytest.mark.parametrize("silent", [("systemctl", "list-units"), ("systemctl", "show")])
+def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, silent):    # R57
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, silent: (124, "", "timed out")}), interval=0,
+                     out=out) == host.hktool.INCOMPLETE == 3
+    text = out.getvalue()
+    assert "Disks ok (2)" in text    # everything else is still there
+    if silent[1] == "list-units":
+        assert "unknown: systemctl did not answer" in text and "[unit:frps.service]" not in text
+    else:
+        assert "fail [unit:frps.service]" in text
+
+
+def test_docker_not_answering_is_an_incomplete_run(tmp_path, monkeypatch):
+    monkeypatch.setenv("HK_HOST", "web1")
+    table = {("systemctl", "list-units"): (0, "", ""), ("systemctl", "show"): (0, "", "")}
+    for rc, err, want in ((1, "Cannot connect to the Docker daemon", 3), (124, "", 3),
+                          (1, "Error: No such object: nextcloud-aio-nextcloud", 0)):
+        out = io.StringIO()
+        got = host.main([], root=tmp_path, run=fake_run({**table, ("docker",): (rc, "", err)}), interval=0, out=out)
+        assert got == want, err
 
 
 def test_whole_run_on_python_39(tmp_path):

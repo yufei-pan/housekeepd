@@ -1,7 +1,13 @@
 """Helper shipped with every housekeepd tool (Python 3.9; standard library only).
 
 A tool builds a Report and prints it: markdown, then one status block, one metrics block and one action
-block per action. Put untrusted text (journal lines, process names) in log(), never in md()."""
+block per action. Put untrusted text (journal lines, process names) in log(), never in md().
+
+Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
+timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
+the findings the run printed (new and changed ones count) but closes none for being missing, so a silent source
+never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
+other exit fails the run: the card goes grey and keeps its last good output and findings."""
 import json
 import os
 import re
@@ -9,6 +15,8 @@ import signal
 import subprocess
 import sys
 import time
+
+INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see above)
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}

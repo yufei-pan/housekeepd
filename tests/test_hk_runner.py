@@ -243,12 +243,21 @@ def test_remote_tool_exiting_255_is_not_unreachable(tmp_path):
 
 
 def test_nonzero_exit_reason_uses_last_stderr_line(tmp_path, host):
-    t = tool_of(tmp_path, "#!/bin/sh\necho out\necho first >&2\necho 'the last line' >&2\nexit 3\n")
+    t = tool_of(tmp_path, "#!/bin/sh\necho out\necho first >&2\necho 'the last line' >&2\nexit 2\n")
     r = run_on(host, t, tmp_path)
-    assert not r.ok and r.exit == 3 and not r.timed_out and not r.unreachable
-    assert r.reason == "exit 3: the last line"
+    assert not r.ok and not r.incomplete and r.exit == 2 and not r.timed_out and not r.unreachable
+    assert r.reason == "exit 2: the last line"
     assert "first\nthe last line" in r.stderr_tail and "HK-RUSAGE" not in r.stderr_tail
     assert r.output == "out\n"
+
+
+def test_exit_3_is_an_incomplete_run(tmp_path, host):    # R57: one of the tool's sources did not answer
+    t = tool_of(tmp_path, "#!/bin/sh\necho out\necho 'systemctl did not answer' >&2\nexit 3\n")
+    r = run_on(host, t, tmp_path)
+    assert r.incomplete and not r.ok and r.exit == 3 and r.output == "out\n"
+    assert r.reason == "incomplete: systemctl did not answer"
+    t = tool_of(tmp_path / "quiet", "#!/bin/sh\nexit 3\n")
+    assert run_on(host, t, tmp_path).reason == "incomplete (a source did not answer)"
 
 
 def test_run_killed_by_a_signal_exits_128_plus_signal(tmp_path):

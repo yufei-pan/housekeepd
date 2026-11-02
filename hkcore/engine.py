@@ -280,7 +280,7 @@ class Engine:
                     return
                 if r.exit is not None or r.timed_out:    # the host answered (not "cannot start" on hub)
                     self._reached(tool, host, now)
-                if r.ok:
+                if r.ok or r.incomplete:
                     self._apply_ok(tool, host, run_id, r, now)
                 else:
                     self._set_grey(tool, host, r.reason or "failed", now)
@@ -288,6 +288,9 @@ class Engine:
             self._error(tool, host, e, now)
 
     def _apply_ok(self, tool, host, run_id, r, now):
+        """A run that printed its findings. An incomplete one (exit 3: a source did not answer) counts what it
+        printed, new and changed findings alike, but closes nothing for being missing and moves no miss streak:
+        what the silent source would have shown is not known to be gone."""
         parsed = parse(r.output)
         if parsed.metrics:
             self.store.add_samples(tool.name, host.name, parsed.metrics, now)
@@ -307,7 +310,7 @@ class Engine:
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
                           now=now)
         for ident, row in rows.items():
-            if ident in current or _core_ident(ident):
+            if ident in current or _core_ident(ident) or r.incomplete:
                 continue
             missing = row["missing_streak"] + 1
             if missing >= DEBOUNCE_RUNS:

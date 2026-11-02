@@ -586,12 +586,13 @@ def parse_show(text, units):
 
 
 def collect_units(core, run):
-    """(failed units, {unit: State} for the core units, tailscaled and update.service), one show call."""
+    """(failed units, {unit: State} for the core units, tailscaled and update.service), one show call. Each is None
+    when systemctl did not answer."""
     rc, out, _ = run(["systemctl", "list-units", "--failed", "--plain", "--no-legend"], timeout=10)
-    failed = parse_failed(out) if rc == 0 else []
+    failed = parse_failed(out) if rc == 0 else None
     units = list(core) + [u for u in ("tailscaled.service", "update.service") if u not in core]
     rc, out, _ = run(["systemctl", "show", "-p", "Id,LoadState,ActiveState,SubState,UnitFileState"] + units, timeout=10)
-    return failed, (parse_show(out, units) if rc == 0 else {})
+    return failed, (parse_show(out, units) if rc == 0 else None)
 
 
 def collect_containers(names, run):
@@ -881,7 +882,9 @@ def render_detail(report, d):
     mrows = [(cell(n, 30), pid, size(b)) for b, pid, n in d["top_mem"]]
     report.md("### Top processes\n\n" + table(["By CPU", "PID", "CPU"], rows or [("-", "-", "-")]) + "\n\n"
               + table(["By memory", "PID", "RSS"], mrows or [("-", "-", "-")]))
-    if d["failed"]:
+    if d["failed"] is None:
+        report.md("### Failed units\n\nunknown: systemctl did not answer")
+    elif d["failed"]:
         rows = [(cell(u, 60), "Updates card" if u in UPDATE_UNITS else "listed above") for u in d["failed"]]
         report.md("### Failed units\n\n" + table(["Unit", "Reported"], rows))
     else:
@@ -951,15 +954,17 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
-        "failed": failed,
+        "failed": failed,    # None when systemctl did not answer
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
+    # a source that did not answer: the findings it would give are unknown, not gone (exit 3)
+    silent = failed is None or states is None or bool(d["docker_silent"])
 
     report = Report()
     render(report, d, detail)
     judged = Judged()
     for j in (judge_disks(usage), judge_nvme(nvme_devs), judge_ssds(ssd),
-              judge_units(name, failed, states, core, cont)):
+              judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
     report.metric("cpu_pct", round(d["cpu_pct"], 2))
@@ -977,7 +982,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         if dev["temp"] is not None:
             report.metric("nvme_temp_c." + dev["ctrl"], round(dev["temp"], 2))
     report.emit(out)
-    return 0
+    return hktool.INCOMPLETE if silent else 0
 
 
 if __name__ == "__main__":

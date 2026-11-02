@@ -23,6 +23,7 @@ STDERR_TAIL = 4096
 SSH_SETUP_S = 25       # core-side limit = tool.timeout + this: ssh connect (10 s) + the wrapper's 5 s grace + margin
 DRAIN_S = 2            # how long the readers may take once the wrapper has exited
 RUSAGE = b"HK-RUSAGE "
+INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
 # Python 3.9 (vps). argv: timeout host tool detail(1|0) out_dir|- k=v ...; stdin: the tar.
 WRAPPER = r'''
@@ -114,6 +115,11 @@ class RunResult:
     @property
     def ok(self):
         return self.exit == 0 and not self.timed_out and not self.unreachable
+
+    @property
+    def incomplete(self):
+        """The tool ran and printed what it could, but one of its sources did not answer (exit 3)."""
+        return self.exit == INCOMPLETE and not self.timed_out and not self.unreachable
 
     @property
     def wall_s(self):
@@ -296,6 +302,8 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
         reason = "timed out after %g s" % (limit if killed else tool.timeout)
     elif unreachable:
         reason = "unreachable: " + (last or "ssh exit 255")
+    elif code == INCOMPLETE:
+        reason = "incomplete" + (": " + last if last else " (a source did not answer)")
     elif code != 0:
         reason = "exit %d" % code + (": " + last if last else "")
     else:

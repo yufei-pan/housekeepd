@@ -175,7 +175,7 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
 def test_daemon_survives_a_broken_tool(daemon):
     make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
     make_tool(daemon.tools, "bad", 'title = "Bad\ncard = true\n', CALM)    # invalid TOML
-    make_tool(daemon.tools, "crashy", 'title = "Crashy"\ncard = true\nhost = "hub"\n', "#!/bin/sh\nexit 3\n")
+    make_tool(daemon.tools, "crashy", 'title = "Crashy"\ncard = true\nhost = "hub"\n', "#!/bin/sh\nexit 2\n")    # 3 would be an incomplete run (R57)
     daemon.start()
     tools = {t["name"]: t for t in daemon.get("/api/tools")}
     assert tools["bad"]["error"] and tools["calm"]["error"] is None
