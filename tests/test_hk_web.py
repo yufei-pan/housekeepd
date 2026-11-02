@@ -606,6 +606,7 @@ def test_two_forwarded_for_headers_use_the_last_entry(srv):
 def test_quiet_successful_health_and_status_polls(srv, capfd):
     unix_request(srv.sock, "GET", "/api/health")
     unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
+    unix_request(srv.sock, "GET", "/api/self", headers=user(srv))    # the housekeepd card's poll (M4)
     unix_request(srv.sock, "GET", "/api/health?verbose=1")
     unix_request(srv.sock, "GET", "/api/status")    # 403
     unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))
