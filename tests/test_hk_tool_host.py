@@ -9,6 +9,7 @@ import textwrap
 import pytest
 
 from hk_testlib import HK, load_run, py39
+from hkcore.blocks import strip_spans
 
 host = load_run("host")
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
@@ -200,7 +201,7 @@ def test_nvme_garbage_values_are_unknown_not_a_crash():
            nvme("nvme2", media_errors=[1]), nvme("nvme3", critical_warning=True), {"ctrl": "nvme4", "smart": []},
            {"ctrl": "nvme5", "smart": None}, nvme("nvme6")]
     assert host.judge_nvme(bad).findings == []
-    assert host.nvme_summary(bad + [nvme("nvme7", critical_warning=0)]) == "ok (1) · 7 unknown"
+    assert host.nvme_summary(bad + [nvme("nvme7", critical_warning=0)]) == "{{ok:ok}} (1) · {{dim:7 unknown}}"
 
 
 def test_read_nvme_json_via_run_cmd(tmp_path):
@@ -563,8 +564,10 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out)
     assert rc == 0
     text = out.getvalue()
-    assert text.startswith("Proxmox host:")
-    assert "CPU " in text and "MEM " in text and "Disks ok (2)" in text and "NVMe ok (1)" in text and "Net " in text
+    card = strip_spans(text.split("```")[0]).strip().split("\n")
+    assert len(card) == 3 and card[0].startswith("CPU ") and card[1].startswith("MEM ")
+    assert card[2].startswith("disks ok (2) · NVMe ok (1) · SSD ok (1) · net ↓")
+    assert "Proxmox host:" not in text and "Top CPU" not in text and "Top mem" not in text    # in --detail
     assert "DIMM 48" in text and "54 °C" in text
     blocks = parse_output(text)
     metrics = dict(l.split() for l in blocks["metrics"][0].splitlines())
@@ -613,7 +616,8 @@ def test_cpu_line_and_detail_carry_what_hwstat_showed(tmp_path, monkeypatch):
     out = io.StringIO()
     host.main(["--detail"], root=root, run=fake_run(table), interval=0, out=out)
     text = out.getvalue()
-    assert re.search(r"^CPU .* · load 2\.87 3\.17 3\.95$", text, re.M)
+    assert re.search(r"^CPU .* · load 2\.87 3\.17 3\.95$", strip_spans(text), re.M)
+    assert "load {{warn:2.87 3.17 3.95}}" in text    # 2.87 on 3 threads is 96% a thread
     section = text.split("### CPU and memory")[1].split("###")[0]
     for row in ("| CPU | Ryzen 5 7600 (2 cores, 3 threads) |", "| Frequency governor | powersave |",
                 "| Load average 1/5/15 min | 2.87 3.17 3.95 |", "| CCD temperatures | 50 °C / 61 °C |",
@@ -806,9 +810,9 @@ def test_main_samples_before_it_runs_any_command(tmp_path, monkeypatch):
 
 
 def test_unchecked_devices_are_not_counted_as_ok():
-    assert host.ssd_summary({"a": "ok", "b": "ok", "c": None, "d": "standby"}) == "ok (2) · 2 unknown"
-    assert host.ssd_summary({"a": "fail", "b": "ok"}) == "a failing"
-    assert host.ssd_summary({"a": "ok"}) == "ok (1)"
+    assert host.ssd_summary({"a": "ok", "b": "ok", "c": None, "d": "standby"}) == "{{ok:ok}} (2) · {{dim:2 unknown}}"
+    assert host.ssd_summary({"a": "fail", "b": "ok"}) == "{{fail:a failing}}"
+    assert host.ssd_summary({"a": "ok"}) == "{{ok:ok}} (1)"
 
 
 def test_no_interfaces_table_when_only_plumbing_is_up(tmp_path, monkeypatch):
@@ -833,7 +837,10 @@ def test_main_survives_an_empty_root(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "kvm")
     out = io.StringIO()
     assert host.main([], root=tmp_path, run=fake_run(), interval=0, out=out) == 3    # no systemctl: incomplete
-    assert out.getvalue().startswith("KVM")
+    assert out.getvalue().startswith("CPU 0%\ndisks ")
+    out = io.StringIO()
+    host.main(["--detail"], root=tmp_path, run=fake_run(), interval=0, out=out)
+    assert out.getvalue().startswith("KVM")    # the purpose line is in --detail
 
 
 @pytest.mark.parametrize("silent", [("systemctl", "list-units"), ("systemctl", "show")])
@@ -844,7 +851,7 @@ def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, sil
     assert host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, silent: (124, "", "timed out")}), interval=0,
                      out=out) == host.hktool.INCOMPLETE == 3
     text = out.getvalue()
-    assert "Disks ok (2)" in text    # everything else is still there
+    assert "disks {{ok:ok}} (2)" in text    # everything else is still there
     # either way the failed units are unknown: without show, a core unit's alias cannot be matched either
     assert "unknown: systemctl did not answer" in text and "[unit:frps.service]" not in text
 
@@ -927,4 +934,26 @@ def test_whole_run_on_python_39(tmp_path):
     assert r.returncode == 0, r.stderr
     blocks = parse_output(r.stdout)
     assert "cpu_pct" in blocks["metrics"][0] and "disk_pct.root" in blocks["metrics"][0]
-    assert "Disks ok (2)" in r.stdout
+    assert "disks {{ok:ok}} (2)" in r.stdout
+
+
+def test_the_card_colours_values_past_hwstat_limits():
+    base = {"purpose": "", "cpu_pct": 10.0, "mhz": None, "cpu_temp": 50.0, "cpu_w": None, "core_w": None,
+            "load": [1.0, 1.0, 1.0], "cpu_facts": {"threads": 4}, "mem_pct": 50.0, "mem_total": 2 ** 30,
+            "swap_used": 0, "swap_total": 2 ** 30, "dimm_temp": 40.0, "usage": {"/": (1, 10)}, "nvme": [], "ssd": {},
+            "net_rx": 0, "net_tx": 0, "top_cpu": [], "top_mem": []}
+
+    def card(**kw):
+        r = host.Report()
+        host.render(r, dict(base, **kw), False)
+        out = io.StringIO()
+        r.emit(out)
+        return out.getvalue()
+    calm = card()
+    assert calm.count("{{") == 1 and "disks {{ok:ok}} (1)" in calm    # normal numbers stay plain; ok is green
+    hot = card(cpu_pct=85.0, cpu_temp=88.0, load=[3.6, 1, 1], mem_pct=95.0, swap_used=2 ** 29, dimm_temp=50.0,
+               usage={"/": (91, 100), "/x": (96, 100)})
+    for span in ("{{warn:10013%}}", "{{fail:88 °C}}", "load {{warn:3.60 1.00 1.00}}", "MEM {{fail:95%}}", "swap {{warn:512 MiB}}",
+                 "DIMM {{warn:50 °C}}", "{{fail:/x 96%}}", "{{warn:/ 91%}}"):
+        assert span in hot, span
+    assert "load {{fail:6.00" in card(load=[6.0, 1, 1]) and "load 1.00" in card(cpu_facts={})    # no thread count: plain
