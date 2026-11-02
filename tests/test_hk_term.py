@@ -307,3 +307,45 @@ def test_hk_run_draws_the_same_table():
     assert out[4] == "reverb  work      5 min  ok"
     coloured = render_stream(BACKUP_TABLE, 120, True)
     assert "\x1b[1mBackup  Job       Last   State\x1b[0m" in coloured    # the header row is bold
+
+
+# -- colour spans ------------------------------------------------------------------------------------------
+
+def test_colour_spans_are_ansi_with_colour_and_plain_text_without():
+    md = "CPU {{warn:97%}} · {{fail:91 °C}} · {{ok:ok}} · {{note:n}} · {{dim:d}} · {{Warn:W}}"
+    on = render_stream(md, 80, True)
+    assert "\x1b[33m97%\x1b[0m" in on and "\x1b[31m91 °C\x1b[0m" in on and "\x1b[32mok\x1b[0m" in on
+    assert "\x1b[34mn\x1b[0m" in on and "\x1b[2md\x1b[0m" in on and "\x1b[33mW\x1b[0m" in on
+    assert render_stream(md, 80, False) == "CPU 97% · 91 °C · ok · n · d · W\n"
+
+
+def test_unknown_or_malformed_spans_and_code_spans_stay_literal():
+    md = "{{pink:x}} {{warn:}} {{warn:open `{{ok:code}}` ``{{ok:two}}``"
+    assert render_stream(md, 120, True) == md + "\n"
+    assert render_stream("{{warn:a}}} b", 80, False) == "a} b\n"
+
+
+def test_planted_marks_in_tool_text_are_defused():
+    planted = "x ﷒red﷢ y"
+    assert "﷒" not in render_stream(planted, 80, True) and "\x1b[33m" not in render_stream(planted, 80, True)
+    assert safe("﷐﷯") == "��"
+
+
+def test_a_span_split_by_a_wrap_keeps_its_colour_on_both_lines():
+    from hkcore.term import paint, stream_lines
+    lines = [paint(t, s, True) for t, s in stream_lines("aaaa {{warn:bbbb cccc}} dddd", 80, wrap_to=10)]
+    assert lines == ["aaaa \x1b[33mbbbb\x1b[0m", "\x1b[33mcccc\x1b[0m dddd"]
+
+
+def test_a_coloured_table_cell_is_measured_without_its_marks_and_clipped_closed():
+    md = "| a | b | c |\n|---|---|---|\n| {{ok:fine}} | {{warn:a long warning text}} | x |"
+    out = render_stream(md, 80, True)
+    assert plain(out).split("\n")[1] == "fine  a long warning text  x"
+    from hkcore.term import paint, stream_lines
+    rows = [paint(t, s, True) for t, s in stream_lines(md, 80, wrap_to=16)]
+    assert plain(rows[1]) == "fine  a long wa…" and rows[1].endswith("\x1b[33ma long wa…\x1b[0m")
+
+
+def test_findings_never_carry_spans():
+    out = render_stream("```status\nwarn [k] {{warn:x}}\n```", 80, True)
+    assert "{{warn:x}}" in plain(out)

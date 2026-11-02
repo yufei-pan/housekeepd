@@ -11,6 +11,11 @@ LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 _SYNONYMS = {"good": "ok", "info": "note", "warning": "warn", "error": "fail", "crit": "fail",
              "critical": "fail", "bad": "fail"}
 KINDS = ("status", "metrics", "chart", "log", "action")
+# An inline colour span in tool markdown: {{level:text}}, level one of SPAN_LEVELS (any case), text one line without
+# "}}". The page (web/md.js) and the terminal (term.py) colour it; plain-text uses (pushes, the digest) keep the text.
+# A marker with any other level stays as it is written.
+SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")
+SPAN = re.compile(r"\{\{([A-Za-z]+):([^\n\r]+?)\}\}")
 
 
 def parse_level(word):
@@ -18,6 +23,11 @@ def parse_level(word):
     if w in LEVEL_ORDER:
         return w
     return _SYNONYMS.get(w)
+
+
+def strip_spans(text):
+    """`text` with every colour span replaced by its text: for anything that goes out as plain text."""
+    return SPAN.sub(lambda m: m.group(2) if m.group(1).lower() in SPAN_LEVELS else m.group(0), str(text))
 
 
 def _plural(n, word):

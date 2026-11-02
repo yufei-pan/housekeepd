@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from hkcore.blocks import Action, parse, segments
+from hkcore.blocks import Action, parse, segments, strip_spans
 import hktool
 from hk_testlib import HK
 from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, run_cmd
@@ -265,3 +265,42 @@ def test_cell_is_one_line_and_escapes_only_the_pipe():
     assert cell("") == "" and cell(None) == "None" and cell(12) == "12"
     assert cell("abcdefghij", 5) == "abcd…" and cell("abcde", 5) == "abcde"
     assert cell("a|" * 40, 10) == "a\\|a\\|a\\|a\\|a…" and "\n" not in cell("\n" * 100 + "x")
+
+
+# -- colour spans --------------------------------------------------------------------------------------------
+
+def test_color_marks_a_span_and_takes_the_status_synonyms():
+    assert hktool.color("warn", "47 °C") == "{{warn:47 °C}}"
+    assert hktool.color("Warning", "x") == "{{warn:x}}"
+    assert hktool.color("error", "x") == "{{fail:x}}" and hktool.color("good", "x") == "{{ok:x}}"
+    assert hktool.color("DIM", "x") == "{{dim:x}}" and hktool.color("info", "x") == "{{note:x}}"
+    assert hktool.color("ok", "") == "" and hktool.color("ok", " \n ") == ""
+    with pytest.raises(ValueError):
+        hktool.color("pink", "x")
+
+
+def test_color_text_cannot_break_out_of_its_span():
+    assert hktool.color("warn", "a}}b\nc") == "{{warn:a} }b c}}"
+    assert hktool.color("warn", "x}") == "{{warn:x} }}"    # not "x}}}", which would close one brace early
+    assert hktool.strip_spans(hktool.color("warn", "x}")) == "x} "
+
+
+def test_cell_neutralises_braces_so_a_name_cannot_forge_a_span():
+    assert cell("{{fail:planted}}") == "{ {fail:planted} }"
+    assert cell("a{{{b}}}c") == "a{ { {b} } }c"
+    assert hktool.strip_spans(cell("{{fail:planted}}")) == cell("{{fail:planted}}")
+    assert hktool.color("warn", cell("{{ok:x}}")) == "{{warn:{ {ok:x} } }}"
+    assert strip_spans(hktool.color("warn", cell("{{ok:x}}"))) == "{ {ok:x} } "    # hkcore's own reading
+
+
+def test_strip_spans_keeps_the_text_and_leaves_unknown_levels():
+    assert hktool.strip_spans("a {{warn:b c}} {{OK:d}} {{pink:e}} {{warn:}} {{warn:f") == \
+        "a b c d {{pink:e}} {{warn:}} {{warn:f"
+
+
+def test_status_lines_never_carry_spans():
+    r = Report()
+    r.status("warn", "CPU at {{warn:97%}} for {{dim:5 min}}", key="cpu")
+    out = emit(r)
+    assert "warn [cpu] CPU at 97% for 5 min" in out and "{{" not in out
+    assert [f.text for f in parse(out).findings] == ["CPU at 97% for 5 min"]

@@ -62,6 +62,12 @@ code, pre { font-family: var(--mono); font-size: 0.86em; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .dim { color: var(--muted); }
+/* colour spans in tool text ({{level:text}}, md.js spans()) */
+.c-ok { color: var(--green); }
+.c-note { color: var(--blue); }
+.c-warn { color: var(--amber); font-weight: 500; }
+.c-fail { color: var(--red); font-weight: 600; }
+.c-dim { color: var(--muted); }
 .error, .bad { color: var(--red); }
 
 /* -- header ------------------------------------------------------------------------------------------ */

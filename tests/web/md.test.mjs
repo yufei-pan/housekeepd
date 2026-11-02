@@ -305,3 +305,26 @@ test("only the four levels and their synonyms are levels, never inherited names"
   const h = renderMarkdown("```status\n__proto__ planted\nconstructor [k] x\ntoString y\n```", {});
   assert(!/class="lvl-/.test(h) && h.includes('class="raw"'), h);
 });
+
+test("colour spans become level classes, in prose, lists, headings and table cells", () => {
+  const h = renderMarkdown("CPU {{warn:97%}} · {{FAIL:91 °C}}\n\n- {{ok:ok}}\n\n### {{dim:muted}}\n\n" +
+    "| a | b |\n|---|---|\n| {{note:n}} | x |", {});
+  assert.ok(h.includes('<span class="c-warn">97%</span>') && h.includes('<span class="c-fail">91 °C</span>'));
+  assert.ok(h.includes('<li><span class="c-ok">ok</span></li>') && h.includes('<span class="c-dim">muted</span>'));
+  assert.ok(h.includes('<td><span class="c-note">n</span></td>'));
+  onlyOwnTags(h);
+});
+
+test("unknown, empty, unclosed and code spans stay literal; span text is escaped", () => {
+  const h = renderMarkdown("{{pink:x}} {{warn:}} {{warn:open `{{ok:code}}`", {});
+  assert.ok(h.includes("{{pink:x}} {{warn:}} {{warn:open <code>{{ok:code}}</code>"), h);
+  const x = renderMarkdown('{{warn:<img src=x onerror=alert(1)>}} {{ok:a}}}', {});
+  assert.ok(x.includes('<span class="c-warn">&lt;img src&#61;x onerror&#61;alert(1)&gt;</span>'), x);
+  assert.ok(x.includes('<span class="c-ok">a</span>}'), x);
+  onlyOwnTags(x);
+});
+
+test("findings never carry spans: a marker in a status line is text", () => {
+  const h = renderMarkdown("```status\nwarn [k] {{warn:x}}\n```", {});
+  assert.ok(h.includes("{{warn:x}}") && !h.includes("c-warn"));
+});

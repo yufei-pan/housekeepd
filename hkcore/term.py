@@ -11,12 +11,13 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import Settler, parse, segments, verdict_text
+from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, verdict_text
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
 CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
 LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
+SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20
 TWO_COLUMNS = 100    # columns from which the cards go side by side
@@ -29,8 +30,13 @@ _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 _BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s]" % _BIDI)
-_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s]" % _BIDI)    # all but \n and \t
+# A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
+# SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
+_MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
+_MARKS = re.compile("[\ufdd0-\ufdef]")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % _BIDI)
+_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % _BIDI)    # all but \n and \t
+_CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
 
 
 def safe(text):
@@ -44,15 +50,69 @@ def defuse(text):
     return _CONTROL_KEEP_LAYOUT.sub("\ufffd", text)
 
 
-def paint(text, style, color):
+def _paint(text, style, color):
     if not color or not style or not text:
         return text
     return "\x1b[%sm%s\x1b[0m" % (";".join(CODES[s] for s in style.split()), text)
 
 
+def paint(text, style, color):
+    """`text` in `style` (when colour is on), its colour spans in their own colour on top. A span cut by a line
+    break runs to the end of its first line and from the start of the next. Without colour the marks just go."""
+    if not _MARKS.search(text):
+        return _paint(text, style, color)
+    if not color:
+        return _MARKS.sub("", text)
+    out, pos, cur = [], 0, None
+
+    def both(level):
+        return " ".join(x for x in (style, None if level is None else SPAN_STYLE[level]) if x)
+
+    for m in _MARKS.finditer(text):
+        code = ord(m.group())
+        piece = text[pos:m.start()]
+        if code >= _MARK_CLOSE:    # what came before was inside the span, even if it opened on an earlier line
+            out.append(_paint(piece, both(code - _MARK_CLOSE), True))
+            cur = None
+        else:
+            out.append(_paint(piece, both(cur), True))
+            cur = code - _MARK_OPEN
+        pos = m.end()
+    out.append(_paint(text[pos:], both(cur), True))
+    return "".join(out)
+
+
+def _mark(text):
+    """Safe text with its colour spans ({{level:text}}) turned into marks; code spans (`...`) stay as written, as on
+    the page (web/md.js reads code spans first)."""
+    def spans(part):
+        def one(m):
+            i = SPAN_LEVELS.index(m.group(1).lower()) if m.group(1).lower() in SPAN_LEVELS else None
+            return m.group(0) if i is None else chr(_MARK_OPEN + i) + m.group(2) + chr(_MARK_CLOSE + i)
+        return SPAN.sub(one, part)
+    if "{{" not in text:
+        return text
+    out, last = [], 0
+    for m in _CODE_SPAN.finditer(text):
+        if m.group(1) is None:    # a backtick run that does not close stays text
+            continue
+        out.append(spans(text[last:m.start()]))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(spans(text[last:]))
+    return "".join(out)
+
+
+def unmark(text):
+    """Drawn text without its colour marks (what a line holds as plain text)."""
+    return _MARKS.sub("", text)
+
+
 # -- widths -----------------------------------------------------------------------------------------
 
 def _cw(ch):
+    if "\ufdd0" <= ch <= "\ufdef":    # a colour mark
+        return 0
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
@@ -64,7 +124,7 @@ def vwidth(text):
 
 
 def clip(text, width):
-    """`text` cut to `width` columns, with … where it was cut."""
+    """`text` cut to `width` columns, with … where it was cut (a colour span cut open is closed after the …)."""
     if vwidth(text) <= width:
         return text
     out, n = "", 0
@@ -72,7 +132,9 @@ def clip(text, width):
         if n + _cw(c) > width - 1:
             break
         out, n = out + c, n + _cw(c)
-    return out + "…"
+    marks = _MARKS.findall(out)
+    tail = chr(ord(marks[-1]) - _MARK_OPEN + _MARK_CLOSE) if marks and ord(marks[-1]) < _MARK_CLOSE else ""
+    return out + "…" + tail
 
 
 def wrap(text, width, indent=""):
@@ -139,8 +201,11 @@ def _fenced(kind, body):
     return "%s%s\n%s\n%s" % (fence, kind, body, fence)
 
 
-def _emit(out, text, style, wrap_to, mode="wrap", indent=""):
-    text = safe(text)
+def _emit(out, text, style, wrap_to, mode="wrap", indent="", spans=False, ready=False):
+    """Adds `text` as lines: made safe (unless it is `ready`, already safe), its colour spans marked (`spans`: card
+    prose and tables), then wrapped or clipped to wrap_to."""
+    if not ready:
+        text = _mark(safe(text)) if spans else safe(text)
     if wrap_to is None:
         out.append((text, style))
     elif mode == "clip":
@@ -162,19 +227,43 @@ def _cells(line):
         s = s[1:]
     if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    return [plain(safe(c.strip().replace("\\|", "|"))) for c in re.split(r"(?<!\\)\|", s)]
+    return [_mark(plain(safe(c.strip().replace("\\|", "|")))) for c in re.split(r"(?<!\\)\|", s)]
+
+
+COLUMN_MIN = 4    # a table column narrower than this is dropped rather than clipped
+
+
+def fit_columns(widths, room, gap=2):
+    """Column widths that fit `room`: the last columns give way first, clipped down to COLUMN_MIN and then dropped
+    (the first column is only ever clipped). Fewer widths than given means the columns past them are dropped."""
+    widths = list(widths)
+    while widths and sum(widths) + gap * (len(widths) - 1) > room:
+        over = sum(widths) + gap * (len(widths) - 1) - room
+        if len(widths) == 1:
+            widths[0] = max(1, widths[0] - over)
+        elif widths[-1] - over >= min(widths[-1], COLUMN_MIN):
+            widths[-1] -= over
+        else:
+            widths.pop()
+    return widths
 
 
 def _table(out, rows, wrap_to):
-    """Markdown table rows as aligned columns (the header bold, the |---| row dropped), clipped to wrap_to."""
+    """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
+    columns are clipped (each cell with …) or dropped until it fits."""
     head = len(rows) > 1 and "-" in rows[1] and bool(_TABLE_SEP.match(rows[1]))
     grid = [_cells(r) for i, r in enumerate(rows) if not (head and i == 1)]
     n = max(len(r) for r in grid)
     grid = [r + [""] * (n - len(r)) for r in grid]
     widths = [max(vwidth(r[i]) for r in grid) for i in range(n)]
+    while widths and not any(r[len(widths) - 1] for r in grid):    # an empty last column takes no room
+        widths.pop()
+    if wrap_to is not None:
+        widths = fit_columns(widths, wrap_to)
     for i, r in enumerate(grid):
-        line = "  ".join(c + " " * (widths[j] - vwidth(c)) for j, c in enumerate(r)).rstrip()
-        _emit(out, line, "bold" if head and i == 0 else None, wrap_to, "clip")
+        cells = [clip(c, w) for c, w in zip(r, widths)]
+        line = "  ".join(c + " " * (w - vwidth(c)) for c, w in zip(cells, widths)).rstrip()
+        _emit(out, line, "bold" if head and i == 0 else None, wrap_to, "clip", ready=True)
 
 
 def _numbers(values):
@@ -228,11 +317,11 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
                 if line is None:
                     break
                 if _HEADING.match(line):
-                    _emit(out, plain(line), "bold", wrap_to)
+                    _emit(out, plain(line), "bold", wrap_to, spans=True)
                 else:
                     m = _BULLET.match(line)
                     lead = len(line) - len(line.lstrip(" "))
-                    _emit(out, plain(line), None, wrap_to, indent=" " * (m.end() if m else lead))
+                    _emit(out, plain(line), None, wrap_to, indent=" " * (m.end() if m else lead), spans=True)
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:

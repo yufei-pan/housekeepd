@@ -473,3 +473,11 @@ def test_cleared_lines_are_capped_and_fit_the_body(ntfy):
     assert lines[0].startswith("warn gpu1:") and lines[3] == "Cleared since the last digest:"    # open ones stay
     shown = sum(l.startswith("warn h") and "first seen" in l for l in lines)
     assert 0 < shown < 20 and "… %d more" % (100 - shown) in lines
+
+
+def test_pushes_and_the_digest_show_colour_spans_as_plain_text():
+    status = {"verdict": {"text": "1 thing needs you"}, "findings": [
+        {"level": "warn", "host": "hub", "text": "pack at {{warn:9.5 V}} over the cutoff"}]}
+    title, body = digest_text(status, {}, 0, "")
+    assert "pack at 9.5 V over the cutoff" in body and "{{" not in body
+    assert notify._oneline("{{fail:down}} since {{dim:2 min}}") == "down since 2 min"

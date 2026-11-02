@@ -124,3 +124,10 @@ def test_settled_is_the_part_that_ends_outside_a_fence():
     assert settled("````log\n```\nstill log\n```\n") == 0 and settled("````log\n```\n````\n") == 17
     assert settled("~~~\n```\n") == 0 and settled("`not a fence` \nx\n") == 17
     assert settled("a\r\nb\r\n```x\r") == 6
+
+
+def test_strip_spans_is_the_plain_text_of_a_colour_span():
+    from hkcore.blocks import strip_spans
+    assert strip_spans("BATT {{ok:54%}} · {{Fail:9 V}} over") == "BATT 54% · 9 V over"
+    assert strip_spans("{{pink:x}} {{warn:}} {{warn:a\nb}}") == "{{pink:x}} {{warn:}} {{warn:a\nb}}"
+    assert strip_spans("{{warn:a}}}") == "a}"
