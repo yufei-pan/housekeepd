@@ -323,7 +323,7 @@ class Engine:
             self._mark_due(host.name, skip=(tool.name, host.name))    # its other cards refresh at once
 
     def _apply_unreachable(self, tool, host, r, now):
-        self._set_grey(tool, host, r.reason or "unreachable", now, warn=False)
+        self._set_grey(tool, host, r.reason or "unreachable", now)
         row = self._find(HOSTS_TOOL, host.name, UNREACHABLE)
         if row is None and now - self._last_ok.get(host.name, self.started) < UNREACHABLE_AFTER_S:
             return
@@ -336,14 +336,15 @@ class Engine:
                 if other["host"] == host.name and other["ident"] == GREY:
                     self.store.close_finding(other["id"], now)
 
-    def _set_grey(self, tool, host, reason, now, warn=True):
+    def _set_grey(self, tool, host, reason, now):
         """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
-        (not while the host is unreachable: its one host finding says it all)."""
+        (not while the host is unreachable: its one host finding says it all). A tool that cannot reach a host
+        other tools still reach (its login's key refused) warns this way too."""
         latest = self.store.latest(tool.name, host.name) or {}
         since = latest.get("grey_since") or now
         self.store.set_latest(tool.name, host.name, latest.get("run_id"), latest.get("output"),
                               latest.get("updated"), since, reason)
-        if warn and now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
+        if now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
             text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
             self._observe(tool.name, host.name, GREY, self._find(tool.name, host.name, GREY), key=GREY,
                           level="warn", text=text, now=now)

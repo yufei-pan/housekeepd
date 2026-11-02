@@ -383,6 +383,18 @@ def test_a_run_that_never_left_hub_does_not_reach_the_host(engine, capsys):
     assert "fork failed" in capsys.readouterr().err
 
 
+def test_a_tool_unreachable_on_a_host_others_reach_warns_after_ten_minutes(engine):
+    refused = "unreachable: ops@gpu1: Permission denied (publickey)."    # ops's key stops working on gpu1
+    for _ in range(30):
+        feed(engine, "host", "gpu1", [], step=30)    # root still reaches gpu1
+        feed(engine, "updates", "gpu1", [], exit=255, unreachable=True, reason=refused, step=30)
+    assert level_of(engine, "gpu1", "hk:unreachable") is None
+    grey = [f for f in findings(engine) if f["key"] == "hk:grey"]
+    assert [(f["tool"], f["host"], f["level"]) for f in grey] == [("updates", "gpu1", "warn")]
+    assert grey[0]["text"] == "Updates: no fresh data for 29 min (%s)" % refused
+    assert section(engine, "updates", "gpu1")["grey"] == refused and calls(engine) == []
+
+
 def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
     feed(engine, "host", "router", [])
     for _ in range(12):
