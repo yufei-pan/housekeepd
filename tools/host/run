@@ -944,6 +944,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         nvme_devs = f_nvme.result()
         ssd = f_ssd.result()
         failed, states = f_units.result()
+        if states is None:    # without the core units' states (their aliases: sshd -> ssh), failed units cannot be
+            failed = None     # judged either: a core one would read as a warn and "resolve" its fail
         cont = f_cont.result()
         usage = f_disks.result()
 

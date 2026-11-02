@@ -837,10 +837,8 @@ def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, sil
                      out=out) == host.hktool.INCOMPLETE == 3
     text = out.getvalue()
     assert "Disks ok (2)" in text    # everything else is still there
-    if silent[1] == "list-units":
-        assert "unknown: systemctl did not answer" in text and "[unit:frps.service]" not in text
-    else:
-        assert "fail [unit:frps.service]" in text
+    # either way the failed units are unknown: without show, a core unit's alias cannot be matched either
+    assert "unknown: systemctl did not answer" in text and "[unit:frps.service]" not in text
 
 
 @pytest.mark.parametrize("cmd, answer, want", [
@@ -864,6 +862,24 @@ def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartct
     failing = json.dumps({"smart_status": {"passed": False}})
     assert host.ssd_health(fake_run({("smartctl",): (124, failing, "")}), "sda") == "fail"
     assert host.ssd_health(fake_run({("smartctl",): (124, "", "")}), "sda") == "timeout"
+
+
+def test_show_not_answering_leaves_failed_units_unjudged(tmp_path, monkeypatch):    # the re-review's probe
+    monkeypatch.setenv("HK_HOST", "vps")    # core sshd.service is ssh.service there
+    failed = (0, "ssh.service loaded failed failed OpenSSH\n", "")
+    units = host.load_hosts()["vps"]["core"] + ["tailscaled.service", "update.service"]
+    show = (0, "\n\n".join("Id=%s\nLoadState=loaded\nActiveState=%s\nSubState=%s" % (
+        ("ssh.service", "failed", "failed") if u == "sshd.service" else (u, "active", "running")) for u in units), "")
+    out = io.StringIO()
+    host.main([], root=tmp_path, run=fake_run({("systemctl", "list-units"): failed, ("systemctl", "show"): show}),
+              interval=0, out=out)
+    assert "fail [unit:ssh.service]" in out.getvalue()    # judged through its alias: fail
+    out = io.StringIO()
+    rc = host.main(["--detail"], root=tmp_path, run=fake_run({("systemctl", "list-units"): failed,
+                                                              ("systemctl", "show"): (124, "", "")}), interval=0, out=out)
+    text = out.getvalue()
+    assert rc == 3 and "[unit:ssh.service]" not in text    # not a warn: unknown, and the fail stays open
+    assert "unknown: systemctl did not answer" in text
 
 
 def test_docker_not_answering_is_an_incomplete_run(tmp_path, monkeypatch):
