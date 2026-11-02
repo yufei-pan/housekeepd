@@ -1,12 +1,14 @@
 """The HTTP API (design section 8): HTTP/1.1 on a root-only unix socket, which `tailscale serve` proxies to,
 plus an optional loopback TCP listener that serves only /api/health and /api/events.
 
-Who may act as the user: a request whose `Tailscale-User-Login` (set by tailscale serve) is the configured
-login, or one carrying the CLI token (a file only root can read). Only root can reach the socket at all
-(its folder is 0700, the socket 0600), so no other local process can forge the identity header; and a request
-that tailscale serve forwarded from this host itself (its last X-Forwarded-For is loopback or one of this
-host's own addresses) gets no identity, so a local non-root process cannot borrow the user's login through
-serve. Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
+Who may act as the user: a request carrying the CLI token (a file only root can read), or one whose
+`Tailscale-User-Login` (set by tailscale serve) is the configured login AND whose last X-Forwarded-For entry
+(the one serve adds: the device the request came from) is listed in `page_devices`. serve stamps an untagged
+device with its owner's login, so on a tailnet whose servers are untagged and owned by the user, any process
+on any of them would carry the user's login: the device list is what keeps them out. A request with an
+identity header that is not let in gets a 403 naming its device, so adding a new phone is one line. Only root
+can reach the socket at all (its folder is 0700, the socket 0600), so no local process can forge the headers.
+Event clients (firewatcher) send their own token from `[tokens]`; the client name is its key.
 
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
 other than page_url's, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
@@ -14,11 +16,9 @@ send that without a CORS preflight, which is never answered. A request body is a
 connection closes, so its bytes are never taken for a next request."""
 import datetime
 import email.errors
-import errno
 import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
-import ipaddress
 import json
 import os
 from pathlib import Path
@@ -34,7 +34,7 @@ import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 import zoneinfo
 
-from hkcore.config import parse_bool
+from hkcore.config import parse_bool, tailnet_address
 from hkcore.toolspec import parse_duration
 
 BODY_MAX = 64 * 1024
@@ -90,32 +90,6 @@ def _origin(url):
     if scheme not in _DEFAULT_PORTS or not u.hostname:
         return None
     return scheme, u.hostname.lower(), port or _DEFAULT_PORTS[scheme]
-
-
-def _ip(text):
-    ip = ipaddress.ip_address(text.strip().strip("[]").split("%")[0])
-    return ip.ipv4_mapped or ip if ip.version == 6 else ip
-
-
-def _bindable(ip):
-    """True when `ip` can be bound here, i.e. it is one of this host's addresses right now. Only
-    EADDRNOTAVAIL means it is not: any other failure counts as ours (fails closed)."""
-    try:
-        with socket.socket(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.bind((str(ip), 0))
-    except OSError as e:    # also a socket that cannot be made (no IPv6, EMFILE, a unit's address filter)
-        return e.errno != errno.EADDRNOTAVAIL
-    return True
-
-
-def is_own_address(text):
-    """True for loopback, an address of this host (checked at the moment of asking, so a tailnet address
-    that appeared after boot counts), or text that is no address at all."""
-    try:
-        ip = _ip(text)
-    except ValueError:
-        return True
-    return ip.is_loopback or _bindable(ip)
 
 
 def _done(r):
@@ -222,24 +196,37 @@ class _Handler(BaseHTTPRequestHandler):
         return value.strip() if scheme.lower() == "bearer" else ""
 
     def _user(self):
-        """The user: the Tailscale identity of the configured login, or the CLI token."""
-        login = self.headers.get("Tailscale-User-Login", "").strip().lower()
-        if _same(login, self.server.config.user_login.strip().lower()) and not self._from_this_host():
-            return
+        """The user: the configured login's Tailscale identity from a device in page_devices, or the CLI token.
+        A refused identity is answered with what was refused (its device, or its login)."""
+        config = self.server.config
+        login = self.headers.get("Tailscale-User-Login", "").strip()
+        refused = None
+        if login:
+            device, shown = self._device()
+            if device is None or device not in config.page_devices:
+                refused = "this device (%s) is not in page_devices" % shown
+            elif not _same(login.lower(), config.user_login.strip().lower()):
+                refused = "this login (%s) is not user_login" % login[:100]
+            else:
+                return
         try:
-            token = Path(self.server.config.cli_token).read_text().strip()
+            token = Path(config.cli_token).read_text().strip()
         except (OSError, UnicodeDecodeError):
             token = ""
         if not _same(self._bearer(), token):
-            raise _Reply(403, "forbidden")
+            raise _Reply(403, refused or "forbidden")
 
-    def _from_this_host(self):
-        """True when tailscale serve forwarded the request from this host itself (the last X-Forwarded-For
-        entry is the one serve adds)."""
-        forwarded = ",".join(self.headers.get_all("X-Forwarded-For") or [])
-        if not forwarded.strip():
-            return False
-        return is_own_address(forwarded.split(",")[-1])
+    def _device(self):
+        """(address, shown) of the device tailscale serve forwarded the request from: its last X-Forwarded-For
+        entry. address is None when there is none or it is no address; shown is the text for a refusal."""
+        last = ",".join(self.headers.get_all("X-Forwarded-For") or []).split(",")[-1].strip()
+        if not last:
+            return None, "no X-Forwarded-For"
+        try:
+            address = tailnet_address(last)
+        except ValueError:
+            return None, last[:64]
+        return address, address
 
     def _post_guard(self):
         """POSTs from another web origin are refused, and every POST must be JSON (see the module text)."""

@@ -12,9 +12,6 @@ StateDirectory=housekeepd
 StateDirectoryMode=0700
 Environment=HOME=/root
 Nice=5
-# Deliberately no address-family, bind or other sandbox limits: the web layer decides whether an
-# X-Forwarded-For address is hub's own by bind()ing it at request time, and any sandbox that makes
-# that fail would refuse the user on every page request.
 
 [Install]
 WantedBy=multi-user.target

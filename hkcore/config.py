@@ -1,6 +1,7 @@
 """hosts.toml (how to reach each host) and housekeepd.toml (the daemon's own settings)."""
 from dataclasses import dataclass, field
 import datetime
+import ipaddress
 import os
 from pathlib import Path
 import re
@@ -144,9 +145,35 @@ def _listen(value):
     return (host or "127.0.0.1", int(port))
 
 
+def tailnet_address(text):
+    """An IP address as one normal text: brackets, a %zone and the IPv4-mapped IPv6 form taken off, IPv6 in
+    its short lower-case form. ValueError when the text is no address."""
+    ip = ipaddress.ip_address(str(text).strip().strip("[]").split("%")[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return str(ip)
+
+
+def _devices(value):
+    """page_devices: addresses from a list or one string (commas or spaces between them), normalized, once each."""
+    found = []
+    for item in str_list(value):
+        for word in re.split(r"[\s,]+", item.strip()):
+            if not word:
+                continue
+            try:
+                address = tailnet_address(word)
+            except ValueError:
+                raise ValueError("%r is not an address: list `tailscale ip -4` of each phone or laptop" % word)
+            if address not in found:
+                found.append(address)
+    return tuple(found)
+
+
 @dataclass
 class Config:
     user_login: str = ""
+    page_devices: tuple = ()    # the tailnet addresses the page may be used from (normalized)
     page_url: str = ""
     zellij_url: str = ""
     ntfy_url: str = ""
@@ -195,6 +222,7 @@ def load_config(path=None):
     c = Config(timezone=_system_timezone())
     for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
         get(key, text, lambda v, key=key: setattr(c, key, v))
+    get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
     get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
     get("events_listen", _listen, lambda v: setattr(c, "events_listen", v))

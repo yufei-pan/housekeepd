@@ -78,7 +78,7 @@ def srv():
     try:
         config = Config(user_login="owner@example.com", socket=base / "run" / "web.sock",
                         cli_token=base / "cli.token", web_dir=WEB, out_dir=base / "out",
-                        page_url="https://hub.example.ts.net:8443/")
+                        page_url="https://hub.example.ts.net:8443/", page_devices=("100.64.0.9",))
         config.cli_token.write_text("cli-token-for-tests")
         servers = web.make_servers(FakeEngine(), config)
         for s in servers:
@@ -94,7 +94,7 @@ def srv():
 
 
 def test_page_served_with_csp(srv):
-    auth = {"Tailscale-User-Login": "owner@example.com"}
+    auth = {"Tailscale-User-Login": "owner@example.com", "X-Forwarded-For": "100.64.0.9"}
     code, headers, body = unix_request(srv.socket, "GET", "/", headers=auth)
     assert code == 200 and headers["content-type"] == "text/html; charset=utf-8"
     assert headers["content-security-policy"] == CSP

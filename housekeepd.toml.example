@@ -4,6 +4,13 @@
 # Your Tailscale login (e.g. "you@example.com"): the only identity the page lets in over `tailscale serve`.
 user_login = ""
 
+# The devices the page may be used from: tailscale ip -4 on each phone or laptop you browse from
+# (IPv6 works too; a list, or one string with commas between).
+# Never list a server; list only your phone and laptop. tailscale serve stamps every untagged device with
+# your login, so a listed server would let any process on it act as you. Empty means the page refuses
+# everyone (`hk` still works); a refused device is named in its 403, so adding a new phone is one line.
+page_devices = []
+
 # The page's address, as the phone opens it (e.g. "https://hub.example.ts.net:8443/"); every push links here.
 page_url = ""
 

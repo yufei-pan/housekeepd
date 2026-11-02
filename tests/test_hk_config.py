@@ -177,3 +177,21 @@ def test_timezone_is_matched_case_insensitively(tmp_path):
     assert load_config(f).timezone == "Europe/Berlin"
     with pytest.raises(ValueError, match="unknown time zone 'europe/nowhere'"):
         load_config(write(tmp_path, "hk2.toml", 'timezone = "europe/nowhere"\n'))
+
+
+def test_page_devices_are_tolerant_and_normalized(tmp_path):
+    for value, want in (('"100.64.0.9"', ("100.64.0.9",)),
+                        ('" 100.64.0.9 , FD7A:115C:A1E0:0:0:0:0:9 100.64.0.10"', ("100.64.0.9", "fd7a:115c:a1e0::9",
+                                                                                   "100.64.0.10")),
+                        ('["100.64.0.9", " [fd7a:115c:a1e0::9] ", "::ffff:100.64.0.9"]', ("100.64.0.9", "fd7a:115c:a1e0::9")),
+                        ('[]', ()), ('""', ())):
+        f = write(tmp_path, "hk.toml", "page_devices = %s\n" % value)
+        assert load_config(f).page_devices == want, value
+    assert load_config(None).page_devices == ()
+
+
+@pytest.mark.parametrize("value", ['"phone"', '["100.64.0.9", "100.64.0.999"]', "5", "[true]", "{a = 1}"])
+def test_bad_page_devices_name_file_and_key(tmp_path, value):
+    f = write(tmp_path, "hk.toml", "page_devices = %s\n" % value)
+    with pytest.raises(ValueError, match=r"hk\.toml: page_devices: "):
+        load_config(f)

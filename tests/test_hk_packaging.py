@@ -79,10 +79,12 @@ def test_example_config_loads():
     assert c == d    # every key shown is its default, so nothing changes
     assert c.tokens == {} and c.zellij_url == "" and c.ntfy_url == ""
     text = (HK / "housekeepd.toml.example").read_text()
-    for key in ("user_login", "page_url", "zellij_url", "ntfy_url", "digest_at", "timezone", "events_listen",
+    for key in ("user_login", "page_devices", "page_url", "zellij_url", "ntfy_url", "digest_at", "timezone", "events_listen",
                 "[tokens]", "[paths]", "vps-firewatcher", "hub-firewatcher"):
         assert key in text, key
     assert "never paste it anywhere else" in text
+    assert "tailscale ip -4 on each phone or laptop you browse from" in text
+    assert "Never list a server; list only your phone and laptop" in text
 
 
 def test_unit_file_keys():
@@ -98,6 +100,3 @@ def test_unit_file_keys():
     assert s["Environment"] == "HOME=/root" and s["Nice"] == "5"
     assert cp["Install"]["WantedBy"] == "multi-user.target"
     assert cp["Unit"]["After"] == "network-online.target tailscaled.service"
-    # R27b: the own-address check binds at request time, so no sandbox may make that fail
-    assert not any(k.startswith(("RestrictAddressFamilies", "SocketBind", "PrivateNetwork", "IPAddress"))
-                   for k in s)

@@ -1,6 +1,5 @@
 """hkcore.web: the HTTP API on a temp unix socket and a loopback listener, with a FakeEngine (no tools run)."""
 import datetime
-import errno
 import http.client
 import json
 import os
@@ -28,7 +27,8 @@ EV = {"title": "disk stall", "body": "sdw timed out"}
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
 PAGE = "https://hub.example.ts.net:8443/"
-OWN = {"100.64.0.5", "192.0.2.10", "fd7a:115c:a1e0::5"}
+PHONES = ("100.64.0.9", "fd7a:115c:a1e0::9")    # page_devices: the user's phone and laptop
+PHONE = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.9"}    # what serve sends for the phone
 PNG = b"\x89PNG\r\n\x1a\nfake"
 JSON = {"Content-Type": "application/json"}
 VPS = {"Authorization": "Bearer t-vps", **JSON}
@@ -45,7 +45,7 @@ def serve(engine, base):
     config = Config(user_login="Owner@Example.com", tokens={"vps-firewatcher": "t-vps", "hub-firewatcher": "t-hub"},
                     socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web",
                     out_dir=base / "out", events_listen=("127.0.0.1", 0), timezone="Europe/London",
-                    page_url=PAGE)
+                    page_url=PAGE, page_devices=PHONES)
     token = "cli-secret-123"
     config.cli_token.write_text(token)
     servers = web.make_servers(engine, config)
@@ -111,8 +111,9 @@ def test_health_is_503_when_the_scheduler_stopped_ticking(srv):
 def test_user_routes_need_identity_or_cli_token(srv):
     assert status_of(srv, "GET", "/api/status") == 403
     assert unix_request(srv.sock, "GET", "/api/status")[2] == b'{"error": "forbidden"}'
-    assert status_of(srv, "GET", "/api/status", {"Tailscale-User-Login": "owner@example.COM"}) == 200
-    assert status_of(srv, "GET", "/api/status", {"Tailscale-User-Login": "someone@else"}) == 403
+    assert status_of(srv, "GET", "/api/status", {**PHONE, "Tailscale-User-Login": " owner@example.COM "}) == 200
+    assert unix_request(srv.sock, "GET", "/api/status", headers={**PHONE, "Tailscale-User-Login": "someone@else"}) \
+        == (403, ANY, b'{"error": "this login (someone@else) is not user_login"}')
     assert status_of(srv, "GET", "/api/status", {"Authorization": "Bearer " + srv.token}) == 200
     assert status_of(srv, "GET", "/api/status", {"Authorization": "bearer  " + srv.token + " "}) == 200
     assert status_of(srv, "GET", "/api/status", {"Authorization": "Bearer wrong"}) == 403
@@ -512,8 +513,7 @@ def test_cross_site_posts_are_refused(srv, headers, code):
     assert got == code, body
     if code == 403:
         assert body == b'{"error": "cross-site request refused"}' and srv.engine.events == []
-    got, _, _ = unix_request(srv.sock, "POST", "/api/run", body={"tool": "x"},
-                             headers={"Tailscale-User-Login": OWNER, **headers})
+    got, _, _ = unix_request(srv.sock, "POST", "/api/run", body={"tool": "x"}, headers={**PHONE, **headers})
     assert got == (404 if code == 202 else 403)    # x is unknown to the FakeEngine
 
 
@@ -527,85 +527,68 @@ def test_page_origin_with_its_default_port(srv):
     assert status_of(srv, "POST", "/api/events", body=EV, headers={**VPS, **origin}) == 403
 
 
-@pytest.mark.parametrize("xff, code", [
-    (None, 200),
-    ("100.64.0.9", 200),
-    ("100.64.0.5, 100.64.0.9", 200),    # only the last entry (added by tailscale serve) counts
-    ("127.0.0.1", 403),
-    ("127.9.9.9", 403),
-    ("::1", 403),
-    ("::ffff:127.0.0.1", 403),
-    ("100.64.0.5", 403),    # this host's own tailnet address
-    ("fd7a:115c:a1e0::5", 403),
-    ("[fd7a:115c:a1e0::5]", 403),
-    ("192.0.2.10", 403),
-    ("100.64.0.9, 127.0.0.1", 403),
-    ("not-an-address", 403),
+@pytest.mark.parametrize("xff", [
+    "100.64.0.9",
+    " 100.64.0.9 ",
+    "100.64.0.5, 100.64.0.9",    # only the last entry (the one tailscale serve adds) counts
+    "::ffff:100.64.0.9",
+    "fd7a:115c:a1e0::9",
+    "FD7A:115C:A1E0:0:0:0:0:9",
+    "[fd7a:115c:a1e0::9]",
+    "fd7a:115c:a1e0::9%tailscale0",
 ])
-def test_identity_from_this_host_itself_is_refused(srv, monkeypatch, xff, code):
-    monkeypatch.setattr(web, "_bindable", lambda ip: str(ip) in OWN)    # stands in for "this host's address"
+def test_identity_from_a_listed_device_is_the_user(srv, xff):
+    assert status_of(srv, "GET", "/api/status", {"Tailscale-User-Login": OWNER, "X-Forwarded-For": xff}) == 200
+
+
+@pytest.mark.parametrize("xff, shown", [
+    ("100.64.0.103", "100.64.0.103"),    # vps or web1: untagged, so serve stamps the user's login on it
+    ("100.64.0.9, 100.64.0.103", "100.64.0.103"),
+    ("100.64.0.103, 100.64.0.9 ,", "no X-Forwarded-For"),    # an empty last entry is no device
+    ("FD7A:115C:A1E0::5", "fd7a:115c:a1e0::5"),
+    ("::ffff:127.0.0.1", "127.0.0.1"),
+    ("not-an-address", "not-an-address"),
+    (None, "no X-Forwarded-For"),    # a forged identity header that did not come through serve
+])
+def test_identity_from_an_unlisted_device_is_403_naming_it(srv, xff, shown):
     headers = {"Tailscale-User-Login": OWNER, **({"X-Forwarded-For": xff} if xff is not None else {})}
-    assert status_of(srv, "GET", "/api/status", headers) == code
-    assert status_of(srv, "GET", "/api/status", {**user(srv), **({"X-Forwarded-For": xff} if xff else {})}) == 200
+    want = json.dumps({"error": "this device (%s) is not in page_devices" % shown}).encode()
+    assert unix_request(srv.sock, "GET", "/api/status", headers=headers) == (403, ANY, want)
+    assert status_of(srv, "POST", "/api/run", {**headers, **JSON}, body=b'{"tool": "x"}') == 403
+    assert [c for c in srv.engine.calls if c[0] == "run_now"] == []
 
 
-def test_two_forwarded_for_headers_use_the_last_entry(srv, monkeypatch):
-    monkeypatch.setattr(web, "_bindable", lambda ip: False)
-    conn = UnixHTTPConnection(srv.sock)
-    try:
-        conn.putrequest("GET", "/api/status")
-        conn.putheader("Tailscale-User-Login", OWNER)
-        conn.putheader("X-Forwarded-For", "100.64.0.9")
-        conn.putheader("X-Forwarded-For", "127.0.0.1")
-        conn.endheaders()
-        assert conn.getresponse().status == 403
-    finally:
-        conn.close()
+def test_empty_page_devices_refuses_every_device(srv):
+    srv.config.page_devices = ()
+    got = unix_request(srv.sock, "GET", "/api/status", headers=PHONE)
+    assert got == (403, ANY, b'{"error": "this device (100.64.0.9) is not in page_devices"}')
+    assert status_of(srv, "GET", "/", PHONE) == 403
 
 
-def local_address():
-    """A non-loopback address of this host (the source of a route out), or None."""
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+def test_cli_and_event_tokens_do_not_need_a_listed_device(srv):
+    srv.config.page_devices = ()
+    stranger = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.103"}
+    for headers in ({}, {"X-Forwarded-For": "100.64.0.103"}, stranger):
+        assert status_of(srv, "GET", "/api/status", {**user(srv), **headers}) == 200, headers
+        assert status_of(srv, "POST", "/api/events", {**VPS, **headers}, body=EV) == 202, headers
+    assert [c[1] for c in srv.engine.calls if c[0] == "on_event"] == ["vps-firewatcher"] * 3
+
+
+def test_two_forwarded_for_headers_use_the_last_entry(srv):
+    def get(first, last):
+        conn = UnixHTTPConnection(srv.sock)
         try:
-            u.connect(("192.0.2.1", 9))    # TEST-NET-1: a route lookup only, nothing is sent
-        except OSError:
-            return None
-        address = u.getsockname()[0]
-    return None if address.startswith("127.") else address
+            conn.putrequest("GET", "/api/status")
+            conn.putheader("Tailscale-User-Login", OWNER)
+            conn.putheader("X-Forwarded-For", first)
+            conn.putheader("X-Forwarded-For", last)
+            conn.endheaders()
+            return conn.getresponse().status
+        finally:
+            conn.close()
 
-
-def nonlocal_bind(version=4):
-    """True when net.ipv<version>.ip_nonlocal_bind is on (every address of that family then binds)."""
-    try:
-        return Path("/proc/sys/net/ipv%d/ip_nonlocal_bind" % version).read_text().strip() != "0"
-    except OSError:
-        return False
-
-
-def test_own_address_is_whatever_binds_here():
-    if nonlocal_bind(4):
-        pytest.skip("ip_nonlocal_bind is on: every address binds (identity is then refused for all)")
-    for own in ("127.0.0.1", "127.9.9.9", "::1", "[::1]", "::ffff:127.0.0.1", "0.0.0.0", "not-an-address", ""):
-        assert web.is_own_address(own), own
-    for other in ("100.64.0.9", "203.0.113.8", "::ffff:203.0.113.8"):
-        assert not web.is_own_address(other), other
-    if not nonlocal_bind(6):
-        for other in ("fd7a:115c:a1e0::9", "[fd7a:115c:a1e0::9]"):
-            assert not web.is_own_address(other), other
-    address = local_address()
-    if address:
-        assert web.is_own_address(address) and web.is_own_address("::ffff:" + address)
-
-
-def test_identity_through_serve_uses_the_real_check(srv):
-    if nonlocal_bind():
-        pytest.skip("ip_nonlocal_bind is on")
-    get = lambda xff: status_of(srv, "GET", "/api/status", {"Tailscale-User-Login": OWNER, "X-Forwarded-For": xff})
-    assert get("127.0.0.1") == 403 and get("::1") == 403
-    assert get("100.64.0.9") == 200    # a tailnet peer: not an address of this host
-    address = local_address()
-    if address:
-        assert get(address) == 403 and get("100.64.0.9, " + address) == 403
+    assert get("100.64.0.9", "100.64.0.103") == 403
+    assert get("100.64.0.103", "100.64.0.9") == 200
 
 
 def test_quiet_successful_health_and_status_polls(srv, capfd):
@@ -758,20 +741,4 @@ def test_any_byte_after_a_content_length_is_never_a_500(srv, capfd):
         request = b"GET /api/health HTTP/1.1\r\nHost: x\r\nContent-Length: 5" + bytes([b]) + b"\r\n\r\nhello"
         got, _ = raw_exchange(srv.sock, request)
         assert got.startswith(b"HTTP/1.1 ") and not got.startswith(b"HTTP/1.1 500"), (b, got[:40])
-    assert "Traceback" not in capfd.readouterr().err
-
-
-def test_a_socket_that_cannot_be_made_counts_as_own(srv, monkeypatch, capfd):
-    real = socket.socket
-
-    def no_udp(family=socket.AF_INET, type=socket.SOCK_STREAM, *args, **kwargs):
-        if type == socket.SOCK_DGRAM:
-            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
-        return real(family, type, *args, **kwargs)
-
-    monkeypatch.setattr(socket, "socket", no_udp)
-    assert web.is_own_address("fd7a:115c:a1e0::9") and web.is_own_address("100.64.0.9")
-    headers = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "fd7a:115c:a1e0::9"}
-    assert status_of(srv, "GET", "/api/status", headers) == 403    # fails closed, not a 500
-    assert status_of(srv, "GET", "/api/status", user(srv)) == 200
     assert "Traceback" not in capfd.readouterr().err
