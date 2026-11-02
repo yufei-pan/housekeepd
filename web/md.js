@@ -157,15 +157,19 @@ function imageSrc(src, ctx) {
   return `/out/${ctx.runId}/${m[1]}`;
 }
 
-// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "}}" inside, level in any case. Another
-// level, or a marker that does not close on its line, stays as it is written.
-const SPAN = /\{\{([A-Za-z]+):([^\n\r]+?)\}\}/g;
-export const SPAN_LEVELS = ["ok", "note", "warn", "fail", "dim"];
+// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "}}" inside. The level is read as a status
+// level (any case, the synonyms, spaces around it) or dim. Another level, or a marker that does not close on its
+// line, stays as it is written.
+const SPAN = /\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}/g;
+
+export function spanLevel(word) {
+  return pyStrip(word).toLowerCase() === "dim" ? "dim" : parseLevel(word);
+}
 
 export function spans(h) {
   return h.replace(SPAN, (m, level, text) => {
-    const l = level.toLowerCase();
-    return SPAN_LEVELS.includes(l) ? `<span class="c-${l}">${text}</span>` : m;
+    const l = spanLevel(level);
+    return l ? `<span class="c-${l}">${text}</span>` : m;
   });
 }
 

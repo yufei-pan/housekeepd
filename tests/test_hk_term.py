@@ -376,6 +376,11 @@ def test_colour_spans_are_ansi_with_colour_and_plain_text_without():
     assert render_stream(md, 80, False) == "CPU 97% · 91 °C · ok · n · d · W\n"
 
 
+def test_span_levels_take_the_status_synonyms_and_spacing():
+    on = render_stream("{{warning:a}} {{ error :b}} {{info:c}} {{good:d}} {{ Dim:e}}", 80, True)
+    assert on == "\x1b[33ma\x1b[0m \x1b[31mb\x1b[0m \x1b[34mc\x1b[0m \x1b[32md\x1b[0m \x1b[2me\x1b[0m\n"
+
+
 def test_unknown_or_malformed_spans_and_code_spans_stay_literal():
     md = "{{pink:x}} {{warn:}} {{warn:open `{{ok:code}}` ``{{ok:two}}``"
     assert render_stream(md, 120, True) == md + "\n"

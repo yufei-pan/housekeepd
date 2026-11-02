@@ -11,7 +11,7 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, verdict_text
+from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
@@ -88,7 +88,8 @@ def _mark(text):
     the page (web/md.js reads code spans first)."""
     def spans(part):
         def one(m):
-            i = SPAN_LEVELS.index(m.group(1).lower()) if m.group(1).lower() in SPAN_LEVELS else None
+            level = span_level(m.group(1))
+            i = SPAN_LEVELS.index(level) if level else None
             return m.group(0) if i is None else chr(_MARK_OPEN + i) + m.group(2) + chr(_MARK_CLOSE + i)
         return SPAN.sub(one, part)
     if "{{" not in text:

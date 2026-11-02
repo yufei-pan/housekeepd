@@ -131,3 +131,5 @@ def test_strip_spans_is_the_plain_text_of_a_colour_span():
     assert strip_spans("BATT {{ok:54%}} · {{Fail:9 V}} over") == "BATT 54% · 9 V over"
     assert strip_spans("{{pink:x}} {{warn:}} {{warn:a\nb}}") == "{{pink:x}} {{warn:}} {{warn:a\nb}}"
     assert strip_spans("{{warn:a}}}") == "a}"
+    assert strip_spans("{{warning:a}} {{ error :b}} {{Info:c}} {{good:d}} {{DIM:e}} {{constructor:f}}") == \
+        "a b c d e {{constructor:f}}"    # the status levels' synonyms and spacing, and dim

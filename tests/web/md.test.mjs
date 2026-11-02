@@ -324,6 +324,12 @@ test("unknown, empty, unclosed and code spans stay literal; span text is escaped
   onlyOwnTags(x);
 });
 
+test("span levels take the status synonyms and spacing", () => {
+  const h = renderMarkdown("{{warning:a}} {{ error :b}} {{info:c}} {{good:d}} {{ Dim:e}} {{constructor:f}}", {});
+  for (const want of ['<span class="c-warn">a</span>', '<span class="c-fail">b</span>', '<span class="c-note">c</span>',
+    '<span class="c-ok">d</span>', '<span class="c-dim">e</span>', "{{constructor:f}}"]) assert.ok(h.includes(want), want);
+});
+
 test("findings never carry spans: a marker in a status line is text", () => {
   const h = renderMarkdown("```status\nwarn [k] {{warn:x}}\n```", {});
   assert.ok(h.includes("{{warn:x}}") && !h.includes("c-warn"));

@@ -258,7 +258,9 @@ def test_md_js_and_the_terminal_colour_the_same_spans():
              "{{pink:x}} {{warn:}} {{warn:open", "{{warn:a}}}", "{{warn:a}b}}", "{{{warn:x}}}", "{{warn:{{ok:x}}}}",
              "`{{ok:code}}` {{ok:out}}", "``{{ok:two}}`` `x", "` {{warn:unclosed code", "a ``` {{ok:y}} ``` b",
              "`a``b` {{ok:z}}", "{{warn:<b>&amp;</b>}}", "{{warn:a = b}}", "{ {warn:x} }", "{{ warn:x}}", "{{warn :x}}",
-             "{{fail:x}} {{fail:y}} {{nope:z}} {{dim:w}}", "{{warn:\u00b0C}} {{ok:\u2191 3}}"]
+             "{{fail:x}} {{fail:y}} {{nope:z}} {{dim:w}}", "{{warn:\u00b0C}} {{ok:\u2191 3}}",
+             "{{warning:a}} {{ error :b}} {{Info:c}} {{good:d}} {{ DIM :e}} {{crit:f}} {{bad:g}}",
+             "{{constructor:x}} {{__proto__:y}} {{toString:z}} {{\tok\t:t}} {{w arn:s}}"]
     r = subprocess.run([node, "--input-type=module", "-e", NODE_SPANS % (WEB / "md.js").as_uri()],
                        input=json.dumps(texts), capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr

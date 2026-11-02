@@ -11,7 +11,7 @@ other exit fails the run: the card goes grey and keeps its last good output and 
 
 Colour: color(level, text) marks a span of card text as {{level:text}} (level ok, note, warn, fail or dim). The page
 and the terminal colour it (green, blue, amber, red, muted); pushes and the digest show the bare text. Use it in md()
-text and table cells, on values at the limits the tool judges on, and leave normal values plain. Put untrusted text
+text and table cells: a value at its own finding's level, never above (no finding: amber at most); normal values plain. Put untrusted text
 through cell() first (cell() breaks up "{{" and "}}", so a process name can never open a span): color("warn",
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
 color() prints exactly what it printed before."""
@@ -29,16 +29,14 @@ _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "wa
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
 
 
-SPAN_LEVELS = ("ok", "note", "warn", "fail", "dim")    # the levels of a colour span (hkcore/blocks.py SPAN)
-_SPAN = re.compile(r"\{\{([A-Za-z]+):([^\n\r]+?)\}\}")
+_SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
 
 
 def color(level, text):
     """`text` as a colour span for the card: {{level:text}}. level: ok, note, warn, fail or dim (the status synonyms
     such as warning and error work too). The text is made one line and "}}" in it is broken up, so the span always
     closes where it should; empty text gives ""."""
-    w = str(level).strip().lower()
-    lv = w if w == "dim" else _LEVELS.get(w)
+    lv = _span_level(str(level))
     if lv is None:
         raise ValueError("unknown colour level %r (use ok, note, warn, fail or dim)" % (level,))
     t = _unbrace(_one_line(text))
@@ -47,9 +45,14 @@ def color(level, text):
     return "{{%s:%s}}" % (lv, t) if t else ""
 
 
-def strip_spans(text):
+def _span_level(word):
+    w = word.strip().lower()
+    return "dim" if w == "dim" else _LEVELS.get(w)
+
+
+def _strip_spans(text):
     """`text` with each colour span replaced by its text (a marker with an unknown level stays)."""
-    return _SPAN.sub(lambda m: m.group(2) if m.group(1).lower() in SPAN_LEVELS else m.group(0), str(text))
+    return _SPAN.sub(lambda m: m.group(2) if _span_level(m.group(1)) else m.group(0), str(text))
 
 
 def _unbrace(text):
@@ -100,7 +103,7 @@ class Report:
         if lv is None:
             raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
         k = _one_line(key).replace("]", ")") if key else ""
-        t = _one_line(strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
+        t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
         self._findings.append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):

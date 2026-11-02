@@ -282,20 +282,21 @@ def test_color_marks_a_span_and_takes_the_status_synonyms():
 def test_color_text_cannot_break_out_of_its_span():
     assert hktool.color("warn", "a}}b\nc") == "{{warn:a} }b c}}"
     assert hktool.color("warn", "x}") == "{{warn:x} }}"    # not "x}}}", which would close one brace early
-    assert hktool.strip_spans(hktool.color("warn", "x}")) == "x} "
+    assert strip_spans(hktool.color("warn", "x}")) == "x} "
 
 
 def test_cell_neutralises_braces_so_a_name_cannot_forge_a_span():
     assert cell("{{fail:planted}}") == "{ {fail:planted} }"
     assert cell("a{{{b}}}c") == "a{ { {b} } }c"
-    assert hktool.strip_spans(cell("{{fail:planted}}")) == cell("{{fail:planted}}")
+    assert strip_spans(cell("{{fail:planted}}")) == cell("{{fail:planted}}")
     assert hktool.color("warn", cell("{{ok:x}}")) == "{{warn:{ {ok:x} } }}"
     assert strip_spans(hktool.color("warn", cell("{{ok:x}}"))) == "{ {ok:x} } "    # hkcore's own reading
 
 
-def test_strip_spans_keeps_the_text_and_leaves_unknown_levels():
-    assert hktool.strip_spans("a {{warn:b c}} {{OK:d}} {{pink:e}} {{warn:}} {{warn:f") == \
-        "a b c d {{pink:e}} {{warn:}} {{warn:f"
+def test_only_color_is_public_and_status_reads_spans_as_hkcore_does():
+    assert not hasattr(hktool, "strip_spans") and not hasattr(hktool, "SPAN_LEVELS")
+    text = "a {{warn:b c}} {{OK:d}} {{ warning :w}} {{Error:e}} {{pink:e}} {{warn:}} {{warn:f"
+    assert hktool._strip_spans(text) == strip_spans(text) == "a b c d w e {{pink:e}} {{warn:}} {{warn:f"
 
 
 def test_status_lines_never_carry_spans():
