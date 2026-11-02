@@ -768,6 +768,20 @@ def test_a_refused_msr_in_main_leaves_the_field_out(tmp_path, monkeypatch):
     assert all("frps.service" in l for l in parse_output(text)["status"][0].splitlines())
 
 
+def test_core_watts_need_the_package_watts(tmp_path, monkeypatch):    # M7
+    root, registers = msr_root(tmp_path, monkeypatch)    # MSRs answer (a guest with ignore_msrs) but no RAPL here
+
+    def advance():
+        registers[(0, CORE_MSR)] = registers[(2, CORE_MSR)] = 20 * 65536
+    monkeypatch.setattr(host, "time", FakeTime(advance))
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=2, out=out)
+    text = out.getvalue()
+    assert "cpu_core_w" not in text and "cpu_w" not in text and " W" not in text.split("\n")[1]
+    assert "Power, cores" not in text
+
+
 def test_main_samples_before_it_runs_any_command(tmp_path, monkeypatch):
     root = build_root(tmp_path)
     monkeypatch.setenv("HK_HOST", "hub")

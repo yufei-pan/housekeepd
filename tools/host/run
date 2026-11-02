@@ -947,9 +947,11 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     net_rx, net_tx = net_totals(ifaces, root) if dt > 0 else (None, None)
     meminfo = read_meminfo(root)
     mem_pct, mem_total, mem_avail, swap_used = mem_stats(meminfo)
+    cpu_w = rapl_watts(r1, r2, dt)
     d = {
         "purpose": entry["purpose"], "cpu_pct": cpu_pct(c1, c2), "mhz": read_cpu_mhz(root), "cpu_temp": sens["cpu_temp"],
-        "cpu_w": rapl_watts(r1, r2, dt), "core_w": core_watts(e1, e2, dt, unit),
+        # the cores' share is shown and kept only beside the package's watts (a guest that fakes MSRs reads 0)
+        "cpu_w": cpu_w, "core_w": core_watts(e1, e2, dt, unit) if cpu_w is not None else None,
         "mem_pct": mem_pct, "mem_total": mem_total, "swap_used": swap_used,
         "dimm_temp": sens["dimm_temp"], "dimm_temps": sens["dimm_temps"], "ccd_temps": sens["ccd_temps"],
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
