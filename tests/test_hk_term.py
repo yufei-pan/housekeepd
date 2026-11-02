@@ -4,7 +4,7 @@ import unicodedata
 
 import pytest
 
-from hkcore.term import render_dashboard, render_stream, safe, sparkline
+from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOW = 1_800_000_000.0
@@ -149,7 +149,7 @@ def test_dashboard_layout_columns_and_head():
     order = [wide.index(l) for l in ("● hub: smbd.service failed", "● gpu1: daily update failed",
                                      "● hub: reboot pending")]
     assert order == sorted(order)    # as the daemon sorted them: fail, warn, then the notes
-    assert wide[1] == "" and wide[order[2] - 1] == ""    # a blank line between the groups
+    assert wide[1] == "● hub: smbd.service failed" and "" not in wide[:order[2] + 1]    # no blank lines in the head
     assert any(l.count("╭") == 2 for l in wide) and not any(l.count("╭") > 2 for l in wide)
     narrow = render_dashboard(st, 60, False, host=None, hide=set()).splitlines()
     assert not any(l.count("╭") > 1 for l in narrow)
@@ -160,17 +160,74 @@ def test_dashboard_layout_columns_and_head():
     assert "● pack fine" in text and "2m ago" in text    # single section: the age sits in the header
 
 
-def test_dashboard_wide_rows_are_aligned_boxes():
+def _columns(lines, box_w, columns):
+    """Each column's lines of a packed dashboard (the boxes part)."""
+    first = next(i for i, l in enumerate(lines) if "╭" in l)
+    return [[l[c * (box_w + 1):c * (box_w + 1) + box_w] for l in lines[first:]] for c in range(columns)]
+
+
+def test_dashboard_packs_boxes_into_columns_without_gaps():
     lines = render_dashboard(host_status(), 120, False, host=None, hide=set()).splitlines()
-    tops = [i for i, l in enumerate(lines) if l.startswith("╭")]
-    for i in tops:
-        j = next(k for k in range(i, len(lines)) if lines[k].startswith("╰") or "╰" in lines[k])
-        assert vwidth(lines[i]) == vwidth(lines[j])
-    # the two boxes of a row have the same height: every line between top and bottom has both sides
-    for i in tops:
-        j = next(k for k in range(i, len(lines)) if "╰" in lines[k])
-        assert lines[j].count("╰") == lines[i].count("╭")
-        assert all(lines[k].count("│") == 2 * lines[i].count("╭") for k in range(i + 1, j))
+    cols = _columns(lines, 59, 2)
+    for col in cols:
+        filled = [l for l in col if l.strip()]
+        assert col[:len(filled)] == filled    # a column is boxes one under another, its blank space only at the end
+        tops = [i for i, l in enumerate(filled) if l.startswith("╭")]
+        ends = [i for i, l in enumerate(filled) if l.startswith("╰")]
+        assert len(tops) == len(ends) and tops[0] == 0 and all(e + 1 == t for e, t in zip(ends, tops[1:]))
+        assert all(vwidth(l) == 59 for l in filled)
+    heights = [sum(1 for l in col if l.strip()) for col in cols]
+    tallest = max(e - t + 1 for col in cols for t, e in zip([i for i, l in enumerate(col) if l.startswith("╭")],
+                                                             [i for i, l in enumerate(col) if l.startswith("╰")]))
+    assert abs(heights[0] - heights[1]) <= tallest    # packed: a column runs ahead by one box at most
+    assert "Power" in cols[0][0] and "GPUs and models" in cols[1][0]    # in order: left to right, then the shortest
+
+
+def test_three_columns_from_150_and_one_under_100():
+    from hkcore.term import columns_for, pack
+    assert [columns_for(w) for w in (99, 100, 149, 150, 200)] == [1, 2, 2, 3, 3]
+    assert pack([10, 3, 3, 3, 3, 3], 2) == [0, 1, 1, 1, 1, 0] and pack([4, 4, 4, 1], 3) == [0, 1, 2, 0]
+    wide = render_dashboard(host_status(), 160, False, host=None, hide=set()).splitlines()
+    assert max(l.count("╭") for l in wide) == 3 and all(vwidth(l) <= 160 for l in wide)
+
+
+def test_no_blank_lines_inside_boxes():
+    st = host_status()
+    st["cards"][0]["sections"][0]["markdown"] = "a\n\n\nb\n\n| x |\n|---|\n| y |\n\n```status\nok fine\n```\n"
+    for width in (80, 120, 160):
+        lines = render_dashboard(st, width, False, host=None, hide=set()).splitlines()
+        assert not any(re.search(r"│\s+│", l) and not re.sub(r"[│ ]", "", l.split("│")[1]) for l in lines if "│" in l)
+
+
+def test_the_head_is_one_line_per_finding_and_the_notes_are_packed():
+    st = host_status()
+    many = [{"tool": "security", "host": "hub", "key": "w%d" % i, "level": "warn", "since": NOW,
+             "text": "service %d listens on 0.0.0.0 port %d/tcp, not on the expected list " % (i, 1000 + i) + "x" * 40,
+             "actions": []} for i in range(11)]
+    notes = [{"tool": "updates", "host": "h%d" % i, "key": "n%d" % i, "level": "note", "since": NOW,
+              "text": "reboot pending", "actions": []} for i in range(5)]
+    st.update(findings=many + notes, verdict={"text": "11 things need you · 5 notes", "need_you": 11, "notes": 5})
+    lines = render_dashboard(st, 80, False, host=None, hide=set()).splitlines()
+    head = lines[:lines.index("")]
+    assert head[9] == "+3 more (hk status)" and all(vwidth(l) <= 80 for l in head) and head[1].endswith("…")
+    assert head[10:] == ["● h0: reboot pending · h1: reboot pending · h2: reboot pending",
+                         "● h3: reboot pending · h4: reboot pending"]    # whole notes, as few lines as they fit
+    on = render_dashboard(st, 80, True, host=None, hide=set())
+    note_line = next(l for l in on.splitlines() if "h0: reboot pending" in l)
+    assert note_line.startswith("\x1b[2;34m●\x1b[0m\x1b[2m")    # a blue dot, the notes dim
+    full = render_status(st, 80, False)    # hk status still lists every finding whole
+    assert full.count("● hub: service") == 11 and "+3 more" not in full
+
+
+def test_a_wide_table_gives_way_from_its_last_column():
+    from hkcore.term import fit_columns
+    assert fit_columns([4, 8, 10, 5, 45], 80) == [4, 8, 10, 5, 45]
+    assert fit_columns([4, 8, 10, 5, 45], 55) == [4, 8, 10, 5, 20]
+    assert fit_columns([4, 8, 10, 5, 45], 30) == [4, 8, 10]    # Detail, then Age, are dropped
+    assert fit_columns([40, 3], 20) == [20]
+    md = "| | Volts | Charge | Age | Detail |\n|---|---|---|---|---|\n| BATT | 52.40 V | 54% | 24 s | " + "x" * 50 + " |"
+    rows = [t for t, _ in stream_lines(md, 40, wrap_to=40)]
+    assert all(vwidth(r) <= 40 for r in rows) and rows[1].startswith("BATT  52.40 V  54%     24 s") and rows[1].endswith("…")
 
 
 def test_dashboard_host_filter_and_hide():
@@ -200,7 +257,7 @@ def test_dashboard_colour_rules():
     off = render_dashboard(st, 100, False, host=None, hide=set())
     on = render_dashboard(st, 100, True, host=None, hide=set())
     assert "\x1b" not in off and plain(on) == off
-    assert "\x1b[31m" in on and "\x1b[33m" in on and "\x1b[34m" in on    # red, amber, blue (notes)
+    assert "\x1b[31m" in on and "\x1b[33m" in on and "\x1b[2;34m●" in on    # red, amber, a blue dot (notes)
 
 
 def test_dashboard_defuses_escapes_from_tools_and_hosts():

@@ -21,6 +21,7 @@ SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20
 TWO_COLUMNS = 100    # columns from which the cards go side by side
+THREE_COLUMNS = 150    # and three across
 MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
@@ -298,10 +299,11 @@ def _chart(out, spec, width, history, wrap_to):
         _emit(out, line, None, wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap"):
     """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
-    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Blank lines
-    around markdown are dropped, or kept with `keep_blank`."""
+    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Findings are
+    wrapped too, or with findings="clip" cut to one line each (the dashboard). Blank lines around markdown are
+    dropped, or kept with `keep_blank`."""
     out = []
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -325,7 +327,7 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
-                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, indent="  ")
+                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent="  ")
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "log":
@@ -413,8 +415,34 @@ def _age(seconds):
     return "%dd ago" % (s // 86400)
 
 
-def _head(status, host, width):
-    """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines."""
+NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
+
+
+def _finding_text(f):
+    return "● " + (f["host"] + ": " if f.get("host") else "") + f["text"]
+
+
+def _note_lines(notes, width):
+    """The notes packed onto as few lines as they fit (whole notes, ` · ` between them; one too long for a line is
+    clipped), each line led by a blue dot and dim, as (text, style)."""
+    dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
+    lines, cur = [], ""
+    for f in notes:
+        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
+        joined = cur + " · " + item if cur else item
+        if cur and vwidth(joined) + 2 > width:
+            lines.append(cur)
+            joined = item
+        cur = joined
+    if cur:
+        lines.append(cur)
+    return [(clip(dot + line, width), "dim") for line in lines]
+
+
+def _head(status, host, width, compact=False):
+    """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines. In full
+    (hk status) every finding is wrapped whole, a blank line between the groups. `compact` (the dashboard): one line
+    per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines."""
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -425,12 +453,20 @@ def _head(status, host, width):
     top = "red" if any(f["level"] == "fail" for f in need) else "yellow" if need else "blue" if notes else "green"
     lines = []
     _emit(lines, verdict, "bold " + top, width)
+    if compact:
+        for f in need[:NEED_SHOWN]:
+            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, "clip")
+            for a in f.get("actions") or []:
+                _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width, "clip")
+        if len(need) > NEED_SHOWN:
+            lines.append(("+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim"))
+        lines.extend(_note_lines(notes, width))
+        return lines
     for group in (need, notes):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, "● " + (f["host"] + ": " if f.get("host") else "") + f["text"], LEVEL_STYLE[f["level"]],
-                  width, indent="  ")
+            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, indent="  ")
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
                       indent="    ")
@@ -442,7 +478,7 @@ def render_status(status, width, color, *, host=None):
     return "".join(paint(t, s, color) + "\n" for t, s in _head(status, host, max(MIN_WIDTH, width)))
 
 
-def _box(title, dot, edge, right, body, width, color, height=0):
+def _box(title, dot, edge, right, body, width, color):
     """A card as lines of exactly `width` columns: ╭─ ● title ──── right ─╮, the body rows, ╰──╯."""
     title = clip(safe(title), max(1, width - 9))
     right = right if right and 7 + 2 + vwidth(title) + 2 + vwidth(right) <= width else ""
@@ -454,38 +490,50 @@ def _box(title, dot, edge, right, body, width, color, height=0):
     for text, style in body:
         text = clip(text, width - 4)
         rows.append(e("│") + " " + paint(text, style, color) + " " * (width - 4 - vwidth(text)) + " " + e("│"))
-    while len(rows) + 2 < height:
-        rows.append(e("│") + " " * (width - 2) + e("│"))
     return [top] + rows + [e("╰" + "─" * (width - 2) + "╯")]
 
 
 def _card_body(card, sections, inner, now, history):
-    """(body lines, header age) of a card: each section's grey reason and markdown; with several sections, a
-    line naming the host and the age of each."""
+    """(body lines, header age) of a card: each section's grey reason and markdown, without blank lines; with
+    several sections, a line naming the host and the age of each."""
     body = []
     many = len(sections) > 1
     for sec in sections:
         age = _age(now - sec["updated"]) if sec.get("updated") else None
         if many:
-            if body:
-                body.append(("", None))
             body.append((clip(safe("%s · %s" % (sec["host"], age or "no data")), inner), "bold"))
         if sec.get("grey"):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
             here = history and (lambda metric, spec, h=sec["host"]: history(metric, {"host": h, **spec}))
-            body.extend(stream_lines(sec["markdown"], inner, here, wrap_to=inner))
+            body.extend(line for line in stream_lines(sec["markdown"], inner, here, wrap_to=inner, findings="clip")
+                        if unmark(line[0]).strip())
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))
-    while body and not body[-1][0].strip():
-        body.pop()
     return body, (None if many else (age if sections else None))
 
 
+def columns_for(width):
+    """How many columns of cards fit `width`: one, two from TWO_COLUMNS, three from THREE_COLUMNS."""
+    return 3 if width >= THREE_COLUMNS else 2 if width >= TWO_COLUMNS else 1
+
+
+def pack(heights, columns):
+    """The column of each card, in order: each goes under the column that is shortest so far (the leftmost of a
+    tie), as the page packs its cards, so a tall card leaves no gap beside it."""
+    tops, out = [0] * columns, []
+    for h in heights:
+        c = tops.index(min(tops))
+        out.append(c)
+        tops[c] += h
+    return out
+
+
 def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None):
-    """The terminal view of the home page: the verdict, the findings, then the cards as boxes (two columns from
-    100 columns, one below). `host` (any spelling find_host takes) keeps only that host's findings and sections;
-    `hide` drops cards by id or tool name. LookupError for a host the status does not know."""
+    """The terminal view of the home page: the verdict, the findings (one line each), then the cards as boxes packed
+    into columns (two from 100 columns, three from 150, one below). `host` (any spelling find_host takes) keeps only
+    that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host the status does
+    not know."""
     width = max(MIN_WIDTH, width)
     name = None
     if host is not None:
@@ -494,9 +542,9 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
             raise LookupError("unknown host: %s" % host)
     hidden = {h.lower() for h in hide}
     now = status.get("generated") or time.time()
-    columns = 2 if width >= TWO_COLUMNS else 1
-    box_w = (width - 1) // 2 if columns == 2 else width
-    prepared = []
+    columns = columns_for(width)
+    box_w = (width - (columns - 1)) // columns
+    boxes = []
     for card in status.get("cards") or []:
         if card.get("id", "").lower() in hidden or card.get("tool", "").lower() in hidden:
             continue
@@ -506,14 +554,15 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         body, age = _card_body(card, sections, box_w - 4, now, history)
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
-        prepared.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
-    out = [paint(t, s, color) for t, s in _head(status, name, width)]
-    if prepared:
+        boxes.append(_box(card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body,
+                          box_w, color))
+    out = [paint(t, s, color) for t, s in _head(status, name, width, compact=True)]
+    if boxes:
         out.append("")
-    for i in range(0, len(prepared), columns):
-        row = prepared[i:i + columns]
-        height = max(len(c[4]) for c in row) + 2
-        boxes = [_box(t, d, e, a, b, box_w, color, height) for t, d, e, a, b in row]
-        for lines in zip(*boxes):
-            out.append(" ".join(lines))
+    stacks = [[] for _ in range(columns)]
+    for box, c in zip(boxes, pack([len(b) for b in boxes], columns)):
+        stacks[c].extend(box)
+    for i in range(max((len(st) for st in stacks), default=0)):
+        cells = [st[i] if i < len(st) else " " * box_w for st in stacks]
+        out.append(" ".join(cells).rstrip())
     return "\n".join(out) + "\n"
