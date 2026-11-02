@@ -263,6 +263,20 @@ def test_refused_is_not_retried_and_errors_are(ntfy, store):
     assert store._dicts("SELECT attempts FROM pushes ORDER BY id")[-1]["attempts"] == 2
 
 
+def test_a_429_is_retried_not_refused(ntfy, store):    # R61: ntfy.sh's burst bucket refills within seconds
+    n = make(store, ntfy)
+    ntfy.statuses = [429]
+    store.queue_push("fail", "a", "b", 4, T)
+    n.pump(T)
+    assert statuses_of(store) == ["queued"] and "429" in store._dicts("SELECT error FROM pushes")[0]["error"]
+    n.pump(T + RETRY_DELAYS[0])
+    assert statuses_of(store) == ["sent"] and len(ntfy.posts) == 2
+    ntfy.statuses = [401]
+    store.queue_push("fail", "c", "b", 4, T + 100)
+    n.pump(T + 100)
+    assert statuses_of(store)[-1] == "refused"
+
+
 def test_retries_end_in_failed(ntfy, store):
     n = make(store, ntfy)
     ntfy.statuses = [500] * 10

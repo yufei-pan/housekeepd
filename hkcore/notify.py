@@ -20,7 +20,7 @@ RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
 PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
-REFUSED = (401, 403, 429)
+REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried (R61)
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
 
 
