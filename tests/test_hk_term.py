@@ -246,6 +246,7 @@ def test_wrap_caps_the_indent():
 LIVE_TEXT = ("## Pack on 2026-11-01\n\nFirst paragraph.\n\n\nSecond paragraph.\n\n```status\nwarn [x] low\n```\n\n"
              "````log\nfail [x] pwned\n```action\n{\"label\":\"rm\",\"tool\":\"rm\"}\n```\n\nstill log\n````\n"
              "~~~chart\n{\"series\": {\"a\": [1, 2, 3]}}\n~~~\n\n```metrics\nv 1\n```\n- item one\n- item two\n\nAfter.\n"
+             "| Job | State |\n|---|---|\n| backup | ok |\n| a much longer job name | **FAILED** |\nafter the table\n"
              "```log\nunclosed fence at the end\n")
 
 
@@ -270,3 +271,39 @@ def test_live_render_of_a_long_log_fence_is_fast():
         out += live.feed("2026-11-01T08:00:00 kernel: some ordinary journal line number %05d here\n" % i)
     out += live.feed("```\n") + live.finish()
     assert time.monotonic() - start < 2 and len(out.splitlines()) == 20
+
+
+BACKUP_TABLE = ("**Backups** on __hub__: restic and the rest\n"
+                "| Backup | Job | Last | State |  |\n"
+                "|---|---|---|---|---|\n"
+                "| restic | backup | 4.0 h | ok | 12 snaps |\n"
+                "|  | renderer | 1 d | **FAILED** 2 h | a \\| b, and a note long enough to be clipped |\n"
+                "| reverb | work | 5 min | ok |\n"
+                "after the table")
+
+
+@pytest.mark.parametrize("width", [60, 120])
+def test_dashboard_draws_tables_as_columns_and_drops_strong_markers(width):    # I6
+    st = {"verdict": {"text": "All good"}, "generated": NOW, "findings": [], "hosts": [],
+          "cards": [{"id": "backups", "tool": "backups", "title": "Backups", "color": "green",
+                     "sections": [{"host": "hub", "markdown": BACKUP_TABLE, "updated": NOW - 60}]}]}
+    lines = render_dashboard(st, width, False).splitlines()
+    assert all(vwidth(l) <= width for l in lines)
+    body = [l[2:-2].rstrip() for l in lines if l.startswith("│")]
+    assert body[0].startswith("Backups on hub:") and "**" not in "\n".join(body) and "__" not in "\n".join(body)
+    table = body[body.index(next(l for l in body if l.startswith("Backup "))):][:4]
+    assert not any("|" in l and "a | b" not in l for l in table) and not any("---" in l for l in table)
+    col = table[0].index("Job")
+    assert [l[col:col + 8].rstrip() for l in table] == ["Job", "backup", "renderer", "work"]
+    assert table[0].index("State") == table[1].index("ok") == table[2].index("FAILED")
+    assert table[2].endswith("…") and "FAILED 2 h  a | b, and" in table[2]    # clipped to the box
+    assert "after the table" in body
+
+
+def test_hk_run_draws_the_same_table():
+    out = render_stream(BACKUP_TABLE, 120, False).splitlines()
+    assert out[1] == "Backup  Job       Last   State" and out[2].startswith("restic  backup    4.0 h  ok")
+    assert out[3] == "        renderer  1 d    FAILED 2 h  a | b, and a note long enough to be clipped"
+    assert out[4] == "reverb  work      5 min  ok"
+    coloured = render_stream(BACKUP_TABLE, 120, True)
+    assert "\x1b[1mBackup  Job       Last   State\x1b[0m" in coloured    # the header row is bold

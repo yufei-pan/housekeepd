@@ -24,6 +24,10 @@ MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
+# **strong** and __strong__ as the web page reads them (web/md.js emphasis): the markers go, the text stays.
+_STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(.+?)(?<=\S)__(?![A-Za-z0-9_])"))
+_LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 _BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
 _CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s]" % _BIDI)
 _CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s]" % _BIDI)    # all but \n and \t
@@ -145,6 +149,34 @@ def _emit(out, text, style, wrap_to, mode="wrap", indent=""):
         out.extend((line, style) for line in wrap(text, wrap_to, indent))
 
 
+def plain(text):
+    """Markdown prose without its **strong** / __strong__ markers."""
+    text = _STRONG[0].sub(r"\1", text)
+    return _STRONG[1].sub(r"\1\2", text)
+
+
+def _cells(line):
+    """A table row's cells, split as web/md.js splits them: on unescaped |, with \\| read as |."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return [plain(safe(c.strip().replace("\\|", "|"))) for c in re.split(r"(?<!\\)\|", s)]
+
+
+def _table(out, rows, wrap_to):
+    """Markdown table rows as aligned columns (the header bold, the |---| row dropped), clipped to wrap_to."""
+    head = len(rows) > 1 and "-" in rows[1] and bool(_TABLE_SEP.match(rows[1]))
+    grid = [_cells(r) for i, r in enumerate(rows) if not (head and i == 1)]
+    n = max(len(r) for r in grid)
+    grid = [r + [""] * (n - len(r)) for r in grid]
+    widths = [max(vwidth(r[i]) for r in grid) for i in range(n)]
+    for i, r in enumerate(grid):
+        line = "  ".join(c + " " * (widths[j] - vwidth(c)) for j, c in enumerate(r)).rstrip()
+        _emit(out, line, "bold" if head and i == 0 else None, wrap_to, "clip")
+
+
 def _numbers(values):
     return [x for x in values if isinstance(x, (int, float))] if isinstance(values, list) else None
 
@@ -185,15 +217,22 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
         if kind == "markdown":
-            for line in seg.body.split("\n"):
+            rows = []
+            for line in seg.body.split("\n") + [None]:
+                if line is not None and line.lstrip().startswith("|"):
+                    rows.append(line)
+                    continue
+                if rows:
+                    _table(out, rows, wrap_to)
+                    rows = []
+                if line is None:
+                    break
                 if _HEADING.match(line):
-                    _emit(out, line, "bold", wrap_to)
-                elif line.lstrip().startswith("|"):
-                    _emit(out, line, None, wrap_to, "clip")
+                    _emit(out, plain(line), "bold", wrap_to)
                 else:
                     m = _BULLET.match(line)
                     lead = len(line) - len(line.lstrip(" "))
-                    _emit(out, line, None, wrap_to, indent=" " * (m.end() if m else lead))
+                    _emit(out, plain(line), None, wrap_to, indent=" " * (m.end() if m else lead))
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
@@ -229,20 +268,38 @@ def render_stream(text, width, color, history=None):
     return "".join(paint(t, s, color) + "\n" for t, s in stream_lines(text, width, history, keep_blank=True))
 
 
+def _table_tail(text):
+    """Where the run of markdown table rows that ends `text` (whole lines) starts: a table is drawn once it is
+    whole, so its columns line up the same however the output arrived."""
+    starts = [0] + [m.end() for m in _LINE_END.finditer(text)]
+    if starts[-1] == len(text):
+        starts.pop()
+    cut = len(text)
+    for start in reversed(starts):
+        if not text[start:].lstrip().startswith("|"):
+            break
+        cut = start
+    return cut
+
+
 class LiveStream:
     """render_stream for output that arrives in pieces: `feed(piece)` returns what can be drawn now (whole lines
-    outside a fence), `finish()` the rest. The pieces together draw exactly what render_stream draws for the whole."""
+    outside a fence, and not a table that may still grow), `finish()` the rest. The pieces together draw exactly
+    what render_stream draws for the whole."""
 
     def __init__(self, width, color, history=None):
         self._args = (width, color, history)
         self._settler = Settler()
+        self._held = ""    # trailing table rows, drawn with the rest of their table
 
     def feed(self, piece):
-        done = self._settler.feed(piece)
+        done = self._held + self._settler.feed(piece)
+        cut = _table_tail(done)
+        done, self._held = done[:cut], done[cut:]
         return render_stream(done, *self._args[:2], history=self._args[2]) if done else ""
 
     def finish(self):
-        rest = self._settler.rest()
+        rest, self._held = self._held + self._settler.rest(), ""
         return render_stream(rest, *self._args[:2], history=self._args[2]) if rest else ""
 
 
