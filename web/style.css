@@ -229,11 +229,11 @@ button.action { border-color: var(--amber); font-weight: 500; }
   overflow-wrap: normal;
 }
 .md pre code { background: none; padding: 0; }
-/* Tables never break a word: cells keep their words whole and short cells stay on one line; only the last
-   column (notes) wraps, at spaces. A table wider than its card scrolls inside the card. */
+/* Tables keep words whole: short cells stay on one line; only the last column (notes) wraps, at spaces,
+   and a long unbroken path there may break. A table still wider than its card scrolls inside the card. */
 .table { overflow-x: auto; margin: 4px 0; }
 .table th, .table td { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
-.table td:last-child:not(:first-child) { white-space: normal; }
+.table td:last-child:not(:first-child) { white-space: normal; overflow-wrap: anywhere; }
 .md table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .md th, .md td { text-align: left; padding: 1px 10px 1px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .md thead th { color: var(--muted); font-weight: 600; }
