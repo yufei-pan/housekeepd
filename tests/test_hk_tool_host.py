@@ -843,6 +843,29 @@ def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, sil
         assert "fail [unit:frps.service]" in text
 
 
+@pytest.mark.parametrize("cmd, answer, want", [
+    (("nvme", "smart-log", "/dev/nvme0"), (124, "", ""), 3),    # timed out: a dying disk may be the cause
+    (("nvme", "smart-log", "/dev/nvme0"), (127, "", "nvme: not found"), 0),    # no nvme-cli: a complete answer
+    (("nvme", "smart-log", "/dev/nvme0"), (1, "", "ioctl failed"), 0),
+    (("smartctl",), (124, "", ""), 3),
+    (("smartctl",), (127, "", "smartctl: not found"), 0),
+    (("smartctl",), (4, '{"smartctl": {"exit_status": 4}}', ""), 0),    # an SSD without SMART
+])
+def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch, cmd, answer, want):    # R62
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    assert host.main(["--detail"], root=root, run=fake_run({**RUN_TABLE, cmd: answer}), interval=0, out=out) == want
+    if cmd[0] == "smartctl" and want == 3:
+        assert "| sda | timed out |" in out.getvalue()
+
+
+def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartctl's exit is a bit mask: 124 can be real
+    failing = json.dumps({"smart_status": {"passed": False}})
+    assert host.ssd_health(fake_run({("smartctl",): (124, failing, "")}), "sda") == "fail"
+    assert host.ssd_health(fake_run({("smartctl",): (124, "", "")}), "sda") == "timeout"
+
+
 def test_docker_not_answering_is_an_incomplete_run(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "web1")
     table = {("systemctl", "list-units"): (0, "", ""), ("systemctl", "show"): (0, "", "")}

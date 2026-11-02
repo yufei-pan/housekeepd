@@ -482,7 +482,8 @@ def slug(mount):
 
 
 def collect_nvme(root, run):
-    """[{"ctrl", "model", "temp", "smart"}] for each controller; smart is {} when it cannot be read."""
+    """[{"ctrl", "model", "temp", "smart", "timed_out"}] for each controller; smart is {} when it cannot be read, and
+    timed_out says the read timed out (an answer that may still come: the run is incomplete, R62)."""
     devs = []
     for ctrl in sorted(glob.glob(str(root / "sys/class/nvme/nvme*"))):
         name = os.path.basename(ctrl)
@@ -494,7 +495,8 @@ def collect_nvme(root, run):
             if raw is not None:
                 temp = raw / 1000.0
                 break
-        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?", "temp": temp, "smart": {}})
+        devs.append({"ctrl": name, "model": read_text(ctrl + "/model") or "?", "temp": temp, "smart": {},
+                     "timed_out": False})
 
     def smart(dev):
         rc, out, _ = run(["nvme", "smart-log", "/dev/" + dev["ctrl"], "-o", "json"], timeout=10)
@@ -502,12 +504,12 @@ def collect_nvme(root, run):
             data = json.loads(out) if rc == 0 and out.strip() else {}
         except ValueError:
             data = {}
-        return data if isinstance(data, dict) else {}
+        return rc, data if isinstance(data, dict) else {}
 
     if devs:
         with ThreadPoolExecutor(max_workers=min(8, len(devs))) as pool:
-            for dev, data in zip(devs, pool.map(smart, devs)):
-                dev["smart"] = data
+            for dev, (rc, data) in zip(devs, pool.map(smart, devs)):
+                dev["smart"], dev["timed_out"] = data, rc == 124
     return devs
 
 
@@ -527,7 +529,8 @@ def list_sd_disks(root):
 
 
 def ssd_health(run, dev):
-    """"ok", "fail", "standby" or None (cannot tell). Only for non-rotational disks."""
+    """"ok", "fail", "standby", "timeout" (the read timed out: the run is incomplete, R62) or None (cannot tell: no
+    smartctl, no SMART). Only for non-rotational disks."""
     rc, out, err = run(["smartctl", "-n", "standby", "-H", "-j", "/dev/" + dev], timeout=8)
     if rc == 127:
         return None
@@ -537,7 +540,9 @@ def ssd_health(run, dev):
         data = json.loads(out)
         passed = data["smart_status"]["passed"]
     except (ValueError, KeyError, TypeError):
-        return None
+        # 124 is run_cmd's timeout, but smartctl's own exit is a bit mask that can be 124 too (a failing disk),
+        # so a status that parsed above always wins
+        return "timeout" if rc == 124 else None
     if passed is False:
         return "fail"
     return "ok" if passed is True else None
@@ -872,7 +877,8 @@ def render_detail(report, d):
         report.md("### NVMe\n\n" + table(["Device", "Model", "Health", "Temp", "Wear", "Media errors", "Power-on hours",
                                           "Mount", "Used"], rows))
     if d["ssd"]:
-        rows = [(dev, {"ok": "ok", "fail": "FAILED", "standby": "standby"}.get(s, "unknown")) for dev, s in sorted(d["ssd"].items())]
+        rows = [(dev, {"ok": "ok", "fail": "FAILED", "standby": "standby", "timeout": "timed out"}.get(s, "unknown"))
+                for dev, s in sorted(d["ssd"].items())]
         report.md("### SATA/SAS SSD\n\n" + table(["Device", "Health"], rows))
     if d["hdds"]:
         report.md("HDDs: watched by smartd (%d, never queried here)" % len(d["hdds"]))
@@ -963,8 +969,10 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "failed": failed,    # None when systemctl did not answer
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
-    # a source that did not answer: the findings it would give are unknown, not gone (exit 3)
-    silent = failed is None or states is None or bool(d["docker_silent"])
+    # a source that did not answer: the findings it would give are unknown, not gone (exit 3); a SMART read that
+    # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not (R62)
+    silent = (failed is None or states is None or bool(d["docker_silent"])
+              or any(dev.get("timed_out") for dev in nvme_devs) or "timeout" in ssd.values())
 
     report = Report()
     render(report, d, detail)
