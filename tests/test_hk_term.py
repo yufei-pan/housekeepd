@@ -185,7 +185,7 @@ def test_dashboard_packs_boxes_into_columns_without_gaps():
 
 def test_three_columns_from_150_and_one_under_100():
     from hkcore.term import columns_for, pack
-    assert [columns_for(w) for w in (99, 100, 149, 150, 239, 240, 257)] == [1, 2, 2, 3, 3, 4, 4]
+    assert [columns_for(w) for w in (99, 100, 149, 150, 240, 257, 299, 300)] == [1, 2, 2, 3, 3, 3, 3, 4]
     assert pack([10, 3, 3, 3, 3, 3], 2) == [0, 1, 1, 1, 1, 0] and pack([4, 4, 4, 1], 3) == [0, 1, 2, 0]
     wide = render_dashboard(host_status(), 160, False, host=None, hide=set()).splitlines()
     assert max(l.count("╭") for l in wide) == 3 and all(vwidth(l) <= 160 for l in wide)
@@ -219,21 +219,63 @@ def test_the_head_is_one_line_per_finding_and_the_notes_are_packed():
     assert full.count("● hub: service") == 11 and "+3 more" not in full
 
 
-def test_a_wide_table_wraps_its_last_column_then_drops_the_ones_before_it():
+def test_a_wide_table_wraps_its_last_column_then_lets_it_go():
     from hkcore.term import fit_columns
     assert fit_columns([4, 8, 10, 5, 45], 80) == [(0, 4), (1, 8), (2, 10), (3, 5), (4, 45)]
-    assert fit_columns([4, 8, 10, 5, 45], 55) == [(0, 4), (1, 8), (2, 10), (3, 5), (4, 20)]    # the notes wrap
-    assert fit_columns([4, 8, 10, 5, 45], 44) == [(0, 4), (1, 8), (2, 10), (4, 16)]    # Age goes before Detail
-    assert fit_columns([4, 8, 10, 5, 45], 40) == [(0, 4), (1, 8), (4, 24)]
-    assert fit_columns([4, 8, 10, 5, 45], 22) == [(0, 4), (4, 16)]
-    assert fit_columns([40, 3], 20) == [(0, 15), (1, 3)] and fit_columns([5], 3) == [(0, 3)]
+    assert fit_columns([4, 8, 10, 5, 45], 55) == [(0, 4), (1, 8), (2, 10), (3, 5), (4, 20)]    # the last wraps
+    assert fit_columns([4, 8, 10, 5, 45], 44) == [(0, 4), (1, 8), (2, 10), (3, 5)]    # then goes, before the Age
+    assert fit_columns([4, 8, 10, 5, 45], 30) == [(0, 4), (1, 8), (2, 10)]
+    assert fit_columns([4, 8, 10, 5, 45], 20) == [(0, 4), (1, 8)]
+    assert fit_columns([40, 3], 20) == [(0, 20)] and fit_columns([5], 3) == [(0, 3)]    # a first column alone wraps
     md = ("| | Volts | Charge | Age | Detail |\n|---|---|---|---|---|\n"
           "| BATT | 52.40 V | 54% | 24 s | {{warn:+4.4 V over cutoff}} · charger off |")
     rows = [unmark(t) for t, _ in stream_lines(md, 44, wrap_to=44)]
-    assert rows == ["      Volts     Charge  Detail", "BATT  52.40 V  54%     +4.4 V over cutoff",
-                    "                        · charger off"]    # Age gave way; Detail wraps, nothing clipped
-    rows = [unmark(t) for t, _ in stream_lines(md, 36, wrap_to=36)]
-    assert rows == ["      Volts     Detail", "BATT  52.40 V  +4.4 V over cutoff", "                · charger off"]
+    assert rows == ["      Volts     Charge  Age   Detail", "BATT  52.40 V  54%     24 s  +4.4 V over",
+                    "                              cutoff ·", "                              charger off"]
+    assert [unmark(t) for t, _ in stream_lines(md, 36, wrap_to=36)] == ["      Volts     Charge  Age",
+                                                                       "BATT  52.40 V  54%     24 s"]
+
+
+def test_backups_keeps_its_state_before_its_notes():
+    md = ("| Backup | Job | Last | State |  |\n|---|---|---|---|---|\n"
+          "| restic | backup | 47 min | {{fail:FAILED 1.0 h}} | {{fail:repo could not read the snapshots folder "
+          "/srv/storage/backup/restic/snapshots: input/output error while listing the index}} |\n"
+          "| reverb | work | 5 min | {{fail:vault not mounted}} |  |\n| | docker_volumes | 1.0 h | {{ok:ok}} |  |")
+    for width in (45, 55, 75):
+        rows = [unmark(t) for t, _ in stream_lines(md, width, wrap_to=width)]
+        text = "\n".join(rows)
+        assert "FAILED" in text and "1.0 h" in text and "vault not" in text and "mounted" in text, width
+        assert all(vwidth(r) <= width for r in rows)
+    rows = [unmark(t) for t, _ in stream_lines(md, 75, wrap_to=75)]
+    assert "input/output error" in "\n".join(rows) and rows[1].startswith("restic  backup")    # the note wraps
+
+
+def test_a_span_wrapped_over_many_lines_keeps_its_colour_on_each():
+    from hkcore.term import paint
+    md = "| a | {{fail:repo could not read the snapshots folder at all today}} |"
+    lines = [paint(t, s, True) for t, s in stream_lines(md, 80, wrap_to=20)]
+    assert len(lines) >= 4 and all("\x1b[31m" in l and l.endswith("\x1b[0m") for l in lines)
+    prose = [paint(t, s, True) for t, s in stream_lines("x {{warn:" + "word " * 12 + "}} y", 80, wrap_to=12)]
+    assert len(prose) >= 4 and all("\x1b[33m" in l for l in prose)
+
+
+def test_wrap_breaks_only_at_plain_spaces():
+    from hkcore.term import wrap
+    assert wrap("47\u00a0°C 47\u00a0°C 47\u00a0°C", 8) == ["47\u00a0°C", "47\u00a0°C", "47\u00a0°C"]
+    assert wrap("a  b", 10) == ["a b"]
+
+
+def test_an_emoji_and_its_vs16_are_never_parted_and_nothing_is_lost():
+    from hkcore.term import clip, wrap, vwidth as columns
+    pair = "\u26a0\ufe0f"
+    for width in (1, 2, 3):
+        lines = wrap(pair * 3 + "ab", width)
+        assert "".join(lines) == pair * 3 + "ab" and not any(l.startswith("\ufe0f") for l in lines)
+    assert wrap("a\ufe0fb", 1) == ["a\ufe0f", "b"]    # a letter with a VS16 is kept, not dropped
+    assert clip(pair * 2, 3) == pair + "…" and clip(pair * 2, 2) == "…"
+    assert columns("\ufdd2\u26a0\ufde2\ufe0f") == 2    # a colour mark between the emoji and its VS16 changes nothing
+    from hkcore.term import _mark, safe
+    assert columns(_mark(safe("{{warn:\u26a0}}\ufe0f"))) == 2
 
 
 def test_dashboard_host_filter_and_hide():
@@ -414,7 +456,7 @@ def test_a_coloured_table_cell_is_measured_without_its_marks_and_clipped_closed(
     assert plain(out).split("\n")[1] == "fine  a long warning text  x"
     from hkcore.term import paint, stream_lines
     rows = [paint(t, s, True) for t, s in stream_lines("| {{warn:a long warning text}} | x |", 80, wrap_to=12)]
-    assert rows == ["\x1b[33ma long w…\x1b[0m  x"]    # a clipped cell's span is closed before the next cell
+    assert rows == ["\x1b[33ma long\x1b[0m", "\x1b[33mwarning text\x1b[0m"]    # alone, the first column wraps
 
 
 def test_findings_never_carry_spans():
@@ -446,6 +488,20 @@ def test_an_emoji_with_vs16_takes_two_columns():
 
 
 @pytest.mark.parametrize("width", [240, 257])
-def test_four_columns_at_the_users_width(width):
-    lines = render_dashboard(host_status(), width, False).splitlines()
-    assert max(l.count("╭") for l in lines) == 4 and all(vwidth(l) <= width for l in lines)
+def test_three_wide_columns_at_the_users_width_keep_every_power_and_backups_column(width):
+    st = host_status()
+    power = ("| | Volts | Charge/load | Age | Detail |\n|---|---|---|---|---|\n"
+             "| BATT | 52.25 V | 52% | 42 s | +4.2 V over cutoff · charger off |\n"
+             "| INV | 13.0 V | 261 W (9%) | 2 min | 45 °C · Δ0.09 V · 1.8 W cable |")
+    backups = ("| Backup | Job | Last | State |  |\n|---|---|---|---|---|\n"
+               "| restic | backup | 47 min | {{fail:FAILED 1.0 h}} | {{fail:repo could not read the snapshots folder "
+               "/srv/storage/backup/restic/snapshots: input/output error while listing the index}} |\n"
+               "| reverb | docker_volumes | 5 min | {{fail:vault not mounted}} |  |")
+    st["cards"][0]["sections"][0]["markdown"] = power
+    st["cards"][3]["sections"][0]["markdown"] = backups
+    lines = render_dashboard(st, width, False).splitlines()
+    assert max(l.count("╭") for l in lines) == 3 and all(vwidth(l) <= width for l in lines)
+    text = "\n".join(lines)
+    for word in ("Charge/load", "Age", "Detail", "+4.2 V over cutoff", "1.8 W cable", "State", "FAILED 1.0 h",
+                 "vault not mounted", "input/output error"):
+        assert word in text, word

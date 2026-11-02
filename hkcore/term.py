@@ -22,7 +22,9 @@ CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red",
 LOG_TAIL = 20
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
-FOUR_COLUMNS = 240    # and four (the user's zellij is 257 wide): boxes of 59, where Power and Backups keep every column
+# and four only where a box (74, inner 70) holds every column of Power (36 + its Detail wrapped) and Backups (51 with
+# "vault not mounted", + its notes wrapped): at the user's 240 to 257 (zellij is 257 wide) that is three wide boxes
+FOUR_COLUMNS = 300
 MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
@@ -113,75 +115,103 @@ def unmark(text):
 
 # -- widths -----------------------------------------------------------------------------------------
 
-def _cw(ch, prev=""):
-    """Columns of `ch` after `prev`. VS16 (U+FE0F) turns a one-column base such as ⚠ into a two-column emoji, as
-    terminals draw it, so it adds the second column."""
-    if ch == "\ufe0f":
-        return 1 if prev and _cw(prev) == 1 else 0
-    if "\ufdd0" <= ch <= "\ufdef":    # a colour mark
+_VS16 = "\ufe0f"
+
+
+def _cw(ch):
+    """Columns of one character on its own (a colour mark, a combining or format character: none)."""
+    if "\ufdd0" <= ch <= "\ufdef" or ch == _VS16:
         return 0
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
+def _clusters(text):
+    """(piece, columns) of `text`, cut where a terminal may cut: VS16 and colour marks stay with the character
+    before them. VS16 turns a one-column base such as ⚠ into a two-column emoji, as terminals draw it; a colour
+    mark between the base and its VS16 changes nothing."""
+    out = []
+    for c in text:
+        if out and (c == _VS16 or "\ufdd0" <= c <= "\ufdef"):
+            piece, w, base = out[-1]
+            if c == _VS16 and base is not None and _VS16 not in piece and _cw(base) == 1:
+                w += 1
+            out[-1] = (piece + c, w, base)
+        else:
+            mark = "\ufdd0" <= c <= "\ufdef"
+            out.append((c, _cw(c), None if mark or c == _VS16 else c))
+    return [(piece, w) for piece, w, _ in out]
+
+
 def vwidth(text):
     """Columns `text` takes on a terminal (plain text: no escape sequences)."""
-    total, prev = 0, ""
-    for c in text:
-        total += _cw(c, prev)
-        prev = c
-    return total
+    return sum(w for _, w in _clusters(text))
+
+
+def _close_open(text):
+    """The close mark of the colour span left open at the end of `text`, or "" (its level then, or None)."""
+    marks = _MARKS.findall(text)
+    if marks and ord(marks[-1]) < _MARK_CLOSE:
+        return chr(ord(marks[-1]) - _MARK_OPEN + _MARK_CLOSE), ord(marks[-1]) - _MARK_OPEN
+    return "", None
 
 
 def clip(text, width):
-    """`text` cut to `width` columns, with … where it was cut (a colour span cut open is closed after the …)."""
+    """`text` cut to `width` columns, with … where it was cut (a colour span cut open is closed after the …). An
+    emoji and its VS16 go together or not at all."""
     if vwidth(text) <= width:
         return text
-    out, n, prev = "", 0, ""
-    for c in text:
-        w = _cw(c, prev)
+    out, n = "", 0
+    for piece, w in _clusters(text):
         if n + w > width - 1:
-            if c == "\ufe0f" and out:    # an emoji and its VS16 stay together
-                out = out[:-1]
             break
-        out, n, prev = out + c, n + w, c
-    marks = _MARKS.findall(out)
-    tail = chr(ord(marks[-1]) - _MARK_OPEN + _MARK_CLOSE) if marks and ord(marks[-1]) < _MARK_CLOSE else ""
-    return out + "…" + tail
+        out, n = out + piece, n + w
+    return out + "…" + _close_open(out)[0]
+
+
+def _split_word(word, room):
+    """The head of `word` that fits `room` columns (at least one piece: an emoji and its VS16 are never parted,
+    and no character is lost), and the rest."""
+    take, n = "", 0
+    for piece, w in _clusters(word):
+        if take and n + w > room:
+            break
+        take, n = take + piece, n + w
+    return take, word[len(take):]
 
 
 def wrap(text, width, indent=""):
-    """`text` as lines of at most `width` columns (words kept whole when they fit); the lead of the first line is
-    kept and the following lines start with `indent`."""
+    """`text` as lines of at most `width` columns (words kept whole when they fit; only a plain space breaks a line,
+    so a no-break space keeps a number with its unit); the lead of the first line is kept and the following lines
+    start with `indent`. A colour span that runs over a line break is closed at the end of each line and opened
+    again at the start of the next."""
     cap = max(0, width // 2)    # an indent never takes more than half a line
     indent = indent[:cap]
     prefix = text[:len(text) - len(text.lstrip(" "))][:cap]
     cur, lines = "", []
-    for word in text.split():
+    for word in (w for w in text.split(" ") if w):
         while word:
             room = width - vwidth(prefix) - vwidth(cur) - (1 if cur else 0)
             if vwidth(word) <= room:
                 cur += (" " if cur else "") + word
                 break
             if cur:
-                lines.append(prefix + cur)
+                lines.append((prefix, cur))
                 prefix, cur = indent, ""
                 continue
-            take, n, prev = "", 0, ""
-            for c in word:    # a word longer than a whole line is cut
-                w = _cw(c, prev)
-                if n + w > max(1, width - vwidth(prefix)):
-                    if c == "\ufe0f" and len(take) > 1:    # an emoji and its VS16 stay together
-                        take = take[:-1]
-                    break
-                take, n, prev = take + c, n + w, c
-            take = take or word[:2 if word[1:2] == "\ufe0f" else 1]
-            lines.append(prefix + take)
-            prefix, word = indent, word[len(take):]
+            take, word = _split_word(word, max(1, width - vwidth(prefix)))    # a word longer than a line is cut
+            lines.append((prefix, take))
+            prefix = indent
     if cur or not lines:
-        lines.append(prefix + cur)
-    return lines
+        lines.append((prefix, cur))
+    out, carry = [], None
+    for lead, body in lines:
+        if carry is not None:
+            body = chr(_MARK_OPEN + carry) + body
+        close, carry = _close_open(body)
+        out.append(lead + body + close)
+    return out
 
 
 # -- sparkline --------------------------------------------------------------------------------------
@@ -247,36 +277,31 @@ def _cells(line):
     return [_mark(plain(safe(c.strip().replace("\\|", "|")))) for c in re.split(r"(?<!\\)\|", s)]
 
 
-LAST_MIN = 16    # the last column (the notes) wraps, as on the page, down to this many columns
+LAST_MIN = 12    # the last column wraps, as on the page, down to this many columns ("vault not mounted" in two)
 
 
 def fit_columns(widths, room, gap=2):
-    """[(column index, width)] of a table that fits `room`. The last column is the notes column: it wraps (as on the
-    page) down to LAST_MIN; past that the columns before it give way from the right (the Age before the Detail), the
-    first one last; a first and last column that still do not fit are cut. Every width given fits as it is."""
+    """[(column index, width)] of a table that fits `room`: the last column wraps down to LAST_MIN; if that is not
+    enough it goes, and the column before it becomes the one that wraps, and so on (Backups loses its notes before
+    its State, Power its Detail before its Age). A first column alone wraps to the room. Every width given fits as
+    it is."""
     cols = list(enumerate(widths))
-
-    def total():
-        return sum(w for _, w in cols) + gap * (len(cols) - 1)
-
-    if total() <= room:
-        return cols
-    i_last, w_last = cols[-1]
-    floor = min(w_last, LAST_MIN)
-    while len(cols) > 2 and total() - cols[-1][1] + floor > room:
-        cols.pop(-2)    # the column just before the notes
-    cols[-1] = (i_last, max(floor, room - (total() - cols[-1][1])))
-    if total() > room and len(cols) > 1:    # a first and a last column wider than the room: the first is cut
-        cols[0] = (cols[0][0], max(1, cols[0][1] - (total() - room)))
-    if total() > room:    # and then the notes too
-        cols[-1] = (i_last, max(1, cols[-1][1] - (total() - room)))
-    return cols
+    while True:
+        rest = sum(w for _, w in cols[:-1]) + gap * (len(cols) - 1)
+        i, w = cols[-1]
+        if rest + w <= room:
+            return cols
+        if len(cols) == 1:
+            return [(i, max(1, room))]
+        if room - rest >= min(w, LAST_MIN):
+            cols[-1] = (i, room - rest)
+            return cols
+        cols.pop()
 
 
 def _table(out, rows, wrap_to):
     """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
-    column (the notes) wraps onto more lines and then the columns before it give way (fit_columns); other cells are
-    clipped with …."""
+    column wraps onto more lines, then goes and the one before it wraps (fit_columns)."""
     head = len(rows) > 1 and "-" in rows[1] and bool(_TABLE_SEP.match(rows[1]))
     grid = [_cells(r) for i, r in enumerate(rows) if not (head and i == 1)]
     n = max(len(r) for r in grid)
@@ -565,9 +590,9 @@ def pack(heights, columns):
 
 def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None):
     """The terminal view of the home page: the verdict, the findings (one line each), then the cards as boxes packed
-    into columns (two from 100 columns, three from 150, four from 240, one below). `host` (any spelling find_host takes) keeps only
-    that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host the status does
-    not know."""
+    into columns (two from 100 columns, three from 150, four from 300, one below). `host` (any spelling find_host
+    takes) keeps only that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host
+    the status does not know."""
     width = max(MIN_WIDTH, width)
     name = None
     if host is not None:
