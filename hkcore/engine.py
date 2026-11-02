@@ -379,33 +379,43 @@ class Engine:
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if level == "fail" and not pushed and (seen >= DEBOUNCE_RUNS or not debounce):
-            if self._push("fail", tool, host, text, since):
-                self.store.set_pushed(fid, 1)
+            push_id = self._push("fail", tool, host, text, since)
+            if push_id:
+                self.store.set_pushed(fid, 1, None if push_id is True else push_id)
         elif level != "fail" and pushed:
-            if self._push("resolved", tool, host, text, since):
+            if self._resolve(prev, tool, host, text, since):
                 self.store.set_pushed(fid, 0)
 
     def _close(self, row, now):
         """Closes the finding, after its "Resolved" push when it was pushed. A push that cannot be queued
         leaves it open, so the next run tries again. True when it closed."""
-        if row["pushed"] and not self._push("resolved", row["tool"], row["host"], row["text"], row["first_seen"]):
+        if row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"], row["first_seen"]):
             return False
         self.store.close_finding(row["id"], now)
         return True
 
+    def _resolve(self, row, tool, host, text, since):
+        """A pushed fail has cleared. "Resolved" follows only a fail push that reached the phone (sent, or merged
+        into a summary); one still queued is cancelled instead, and one that failed, was refused or held, or went
+        nowhere (ntfy off) gets nothing. True when the finding's pushed mark may go."""
+        if self.notifier is not None and row["push_id"] is not None:
+            if self.notifier.withdraw(row["push_id"]) not in ("sent", "merged"):
+                return True
+        return bool(self._push("resolved", tool, host, text, since))
+
     def _push(self, kind, tool, host, text, since):
-        """Queues a push; False (logged) when the notifier fails. A failed push never greys a card."""
+        """Queues a push: its id (True when there is no notifier), or None (logged) when the notifier fails. A
+        failed push never greys a card."""
         if self.notifier is None:
             return True
         title = "%s%s: %s" % ("Resolved: " if kind == "resolved" else "", host, text)
         at = datetime.datetime.fromtimestamp(since, self.zone).strftime("%H:%M")
         lines = ["%s · since %s" % (self._card_title(tool, host), at), self.config.page_url]
         try:
-            self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind])
+            return self.notifier.queue(kind, title, "\n".join(x for x in lines if x), PRIORITY[kind]) or True
         except Exception as e:
             self._log("queueing a %s push" % kind, e)
-            return False
-        return True
+            return None
 
     def _expire(self, now):
         """Expired (event) findings close silently."""

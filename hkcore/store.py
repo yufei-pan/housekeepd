@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, scheduled INTEGER, started REAL, ended REAL, exit INTEGER, timed_out INTEGER, unreachable INTEGER, wall_s REAL, cpu_s REAL, maxrss_kb INTEGER, reason TEXT);
 CREATE INDEX IF NOT EXISTS runs_by_time ON runs (started);
 CREATE TABLE IF NOT EXISTS latest (tool TEXT, host TEXT, run_id INTEGER, output TEXT, updated REAL, grey_since REAL, grey_reason TEXT, PRIMARY KEY (tool, host));
-CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL);
+CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT);
@@ -188,8 +188,9 @@ class Store:
     def close_finding(self, finding_id: int, now: float) -> None:
         self._write("UPDATE findings SET closed=? WHERE id=? AND closed IS NULL", (now, finding_id))
 
-    def set_pushed(self, finding_id: int, value: int) -> None:
-        self._write("UPDATE findings SET pushed=? WHERE id=?", (int(value), finding_id))
+    def set_pushed(self, finding_id: int, value: int, push_id=None) -> None:
+        """The pushed flag, and the id of the fail push that set it (None when it clears)."""
+        self._write("UPDATE findings SET pushed=?, push_id=? WHERE id=?", (int(value), push_id, finding_id))
 
     # -- events ----------------------------------------------------------------------------------
 
@@ -212,6 +213,16 @@ class Store:
 
     def due_pushes(self, now: float) -> list:
         return self._dicts("SELECT * FROM pushes WHERE status='queued' AND next_try <= ? ORDER BY id", (now,))
+
+    def cancel_push(self, push_id: int) -> bool:
+        """Marks a push that is still queued `cancelled`; True when it was."""
+        with self._lock, self._db:
+            return self._db.execute("UPDATE pushes SET status='cancelled' WHERE id=? AND status='queued'",
+                                    (push_id,)).rowcount > 0
+
+    def push_status(self, push_id: int):
+        rows = self._query("SELECT status FROM pushes WHERE id=?", (push_id,))
+        return rows[0][0] if rows else None
 
     def update_push(self, push_id: int, **fields) -> None:
         bad = set(fields) - PUSH_FIELDS

@@ -28,12 +28,20 @@ class Clock:
 
 
 class FakeNotifier:
+    """Records queued pushes (ids 1, 2, ...); withdraw() says each was sent unless `fates` says otherwise."""
+
     def __init__(self):
         self.calls = []
+        self.fates = {}
+        self.withdrawn = []
 
     def queue(self, kind, title, body, priority):
         self.calls.append((kind, title, body, priority))
         return len(self.calls)
+
+    def withdraw(self, push_id):
+        self.withdrawn.append(push_id)
+        return self.fates.get(push_id, "sent")
 
 
 def result(tool, host, t, output="", exit=0, unreachable=False, reason=None, timed_out=False):
@@ -258,6 +266,60 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
     feed(engine, "host", "vps", [])    # systemctl answers again: now gone is gone
     feed(engine, "host", "vps", [])
     assert open_idents(engine) == set() and kinds(engine) == ["fail", "fail", "resolved", "resolved"]
+
+
+@pytest.mark.parametrize("fate, resolved", [("sent", True), ("merged", True), ("cancelled", False), ("failed", False),
+                                             ("refused", False), ("held", False), ("disabled", False), (None, False)])
+def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, resolved):    # R59
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])
+    assert kinds(engine) == ["fail"] and open_rows(engine)[0]["push_id"] == 1
+    engine.notifier.fates[1] = fate
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # cleared
+    assert open_idents(engine) == set() and engine.notifier.withdrawn == [1]
+    assert kinds(engine) == (["fail", "resolved"] if resolved else ["fail"])
+
+
+def test_a_fail_dropping_to_warn_resolves_by_the_same_rule(engine):    # R59
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])
+    engine.notifier.fates[1] = "cancelled"
+    feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
+    assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 0
+    assert open_rows(engine)[0]["push_id"] is None
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])    # fails again: pushes again, then resolves once it was sent
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    assert kinds(engine) == ["fail", "fail", "resolved"] and engine.notifier.withdrawn == [1, 2]
+
+
+def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    # R59, with the real notifier
+    from hkcore.notify import Notifier
+
+    engine = make_engine(tmp_path)
+    sent = []
+    engine.notifier = Notifier(engine.store, engine.config, clock=engine.clock,
+                               send=lambda url, title, body, priority, click: sent.append(title))
+    try:
+        feed(engine, "host", "vps", [FRPS])
+        feed(engine, "host", "vps", [FRPS])    # queued; ntfy's pump has not run yet (an outage, the window)
+        feed(engine, "host", "vps", [])
+        feed(engine, "host", "vps", [])
+        engine.notifier.pump(engine.clock.t)
+        pushes = engine.store._dicts("SELECT kind, status FROM pushes ORDER BY id")
+        assert pushes == [{"kind": "fail", "status": "cancelled"}] and sent == []
+        feed(engine, "host", "vps", [FRPS])
+        feed(engine, "host", "vps", [FRPS])
+        engine.notifier.pump(engine.clock.t)    # this one goes out
+        feed(engine, "host", "vps", [])
+        feed(engine, "host", "vps", [])
+        engine.notifier.pump(engine.clock.t)
+        assert sent == ["vps: frps.service failed", "Resolved: vps: frps.service failed"]
+    finally:
+        engine.close()
+        engine.store.close()
 
 
 def test_warn_and_note_never_push(engine):

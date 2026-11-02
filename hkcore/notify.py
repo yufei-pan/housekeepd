@@ -134,7 +134,16 @@ class Notifier:
         self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
 
     def queue(self, kind, title, body, priority):
+        """Queues a push; returns its id."""
         return self.store.queue_push(kind, title, body, priority, self.clock())
+
+    def withdraw(self, push_id):
+        """What became of a push whose finding has cleared. One still queued (waiting for its turn or a retry) is
+        cancelled, so the phone never gets a fail that is already over: "cancelled". Otherwise its status (sent,
+        merged, failed, refused, held, disabled), or None when there is no such push. Only writes a row, like queue."""
+        if self.store.cancel_push(push_id):
+            return "cancelled"
+        return self.store.push_status(push_id)
 
     # -- sending -------------------------------------------------------------------------------------
 
