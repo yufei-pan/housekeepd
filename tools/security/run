@@ -13,7 +13,7 @@ import re
 import sys
 
 import hktool
-from hktool import Report, run_cmd
+from hktool import Report, color, run_cmd
 
 Finding = namedtuple("Finding", "level key text")
 Sock = namedtuple("Sock", "proto addr iface port names")    # addr as ss prints it: *, 0.0.0.0, [::], 192.0.2.1, ...
@@ -185,9 +185,10 @@ def card_line(matches):
         return "no listening ports beyond loopback and the tailnet"
     head = "%d listening port%s beyond loopback and the tailnet" % (n, "" if n == 1 else "s")
     if bad:
-        return "%s, %d not expected" % (head, len(bad))
+        return "%s, %s" % (head, color("warn", "%d not expected" % len(bad)))    # one warn each
     dates = sorted(set(d for m in matches for d in UNREVIEWED.findall(m.entry.comment)))
-    return "%s, all expected%s" % (head, " (seeded %s, not reviewed)" % dates[0] if dates else "")
+    return "%s, %s%s" % (head, color("ok", "all expected"),
+                         " " + color("dim", "(seeded %s, not reviewed)" % dates[0]) if dates else "")
 
 
 def detail_lines(matches):

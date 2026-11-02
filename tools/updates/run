@@ -14,7 +14,7 @@ import sys
 import time
 
 import hktool
-from hktool import Report, run_cmd
+from hktool import Report, color, run_cmd
 
 STALE = 36 * 3600    # a daily job that has not run for this long counts as failed
 Finding = namedtuple("Finding", "level key text")
@@ -199,17 +199,20 @@ def card_lines(rows):
     heads each host's section) and no pending reboot (its note finding shows it)."""
     lines = []
     for r in rows:
+        stale = False
         if r.result != "success":
             state = "update failed"
         elif not r.when:
             state = "update never ran"
         elif r.age is not None and r.age > STALE:
-            state = "update stale"
+            state, stale = "update stale", True
         else:
             state = "update ok"
-        parts = [r.label, state] if r.label else [state]
+        parts = [r.label] if r.label else []
+        parts.append(color("ok" if state == "update ok" else "warn", state))    # the others are warn findings
         if r.when:
-            parts.append(when_text(r.when, short=True))
+            when = when_text(r.when, short=True)
+            parts.append(color("warn", when) if stale else when)
         lines.append(" · ".join(parts))
     return lines
 

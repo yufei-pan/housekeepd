@@ -86,10 +86,10 @@ class Net:
         return 200, v if isinstance(v, str) else json.dumps(v)
 
 
-def run_main(tmp_path, sys_root, proc_root, net=None, lspci_line=LSPCI):
+def run_main(tmp_path, sys_root, proc_root, net=None, lspci_line=LSPCI, argv=()):
     net = net or Net()
     out = io.StringIO()
-    assert gpus.main([], sys_root=sys_root, proc_root=proc_root, lspci=lambda bus: lspci_line,
+    assert gpus.main(list(argv), sys_root=sys_root, proc_root=proc_root, lspci=lambda bus: lspci_line,
                      get=net.get, out=out) == 0
     return out.getvalue(), blocks.parse(out.getvalue())
 
@@ -154,7 +154,7 @@ def test_model_server_not_answering_is_warn(tmp_path):
     text, parsed = run_main(tmp_path, sys_root, proc, Net())    # every endpoint answers nothing
     assert finding_keys(text) == [("warn", "model-server")]
     assert "the llama.cpp on port 8080 is running but its HTTP API does not answer" in text
-    assert "LLM x Q4_K_M · llama.cpp · not answering" in text
+    assert "LLM x Q4_K_M · llama.cpp · {{warn:not answering}}" in text
     assert not {"gen_tps", "prompt_tps", "slots_busy"} & dict(parsed.metrics).keys()
 
 
@@ -162,9 +162,9 @@ def test_http_error_statuses_are_answers_not_silence(tmp_path):
     proc = make_proc(tmp_path, (9, "llama-server", ("/usr/bin/llama-server", "--port", "8080", "--api-key", "SECRET-KEY", "-m", "/m/x-Q4_K_M.gguf")))
     sys_root = make_sys(tmp_path)
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props=503, slots=503, metrics=503))    # loading a model
-    assert "LLM x Q4_K_M · llama.cpp · loading" in text and finding_keys(text) == []
+    assert "LLM x Q4_K_M · llama.cpp · {{note:loading}}" in text and finding_keys(text) == []
     text, parsed = run_main(tmp_path, sys_root, proc, Net(props=401, slots=403, metrics=401))    # the key was not found
-    assert "LLM x Q4_K_M · llama.cpp · API key not found" in text and finding_keys(text) == []
+    assert "LLM x Q4_K_M · llama.cpp · {{dim:API key not found}}" in text and finding_keys(text) == []
     assert "SECRET-KEY" not in text and "gen_tps" not in dict(parsed.metrics)
     text, _ = run_main(tmp_path, sys_root, proc, Net(props=None, slots=503, metrics=503))    # mixed: still there
     assert finding_keys(text) == [] and "loading" in text
@@ -288,3 +288,15 @@ def test_gpus_on_python_39(tmp_path):
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="vm1"), timeout=60)
     assert r.returncode == 0, r.stderr
     assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in r.stdout and "warn [model-server]" in r.stdout
+
+
+def test_temperatures_and_busy_slots_are_coloured_at_hwstat_limits(tmp_path):
+    assert gpus.temp_text(79, "edge") == "79 °C" and gpus.temp_text(80, "edge") == "{{warn:80 °C}}"
+    assert gpus.temp_text(92, "edge") == "{{fail:92 °C}}" and gpus.temp_text(104, "hotspot") == "{{warn:104 °C}}"
+    sub = tmp_path / "hot"
+    sub.mkdir()
+    text, _ = run_main(sub, make_sys(sub, edge=85000, hot=100000, mem=70000), make_proc(sub), argv=["--detail"])
+    assert "GPU R9600D · {{warn:10013 °C}}" in text and "| {{warn:10013 °C}} | {{warn:100 °C}} | 70 °C |" in text
+    assert "{{fail:2/2 slots busy}}" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2,
+                                                         "slots_busy": 2})
+    assert "· 1/2 slots busy" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2, "slots_busy": 1})

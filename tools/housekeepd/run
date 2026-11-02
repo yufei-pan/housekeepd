@@ -14,7 +14,7 @@ import sys
 from collections import namedtuple
 
 import hktool
-from hktool import Report, cell
+from hktool import Report, cell, color
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
@@ -126,8 +126,11 @@ def summary(data):
     cpu_min = sum(num(t.get("cpu_s_1h")) for t in tools) / 60.0
     db = num(data.get("db_bytes"))
     db_text = "%.0f MB" % (db / 1e6) if db < 1e9 else "%.1f GB" % (db / 1e9)
-    return "%d tools · %d runs/h · tools %.1f CPU s/min · RSS %.0f MiB · DB %s" % (
-        len(names), runs, cpu_min, num(data.get("rss_kb")) / 1024.0, db_text)
+    rss = num(data.get("rss_kb"))
+    rss_text = "%.0f MiB" % (rss / 1024.0)
+    return "%d tools · %d runs/h · tools %.1f CPU s/min · RSS %s · DB %s" % (    # amber at the rss and db warns
+        len(names), runs, cpu_min, color("warn", rss_text) if rss >= RSS_WARN_KB else rss_text,
+        color("warn", db_text) if db >= DB_WARN_BYTES else db_text)
 
 
 def detail_table(data):
@@ -135,8 +138,10 @@ def detail_table(data):
             "|---|---|--:|--:|--:|--:|--:|--:|--:|--:|--:|---|"]
     for t in data.get("tools") or []:
         rss = num(t.get("max_rss_kb"))
-        rows.append("| %s | %s | %d | %d | %d | %d | %.1f | %.1f | %s | %.1f | %.0f | %s |" % (
-            cell(t.get("tool"), 40), cell(t.get("host"), 40), num(t.get("runs_1h")), num(t.get("failures_1h")),
+        failed = num(t.get("failures_1h"))
+        rows.append("| %s | %s | %d | %s | %d | %d | %.1f | %.1f | %s | %.1f | %.0f | %s |" % (
+            cell(t.get("tool"), 40), cell(t.get("host"), 40), num(t.get("runs_1h")),
+            color("warn", "%d" % failed) if failed >= FAILING_RUNS else "%d" % failed,
             num(t.get("timeouts_1h")), num(t.get("unreachable_1h")), num(t.get("mean_wall_s")), num(t.get("max_wall_s")),
             "%g" % t["timeout_s"] if num(t.get("timeout_s"), None) is not None else "-", num(t.get("cpu_s_1h")), rss / 1024.0,
             cell(t.get("last_reason") or "", 60)))
