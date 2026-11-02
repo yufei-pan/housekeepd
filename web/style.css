@@ -70,7 +70,7 @@ code, pre { font-family: var(--mono); font-size: 0.86em; }
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: 1200px;
+  max-width: 1600px;
   margin: 0 auto;
   padding: 10px 16px;
 }
@@ -85,7 +85,7 @@ code, pre { font-family: var(--mono); font-size: 0.86em; }
   font-weight: 500;
 }
 
-main { max-width: 1200px; margin: 0 auto; padding: 0 16px 48px; }
+main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
 .banner {
   background: var(--red-bg);
@@ -161,12 +161,17 @@ button.action { border-color: var(--amber); font-weight: 500; }
 
 /* -- cards ------------------------------------------------------------------------------------------- */
 
+/* Columns of at least 440 px: two at ~950 px, three from ~1400 px, one on a phone. With two or more columns,
+   app.js adds .packed and gives each card `grid-row-end: span N` from its height (1 row = 2 px, no row gap,
+   N includes the 12 px gap), so a short card no longer leaves a hole under it. Order stays left to right,
+   then down. Without app.js it is a plain grid. */
 .cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr));
   gap: 12px;
   align-items: start;
 }
+.cards.packed { grid-auto-rows: 2px; row-gap: 0; }
 .card {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -212,7 +217,11 @@ button.action { border-color: var(--amber); font-weight: 500; }
   overflow-wrap: normal;
 }
 .md pre code { background: none; padding: 0; }
+/* Tables never break a word: cells keep their words whole and short cells stay on one line; only the last
+   column (notes) wraps, at spaces. A table wider than its card scrolls inside the card. */
 .table { overflow-x: auto; margin: 6px 0; }
+.table th, .table td { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
+.table td:last-child:not(:first-child) { white-space: normal; }
 .md table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .md th, .md td { text-align: left; padding: 2px 10px 2px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .md thead th { color: var(--muted); font-weight: 600; }

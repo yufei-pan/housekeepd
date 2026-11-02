@@ -175,14 +175,15 @@ def judge(socks, expected, host_name, sockets=""):
     return findings
 
 
-def card_line(host_name, matches):
-    """Counts are per (proto, port), the same unit as the warns, so `N not expected` equals the number of warns."""
+def card_line(matches):
+    """The card line, without the host name (the card heads each host's section). Counts are per (proto, port),
+    the same unit as the warns, so `N not expected` equals the number of warns."""
     ports = set((m.sock.proto, m.sock.port) for m in matches)
     bad = set((m.sock.proto, m.sock.port) for m in matches if m.entry is None)
     n = len(ports)
     if not n:
-        return "**%s** · no listening ports beyond loopback and the tailnet" % host_name
-    head = "**%s** · %d listening port%s beyond loopback and the tailnet" % (host_name, n, "" if n == 1 else "s")
+        return "no listening ports beyond loopback and the tailnet"
+    head = "%d listening port%s beyond loopback and the tailnet" % (n, "" if n == 1 else "s")
     if bad:
         return "%s, %d not expected" % (head, len(bad))
     dates = sorted(set(d for m in matches for d in UNREVIEWED.findall(m.entry.comment)))
@@ -217,7 +218,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None):
     socks = parse_ss(ss_text)
     matches = classify(socks, expected, sockets_text)
     report = Report()
-    report.md(card_line(name, matches))
+    report.md(card_line(matches))
     for f in judge(socks, expected, name, sockets_text):
         report.status(f.level, f.text, f.key)
     if hktool.detail(argv):

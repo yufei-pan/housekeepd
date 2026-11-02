@@ -49,8 +49,10 @@ def test_page_has_no_inline_script_or_style():
         assert "javascript:" not in _without_comments(name, text).lower(), name
     for name in ("app.js", "md.js", "chart.js"):
         code = _without_comments(name, (WEB / name).read_text())
-        assert re.search(r"\beval\s*\(|new Function|setAttribute\(\s*['\"]style|\.style\.|insertAdjacentHTML|"
-                         r"document\.write|outerHTML", code) is None, name
+        # One CSSOM write is allowed: the card packing's `.style.gridRowEnd` (a CSSOM property, which CSP's
+        # style-src does not block, unlike a style attribute in markup).
+        assert re.search(r"\beval\s*\(|new Function|setAttribute\(\s*['\"]style|\.style\.(?!gridRowEnd\b)|"
+                         r"insertAdjacentHTML|document\.write|outerHTML", code) is None, name
 
 
 def test_innerhtml_only_takes_renderer_output():

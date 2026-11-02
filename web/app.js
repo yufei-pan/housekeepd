@@ -204,9 +204,29 @@ function renderCards(s) {
     cardCache.set(card.id, { sig, el: e, card });
     return e;
   });
-  for (const id of [...cardCache.keys()]) if (!seen.has(id)) cardCache.delete(id);
+  for (const [id, hit] of [...cardCache]) {
+    if (!seen.has(id)) {
+      cardCache.delete(id);
+      packObserver?.unobserve(hit.el);
+    }
+  }
   syncChildren($("cards"), els);
+  for (const e of els) packObserver?.observe(e);    // a no-op for a card already observed
 }
+
+// Packs the cards (style.css, .cards.packed): each card spans rows to its height, so a short card leaves no
+// hole under it. Runs only when a card's size changes; one column (a phone) stays a plain grid.
+const PACK_ROW = 2;    // px, grid-auto-rows of .cards.packed
+const PACK_GAP = 12;    // px, the gap between cards
+function packCards() {
+  const grid = $("cards");
+  const cards = [...grid.children];
+  const packed = getComputedStyle(grid).gridTemplateColumns.split(" ").length > 1;
+  const spans = cards.map((c) => (packed ? Math.ceil((c.getBoundingClientRect().height + PACK_GAP) / PACK_ROW) : 0));
+  grid.classList.toggle("packed", packed);
+  cards.forEach((c, i) => { c.style.gridRowEnd = packed ? `span ${spans[i]}` : ""; });
+}
+const packObserver = typeof ResizeObserver === "function" ? new ResizeObserver(packCards) : null;
 
 function updateAges() {
   const now = serverNow();

@@ -194,8 +194,9 @@ def judge_updates(rows, journals=None):
     return findings
 
 
-def card_lines(host_name, rows):
-    """The card text: one line for the package update, one beneath for the apps update."""
+def card_lines(rows):
+    """The card text: one line for the package update, one beneath for the apps update. No host name (the card
+    heads each host's section) and no pending reboot (its note finding shows it)."""
     lines = []
     for r in rows:
         if r.result != "success":
@@ -206,11 +207,9 @@ def card_lines(host_name, rows):
             state = "update stale"
         else:
             state = "update ok"
-        parts = [r.label if r.label else "**%s**" % host_name, state]
+        parts = [r.label, state] if r.label else [state]
         if r.when:
             parts.append(when_text(r.when, short=True))
-        if r.reboot:
-            parts.append("reboot pending (%s)" % r.reboot)
         lines.append(" · ".join(parts))
     return lines
 
@@ -244,7 +243,6 @@ def collect(run, has, now, release, kvm_update="/usr/bin/pikvm-update", uptime="
 
 def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, **paths):
     argv = list(sys.argv[1:] if argv is None else argv)
-    name = hktool.host()
     now = time.time() if now is None else now
     rows = collect(run, has, now, release or os.uname().release, **paths)
     if any(r.result == "unknown" for r in rows):
@@ -252,11 +250,11 @@ def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=N
         return 1
     report = Report()
     if not rows:
-        report.md("**%s** · no pacman, apt or dnf found, update status unknown" % name)
+        report.md("no pacman, apt or dnf found, update status unknown")
         report.status("note", "no package manager found, update status unknown", "update-unknown")
         report.emit(out)
         return 0
-    report.md("\n".join(card_lines(name, rows)))
+    report.md("\n".join(card_lines(rows)))
     journals = {}
     for r in rows:
         failed = r.result != "success"
