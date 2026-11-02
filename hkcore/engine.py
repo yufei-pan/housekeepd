@@ -441,6 +441,11 @@ class Engine:
         known = find_host(self.hosts, fields["host"]) if fields["host"] else None
         host = known.name if known else fields["host"] or client
         title = title.strip()
+        for prefix in (host, fields["host"]):    # the core adds "<host>: " itself (firewatcher's titles carry it)
+            rest = title[len(prefix) + 1:].strip() if prefix else ""
+            if rest and title[:len(prefix) + 1].lower() == prefix.lower() + ":":
+                title = rest
+                break
         source = fields["source"] or "firewatcher"
         with self._lock:
             eid = self.store.add_event(now, client, source, host, title, fields["body"], push, payload)

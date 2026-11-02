@@ -716,6 +716,17 @@ def test_event_is_kept_when_its_push_cannot_be_queued(engine, capsys):
     assert "queue down" in capsys.readouterr().err
 
 
+def test_event_title_loses_a_leading_host_name(engine):    # M3: the core adds "<host>: " itself
+    for title in ("vps: coturn crashed", "VPS:coturn crashed", "vps-vps: coturn crashed"):
+        engine.on_event("vps-firewatcher", {"host": "vps-vps" if "vps" in title else "vps", "title": title}, NOW)
+    assert [c[1] for c in calls(engine)][:2] == ["vps: coturn crashed", "vps: coturn crashed"]
+    assert calls(engine)[2][1] == "vps-vps: coturn crashed"    # an unknown host is kept as given, and stripped too
+    texts = sorted(f["text"] for f in findings(engine))
+    assert texts == ["coturn crashed (pushed)"] * 3
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "vps:", "push": False}, NOW)
+    assert any(f["text"] == "vps:" for f in findings(engine))    # nothing left after it: kept whole
+
+
 def test_event_with_push_false_is_only_a_note(engine):
     eid = engine.on_event("hub-firewatcher", {"title": "earlyoom killed a test", "push": False,
                                                "source": "earlyoom"}, NOW)
