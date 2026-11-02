@@ -227,3 +227,42 @@ def test_new_tabs_never_get_the_opener():
             assert "noopener noreferrer" in near, (name, near)
     html = (WEB / "index.html").read_text()
     assert re.search(r'<a id="shell"[^>]*target="_blank" rel="noopener noreferrer"', html)
+
+
+NODE_SPANS = r"""
+import { inline } from "%s";
+let input = "";
+process.stdin.setEncoding("utf8");
+for await (const chunk of process.stdin) input += chunk;
+const unesc = (s) => s.replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'")
+  .replace(/&#61;/g, "=").replace(/&#96;/g, "`").replace(/&amp;/g, "&");
+process.stdout.write(JSON.stringify(JSON.parse(input).map((t) =>
+  [...inline(t).matchAll(/<span class="c-(\w+)">(.*?)<\/span>/g)].map((m) => [m[1], unesc(m[2])]))));
+"""
+
+
+def _term_spans(text):
+    """The (level, text) colour spans the terminal draws for one line of card prose."""
+    from hkcore.blocks import SPAN_LEVELS
+    from hkcore.term import _mark, safe
+    marked = _mark(safe(text))
+    return [[SPAN_LEVELS[ord(m.group(1)) - 0xFDD0], m.group(2)]
+            for m in re.finditer("([\ufdd0-\ufddf])([^\ufdd0-\ufdef]*)[\ufde0-\ufdef]", marked)]
+
+
+def test_md_js_and_the_terminal_colour_the_same_spans():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    texts = ["CPU {{warn:97%}} · {{fail:91 °C}} and {{ok:fine}}", "{{dim:a}}{{note:b}}", "{{Warn:case}} {{OK:x}}",
+             "{{pink:x}} {{warn:}} {{warn:open", "{{warn:a}}}", "{{warn:a}b}}", "{{{warn:x}}}", "{{warn:{{ok:x}}}}",
+             "`{{ok:code}}` {{ok:out}}", "``{{ok:two}}`` `x", "` {{warn:unclosed code", "a ``` {{ok:y}} ``` b",
+             "`a``b` {{ok:z}}", "{{warn:<b>&amp;</b>}}", "{{warn:a = b}}", "{ {warn:x} }", "{{ warn:x}}", "{{warn :x}}",
+             "{{fail:x}} {{fail:y}} {{nope:z}} {{dim:w}}", "{{warn:\u00b0C}} {{ok:\u2191 3}}",
+             "{{warning:a}} {{ error :b}} {{Info:c}} {{good:d}} {{ DIM :e}} {{crit:f}} {{bad:g}}",
+             "{{constructor:x}} {{__proto__:y}} {{toString:z}} {{\tok\t:t}} {{w arn:s}}"]
+    r = subprocess.run([node, "--input-type=module", "-e", NODE_SPANS % (WEB / "md.js").as_uri()],
+                       input=json.dumps(texts), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    for text, js in zip(texts, json.loads(r.stdout)):
+        assert js == _term_spans(text), text

@@ -157,9 +157,25 @@ function imageSrc(src, ctx) {
   return `/out/${ctx.runId}/${m[1]}`;
 }
 
-// Emphasis on text that is already escaped: the only tags added are these, around escaped text.
+// A colour span, {{level:text}} (hkcore/blocks.py SPAN): one line, no "}}" inside. The level is read as a status
+// level (any case, the synonyms, spaces around it) or dim. Another level, or a marker that does not close on its
+// line, stays as it is written.
+const SPAN = /\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}/g;
+
+export function spanLevel(word) {
+  return pyStrip(word).toLowerCase() === "dim" ? "dim" : parseLevel(word);
+}
+
+export function spans(h) {
+  return h.replace(SPAN, (m, level, text) => {
+    const l = spanLevel(level);
+    return l ? `<span class="c-${l}">${text}</span>` : m;
+  });
+}
+
+// Colour spans and emphasis on text that is already escaped: the only tags added are these, around escaped text.
 function emphasis(h) {
-  return h
+  return spans(h)
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1<strong>$2</strong>")
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![\w*])/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`)

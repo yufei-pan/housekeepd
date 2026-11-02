@@ -9,6 +9,7 @@ import time
 import pytest
 
 from hk_testlib import HK, load_run, py39
+from hkcore.blocks import strip_spans
 
 mod = load_run("updates")
 FIX = HK / "tests" / "fixtures" / "journals"
@@ -214,7 +215,7 @@ def test_whole_run_gpu1_reads_the_last_invocation_only(monkeypatch):
     sd = Systemd(GPU1_UNITS, {"78e637ec5fb6486e9faa50d8ef56360b": GPU1_JOURNAL})
     rc, text = go([], sd)
     assert rc == 0
-    assert text.startswith("update failed · Sun 04:01 PST\n")
+    assert strip_spans(text).startswith("update failed · Sun 04:01 PST\n")
     assert blocks(text)["status"] == ["warn [update:update.service] daily update failed at agent-runner (ops) "
                                       "(update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)"]
     journal_calls = [c for c in sd.calls if c[0] == "journalctl"]
@@ -247,7 +248,7 @@ def test_a_healthy_host_prints_one_line_and_no_findings(monkeypatch):
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
     sd = Systemd(units, pacman="linux 7.2.12.arch1-1\n")
     rc, text = go([], sd)
-    assert text.splitlines()[0] == "update ok · Sun 04:01 PST"
+    assert strip_spans(text).splitlines()[0] == "update ok · Sun 04:01 PST"
     assert blocks(text)["status"] == ["note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)"]
     assert not [c for c in sd.calls if c[0] == "journalctl"]    # a good run reads no journal
 
@@ -257,10 +258,10 @@ def test_timer_stands_in_when_the_unit_forgot_its_last_run(monkeypatch):
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": ""},
              "update.timer": {"LastTriggerUSec": "Sat 2026-10-31 03:00:01 PDT"}}
     rc, text = go([], Systemd(units), release="7.2.11-arch1-1")
-    assert text.startswith("update ok · Sat 03:00 PDT")
+    assert strip_spans(text).startswith("update ok · Sat 03:00 PDT")
     units["update.timer"]["LastTriggerUSec"] = "n/a"
     rc, text = go([], Systemd(units))
-    assert text.startswith("update never ran\n") and "update-never:update.service" in text
+    assert strip_spans(text).startswith("update never ran\n") and "update-never:update.service" in text
 
 
 def test_kvm_uses_boot_time(tmp_path, monkeypatch):
@@ -284,7 +285,7 @@ def test_apps_line_beside_apt_and_dnf(monkeypatch, tmp_path):
              "update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN, "LoadState": "loaded"}}
     now = mod.parse_when(GPU1_WHEN) + 3600
     rc, text = go([], Systemd(units), has=has_only("apt-get", "unattended-upgrade"), now=now, tmp=tmp_path)
-    lines = text.splitlines()
+    lines = strip_spans(text).splitlines()
     assert lines[0] == "update ok · Sat 06:12 UTC" and lines[1] == "apps · update ok · Sun 04:01 PST"
     # a host whose update.service is the package update has no apps line, and one without the unit neither
     units["update.service"]["LoadState"] = "not-found"
@@ -296,7 +297,7 @@ def test_apps_failure_names_its_own_unit(monkeypatch):
     rows = [row("dnf-automatic.service"), row("update.service", "exit-code", label="apps")]
     f = mod.judge_updates(rows, {"update.service": "== librespeed: FAILED\n"})
     assert tuples(f)[0][:2] == ("warn", "update:update.service") and "at librespeed (update.service ended" in f[0].text
-    assert mod.card_lines(rows)[1].startswith("apps · update failed")
+    assert mod.card_lines(rows)[1].startswith("apps · {{warn:update failed}}")
 
 
 def test_no_package_manager_is_a_note(monkeypatch):
@@ -341,3 +342,12 @@ def test_whole_tool_on_python_39(tmp_path):
     assert "warn [update:update.service] daily update failed at agent-runner (ops)" in r.stdout
     assert "note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)" in r.stdout
     assert "```log" in r.stdout
+
+
+def test_state_words_are_coloured():
+    lines = mod.card_lines([mod.Row("", "a.service", "success", "Sun 2026-11-01 04:01:34 PST", 60, ""),
+                            mod.Row("apps", "b.service", "exit-code", "Sun 2026-11-01 04:01:34 PST", 60, ""),
+                            mod.Row("", "c.service", "success", "Sun 2026-11-01 04:01:34 PST", mod.STALE + 1, ""),
+                            mod.Row("", "d.service", "success", "", None, "")])
+    assert lines == ["{{ok:update ok}} · Sun 04:01 PST", "apps · {{warn:update failed}} · Sun 04:01 PST",
+                     "{{warn:update stale}} · {{warn:Sun 04:01 PST}}", "{{warn:update never ran}}"]

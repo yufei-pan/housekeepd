@@ -12,6 +12,8 @@ import unicodedata
 import urllib.error
 import urllib.request
 
+from hkcore.blocks import strip_spans
+
 WINDOW_S = 600
 WINDOW_MAX = 4
 DAILY_CAP = 100
@@ -41,7 +43,8 @@ def _clean(text):
 
 
 def _oneline(text):
-    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in _clean(text)).split())
+    """One line of plain text: control characters become spaces and colour spans their text (pushes, the digest)."""
+    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in strip_spans(_clean(text))).split())
 
 
 def _header(text):

@@ -86,10 +86,10 @@ class Net:
         return 200, v if isinstance(v, str) else json.dumps(v)
 
 
-def run_main(tmp_path, sys_root, proc_root, net=None, lspci_line=LSPCI):
+def run_main(tmp_path, sys_root, proc_root, net=None, lspci_line=LSPCI, argv=()):
     net = net or Net()
     out = io.StringIO()
-    assert gpus.main([], sys_root=sys_root, proc_root=proc_root, lspci=lambda bus: lspci_line,
+    assert gpus.main(list(argv), sys_root=sys_root, proc_root=proc_root, lspci=lambda bus: lspci_line,
                      get=net.get, out=out) == 0
     return out.getvalue(), blocks.parse(out.getvalue())
 
@@ -154,7 +154,7 @@ def test_model_server_not_answering_is_warn(tmp_path):
     text, parsed = run_main(tmp_path, sys_root, proc, Net())    # every endpoint answers nothing
     assert finding_keys(text) == [("warn", "model-server")]
     assert "the llama.cpp on port 8080 is running but its HTTP API does not answer" in text
-    assert "LLM x Q4_K_M · llama.cpp · not answering" in text
+    assert "LLM x Q4_K_M · llama.cpp · {{warn:not answering}}" in text
     assert not {"gen_tps", "prompt_tps", "slots_busy"} & dict(parsed.metrics).keys()
 
 
@@ -288,3 +288,14 @@ def test_gpus_on_python_39(tmp_path):
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="vm1"), timeout=60)
     assert r.returncode == 0, r.stderr
     assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in r.stdout and "warn [model-server]" in r.stdout
+
+
+def test_temperatures_are_amber_at_the_red_line_and_slots_stay_plain(tmp_path):
+    assert gpus.temp_text(91, "edge") == "91 °C" and gpus.temp_text(92, "edge") == "{{warn:92 °C}}"
+    assert gpus.temp_text(104, "hotspot") == "104 °C" and gpus.temp_text(105, "hotspot") == "{{warn:105 °C}}"
+    sub = tmp_path / "hot"
+    sub.mkdir()
+    text, _ = run_main(sub, make_sys(sub, edge=92000, hot=100000, mem=70000), make_proc(sub), argv=["--detail"])
+    assert "GPU R9600D · {{warn:92 °C}}" in text and "| {{warn:92 °C}} | 100 °C | 70 °C |" in text
+    assert "· 2/2 slots busy" in gpus.model_line({"name": "m", "engine": "e", "state": "ok", "slots_total": 2,
+                                                 "slots_busy": 2})    # busy is no finding

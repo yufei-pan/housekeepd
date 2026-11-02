@@ -19,7 +19,7 @@ from collections import namedtuple
 from pathlib import Path
 
 import hktool
-from hktool import Report, cell
+from hktool import Report, cell, color
 
 # hwstat colours these red (its `graded(..., warn, crit)` crit values: edge 92, hotspot 105, memory 100)
 TEMP_RED_C = (("edge", "edge", 92), ("hotspot", "hotspot", 105), ("mem", "memory", 100))
@@ -386,11 +386,18 @@ def temp_of(card):
     return card["edge"] if card.get("edge") is not None else card.get("hotspot")
 
 
+def temp_text(value, sensor):
+    """`63 °C`, amber from hwstat's red line for that sensor: the gpu-temp warn's own limit."""
+    text = "%d °C" % round(value)
+    red = dict((s, r) for s, _, r in TEMP_RED_C)[sensor]
+    return color("warn", text) if value >= red else text
+
+
 def gpu_line(card):
     parts = ["GPU " + cell(card.get("name") or "GPU", 40).split()[-1]]
     temp = temp_of(card)
     if temp is not None:
-        parts.append("%d °C" % round(temp))
+        parts.append(temp_text(temp, "edge" if card.get("edge") is not None else "hotspot"))
     if card.get("activity") is not None:
         parts.append("gfx %d%%" % card["activity"])
     if card.get("power") is not None:
@@ -403,8 +410,8 @@ def gpu_line(card):
 
 def sensor_rows(cards):
     """One row per card for the detail view: the temperatures, busy percentage, fan and clocks hwstat showed."""
-    def temp(v):
-        return "-" if v is None else "%d °C" % round(v)
+    def temp(v, sensor):
+        return "-" if v is None else temp_text(v, sensor)
 
     rows = []
     for c in cards:
@@ -414,7 +421,8 @@ def sensor_rows(cards):
         clocks = "-" if gfx is None else ("%d / %d MHz" % (gfx, mem) if mem is not None else "%d MHz" % gfx)
         if gfx is not None and mem is not None and gfx <= 50 and mem <= 50:
             clocks += " (idle)"
-        rows.append((cell(c.get("name") or "GPU", 40), temp(c.get("edge")), temp(c.get("hotspot")), temp(c.get("mem")),
+        rows.append((cell(c.get("name") or "GPU", 40), temp(c.get("edge"), "edge"), temp(c.get("hotspot"), "hotspot"),
+                     temp(c.get("mem"), "mem"),
                      "-" if c.get("activity") is None else "%d%%" % c["activity"], fan, clocks))
     return rows
 
@@ -429,8 +437,8 @@ def sensor_table(cards):
 def model_line(m):
     parts = ["LLM " + cell(m.get("name") or "model", 60), m.get("engine") or "model server"]
     shown = {"silent": "not answering", "no-key": "API key not found", "loading": "loading", "odd": "unexpected HTTP answer"}
-    if m["state"] != "ok":
-        parts.append(shown[m["state"]])
+    if m["state"] != "ok":    # not answering is a warn finding; the others are no finding
+        parts.append(color("warn", shown[m["state"]]) if m["state"] == "silent" else shown[m["state"]])
         return " · ".join(parts)
     if m.get("slots_total"):
         parts.append("%d/%d slots busy" % (m.get("slots_busy") or 0, m["slots_total"]))

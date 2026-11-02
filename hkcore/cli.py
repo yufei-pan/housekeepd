@@ -188,7 +188,8 @@ def dash_usage(name):
 DASH_HELP = """%s
 
 The verdict, what needs you, then a box per thing housekeepd watches, fitted to the terminal
-(COLUMNS, or the tty, default 80; two columns from 100).
+(COLUMNS, or the tty, default 80; two columns from 100, three from 150, four from 300). Findings
+are one line each: the first 8 of what needs you, then "+N more (hk status)".
 
 Options:
   --watch                 Redraw every 2 s (or -n).

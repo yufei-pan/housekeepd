@@ -53,15 +53,21 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
 
 a { color: var(--blue); }
-code, pre { font-family: var(--mono); font-size: 0.86em; }
+code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 .dim { color: var(--muted); }
+/* colour spans in tool text ({{level:text}}, md.js spans()) */
+.c-ok { color: var(--green); }
+.c-note { color: var(--blue); }
+.c-warn { color: var(--amber); font-weight: 500; }
+.c-fail { color: var(--red); font-weight: 600; }
+.c-dim { color: var(--muted); }
 .error, .bad { color: var(--red); }
 
 /* -- header ------------------------------------------------------------------------------------------ */
@@ -75,7 +81,7 @@ code, pre { font-family: var(--mono); font-size: 0.86em; }
   padding: 10px 16px;
 }
 .brand { font-weight: 600; letter-spacing: 0.01em; }
-.fresh { color: var(--muted); font-size: 0.85em; margin-right: auto; }
+.fresh { color: var(--muted); font-size: 13px; margin-right: auto; }
 .shell {
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -112,7 +118,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
 /* -- the verdict and findings ------------------------------------------------------------------------ */
 
-.summary { margin: 8px 0 20px; }
+.summary { margin: 6px 0 16px; }
 .verdict {
   display: flex;
   align-items: center;
@@ -123,26 +129,32 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 }
 .verdict .dot { width: 0.55em; height: 0.55em; }
 
-.flist { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+/* One line per finding: dot, text (it wraps only when it is too long itself), then the muted "tool · age" at the
+   right. A finding with fix buttons has them on a row of their own under its text, lined up with it, so a button
+   never takes the text's width (at 390 px one squeezed it to a letter per line). */
+.flist { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 4px; }
 .finding {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  column-gap: 10px;
+  row-gap: 4px;
   align-items: baseline;
   background: var(--surface);
   border: 1px solid var(--line);
   border-left-width: 4px;
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 5px 12px;
   box-shadow: var(--shadow);
 }
 .finding.lvl-fail { border-left-color: var(--red); }
 .finding.lvl-warn { border-left-color: var(--amber); }
 .finding.lvl-note { border-left-color: var(--blue); }
-.notes .finding { padding: 6px 12px; }
-.fbody { min-width: 0; flex: 1; }
-.ftext { overflow-wrap: anywhere; }
+.finding > .dot { grid-column: 1; grid-row: 1; }
+.ftext { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
 .fhost { font-weight: 600; margin-right: 6px; }
-.fmeta { color: var(--muted); font-size: 0.85em; }
+.fmeta { grid-column: 3; grid-row: 1; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.finding > .actions { grid-column: 2 / -1; grid-row: 2; margin: 0 0 2px; }
+.finding button.action { min-height: 30px; padding: 3px 12px; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 button {
@@ -176,7 +188,7 @@ button.action { border-color: var(--amber); font-weight: 500; }
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 10px 14px 12px;
+  padding: 8px 12px 9px;
   box-shadow: var(--shadow);
   cursor: pointer;
   min-width: 0;
@@ -187,10 +199,10 @@ button.action { border-color: var(--amber); font-weight: 500; }
 .card.c-grey { opacity: 0.85; }
 .chead { display: flex; align-items: center; gap: 8px; }
 .chead h3 { font-size: 1em; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.age { color: var(--muted); font-size: 0.82em; white-space: nowrap; }
-.section { margin-top: 6px; }
-.section + .section { border-top: 1px solid var(--line); padding-top: 6px; }
-.shead { display: flex; align-items: center; gap: 6px; font-size: 0.9em; }
+.age { color: var(--muted); font-size: 13px; white-space: nowrap; }
+.section { margin-top: 3px; }
+.section + .section { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 3px; }
+.shead { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
 .shost { font-weight: 600; flex: 1; }
 .grey { color: var(--grey); margin: 4px 0; font-size: 0.9em; }
 .grey::before { content: "\25CB  "; }
@@ -198,12 +210,12 @@ button.action { border-color: var(--amber); font-weight: 500; }
 /* -- rendered markdown ------------------------------------------------------------------------------- */
 
 .md { font-size: 0.92em; overflow-wrap: anywhere; min-width: 0; }
-.md > :first-child { margin-top: 4px; }
+.md > :first-child { margin-top: 2px; }
 .md > :last-child { margin-bottom: 0; }
-.md p { margin: 6px 0; }
+.md p { margin: 4px 0; }
 .md h3, .md h4, .md h5, .md h6 { margin: 10px 0 4px; font-size: 1em; font-weight: 600; }
-.card .md h3, .card .md h4 { color: var(--muted); font-size: 0.9em; font-weight: 600; }
-.md ul, .md ol { margin: 6px 0; padding-left: 1.3em; }
+.card .md h3, .card .md h4 { color: var(--muted); font-size: 13px; font-weight: 600; }
+.md ul, .md ol { margin: 4px 0; padding-left: 1.3em; }
 .md hr { border: 0; border-top: 1px solid var(--line); }
 .md img { max-width: 100%; height: auto; border-radius: 6px; }
 .md code { background: var(--code-bg); border-radius: 4px; padding: 0 3px; }
@@ -217,23 +229,23 @@ button.action { border-color: var(--amber); font-weight: 500; }
   overflow-wrap: normal;
 }
 .md pre code { background: none; padding: 0; }
-/* Tables never break a word: cells keep their words whole and short cells stay on one line; only the last
-   column (notes) wraps, at spaces. A table wider than its card scrolls inside the card. */
-.table { overflow-x: auto; margin: 6px 0; }
+/* Tables keep words whole: short cells stay on one line; only the last column (notes) wraps, at spaces,
+   and a long unbroken path there may break. A table still wider than its card scrolls inside the card. */
+.table { overflow-x: auto; margin: 4px 0; }
 .table th, .table td { overflow-wrap: normal; word-break: normal; white-space: nowrap; }
-.table td:last-child:not(:first-child) { white-space: normal; }
+.table td:last-child:not(:first-child) { white-space: normal; overflow-wrap: anywhere; min-width: 10ch; }
 .md table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
-.md th, .md td { text-align: left; padding: 2px 10px 2px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+.md th, .md td { text-align: left; padding: 1px 10px 1px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .md thead th { color: var(--muted); font-weight: 600; }
 table.metrics th { font-family: var(--mono); font-weight: 400; color: var(--muted); }
 
-ul.findings { list-style: none; padding: 0; margin: 6px 0; }
+ul.findings { list-style: none; padding: 0; margin: 4px 0; }
 ul.findings li { position: relative; padding-left: 1.2em; }
 ul.findings li::before {
   content: "";
   position: absolute;
   left: 0.15em;
-  top: 0.5em;
+  top: 0.42em;
   width: 0.6em;
   height: 0.6em;
   border-radius: 50%;
@@ -247,17 +259,17 @@ ul.findings li.lvl-warn, ul.findings li.lvl-fail { font-weight: 500; }
 ul.findings li.raw { color: var(--muted); }
 ul.findings li.raw::before { background: none; }
 
-.log-title { color: var(--muted); font-size: 0.85em; margin-top: 6px; }
+.log-title { color: var(--muted); font-size: 13px; margin-top: 6px; }
 .log pre { margin-top: 2px; }
-.log details > summary { color: var(--muted); font-size: 0.85em; cursor: pointer; margin-top: 6px; }
+.log details > summary { color: var(--muted); font-size: 13px; cursor: pointer; margin-top: 6px; }
 .log details pre { margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .log .err { color: var(--red); }
 
 /* -- charts ------------------------------------------------------------------------------------------ */
 
 figure.chart { margin: 8px 0; }
-figure.chart figcaption { font-weight: 600; font-size: 0.92em; margin-bottom: 2px; }
-.plot { color: var(--muted); font-size: 0.85em; }
+figure.chart figcaption { font-weight: 600; font-size: 13px; margin-bottom: 2px; }
+.plot { color: var(--muted); font-size: 13px; }
 .plot-svg { display: block; width: 100%; max-width: 560px; height: auto; margin-bottom: 4px; }
 .plot-svg text { font: 11px system-ui, sans-serif; fill: var(--muted); }
 .plot-svg text.series { fill: var(--text); font-weight: 600; }
@@ -290,7 +302,7 @@ dialog.panel::backdrop { background: rgba(0, 0, 0, 0.45); }
 .panel-head h2 { font-size: 1.1em; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .panel-body { padding: 4px 16px 16px; overflow-y: auto; }
 .prun h3 { margin: 14px 0 0; font-size: 1em; }
-.run-foot { color: var(--muted); font-size: 0.85em; margin: 8px 0 0; }
+.run-foot { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .run-foot.bad { color: var(--red); }
 
 /* -- tools ------------------------------------------------------------------------------------------- */
@@ -309,9 +321,10 @@ details.tool[open] > summary::before { content: "\25BE"; }
 details.tool > summary::-webkit-details-marker { display: none; }
 details.tool > summary { list-style: none; }
 .tname { font-weight: 600; }
-.tool summary code { color: var(--muted); font-size: 0.85em; }
+.tool summary code { color: var(--muted); font-size: 13px; }
 .badge {
-  font-size: 0.75em;
+  font-size: 13px;
+  line-height: 1.25;
   border: 1px solid var(--amber);
   color: var(--amber);
   border-radius: 999px;
@@ -321,9 +334,9 @@ details.tool > summary { list-style: none; }
 .tform { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; margin: 8px 0; }
 .field { display: flex; flex-direction: column; gap: 2px; min-width: 160px; }
 .field.check { flex-direction: row; align-items: center; gap: 6px; min-width: 0; }
-.field label { font-size: 0.85em; color: var(--muted); }
+.field label { font-size: 13px; color: var(--muted); }
 .field.check label { font-size: 1em; color: var(--text); }
-.field small { color: var(--muted); font-size: 0.78em; max-width: 30em; }
+.field small { color: var(--muted); font-size: 13px; max-width: 30em; }
 input, select {
   font: inherit;
   color: inherit;

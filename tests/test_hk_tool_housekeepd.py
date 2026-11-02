@@ -109,6 +109,8 @@ def test_summary_line():
     assert hd.summary(data) == "2 tools · 440 runs/h · tools 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"
     text = hd.summary(self_with(db_bytes=2_500_000_000))
     assert text.endswith("DB 2.5 GB")
+    hot = hd.summary(self_with(db_bytes=6 * 1024 ** 3, rss_kb=600 * 1024))
+    assert "RSS {{warn:600 MiB}}" in hot and hot.endswith("DB {{warn:6.4 GB}}")    # at the rss and db warns
 
 
 def test_detail_table_lists_every_tool_and_escapes(monkeypatch):

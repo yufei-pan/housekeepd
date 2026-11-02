@@ -7,7 +7,14 @@ Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sourc
 timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
 the findings the run printed (new and changed ones count) but closes none for being missing, so a silent source
 never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
-other exit fails the run: the card goes grey and keeps its last good output and findings."""
+other exit fails the run: the card goes grey and keeps its last good output and findings.
+
+Colour: color(level, text) marks a span of card text as {{level:text}} (level ok, note, warn, fail or dim). The page
+and the terminal colour it (green, blue, amber, red, muted); pushes and the digest show the bare text. Use it in md()
+text and table cells: a value at its own finding's level, never above (no finding: amber at most); normal values plain. Put untrusted text
+through cell() first (cell() breaks up "{{" and "}}", so a process name can never open a span): color("warn",
+cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
+color() prints exactly what it printed before."""
 import json
 import os
 import re
@@ -20,6 +27,37 @@ INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
+
+
+_SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
+
+
+def color(level, text):
+    """`text` as a colour span for the card: {{level:text}}. level: ok, note, warn, fail or dim (the status synonyms
+    such as warning and error work too). The text is made one line and "}}" in it is broken up, so the span always
+    closes where it should; empty text gives ""."""
+    lv = _span_level(str(level))
+    if lv is None:
+        raise ValueError("unknown colour level %r (use ok, note, warn, fail or dim)" % (level,))
+    t = _unbrace(_one_line(text))
+    if t.endswith("}"):    # "x}" + "}}" would close after the first two of the three
+        t += " "
+    return "{{%s:%s}}" % (lv, t) if t else ""
+
+
+def _span_level(word):
+    w = word.strip().lower()
+    return "dim" if w == "dim" else _LEVELS.get(w)
+
+
+def _strip_spans(text):
+    """`text` with each colour span replaced by its text (a marker with an unknown level stays)."""
+    return _SPAN.sub(lambda m: m.group(2) if _span_level(m.group(1)) else m.group(0), str(text))
+
+
+def _unbrace(text):
+    """"{{" and "}}" broken up with a space, so text can never open or close a colour span."""
+    return re.sub(r"\}(?=\})", "} ", re.sub(r"\{(?=\{)", "{ ", text))
 
 
 def host():
@@ -65,7 +103,7 @@ class Report:
         if lv is None:
             raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
         k = _one_line(key).replace("]", ")") if key else ""
-        t = _one_line(text) or k or "(no detail)"
+        t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
         self._findings.append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):
@@ -196,9 +234,10 @@ def _signal_all(pids, sig):
 def cell(text, limit=60):
     """Untrusted text as one markdown table cell: every run of whitespace or control characters (newlines included)
     becomes one space, the ends are trimmed, the text is cut at `limit` characters with an ellipsis, and `|` is
-    written `\\|` (the page splits a row on an unescaped `|` only). Everything else is kept: it is text, and a cell
-    or a status line is one line, so backticks cannot open a block."""
-    s = " ".join(re.sub(r"[\x00-\x1f\x7f\s]+", " ", str(text)).split())
+    written `\\|` (the page splits a row on an unescaped `|` only), and "{{" and "}}" become "{ {" and "} }" (so the text
+    cannot forge a colour span). Everything else is kept: it is text, and a cell or a status line is one line, so
+    backticks cannot open a block."""
+    s = _unbrace(" ".join(re.sub(r"[\x00-\x1f\x7f\s]+", " ", str(text)).split()))
     if len(s) > limit:
         s = s[:max(0, limit - 1)] + "…"
     return s.replace("|", "\\|")

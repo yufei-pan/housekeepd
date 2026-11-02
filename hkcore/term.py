@@ -11,15 +11,20 @@ import time
 import unicodedata
 from types import SimpleNamespace
 
-from hkcore.blocks import Settler, parse, segments, verdict_text
+from hkcore.blocks import SPAN, SPAN_LEVELS, Settler, parse, segments, span_level, verdict_text
 from hkcore.config import find_host
 
 SPARKS = "▁▂▃▄▅▆▇█"
 CODES = {"bold": "1", "dim": "2", "red": "31", "green": "32", "yellow": "33", "blue": "34", "grey": "90"}
 LEVEL_STYLE = {"ok": "green", "note": "blue", "warn": "yellow", "fail": "red"}
+SPAN_STYLE = [{"dim": "dim"}.get(lv) or LEVEL_STYLE[lv] for lv in SPAN_LEVELS]
 CARD_STYLE = {"green": "green", "blue": "blue", "amber": "yellow", "red": "red", "grey": "grey"}
 LOG_TAIL = 20
 TWO_COLUMNS = 100    # columns from which the cards go side by side
+THREE_COLUMNS = 150    # and three across
+# and four only where a box (74, inner 70) holds every column of Power (36 + its Detail wrapped) and Backups (51 with
+# "vault not mounted", + its notes wrapped): at the user's 240 to 257 (zellij is 257 wide) that is three wide boxes
+FOUR_COLUMNS = 300
 MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
 _HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
@@ -29,8 +34,13 @@ _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
 _BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
-_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s]" % _BIDI)
-_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s]" % _BIDI)    # all but \n and \t
+# A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
+# SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
+_MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
+_MARKS = re.compile("[\ufdd0-\ufdef]")
+_CONTROL = re.compile("[\x00-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % _BIDI)
+_CONTROL_KEEP_LAYOUT = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f%s\ufdd0-\ufdef]" % _BIDI)    # all but \n and \t
+_CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline(): a run closes on a run as long
 
 
 def safe(text):
@@ -44,65 +54,164 @@ def defuse(text):
     return _CONTROL_KEEP_LAYOUT.sub("\ufffd", text)
 
 
-def paint(text, style, color):
+def _paint(text, style, color):
     if not color or not style or not text:
         return text
     return "\x1b[%sm%s\x1b[0m" % (";".join(CODES[s] for s in style.split()), text)
 
 
+def paint(text, style, color):
+    """`text` in `style` (when colour is on), its colour spans in their own colour on top. A span cut by a line
+    break runs to the end of its first line and from the start of the next. Without colour the marks just go."""
+    if not _MARKS.search(text):
+        return _paint(text, style, color)
+    if not color:
+        return _MARKS.sub("", text)
+    out, pos, cur = [], 0, None
+
+    def both(level):
+        return " ".join(x for x in (style, None if level is None else SPAN_STYLE[level]) if x)
+
+    for m in _MARKS.finditer(text):
+        code = ord(m.group())
+        piece = text[pos:m.start()]
+        if code >= _MARK_CLOSE:    # what came before was inside the span, even if it opened on an earlier line
+            out.append(_paint(piece, both(code - _MARK_CLOSE), True))
+            cur = None
+        else:
+            out.append(_paint(piece, both(cur), True))
+            cur = code - _MARK_OPEN
+        pos = m.end()
+    out.append(_paint(text[pos:], both(cur), True))
+    return "".join(out)
+
+
+def _mark(text):
+    """Safe text with its colour spans ({{level:text}}) turned into marks; code spans (`...`) stay as written, as on
+    the page (web/md.js reads code spans first)."""
+    def spans(part):
+        def one(m):
+            level = span_level(m.group(1))
+            i = SPAN_LEVELS.index(level) if level else None
+            return m.group(0) if i is None else chr(_MARK_OPEN + i) + m.group(2) + chr(_MARK_CLOSE + i)
+        return SPAN.sub(one, part)
+    if "{{" not in text:
+        return text
+    out, last = [], 0
+    for m in _CODE_SPAN.finditer(text):
+        if m.group(1) is None:    # a backtick run that does not close stays text
+            continue
+        out.append(spans(text[last:m.start()]))
+        out.append(m.group(0))
+        last = m.end()
+    out.append(spans(text[last:]))
+    return "".join(out)
+
+
+def unmark(text):
+    """Drawn text without its colour marks (what a line holds as plain text)."""
+    return _MARKS.sub("", text)
+
+
 # -- widths -----------------------------------------------------------------------------------------
 
+_VS16 = "\ufe0f"
+
+
 def _cw(ch):
+    """Columns of one character on its own (a colour mark, a combining or format character: none)."""
+    if "\ufdd0" <= ch <= "\ufdef" or ch == _VS16:
+        return 0
     if unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Me", "Cf"):
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
+def _clusters(text):
+    """(piece, columns) of `text`, cut where a terminal may cut: VS16 and colour marks stay with the character
+    before them. VS16 turns a one-column base such as ⚠ into a two-column emoji, as terminals draw it; a colour
+    mark between the base and its VS16 changes nothing."""
+    out = []
+    for c in text:
+        if out and (c == _VS16 or "\ufdd0" <= c <= "\ufdef"):
+            piece, w, base = out[-1]
+            if c == _VS16 and base is not None and _VS16 not in piece and _cw(base) == 1:
+                w += 1
+            out[-1] = (piece + c, w, base)
+        else:
+            mark = "\ufdd0" <= c <= "\ufdef"
+            out.append((c, _cw(c), None if mark or c == _VS16 else c))
+    return [(piece, w) for piece, w, _ in out]
+
+
 def vwidth(text):
     """Columns `text` takes on a terminal (plain text: no escape sequences)."""
-    return sum(_cw(c) for c in text)
+    return sum(w for _, w in _clusters(text))
+
+
+def _close_open(text):
+    """The close mark of the colour span left open at the end of `text`, or "" (its level then, or None)."""
+    marks = _MARKS.findall(text)
+    if marks and ord(marks[-1]) < _MARK_CLOSE:
+        return chr(ord(marks[-1]) - _MARK_OPEN + _MARK_CLOSE), ord(marks[-1]) - _MARK_OPEN
+    return "", None
 
 
 def clip(text, width):
-    """`text` cut to `width` columns, with … where it was cut."""
+    """`text` cut to `width` columns, with … where it was cut (a colour span cut open is closed after the …). An
+    emoji and its VS16 go together or not at all."""
     if vwidth(text) <= width:
         return text
     out, n = "", 0
-    for c in text:
-        if n + _cw(c) > width - 1:
+    for piece, w in _clusters(text):
+        if n + w > width - 1:
             break
-        out, n = out + c, n + _cw(c)
-    return out + "…"
+        out, n = out + piece, n + w
+    return out + "…" + _close_open(out)[0]
+
+
+def _split_word(word, room):
+    """The head of `word` that fits `room` columns (at least one piece: an emoji and its VS16 are never parted,
+    and no character is lost), and the rest."""
+    take, n = "", 0
+    for piece, w in _clusters(word):
+        if take and n + w > room:
+            break
+        take, n = take + piece, n + w
+    return take, word[len(take):]
 
 
 def wrap(text, width, indent=""):
-    """`text` as lines of at most `width` columns (words kept whole when they fit); the lead of the first line is
-    kept and the following lines start with `indent`."""
+    """`text` as lines of at most `width` columns (words kept whole when they fit; only a plain space breaks a line,
+    so a no-break space keeps a number with its unit); the lead of the first line is kept and the following lines
+    start with `indent`. A colour span that runs over a line break is closed at the end of each line and opened
+    again at the start of the next."""
     cap = max(0, width // 2)    # an indent never takes more than half a line
     indent = indent[:cap]
     prefix = text[:len(text) - len(text.lstrip(" "))][:cap]
     cur, lines = "", []
-    for word in text.split():
+    for word in (w for w in text.split(" ") if w):
         while word:
             room = width - vwidth(prefix) - vwidth(cur) - (1 if cur else 0)
             if vwidth(word) <= room:
                 cur += (" " if cur else "") + word
                 break
             if cur:
-                lines.append(prefix + cur)
+                lines.append((prefix, cur))
                 prefix, cur = indent, ""
                 continue
-            take, n = "", 0
-            for c in word:    # a word longer than a whole line is cut
-                if n + _cw(c) > max(1, width - vwidth(prefix)):
-                    break
-                take, n = take + c, n + _cw(c)
-            take = take or word[0]
-            lines.append(prefix + take)
-            prefix, word = indent, word[len(take):]
+            take, word = _split_word(word, max(1, width - vwidth(prefix)))    # a word longer than a line is cut
+            lines.append((prefix, take))
+            prefix = indent
     if cur or not lines:
-        lines.append(prefix + cur)
-    return lines
+        lines.append((prefix, cur))
+    out, carry = [], None
+    for lead, body in lines:
+        if carry is not None:
+            body = chr(_MARK_OPEN + carry) + body
+        close, carry = _close_open(body)
+        out.append(lead + body + close)
+    return out
 
 
 # -- sparkline --------------------------------------------------------------------------------------
@@ -139,8 +248,11 @@ def _fenced(kind, body):
     return "%s%s\n%s\n%s" % (fence, kind, body, fence)
 
 
-def _emit(out, text, style, wrap_to, mode="wrap", indent=""):
-    text = safe(text)
+def _emit(out, text, style, wrap_to, mode="wrap", indent="", spans=False, ready=False):
+    """Adds `text` as lines: made safe (unless it is `ready`, already safe), its colour spans marked (`spans`: card
+    prose and tables), then wrapped or clipped to wrap_to."""
+    if not ready:
+        text = _mark(safe(text)) if spans else safe(text)
     if wrap_to is None:
         out.append((text, style))
     elif mode == "clip":
@@ -162,19 +274,55 @@ def _cells(line):
         s = s[1:]
     if s.endswith("|") and not s.endswith("\\|"):
         s = s[:-1]
-    return [plain(safe(c.strip().replace("\\|", "|"))) for c in re.split(r"(?<!\\)\|", s)]
+    return [_mark(plain(safe(c.strip().replace("\\|", "|")))) for c in re.split(r"(?<!\\)\|", s)]
+
+
+LAST_MIN = 12    # the last column wraps, as on the page, down to this many columns ("vault not mounted" in two)
+
+
+def fit_columns(widths, room, gap=2):
+    """[(column index, width)] of a table that fits `room`: the last column wraps down to LAST_MIN; if that is not
+    enough it goes, and the column before it becomes the one that wraps, and so on (Backups loses its notes before
+    its State, Power its Detail before its Age). A first column alone wraps to the room. Every width given fits as
+    it is."""
+    cols = list(enumerate(widths))
+    while True:
+        rest = sum(w for _, w in cols[:-1]) + gap * (len(cols) - 1)
+        i, w = cols[-1]
+        if rest + w <= room:
+            return cols
+        if len(cols) == 1:
+            return [(i, max(1, room))]
+        if room - rest >= min(w, LAST_MIN):
+            cols[-1] = (i, room - rest)
+            return cols
+        cols.pop()
 
 
 def _table(out, rows, wrap_to):
-    """Markdown table rows as aligned columns (the header bold, the |---| row dropped), clipped to wrap_to."""
+    """Markdown table rows as aligned columns (the header bold, the |---| row dropped). Wider than wrap_to, the last
+    column wraps onto more lines, then goes and the one before it wraps (fit_columns)."""
     head = len(rows) > 1 and "-" in rows[1] and bool(_TABLE_SEP.match(rows[1]))
     grid = [_cells(r) for i, r in enumerate(rows) if not (head and i == 1)]
     n = max(len(r) for r in grid)
     grid = [r + [""] * (n - len(r)) for r in grid]
     widths = [max(vwidth(r[i]) for r in grid) for i in range(n)]
+    while widths and not any(r[len(widths) - 1] for r in grid):    # an empty last column takes no room
+        widths.pop()
+    cols = fit_columns(widths, wrap_to) if wrap_to is not None else list(enumerate(widths))
     for i, r in enumerate(grid):
-        line = "  ".join(c + " " * (widths[j] - vwidth(c)) for j, c in enumerate(r)).rstrip()
-        _emit(out, line, "bold" if head and i == 0 else None, wrap_to, "clip")
+        style = "bold" if head and i == 0 else None
+        if not cols:
+            continue
+        lead = [clip(r[j], w) for j, w in cols[:-1]]
+        j_last, w_last = cols[-1]
+        last = r[j_last]
+        tail = wrap(last, w_last) if wrap_to is not None and vwidth(last) > w_last else [last]
+        pad = "  ".join(c + " " * (w - vwidth(c)) for c, (_, w) in zip(lead, cols[:-1]))
+        blank = " " * vwidth(pad)
+        for k, piece in enumerate(tail):
+            line = ((pad if k == 0 else blank) + ("  " if lead else "") + piece).rstrip()
+            _emit(out, line, style, wrap_to, "clip", ready=True)
 
 
 def _numbers(values):
@@ -209,10 +357,11 @@ def _chart(out, spec, width, history, wrap_to):
         _emit(out, line, None, wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap"):
     """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
-    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Blank lines
-    around markdown are dropped, or kept with `keep_blank`."""
+    (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Findings are
+    wrapped too, or with findings="clip" cut to one line each (the dashboard). Blank lines around markdown are
+    dropped, or kept with `keep_blank`."""
     out = []
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -228,15 +377,15 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False):
                 if line is None:
                     break
                 if _HEADING.match(line):
-                    _emit(out, plain(line), "bold", wrap_to)
+                    _emit(out, plain(line), "bold", wrap_to, spans=True)
                 else:
                     m = _BULLET.match(line)
                     lead = len(line) - len(line.lstrip(" "))
-                    _emit(out, plain(line), None, wrap_to, indent=" " * (m.end() if m else lead))
+                    _emit(out, plain(line), None, wrap_to, indent=" " * (m.end() if m else lead), spans=True)
         elif kind == "status":
             p = parse(_fenced("status", seg.body))
             for f in p.findings:
-                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, indent="  ")
+                _emit(out, "● " + f.text, LEVEL_STYLE[f.level], wrap_to, findings, indent="  ")
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
         elif kind == "log":
@@ -324,8 +473,34 @@ def _age(seconds):
     return "%dd ago" % (s // 86400)
 
 
-def _head(status, host, width):
-    """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines."""
+NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
+
+
+def _finding_text(f):
+    return "● " + (f["host"] + ": " if f.get("host") else "") + f["text"]
+
+
+def _note_lines(notes, width):
+    """The notes packed onto as few lines as they fit (whole notes, ` · ` between them; one too long for a line is
+    clipped), each line led by a blue dot and dim, as (text, style)."""
+    dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
+    lines, cur = [], ""
+    for f in notes:
+        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
+        joined = cur + " · " + item if cur else item
+        if cur and vwidth(joined) + 2 > width:
+            lines.append(cur)
+            joined = item
+        cur = joined
+    if cur:
+        lines.append(cur)
+    return [(clip(dot + line, width), "dim") for line in lines]
+
+
+def _head(status, host, width, compact=False):
+    """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines. In full
+    (hk status) every finding is wrapped whole, a blank line between the groups. `compact` (the dashboard): one line
+    per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines."""
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -336,12 +511,20 @@ def _head(status, host, width):
     top = "red" if any(f["level"] == "fail" for f in need) else "yellow" if need else "blue" if notes else "green"
     lines = []
     _emit(lines, verdict, "bold " + top, width)
+    if compact:
+        for f in need[:NEED_SHOWN]:
+            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, "clip")
+            for a in f.get("actions") or []:
+                _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width, "clip")
+        if len(need) > NEED_SHOWN:
+            _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
+        lines.extend(_note_lines(notes, width))
+        return lines
     for group in (need, notes):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, "● " + (f["host"] + ": " if f.get("host") else "") + f["text"], LEVEL_STYLE[f["level"]],
-                  width, indent="  ")
+            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, indent="  ")
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
                       indent="    ")
@@ -353,7 +536,7 @@ def render_status(status, width, color, *, host=None):
     return "".join(paint(t, s, color) + "\n" for t, s in _head(status, host, max(MIN_WIDTH, width)))
 
 
-def _box(title, dot, edge, right, body, width, color, height=0):
+def _box(title, dot, edge, right, body, width, color):
     """A card as lines of exactly `width` columns: ╭─ ● title ──── right ─╮, the body rows, ╰──╯."""
     title = clip(safe(title), max(1, width - 9))
     right = right if right and 7 + 2 + vwidth(title) + 2 + vwidth(right) <= width else ""
@@ -365,38 +548,51 @@ def _box(title, dot, edge, right, body, width, color, height=0):
     for text, style in body:
         text = clip(text, width - 4)
         rows.append(e("│") + " " + paint(text, style, color) + " " * (width - 4 - vwidth(text)) + " " + e("│"))
-    while len(rows) + 2 < height:
-        rows.append(e("│") + " " * (width - 2) + e("│"))
     return [top] + rows + [e("╰" + "─" * (width - 2) + "╯")]
 
 
 def _card_body(card, sections, inner, now, history):
-    """(body lines, header age) of a card: each section's grey reason and markdown; with several sections, a
-    line naming the host and the age of each."""
+    """(body lines, header age) of a card: each section's grey reason and markdown, without blank lines; with
+    several sections, a line naming the host and the age of each."""
     body = []
     many = len(sections) > 1
     for sec in sections:
         age = _age(now - sec["updated"]) if sec.get("updated") else None
         if many:
-            if body:
-                body.append(("", None))
             body.append((clip(safe("%s · %s" % (sec["host"], age or "no data")), inner), "bold"))
         if sec.get("grey"):
             _emit(body, "○ " + str(sec["grey"]), "grey", inner, indent="  ")
         if sec.get("markdown"):
             here = history and (lambda metric, spec, h=sec["host"]: history(metric, {"host": h, **spec}))
-            body.extend(stream_lines(sec["markdown"], inner, here, wrap_to=inner))
+            body.extend(line for line in stream_lines(sec["markdown"], inner, here, wrap_to=inner, findings="clip")
+                        if unmark(line[0]).strip())
         elif not sec.get("grey"):
             body.append(("(no data yet)", "dim"))
-    while body and not body[-1][0].strip():
-        body.pop()
     return body, (None if many else (age if sections else None))
 
 
+def columns_for(width):
+    """How many columns of cards fit `width`: one, two from TWO_COLUMNS, three from THREE_COLUMNS, four from
+    FOUR_COLUMNS."""
+    return 4 if width >= FOUR_COLUMNS else 3 if width >= THREE_COLUMNS else 2 if width >= TWO_COLUMNS else 1
+
+
+def pack(heights, columns):
+    """The column of each card, in order: each goes under the column that is shortest so far (the leftmost of a
+    tie), as the page packs its cards, so a tall card leaves no gap beside it."""
+    tops, out = [0] * columns, []
+    for h in heights:
+        c = tops.index(min(tops))
+        out.append(c)
+        tops[c] += h
+    return out
+
+
 def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None):
-    """The terminal view of the home page: the verdict, the findings, then the cards as boxes (two columns from
-    100 columns, one below). `host` (any spelling find_host takes) keeps only that host's findings and sections;
-    `hide` drops cards by id or tool name. LookupError for a host the status does not know."""
+    """The terminal view of the home page: the verdict, the findings (one line each), then the cards as boxes packed
+    into columns (two from 100 columns, three from 150, four from 300, one below). `host` (any spelling find_host
+    takes) keeps only that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host
+    the status does not know."""
     width = max(MIN_WIDTH, width)
     name = None
     if host is not None:
@@ -405,9 +601,9 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
             raise LookupError("unknown host: %s" % host)
     hidden = {h.lower() for h in hide}
     now = status.get("generated") or time.time()
-    columns = 2 if width >= TWO_COLUMNS else 1
-    box_w = (width - 1) // 2 if columns == 2 else width
-    prepared = []
+    columns = columns_for(width)
+    box_w = (width - (columns - 1)) // columns
+    boxes = []
     for card in status.get("cards") or []:
         if card.get("id", "").lower() in hidden or card.get("tool", "").lower() in hidden:
             continue
@@ -417,14 +613,15 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         body, age = _card_body(card, sections, box_w - 4, now, history)
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
-        prepared.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
-    out = [paint(t, s, color) for t, s in _head(status, name, width)]
-    if prepared:
+        boxes.append(_box(card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body,
+                          box_w, color))
+    out = [paint(t, s, color) for t, s in _head(status, name, width, compact=True)]
+    if boxes:
         out.append("")
-    for i in range(0, len(prepared), columns):
-        row = prepared[i:i + columns]
-        height = max(len(c[4]) for c in row) + 2
-        boxes = [_box(t, d, e, a, b, box_w, color, height) for t, d, e, a, b in row]
-        for lines in zip(*boxes):
-            out.append(" ".join(lines))
+    stacks = [[] for _ in range(columns)]
+    for box, c in zip(boxes, pack([len(b) for b in boxes], columns)):
+        stacks[c].extend(box)
+    for i in range(max((len(st) for st in stacks), default=0)):
+        cells = [st[i] if i < len(st) else " " * box_w for st in stacks]
+        out.append(" ".join(cells).rstrip())
     return "\n".join(out) + "\n"
