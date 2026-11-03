@@ -71,6 +71,7 @@ class Tool:
     params: dict
     path: Path
     error: object    # str | None
+    run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
 
 
 class ArgError(ValueError):
@@ -165,7 +166,17 @@ def _flag(data, key):
         raise _SpecError("%s: %s" % (key, e))
 
 
-def _fill(tool, data, host_names, today):
+def _run_on(value, local):
+    """`run_on`: "local", "here" or the local host's name, in any case, all meaning "local"; absent means ""."""
+    if value is None:
+        return ""
+    v = value.strip().lower() if isinstance(value, str) else None
+    if v in ("local", "here") or (v and local and v == local.lower()):
+        return "local"
+    raise _SpecError("run_on must be \"local\" (or \"here\"), not %r" % (value,))
+
+
+def _fill(tool, data, host_names, today, local=None):
     """Set the tool's fields from tool.toml, one by one, so a later error leaves the earlier ones in place."""
     tool.title = str(data.get("title", tool.name))
     tool.description = str(data.get("description", ""))
@@ -188,9 +199,10 @@ def _fill(tool, data, host_names, today):
     except ValueError as e:
         raise _SpecError(str(e))
     tool.params = _params(data.get("params", {}), host_names, today)
+    tool.run_on = _run_on(data.get("run_on"), local)
 
 
-def _load_one(folder, host_names, today):
+def _load_one(folder, host_names, today, local=None):
     tool = Tool(name=folder.name, title=folder.name, description="", card="", order=DEFAULT_ORDER, every=None,
                 timeout=DEFAULT_TIMEOUT, changes=False, hosts=[], user="root", params={}, path=folder, error=None)
     try:
@@ -201,7 +213,7 @@ def _load_one(folder, host_names, today):
             data = tomllib.loads(toml_path.read_text())
         except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
             raise _SpecError("tool.toml: %s" % e)
-        _fill(tool, data, host_names, today)
+        _fill(tool, data, host_names, today, local)
         declared = data.get("name")
         if declared is not None and declared != folder.name:
             raise _SpecError("name %r differs from the folder name %r" % (declared, folder.name))
@@ -215,15 +227,16 @@ def _load_one(folder, host_names, today):
     return tool
 
 
-def load_tools(tools_dir, host_names):
-    """One Tool per subfolder (not _* or .*). A broken tool is listed with `error` set; this never raises."""
+def load_tools(tools_dir, host_names, local=None):
+    """One Tool per subfolder (not _* or .*). A broken tool is listed with `error` set; this never raises.
+    `local` is this daemon's host name (a tool's `run_on` may name it)."""
     tools_dir = Path(tools_dir)
     try:
         folders = sorted(p for p in tools_dir.iterdir() if p.is_dir() and p.name[0] not in "_.")
     except OSError:
         return {}
     today = datetime.date.today()
-    return {f.name: _load_one(f, host_names, today) for f in folders}
+    return {f.name: _load_one(f, host_names, today, local) for f in folders}
 
 
 def _coerce(param, value, today):

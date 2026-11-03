@@ -286,7 +286,8 @@ def fake_run(ss_text, sockets_text=SOCKET_UNITS, rc=0):
 
 def go(host, ss_text, argv=(), expected_dir=None, **kw):
     out = io.StringIO()
-    rc = mod.main(list(argv), run=fake_run(ss_text, **kw), expected_dir=expected_dir or TOOL / "expected", out=out)
+    rc = mod.main(list(argv), run=fake_run(ss_text, **kw), expected_dir=expected_dir or TOOL / "expected", out=out,
+                  read_cmdline=lambda pid: None)
     return rc, out.getvalue()
 
 
@@ -365,3 +366,61 @@ def test_card_line_colours_the_verdict():
     assert web1.endswith(", {{warn:2 not expected}}")
     gpu1 = mod.card_line(mod.classify(mod.parse_ss(fixture("gpu1")), mod.load_expected(TOOL / "expected" / "gpu1.txt")))
     assert gpu1.endswith(", {{ok:all expected}} {{dim:(seeded 2026-11-01, not reviewed)}}")
+
+
+# -- Task 8: the security marker, command lines and housekeepd's expected items -----------------------------
+
+def cmdlines(table):
+    return lambda pid: table.get(pid)
+
+
+def go_with(host, ss_text, argv=(), table=None):
+    out = io.StringIO()
+    rc = mod.main(list(argv), run=fake_run(ss_text), expected_dir=TOOL / "expected", out=out,
+                  read_cmdline=cmdlines(table or {}))
+    return rc, out.getvalue()
+
+
+def test_unexpected_listener_is_a_security_finding_with_its_command_line(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=4242,fd=3))'), tcp("0.0.0.0:22", u("sshd")))
+    rc, out = go_with("hub", text, table={4242: ["python3", "-m", "http.server", "11079"]})
+    from hkcore import blocks
+    assert "```status security known=warn" in out
+    [f] = blocks.parse(out).findings
+    assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079", "security", "warn")
+    assert f.text == "python3 (python3 -m http.server 11079) listens on 0.0.0.0 port 11079/tcp, not on the expected list"
+    assert out.splitlines()[0].endswith("{{warn:1 not expected}}")
+
+
+def test_secret_in_a_listener_command_line_is_masked(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    text = ss(tcp("0.0.0.0:7777", 'users:(("srv",pid=7,fd=3))'))
+    rc, out = go_with("hub", text, table={7: ["srv", "--token", "hunter2hunter2", "--port=7777"]})
+    from hkcore import blocks
+    [f] = blocks.parse(out).findings
+    assert "hunter2" not in out and f.text.startswith("srv (srv --token *** --port=7777) listens")
+
+
+def test_no_command_line_leaves_the_text_as_it_was(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    text = ss(tcp("0.0.0.0:7777", 'users:(("srv",pid=7,fd=3))'))
+    rc, out = go_with("hub", text)
+    from hkcore import blocks
+    assert blocks.parse(out).findings[0].text == "srv listens on 0.0.0.0 port 7777/tcp, not on the expected list"
+
+
+def test_housekeepd_expected_items_print_nothing_and_count_as_expected(monkeypatch):    # P10
+    monkeypatch.setenv("HK_HOST", "hub")
+    text = ss(tcp("0.0.0.0:7777", u("srv")), tcp("0.0.0.0:22", u("sshd")))
+    rc, out = go_with("hub", text, ["expected=listen:tcp/7777"])
+    from hkcore import blocks
+    assert blocks.parse(out).findings == []
+    assert strip_spans(out.splitlines()[0]).startswith("2 listening ports beyond loopback and the tailnet, all expected")
+    rc, out = go_with("hub", text, ["expected= listen:tcp/7777 , listen:tcp/1 "])
+    assert blocks.parse(out).findings == []
+
+
+def test_the_pid_is_read_from_ss_users():
+    [s] = mod.parse_ss(ss(tcp("0.0.0.0:80", 'users:(("nginx",pid=11,fd=6),("nginx",pid=12,fd=6))')))
+    assert s.names == ["nginx"] and s.pids == [11, 12]

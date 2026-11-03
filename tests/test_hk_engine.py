@@ -7,7 +7,7 @@ import pytest
 from hk_testlib import HK, make_tool
 from hkcore.cases import WAIT_S
 from hkcore.config import Config, find_host, load_hosts
-from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE_AFTER_S, Engine
+from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
 from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.toolspec import ArgError, load_tools
@@ -83,7 +83,8 @@ class FakeRunner:
 def make_tools(folder):
     make_tool(folder, "power", 'title = "Power"\ncard = true\norder = 10\nhost = "hub"\n', RUN)
     make_tool(folder, "updates", 'title = "Updates"\ncard = true\norder = 30\nevery = "10m"\nhost = "all"\n', RUN)
-    make_tool(folder, "security", 'title = "Security"\ncard = true\norder = 40\nevery = "5m"\nhost = "all"\n', RUN)
+    make_tool(folder, "security", 'title = "Security"\ncard = true\norder = 40\nevery = "5m"\nhost = "all"\n'
+                                  '[params]\nexpected = { type = "text", default = "" }\n', RUN)
     make_tool(folder, "host", 'title = "{host}"\ncard = "per-host"\norder = 100\nhost = "all"\n', RUN)
     make_tool(folder, "unit-restart", 'title = "Restart a unit"\nchanges = true\nhost = "any"\n'
                                       '[params]\nunit = { type = "text" }\n', RUN)
@@ -903,7 +904,8 @@ def test_status_shape_verdict_and_order(engine):
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
     assert f == {"tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
-                 "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": ""}
+                 "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": "",
+                 "quiet": False}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")
@@ -1177,3 +1179,326 @@ def test_remote_run_out_folder_failure_costs_only_its_images(engine):
     engine.config.out_dir.write_text("a file where the out folder should be")
     r = engine.run_now("host", "vps", {}, False, None)
     assert r.exit == 0 and r.reason is None and "image dropped" in r.output and "warn [k] something" in r.output
+
+
+# -- Task 8: the security baseline, hogs, detector cases, run_on ----------------------------------------------
+
+SEC = "status security known=warn"
+COCKPIT = "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list"
+HTTP = "warn [listen:tcp/11079] python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list"
+NC = "warn [listen:tcp/4444] nc (nc -l 4444) listens on 0.0.0.0 port 4444/tcp, not on the expected list"
+
+
+def block(info, lines):
+    return "```%s\n%s\n```\n" % (info, "\n".join(lines))
+
+
+def feed_kind(engine, tool, host, info, lines, *, exit=0, step=60):
+    """One scheduled run whose findings sit in a `status <attrs>` block."""
+    return feed(engine, tool, host, [], extra=block(info, lines) if lines else "", exit=exit, step=step)
+
+
+def sec_cases(engine):
+    return [c for c in engine.store.cases(limit=1000) if c["kind"] == "security"]
+
+
+def test_first_complete_run_takes_the_baseline_and_pushes_nothing(engine):
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    wait(engine)
+    assert calls(engine) == [] and engine.store.cases(limit=10) == []
+    assert {(f["key"], f["level"], f["kind"]) for f in findings(engine)} == {
+        ("listen:tcp/9090", "warn", ""), ("listen:tcp/11079", "warn", "")}    # known: amber, plain
+    assert {i["key"]: i["state"] for i in engine.store.items()} == {"listen:tcp/9090": "known",
+                                                                   "listen:tcp/11079": "known"}
+    assert engine.store.meta_get("baseline:security:hub") is not None
+
+
+def test_new_listener_after_the_baseline_opens_a_security_case_and_pushes(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    assert engine.store.cases(limit=10) == []    # the debounce: one sighting
+    assert engine.store.item("security", "hub", "listen:tcp/4444") is None
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    [case] = sec_cases(engine)
+    assert case["ident"] == "security/listen:tcp/4444" and case["security"] == 1
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+    assert level_of(engine, "hub", "listen:tcp/4444") == "warn"
+    assert next(f["kind"] for f in findings(engine) if f["key"] == "listen:tcp/4444") == "security"
+    wait(engine)
+    assert kinds(engine) == ["security"] and calls(engine)[0][1].startswith("hub: nc (nc -l 4444) listens")
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    assert kinds(engine) == ["security"]    # no Resolved after a security warn (P1)
+
+
+def test_a_fail_level_keeps_the_security_kind(engine):
+    feed_kind(engine, "security", "hub", SEC, [])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [NC.replace("warn", "fail", 1)])
+    [case] = engine.store.cases(limit=10)
+    assert case["kind"] == "security"
+
+
+def test_a_daily_security_tool_skips_the_debounce(tmp_path):    # P11
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "setuid", 'title = "setuid"\nevery = "24h"\nhost = "hub"\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    try:
+        feed_kind(e, "setuid", "hub", "status security", ["warn [setuid:/usr/bin/su] /usr/bin/su root 4755"])
+        feed_kind(e, "setuid", "hub", "status security", ["warn [setuid:/usr/bin/su] /usr/bin/su root 4755",
+                                                           "warn [setuid:/tmp/x] /tmp/x root 4755"])
+        assert [c["ident"] for c in e.store.cases(limit=10)] == ["setuid/setuid:/tmp/x"]    # the first sighting
+    finally:
+        e.close()
+        e.store.close()
+
+
+def new_listener_pushed(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    [case] = sec_cases(engine)
+    return case
+
+
+def test_expected_tap_closes_finding_and_case_without_resolved_and_hides_it(engine):
+    case = new_listener_pushed(engine)
+    engine.mark_expected(case["id"], engine.clock.t)
+    c = engine.store.case(case["id"])
+    assert c["closed"] is not None and c["close_reason"] == "expected"
+    assert "expected" in [ln["kind"] for ln in engine.store.lines(case["id"])]
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "expected"
+    assert "listen:tcp/4444" not in open_idents(engine)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # even if the tool printed it
+    wait(engine)
+    assert kinds(engine) == ["security"] and "listen:tcp/4444" not in open_idents(engine)
+    assert len(sec_cases(engine)) == 1
+    assert engine.runner.calls == []    # (feed applies runs itself) the param is filled in _run:
+    engine.run_now("security", "hub", {}, False, None)
+    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/4444"
+    with pytest.raises(LookupError):
+        engine.mark_expected(10 ** 6, engine.clock.t)
+
+
+def test_expected_on_a_case_with_no_item_raises(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    with pytest.raises(LookupError):
+        engine.mark_expected(case["id"], engine.clock.t)
+
+
+def test_expected_on_a_fail_security_finding_sends_no_resolved(engine):
+    feed_kind(engine, "security", "hub", SEC, [])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [NC.replace("warn", "fail", 1)])
+    wait(engine)
+    [case] = sec_cases(engine)
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert kinds(engine) == ["security"]
+
+
+def test_unexpect_makes_the_item_new_again(engine):
+    case = new_listener_pushed(engine)
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert engine.unexpect("Security", "HUB", "listen:tcp/4444") is True
+    assert engine.unexpect("security", "hub", "listen:tcp/4444") is False
+    assert engine.store.item("security", "hub", "listen:tcp/4444") is None
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert kinds(engine) == ["security", "security"] and len(sec_cases(engine)) == 2
+
+
+def test_seen_item_that_comes_back_later_does_not_push_again(engine):
+    new_listener_pushed(engine)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    assert "listen:tcp/4444" not in open_idents(engine)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1
+    assert level_of(engine, "hub", "listen:tcp/4444") == "warn"    # amber, like a known one
+    assert next(f["kind"] for f in findings(engine) if f["key"] == "listen:tcp/4444") == ""
+
+
+def test_incomplete_first_run_takes_no_baseline(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT], exit=3)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC], exit=3)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC], exit=3)
+    assert engine.store.meta_get("baseline:security:hub") is None and engine.store.items() == []
+    assert engine.store.cases(limit=10) == [] and level_of(engine, "hub", "listen:tcp/4444") == "warn"
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # the first complete run: both are known
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert calls(engine) == [] and {i["state"] for i in engine.store.items()} == {"known"}
+
+
+def test_baseline_is_taken_once_across_restart(tmp_path):
+    e = make_engine(tmp_path)
+    feed_kind(e, "security", "hub", SEC, [COCKPIT])
+    taken = e.store.meta_get("baseline:security:hub")
+    store = e.store
+    e.close()
+    e2 = make_engine(tmp_path, store=store)
+    try:
+        e2.clock.t = NOW + 600
+        feed_kind(e2, "security", "hub", SEC, [COCKPIT, NC])
+        feed_kind(e2, "security", "hub", SEC, [COCKPIT, NC])
+        assert e2.store.meta_get("baseline:security:hub") == taken
+        assert e2.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+        wait(e2)
+        assert kinds(e2) == ["security"]
+    finally:
+        e2.close()
+        store.close()
+
+
+def test_known_hide_skips_known_items(engine):    # setuid style (ruling 2)
+    info = "status security known=hide"
+    su = "warn [setuid:/usr/bin/su] /usr/bin/su root 4755"
+    x = "warn [setuid:/tmp/x] /tmp/x root 4755"
+    feed_kind(engine, "security", "vps", info, [su])
+    feed_kind(engine, "security", "vps", info, [su])
+    assert open_idents(engine) == set() and engine.store.item("security", "vps", "setuid:/usr/bin/su")["state"] == "known"
+    feed_kind(engine, "security", "vps", info, [su, x])
+    feed_kind(engine, "security", "vps", info, [su, x])
+    assert open_idents(engine) == {"setuid:/tmp/x"} and len(sec_cases(engine)) == 1
+    feed_kind(engine, "security", "vps", info, [su])
+    feed_kind(engine, "security", "vps", info, [su])
+    feed_kind(engine, "security", "vps", info, [su, x])
+    assert open_idents(engine) == set()    # seen before, and known=hide: no finding
+
+
+def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path):    # P12
+    from hkcore.notify import Notifier, WINDOW_S
+
+    engine = make_engine(tmp_path)
+    sent = []
+    engine.notifier = engine.cases.notifier = Notifier(
+        engine.store, engine.config, clock=engine.clock,
+        send=lambda url, title, body, priority, click, actions=None: sent.append((title, body)))
+    try:
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+        lines = [COCKPIT] + ["warn [listen:tcp/%d] evil%d listens on 0.0.0.0 port %d/tcp, not on the expected list"
+                             % (p, p, p) for p in range(5000, 5020)]
+        feed_kind(engine, "security", "hub", SEC, lines)
+        feed_kind(engine, "security", "hub", SEC, lines)
+        assert len(sec_cases(engine)) == 20
+        wait(engine)
+        engine.notifier.pump(engine.clock.t)
+        engine.clock.t += WINDOW_S + 1
+        engine.notifier.pump(engine.clock.t)
+        text = "\n".join(t + "\n" + b for t, b in sent)
+        for p in range(5000, 5020):
+            assert "evil%d listens" % p in text
+        assert len(sent) <= 5    # four alone, then one summary
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+HOG = "status hog hold=30m"
+BUSY = "note [hog:cpu:sd-cli] sd-cli at 100% of a core"
+
+
+def test_hog_hidden_until_hold_then_one_case_a_day(engine):
+    feed_kind(engine, "host", "vps", HOG, [BUSY], step=0)
+    start = engine.clock.t
+    for _ in range(28):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert findings(engine) == [] and engine.status(engine.clock.t)["verdict"]["notes"] == 0
+    assert engine.store.cases(limit=10) == []
+    assert engine.store.open_findings()[0]["hold"] == 1800
+    while engine.clock.t < start + 1800:
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    assert case["kind"] == "hog" and [f["key"] for f in findings(engine)] == ["hog:cpu:sd-cli"]
+    assert findings(engine)[0]["level"] == "note"
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # it stops: its finding and case close
+    assert engine.store.case(case["id"])["closed"] is not None
+    for _ in range(31):    # back within the day: shown as a note after its hold, no second case
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1 and [f["key"] for f in findings(engine)] == ["hog:cpu:sd-cli"]
+    engine.clock.t = engine.store.case(case["id"])["closed"] + 86400
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 2
+
+
+def test_quiet_hog_stays_a_note_marked_quiet(engine):
+    from hkcore.triage import Verdict
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
+    assert engine.store.case(case["id"])["closed"] is not None
+    [f] = findings(engine)
+    assert f["level"] == "note" and f["quiet"] is True
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1
+
+
+def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):    # Task 7 call 13
+    from hkcore.triage import Verdict
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    wait(engine)
+    assert engine.store.case(case["id"])["decided"] == "digest"
+    engine.cases.verdict(case["id"], Verdict(["fine"], push=False), None, engine.clock.t)
+    c = engine.store.case(case["id"])
+    assert c["closed"] is not None and c["decided"] == "quiet" and findings(engine)[0]["quiet"] is True
+
+
+def test_detector_warn_opens_a_case_that_never_pushes(engine):
+    det = "warn [disk:/] / 85% full, full in about 9 h"
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    assert engine.store.cases(limit=10) == []
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    [case] = engine.store.cases(limit=10)
+    assert case["kind"] == "detector"
+    wait(engine)
+    assert calls(engine) == [] and engine.store.case(case["id"])["decided"] == "digest"
+    hot = "fail [disk:/] / 97% full, full in about 2 h"
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    rule = [c for c in engine.store.cases(limit=10) if c["kind"] == "rule"]
+    assert len(rule) == 1 and engine.store.case(case["id"])["closed"] is not None
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+
+
+def run_on_tools(tmp_path):
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "trend", 'title = "Trend"\nevery = "5m"\nhost = "all"\nrun_on = "local"\n', RUN)
+    return load_tools(tools_dir, [h.name for h in HOSTS], local="hub")
+
+
+def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tmp_path):
+    e = make_engine(tmp_path, tools=run_on_tools(tmp_path))
+    try:
+        e.config.socket, e.config.cli_token = Path("/run/x/w.sock"), Path("/run/x/c.token")
+        for f in e.tick(NOW):
+            f.result(10)
+        names = sorted(c[1] for c in e.runner.calls)
+        assert names == sorted(h.name for h in HOSTS)
+        assert all(c[4] is not None for c in e.runner.calls)    # every one has a local output folder
+        assert all(env.get("HK_SOCKET") == "/run/x/w.sock" for _, env in e.runner.envs)
+        assert e._last_ok == {}
+        e.runner.script[("trend", "vps")] = result("trend", "vps", NOW, unreachable=True, reason=NO_ROUTE)
+        for _ in range(10):
+            e.clock.t += 300
+            e.next_due.clear()
+            for f in e.tick(e.clock.t):
+                f.result(10)
+        assert UNREACHABLE not in {r["ident"] for r in e.store.open_findings()}
+        e.run_now("trend", "router", {}, False, None)
+        assert e.runner.calls[-1][1] == "router" and e.runner.calls[-1][4] is not None
+    finally:
+        e.close()
+        e.store.close()

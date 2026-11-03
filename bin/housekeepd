@@ -188,7 +188,8 @@ def main(argv=None):
 
     try:
         loaded(config.cli_token, lambda: write_token(config.cli_token))
-        tools = loaded(config.tools_dir, lambda: load_tools(config.tools_dir, [h.name for h in hosts]))
+        here = next((h.name for h in hosts if h.local), None)
+        tools = loaded(config.tools_dir, lambda: load_tools(config.tools_dir, [h.name for h in hosts], local=here))
         loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
         loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
         store = loaded(config.db, lambda: Store(config.db))

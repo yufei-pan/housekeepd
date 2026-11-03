@@ -235,3 +235,18 @@ def test_empty_default_is_no_default_except_for_text(tmp_path):
     with pytest.raises(ArgError, match=r"^n: required"):
         resolve_args(t, {"d": "today"}, date(2026, 11, 1))
     assert resolve_args(t, {"n": "3", "d": "today"}, date(2026, 11, 1))["s"] == ""
+
+
+@pytest.mark.parametrize("value", ["local", "here", "HUB", " Local "])
+def test_run_on_local_and_its_synonyms(tmp_path, value):
+    make_tool(tmp_path, "t", 'every = "5m"\nhost = "all"\nrun_on = "%s"\n' % value, RUN)
+    t = load_tools(tmp_path, HOSTS, local="hub")["t"]
+    assert t.error is None and t.run_on == "local"
+
+
+def test_run_on_must_be_local(tmp_path):
+    make_tool(tmp_path, "t", 'every = "5m"\nhost = "all"\nrun_on = "gpu1"\n', RUN)
+    make_tool(tmp_path, "u", 'every = "5m"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS, local="hub")
+    assert "run_on" in tools["t"].error
+    assert tools["u"].error is None and tools["u"].run_on == ""

@@ -291,8 +291,11 @@ class CaseBook:
                     self.store.update_case(case_id, decided=None, decided_at=None)
                     self._apply(self.store.case(case_id), v, now)    # a failed queue: the next tick retries
                 else:
+                    if case["kind"] == "hog":    # as if llm had kept it quiet in time: it closes, a quiet note
+                        self.store.update_case(case_id, decided="quiet", decided_at=now)
+                        self.store.add_line(case_id, now, "kept quiet", "kept quiet by llm")
                     self._suffix(case, "quiet")
-                    self._settle(case, now)
+                    self._settle(self.store.case(case_id), now)
             else:
                 self._settle(case, now)
 
@@ -333,19 +336,37 @@ class CaseBook:
 
     def finding_changed(self, finding_id, level, now):
         """A finding was seen at `level`. A rule case whose finding is no longer `fail` closes and lets go of the
-        finding, so its next `fail` opens a new case and pushes again (P4)."""
-        if level == "fail":
-            return
+        finding, so its next `fail` opens a new case and pushes again (P4). A detector case whose finding turns
+        `fail` does the same, so the rule case that pushes can open."""
         with self._locked():
             case, f = self._case_of_finding(finding_id)
-            if case is None or case["kind"] != "rule":
+            if case is None:
+                return
+            if case["kind"] == "rule" and level != "fail":
+                reason = "no longer fail"
+            elif case["kind"] == "detector" and level == "fail":
+                reason = "now fail: a rule case follows"
+            else:
                 return
             if case["decided"] is None:
                 self.store.update_case(case["id"], decided="none", decided_at=now)
             else:
                 self.store.add_line(case["id"], now, "resolved", "the finding is %s now" % level)
-            self._close(self.store.case(case["id"]), "no longer fail", now)
+            self._close(self.store.case(case["id"]), reason, now)
             self.store.set_finding_case(finding_id, None)
+
+    def expected(self, case_id, now):
+        """The user marked the case's item expected: an `expected` line, and the case closes (no push, when it
+        had not pushed yet)."""
+        with self._locked():
+            case = self.store.case(case_id)
+            if case is None:
+                return
+            self.store.add_line(case_id, now, "expected", "marked expected")
+            if case["closed"] is None:
+                if case["decided"] is None:
+                    self.store.update_case(case_id, decided="none", decided_at=now)
+                self._close(self.store.case(case_id), "expected", now)
 
     # -- the triage queue -------------------------------------------------------------------------------
 

@@ -5,7 +5,12 @@ beyond loopback and the tailnet, checked against the host's expected list (expec
 A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;
 every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges) must match a line of the
 list or it is a warn. Firewalls are ignored on purpose. The readers and the judge take text, so the tests feed them
-`ss -Hltnup` fixtures; process names are untrusted (they appear in the warn text and the detail log only)."""
+`ss -Hltnup` fixtures; process names are untrusted (they appear in the warn text and the detail log only).
+
+The warns are security findings (`status security known=warn`): housekeepd pushes a new one once and keeps a
+known one amber. Each names its first process's command line, masked (hktool.mask_cmdline). The `expected`
+parameter holds the keys housekeepd's Expected taps cover (the engine fills it on every run): they print no
+finding and count as expected on the card, like a line of the list."""
 from collections import namedtuple
 import ipaddress
 from pathlib import Path
@@ -16,14 +21,15 @@ import hktool
 from hktool import Report, color, run_cmd
 
 Finding = namedtuple("Finding", "level key text")
-Sock = namedtuple("Sock", "proto addr iface port names")    # addr as ss prints it: *, 0.0.0.0, [::], 192.0.2.1, ...
+Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
 Entry = namedtuple("Entry", "proto port process comment")    # port: int or "*"; process: "-" = any
 Match = namedtuple("Match", "sock unit entry")
 
 LOOPBACK_IFACES = {"lo"}
 TAILNET_IFACES = {"tailscale0"}
 TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
-USER = re.compile(r'\("(.*?)",pid=\d+')
+USER = re.compile(r'\("(.*?)",pid=(\d+)')
+CMDLINE_MAX = 100
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
 
@@ -48,11 +54,13 @@ def parse_ss(text):
         m = re.match(r"^(\[[^\]]*\]|[^%]*)(?:%(\S+))?$", host_part)
         if not m or not port.isdigit():
             continue
-        names = []
-        for n in USER.findall(f[6] if len(f) > 6 else ""):
+        names, pids = [], []
+        for n, pid in USER.findall(f[6] if len(f) > 6 else ""):
             if n not in names:
                 names.append(n)
-        socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", int(port), names or ["kernel"]))
+            if int(pid) not in pids:
+                pids.append(int(pid))
+        socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", int(port), names or ["kernel"], pids))
     return socks
 
 
@@ -65,6 +73,22 @@ def parse_socket_units(text):
         if len(f) >= 3 and f[-2].endswith(".socket"):
             out.append((" ".join(f[:-2]), f[-2]))
     return out
+
+
+def read_cmdline(pid):
+    """The process's argv from /proc/<pid>/cmdline, or None (gone, a kernel thread, not readable)."""
+    try:
+        with open("/proc/%d/cmdline" % pid, "rb") as f:
+            data = f.read(65536)
+    except OSError:
+        return None
+    argv = [a.decode("utf-8", "replace") for a in data.split(b"\0") if a]
+    return argv or None
+
+
+def expected_keys(text):
+    """housekeepd's Expected keys from the `expected` parameter: words split on spaces or commas."""
+    return set(k for k in re.split(r"[\s,]+", text or "") if k)
 
 
 def socket_unit(sock, units):
@@ -137,7 +161,9 @@ def classify(socks, expected, sockets_text=""):
             continue
         key = (s.proto, s.addr, s.iface, s.port)
         if key in merged:
-            merged[key] = merged[key]._replace(names=merged[key].names + [n for n in s.names if n not in merged[key].names])
+            m = merged[key]
+            merged[key] = m._replace(names=m.names + [n for n in s.names if n not in m.names],
+                                     pids=list(m.pids) + [p for p in s.pids if p not in m.pids])
         else:
             merged[key] = s
     matches = []
@@ -152,12 +178,22 @@ def addr_text(sock):
     return sock.addr + ("%" + sock.iface if sock.iface else "")
 
 
-def judge(socks, expected, host_name, sockets=""):
-    """Findings: a warn per unexpected (proto, port), and a note when the host has no list (expected is None)."""
+def listen_key(proto, port):
+    return "listen:%s/%d" % (proto, port)
+
+
+def unexpected(m, tapped):
+    """Not on the list, and not one of housekeepd's Expected keys."""
+    return m.entry is None and listen_key(m.sock.proto, m.sock.port) not in tapped
+
+
+def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None):
+    """Findings: a warn per unexpected (proto, port), and a note when the host has no list (expected is None).
+    `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None."""
     findings = []
     groups = {}
     for m in classify(socks, expected, sockets):
-        if m.entry is None:
+        if unexpected(m, tapped):
             groups.setdefault((m.sock.proto, m.sock.port), []).append(m)
     for (proto, port), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         names = []
@@ -166,38 +202,47 @@ def judge(socks, expected, host_name, sockets=""):
                 if n not in names:
                     names.append(n)
         units = sorted(set(m.unit for m in ms if m.unit))
-        who = ", ".join(units) if names == ["systemd"] and units else ", ".join(clean_name(n) for n in names)
+        if names == ["systemd"] and units:
+            who = ", ".join(units)
+        else:
+            who = ", ".join(clean_name(n) for n in names)
+            pid = next((p for m in ms for p in m.sock.pids), None)
+            argv = cmdline(pid) if pid is not None else None
+            if argv:
+                who += " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
         addrs = sorted(set(addr_text(m.sock) for m in ms))
-        findings.append(Finding("warn", "listen:%s/%d" % (proto, port),
+        findings.append(Finding("warn", listen_key(proto, port),
                                 "%s listens on %s port %d/%s, not on the expected list" % (who, ", ".join(addrs), port, proto)))
     if expected is None:
         findings.append(Finding("note", "no-list", "no expected list for %s" % host_name))
     return findings
 
 
-def card_line(matches):
+def card_line(matches, tapped=()):
     """The card line, without the host name (the card heads each host's section). Counts are per (proto, port),
     the same unit as the warns, so `N not expected` equals the number of warns."""
     ports = set((m.sock.proto, m.sock.port) for m in matches)
-    bad = set((m.sock.proto, m.sock.port) for m in matches if m.entry is None)
+    bad = set((m.sock.proto, m.sock.port) for m in matches if unexpected(m, tapped))
     n = len(ports)
     if not n:
         return "no listening ports beyond loopback and the tailnet"
     head = "%d listening port%s beyond loopback and the tailnet" % (n, "" if n == 1 else "s")
     if bad:
         return "%s, %s" % (head, color("warn", "%d not expected" % len(bad)))    # one warn each
-    dates = sorted(set(d for m in matches for d in UNREVIEWED.findall(m.entry.comment)))
+    dates = sorted(set(d for m in matches if m.entry for d in UNREVIEWED.findall(m.entry.comment)))
     return "%s, %s%s" % (head, color("ok", "all expected"),
                          " " + color("dim", "(seeded %s, not reviewed)" % dates[0]) if dates else "")
 
 
-def detail_lines(matches):
+def detail_lines(matches, tapped=()):
     lines = []
     for m in sorted(matches, key=lambda m: (m.sock.proto, m.sock.port, addr_text(m.sock))):
         s = m.sock
         who = ",".join(clean_name(n) for n in s.names) + (" (%s)" % m.unit if m.unit else "")
-        if m.entry is None:
+        if unexpected(m, tapped):
             verdict = "NOT EXPECTED"
+        elif m.entry is None:
+            verdict = "= expected in housekeepd"
         else:
             e = m.entry
             verdict = "= %s %s %s%s" % (e.proto, e.port, e.process, "  # " + e.comment if e.comment else "")
@@ -207,7 +252,7 @@ def detail_lines(matches):
 
 # -- main ------------------------------------------------------------------------------------------------
 
-def main(argv=None, run=run_cmd, expected_dir=None, out=None):
+def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=read_cmdline):
     argv = list(sys.argv[1:] if argv is None else argv)
     name = hktool.host().split(".")[0].lower()
     rc, ss_text, err = run(["ss", "-Hltnup"], 10)
@@ -218,12 +263,16 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None):
     expected = load_expected(Path(expected_dir or Path(__file__).resolve().parent / "expected") / (name + ".txt"))
     socks = parse_ss(ss_text)
     matches = classify(socks, expected, sockets_text)
+    tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
-    report.md(card_line(matches))
-    for f in judge(socks, expected, name, sockets_text):
-        report.status(f.level, f.text, f.key)
+    report.md(card_line(matches, tapped))
+    for f in judge(socks, expected, name, sockets_text, tapped, read_cmdline):
+        if f.key.startswith("listen:"):
+            report.status(f.level, f.text, f.key, kind="security", known="warn")
+        else:
+            report.status(f.level, f.text, f.key)
     if hktool.detail(argv):
-        report.log(detail_lines(matches), "listeners beyond loopback and the tailnet")
+        report.log(detail_lines(matches, tapped), "listeners beyond loopback and the tailnet")
     report.emit(out)
     return 0
 

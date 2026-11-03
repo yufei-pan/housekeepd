@@ -21,7 +21,7 @@ import traceback
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
-from hkcore.cases import EXCERPT_MAX, CaseBook, cut_bytes
+from hkcore.cases import EXCERPT_MAX, HOG_AGAIN_S, CaseBook, cut_bytes
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY
@@ -36,6 +36,8 @@ HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
 UNREACHABLE = "hk:unreachable"
 STOPPED = "stopped by housekeepd shutdown"
+NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting (P11)
+EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run (P10)
 
 
 def _core_ident(ident):
@@ -206,7 +208,16 @@ class Engine:
     def _run(self, tool, host, args, detail, on_output, scheduled):
         """One run, with an output folder of its own (removed again when it stays empty). Image blocks are
         decoded into that folder on the way through (images.ImageFilter, once per run): `on_output` and the
-        returned output both carry the filtered text, never the base64. Only a local tool learns the folder."""
+        returned output both carry the filtered text, never the base64. Only a local tool learns the folder. A
+        `run_on = "local"` tool runs here for every host, as that host (HK_HOST); a tool with an `expected` param
+        gets the host's Expected item keys in it."""
+        if tool.run_on == "local" and not host.local:    # P23: every run of it, scheduled, manual or llm's
+            here = next((h for h in self.hosts if h.local), None)
+            host = dataclasses.replace(here, name=host.name) if here else dataclasses.replace(host, local=True)
+        if EXPECTED_PARAM in tool.params:    # never what the caller gave: only housekeepd's taps say expected
+            args = {**args, EXPECTED_PARAM: " ".join(i["key"] for i in self.store.items(host=host.name,
+                                                                                         state="expected")
+                                                     if i["tool"] == tool.name)}
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
         out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
@@ -318,11 +329,12 @@ class Engine:
             self.store.finish_run(run_id, r)
             if not scheduled:
                 return
+            here = tool.run_on == "local"    # it ran on this host: it says nothing about `host`
             with self._lock:
-                if r.unreachable:
+                if r.unreachable and not here:
                     self._apply_unreachable(tool, host, r, now)
                     return
-                if r.exit is not None or r.timed_out:    # the host answered (not "cannot start" on hub)
+                if (r.exit is not None or r.timed_out) and not here:    # the host answered (not "cannot start")
                     self._reached(tool, host, now)
                 if r.ok or r.incomplete:
                     self._apply_ok(tool, host, run_id, r, now)
@@ -350,10 +362,16 @@ class Engine:
                 if row["tool"] == tool.name and row["host"] == host.name}
         if GREY in rows:
             self._close(rows[GREY], now)
+        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
-                          now=now)
+                          now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
+                          debounce=not (quick and f.kind == "security"))
         for ident, row in rows.items():
+            if ident in expected:
+                self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly
+                continue
             if ident in current or _core_ident(ident) or r.incomplete:
                 continue
             missing = row["missing_streak"] + 1
@@ -361,6 +379,38 @@ class Engine:
                 self._close(row, now)
             else:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
+
+    def _baseline(self, tool, host, current, rows, incomplete, now):
+        """The security baseline (design 5) for this run's `security` findings, which it rewrites in `current`:
+        - the first complete run of (tool, host) stores every one as a `known` item, once (the meta key says when);
+        - a known item, or a seen one that is not open as a security finding ("new means not seen before"), is a
+          plain finding at its `known` level, or no finding at all when that is `hide`;
+        - an expected item is no finding (its idents are returned: an open row of one closes quietly);
+        - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
+        Until the baseline is taken (only incomplete runs so far) every one is treated as known."""
+        sec = {i: f for i, f in current.items() if f.kind == "security"}
+        mark = "baseline:%s:%s" % (tool.name, host.name)
+        taken = self.store.meta_get(mark) is not None
+        if not taken and not incomplete:
+            for ident, f in sec.items():
+                if self.store.item(tool.name, host.name, ident) is None:
+                    self.store.set_item(tool.name, host.name, ident, "known", f.text, now)
+            self.store.meta_set(mark, repr(now))
+            taken = True
+        expected = set()
+        for ident, f in sec.items():
+            item = self.store.item(tool.name, host.name, ident) if taken else None
+            state = item["state"] if item else ("known" if not taken else None)
+            row = rows.get(ident)
+            if state == "expected":
+                expected.add(ident)
+                del current[ident]
+            elif state == "known" or (state == "seen" and not (row and row["kind"] == "security")):
+                if f.known in ("hide", "ok"):
+                    del current[ident]
+                else:
+                    current[ident] = dataclasses.replace(f, level=f.known, kind="")
+        return expected
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -414,25 +464,86 @@ class Engine:
         return next((r for r in self.store.open_findings()
                      if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
 
-    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None):
+    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None, kind="",
+                 hold=None):
         """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
-        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push."""
+        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. By `kind`:
+        - "" (a card finding): a `fail` opens a rule case;
+        - security (new, _baseline): a security case, at any level;
+        - detector: a detector case (never pushed), or a rule case at `fail`;
+        - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
+        if kind == "hog":
+            level = "note"    # llm decides whether a hog pushes (design 4.2): never a warn or fail of its own
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
-                                        seen_streak=seen, missing_streak=0, expires=expires)
+                                        seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
             self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail (P4)
-        if level == "fail" and not pushed and (seen >= DEBOUNCE_RUNS or not debounce):
-            # the case pushes once, within WAIT_S (cases.py); open_for_finding finds the open one (P7)
+        passed = seen >= DEBOUNCE_RUNS or not debounce
+        case_kind = None
+        if kind == "hog":
+            case_kind = "hog" if now - since >= (hold or 0) and self._hog_due(fid, host, tool, ident, now) else None
+        elif kind == "security":
+            case_kind = "security" if passed else None
+        elif level == "fail":
+            case_kind = "rule" if passed and not pushed else None
+        elif kind == "detector":
+            case_kind = "detector" if passed else None
+        if case_kind:
+            # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one (P7)
             row = self.store.finding(fid)
             latest = {(tool, host): self.store.latest(tool, host) or {}}
-            self.cases.open_for_finding(row, "rule", now, card=self._card_title(tool, host),
+            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host),
                                         actions=self._actions(row, latest, {}))
-        elif level != "fail" and pushed:
+            if case_kind == "security" and self.store.item(tool, host, ident) is None:
+                self.store.set_item(tool, host, ident, "seen", text, now)    # it has been new once
+        if level != "fail" and pushed:
             if self._resolve(prev, tool, host, text, since):
                 self.store.set_pushed(fid, 0)
+
+    def _hog_due(self, fid, host, tool, ident, now):
+        """A hog past its hold opens a case unless it has one, or one closed less than HOG_AGAIN_S ago."""
+        row = self.store.finding(fid)
+        case = self.store.case(row["case_id"]) if row["case_id"] is not None else None
+        if case is not None and case["closed"] is None:
+            return False
+        last = self.store.last_closed_case(host, "hog", "%s/%s" % (tool, ident))
+        return last is None or now - last["closed"] >= HOG_AGAIN_S
+
+    def _held(self, row, now):
+        """A hog still inside its hold: hidden from status, the verdict and the digest (P13)."""
+        return row["kind"] == "hog" and now - row["first_seen"] < (row["hold"] or 0)
+
+    # -- Expected (design 5) ---------------------------------------------------------------------------
+
+    def mark_expected(self, case_id, now):
+        """The user tapped Expected on a case: its item is expected from now on, its finding closes silently (no
+        Resolved, even when it was pushed) and the case closes with the reason `expected`. LookupError when the
+        case has no baseline item."""
+        with self._lock:
+            case = self.store.case(case_id)
+            if case is None:
+                raise LookupError("no case %r" % (case_id,))
+            tool, _, ident = (case["ident"] or "").partition("/")
+            item = self.store.item(tool, case["host"], ident) if case["source"] == "finding" else None
+            if item is None:
+                raise LookupError("case %d has no baseline item to mark expected" % case_id)
+            self.store.set_item(tool, case["host"], ident, "expected", item["text"], now)
+            self.cases.expected(case_id, now)
+            row = self.store.finding(case["finding_id"]) if case["finding_id"] is not None else None
+            if row is not None and row["closed"] is None:
+                self._close(row, now, resolve=False)
+
+    def unexpect(self, tool, host, key):
+        """Undo of Expected: the item is forgotten, so its next sighting is new again. True when there was one.
+        The tool and host are matched in any case."""
+        t = self._tool_named(tool)
+        h = find_host(self.hosts, host)
+        with self._lock:
+            return self.store.delete_item(t.name if t else str(tool).strip(), h.name if h else str(host).strip(),
+                                          str(key).strip())
 
     def _close(self, row, now, resolve=True):
         """Closes the finding and its case (every close goes through here, P2), after its "Resolved" push when
@@ -522,7 +633,8 @@ class Engine:
     # -- status --------------------------------------------------------------------------------------
 
     def status(self, now):
-        rows = [r for r in self.store.open_findings() if r["expires"] is None or r["expires"] > now]
+        rows = [r for r in self.store.open_findings()
+                if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}
 
@@ -539,7 +651,7 @@ class Engine:
         actions = {}
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
                      "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
-                     "kind": r["kind"] or ""} for r in rows]
+                     "kind": r["kind"] or "", "quiet": self._quiet(r)} for r in rows]
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])
@@ -564,6 +676,13 @@ class Engine:
                 "generated": now, "findings": findings, "cards": cards,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url}}
+
+    def _quiet(self, row):
+        """True for a hog whose case llm kept quiet (it stays a note)."""
+        if row["kind"] != "hog" or row["case_id"] is None:
+            return False
+        case = self.store.case(row["case_id"])
+        return bool(case and case["decided"] == "quiet")
 
     def _section(self, tool, host, latest, worst, down):
         row = latest.get((tool.name, host.name)) or {}
