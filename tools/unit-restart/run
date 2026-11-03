@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """Restart one systemd unit (housekeepd fix tool `unit-restart`; Python 3.9). The unit name is checked before it
 reaches systemctl: only [A-Za-z0-9@._:-], never a leading dash, and `--` ends the options."""
-import re
 import sys
 
 import hktool
 from hktool import Report, run_cmd
 
-UNIT = re.compile(r"[A-Za-z0-9@._:\-]+")
 SUFFIXES = (".service", ".socket", ".timer", ".mount", ".automount", ".target", ".path", ".slice", ".scope", ".swap", ".device")
 
 
 def normalise(text):
     """The unit name to restart, or None when it is not acceptable. No unit-type suffix means .service."""
-    unit = str(text).strip()
-    if not unit or unit.startswith("-") or not UNIT.fullmatch(unit):
+    unit = hktool.unit_name(text)
+    if unit is None:
         return None
     return unit if unit.lower().endswith(SUFFIXES) else unit + ".service"
 

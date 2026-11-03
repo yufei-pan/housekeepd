@@ -1,0 +1,11 @@
+title = "Journal"
+description = "Recent journal lines from one host: all units or one, since a time, optionally only lines containing a text."
+changes = false
+host = "any"
+timeout = "30s"
+
+[params]
+unit = { type = "text", default = "all", description = "systemd unit, e.g. smbd or smbd.service, or all" }
+since = { type = "text", default = "1h", description = "how far back: 30m, 2h, 3d (at most 7 days), today or yesterday" }
+grep = { type = "text", default = "", description = "keep only lines containing this text (any case, not a pattern)" }
+lines = { type = "int", default = "400", description = "the last this many lines (at most 400)" }

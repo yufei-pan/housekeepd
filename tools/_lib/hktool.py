@@ -44,8 +44,8 @@ for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "mi
 _DURATION = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*")
 
 
-def _seconds(value):
-    """A hold as seconds: a number, or a duration text as tool.toml reads it ('30m', '1h30m', '90')."""
+def seconds(value):
+    """A hold or a time span as seconds: a number, or a duration text as tool.toml reads it ('30m', '1h30m', '90')."""
     if isinstance(value, bool):
         raise ValueError("not a duration: %r" % (value,))
     if isinstance(value, (int, float)):
@@ -162,7 +162,7 @@ class Report:
             kn = "hide" if w in _HIDE else _LEVELS.get(w)
             if kn is None:
                 raise ValueError("unknown known %r (use a level or hide)" % (known,))
-        hd = _seconds(hold) if hold is not None else None
+        hd = seconds(hold) if hold is not None else None
         k = _one_line(key).replace("]", ")") if key else ""
         t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
         self._findings.setdefault((kd, hd, kn), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
@@ -435,6 +435,30 @@ def mask_cmdline(argv, limit=120):
                 text, pending = _mask_word(raw, pending)
             out.append(text)
     return cell(" ".join(out), limit)
+
+
+UNIT_NAME = re.compile(r"[A-Za-z0-9@._:\-]{1,256}")
+
+
+def unit_name(text):
+    """A systemd unit name from untrusted text (trimmed), or None when it is not acceptable: only letters, digits and
+    @ . _ : -, at most 256 characters, never a leading dash, so a command never reads it as an option."""
+    unit = str(text).strip()
+    if unit.startswith("-") or not UNIT_NAME.fullmatch(unit):
+        return None
+    return unit
+
+
+def read_cmdline(pid, root="/"):
+    """The process's argv from <root>/proc/<pid>/cmdline (its first 64 KiB), or None (gone, a kernel thread, not
+    readable)."""
+    try:
+        with open(os.path.join(str(root), "proc", str(int(pid)), "cmdline"), "rb") as f:
+            data = f.read(65536)
+    except (OSError, ValueError):
+        return None
+    argv = [a.decode("utf-8", "replace") for a in data.split(b"\0") if a]
+    return argv or None
 
 
 def fmt_bytes(n):

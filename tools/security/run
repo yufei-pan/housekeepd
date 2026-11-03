@@ -75,17 +75,6 @@ def parse_socket_units(text):
     return out
 
 
-def read_cmdline(pid):
-    """The process's argv from /proc/<pid>/cmdline, or None (gone, a kernel thread, not readable)."""
-    try:
-        with open("/proc/%d/cmdline" % pid, "rb") as f:
-            data = f.read(65536)
-    except OSError:
-        return None
-    argv = [a.decode("utf-8", "replace") for a in data.split(b"\0") if a]
-    return argv or None
-
-
 def expected_keys(text):
     """housekeepd's Expected keys from the `expected` parameter: words split on spaces or commas."""
     return set(k for k in re.split(r"[\s,]+", text or "") if k)
@@ -253,7 +242,7 @@ def detail_lines(matches, tapped=()):
 
 # -- main ------------------------------------------------------------------------------------------------
 
-def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=read_cmdline):
+def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktool.read_cmdline):
     argv = list(sys.argv[1:] if argv is None else argv)
     name = hktool.host().split(".")[0].lower()
     rc, ss_text, err = run(["ss", "-Hltnup"], 10)

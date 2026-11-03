@@ -1,0 +1,8 @@
+title = "Unit status"
+description = "systemctl status of one systemd unit on a host, with its last 30 journal lines."
+changes = false
+host = "any"
+timeout = "20s"
+
+[params]
+unit = { type = "text", description = "systemd unit, e.g. smbd or smbd.service" }

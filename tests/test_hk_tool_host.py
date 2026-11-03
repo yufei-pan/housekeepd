@@ -959,3 +959,94 @@ def test_the_card_colours_values_past_hwstat_limits():
     assert hot.count("{{fail:") == 1    # vitals have no finding: amber at most; red is the disk's fail finding
     edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], mem_pct=85.0, swap_used=2 ** 29, dimm_temp=50.0)
     assert edge.count("{{warn:") == 6 and "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain
+
+
+# -- processes with command lines, and hogs -----------------------------------------------------------
+
+def cmdline(tmp_path, pid, argv):
+    (tmp_path / "proc" / str(pid)).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "proc" / str(pid) / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+
+
+def busy_run(tmp_path, monkeypatch, procs, mem_kb=262144000, argv=("--detail",)):
+    """Run main over `procs` {pid: (comm, ticks over the 1 s sample at 100 Hz, rss pages, argv or None)}."""
+    root = build_root(tmp_path)
+    write(root / "proc/meminfo", "MemTotal: %d kB\nMemAvailable: %d kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n" % (mem_kb, mem_kb // 2))
+    for pid, (comm, _, rss, args) in procs.items():
+        proc(root, pid, comm, 1000, rss)
+        if args is not None:
+            cmdline(root, pid, args)
+
+    def advance():
+        for pid, (comm, ticks, rss, _) in procs.items():
+            proc(root, pid, comm, 1000 + ticks, rss)
+    monkeypatch.setattr(host, "time", FakeTime(advance))
+    monkeypatch.setattr(host, "CLK_TCK", 100)
+    monkeypatch.setattr(host, "PAGE_SIZE", 4096)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(list(argv), root=root, run=fake_run(RUN_TABLE), interval=1, out=out)
+    return out.getvalue()
+
+
+def table_rows(text, first_header):
+    lines = text.split("| %s |" % first_header, 1)[1].split("\n\n", 1)[0].splitlines()[2:]
+    return [l for l in lines if l.startswith("|")]
+
+
+def hog_block(text, hold):
+    m = re.search(r"```status hog hold=%ds\n(.*?)\n```" % hold, text, re.S)
+    return m.group(1).splitlines() if m else []
+
+
+def test_host_detail_top_30_with_masked_commands(tmp_path, monkeypatch):
+    procs = {100 + i: ("w%d" % i, i + 1, 10000 + i, ["/usr/bin/w%d" % i, "--n", str(i)]) for i in range(40)}
+    procs[200] = ("curl", 60, 5, ["curl", "-H", "Authorization: Bearer abcdef0123", "--password", "hunter2", "https://x"])
+    procs[201] = ("kworker/0:1", 70, 0, None)    # a kernel thread: no command line, no memory
+    procs[202] = ("long", 50, 4, ["python3", "-c", "x" * 300])
+    text = busy_run(tmp_path, monkeypatch, procs)
+    assert "| By CPU | PID | CPU | Command |" in text and "| By memory | PID | RSS | Command |" in text
+    cpu, mem = table_rows(text, "By CPU"), table_rows(text, "By memory")
+    assert len(cpu) == 30 and len(mem) == 30
+    assert cpu[0] == "| kworker/0:1 | 201 | 70% | [kworker/0:1] |"
+    assert cpu[1] == "| curl | 200 | 60% | curl -H Authorization: Bearer *** --password *** https://x |"
+    assert "hunter2" not in text and "abcdef0123" not in text
+    long_cmd = [r for r in cpu if "| 202 |" in r][0].split(" | ")[3].rstrip(" |")
+    assert len(long_cmd) == 120 and long_cmd.endswith("…")
+    assert mem[0].startswith("| w39 | 139 | ") and mem[0].endswith("| /usr/bin/w39 --n 39 |")
+    assert "kworker" not in "\n".join(mem)
+    assert "Command" not in busy_run(tmp_path / "card", monkeypatch, procs, argv=())    # the card: its 3 lines
+
+
+def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
+    gib = 1024 ** 3 // 4096    # pages
+    procs = {4242: ("stress", 97, 10, ["stress", "--cpu", "1", "--token=s3cret"]),
+             4243: ("stress", 95, 10, ["stress", "--cpu", "2"]),          # the same command: one finding, the highest
+             4244: ("spin|{{fail:x}}", 250, 10, ["spin"]),
+             5000: ("java", 10, int(12.1 * gib), ["java", "-Xmx16g", "-jar", "big.jar"]),
+             5001: ("java", 10, 11 * gib, ["java", "-jar", "other.jar"]),
+             5002: ("kthr", 99, 0, None)}
+    text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())
+    cpu = hog_block(text, 1800)
+    assert cpu == ["note [cpu:spin\\|{ {fail:x} }] spin\\|{ {fail:x} } at 250% of a core (pid 4244: spin)",
+                   "note [cpu:kthr] kthr at 99% of a core (pid 5002: [kthr])",
+                   "note [cpu:stress] stress at 97% of a core (pid 4242: stress --cpu 1 --token=***)"]
+    mem = hog_block(text, 600)
+    assert mem == ["note [mem:java] java uses 34% of memory (12.1 GiB, pid 5000: java -Xmx16g -jar big.jar)"]
+    assert "s3cret" not in text
+    plain = re.search(r"```status\n(.*?)\n```", text, re.S).group(1)
+    assert "stress" not in plain and "java" not in plain    # hogs only in their own blocks
+
+
+def test_hog_command_line_is_cut_at_80():
+    by_cpu = [(95.0, 7, "py")]
+    (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200])
+    assert hold == "30m" and text.endswith(")") and len(text.split("pid 7: ", 1)[1]) == 81
+
+
+def test_no_hog_below_thresholds(tmp_path, monkeypatch):
+    gib = 1024 ** 3 // 4096
+    procs = {1: ("busy", 89, int(10.7 * gib), ["busy"]), 2: ("idle", 1, 10, ["idle"])}
+    text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())    # 89 %, 29.7 %
+    assert "status hog" not in text
+    assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None) == []    # no MemTotal: no mem hog

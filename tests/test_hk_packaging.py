@@ -65,7 +65,7 @@ def test_every_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES)
     assert [n for n, t in tools.items() if t.error] == []
     assert {"host", "updates", "security", "guests", "gpus",
-            "housekeepd", "unit-restart"} <= set(tools)
+            "housekeepd", "unit-restart", "journal", "unit-status"} <= set(tools)
 
 
 def test_card_orders_are_unique():

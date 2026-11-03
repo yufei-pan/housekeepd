@@ -435,3 +435,19 @@ def test_report_image_block_is_base64_lines(capsys):
     lines = segs[1].body.split("\n")
     assert all(len(line) == 76 for line in lines[:-1]) and 0 < len(lines[-1]) <= 76
     assert base64.b64decode("".join(lines)) == data
+
+
+def test_unit_name_is_strict():
+    assert hktool.unit_name(" smbd.service ") == "smbd.service" and hktool.unit_name("getty@tty1") == "getty@tty1"
+    for bad in ("", "-k", "--now", "a b", "a/b", "a*", "$(x)", "a\nb", "a" * 257, "a;b"):
+        assert hktool.unit_name(bad) is None, bad
+
+
+def test_read_cmdline_from_a_root(tmp_path):
+    (tmp_path / "proc/7").mkdir(parents=True)
+    (tmp_path / "proc/7/cmdline").write_bytes(b"python3\0-c\0\0x y\0")
+    (tmp_path / "proc/8").mkdir()
+    (tmp_path / "proc/8/cmdline").write_bytes(b"")
+    assert hktool.read_cmdline(7, tmp_path) == ["python3", "-c", "x y"]
+    assert hktool.read_cmdline(8, tmp_path) is None and hktool.read_cmdline(9, tmp_path) is None
+    assert hktool.read_cmdline("../x", tmp_path) is None

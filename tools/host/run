@@ -4,8 +4,9 @@ processes, failed units, core services and tailscaled. Python 3.9 (it runs on vp
 
 Ported from the old hwstat script's readers. Every reader takes its inputs as text or a root Path and
 main() wires the real paths and commands, so the tests feed it fixtures. Process names, mount points,
-model strings and unit names are untrusted: they go through cell() and are never findings or actions
-(except a unit name from systemd, which the restart button validates again)."""
+model strings and unit names are untrusted: they go through cell() and are never actions (except a unit name from
+systemd, which the restart button validates again). Process names are finding text and keys only in hog findings,
+through cell(); command lines go through mask_cmdline()."""
 from collections import namedtuple
 from concurrent.futures import ThreadPoolExecutor
 import glob
@@ -18,7 +19,7 @@ import sys
 import time
 
 import hktool
-from hktool import Report, cell, color, fmt_bytes, run_cmd
+from hktool import Report, cell, color, fmt_bytes, mask_cmdline, run_cmd
 
 NET_SKIP = re.compile(r"^(lo|veth|tap|fw|docker\d+$|br-[0-9a-f]{12}$)")
 SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "nfs4", "cifs", "smb3", "fuse.sshfs",
@@ -39,6 +40,11 @@ LOAD_PER_THREAD_PCT = 90
 MEM_PCT = 85
 SWAP_PCT = 50
 DIMM_TEMP_C = 50
+TOP_N = 30    # processes per detail table
+# Hogs (design 5, the plan's fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of
+# the memory held 10 min. housekeepd keeps them hidden until the hold has passed and llm decides whether they push.
+HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
+HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 MSR_RAPL_PWR_UNIT = 0xC0010299      # AMD Zen: the energy status unit
@@ -168,7 +174,7 @@ def proc_snapshot(root, self_pid=None):
 
 
 def top_procs(s1, s2, dt, clk_tck=CLK_TCK, page_size=PAGE_SIZE, n=3):
-    """([(cpu % of one core, pid, name)], [(rss bytes, pid, name)]), the n busiest and the n biggest."""
+    """([(cpu % of one core, pid, name)], [(rss bytes, pid, name)]), the n busiest and the n biggest (all with n=None)."""
     cpu = []
     if dt > 0:
         for pid, (ticks, comm, _) in s2.items():
@@ -179,6 +185,38 @@ def top_procs(s1, s2, dt, clk_tck=CLK_TCK, page_size=PAGE_SIZE, n=3):
     cpu.sort(reverse=True)
     mem.sort(reverse=True)
     return cpu[:n], mem[:n]
+
+
+def command(argv, comm, limit=120):
+    """A process's command line for a table or a finding: masked, or [comm] when it has none (a kernel thread, or a
+    process that has gone), as ps shows it."""
+    return mask_cmdline(argv, limit) if argv else "[%s]" % cell(comm, 30)
+
+
+def judge_hogs(by_cpu, by_mem, mem_total, cmdline):
+    """Hog findings [(level, key, text, hold)] from every process of the sample, sorted busiest and biggest first: per
+    command name (comm) its highest process, at or over HOG_CPU_PCT of a core or HOG_MEM_PCT of MemTotal. The key is
+    the command name, never the pid, so a restarted hog is the same finding. cmdline(pid) gives argv or None."""
+    out, seen = [], set()
+    for pct, pid, comm in by_cpu:
+        if pct < HOG_CPU_PCT:
+            break
+        name = cell(comm, 30)
+        if name not in seen:
+            seen.add(name)
+            out.append(("note", "cpu:" + name, "%s at %d%% of a core (pid %d: %s)"
+                        % (name, round(pct), pid, command(cmdline(pid), comm, 80)), HOG_CPU_HOLD))
+    seen = set()
+    for rss, pid, comm in by_mem if mem_total else ():
+        pct = rss / mem_total * 100.0
+        if pct < HOG_MEM_PCT:
+            break
+        name = cell(comm, 30)
+        if name not in seen:
+            seen.add(name)
+            out.append(("note", "mem:" + name, "%s uses %d%% of memory (%s, pid %d: %s)"
+                        % (name, round(pct), fmt_bytes(rss), pid, command(cmdline(pid), comm, 80)), HOG_MEM_HOLD))
+    return out
 
 
 def net_snapshot(root):
@@ -920,10 +958,11 @@ def render_detail(report, d):
         report.md("### Interfaces\n\n" + table(["Interface", "Link", "RX/s", "TX/s", "RX total", "TX total"], rows))
     if d["docker_silent"]:
         report.md("Docker did not answer for: %s" % ", ".join(cell(n, 40) for n in d["docker_silent"]))
-    rows = [(cell(n, 30), pid, "%d%%" % round(p)) for p, pid, n in d["top_cpu"]]
-    mrows = [(cell(n, 30), pid, size(b)) for b, pid, n in d["top_mem"]]
-    report.md("### Top processes\n\n" + table(["By CPU", "PID", "CPU"], rows or [("-", "-", "-")]) + "\n\n"
-              + table(["By memory", "PID", "RSS"], mrows or [("-", "-", "-")]))
+    cmd = d.get("cmdlines", {})
+    rows = [(cell(n, 30), pid, "%d%%" % round(p), command(cmd.get(pid), n)) for p, pid, n in d["top_cpu"]]
+    mrows = [(cell(n, 30), pid, size(b), command(cmd.get(pid), n)) for b, pid, n in d["top_mem"]]
+    report.md("### Top processes\n\n" + table(["By CPU", "PID", "CPU", "Command"], rows or [("-", "-", "-", "-")]) + "\n\n"
+              + table(["By memory", "PID", "RSS", "Command"], mrows or [("-", "-", "-", "-")]))
     if d["failed"] is None:
         report.md("### Failed units\n\nunknown: systemctl did not answer")
     elif d["failed"]:
@@ -982,7 +1021,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         usage = f_disks.result()
 
     sens = parse_sensors(sensors_text if rc == 0 else "", root)
-    top_cpu, top_mem = top_procs(p1, p2, dt)
+    by_cpu, by_mem = top_procs(p1, p2, dt, n=None)
+    top_cpu, top_mem = by_cpu[:TOP_N], by_mem[:TOP_N]
     ifaces = net_rates(n1, n2, dt, root)
     net_rx, net_tx = net_totals(ifaces, root) if dt > 0 else (None, None)
     meminfo = read_meminfo(root)
@@ -1000,6 +1040,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
+        "cmdlines": {pid: hktool.read_cmdline(pid, root) for _, pid, _ in top_cpu + top_mem} if detail else {},
         "failed": failed,    # None when systemctl did not answer
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
@@ -1015,6 +1056,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
               judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
+    for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root)):
+        report.status(level, text, key, kind="hog", hold=hold)
     report.metric("cpu_pct", round(d["cpu_pct"], 2))
     load1 = d["load"][0] if d["load"] else None
     for metric, value in (("load1", load1), ("cpu_mhz", d["mhz"]), ("cpu_temp_c", d["cpu_temp"]), ("cpu_w", d["cpu_w"]),
