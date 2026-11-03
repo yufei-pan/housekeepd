@@ -54,15 +54,14 @@ def _verdict_of(case):
 
 
 def _as_dict(verdict):
-    if verdict is None:
-        return None
-    return dataclasses.asdict(verdict) if dataclasses.is_dataclass(verdict) else dict(verdict)
+    """A Verdict as a dict; a stored verdict (already a dict, _verdict_of) or None as it is."""
+    return dataclasses.asdict(verdict) if dataclasses.is_dataclass(verdict) else verdict
 
 
 class CaseBook:
     def __init__(self, store, config, hosts, *, notifier=None, clock=time.time):
-        self.store, self.config, self.hosts = store, config, list(hosts)
-        self.notifier, self.clock = notifier, clock
+        """`hosts` is taken for the interface's sake (the engine's own list); `clock` stamps the restart lines."""
+        self.store, self.config, self.notifier = store, config, notifier
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self._lock = threading.RLock()
@@ -211,16 +210,20 @@ class CaseBook:
         if line:
             self.store.add_line(case["id"], now, line, {"push": "pushed", "quiet": "kept quiet by llm",
                                                         "digest": "to the digest"}[decision])
-        if case["source"] == "event" and decision in SUFFIX and case.get("finding_id") is not None:
-            f = self.store.finding(case["finding_id"])
-            if f is not None and f["closed"] is None:
-                self.store.update_finding(f["id"], text=case["title"] + SUFFIX[decision])
+        self._suffix(case, decision)
         case = self.store.case(case["id"])
         if decision == "none":
             self._close(case, "nothing to push: the finding cleared", now)
         else:
             self._settle(case, now)
         return True
+
+    def _suffix(self, case, decision):
+        """The event's note says what became of its push."""
+        if case["source"] == "event" and decision in SUFFIX and case.get("finding_id") is not None:
+            f = self.store.finding(case["finding_id"])
+            if f is not None and f["closed"] is None:
+                self.store.update_finding(f["id"], text=case["title"] + SUFFIX[decision])
 
     def _settle(self, case, now):
         """Closes what is done: a capture with its decision and its verdict (or with none coming: triage off or
@@ -247,13 +250,17 @@ class CaseBook:
         return "llm " + last[len("triage failed: "):] if last else "llm unreachable"
 
     def tick(self, now):
-        """Every open, undecided case past its deadline is decided without a verdict."""
+        """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
+        already (its push could not be queued then) is due at once, and pushes with it."""
         with self._locked():
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
-                if case["decided"] is not None or now < (case["deadline"] or 0):
+                if case["decided"] is not None:
+                    continue
+                v = _verdict_of(case)
+                if v is None and now < (case["deadline"] or 0):
                     continue
                 try:
-                    self._apply(case, None, now, no_verdict=self._no_verdict_reason(case))
+                    self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
                 except Exception as e:    # one broken case never stops the others
                     self._log("deciding case %d" % case["id"], e)
 
@@ -276,7 +283,16 @@ class CaseBook:
             if case["closed"] is not None:
                 return
             if case["decided"] is None:
-                self._apply(case, verdict, now)
+                self._apply(case, v, now)
+            elif case["decided"] == "digest" and case["kind"] in ("capture", "hog") and v:
+                # it went to the digest only because no verdict came in time (a verdict or always_notify
+                # decides push or quiet): a late push still pushes, once; a late no-push only fixes the note
+                if v.get("push") is True:
+                    self.store.update_case(case_id, decided=None, decided_at=None)
+                    self._apply(self.store.case(case_id), v, now)    # a failed queue: the next tick retries
+                else:
+                    self._suffix(case, "quiet")
+                    self._settle(case, now)
             else:
                 self._settle(case, now)
 

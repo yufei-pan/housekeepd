@@ -235,5 +235,5 @@ def test_llm_keys_default_and_strip(tmp_path):    # T7
 def test_secrets_are_the_key_the_topic_and_the_tokens():
     from hkcore.config import Config
     c = Config(llm_key="gk-1234567", ntfy_url="https://ntfy.sh/firewatcher-abc123", tokens={"a": "t-1", "b": "t-2"})
-    assert c.secrets() == ("gk-1234567", "firewatcher-abc123", "t-1", "t-2")
+    assert c.secrets() == ("gk-1234567", "t-1", "t-2")    # not the topic: the push's reader has it
     assert Config().secrets() == ()

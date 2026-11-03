@@ -659,4 +659,4 @@ def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    #
     n.queue("rule", "vps: key gk-1234567 topic hk-topic", "tok-vps-98765 and gk-1234567", 4)
     n.pump(T)
     _, headers, body = ntfy.posts[0]
-    assert headers["Title"] == "vps: key [redacted] topic [redacted]" and body == "[redacted] and [redacted]"
+    assert headers["Title"] == "vps: key [redacted] topic hk-topic" and body == "[redacted] and [redacted]"

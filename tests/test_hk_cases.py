@@ -161,8 +161,9 @@ def test_capture_push_follows_llm_and_always_notify(store, book, notifier, push,
     # closed once it has a verdict and a decision; with no verdict it waits for the triage still queued
     assert (case["closed"] is not None) == (push is not None)
     if push is None:
-        book.verdict(cid, Verdict(["late"], push=True), None, NOW + 400)
-        assert store.case(cid)["closed"] == NOW + 400 and store.case(cid)["decided"] == decided
+        book.verdict(cid, Verdict(["late"], push=True), None, NOW + 400)    # a late push still pushes (F2)
+        assert store.case(cid)["closed"] == NOW + 400 and store.case(cid)["decided"] == "push"
+        assert len(notifier.calls) == 1
 
 
 def test_capture_with_llm_off_or_given_up_closes_at_its_decision(store, notifier):    # P3
@@ -204,7 +205,7 @@ def test_case_link_is_the_click(store, book):
 def test_push_why_is_scrubbed_of_the_configs_secrets(store, book, notifier):
     cid, _ = open_fail(store, book)
     book.verdict(cid, Verdict(["key gk-test-key-1 and token tok-vps-123456 on hk-topic-xyz"]), None, NOW + 5)
-    assert notifier.calls[0][2].splitlines()[0] == "key [redacted] and token [redacted] on [redacted]"
+    assert notifier.calls[0][2].splitlines()[0] == "key [redacted] and token [redacted] on hk-topic-xyz"
 
 
 def test_restart_mid_wait_pushes_once_at_the_old_deadline(store, notifier):
@@ -291,3 +292,63 @@ def test_hog_kept_quiet_closes_its_case(store, book, notifier):
     ({"kind": "security", "source": "inbox"}, None, "push")])
 def test_decide_follows_the_push_table(book, case, verdict, want):
     assert book.decide(case, verdict, NOW) == want
+
+
+def test_a_verdict_whose_push_failed_pushes_at_the_next_tick(store, book, notifier):    # fix round 1, F1
+    real, failures = notifier.queue, []
+
+    def flaky(*a, **kw):
+        if not failures:
+            failures.append(a)
+            raise OSError("disk full")
+        return real(*a, **kw)
+
+    notifier.queue = flaky
+    cid, fid = capture(store, book)
+    book.verdict(cid, Verdict(["a real stall on sdw"], push=True), None, NOW + 30)
+    assert notifier.calls == [] and store.case(cid)["decided"] is None
+    book.tick(NOW + 35)    # long before the deadline
+    case = store.case(cid)
+    assert [c[2] for c in notifier.calls] == ["a real stall on sdw\nthe body"] and case["decided"] == "push"
+    assert "no verdict" not in [ln["kind"] for ln in store.lines(cid)] and case["closed"] == NOW + 35
+    book.tick(NOW + WAIT_S)
+    assert len(notifier.calls) == 1
+
+
+@pytest.mark.parametrize("kind", ["capture", "hog"])
+def test_a_late_push_verdict_pushes_once_after_the_digest(store, book, notifier, kind):    # fix round 1, F2
+    if kind == "capture":
+        cid, fid = capture(store, book)
+    else:
+        row = finding(store, level="note", text="sd-cli at 100% CPU", ident="hog:cpu:sd-cli")
+        cid, fid = book.open_for_finding(row, "hog", NOW, card="vps"), row["id"]
+    book.tick(NOW + WAIT_S)
+    assert store.case(cid)["decided"] == "digest" and notifier.calls == []
+    book.verdict(cid, Verdict(["a real problem"], push=True), None, NOW + 400)
+    assert len(notifier.calls) == 1 and notifier.calls[0][2].startswith("a real problem")
+    assert store.case(cid)["decided"] == "push"
+    if kind == "capture":
+        assert store.finding(fid)["text"] == "coturn crashed (pushed)" and store.case(cid)["closed"] == NOW + 400
+    book.verdict(cid, Verdict(["again"], push=True), None, NOW + 500)    # never twice
+    assert len(notifier.calls) == 1
+
+
+def test_a_late_no_push_verdict_stays_quiet_and_fixes_the_note(store, book, notifier):    # fix round 1, F2
+    cid, fid = capture(store, book)
+    book.tick(NOW + WAIT_S)
+    assert store.finding(fid)["text"] == "coturn crashed (no verdict)"
+    book.verdict(cid, Verdict(["a loop test"], push=False), None, NOW + 400)
+    case = store.case(cid)
+    assert notifier.calls == [] and case["decided"] == "digest" and case["closed"] == NOW + 400
+    assert store.finding(fid)["text"] == "coturn crashed (kept quiet by llm)"
+
+
+def test_a_late_verdict_never_changes_a_decision_llm_or_always_notify_made(store, book, notifier):    # F2
+    quiet, _ = capture(store, book)
+    book.verdict(quiet, Verdict(["noise"], push=False), None, NOW + 10)
+    always, _ = capture(store, book, always=True, title="always")
+    book.tick(NOW + WAIT_S)
+    assert [c[1] for c in notifier.calls] == ["vps: always"]
+    book.verdict(quiet, Verdict(["changed my mind"], push=True), None, NOW + 400)
+    book.verdict(always, Verdict(["x"], push=True), None, NOW + 400)
+    assert [c[1] for c in notifier.calls] == ["vps: always"]

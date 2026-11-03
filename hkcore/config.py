@@ -212,12 +212,10 @@ class Config:
         return resolve_zone(self.timezone)
 
     def secrets(self):
-        """The values that must never leave in a push or a log: llm's key, the ntfy topic (the last path part of
-        `ntfy_url`) and every event token, the non-empty ones. Push text is scrubbed of them (scrub.redact's
-        `known`)."""
-        topic = self.ntfy_url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] if "/" in self.ntfy_url else ""
-        values = [self.llm_key, topic, *self.tokens.values()]
-        return tuple(dict.fromkeys(v for v in values if v))
+        """The values that must never leave in a push or a log: llm's key and every event token, the non-empty
+        ones. Push text is scrubbed of them (scrub.redact's `known`). The ntfy topic is not one: whoever reads
+        the push has it already."""
+        return tuple(dict.fromkeys(v for v in (self.llm_key, *self.tokens.values()) if v))
 
 
 def load_config(path=None):
