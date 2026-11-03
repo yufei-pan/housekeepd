@@ -315,7 +315,7 @@ def cell(text, limit=60):
 
 _SECRET_NAME = re.compile(r"pass|pwd|secret|token|key|auth", re.I)
 _ASSIGN = re.compile(r"^([A-Za-z_][\w.-]*)=")
-_AUTH_HEADER = re.compile(r"^authorization:(.*)$", re.I)
+_AUTH_HEADER = re.compile(r"authorization:(.*)$", re.I)    # searched: -HAuthorization:, Proxy-Authorization:
 _SCHEMES = ("bearer", "basic", "digest", "token", "negotiate", "ntlm")
 _USER_FLAGS = ("-u", "--user")    # curl -u user:password
 _URL_PASSWORD = re.compile(r"\b([a-z][a-z0-9+.-]*://[^/\s:@]*):[^/\s]*@", re.I)    # up to the last @: p@ss
@@ -350,59 +350,83 @@ def _mask_user(value):
     return lead + user + ":***" + trail if sep else value
 
 
-def mask_cmdline(argv, limit=120):
-    """A command line as one cell, with secret values written ***. The words are split on whitespace (so a script
-    given to sh -c is masked too), and quotes at a word's ends are kept but do not hide it from the rules:
-    - a flag (-x, --x, -Dx) or a NAME= word whose name holds pass, pwd, secret, token, key or auth, in any case,
-      has its value masked: --x=*** or NAME=***, or the next word for --x v. Another flag's attached value gets the
-      NAME= rule too (--env=API_KEY=***);
-    - -u and --user keep the user and mask the password: -u admin:***;
-    - the word after Bearer or Basic, and after Authorization: (a scheme word there stays: Authorization: Bearer ***);
-    - the password in scheme://user:pass@ (user:***@).
-    A following word that starts with "-" is never masked (it is the next flag). Then cut at `limit` as cell() does."""
-    out = []
-    pending = None    # what the next word is: "mask", "auth" (an Authorization value) or "user" (-u's value)
-    for raw in " ".join(str(a) for a in argv).split():
-        lead, word, trail = _unquote(raw)
-        if not word:    # only quotes
-            out.append(raw)
-            continue
-        if pending and not word.startswith("-"):
-            if pending == "auth" and word.lower() in _SCHEMES:
-                pending = "mask"
-                out.append(raw)
-                continue
-            out.append(_mask_user(raw) if pending == "user" else _stars(raw))
-            pending = None
-            continue
-        pending = None
-        a = _AUTH_HEADER.match(word)
-        if a:    # Authorization: (its value is the next word), or glued as Authorization:Bearer or Authorization:tok
-            if a.group(1).lower() in _SCHEMES:
-                pending = "mask"
-            elif a.group(1):
-                word = word[:len("authorization:")] + "***"
-            else:
-                pending = "auth"
-        elif word.lower() in ("bearer", "basic"):
+def _pending_value(value, pending):
+    """A pending value masked, its leading scheme word kept: (text, what is still pending after it)."""
+    words = value.split()
+    if not words:
+        return value, pending
+    if pending == "user":
+        return _mask_user(value.strip()), None
+    if _unquote(words[0])[1].lower() in _SCHEMES:    # Bearer T: the token is what follows
+        return (words[0], "mask") if len(words) == 1 else (words[0] + " " + _stars(" ".join(words[1:])), None)
+    return _stars(value.strip()), None
+
+
+def _starts_flag(text):
+    return _unquote(text.lstrip())[1].startswith("-")
+
+
+def _mask_word(raw, pending):
+    """One word outside a pending value: (masked word, what the next word is)."""
+    lead, word, trail = _unquote(raw)
+    if not word:    # only quotes
+        return raw, pending
+    pending = None
+    a = _AUTH_HEADER.search(word)
+    if a:    # Authorization: (its value follows), or glued as Authorization:Bearer or Authorization:tok
+        if a.group(1).lower() in _SCHEMES:
             pending = "mask"
-        elif word.startswith("-"):
-            name, sep, value = word.partition("=")
-            if _SECRET_NAME.search(name):
-                if value:
-                    word = name + "=" + _stars(value)
-                else:
-                    pending = "mask"
-            elif name in _USER_FLAGS:
-                if sep:
-                    word = name + "=" + _mask_user(value)
-                else:
-                    pending = "user"
-            elif sep:
-                word = name + "=" + _mask_value(value)
+        elif a.group(1):
+            word = word[:a.start(1)] + "***"
         else:
-            word = _mask_value(word)
-        out.append(lead + _URL_PASSWORD.sub(lambda u: u.group(1) + ":***@", word) + trail)
+            pending = "auth"
+    elif word.lower() in ("bearer", "basic"):
+        pending = "mask"
+    elif word.startswith("-"):
+        name, sep, value = word.partition("=")
+        if _SECRET_NAME.search(name):
+            if value:
+                word = name + "=" + _stars(value)
+            else:
+                pending = "mask"
+        elif name in _USER_FLAGS:
+            if sep:
+                word = name + "=" + _mask_user(value)
+            else:
+                pending = "user"
+        elif sep:
+            word = name + "=" + _mask_value(value)
+    else:
+        word = _mask_value(word)
+    return lead + _URL_PASSWORD.sub(lambda u: u.group(1) + ":***@", word) + trail, pending
+
+
+def mask_cmdline(argv, limit=120):
+    """A command line as one cell, with secret values written ***. Quotes at a word's ends are kept but do not
+    hide it from the rules:
+    - a flag (-x, --x, -Dx) or a NAME= word whose name holds pass, pwd, secret, token, key or auth, in any case,
+      has its value masked: --x=*** or NAME=***, or the next argument for --x v (all of it: --password "two words"
+      gives --password ***). Another flag's attached value gets the NAME= rule too (--env=API_KEY=***);
+    - -u and --user keep the user and mask the password: -u admin:***;
+    - the value after Bearer or Basic, and after Authorization: or Proxy-Authorization: (a scheme word there
+      stays: Authorization: Bearer ***);
+    - the password in scheme://user:pass@ (user:***@).
+    A following argument that starts with "-" is never masked (it is the next flag). An argument that is not a
+    pending value is split on whitespace, so a script given to sh -c is masked word by word. Then cut at `limit`
+    as cell() does."""
+    out = []
+    pending = None    # what comes next: "mask", "auth" (an Authorization value) or "user" (-u's value)
+    for arg in (str(a) for a in argv):
+        if pending and arg.strip() and not _starts_flag(arg):
+            text, pending = _pending_value(arg, pending)
+            out.append(text)
+            continue
+        for raw in arg.split():
+            if pending and not _starts_flag(raw):
+                text, pending = _pending_value(raw, pending)
+            else:
+                text, pending = _mask_word(raw, pending)
+            out.append(text)
     return cell(" ".join(out), limit)
 
 

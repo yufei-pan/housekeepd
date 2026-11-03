@@ -396,6 +396,17 @@ def test_mask_cmdline_sees_through_quotes_and_keeps_them():
     assert mask_cmdline(["sh", "-c", "echo '' \"\" x"]) == "sh -c echo '' \"\" x"
 
 
+def test_mask_cmdline_masks_a_whole_pending_argument():
+    assert mask_cmdline(["x", "--auth-header", "Bearer T"]) == "x --auth-header Bearer ***"
+    assert mask_cmdline(["x", "--authorization", "Bearer T"]) == "x --authorization Bearer ***"
+    assert mask_cmdline(["curl", '-H"Authorization: Bearer T"', "u"]) == 'curl -H"Authorization: Bearer ***" u'
+    assert mask_cmdline(["curl", "-HAuthorization: Bearer T", "u"]) == "curl -HAuthorization: Bearer *** u"
+    assert mask_cmdline(["mysql", "--password", "two words", "db"]) == "mysql --password *** db"
+    assert mask_cmdline(["curl", "-H", "Proxy-Authorization: raw", "u"]) == "curl -H Proxy-Authorization: *** u"
+    assert mask_cmdline(["x", "--token", "Bearer", "T", "y"]) == "x --token Bearer *** y"
+    assert mask_cmdline(["x", "--password", " ", "--port", "1"]) == "x --password --port 1"
+
+
 def test_mask_cmdline_is_one_cell_and_cut():
     s = mask_cmdline(["sh", "-c", "a\nb | c {{warn:x}}"])
     assert s == "sh -c a b \\| c { {warn:x} }"
