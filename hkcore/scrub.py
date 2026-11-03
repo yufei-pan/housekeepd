@@ -5,9 +5,8 @@ de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Cop
 VALUE_RULES and the names, helpers and checks they use. test_hk_scrub.py checks they still match the source
 when it is present; when claude-scrub's patterns change, copy them again with the new commit here."""
 import re
-import unicodedata
 
-from hkcore.blocks import strip_spans
+from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
@@ -116,8 +115,7 @@ def redact(text, known=()):
 
 def _plain(line):
     """One line of plain text: colour spans become their text, control characters spaces, runs of space one."""
-    text = strip_spans(line)
-    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in text).split())
+    return one_line(strip_spans(line))
 
 
 def push_why(lines, known=()):
@@ -125,7 +123,7 @@ def push_why(lines, known=()):
     them is whole again), redacted, at most WHY_LINES lines and WHY_CHARS characters, a cut marked with `…`."""
     if isinstance(lines, str):
         lines = [lines]
-    plain = [p for p in (_plain(redact(_plain(x), known)) for x in "\n".join(map(str, lines)).splitlines()) if p]
+    plain = [p for p in (redact(_plain(x), known) for x in "\n".join(map(str, lines)).splitlines()) if p]
     text = "\n".join(plain[:WHY_LINES])
     cut = len(plain) > WHY_LINES
     if len(text) > WHY_CHARS:

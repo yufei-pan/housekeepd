@@ -9,12 +9,11 @@ import http.client
 import json
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 
 from hkcore import scrub
-from hkcore.blocks import strip_spans
+from hkcore.blocks import one_line, strip_spans
 
 WINDOW_S = 600
 WINDOW_MAX = 4
@@ -58,7 +57,7 @@ def _clean(text):
 
 def _oneline(text):
     """One line of plain text: control characters become spaces and colour spans their text (pushes, the digest)."""
-    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in strip_spans(_clean(text))).split())
+    return one_line(strip_spans(_clean(text)))
 
 
 def _header(text):

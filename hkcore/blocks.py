@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import json
 import math
 import re
+import unicodedata
 
 from hkcore.toolspec import parse_duration
 
@@ -36,6 +37,11 @@ def span_level(word):
 def strip_spans(text):
     """`text` with every colour span replaced by its text: for anything that goes out as plain text."""
     return SPAN.sub(lambda m: m.group(2) if span_level(m.group(1)) else m.group(0), str(text))
+
+
+def one_line(text):
+    """`text` as one line: control characters (newlines too) become spaces, and runs of spaces one."""
+    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text)).split())
 
 
 def _plural(n, word):

@@ -38,21 +38,22 @@ class LLM:
         return "LLM(%r, model=%r)" % (self.url, self.model)    # never the key
 
     def _request(self, method, path, body=None):
-        """The decoded JSON answer. Each socket wait is at most `timeout`, and the body is dropped once reading it
-        passes `timeout` in all."""
+        """The decoded JSON answer. `timeout` bounds each socket wait; the body is also given up when `timeout` has
+        passed in all, which is checked only between 64 KiB reads. There is no strict total deadline: a server that
+        trickles bytes can stretch one request (TRIAGE_MAX_S bounds the whole triage)."""
         deadline = time.monotonic() + self.timeout
         headers = {"Authorization": "Bearer %s" % self._key, "Accept": "application/json"}
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
         try:
+            request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
             with self._opener.open(request, timeout=self.timeout) as r:
                 chunks, size = [], 0
                 while True:
                     left = deadline - time.monotonic()
-                    if left <= 0:    # a body trickling in slower than the timeout per read
+                    if left <= 0:    # checked between reads only
                         raise TimeoutError
                     chunk = r.read(65536)
                     if not chunk:
@@ -75,7 +76,7 @@ class LLM:
             raise LLMError("unreachable") from None
         try:
             return json.loads(b"".join(chunks))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise LLMError("bad answer") from None
 
     def model_id(self):

@@ -9,8 +9,8 @@ import datetime
 import json
 import re
 import secrets
-import unicodedata
 
+from hkcore.blocks import one_line as _line
 from hkcore.toolspec import ArgError, resolve_args
 
 TRIAGE_MAX_S = 360
@@ -24,7 +24,7 @@ DIGEST_LINES = 3
 ATTENTION_MAX, ATTENTION_TITLE = 3, 80
 SUGGESTIONS_MAX, SUGGESTION_CHARS = 40, 200
 BELT_EXTRA = ("journal", "unit-status")    # with the card tools, the tools llm may run (P15)
-PUSH_KINDS = ("capture", "hog", "note")    # where llm decides whether a case pushes (design 4.2)
+PUSH_KINDS = ("capture", "hog")    # with urgent non-security notes: where llm decides a push (design 4.2)
 
 
 @dataclass
@@ -46,7 +46,7 @@ def new_marker():
 
 # -- replies --------------------------------------------------------------------------------------------------
 
-_THINK = re.compile(r"<think>.*?</think>", re.S | re.I)
+_THINK = re.compile(r"\s*(?:<think>)?.*?</think>", re.S | re.I)    # a leading think block, or its tail
 _FENCE = re.compile(r"^[ \t]*```[\w+-]*[ \t]*$", re.M)    # a JSON string never holds a raw newline, so never one
 
 
@@ -54,23 +54,29 @@ def _no_constant(name):
     raise ValueError(name)
 
 
-def parse_reply(text):
-    """The reply's one JSON object, or None. Think blocks and code fence lines are removed first; what is left
-    must be exactly one JSON object (P14: prose around it, a second object or an array is no answer)."""
-    if not isinstance(text, str):
-        return None
-    s = _THINK.sub("", text)
-    if re.search(r"</think>", s, re.I):    # an answer whose think block opened before the content began
-        s = re.split(r"</think>", s, flags=re.I)[-1]
-    if re.search(r"<think>", s, re.I):    # still thinking: no answer
-        return None
-    s = _FENCE.sub("", s).strip()
+def _one_object(text):
+    s = _FENCE.sub("", text).strip()
     try:
         obj, end = json.JSONDecoder(parse_constant=_no_constant).raw_decode(s)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or s[end:].strip():
         return None
+    return obj
+
+
+def parse_reply(text):
+    """The reply's one JSON object, or None. Code fence lines are removed; what is left must be exactly one JSON
+    object (P14: prose around it, a second object or an array is no answer). Only when it is not is one leading
+    think block (`<think>…</think>`, or just `…</think>`) removed and the rest read again, so think tags inside
+    the JSON's own strings are never touched."""
+    if not isinstance(text, str):
+        return None
+    obj = _one_object(text)
+    if obj is None:
+        m = _THINK.match(text)
+        if m:
+            obj = _one_object(text[m.end():])
     return obj
 
 
@@ -97,10 +103,6 @@ def quote(output, marker):
 
 
 # -- the verdict check ----------------------------------------------------------------------------------------
-
-def _line(text):
-    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in str(text)).split())
-
 
 def _cut(text, n):
     return text if len(text) <= n else text[:n - 1].rstrip() + "…"
@@ -182,11 +184,39 @@ def _check_fix(fix, case, tools, hosts, today):
         resolved = resolve_args(tool, args, today)
     except ArgError as e:
         return None, "fix dropped: %s: %s" % (tool.name, _cut(_line(e), 160))
+    if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
+        return None, "fix dropped: unit-restart %s would stop or isolate %s" % (_cut(_line(resolved["unit"]), 60), host)
     return {"tool": tool.name, "host": host, "args": resolved}, None
+
+
+# Units whose restart stops, reboots, suspends or isolates the host: llm never proposes them as a fix. `hk run`
+# and the page still run them, on the user's own word.
+HOST_STOPPING_UNITS = frozenset((
+    "poweroff", "reboot", "halt", "kexec", "shutdown", "ctrl-alt-del", "soft-reboot", "rescue", "emergency",
+    "final", "exit", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
+    "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
+    "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate"))
+_UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|mount|automount|target|path|slice|scope|swap|device)$", re.I)
+
+
+def stops_host(unit):
+    """The unit (any case, with or without its type suffix) stops or isolates the host when restarted."""
+    return _UNIT_SUFFIX.sub("", str(unit).strip().lower()) in HOST_STOPPING_UNITS
 
 
 def _bool(value):
     return value if isinstance(value, bool) else None
+
+
+def _list(v, key):
+    value = v.get(key)
+    return value if isinstance(value, list) else []
+
+
+def llm_pushes(case):
+    """llm decides whether this case pushes: captures, hogs and urgent notes that are not --security."""
+    kind = case.get("kind")
+    return kind in PUSH_KINDS or (kind == "note" and bool(case.get("urgent")) and not case.get("security"))
 
 
 def check_verdict(obj, case, tools, hosts, today):
@@ -201,7 +231,7 @@ def check_verdict(obj, case, tools, hosts, today):
     kind = case.get("kind")
     deferred_note = kind == "note" and not case.get("urgent")
     verdict = Verdict(why=why)
-    if kind in PUSH_KINDS:
+    if llm_pushes(case):
         verdict.push = _bool(v.get("push"))
     if kind == "note":
         verdict.settled = _bool(v.get("settled"))
@@ -209,7 +239,7 @@ def check_verdict(obj, case, tools, hosts, today):
         verdict.security = v.get("security") is True
     if kind == "look":
         verdict.digest = _lines(v.get("digest"), DIGEST_LINES, WHY_CHARS)
-        for item in v.get("attention") if isinstance(v.get("attention"), list) else ():
+        for item in _list(v, "attention"):
             if not isinstance(item, dict) or not isinstance(item.get("title"), str):
                 continue
             title = _cut(_line(item["title"]), ATTENTION_TITLE)
@@ -217,7 +247,7 @@ def check_verdict(obj, case, tools, hosts, today):
                 verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES, WHY_CHARS),
                                           "security": item.get("security") is True})
     if kind == "review":
-        for item in v.get("suggestions") if isinstance(v.get("suggestions"), list) else ():
+        for item in _list(v, "suggestions"):
             if not isinstance(item, dict) or not isinstance(item.get("item"), str):
                 continue
             name, text = _cut(_line(item["item"]), SUGGESTION_CHARS), item.get("suggestion")
@@ -288,7 +318,9 @@ _KIND_FIELDS = {
 def _fields_for(case):
     kind = case.get("kind")
     if kind == "note":
-        return ("why", "push", "settled", "fix") if case.get("urgent") else ("why", "settled", "security", "fix")
+        if not case.get("urgent"):
+            return ("why", "settled", "security", "fix")
+        return ("why", "push", "settled", "fix") if llm_pushes(case) else ("why", "push_no", "settled", "fix")
     return _KIND_FIELDS.get(kind, ("why", "push_no", "fix"))
 
 
