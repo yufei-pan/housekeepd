@@ -407,6 +407,14 @@ def test_mask_cmdline_masks_a_whole_pending_argument():
     assert mask_cmdline(["x", "--password", " ", "--port", "1"]) == "x --password --port 1"
 
 
+def test_mask_cmdline_masks_a_whole_attached_value():
+    assert mask_cmdline(["x", "--password=two words", "y"]) == "x --password=*** y"
+    assert mask_cmdline(["x", "--passphrase=a b c"]) == "x --passphrase=***"
+    assert mask_cmdline(["x", "--authorization=Bearer T"]) == "x --authorization=Bearer ***"
+    assert mask_cmdline(["x", "--token=Bearer T", "--port", "1"]) == "x --token=Bearer *** --port 1"
+    assert mask_cmdline(["sh", "-c", "--foo bar --token=t z"]) == "sh -c --foo bar --token=*** z"
+
+
 def test_mask_cmdline_is_one_cell_and_cut():
     s = mask_cmdline(["sh", "-c", "a\nb | c {{warn:x}}"])
     assert s == "sh -c a b \\| c { {warn:x} }"

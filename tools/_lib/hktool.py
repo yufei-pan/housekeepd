@@ -406,7 +406,7 @@ def mask_cmdline(argv, limit=120):
     hide it from the rules:
     - a flag (-x, --x, -Dx) or a NAME= word whose name holds pass, pwd, secret, token, key or auth, in any case,
       has its value masked: --x=*** or NAME=***, or the next argument for --x v (all of it: --password "two words"
-      gives --password ***). Another flag's attached value gets the NAME= rule too (--env=API_KEY=***);
+      gives --password ***, and --password="two words" gives --password=***). Another flag's attached value gets the NAME= rule too (--env=API_KEY=***);
     - -u and --user keep the user and mask the password: -u admin:***;
     - the value after Bearer or Basic, and after Authorization: or Proxy-Authorization: (a scheme word there
       stays: Authorization: Bearer ***);
@@ -420,6 +420,13 @@ def mask_cmdline(argv, limit=120):
         if pending and arg.strip() and not _starts_flag(arg):
             text, pending = _pending_value(arg, pending)
             out.append(text)
+            continue
+        lead, core, trail = _unquote(arg.strip())
+        name, sep, value = core.partition("=")
+        if (len(value.split()) > 1 and name.startswith("-") and not re.search(r"\s", name)
+                and _SECRET_NAME.search(name)):
+            text, pending = _pending_value(value, "mask")    # --password=two words: all of the value
+            out.append(lead + name + "=" + text + trail)
             continue
         for raw in arg.split():
             if pending and not _starts_flag(raw):
