@@ -103,6 +103,18 @@ def parse_after(value, today):
         raise ValueError("expected a date like 2026-11-09, today or tomorrow, got %r" % (str(value)[:40],))
 
 
+LOOK_SECURITY = "a security problem in the daily look: "    # a security case a look opens: its title's start
+
+
+def _attention(case):
+    """A case a daily look opened (an attention item, or a security problem it found)."""
+    return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
+
+
+def _same_title(title):
+    return re.sub(r"\s+", " ", str(title or "")).strip().lower()
+
+
 def _waits_for_triage(case):
     """A case that never pushes (a daily look, a review, a deferred note) and whose triage is still to come: no
     deadline decides it, its verdict does."""
@@ -265,17 +277,25 @@ class CaseBook:
                 queued += 1
             if not self.llm_on:
                 return bool(queued)
-            known = {}
-            for i in self.store.items(state="known"):
-                known.setdefault(i["host"], []).append(i)
             for host in self._host_names():
                 if host not in down and self.store.open_case_for("look", host, "daily") is None:
                     self._queue_look(host, "look", "Daily look: %s" % host, "daily", "", now)
                     queued += 1
-                if known.get(host) and self.store.meta_get("review:%s" % host) is None \
-                        and self.store.open_case_for("look", host, "review") is None:
-                    self._queue_look(host, "review", "Security review: %s" % host, "review",
-                                     self._review_evidence(host, known[host]), now)
+            known = {}
+            for i in self.store.items(state="known"):
+                known.setdefault(i["host"], {}).setdefault(i["tool"], []).append(i)
+            reviewing = set()    # (tool, host) of reviews still waiting for their verdict (it sets review:…)
+            for c in self.store.triage_rows(("queued", "running", "retry")):
+                if c["kind"] == "review":
+                    reviewing |= {(t, c["host"]) for t in (c["ident"] or "").partition(":")[2].split(",")}
+            for host in self._host_names():    # after the looks: a review never holds up the digest
+                due = sorted(t for t in known.get(host, {})
+                             if self.store.meta_get("baseline:%s:%s" % (t, host)) is not None
+                             and self.store.meta_get("review:%s:%s" % (t, host)) is None
+                             and (t, host) not in reviewing)
+                if due:
+                    self._queue_look(host, "review", "Security review: %s" % host, "review:" + ",".join(due),
+                                     self._review_evidence(host, [i for t in due for i in known[host][t]], due), now)
                     queued += 1
         return bool(queued)
 
@@ -285,11 +305,14 @@ class CaseBook:
         self.store.add_line(cid, now, "opened", title)
         return cid
 
-    def _review_evidence(self, host, items):
-        """The host's first baseline (its known items, by key) and its repo list's entries still marked
-        `seeded …, not reviewed`. A list that cannot be read says so."""
+    def _review_evidence(self, host, items, tools):
+        """The first baselines of `tools` on the host (their known items, by key) and, when `security` is one of
+        them, its repo list's entries still marked `seeded …, not reviewed`. A list that cannot be read says so."""
         lines = ["Known items on %s (its first baseline; nobody has reviewed them):" % host]
         lines += ["- %s %s: %s" % (i["tool"], i["key"], one_line(i["text"] or "")) for i in items]
+        if "security" not in tools:
+            return cap_output("\n".join(lines + ["", 'For each item, "item" is its key (after the tool name).']),
+                              LOOK_EVIDENCE_MAX)
         path = self.config.tools_dir / "security" / "expected" / ("%s.txt" % host)
         lines += ["", "Entries in the Security card's expected list for %s, seeded and not reviewed:" % host]
         try:
@@ -317,9 +340,13 @@ class CaseBook:
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
             look_lines = []
-            for c in cases:
+            for c in cases:    # in host order: each look's lines, then what it opened that still needs the user
                 if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
+            for c in cases:
+                if _attention(c) and c["closed"] is None and c["opened"] >= since:
+                    look_lines.append("%s: needs you: %s" % (c["host"], c["title"]))
+            look_lines.sort(key=lambda line: order.get(line.split(":", 1)[0], len(order)))    # stable: host order
             inbox = []
             for c in sorted(cases, key=lambda c: (c["decided_at"] or c["opened"], c["id"])):
                 if c["kind"] != "note" or not any(ln["kind"] == "verdict" and ln["ts"] >= since
@@ -335,7 +362,7 @@ class CaseBook:
                     "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]),
                     "quiet": quiet,
                     "look_pending": any(c["closed"] is None and c["triage"] in ("queued", "running")
-                                        and _waits_for_triage(c) for c in cases)}
+                                        and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}
 
     # -- the push rule ----------------------------------------------------------------------------------
 
@@ -577,13 +604,23 @@ class CaseBook:
                 self._needs_claude(cid, now)
         elif kind == "look" and case["ident"] == "daily":
             attention = [a for a in v.get("attention") or [] if isinstance(a, dict)]
+            already = {_same_title(c["title"]) for c in self.store.cases(open_only=True, limit=1000000)
+                       if _attention(c) and c["host"] == case["host"]}
             for n, a in enumerate(attention):
+                title = a.get("title") or case["title"]
+                if _same_title(title) in already or _same_title(LOOK_SECURITY + title) in already:
+                    self.store.add_line(cid, now, "attention", "still open: %s" % title)
+                    continue
                 sec = a.get("security") is True
-                self._open_from(case, "look", "security" if sec else "look", a.get("title") or case["title"],
+                self._open_from(case, "look", "security" if sec else "look", (LOOK_SECURITY if sec else "") + title,
                                 "attention:%d:%d" % (cid, n), a.get("why") or [], now)
             if v.get("security") and not any(a.get("security") is True for a in attention):
-                self._open_from(case, "look", "security", "%s: a security problem" % case["title"],
-                                "attention:%d:security" % cid, v.get("why") or [], now)
+                why = v.get("why") or []
+                title = LOOK_SECURITY + (str(why[0])[:NOTE_TITLE] if why else "?")
+                if _same_title(title) in already:
+                    self.store.add_line(cid, now, "attention", "still open: %s" % title)
+                else:
+                    self._open_from(case, "look", "security", title, "attention:%d:security" % cid, why, now)
             self._close(self.store.case(cid), "looked", now)
         elif kind == "review":
             known = {i["key"]: i for i in self.store.items(host=case["host"])}
@@ -592,7 +629,9 @@ class CaseBook:
                 if item is not None:    # its Expected tap: the item route (known items have no case of their own)
                     s["expected"] = {"tool": item["tool"], "host": item["host"], "key": item["key"]}
             self.store.update_case(cid, verdict=json.dumps(v))
-            self.store.meta_set("review:%s" % case["host"], repr(now))
+            for tool in (case["ident"] or "").partition(":")[2].split(","):    # review:<tool>[,<tool>]
+                if tool:
+                    self.store.meta_set("review:%s:%s" % (tool, case["host"]), repr(now))
 
     def _open_from(self, parent, source, kind, title, ident, why, now):
         """A case a verdict opened (a look's attention item, a security problem in a note or a look). It gets no
@@ -821,11 +860,14 @@ class CaseBook:
         host = case["host"]
         with self._locked():
             findings = [f for f in self.store.open_findings() if f["host"] == host]
-            recent = [c for c in self.store.cases(since=now - 86400, limit=1000000)
-                      if c["host"] == host and c["id"] != case["id"]]
+            rows = {c["id"]: c for c in self.store.cases(since=now - 86400, limit=1000000)}
+            for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: llm sees it
+                rows.setdefault(c["id"], c)
+            recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]),
+                            key=lambda c: (c["opened"], c["id"]), reverse=True)
         lines = ["Open findings on %s:" % host]
         lines += ["- %s %s: %s" % (f["level"], f["tool"], one_line(f["text"])) for f in findings] or ["(none)"]
-        lines += ["", "Cases on %s in the last 24 h:" % host]
+        lines += ["", "Cases on %s still open or from the last 24 h:" % host]
         for c in reversed(recent):    # the oldest first
             why = (_verdict_of(c) or {}).get("why") or []
             lines.append("- %s, %s: %s%s" % (c["kind"], "open" if c["closed"] is None else "closed",

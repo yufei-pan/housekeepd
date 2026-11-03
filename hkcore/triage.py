@@ -259,7 +259,7 @@ def check_verdict(obj, case, tools, hosts, today):
             if name and text and len(verdict.suggestions) < SUGGESTIONS_MAX:
                 verdict.suggestions.append({"item": name, "suggestion": text})
     note = None
-    if v.get("fix") is not None:
+    if v.get("fix") is not None and kind not in ("look", "review"):    # the look is read-only (design 6)
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today)
     return verdict, note
 
@@ -315,7 +315,7 @@ _FIELDS = {
 }
 _KIND_FIELDS = {
     "capture": ("why", "push", "fix"), "hog": ("why", "push", "fix"),
-    "look": ("why", "security", "digest", "attention", "fix"), "review": ("why", "suggestions"),
+    "look": ("why", "security", "digest", "attention"), "review": ("why", "suggestions"),    # read-only: no fix
 }
 
 
@@ -347,8 +347,9 @@ A fix may only be for host %(host)s, using one of the listed fix tools. %(fix_no
 
 TASKS = {
     "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
-            "tools, starting from its open findings and its cases of the last 24 h (the evidence). Write what the "
-            "user should know into the digest; anything that needs the user is an attention item.",
+            "tools, starting from its open findings, its open cases and its cases of the last 24 h (the evidence). "
+            "Write what the user should know into the digest; anything new that needs the user is an attention "
+            "item (one already open as a case needs no second one).",
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give one "
               "suggestion per entry worth a comment: close it, move it to the tailnet, or fine as it is. The user "
               "decides; nothing changes by itself.",
@@ -357,20 +358,30 @@ TASKS = {
 }
 
 
-def messages_for(case, evidence, host_note, tools, fix_tools, marker):
+def _local(ts, zone):
+    """`ts` as local time in `zone` (the system's zone when None), or "?"."""
+    if not isinstance(ts, (int, float)):
+        return "?"
+    t = datetime.datetime.fromtimestamp(ts, zone) if zone is not None else \
+        datetime.datetime.fromtimestamp(ts).astimezone()
+    return t.strftime("%Y-%m-%d %H:%M %Z")
+
+
+def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=None, zone=None):
     """The system and user messages that open a triage. Only the case header and the user's host notes stand
-    outside the markers; the title, the evidence and every tool output are quoted."""
+    outside the markers; the title, the evidence and every tool output are quoted. The header says the time
+    now and when the case opened (a note: when it was told), in `zone` (config.zone), so llm can place ages."""
     fields = "\n".join("- " + _FIELDS[f] for f in _fields_for(case) if f != "fix" or fix_tools)
     host = case.get("host") or "?"
     system = SYSTEM % {"max_calls": MAX_CALLS, "kind": case.get("kind") or "?", "fields": fields, "host": host,
                        "fix_note": "The fix tools are listed below." if fix_tools else
                        "There are no fix tools for this case: give no \"fix\"."}
-    opened = case.get("opened")
-    when = (datetime.datetime.fromtimestamp(opened).astimezone().strftime("%Y-%m-%d %H:%M %Z")
-            if isinstance(opened, (int, float)) else "?")
+    when = _local(case.get("opened"), zone)
     task = TASKS.get(case.get("kind")) if case.get("kind") != "note" or not case.get("urgent") else None
     user = "\n".join([
-        "Case: %s on host %s, opened %s." % (case.get("kind") or "?", host, when),
+        *(["Now: %s." % _local(now, zone)] if now is not None else []),
+        "Case: %s on host %s, %s %s." % (case.get("kind") or "?", host,
+                                         "told" if case.get("kind") == "note" else "opened", when),
         *([task % {"host": host}] if task else []),
         "Its title (quoted):",
         quote(_line(case.get("title") or ""), marker),
@@ -462,8 +473,11 @@ class Triage:
         belt_list = belt(tools)
         names = {t["name"] for t in belt_list}
         marker = new_marker()
+        read_only = case.get("kind") in ("look", "review")
+        zone = getattr(getattr(self.cases, "config", None), "zone", None)
         messages = messages_for(case, self._evidence(case), self.cases.host_note(case["host"]), belt_list,
-                                fix_tools(tools, case["host"], self.engine.hosts), marker)
+                                [] if read_only else fix_tools(tools, case["host"], self.engine.hosts), marker,
+                                now=self.clock(), zone=zone)
         effort = "medium" if (case.get("priority") or 0) >= 3 else "low"
         deadline = self._mono() + TRIAGE_MAX_S
         calls = 0

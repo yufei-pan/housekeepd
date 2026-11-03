@@ -476,3 +476,37 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):    # Tas
     assert case["close_reason"] == "looked" and _json.loads(case["verdict"])["digest"] == ["frps restarted at 03:00"]
     assert notifier.calls == [("fail", "vps: frps failed", "frps lost its config\nvps · since 08:00")]    # the rule only
     assert store.case(note)["triage"] == "queued"
+
+
+
+def test_every_triage_says_the_time_now_and_when_a_note_was_told(world):    # Task 12 fix round 1, F1
+    store, book, engine, llm, t, notifier = world
+    from zoneinfo import ZoneInfo
+    book.config.timezone = "America/Los_Angeles"
+    told = 1793728800.0    # 2026-11-03 10:00 PST
+    cid = book.open_note("confirm both restic repos were pruned on Sunday 2026-11-08", now=told)
+    store.update_case(cid, triage="queued")
+    t.clock = lambda: told + 6 * 86400 - 2 * 3600    # 2026-11-09 08:00 PST
+    llm.replies = ['{"why": "pruned 1.1 d ago", "settled": true}']
+    t.run_one(store.case(cid))
+    user = llm.bodies()[0]["messages"][1]["content"]
+    assert user.splitlines()[0] == "Now: 2026-11-09 08:00 PST."
+    assert "Case: note on host hub, told 2026-11-03 10:00 PST." in user
+    rule = messages_for(dict(RULE, opened=told), "", "", [], [], "m", now=told + 60,
+                        zone=ZoneInfo("America/Los_Angeles"))[1]["content"]
+    assert rule.startswith("Now: 2026-11-03 10:01 PST.\nCase: rule on host hub, opened 2026-11-03 10:00 PST.")
+
+
+def test_the_look_is_read_only(world):    # F5
+    store, book, engine, llm, t, notifier = world
+    book.maybe_look(NOW)
+    look = next(c for c in store.triage_rows(("queued",)) if c["host"] == "hub")
+    system = messages_for(look, "", "", [], fix_tools(TOOLS, "hub", HOSTS), "m")[0]["content"]
+    assert '"fix"' not in system.split("for this look case:")[1].split("A fix may")[0]
+    v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": "smbd"}}}, look, TOOLS,
+                            HOSTS, TODAY)
+    assert v.fix is None and note is None
+    llm.replies = ['{"why": "fine", "digest": ["ok"]}']
+    t.run_one(store.case(look["id"]))
+    user = llm.bodies()[0]["messages"][1]["content"]
+    assert user.endswith("Fix tools you may propose for hub:\n(none)")

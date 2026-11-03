@@ -736,16 +736,27 @@ def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifi
     store.set_item("setuid", "hub", "/usr/bin/sudo", "known", "/usr/bin/sudo", NOW)
     store.set_item("security", "hub", "listen:tcp/4444", "seen", "nc listens on *:4444", NOW)
     store.set_item("logins", "vps", "addr:203.0.113.9", "known", "root from 203.0.113.9", NOW)
+    for tool, host in (("security", "hub"), ("setuid", "hub"), ("logins", "vps")):
+        store.meta_set("baseline:%s:%s" % (tool, host), repr(NOW))
     assert book.maybe_look(local("2026-11-03T07:30:00")) is True
     reviews = [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
-    assert [(c["host"], c["title"], c["source"], c["priority"]) for c in reviews] == \
-        [("hub", "Security review: hub", "look", P_LOOK), ("vps", "Security review: vps", "look", P_LOOK)]
+    assert [(c["host"], c["title"], c["ident"], c["source"], c["priority"]) for c in reviews] == \
+        [("hub", "Security review: hub", "review:security,setuid", "look", P_LOOK),
+         ("vps", "Security review: vps", "review:logins", "look", P_LOOK)]
+    first = [c["id"] for c in store.triage_rows(("queued",))]
+    assert first.index(reviews[0]["id"]) > max(first.index(c["id"]) for c in store.triage_rows(("queued",))
+                                               if c["kind"] == "look")    # queued after every look
+    assert book.digest_parts(NOW, NOW)["look_pending"] is True    # the looks, not the reviews
+    for c in store.triage_rows(("queued",)):
+        if c["kind"] == "look":
+            store.update_case(c["id"], triage="done")
+    assert book.digest_parts(NOW, NOW)["look_pending"] is False    # a review never holds up the digest
     ev = reviews[0]["evidence"]
     for want in ("security listen:tcp/9090: systemd (cockpit)", "security listen:tcp/11079", "setuid /usr/bin/sudo",
                  "- tcp 22 sshd  # seeded 2026-11-01, not reviewed", "- tcp 445 smbd"):
         assert want in ev, want
     assert "4444" not in ev and "8317" not in ev    # a seen item, and an entry the user added on purpose
-    assert "could not be read" in reviews[1]["evidence"]    # vps has no list here: it says so
+    assert "seeded" not in reviews[1]["evidence"]    # vps's review is of logins only: no listener list
     verdict, _ = check_verdict({"why": "two of these face the internet", "suggestions": [
         {"item": "listen:tcp/11079", "suggestion": "a forgotten http.server: stop it"},
         {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}]}, reviews[0], {}, HOSTS, None)
@@ -756,7 +767,8 @@ def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifi
     assert shown[0] == {"item": "listen:tcp/11079", "suggestion": "a forgotten http.server: stop it",
                         "expected": {"tool": "security", "host": "hub", "key": "listen:tcp/11079"}}
     assert shown[1] == {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}    # a list entry: no item
-    assert store.meta_get("review:hub") is not None and store.meta_get("review:vps") is None
+    assert store.meta_get("review:security:hub") is not None and store.meta_get("review:setuid:hub") is not None
+    assert store.meta_get("review:logins:vps") is None
     book.maybe_look(local("2026-11-04T07:30:00"))    # vps's review is still open: not queued twice; hub is done
     assert len([c for c in store.cases(limit=100) if c["kind"] == "review"]) == 2
     book.triage_failed(reviews[1]["id"], "unreachable", NOW)
@@ -781,11 +793,12 @@ def test_look_attention_security_opens_a_pushing_security_case(store, book, noti
     opened = [c for c in store.cases(limit=100) if c["ident"].startswith("attention:")]
     sec = next(c for c in opened if c["kind"] == "security")
     plain = next(c for c in opened if c["kind"] == "look")
-    assert (sec["source"], sec["host"], sec["title"], sec["security"]) == ("look", "vps", "sshd allows passwords", 1)
+    assert (sec["source"], sec["host"], sec["title"], sec["security"]) == \
+        ("look", "vps", "a security problem in the daily look: sshd allows passwords", 1)
     assert (plain["source"], plain["title"], plain["closed"], plain["decided"]) == \
         ("look", "frps restarts hourly", None, "digest")
-    assert [(c[0], c[1], c[2]) for c in notifier.calls] == [("security", "vps: sshd allows passwords",
-                                                             "PasswordAuthentication yes")]
+    assert [(c[0], c[1], c[2]) for c in notifier.calls] == [
+        ("security", "vps: a security problem in the daily look: sshd allows passwords", "PasswordAuthentication yes")]
     assert sec["triage"] == plain["triage"] == "done"    # no second triage
     assert all(c["kind"] == "look" and c["ident"] == "daily" for c in store.triage_rows(("queued",)))
     book.tick(NOW + 3600)
@@ -793,7 +806,7 @@ def test_look_attention_security_opens_a_pushing_security_case(store, book, noti
     # a look's own security mark with no security item still pushes
     [other] = [c for c in store.triage_rows(("queued",)) if c["host"] == "web1"]
     book.verdict(other["id"], Verdict(["an unknown root cron job"], security=True), None, NOW + 70)
-    assert notifier.calls[-1][:2] == ("security", "web1: Daily look: web1: a security problem")
+    assert notifier.calls[-1][:2] == ("security", "web1: a security problem in the daily look: an unknown root cron job")
 
 
 def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier):    # Task 2 carry
@@ -816,3 +829,68 @@ def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier)
     assert len(parts["look_lines"]) == 2 * len(HOSTS)
     later = book.digest_parts(NOW + 1300, NOW + 1400)
     assert later["inbox_lines"] == [] and later["look_lines"] == [] and later["needs_claude"] == 1
+
+
+# -- Task 12, fix round 1 -------------------------------------------------------------------------------------
+
+def test_attention_cases_reach_the_digest_inside_the_8_line_cap(store, book):    # F2
+    book.maybe_look(NOW)
+    for c in store.triage_rows(("queued",)):
+        att = [{"title": "frps restarts hourly", "why": "a crash loop"}] if c["host"] == "vps" else []
+        if c["host"] == "hub":
+            att = [{"title": "sshd allows passwords", "security": True}]
+        book.verdict(c["id"], Verdict(["ok"], digest=["%s is fine" % c["host"]], attention=att), None, NOW + 60)
+    parts = book.digest_parts(NOW - 1, NOW + 120)
+    assert parts["look_lines"][:2] == ["hub: hub is fine",
+                                       "hub: needs you: a security problem in the daily look: sshd allows passwords"]
+    assert "vps: needs you: frps restarts hourly" in parts["look_lines"]
+    vps = [x for x in parts["look_lines"] if x.startswith("vps: ")]
+    assert vps == ["vps: vps is fine", "vps: needs you: frps restarts hourly"]    # each host's lines together
+    [plain] = [c for c in store.cases(limit=100) if c["title"] == "frps restarts hourly"]
+    book.dismiss(plain["id"], NOW + 130)
+    assert "vps: needs you: frps restarts hourly" not in book.digest_parts(NOW - 1, NOW + 140)["look_lines"]
+    assert not [x for x in book.digest_parts(NOW + 100, NOW + 140)["look_lines"] if "needs you" in x]    # once
+    from hkcore.notify import digest_text
+    body = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE, extras=parts)[1]
+    assert body.count("needs you:") <= 2 and "… " in body    # counted in the 8 lines
+
+
+def test_a_baseline_taken_after_the_first_review_is_reviewed_too(store, book):    # F3
+    store.set_item("security", "vps", "listen:tcp/7878", "known", "turnserver", NOW)
+    store.meta_set("baseline:security:vps", repr(NOW))
+    store.set_item("setuid", "vps", "/usr/bin/su", "known", "/usr/bin/su", NOW)    # its scan has not finished yet
+    book.maybe_look(NOW)
+    [r1] = [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
+    assert r1["ident"] == "review:security" and "/usr/bin/su" not in r1["evidence"]
+    store.meta_set("baseline:setuid:vps", repr(NOW + 3600))    # the setuid baseline comes later that day
+    book.verdict(r1["id"], Verdict(["fine"], suggestions=[]), None, NOW + 100)
+    book.maybe_look(NOW + 86400)
+    [r2] = [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
+    assert r2["ident"] == "review:setuid" and "/usr/bin/su" in r2["evidence"] and "seeded" not in r2["evidence"]
+    book.verdict(r2["id"], Verdict(["fine"]), None, NOW + 86500)
+    book.maybe_look(NOW + 2 * 86400)
+    assert not [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
+
+
+def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book, notifier):    # F4
+    book.maybe_look(NOW)
+    [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True},
+                                                       {"title": "frps restarts hourly"}]), None, NOW + 60)
+    assert len(notifier.calls) == 1
+    day = NOW + 3 * 86400    # the attention cases are 3 days old and still open
+    book.maybe_look(day)
+    [look2] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
+    ev = book.evidence_for(look2, day)
+    assert "security, open: a security problem in the daily look: sshd allows passwords" in ev
+    assert "look, open: frps restarts hourly" in ev
+    book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "SSHD allows  passwords", "security": True},
+                                                        {"title": "frps restarts hourly"},
+                                                        {"title": "a new thing"}]), None, day + 60)
+    assert len(notifier.calls) == 1    # the security item is still open: no push every morning
+    titles = [c["title"] for c in store.cases(open_only=True, limit=100) if c["source"] == "look"
+              and c["ident"].startswith("attention:")]
+    assert sorted(titles) == ["a new thing", "a security problem in the daily look: sshd allows passwords",
+                              "frps restarts hourly"]
+    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
+        "still open: SSHD allows  passwords", "still open: frps restarts hourly"]
