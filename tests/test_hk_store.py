@@ -448,6 +448,8 @@ def test_cases_newest_first_and_open_only(store):
     assert store.open_case_for("event", "hub", "b")["id"] == b
     assert store.last_closed_case("hub", "rule", "a")["id"] == a and store.last_closed_case("vps", "rule", "a") is None
     assert [x["id"] for x in store.triage_rows(("queued", "running"))] == [c, b]
+    store.update_case(a, triage="queued")    # a closed case never comes back to the queue
+    assert [x["id"] for x in store.triage_rows(("queued",))] == [b]
     assert store.triage_rows(()) == []
 
 
@@ -535,6 +537,11 @@ def test_metric_names_by_prefix_is_literal(store):
     assert store.metric_names("hub", "host.disk_") == ["host.disk_pct.mnt_a", "host.disk_pct.old",
                                                        "host.disk_pct.root", "host.disk_pctX"]
     assert store.metric_names("hub", "host.%") == [] and store.metric_names("nohost", "") == []
+    assert store.metric_names("vps", "") == ["host.disk_pct.other"]
+    store.add_samples("odd", "hub", {"\U0010ffff": 1, "\U0010ffffz": 2, "\ud7ffa": 3}, NOW)
+    store.add_samples("odd\ud7fe", "hub", {"b": 4}, NOW)
+    assert store.metric_names("hub", "odd.\U0010ffff") == ["odd.\U0010ffff", "odd.\U0010ffffz"]
+    assert store.metric_names("hub", "odd.\ud7ff") == ["odd.\ud7ffa"]
 
 
 def test_thin_drops_details_after_30_days_and_cases_after_a_year(store):
@@ -562,3 +569,31 @@ def test_queue_push_keeps_click_actions_security_and_case(store):
     assert (rows[p]["click"], rows[p]["actions"], rows[p]["security"], rows[p]["case_id"]) == (
         "https://x/#case/3", actions, 1, 3)
     assert (rows[q]["click"], rows[q]["actions"], rows[q]["security"], rows[q]["case_id"]) == (None, None, 0, None)
+
+
+def test_thin_keeps_an_old_case_while_its_finding_is_open(store):
+    year = NOW - 366 * 86400
+    held = store.add_case(host="hub", kind="hog", opened=year, closed=year)
+    free = store.add_case(host="hub", kind="hog", opened=year, closed=year)
+    for cid in (held, free):
+        store.add_line(cid, year, "opened", "opened")
+    fid = finding(store, "hog:1", NOW)
+    store.set_finding_case(fid, held)
+    finding(store, "no-case", NOW)    # an open finding with no case (NULL case_id) must not stop the delete
+    store.thin(NOW)
+    assert store.case(held) and [x["text"] for x in store.lines(held)] == ["opened"]
+    assert store.case(free) is None and store.lines(free) == []
+    store.close_finding(fid, NOW)
+    store.thin(NOW)
+    assert store.case(held) is None and store.lines(held) == []
+
+
+def test_case_fix_code_is_the_newest_live_one(store):
+    assert store.case_fix_code(1, NOW) is None
+    store.add_fix_code("older", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.add_fix_code("newer", 1, "unit-restart", "hub", {}, "x", NOW + 1, NOW + 60)
+    store.add_fix_code("other", 2, "unit-restart", "hub", {}, "x", NOW + 2, NOW + 60)
+    assert store.case_fix_code(1, NOW + 5)["code"] == "newer"
+    store.use_fix_code("newer", NOW + 6)
+    assert store.case_fix_code(1, NOW + 7)["code"] == "older"
+    assert store.case_fix_code(1, NOW + 60) is None

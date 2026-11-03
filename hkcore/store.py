@@ -127,10 +127,18 @@ class Store:
 
     def metric_names(self, host: str, prefix: str) -> list:
         """The metrics of `host` whose names start with `prefix`, taken literally (no wildcards), sorted."""
-        # a prefix compare, not LIKE: LIKE is case-blind for ASCII and needs its wildcards escaped
-        rows = self._query("SELECT metric FROM samples WHERE host=? AND substr(metric, 1, length(?)) = ? UNION "
-                           "SELECT metric FROM rollup WHERE host=? AND substr(metric, 1, length(?)) = ? ORDER BY 1",
-                           (host, prefix, prefix, host, prefix, prefix))
+        # a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and not
+        # substr (a full scan): text compares as UTF-8 bytes, which order like code points
+        where, args = "host=?", [host]
+        if prefix:
+            where += " AND metric >= ?"
+            args.append(prefix)
+            upper = _next_prefix(prefix)
+            if upper is not None:
+                where += " AND metric < ?"
+                args.append(upper)
+        rows = self._query("SELECT metric FROM samples WHERE %s UNION SELECT metric FROM rollup WHERE %s ORDER BY 1"
+                           % (where, where), (*args, *args))
         return [r[0] for r in rows]
 
     def thin(self, now: float) -> None:
@@ -157,9 +165,12 @@ class Store:
             db.execute("DELETE FROM pushes WHERE created < ?", (old,))
             db.execute("UPDATE timeline SET detail=NULL WHERE ts < ? AND detail IS NOT NULL", (old,))
             gone = now - CASES_KEEP_S
-            db.execute("DELETE FROM timeline WHERE case_id IN "
-                       "(SELECT id FROM cases WHERE closed IS NOT NULL AND closed < ?)", (gone,))
-            db.execute("DELETE FROM cases WHERE closed IS NOT NULL AND closed < ?", (gone,))
+            # a case an open finding still points at stays (a dismissed or quiet case whose finding goes on);
+            # the IS NOT NULL matters: one NULL inside NOT IN makes it match nothing
+            old_cases = ("SELECT id FROM cases WHERE closed IS NOT NULL AND closed < ? AND id NOT IN "
+                         "(SELECT case_id FROM findings WHERE closed IS NULL AND case_id IS NOT NULL)")
+            db.execute("DELETE FROM timeline WHERE case_id IN (%s)" % old_cases, (gone,))
+            db.execute("DELETE FROM cases WHERE id IN (%s)" % old_cases, (gone,))
             db.execute("DELETE FROM fix_codes WHERE expires < ?", (old,))
 
     # -- runs and latest output ----------------------------------------------------------------
@@ -359,11 +370,10 @@ class Store:
         return rows[0] if rows else None
 
     def triage_rows(self, states: tuple) -> list:
-        """Cases whose triage is in `states`, in queue order: priority, then the oldest first."""
-        if not states:
-            return []
+        """Open cases whose triage is in `states`, in queue order: priority, then the oldest first."""
         marks = ",".join("?" * len(states))
-        return self._dicts("SELECT * FROM cases WHERE triage IN (%s) ORDER BY priority, id" % marks, tuple(states))
+        return self._dicts("SELECT * FROM cases WHERE closed IS NULL AND triage IN (%s) ORDER BY priority, id"
+                           % marks, tuple(states))
 
     def add_line(self, case_id: int, ts: float, kind: str, text: str, detail=None) -> int:
         return self._write("INSERT INTO timeline (case_id, ts, kind, text, detail) VALUES (?, ?, ?, ?, ?)",
@@ -434,6 +444,12 @@ class Store:
                 return None
             return dict(self._db.execute("SELECT * FROM fix_codes WHERE code=?", (code,)).fetchone())
 
+    def case_fix_code(self, case_id: int, now: float):
+        """The case's newest code that is unused and unexpired, or None."""
+        rows = self._dicts("SELECT * FROM fix_codes WHERE case_id=? AND used IS NULL AND expires > ? "
+                           "ORDER BY created DESC, rowid DESC LIMIT 1", (case_id, now))
+        return rows[0] if rows else None
+
     def expire_fix_codes(self, case_id: int, now: float) -> None:
         """The case's unused codes stop working now (its case closed)."""
         self._write("UPDATE fix_codes SET expires=? WHERE case_id=? AND used IS NULL AND expires > ?",
@@ -456,6 +472,17 @@ class Store:
             except OSError:
                 pass
         return total
+
+
+def _next_prefix(prefix: str):
+    """The smallest string above every string that starts with `prefix` (its last character raised by one),
+    or None when there is none (every character is U+10FFFF)."""
+    while prefix:
+        last = ord(prefix[-1])
+        if last < 0x10FFFF:
+            return prefix[:-1] + chr(0xE000 if last == 0xD7FF else last + 1)    # skip the surrogates
+        prefix = prefix[:-1]
+    return None
 
 
 def _check_fields(method: str, fields: dict, allowed: frozenset) -> None:
