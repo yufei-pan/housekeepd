@@ -29,6 +29,8 @@ LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
 REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried (R61)
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
+LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (P25: here, not cases.py)
+LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
 
 
 class PushError(Exception):
@@ -151,14 +153,38 @@ def _lasted(seconds):
     return "%d d %d h" % (minutes // 1440, minutes % 1440 // 60)
 
 
-def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=()):
-    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes, then the warn and
-    fail findings `cleared` since the last digest (closed store rows: host, text, first seen, how long it lasted),
-    the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go first, then open ones."""
+def _plural(n, one, many=None):
+    return "%d %s" % (n, one if n == 1 else (many or one + "s"))
+
+
+def quiet_line(quiet, page_url):
+    """`llm kept 4 captures and 1 hog alert quiet: <page>#cases`, or None when llm kept nothing quiet."""
+    parts = [_plural(n, word) for n, word in ((quiet.get("capture", 0), "capture"),
+                                              (quiet.get("hog", 0), "hog alert")) if n]
+    if not parts:
+        return None
+    return "llm kept %s quiet%s" % (" and ".join(parts), ": %s#cases" % page_url if page_url else "")
+
+
+def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
+    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
+    `extras` (CaseBook.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the Inbox answers, the
+    notes needing Claude Code and what llm kept quiet; then the warn and fail findings `cleared` since the last
+    digest (closed store rows: host, text, first seen, how long it lasted), the 24 h numbers and the page link.
+    Over BODY_MAX bytes, cleared lines go first, then the look lines, then the inbox lines, then open ones."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
+    extras = extras or {}
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
     lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known)[:300] for f in rows]
+    looks = [scrub_push(_oneline(x), known)[:300] for x in extras.get("look_lines") or ()]
+    inbox = [scrub_push(_oneline(x), known)[:300] for x in extras.get("inbox_lines") or ()]
+    tail = []
+    if extras.get("needs_claude"):
+        tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
+    quiet = quiet_line(extras.get("quiet") or {}, page_url)
+    if quiet:
+        tail.append(quiet)
     gone = [scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200] + " (first seen %s, lasted %s)" % (
         datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
         _lasted(c["closed"] - c["first_seen"])) for c in cleared]
@@ -168,19 +194,23 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     if page_url:
         footer.append(page_url)
 
-    def build(n, k):
+    def section(head, items, n):
+        if not items:
+            return []
+        return [head] + items[:n] + (["… %d more on the page" % (len(items) - n)] if n < len(items) else [])
+
+    def build(n, lk, ik, k):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
         part = (["Cleared since the last digest:"] + gone[:k] + (["… %d more" % (len(gone) - k)] if k < len(gone) else [])
                 if gone else [])
-        return "\n".join(lines[:n] + more + part + footer)
+        return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik) + tail
+                         + part + footer)
 
-    n, k = len(lines), min(len(gone), CLEARED_MAX)
-    while (n > 0 or k > 0) and len(build(n, k).encode()) > BODY_MAX:
-        if k > 0:
-            k -= 1
-        else:
-            n -= 1
-    return "housekeepd: " + status["verdict"]["text"], build(n, k)
+    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), min(len(gone), CLEARED_MAX)]
+    for i in (3, 1, 2, 0):    # what goes first: cleared, look, inbox, then the open findings
+        while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
+            counts[i] -= 1
+    return "housekeepd: " + status["verdict"]["text"], build(*counts)
 
 
 class Notifier:
@@ -276,14 +306,18 @@ class Notifier:
 
     # -- the digest ----------------------------------------------------------------------------------
 
-    def maybe_digest(self, now, status):
+    def maybe_digest(self, now, status, extras=None):
         """Sends today's digest when it is past `digest_at` local time and none went out today. True when
-        one was made (sent, or recorded as held/disabled)."""
+        one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts(): while its
+        `look_pending` says the daily look is still running, the digest waits, at most LOOK_WAIT_S past
+        `digest_at`, then goes without the rest."""
         with self._lock:
             local = datetime.datetime.fromtimestamp(now, self.zone)
             today = local.date().isoformat()
             at = datetime.datetime.combine(local.date(), self.config.digest_at.replace(tzinfo=None), tzinfo=self.zone)
             if self.store.meta_get("digest_day") == today or now < at.timestamp():
+                return False
+            if extras and extras.get("look_pending") and now < at.timestamp() + LOOK_WAIT_S:
                 return False
             counts = self.store.push_counts(now - 86400)
             kinds = self.store.push_kinds(now - 86400)
@@ -294,7 +328,7 @@ class Notifier:
                          "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),
                          "failed": counts.get("failed", 0)},
                 len(self.store.events(now - 86400)), self.config.page_url, cleared=cleared, zone=self.zone,
-                known=self.config.secrets())
+                known=self.config.secrets(), extras=extras)
             # The day is marked before the row is queued, so a restart does not make a second digest. Delivery
             # is at-least-once, like every push: a crash after ntfy accepted it but before the row says
             # `sent` resends it from the queue.

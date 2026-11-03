@@ -223,7 +223,9 @@ def main(argv=None):
     triage_thread.start()
     loops = [every("cases", 5, cases.tick, stop),
              every("pump", 15, notifier.pump, stop),
-             every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now)), stop),
+             every("look", 60, cases.maybe_look, stop),
+             every("digest", 60, lambda now: notifier.maybe_digest(
+                 now, engine.status(now), cases.digest_parts(store.last_created("digest") or now - 86400, now)), stop),
              every("thin", 3600, store.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
     log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (

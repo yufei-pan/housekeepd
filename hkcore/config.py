@@ -206,6 +206,7 @@ class Config:
     llm_model: str = ""    # empty means the first id llm's /models lists
     fix_buttons: str = "http"    # a push's fix button: "http" runs it on the tap, "view" opens the case instead
     digest_at: datetime.time = datetime.time(8, 0)
+    look_at: datetime.time = datetime.time(7, 30)    # the daily look, local time, before the digest
     timezone: str = "UTC"
     events_listen: object = ("127.0.0.1", 8446)    # tuple[str, int] | None
     tokens: dict = field(default_factory=dict)
@@ -268,6 +269,7 @@ def load_config(path=None):
     get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
     get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
+    get("look_at", _time, lambda v: setattr(c, "look_at", v))
     get("events_listen", _listen, lambda v: setattr(c, "events_listen", v))
     tokens = data.get("tokens", {})
     if not isinstance(tokens, dict):

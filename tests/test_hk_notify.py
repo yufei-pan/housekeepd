@@ -660,3 +660,71 @@ def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    #
     n.pump(T)
     _, headers, body = ntfy.posts[0]
     assert headers["Title"] == "vps: key [redacted] topic hk-topic" and body == "[redacted] and [redacted]"
+
+
+# -- Task 12: the digest's new sections and its wait for the daily look ---------------------------------------
+
+from hkcore.notify import LOOK_WAIT_S    # noqa: E402
+
+EXTRAS = {"look_lines": [], "inbox_lines": [], "needs_claude": 0, "quiet": {"capture": 0, "hog": 0},
+          "look_pending": False}
+
+
+def test_digest_waits_for_the_look_at_most_15_min(ntfy, store):
+    assert LOOK_WAIT_S == 900
+    n = make(store, ntfy, tz="America/Los_Angeles")
+    pending = dict(EXTRAS, look_pending=True)
+    for day, off in (("2026-11-01", "-08:00"), ("2026-03-08", "-07:00")):    # DST days: local 08:00 + 15 min
+        assert n.maybe_digest(ts(day + "T08:00:00" + off), GOOD, pending) is False
+        assert n.maybe_digest(ts(day + "T08:14:59" + off), GOOD, pending) is False
+        assert n.maybe_digest(ts(day + "T08:15:00" + off), GOOD, pending) is True    # it goes without the rest
+        assert n.maybe_digest(ts(day + "T08:16:00" + off), GOOD, EXTRAS) is False    # once a day
+    assert len(ntfy.posts) == 2
+    assert n.maybe_digest(ts("2026-11-02T08:03:00-08:00"), GOOD, pending) is False
+    assert n.maybe_digest(ts("2026-11-02T08:04:00-08:00"), GOOD, EXTRAS) is True    # the look finished at 08:04
+    assert n.maybe_digest(ts("2026-11-03T08:00:00-08:00"), GOOD) is True    # no extras: no wait
+
+
+def test_digest_sections_order_and_8_line_cap(ntfy):
+    extras = dict(EXTRAS, look_lines=["%s: line %d" % (h, i) for h in ("hub", "vps", "web1", "gpu1")
+                                      for i in range(3)][:11],
+                  inbox_lines=["confirm the prune: both repos were pruned on Sunday"], needs_claude=2,
+                  quiet={"capture": 4, "hog": 1})
+    _, body = digest_text(STATUS, {}, 0, PAGE, extras=extras)
+    lines = body.splitlines()
+    look = lines.index("Daily look:")
+    assert lines[:look] == ["warn gpu1: daily update failed at agent-runner (ops)",
+                            "note hub: reboot pending (kernel 7.0)", "note vps: something else"]
+    assert lines[look + 1:look + 9] == extras["look_lines"][:8] and lines[look + 9] == "… 3 more on the page"
+    assert lines[look + 10:look + 15] == ["Inbox:", "confirm the prune: both repos were pruned on Sunday",
+                                          "Needs Claude Code: 2 notes",
+                                          "llm kept 4 captures and 1 hog alert quiet: https://page/#cases",
+                                          "Pushed in the last 24 h: 0 (0 resolved), held 0, failed 0"]
+    _, body = digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, needs_claude=1))
+    assert "Needs Claude Code: 1 note" in body.splitlines() and "Daily look:" not in body and "Inbox:" not in body
+
+
+def test_digest_trims_cleared_then_look_then_inbox_then_findings(ntfy):
+    many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}
+                                  for i in range(8)])
+    cleared = [{"level": "warn", "host": "h", "text": "c" * 190, "first_seen": T - 600, "closed": T}
+               for _ in range(20)]
+    extras = dict(EXTRAS, look_lines=["vps: " + "l" * 290] * 8, inbox_lines=["note: " + "i" * 190] * 4)
+    _, body = digest_text(many, {}, 0, PAGE, cleared=cleared, extras=extras)
+    assert len(body.encode()) <= BODY_MAX
+    lines = body.splitlines()
+    assert sum(l.startswith("warn h: f") for l in lines) == 8 and sum(l.startswith("note: ") for l in lines) == 4
+    assert not any(l.startswith("warn h: c") for l in lines)    # the cleared lines went first
+    shown = sum(l.startswith("vps: ") for l in lines)
+    assert 0 < shown < 8 and "… %d more on the page" % (8 - shown) in lines
+
+
+def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):
+    for quiet, want in (({"capture": 4, "hog": 1}, "llm kept 4 captures and 1 hog alert quiet: https://page/#cases"),
+                        ({"capture": 1, "hog": 0}, "llm kept 1 capture quiet: https://page/#cases"),
+                        ({"capture": 0, "hog": 3}, "llm kept 3 hog alerts quiet: https://page/#cases")):
+        assert want in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, quiet=quiet))[1].splitlines()
+    assert "llm kept" not in digest_text(GOOD, {}, 0, PAGE, extras=EXTRAS)[1]
+    n = make(store, ntfy)
+    assert n.maybe_digest(T, GOOD, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
+    assert "llm kept 2 captures quiet: https://page/#cases" in ntfy.posts[-1][2]

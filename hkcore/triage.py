@@ -345,6 +345,18 @@ When you know enough, answer with the verdict, a JSON object with these fields f
 A fix may only be for host %(host)s, using one of the listed fix tools. %(fix_note)s"""
 
 
+TASKS = {
+    "look": "This is the daily look at %(host)s: check its processes, services and anything odd with the read-only "
+            "tools, starting from its open findings and its cases of the last 24 h (the evidence). Write what the "
+            "user should know into the digest; anything that needs the user is an attention item.",
+    "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give one "
+              "suggestion per entry worth a comment: close it, move it to the tailnet, or fine as it is. The user "
+              "decides; nothing changes by itself.",
+    "note": "An agent left this note for a later check. Check it with the read-only tools. It is settled when it "
+            "needs nothing more from anyone.",
+}
+
+
 def messages_for(case, evidence, host_note, tools, fix_tools, marker):
     """The system and user messages that open a triage. Only the case header and the user's host notes stand
     outside the markers; the title, the evidence and every tool output are quoted."""
@@ -356,8 +368,10 @@ def messages_for(case, evidence, host_note, tools, fix_tools, marker):
     opened = case.get("opened")
     when = (datetime.datetime.fromtimestamp(opened).astimezone().strftime("%Y-%m-%d %H:%M %Z")
             if isinstance(opened, (int, float)) else "?")
+    task = TASKS.get(case.get("kind")) if case.get("kind") != "note" or not case.get("urgent") else None
     user = "\n".join([
         "Case: %s on host %s, opened %s." % (case.get("kind") or "?", host, when),
+        *([task % {"host": host}] if task else []),
         "Its title (quoted):",
         quote(_line(case.get("title") or ""), marker),
         "",
@@ -400,8 +414,9 @@ class Triage:
         return datetime.datetime.fromtimestamp(self.clock(), zone).date()
 
     def _evidence(self, case):
-        """The case's evidence, and for a capture its excerpt (the detail of its `opened` line)."""
-        parts = [case.get("evidence") or ""]
+        """The case's evidence (a daily look's read now), and for a capture its excerpt (the detail of its `opened`
+        line)."""
+        parts = [self.cases.evidence_for(case, self.clock())]
         for line in self.cases.store.lines(case["id"]):
             if line["kind"] == "opened" and line["detail"]:
                 parts += ["", "Capture excerpt:", line["detail"]]

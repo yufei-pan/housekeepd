@@ -18,8 +18,9 @@ import urllib.parse
 
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
+from hkcore.config import find_host
 from hkcore.notify import PRIORITY
-from hkcore.triage import llm_pushes
+from hkcore.triage import cap_output, llm_pushes
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
@@ -37,6 +38,14 @@ FINDING_KINDS = ("rule", "security", "hog", "detector")
 PUSH_KIND = {"rule": "fail"}    # the notifier kind a case pushes with; every other kind pushes as itself
 SUFFIX = {"push": " (pushed)", "quiet": " (kept quiet by llm)", "digest": " (no verdict)"}
 OFF = "llm off: no llm_key"
+
+NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
+NOTE_TITLE = 80    # characters of a note's first line kept as its title
+UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
+LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
+LOOK_KINDS = ("look", "review")
+SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
+AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
 
 def priority_of(kind, urgent=False):
@@ -77,7 +86,29 @@ def quoted_title(title):
 
 
 class TooLong(ValueError):
-    """Host notes over HOST_NOTES_MAX."""
+    """Host notes over HOST_NOTES_MAX, or an inbox note over NOTE_MAX."""
+
+
+def parse_after(value, today):
+    """The local date a deferred note waits for: YYYY-MM-DD, `today` or `tomorrow` (any case, spaces around).
+    ValueError otherwise."""
+    if isinstance(value, datetime.date):
+        return value
+    text = value.strip().lower() if isinstance(value, str) else ""
+    if text in AFTER_WORDS:
+        return today + datetime.timedelta(days=AFTER_WORDS[text])
+    try:
+        return datetime.date.fromisoformat(text)
+    except ValueError:
+        raise ValueError("expected a date like 2026-11-09, today or tomorrow, got %r" % (str(value)[:40],))
+
+
+def _waits_for_triage(case):
+    """A case that never pushes (a daily look, a review, a deferred note) and whose triage is still to come: no
+    deadline decides it, its verdict does."""
+    if case["triage"] not in ("waiting", "queued", "running", "retry"):
+        return False
+    return case["kind"] in LOOK_KINDS or (case["kind"] == "note" and not case.get("urgent"))
 
 
 def _json_of(text, default):
@@ -95,8 +126,8 @@ def _as_dict(verdict):
 
 class CaseBook:
     def __init__(self, store, config, hosts, *, notifier=None, clock=time.time):
-        """`hosts` is taken for the interface's sake (the engine's own list); `clock` stamps the restart lines."""
-        self.store, self.config, self.notifier = store, config, notifier
+        """`hosts` is the engine's own list (the daily look's hosts, in order); `clock` stamps the restart lines."""
+        self.store, self.config, self.notifier, self.hosts = store, config, notifier, list(hosts)
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self._lock = threading.RLock()
@@ -106,6 +137,10 @@ class CaseBook:
             for c in self.store.triage_rows(("running", "queued", "retry")):
                 if not self.llm_on:    # the key was taken out: these cases are llm off now
                     self.store.update_case(c["id"], triage="off")
+                    if c["kind"] in LOOK_KINDS:    # it can only come from llm: the next look queues it again
+                        self._close(self.store.case(c["id"]), "llm off", now)
+                    elif c["kind"] == "note":
+                        self._needs_claude(c["id"], now)
                 elif c["triage"] == "running":    # a restart stopped its triage: it runs again
                     self.store.update_case(c["id"], triage="queued")
                     self.store.add_line(c["id"], now, "triage", "triage requeued after a restart")
@@ -158,6 +193,149 @@ class CaseBook:
                                                                         else ""),
                                 detail=cut_bytes(excerpt, EXCERPT_MAX) if excerpt else None)
             return cid
+
+    # -- the inbox and the daily look (design sections 6 and 7) ---------------------------------------------
+
+    def _day(self, now):
+        return datetime.datetime.fromtimestamp(now, self.zone).date()
+
+    def _host_names(self):
+        return [getattr(h, "name", h) for h in self.hosts]
+
+    def open_note(self, text, *, host=None, urgent=False, security=False, after=None, sender="", now):
+        """An inbox note's case; returns its id. `text` is stripped, non-empty and at most NOTE_MAX UTF-8 bytes
+        (TooLong, a ValueError, over that). `host` is any known name of a host (ValueError for none), the local
+        host when not given. Security implies urgent. An urgent note is queued now (priority 1) and pushes by
+        decide() at the latest WAIT_S from now; `after` is ignored for it. A deferred one waits for the daily look
+        on or after `after` (a local date; today when None)."""
+        body = str(text).strip()
+        if not body:
+            raise ValueError("a note needs text")
+        size = len(body.encode())
+        if size > NOTE_MAX:
+            raise TooLong("a note is at most 4 KB (this one is %d bytes)" % size)
+        if host is None or not str(host).strip():
+            name = next((h.name for h in self.hosts if getattr(h, "local", False)), "hub")
+        else:
+            h = find_host(self.hosts, str(host))
+            if h is None:
+                raise ValueError("unknown host %r" % (str(host)[:60],))
+            name = h.name
+        urgent = bool(urgent or security)
+        title = one_line(body.splitlines()[0])[:NOTE_TITLE]
+        sender = one_line(str(sender or ""))[:60]
+        if urgent:
+            fields = {"priority": P_URGENT, "deadline": now + WAIT_S, "triage": "queued" if self.llm_on else "off"}
+            when = "security, urgent" if security else "urgent"
+        else:
+            day = after or self._day(now)
+            fields = {"priority": P_LOOK, "deadline": None, "triage": "waiting", "after": day.isoformat()}
+            when = "for the daily look on or after %s" % day.isoformat()
+        with self._lock:
+            cid = self.store.add_case(host=name, source="inbox", kind="note", title=title, ident="note",
+                                      evidence=body, opened=now, urgent=int(urgent), security=int(bool(security)),
+                                      sender=sender, **fields)
+            self.store.add_line(cid, now, "opened", "note%s, %s" % (" from " + sender if sender else "", when))
+        return cid
+
+    def maybe_look(self, now):
+        """Once per local day, at or after `look_at` (meta `look_day`), queues the daily look at priority 3:
+        - `Daily look: <host>` for each host without an open hk:unreachable finding;
+        - every waiting note whose `after` is today or earlier;
+        - `Security review: <host>` for each host with known baseline items not reviewed yet (meta `review:<host>`).
+        With llm off only the due notes move: to the digest, needing Claude Code. True when it queued something."""
+        local = datetime.datetime.fromtimestamp(now, self.zone)
+        today = local.date().isoformat()
+        at = datetime.datetime.combine(local.date(), self.config.look_at, tzinfo=self.zone).timestamp()
+        if now < at or self.store.meta_get("look_day") == today:
+            return False
+        queued = 0
+        with self._locked():
+            self.store.meta_set("look_day", today)    # first: a restart mid-way never looks twice in a day
+            down = {f["host"] for f in self.store.open_findings() if f["ident"] == UNREACHABLE}
+            for c in self.store.triage_rows(("waiting",)):
+                if (c["after"] or "") > today:
+                    continue
+                if self.llm_on:
+                    self.store.update_case(c["id"], triage="queued", deadline=now + WAIT_S)
+                    self.store.add_line(c["id"], now, "triage", "due: queued with the daily look")
+                else:
+                    self.store.update_case(c["id"], triage="off", deadline=now)
+                    self._needs_claude(c["id"], now)
+                queued += 1
+            if not self.llm_on:
+                return bool(queued)
+            known = {}
+            for i in self.store.items(state="known"):
+                known.setdefault(i["host"], []).append(i)
+            for host in self._host_names():
+                if host not in down and self.store.open_case_for("look", host, "daily") is None:
+                    self._queue_look(host, "look", "Daily look: %s" % host, "daily", "", now)
+                    queued += 1
+                if known.get(host) and self.store.meta_get("review:%s" % host) is None \
+                        and self.store.open_case_for("look", host, "review") is None:
+                    self._queue_look(host, "review", "Security review: %s" % host, "review",
+                                     self._review_evidence(host, known[host]), now)
+                    queued += 1
+        return bool(queued)
+
+    def _queue_look(self, host, kind, title, ident, evidence, now):
+        cid = self.store.add_case(host=host, source="look", kind=kind, title=title, ident=ident, evidence=evidence,
+                                  opened=now, priority=P_LOOK, deadline=now + WAIT_S, triage="queued")
+        self.store.add_line(cid, now, "opened", title)
+        return cid
+
+    def _review_evidence(self, host, items):
+        """The host's first baseline (its known items, by key) and its repo list's entries still marked
+        `seeded …, not reviewed`. A list that cannot be read says so."""
+        lines = ["Known items on %s (its first baseline; nobody has reviewed them):" % host]
+        lines += ["- %s %s: %s" % (i["tool"], i["key"], one_line(i["text"] or "")) for i in items]
+        path = self.config.tools_dir / "security" / "expected" / ("%s.txt" % host)
+        lines += ["", "Entries in the Security card's expected list for %s, seeded and not reviewed:" % host]
+        try:
+            seeded = [ln.strip() for ln in path.read_text(errors="replace").splitlines()
+                      if ln.strip() and not ln.lstrip().startswith("#") and SEEDED.search(ln)]
+        except OSError as e:
+            lines.append("(the list could not be read: %s)" % (e.strerror or e))
+        else:
+            lines += ["- " + ln for ln in seeded] or ["(none)"]
+        lines += ["", 'For a known item, "item" is its key (after the tool name). For a list entry, "item" is the '
+                      'entry without its comment. Say which should be closed, moved to the tailnet, or are fine.']
+        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX)
+
+    def digest_parts(self, since, now):
+        """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
+        - `look_lines`: the daily looks' digest lines, `<host>: <line>`, in host order;
+        - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
+        - `needs_claude`: open cases waiting for Claude Code;
+        - `quiet`: {"capture": n, "hog": m} llm kept quiet;
+        - `look_pending`: a daily look, review or due note is still queued or triaging."""
+        with self._lock:
+            rows = {c["id"]: c for c in self.store.cases(since=since, limit=1000000)}
+            for c in self.store.cases(open_only=True, limit=1000000):
+                rows.setdefault(c["id"], c)
+            order = {name: i for i, name in enumerate(self._host_names())}
+            cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
+            look_lines = []
+            for c in cases:
+                if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
+                    look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
+            inbox = []
+            for c in sorted(cases, key=lambda c: (c["decided_at"] or c["opened"], c["id"])):
+                if c["kind"] != "note" or not any(ln["kind"] == "verdict" and ln["ts"] >= since
+                                                  for ln in self.store.lines(c["id"])):
+                    continue
+                why = (_verdict_of(c) or {}).get("why") or [""]
+                inbox.append("%s: %s" % (c["title"], why[0]))
+            quiet = {"capture": 0, "hog": 0}
+            for c in cases:
+                if c["decided"] == "quiet" and c["kind"] in quiet and (c["decided_at"] or 0) >= since:
+                    quiet[c["kind"]] += 1
+            return {"look_lines": look_lines, "inbox_lines": inbox,
+                    "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]),
+                    "quiet": quiet,
+                    "look_pending": any(c["closed"] is None and c["triage"] in ("queued", "running")
+                                        and _waits_for_triage(c) for c in cases)}
 
     # -- the push rule ----------------------------------------------------------------------------------
 
@@ -288,6 +466,8 @@ class CaseBook:
             self.store.add_line(case["id"], now, line, {"push": "pushed", "quiet": "kept quiet by llm",
                                                         "digest": "to the digest"}[decision])
         self._suffix(case, decision)
+        if case["kind"] == "note" and not verdict and case["triage"] in ("off", "gave-up"):
+            self._needs_claude(case["id"], now)    # no llm will settle it
         case = self.store.case(case["id"])
         if decision == "none":
             self._close(case, "nothing to push: the finding cleared", now)
@@ -332,7 +512,7 @@ class CaseBook:
         already (its push could not be queued then) is due at once, and pushes with it."""
         with self._locked():
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
-                if case["decided"] is not None:
+                if case["decided"] is not None or _waits_for_triage(case):
                     continue
                 v = _verdict_of(case)
                 if v is None and now < (case["deadline"] or 0):
@@ -378,7 +558,63 @@ class CaseBook:
                     self._settle(case, now)
             else:
                 self._settle(case, now)
+            if v:
+                self._after_verdict(self.store.case(case_id), v, now)
             self._ensure_fix(self.store.case(case_id), v, now)    # a late fix: on the case page
+
+    def _after_verdict(self, case, v, now):
+        """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
+        a daily look opens its attention cases and closes with its digest lines; a review keeps its suggestions,
+        stays open for the user and marks the host reviewed. Security in a deferred note or a look opens a
+        security case, which pushes (P8)."""
+        kind, cid = case["kind"], case["id"]
+        if kind == "note":
+            if v.get("security") and not case.get("urgent"):
+                self._open_from(case, "inbox", "security", case["title"], "note:%d" % cid, v.get("why") or [], now)
+            if v.get("settled") is True:
+                self._close(case, "settled by llm", now)
+            else:
+                self._needs_claude(cid, now)
+        elif kind == "look" and case["ident"] == "daily":
+            attention = [a for a in v.get("attention") or [] if isinstance(a, dict)]
+            for n, a in enumerate(attention):
+                sec = a.get("security") is True
+                self._open_from(case, "look", "security" if sec else "look", a.get("title") or case["title"],
+                                "attention:%d:%d" % (cid, n), a.get("why") or [], now)
+            if v.get("security") and not any(a.get("security") is True for a in attention):
+                self._open_from(case, "look", "security", "%s: a security problem" % case["title"],
+                                "attention:%d:security" % cid, v.get("why") or [], now)
+            self._close(self.store.case(cid), "looked", now)
+        elif kind == "review":
+            known = {i["key"]: i for i in self.store.items(host=case["host"])}
+            for s in v.get("suggestions") or []:
+                item = known.get(s.get("item")) if isinstance(s, dict) else None
+                if item is not None:    # its Expected tap: the item route (known items have no case of their own)
+                    s["expected"] = {"tool": item["tool"], "host": item["host"], "key": item["key"]}
+            self.store.update_case(cid, verdict=json.dumps(v))
+            self.store.meta_set("review:%s" % case["host"], repr(now))
+
+    def _open_from(self, parent, source, kind, title, ident, why, now):
+        """A case a verdict opened (a look's attention item, a security problem in a note or a look). It gets no
+        triage of its own: the parent's why is its verdict, and it is decided at once (a security case pushes)."""
+        v = {"why": list(why)}
+        cid = self.store.add_case(
+            host=parent["host"], source=source, kind=kind, title=title, ident=ident,
+            evidence="from case %d (%s)" % (parent["id"], parent["title"]), opened=now,
+            priority=priority_of(kind), deadline=now, triage="done", verdict=json.dumps(v),
+            security=int(kind == "security"))
+        self.store.add_line(cid, now, "opened", "from case %d: %s" % (parent["id"], parent["title"]))
+        if v["why"]:
+            self.store.add_line(cid, now, "verdict", "\n".join(v["why"]))
+        self.store.add_line(parent["id"], now, "opened case", "case %d: %s" % (cid, title))
+        self._apply(self.store.case(cid), v, now)    # a failed queue: the next tick tries again
+        return cid
+
+    def _needs_claude(self, case_id, now):
+        case = self.store.case(case_id)
+        if case is not None and not case["needs_claude"]:
+            self.store.update_case(case_id, needs_claude=1)
+            self.store.add_line(case_id, now, "needs Claude Code", "llm could not settle it: it waits for Claude Code")
 
     # -- closing --------------------------------------------------------------------------------------
 
@@ -530,7 +766,8 @@ class CaseBook:
     # -- the triage queue -------------------------------------------------------------------------------
 
     def next_triage(self):
-        """The next case to triage: queued, lowest priority first, then the oldest; or None."""
+        """The next case to triage: queued, lowest priority first, then the oldest; or None. Alerts, notes, the
+        daily looks, reviews and due notes are all queued the same way."""
         with self._lock:
             rows = self.store.triage_rows(("queued",))
             return rows[0] if rows else None
@@ -558,6 +795,10 @@ class CaseBook:
             self.store.update_case(case_id, tries=tries, triage=state)
             if state == "gave-up":
                 self.store.add_line(case_id, now, "triage", "triage gave up")
+                if case["kind"] in LOOK_KINDS:    # the next daily look queues it again
+                    self._close(self.store.case(case_id), "triage gave up", now)
+                elif case["kind"] == "note":
+                    self._needs_claude(case_id, now)
             self._settle(self.store.case(case_id), now)
 
     def retry_ready(self, now):
@@ -571,6 +812,28 @@ class CaseBook:
 
     def host_note(self, host):
         return self.store.host_note(host)
+
+    def evidence_for(self, case, now):
+        """The evidence llm gets: a daily look's is read now (the host's open findings and its cases of the last
+        24 h, titles and first why lines); every other case's is what it opened with."""
+        if case.get("kind") != "look" or case.get("ident") != "daily":
+            return case.get("evidence") or ""
+        host = case["host"]
+        with self._locked():
+            findings = [f for f in self.store.open_findings() if f["host"] == host]
+            recent = [c for c in self.store.cases(since=now - 86400, limit=1000000)
+                      if c["host"] == host and c["id"] != case["id"]]
+        lines = ["Open findings on %s:" % host]
+        lines += ["- %s %s: %s" % (f["level"], f["tool"], one_line(f["text"])) for f in findings] or ["(none)"]
+        lines += ["", "Cases on %s in the last 24 h:" % host]
+        for c in reversed(recent):    # the oldest first
+            why = (_verdict_of(c) or {}).get("why") or []
+            lines.append("- %s, %s: %s%s" % (c["kind"], "open" if c["closed"] is None else "closed",
+                                              one_line(c["title"] or ""),
+                                              " (llm: %s)" % one_line(str(why[0])) if why else ""))
+        if not recent:
+            lines.append("(none)")
+        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX)
 
     def add_tool_line(self, case_id, now, text, output, run_id):
         self.store.add_line(case_id, now, "tool", text, detail=output, run_id=run_id)

@@ -547,3 +547,272 @@ def test_briefs_and_detail(store, book):
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
     assert book.briefs(since=NOW + 1) == []
+
+
+# -- Task 12: the inbox and the daily look --------------------------------------------------------------------
+
+import datetime    # noqa: E402
+from zoneinfo import ZoneInfo    # noqa: E402
+
+from hkcore.cases import NOTE_MAX, parse_after    # noqa: E402
+
+VPS_TZ = ZoneInfo("America/Los_Angeles")
+
+
+def local(text):
+    """A timestamp for a local time in America/Los_Angeles."""
+    return datetime.datetime.fromisoformat(text).replace(tzinfo=VPS_TZ).timestamp()
+
+
+def vps_book(store, notifier, tmp_path=None, key="gk-test-key-1"):
+    c = Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="America/Los_Angeles", llm_key=key)
+    if tmp_path is not None:
+        c.tools_dir = tmp_path / "tools"
+    return CaseBook(store, c, HOSTS, notifier=notifier, clock=lambda: NOW)
+
+
+def test_urgent_note_is_triaged_next_and_pushes_if_llm_says_so(store, book, notifier):
+    cap, _ = capture(store, book)
+    loud = book.open_note("  restic on hub looks stuck\nsecond line  ", urgent=True, sender="nightly-backup", now=NOW)
+    case = store.case(loud)
+    assert (case["kind"], case["source"], case["host"], case["priority"], case["deadline"], case["triage"]) == \
+        ("note", "inbox", "hub", P_URGENT, NOW + WAIT_S, "queued")
+    assert (case["title"], case["evidence"], case["sender"]) == \
+        ("restic on hub looks stuck", "restic on hub looks stuck\nsecond line", "nightly-backup")
+    assert book.next_triage()["id"] == loud    # ahead of the capture
+    book.verdict(loud, check_verdict({"why": "the lock is stale", "push": True, "settled": False}, case, {}, HOSTS,
+                                     None)[0], None, NOW + 30)
+    assert [(c[0], c[1]) for c in notifier.calls] == [("note", "hub: restic on hub looks stuck")]
+    quiet = book.open_note("vps is a bit slow", urgent=True, host="VPS", now=NOW)
+    book.verdict(quiet, Verdict(["normal for an update night"], push=False, settled=True), None, NOW + 40)
+    assert len(notifier.calls) == 1 and store.case(quiet)["decided"] == "quiet"
+    assert store.case(quiet)["host"] == "vps" and store.case(quiet)["close_reason"] == "settled by llm"
+    assert book.next_triage()["id"] == cap
+    # llm off (ruling 4): pushed untriaged after 3 minutes
+    off = book_for(store, notifier, key="")
+    cid = off.open_note("check hub now", urgent=True, now=NOW)
+    assert store.case(cid)["triage"] == "off"
+    off.tick(NOW + WAIT_S - 1)
+    assert len(notifier.calls) == 1
+    off.tick(NOW + WAIT_S)
+    assert notifier.calls[-1][:2] == ("note", "hub: check hub now") and store.case(cid)["needs_claude"] == 1
+
+
+def test_security_note_always_pushes(store, book, notifier):
+    cid = book.open_note("someone added a key to root's authorized_keys on vps", host="vps", security=True,
+                         after=datetime.date(2026, 12, 1), now=NOW)
+    case = store.case(cid)
+    assert (case["urgent"], case["security"], case["priority"], case["after"]) == (1, 1, P_URGENT, None)
+    verdict, _ = check_verdict({"why": "it is the user's own key", "push": False}, case, {}, HOSTS, None)
+    assert verdict.push is None    # llm cannot silence it
+    book.verdict(cid, Verdict(["it is the user's own key"], push=False), None, NOW + 10)
+    assert [c[0] for c in notifier.calls] == ["note"] and notifier.extras[0]["security"] is True
+    off = book_for(store, notifier, key="")
+    off.open_note("odd sudoers entry", security=True, now=NOW)
+    off.tick(NOW + WAIT_S)
+    assert len(notifier.calls) == 2 and notifier.extras[1]["security"] is True
+
+
+def test_note_over_4kb_is_refused_with_its_size(store, book):
+    with pytest.raises(TooLong, match=r"^a note is at most 4 KB \(this one is 4098 bytes\)$"):
+        book.open_note("é" * 2049, now=NOW)    # bytes, not characters
+    assert isinstance(TooLong("x"), ValueError)
+    cid = book.open_note("é" * (NOTE_MAX // 2), now=NOW)
+    assert len(store.case(cid)["title"]) == 80 and len(store.case(cid)["evidence"].encode()) == NOTE_MAX
+    for bad, why in (("   \n ", "needs text"),):
+        with pytest.raises(ValueError, match=why):
+            book.open_note(bad, now=NOW)
+    with pytest.raises(ValueError, match="unknown host"):
+        book.open_note("x", host="nowhere", now=NOW)
+
+
+def test_parse_after_is_a_local_date():
+    today = datetime.date(2026, 11, 3)
+    assert parse_after("2026-11-09", today) == datetime.date(2026, 11, 9)
+    assert parse_after(" Today ", today) == today and parse_after("TOMORROW", today) == datetime.date(2026, 11, 4)
+    for bad in ("next week", "2026-13-01", 5, None):
+        with pytest.raises(ValueError, match="expected a date"):
+            parse_after(bad, today)
+
+
+def test_deferred_note_waits_for_its_local_date(store, notifier):
+    book = vps_book(store, notifier)
+    told = local("2026-11-02T22:00:00")    # still 2026-11-02 in Los Angeles, 11-03 in UTC
+    cid = book.open_note("confirm both restic repos were pruned", after=parse_after("2026-11-09", None), now=told)
+    case = store.case(cid)
+    assert (case["priority"], case["triage"], case["after"], case["deadline"]) == (P_LOOK, "waiting", "2026-11-09", None)
+    today = book.open_note("check this at the next look", now=told)
+    assert store.case(today)["after"] == "2026-11-02"    # the local day, not UTC's
+    book.tick(told + 10 * WAIT_S)
+    assert store.case(cid)["decided"] is None and notifier.calls == []    # waiting: no deadline decides it
+    assert book.maybe_look(local("2026-11-08T07:30:00")) is True
+    assert store.case(cid)["triage"] == "waiting" and store.case(today)["triage"] == "queued"
+    assert book.maybe_look(local("2026-11-09T07:29:59")) is False
+    assert book.maybe_look(local("2026-11-09T07:30:00")) is True
+    assert store.case(cid)["triage"] == "queued"
+    assert store.case(cid)["deadline"] == local("2026-11-09T07:30:00") + WAIT_S
+    book.tick(local("2026-11-09T09:00:00"))
+    assert store.case(cid)["decided"] is None    # still its triage's to decide
+    assert notifier.calls == []
+
+
+def test_settled_note_closes_unsettled_needs_claude(store, book, notifier):
+    a = book.open_note("check the restic prune", now=NOW)
+    b = book.open_note("find out why the UPS beeped", now=NOW)
+    c = book.open_note("is web1's disk ok", now=NOW)
+    book.maybe_look(NOW + 86400)
+    book.verdict(a, Verdict(["pruned on Sunday"], settled=True), None, NOW + 86400 + 10)
+    book.verdict(b, Verdict(["nothing in the logs"], settled=False), None, NOW + 86400 + 20)
+    book.verdict(c, Verdict(["no answer either way"]), None, NOW + 86400 + 30)
+    assert (store.case(a)["closed"], store.case(a)["close_reason"], store.case(a)["needs_claude"]) == \
+        (NOW + 86400 + 10, "settled by llm", 0)
+    for cid in (b, c):
+        assert store.case(cid)["closed"] is None and store.case(cid)["needs_claude"] == 1
+        assert store.case(cid)["decided"] == "digest"
+    assert notifier.calls == []    # deferred notes never push
+    assert book.brief(store.case(b))["needs_claude"] is True
+    # a deferred note's verdict saying security opens a security case, which pushes
+    d = book.open_note("check who logged in to vps", host="vps", now=NOW)
+    book.maybe_look(NOW + 2 * 86400)
+    book.verdict(d, check_verdict({"why": "an address never seen before", "security": True, "settled": False},
+                                  store.case(d), {}, HOSTS, None)[0], None, NOW + 2 * 86400)
+    [sec] = [x for x in store.cases(limit=50) if x["kind"] == "security"]
+    assert (sec["source"], sec["host"], sec["title"]) == ("inbox", "vps", "check who logged in to vps")
+    assert [x[0] for x in notifier.calls] == ["security"] and notifier.extras[0]["security"] is True
+    assert notifier.calls[0][2] == "an address never seen before"
+
+
+def test_look_once_per_local_day_on_dst_days(store, notifier):
+    book = vps_book(store, notifier)
+    for day in ("2026-11-01", "2026-03-08"):    # fall back (a 25-hour day) and spring forward (23 hours)
+        assert book.maybe_look(local(day + "T00:30:00")) is False
+        assert book.maybe_look(local(day + "T07:29:00")) is False
+        assert book.maybe_look(local(day + "T07:30:00")) is True
+        assert store.meta_get("look_day") == day
+        for later in ("T07:31:00", "T12:00:00", "T23:59:00"):
+            assert book.maybe_look(local(day + later)) is False
+        for c in store.triage_rows(("queued",)):    # the looks ran
+            book.verdict(c["id"], Verdict(["fine"]), None, local(day + "T07:40:00"))
+    looks = [c for c in store.cases(limit=100) if c["kind"] == "look"]
+    assert len(looks) == 2 * len(HOSTS)
+    assert local("2026-11-01T07:30:00") - local("2026-11-01T00:30:00") == 8 * 3600    # the hour repeated
+    assert local("2026-03-08T07:30:00") - local("2026-03-08T00:30:00") == 6 * 3600    # the hour skipped
+    assert book.maybe_look(local("2026-03-09T07:30:00")) is True
+
+
+def test_look_skips_unreachable_hosts(store, book):
+    finding(store, level="fail", tool="hosts", host="vps", ident="hk:unreachable", text="unreachable from hub")
+    finding(store, level="warn", tool="hosts", host="gpu1", ident="hk:unreachable", text="unreachable from hub")
+    assert book.maybe_look(NOW) is True
+    looks = [c for c in store.triage_rows(("queued",)) if c["kind"] == "look"]
+    assert [c["host"] for c in looks] == ["hub", "router", "vm1", "web1", "kvm"]    # host order
+    assert {c["title"] for c in looks} >= {"Daily look: hub", "Daily look: kvm"}
+    assert all((c["priority"], c["source"]) == (P_LOOK, "look") for c in looks)
+    assert book.maybe_look(NOW + 60) is False
+    # llm off: no looks to queue, the day is still marked
+    off_store = Store(store.path.parent / "off.sqlite")
+    try:
+        off = CaseBook(off_store, config(""), HOSTS, notifier=None, clock=lambda: NOW)
+        assert off.maybe_look(NOW) is False and off_store.meta_get("look_day") == "2026-11-01"
+        assert off_store.cases() == []
+    finally:
+        off_store.close()
+
+
+SEEDED_LIST = """# hub: listeners
+# Every entry was seeded from what was listening on 2026-11-01 and has NOT been reviewed: ...
+tcp 22 sshd  # seeded 2026-11-01, not reviewed
+tcp 8317 systemd  # api-proxy-internal.socket; added 2026-11-01 at the user's request
+tcp 445 smbd  # seeded 2026-11-01, not reviewed
+"""
+
+
+def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifier, tmp_path):
+    book = vps_book(store, notifier, tmp_path)
+    (tmp_path / "tools" / "security" / "expected").mkdir(parents=True)
+    (tmp_path / "tools" / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)
+    store.set_item("security", "hub", "listen:tcp/9090", "known", "systemd (cockpit) listens on *:9090", NOW)
+    store.set_item("security", "hub", "listen:tcp/11079", "known", "python3 (http.server) listens on *:11079", NOW)
+    store.set_item("setuid", "hub", "/usr/bin/sudo", "known", "/usr/bin/sudo", NOW)
+    store.set_item("security", "hub", "listen:tcp/4444", "seen", "nc listens on *:4444", NOW)
+    store.set_item("logins", "vps", "addr:203.0.113.9", "known", "root from 203.0.113.9", NOW)
+    assert book.maybe_look(local("2026-11-03T07:30:00")) is True
+    reviews = [c for c in store.triage_rows(("queued",)) if c["kind"] == "review"]
+    assert [(c["host"], c["title"], c["source"], c["priority"]) for c in reviews] == \
+        [("hub", "Security review: hub", "look", P_LOOK), ("vps", "Security review: vps", "look", P_LOOK)]
+    ev = reviews[0]["evidence"]
+    for want in ("security listen:tcp/9090: systemd (cockpit)", "security listen:tcp/11079", "setuid /usr/bin/sudo",
+                 "- tcp 22 sshd  # seeded 2026-11-01, not reviewed", "- tcp 445 smbd"):
+        assert want in ev, want
+    assert "4444" not in ev and "8317" not in ev    # a seen item, and an entry the user added on purpose
+    assert "could not be read" in reviews[1]["evidence"]    # vps has no list here: it says so
+    verdict, _ = check_verdict({"why": "two of these face the internet", "suggestions": [
+        {"item": "listen:tcp/11079", "suggestion": "a forgotten http.server: stop it"},
+        {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}]}, reviews[0], {}, HOSTS, None)
+    book.verdict(reviews[0]["id"], verdict, None, local("2026-11-03T07:40:00"))
+    case = store.case(reviews[0]["id"])
+    assert case["closed"] is None and notifier.calls == []    # it stays open for the user, and never pushes
+    shown = book.detail(case["id"], NOW)["verdict"]["suggestions"]
+    assert shown[0] == {"item": "listen:tcp/11079", "suggestion": "a forgotten http.server: stop it",
+                        "expected": {"tool": "security", "host": "hub", "key": "listen:tcp/11079"}}
+    assert shown[1] == {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}    # a list entry: no item
+    assert store.meta_get("review:hub") is not None and store.meta_get("review:vps") is None
+    book.maybe_look(local("2026-11-04T07:30:00"))    # vps's review is still open: not queued twice; hub is done
+    assert len([c for c in store.cases(limit=100) if c["kind"] == "review"]) == 2
+    book.triage_failed(reviews[1]["id"], "unreachable", NOW)
+    book.triage_failed(reviews[1]["id"], "unreachable", NOW)    # gave up: it closes, the next look asks again
+    assert store.case(reviews[1]["id"])["close_reason"] == "triage gave up"
+    book.maybe_look(local("2026-11-05T07:30:00"))
+    assert sorted(c["host"] for c in store.cases(limit=100) if c["kind"] == "review" and c["closed"] is None) == ["hub", "vps"]
+
+
+def test_look_attention_security_opens_a_pushing_security_case(store, book, notifier):
+    book.maybe_look(NOW)
+    [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
+    verdict, _ = check_verdict({"why": "vps looks fine but for two things", "digest": ["load is normal", "2 updates"],
+                                "attention": [{"title": "sshd allows passwords", "why": "PasswordAuthentication yes",
+                                               "security": True},
+                                              {"title": "frps restarts hourly", "why": "a crash loop"}]},
+                               look, {}, HOSTS, None)
+    book.verdict(look["id"], verdict, None, NOW + 60)
+    done = store.case(look["id"])
+    assert (done["closed"], done["close_reason"]) == (NOW + 60, "looked")
+    assert json.loads(done["verdict"])["digest"] == ["load is normal", "2 updates"]
+    opened = [c for c in store.cases(limit=100) if c["ident"].startswith("attention:")]
+    sec = next(c for c in opened if c["kind"] == "security")
+    plain = next(c for c in opened if c["kind"] == "look")
+    assert (sec["source"], sec["host"], sec["title"], sec["security"]) == ("look", "vps", "sshd allows passwords", 1)
+    assert (plain["source"], plain["title"], plain["closed"], plain["decided"]) == \
+        ("look", "frps restarts hourly", None, "digest")
+    assert [(c[0], c[1], c[2]) for c in notifier.calls] == [("security", "vps: sshd allows passwords",
+                                                             "PasswordAuthentication yes")]
+    assert sec["triage"] == plain["triage"] == "done"    # no second triage
+    assert all(c["kind"] == "look" and c["ident"] == "daily" for c in store.triage_rows(("queued",)))
+    book.tick(NOW + 3600)
+    assert len(notifier.calls) == 1    # pushed once
+    # a look's own security mark with no security item still pushes
+    [other] = [c for c in store.triage_rows(("queued",)) if c["host"] == "web1"]
+    book.verdict(other["id"], Verdict(["an unknown root cron job"], security=True), None, NOW + 70)
+    assert notifier.calls[-1][:2] == ("security", "web1: Daily look: web1: a security problem")
+
+
+def test_digest_parts_reads_answers_since_the_last_digest(store, book, notifier):    # Task 2 carry
+    old = book.open_note("told before the last digest", now=NOW - 86400)
+    book.maybe_look(NOW)
+    since = NOW + 600    # the last digest went out while the note was still open
+    parts = book.digest_parts(since, NOW + 700)
+    assert parts["look_pending"] is True and parts["inbox_lines"] == []
+    book.verdict(old, Verdict(["checked: all fine", "more"], settled=False), None, NOW + 900)
+    for c in store.triage_rows(("queued",)):
+        book.verdict(c["id"], Verdict(["ok"], digest=["%s line %d" % (c["host"], i) for i in range(2)]), None,
+                     NOW + 1000)
+    capture_quiet, _ = capture(store, book)
+    book.verdict(capture_quiet, Verdict(["noise"], push=False), None, NOW + 1100)
+    parts = book.digest_parts(since, NOW + 1200)
+    assert parts["inbox_lines"] == ["told before the last digest: checked: all fine"]
+    assert parts["needs_claude"] == 1 and parts["quiet"] == {"capture": 1, "hog": 0}
+    assert parts["look_pending"] is False
+    assert parts["look_lines"][:3] == ["hub: hub line 0", "hub: hub line 1", "router: router line 0"]
+    assert len(parts["look_lines"]) == 2 * len(HOSTS)
+    later = book.digest_parts(NOW + 1300, NOW + 1400)
+    assert later["inbox_lines"] == [] and later["look_lines"] == [] and later["needs_claude"] == 1

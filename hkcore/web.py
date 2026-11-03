@@ -40,7 +40,7 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hkcore.cases import FIX_GONE, TooLong, teach_verb
+from hkcore.cases import FIX_GONE, TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.toolspec import parse_duration
 
@@ -447,7 +447,47 @@ class _Handler(BaseHTTPRequestHandler):
             self._run_code(who, req)
             self._json(200, self._expected(req, now))
             return True
+        if path == "/api/tell":
+            self._method(method, "POST")
+            req = self._object()
+            self._run_code(who, req)    # a page caller, like every POST that changes state (Task 11)
+            self._json(201, self._tell(req, now))
+            return True
         return None
+
+    def _tell(self, req, now):
+        """{"text", "urgent"?, "security"?, "after"?, "host"?, "from"?}: an inbox note (`hk tell`)."""
+        text = req.get("text")
+        if not isinstance(text, str):
+            raise _Reply(400, "text: required text")
+        flags = {}
+        for name in ("urgent", "security"):
+            try:
+                flags[name] = parse_bool(req.get(name, False))
+            except ValueError as e:
+                raise _Reply(400, "%s: %s" % (name, e))
+        for name in ("after", "host", "from"):
+            if req.get(name) is not None and not isinstance(req[name], str):
+                raise _Reply(400, "%s: expected text" % name)
+        cases = self.server.engine.cases
+        after = None
+        if (req.get("after") or "").strip():
+            try:
+                after = parse_after(req["after"], datetime.datetime.fromtimestamp(now, self.server.config.zone).date())
+            except ValueError as e:
+                raise _Reply(400, "after: %s" % e)
+        try:
+            cid = cases.open_note(text, host=req.get("host"), after=after, sender=req.get("from") or "", now=now,
+                                  **flags)
+        except TooLong as e:
+            raise _Reply(413, str(e))
+        except ValueError as e:
+            raise _Reply(400, str(e))
+        case = cases.store.case(cid)
+        answer = {"case": cid, "when": "now" if case["urgent"] else "the daily look on or after %s" % case["after"]}
+        if case["urgent"] and after is not None:
+            answer["note"] = "--after ignored for an urgent note"
+        return answer
 
     def _run_code(self, who, req):
         """A page caller's POST that changes something carries the run code (`code`), whatever its headers say:

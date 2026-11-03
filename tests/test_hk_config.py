@@ -253,3 +253,10 @@ def test_bad_fix_buttons_names_file_and_key(tmp_path):
     f.write_text('fix_buttons = "sms"\n')
     with pytest.raises(ValueError, match=r"hk.toml: fix_buttons: expected \"http\" or \"view\""):
         load_config(f)
+
+
+def test_look_at_defaults_to_0730_and_takes_the_digest_spellings(tmp_path):    # Task 12
+    assert load_config(None).look_at == time(7, 30)
+    assert load_config(write(tmp_path, "hk.toml", 'look_at = "6:45"\n')).look_at == time(6, 45)
+    with pytest.raises(ValueError, match="look_at"):
+        load_config(write(tmp_path, "bad.toml", 'look_at = "7.30am"\n'))

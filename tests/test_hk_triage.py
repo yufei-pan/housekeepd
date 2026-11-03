@@ -452,3 +452,27 @@ def test_a_capture_is_judged_from_its_excerpt(world):
     assert "kernel: ata5 reset" in user and '"push": true or false' in llm.bodies()[0]["messages"][0]["content"]
     case = store.case(cid)
     assert (case["decided"], case["closed"]) == ("quiet", NOW) and notifier.calls == []
+
+
+def test_daily_look_reads_open_findings_and_the_last_days_cases(world):    # Task 12
+    store, book, engine, llm, t, notifier = world
+    rule = rule_case(store, book, host="vps", text="frps failed")
+    book.verdict(rule, Verdict(["frps lost its config"]), None, NOW + 5)
+    note = book.open_note("check vps's prune", host="vps", now=NOW)
+    assert book.maybe_look(NOW + 60) is True
+    looks = [c for c in store.triage_rows(("queued",)) if c["kind"] == "look"]
+    assert [c["host"] for c in looks] == HOSTS
+    vps = next(c for c in looks if c["host"] == "vps")
+    assert book.next_triage()["id"] == note    # a due note queues like the looks, oldest first
+    llm.replies = ['{"why": "vps is fine", "digest": ["frps restarted at 03:00"], "attention": []}']
+    t.run_one(store.case(vps["id"]))
+    body = llm.bodies()[0]
+    user = body["messages"][1]["content"]
+    assert body["reasoning_effort"] == "medium"
+    assert "This is the daily look at vps" in user and "Open findings on vps:" in user
+    assert "- fail host: frps failed" in user and "rule, open: frps failed (llm: frps lost its config)" in user
+    assert "check vps's prune" in user    # the host's notes-and-cases view includes the note's case
+    case = store.case(vps["id"])
+    assert case["close_reason"] == "looked" and _json.loads(case["verdict"])["digest"] == ["frps restarted at 03:00"]
+    assert notifier.calls == [("fail", "vps: frps failed", "frps lost its config\nvps · since 08:00")]    # the rule only
+    assert store.case(note)["triage"] == "queued"

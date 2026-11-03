@@ -1030,3 +1030,48 @@ def test_a_huge_case_id_is_404_not_500(tool_srv, capfd):    # Step: int() refuse
     assert post(tool_srv, "/api/cases/%s/dismiss" % long)[0] == 404
     assert get(tool_srv, "/api/cases/999999999999")[0] == 404
     assert "Traceback" not in capfd.readouterr().err
+
+
+# -- Task 12: hk tell's endpoint ------------------------------------------------------------------------------
+
+def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
+    from hkcore.cases import CaseBook
+    store = Store(srv.base / "cases.sqlite")
+    try:
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))
+        cli = {**user(srv), **JSON}
+        today = datetime.datetime.now(srv.config.zone).date()
+        status, body = post(srv, "/api/tell", {"text": "check the prune", "after": "2026-11-09", "from": "nightly-backup",
+                                               "host": "HUB"}, headers=cli, code=False)    # a CLI token needs no code
+        assert (status, body) == (201, {"case": body["case"], "when": "the daily look on or after 2026-11-09"})
+        case = store.case(body["case"])
+        assert (case["host"], case["sender"], case["after"], case["triage"]) == ("hub", "nightly-backup", "2026-11-09",
+                                                                                "waiting")
+        status, body = post(srv, "/api/tell", {"text": "smbd is down", "urgent": "Yes", "after": "tomorrow"},
+                            headers=cli, code=False)
+        assert (status, body) == (201, {"case": body["case"], "when": "now",
+                                        "note": "--after ignored for an urgent note"})
+        assert store.case(body["case"])["after"] is None
+        assert post(srv, "/api/tell", {"text": "odd key", "security": "on"}, headers=cli, code=False)[1]["when"] == "now"
+        assert post(srv, "/api/tell", {"text": "later", "after": "Today"}, headers=cli, code=False)[1]["when"] == \
+            "the daily look on or after %s" % today.isoformat()
+        assert post(srv, "/api/tell", {"text": "later", "after": " tomorrow "}, headers=cli, code=False)[1]["when"] == \
+            "the daily look on or after %s" % (today + datetime.timedelta(days=1)).isoformat()
+        assert post(srv, "/api/tell", {"text": "plain"}, headers=cli, code=False)[1]["when"] == \
+            "the daily look on or after %s" % today.isoformat()
+        status, body = post(srv, "/api/tell", {"text": "é" * 2049}, headers=cli, code=False)
+        assert (status, body) == (413, {"error": "a note is at most 4 KB (this one is 4098 bytes)"})
+        for bad, why in (({"text": " "}, "needs text"), ({}, "text: required"), ({"text": "x", "urgent": "maybe"}, "urgent"),
+                         ({"text": "x", "after": "soon"}, "after"), ({"text": "x", "host": "nowhere"}, "unknown host"),
+                         ({"text": "x", "from": 5}, "from")):
+            status, body = post(srv, "/api/tell", bad, headers=cli, code=False)
+            assert status == 400 and why in body["error"], bad
+        # a page caller sends the run code (Task 11's rule); without it nothing is told
+        before = len(store.cases(limit=100))
+        refused = (403, {"error": "this run changes something and needs the page's run code: reload the page"})
+        assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON}, code=False) == refused
+        assert len(store.cases(limit=100)) == before
+        assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON})[0] == 201
+        assert status_of(srv, "GET", "/api/tell", PHONE) == 405
+    finally:
+        store.close()
