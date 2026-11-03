@@ -8,9 +8,9 @@ and pushes a file that appears later.
 Never touched: /srv/pool* and /srv/parity (the backup pool and the parity disks). `find / -xdev` with a
 -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / and of /mnt
 that is on the root filesystem. /mnt is listed by name only (readdir, no stat), the off-limits names are dropped
-before anything stats them, and the prune stays in the expression as well.
+before anything stats them. No start point is above them, so find never reaches them.
 
-Exit 3 (incomplete) only when find times out: what it listed so far is still printed. A path that vanishes or
+Exit 3 (incomplete) only when find times out or is killed by a signal: what it listed so far is still printed. A path that vanishes or
 cannot be read during the scan (container overlays, sqlite journals, caches) makes find exit 1 with stderr noise;
 that scan is still whole, so a busy host takes its baseline. find failing with nothing listed fails the run."""
 import datetime
@@ -25,8 +25,6 @@ from hktool import Report, cell, fmt_bytes, run_cmd
 
 TIMEOUT_S = 280    # inside the tool's 300 s
 OFF_LIMITS = ("pool*", "parity")    # names under /mnt
-PRUNE = ["(", "-path", "/srv/pool", "-o", "-path", "/srv/pool*", "-o", "-path", "/srv/parity", ")",
-         "-prune", "-o"]
 MATCH = ["-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
 
 File = namedtuple("File", "mode user group size mtime path")
@@ -65,7 +63,7 @@ def start_points(listdir=os.listdir, lstat=os.lstat):
 
 
 def find_argv(starts):
-    return ["find"] + list(starts) + ["-xdev"] + PRUNE + MATCH
+    return ["find"] + list(starts) + ["-xdev"] + MATCH
 
 
 def parse(text):
@@ -121,8 +119,8 @@ def main(argv=None, run=run_cmd, out=None, starts=None):
         return 1
     rc, text, err = run(find_argv(starts), timeout=TIMEOUT_S, errors="surrogateescape")
     files = parse(text)
-    timed_out = rc == 124
-    if rc not in (0, 124) and not files:
+    timed_out = rc == 124 or rc < 0    # timed out, or killed by a signal (the OOM killer): the list is partial
+    if not timed_out and rc != 0 and not files:
         sys.stderr.write("setuid: find %s\n" % ("exited %d" % rc if rc != 127 else "is missing"))
         tail = err.strip().splitlines()[-3:]
         if tail:
@@ -131,7 +129,8 @@ def main(argv=None, run=run_cmd, out=None, starts=None):
     report = Report()
     head = "%d setuid or setgid files on the root filesystem" % len(files)
     if timed_out:
-        head += "; the scan timed out after %d s, so this list is partial" % TIMEOUT_S
+        head += ("; the scan timed out after %d s" % TIMEOUT_S if rc == 124 else "; find was killed (signal %d)" % -rc) \
+            + ", so this list is partial"
     report.md(head)
     if hktool.detail(argv):
         rows = ["| Mode | Owner | Size | Changed | Path |", "|---|---|--:|---|---|"]

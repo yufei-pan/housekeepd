@@ -32,11 +32,13 @@ def series(start_pct, per_h, hours=6.0, step_min=10, newest_age=60):
 
 class Api:
     def __init__(self, metrics, down=False):
-        self.metrics, self.down, self.paths = metrics, down, []
+        self.metrics, self.down, self.paths, self.failing = metrics, down, [], ()
 
     def __call__(self, path):
         self.paths.append(path)
         if self.down:
+            return 0, None
+        if any(bad in path for bad in self.failing):
             return 0, None
         u = urlsplit(path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -67,8 +69,8 @@ def test_disk_trend_fail_under_3h_warn_under_24h_quiet_otherwise():
     assert (root.level, root.kind) == ("warn", "detector")
     assert root.text == "/ fills in about 4.0 h (92% now, +2.0 points/h over 6 h)"
     assert (opt.level, opt.kind) == ("fail", "")
-    assert opt.text.startswith("/srv/fast fills in about 1.5 h (97% now, +2.0 points/h")
-    assert "```status detector" in text and "| /srv/bulk | 73% |" in text
+    assert opt.text.startswith("mnt_fast fills in about 1.5 h (97% now, +2.0 points/h")
+    assert "```status detector" in text and "| mnt_bulk | 73% |" in text
     assert text.startswith("5 filesystems, 2 filling fast")
     # the 3 h and 24 h edges: 3.0 h is a warn, 24 h is a warn, just over 24 h is quiet
     edge = lambda start, per_h: {f.key: f.level for f in go(Api({"host.disk_pct.root": series(start, per_h)}))[2].findings}
@@ -94,6 +96,22 @@ def test_disk_trend_stale_or_short_history_is_incomplete():
     assert rc == 0 and p.findings == []
     # no disk metrics at all: nothing to judge, whole
     assert go(Api({}))[0] == 0
+
+
+def test_disk_trend_names_the_slug_as_the_host_card_stores_it():
+    p = go(Api({"host.disk_pct.srv_store_data_d1": series(85, 2.0), "host.disk_pct.root": series(85, 2.0)}))[2]
+    texts = sorted(f.text for f in p.findings)
+    assert texts[0].startswith("/ fills in about") and texts[1].startswith("srv_store_data_d1 fills in about")
+
+
+def test_disk_trend_one_unreadable_history_still_judges_the_others():
+    api = Api({"host.disk_pct.root": series(85, 2.0), "host.disk_pct.mnt_a": series(85, 2.0)})
+    api.failing = ("metric=host.disk_pct.mnt_a",)
+    rc, text, p = go(api)
+    assert rc == 3 and [f.key for f in p.findings] == ["disk-fast:root"] and "mnt_a could not be read" in text
+    api.failing = ("/api/history",)    # no history read at all: as if the API did not answer
+    rc, text, p = go(api)
+    assert rc == 3 and p.findings == [] and "did not answer" in text
 
 
 # -- against a real API ---------------------------------------------------------------------------------------

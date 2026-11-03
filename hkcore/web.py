@@ -435,7 +435,7 @@ class _Handler(BaseHTTPRequestHandler):
         for name, value in (("host", host), ("prefix", prefix)):
             if not value:
                 raise _Reply(400, "%s: required" % name)
-        names = [h.name for h in getattr(self.server.engine, "hosts", None) or []]
+        names = [h.name for h in self.server.engine.hosts]
         host = next((h for h in names if h.lower() == host.lower()), host)
         return {"host": host, "metrics": self.server.engine.metric_names(host, prefix)}
 

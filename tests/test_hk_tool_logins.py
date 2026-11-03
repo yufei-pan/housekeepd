@@ -43,7 +43,7 @@ def test_logins_one_item_per_user_and_address_newest_wins():
     assert rc == 0
     argv, timeout = fake.calls[0]
     assert argv == ["journalctl", "--no-pager", "-o", "short-unix", "--since", "@%d" % (NOW - 86400),
-                    "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session"]
+                    "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session", "_UID=0"]
     assert timeout <= 60
     by_key = {f.key: f for f in p.findings}
     assert set(by_key) == {"login:root@100.64.0.5", "login:ops@100.64.0.5", "login:root@fd7a:115c:a1e0::5"}
@@ -65,6 +65,25 @@ def test_logins_ignore_failed_and_invalid_user_lines():
     ])
     rc, text, p = go(fake)
     assert rc == 0 and p.findings == [] and text.startswith("0 ssh logins")
+
+
+class Journal:
+    """A journalctl stand-in that applies a _UID= match, as journald does: lines are (uid, text)."""
+
+    def __init__(self, entries):
+        self.entries = entries
+
+    def __call__(self, argv, timeout=10):
+        uids = {a.split("=", 1)[1] for a in argv if a.startswith("_UID=")}
+        return 0, "".join(t + "\n" for uid, t in self.entries if not uids or str(uid) in uids), ""
+
+
+def test_logins_forged_line_from_a_non_root_uid_is_ignored():
+    """`logger -t sshd-session "Accepted ..."` run by a user carries that user's _UID, which journald sets itself."""
+    forged = line(NOW - 30, "Accepted publickey for root from 203.0.113.66 port 1 ssh2")
+    real = line(NOW - 20, "Accepted publickey for root from 100.64.0.5 port 2 ssh2")
+    rc, _, p = go(Journal([(1000, forged), (0, real)]))
+    assert rc == 0 and [f.key for f in p.findings] == ["login:root@100.64.0.5"]
 
 
 def test_logins_journalctl_timeout_is_incomplete_and_failure_fails():

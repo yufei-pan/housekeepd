@@ -43,8 +43,7 @@ def test_setuid_items_are_security_with_known_hide():
     assert "| 2755 | root:tty |" in text and text.startswith("2 setuid or setgid files")
     assert "```status security known=hide" in text
     argv, timeout, errors = fake.calls[0]
-    assert argv == ["find", "/usr", "-xdev", "(", "-path", "/srv/pool", "-o", "-path", "/srv/pool*", "-o", "-path",
-                    "/srv/parity", ")", "-prune", "-o", "-type", "f", "-perm", "/6000",
+    assert argv == ["find", "/usr", "-xdev", "-type", "f", "-perm", "/6000",
                     "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
     assert timeout == 280 and errors == "surrogateescape"
     _, plain, _ = go(fake)
@@ -70,6 +69,12 @@ def test_setuid_find_timeout_is_incomplete():
     rc, text, p = go(fake)
     assert rc == 3
     assert [f.key for f in p.findings] == ["setuid:/usr/bin/su"] and "timed out after 280 s" in text
+
+
+def test_setuid_find_killed_by_a_signal_is_incomplete():
+    rc, text, p = go(Find(rec("/usr/bin/su"), rc=-9))    # the OOM killer
+    assert rc == 3 and [f.key for f in p.findings] == ["setuid:/usr/bin/su"] and "killed (signal 9)" in text
+    assert go(Find("", rc=-9))[0] == 3
 
 
 def test_setuid_vanished_paths_still_count_as_complete():
@@ -114,5 +119,4 @@ def test_setuid_never_stats_pool_or_parity():
     argv = mod.find_argv(starts)
     assert argv[:argv.index("-xdev") + 1] == ["find", "/srv/empty", "/usr", "/vmlinuz", "-xdev"]
     assert "/" not in argv and "/mnt" not in argv    # never one start point above the off-limits mounts
-    assert argv[argv.index("-xdev") + 1:argv.index("-prune")] == [
-        "(", "-path", "/srv/pool", "-o", "-path", "/srv/pool*", "-o", "-path", "/srv/parity", ")"]
+    assert not any("pool" in a or "parity" in a for a in argv)

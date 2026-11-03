@@ -8,7 +8,8 @@ spanning at least 4 h projects when the filesystem is full. At 80% or more and f
 - 3 to 24 h: a `warn` in a detector block (housekeepd opens a detector case).
 
 Exit 3 (incomplete), with no findings, when the API does not answer or the host's newest sample is older than
-15 min (the host card is not reporting). A filesystem whose own samples stopped while others go on is gone
+15 min (the host card is not reporting). A filesystem whose history cannot be read is not judged, the others are,
+and the run is incomplete, so nothing closes for it. A filesystem whose own samples stopped while others go on is gone
 (unmounted) and is skipped. A live filesystem with less than 4 h of samples cannot be judged yet: the others are
 judged and the run is incomplete."""
 import sys
@@ -29,8 +30,9 @@ API_TIMEOUT_S = 10
 
 
 def mount_of(slug):
-    """The mount the host card's slug stands for: / for root, else / + the slug with _ as /."""
-    return "/" if slug == "root" else "/" + slug.replace("_", "/")
+    """The filesystem's name: / for root, else the host card's slug as it is (srv_store_data_d1). The slug
+    cannot be turned back into a path, so none is guessed."""
+    return "/" if slug == "root" else slug
 
 
 def slope_per_h(points):
@@ -45,17 +47,19 @@ def slope_per_h(points):
 
 
 def read(host, get, now):
-    """{slug: [(ts, pct)]} of the host's disk metrics over the last 6 h, or None when the API does not answer."""
+    """({slug: [(ts, pct)]} of the host's disk metrics over the last 6 h, the slugs whose history could not be read),
+    or None when the metric list could not be read."""
     status, data = get("/api/metrics?" + urlencode({"host": host, "prefix": PREFIX}))
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("metrics"), list):
         return None
-    out = {}
+    out, unread = {}, []
     for name in data["metrics"]:
         if not isinstance(name, str) or not name.startswith(PREFIX):
             continue
         status, h = get("/api/history?" + urlencode({"metric": name, "host": host, "since": "6h"}))
         if status != 200 or not isinstance(h, dict) or not isinstance(h.get("points"), list):
-            return None
+            unread.append(name[len(PREFIX):])
+            continue
         pts = []
         for p in h["points"]:
             try:
@@ -65,7 +69,7 @@ def read(host, get, now):
             if now - WINDOW_S <= ts <= now + 60:
                 pts.append((ts, avg))
         out[name[len(PREFIX):]] = sorted(pts)
-    return out
+    return out, unread
 
 
 def judge(series, now):
@@ -95,12 +99,13 @@ def main(argv=None, get=None, out=None, now=None, host=None):
     now = time.time() if now is None else now
     host = host or hktool.host()
     get = get or (lambda path: hktool.api_get(path, API_TIMEOUT_S))
-    series = read(host, get, now)
+    got = read(host, get, now)
     report = Report()
-    if series is None:
+    if got is None or (got[1] and not got[0]):
         report.md("housekeepd's API did not answer, so the disk trend of %s is unknown" % cell(host, 60))
         report.emit(out)
         return hktool.INCOMPLETE
+    series, unread = got
     newest = max((pts[-1][0] for pts in series.values() if pts), default=None)
     if series and (newest is None or now - newest > FRESH_S):
         report.md("no disk sample from %s in the last 15 min, so its disk trend is unknown" % cell(host, 60))
@@ -109,7 +114,9 @@ def main(argv=None, get=None, out=None, now=None, host=None):
     rows, findings, short = judge(series, now)
     levels = {slug: level for level, slug, _ in findings}
     report.md("%d filesystems, %d filling fast" % (len(rows), len(findings))
-              + ("; some have under 4 h of history yet" if short else ""))
+              + ("; some have under 4 h of history yet" if short else "")
+              + ("; the history of %s could not be read" % ", ".join(cell(mount_of(s), 80) for s in unread)
+                 if unread else ""))
     if hktool.detail(argv):
         table = ["| Mount | Used | Points/h | Full in |", "|---|--:|--:|--:|"]
         for slug, pct, slope, hours in rows:
@@ -125,7 +132,7 @@ def main(argv=None, get=None, out=None, now=None, host=None):
         else:
             report.status("warn", text, "disk-fast:" + slug, kind="detector")
     report.emit(out)
-    return hktool.INCOMPLETE if short else 0
+    return hktool.INCOMPLETE if short or unread else 0
 
 
 if __name__ == "__main__":
