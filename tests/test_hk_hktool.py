@@ -1,3 +1,4 @@
+import base64
 import io
 import os
 import signal
@@ -10,7 +11,7 @@ import pytest
 from hkcore.blocks import Action, parse, segments, strip_spans
 import hktool
 from hk_testlib import HK
-from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, run_cmd
+from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, mask_cmdline, run_cmd
 
 
 def emit(r):
@@ -305,3 +306,72 @@ def test_status_lines_never_carry_spans():
     out = emit(r)
     assert "warn [cpu] CPU at 97% for 5 min" in out and "{{" not in out
     assert [f.text for f in parse(out).findings] == ["CPU at 97% for 5 min"]
+
+
+def test_report_groups_status_blocks_by_kind(capsys):
+    r = Report()
+    r.status("warn", "new listener", key="listen:tcp/9090", kind="security", known="warn")
+    r.status("note", "cc1plus busy", key="cpu:cc1plus", kind="hog", hold="30m")
+    r.status("ok", "fine")
+    r.status("warn", "another", key="listen:tcp/22", kind="SEC", known="Warning")
+    r.status("note", "rss", key="mem:x", kind="hog", hold=1800)
+    r.emit()
+    text = capsys.readouterr().out
+    assert [s.info for s in segments(text)] == ["status", "status security known=warn", "status hog hold=1800s"]
+    p = parse(text)
+    assert [(f.key, f.kind, f.hold, f.known) for f in p.findings] == [
+        (None, "", None, "hide"), ("listen:tcp/9090", "security", None, "warn"), ("listen:tcp/22", "security", None, "warn"),
+        ("cpu:cc1plus", "hog", 1800.0, "hide"), ("mem:x", "hog", 1800.0, "hide")]
+    assert p.bad_lines == []
+
+
+def test_report_status_without_attributes_prints_as_before():
+    r = Report()
+    r.status("warn", "x", key="k")
+    assert emit(r) == "```status\nwarn [k] x\n```\n"
+
+
+def test_report_status_rejects_bad_attributes():
+    r = Report()
+    for kw in ({"kind": "nope"}, {"hold": "soon"}, {"hold": -1}, {"known": "purple"}):
+        with pytest.raises(ValueError):
+            r.status("warn", "x", **kw)
+    r.status("warn", "x", kind="detector", hold="1.5s", known="hide")
+    assert segments(emit(r))[0].info == "status detector hold=1.5s known=hide"
+
+
+def test_mask_cmdline_hides_secret_values():
+    assert mask_cmdline(["mysqld", "--password", "hunter22", "--user=x"]) == "mysqld --password *** --user=x"
+    assert mask_cmdline(["curl", "-H", "Authorization: Bearer abcdef123456", "https://u:pw@h/"]) == "curl -H Authorization: Bearer *** https://u:***@h/"
+    assert mask_cmdline(["app", "API_KEY=sk123", "--api-key=zz", "--port", "8080"]) == "app API_KEY=*** --api-key=*** --port 8080"
+
+
+def test_mask_cmdline_more_forms():
+    assert mask_cmdline(["curl", "-H", "Authorization:", "Bearer", "tok", "x"]) == "curl -H Authorization: Bearer *** x"
+    assert mask_cmdline(["curl", "-H", "authorization: rawtok", "x"]) == "curl -H authorization: *** x"
+    assert mask_cmdline(["x", "--auth_token", "t", "--db-passwd=p", "db_pwd=q", "--monkey", "m"]) == \
+        "x --auth_token *** --db-passwd=*** db_pwd=*** --monkey m"
+    assert mask_cmdline(["x", "basic", "abc", "--secret"]) == "x basic *** --secret"
+    assert mask_cmdline(["git", "clone", "ssh://git@h/r", "https://h/a:b@c"]) == "git clone ssh://git@h/r https://h/a:b@c"
+
+
+def test_mask_cmdline_is_one_cell_and_cut():
+    s = mask_cmdline(["sh", "-c", "a\nb | c {{warn:x}}"])
+    assert s == "sh -c a b \\| c { {warn:x} }"
+    long = mask_cmdline(["x" * 200])
+    assert len(long) == 120 and long.endswith("…")
+    assert len(mask_cmdline(["x" * 200], limit=40)) == 40
+
+
+def test_report_image_block_is_base64_lines(capsys):
+    data = bytes(range(256)) * 2
+    r = Report()
+    r.md("# Chart")
+    r.image(data, "power day.png", alt="Power `today`")
+    r.emit()
+    segs = segments(capsys.readouterr().out)
+    assert [s.kind for s in segs] == ["markdown", "code"]
+    assert segs[1].info == "image power_day.png Power 'today'"
+    lines = segs[1].body.split("\n")
+    assert all(len(line) == 76 for line in lines[:-1]) and 0 < len(lines[-1]) <= 76
+    assert base64.b64decode("".join(lines)) == data

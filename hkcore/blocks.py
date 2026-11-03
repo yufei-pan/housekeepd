@@ -7,6 +7,8 @@ import json
 import math
 import re
 
+from hkcore.toolspec import parse_duration
+
 LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 _SYNONYMS = {"good": "ok", "info": "note", "warning": "warn", "error": "fail", "crit": "fail",
              "critical": "fail", "bad": "fail"}
@@ -157,6 +159,9 @@ class Finding:
     level: str
     key: object    # str | None
     text: str
+    kind: str = ""    # "" (a card finding), security, hog or detector: what the finding is, apart from its level
+    hold: object = None    # float | None: seconds the condition must last before the finding counts
+    known: str = "hide"    # what a known (baseline) item shows as: a status level, or hide
 
     @property
     def ident(self):
@@ -185,11 +190,49 @@ _STATUS = re.compile(r"^(\S+?):?(?:\s+\[([^\]]+)\])?(?:\s+(\S.*))?$")
 _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
 
+# A status block's info: `status [word ...]`, words read in any case. A word is a kind (FINDING_KINDS or a synonym),
+# hold=<duration> or known=<level|hide>; spaces around "=" are allowed. Any other word, or a bad value, is ignored
+# and recorded in bad_lines, so a newer tool's attribute never breaks an older engine. With two kinds the first wins.
+FINDING_KINDS = ("security", "hog", "detector")
+_KIND_SYNONYMS = {"sec": "security"}
+_HIDE = ("hide", "none", "off")
+
+
+def status_attrs(info, bad=None):
+    """(kind, hold, known) from a status fence's info string. Bad words are appended to `bad` when given."""
+    kind, hold, known = "", None, "hide"
+    words = re.sub(r"\s*=\s*", "=", info).split()[1:]    # words[0] is "status"
+    for word in words:
+        w = word.lower()
+        name, sep, value = w.partition("=")
+        try:
+            if not sep:
+                k = _KIND_SYNONYMS.get(w, w)
+                if k not in FINDING_KINDS:
+                    raise ValueError
+                if kind:
+                    raise ValueError    # a second kind: the first one wins
+                kind = k
+            elif name == "hold":
+                hold = parse_duration(value)
+            elif name == "known":
+                level = "hide" if value in _HIDE else parse_level(value)
+                if level is None:
+                    raise ValueError
+                known = level
+            else:
+                raise ValueError
+        except ValueError:
+            if bad is not None:
+                bad.append("status %s" % word[:200])
+    return kind, hold, known
+
+
 def parse(text):
     p = Parsed()
     for seg in segments(text):
         if seg.kind == "status":
-            _parse_status(seg.body, p)
+            _parse_status(seg.body, p, status_attrs(seg.info, p.bad_lines))
         elif seg.kind == "metrics":
             _parse_metrics(seg.body, p)
         elif seg.kind == "chart":
@@ -199,7 +242,7 @@ def parse(text):
     return p
 
 
-def _parse_status(body, p):
+def _parse_status(body, p, attrs=("", None, "hide")):
     for line in _LINES.split(body):
         line = line.strip()
         if not line:
@@ -211,7 +254,7 @@ def _parse_status(body, p):
         if level is None or not text:
             p.bad_lines.append(line)
             continue
-        p.findings.append(Finding(level, key or None, text))
+        p.findings.append(Finding(level, key or None, text, *attrs))
 
 
 def _parse_metrics(body, p):

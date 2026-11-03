@@ -1,7 +1,12 @@
 """Helper shipped with every housekeepd tool (Python 3.9; standard library only).
 
-A tool builds a Report and prints it: markdown, then one status block, one metrics block and one action
+A tool builds a Report and prints it: markdown, then the status blocks, one metrics block and one action
 block per action. Put untrusted text (journal lines, process names) in log(), never in md().
+
+Status blocks: a plain `status` block for card findings, then one block per distinct (kind, hold, known) given to
+status(), its fence info carrying them: ```status security known=warn, ```status hog hold=1800s. kind says what the
+finding is (security, hog or detector), apart from how bad it is; hold is how long the condition must last before it
+counts; known is how a known (baseline) item shows (a level, or hide). Command lines go through mask_cmdline().
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
 timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
@@ -15,6 +20,7 @@ text and table cells: a value at its own finding's level, never above (no findin
 through cell() first (cell() breaks up "{{" and "}}", so a process name can never open a span): color("warn",
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
 color() prints exactly what it printed before."""
+import base64
 import json
 import os
 import re
@@ -27,6 +33,49 @@ INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
+
+
+_KINDS = {"security": "security", "sec": "security", "hog": "hog", "detector": "detector"}
+_HIDE = ("hide", "none", "off")
+_UNITS = {}
+for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),
+                      (("h", "hr", "hrs", "hour", "hours"), 3600), (("d", "day", "days"), 86400)):
+    _UNITS.update(dict.fromkeys(_names, _secs))
+_DURATION = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*")
+
+
+def _seconds(value):
+    """A hold as seconds: a number, or a duration text as tool.toml reads it ('30m', '1h30m', '90')."""
+    if isinstance(value, bool):
+        raise ValueError("not a duration: %r" % (value,))
+    if isinstance(value, (int, float)):
+        if not value >= 0 or value == float("inf"):
+            raise ValueError("not a duration: %r" % (value,))
+        return float(value)
+    t = str(value).strip().lower()
+    total, pos = 0.0, 0
+    while pos < len(t):
+        m = _DURATION.match(t, pos)
+        if not m or m.end() == pos or (m.group(2) == "" and not (pos == 0 and m.end() == len(t))):
+            break
+        if m.group(2) and m.group(2) not in _UNITS:
+            break
+        total += float(m.group(1)) * _UNITS.get(m.group(2), 1)
+        pos = m.end()
+    if not t or pos != len(t):
+        raise ValueError("not a duration: %r (use 1800, 30m, 1h30m)" % (value,))
+    return total
+
+
+def _status_info(kind, hold, known):
+    words = ["status"]
+    if kind:
+        words.append(kind)
+    if hold is not None:
+        words.append("hold=%ss" % (int(hold) if hold == int(hold) else repr(hold)))
+    if known:
+        words.append("known=" + known)
+    return " ".join(words)
 
 
 _SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
@@ -91,20 +140,32 @@ def _one_line(text):
 class Report:
     def __init__(self):
         self._parts = []      # md / log / chart text, in the order added
-        self._findings = []
+        self._findings = {}    # (kind, hold, known) -> status lines, in first-use order
         self._metrics = []
         self._actions = []
 
     def md(self, text):
         self._parts.append(str(text).rstrip("\n"))
 
-    def status(self, level, text, key=None):
+    def status(self, level, text, key=None, kind=None, hold=None, known=None):
+        """A finding. kind: security (or sec), hog or detector; none for a card finding. hold: seconds or a
+        duration text ('30m'). known: a level or hide, for a baseline item already known."""
         lv = _LEVELS.get(str(level).strip().lower())
         if lv is None:
             raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
+        kd = _KINDS.get(str(kind).strip().lower()) if kind else ""
+        if kd is None:
+            raise ValueError("unknown kind %r (use security, hog or detector)" % (kind,))
+        kn = None
+        if known is not None:
+            w = str(known).strip().lower()
+            kn = "hide" if w in _HIDE else _LEVELS.get(w)
+            if kn is None:
+                raise ValueError("unknown known %r (use a level or hide)" % (known,))
+        hd = _seconds(hold) if hold is not None else None
         k = _one_line(key).replace("]", ")") if key else ""
         t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
-        self._findings.append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
+        self._findings.setdefault((kd, hd, kn), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):
         n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name).strip())[:64]
@@ -122,6 +183,14 @@ class Report:
         info = "log" + (" " + _one_line(title).replace("`", "'") if title else "")
         self._parts.append("%s%s\n%s\n%s" % (fence, info, body, fence))
 
+    def image(self, data, name, alt=""):
+        """An image for the card: a ```image <name> <alt> block, the bytes as base64 in 76-character lines."""
+        n = "_".join(str(name).replace("`", "'").split()) or "image"
+        a = _one_line(alt).replace("`", "'")
+        b = base64.b64encode(bytes(data)).decode("ascii")
+        body = "\n".join(b[i:i + 76] for i in range(0, len(b), 76))
+        self._parts.append("```image %s%s\n%s\n```" % (n, " " + a if a else "", body))
+
     def chart(self, spec):
         self._parts.append("```chart\n%s\n```" % json.dumps(spec))
 
@@ -135,13 +204,14 @@ class Report:
         """Print what was added since the last emit (a tool may emit progress, then more)."""
         out = out or sys.stdout
         blocks = list(self._parts)
-        if self._findings:
-            blocks.append("```status\n%s\n```" % "\n".join(self._findings))
+        plain = ("", None, None)
+        for attrs in sorted(self._findings, key=lambda a: a != plain):    # stable: the plain block, then first use
+            blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(self._findings[attrs])))
         if self._metrics:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
             blocks.append("```action\n%s\n```" % a)
-        self._parts, self._findings, self._metrics, self._actions = [], [], [], []
+        self._parts, self._findings, self._metrics, self._actions = [], {}, [], []
         if blocks:
             out.write("\n\n".join(blocks) + "\n")
             out.flush()
@@ -241,6 +311,68 @@ def cell(text, limit=60):
     if len(s) > limit:
         s = s[:max(0, limit - 1)] + "…"
     return s.replace("|", "\\|")
+
+
+_SECRET_FLAG = ("password", "passwd", "pass", "token", "secret", "key", "apikey", "auth")
+_SECRET_NAME = re.compile(r"pass|pwd|secret|token|key|auth", re.I)
+_ASSIGN = re.compile(r"^([A-Za-z_][\w.-]*)=")
+_AUTH_HEADER = re.compile(r"(authorization:[ \t]*)(.*)$", re.I | re.S)
+_SCHEMES = ("bearer", "basic", "digest", "token", "negotiate", "ntlm")
+_SCHEME_VALUE = re.compile(r"\b(bearer|basic)(\s+)\S+", re.I)
+_SCHEME_AT_END = re.compile(r"\b(bearer|basic)\s*$", re.I)
+_URL_PASSWORD = re.compile(r"\b([a-z][a-z0-9+.-]*://[^/\s:@]*):[^/\s@]*@", re.I)
+
+
+def _secret_flag(name):
+    """True for a flag name such as --password, --api-key, --auth_token (its last part names a secret)."""
+    return re.split(r"[-_]", name.lstrip("-"))[-1].lower() in _SECRET_FLAG
+
+
+def _auth_value(rest):
+    """An Authorization header's value masked: (text, mask the next word). The scheme word stays."""
+    words = rest.split(None, 1)
+    if not words:
+        return rest, True
+    if len(words) == 1:
+        return (rest, True) if words[0].lower() in _SCHEMES else ("***", False)
+    return words[0] + " ***", False
+
+
+def mask_cmdline(argv, limit=120):
+    """A command line as one cell, with secret values written ***: the value after a flag such as --password or
+    --api-key (--x v or --x=v), the value of NAME=value when the name holds pass, pwd, secret, token, key or auth,
+    the word after Bearer or Basic, an Authorization: header's value (its scheme word stays) and the password in
+    scheme://user:pass@. Then cut at `limit` as cell() does."""
+    out = []
+    mask_next = auth_next = False
+    for word in (str(a) for a in argv):
+        if mask_next:
+            mask_next = False
+            out.append("***")
+            continue
+        if auth_next:
+            auth_next = False
+            word, mask_next = _auth_value(word)
+        elif word.startswith("-"):
+            name, sep, _ = word.partition("=")
+            if _secret_flag(name):
+                if sep:
+                    word = name + "=***"
+                else:
+                    mask_next = True
+        else:
+            m = _ASSIGN.match(word)
+            if m and _SECRET_NAME.search(m.group(1)):
+                word = m.group(0) + "***"
+        m = _AUTH_HEADER.search(word)
+        if m:
+            value, auth_next = _auth_value(m.group(2))
+            word = word[:m.start(2)] + value
+        word = _SCHEME_VALUE.sub(lambda m: m.group(1) + m.group(2) + "***", word)
+        if _SCHEME_AT_END.search(word):
+            mask_next = True
+        out.append(_URL_PASSWORD.sub(lambda m: m.group(1) + ":***@", word))
+    return cell(" ".join(out), limit)
 
 
 def fmt_bytes(n):
