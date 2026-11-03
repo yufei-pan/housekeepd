@@ -465,7 +465,7 @@ def test_an_expected_key_covers_only_its_program(monkeypatch):    # P10 with the
 
 # -- 2026-11-03 round 2: an interpreter's key takes its script or module ----------------------------------------
 
-@pytest.mark.parametrize("comm,argv,script", [
+SCRIPT_FORMS = [
     ("python3", ["/usr/bin/python3", "-m", "http.server", "11079", "--bind", "0.0.0.0"], "http.server"),
     ("python3", ["python3", "-u", "-mhttp.server"], "http.server"),
     ("python3", ["python3", "/tmp/evil.py", "47123"], "evil.py"),
@@ -490,9 +490,20 @@ def test_an_expected_key_covers_only_its_program(monkeypatch):    # P10 with the
     ("java", ["java", "-cp", "/opt/lib", "-jar", "/opt/app/server.jar"], "server.jar"),
     ("docker-proxy", ["/usr/bin/docker-proxy", "-proto", "tcp"], ""),
     ("python3", None, ""),
-])
+]
+
+
+@pytest.mark.parametrize("comm,argv,script", SCRIPT_FORMS)
 def test_script_of_each_interpreter_form(comm, argv, script):
     assert mod.script_of(comm, argv) == script
+
+
+@pytest.mark.parametrize("comm,argv,script", SCRIPT_FORMS)
+def test_the_engines_copy_of_script_of_agrees(comm, argv, script):
+    """The engine reads old item texts with its own copy (hkcore.engine._script_of, the words after argv[0]): the
+    two must not drift apart."""
+    from hkcore.engine import _script_of
+    assert _script_of(comm, list(argv or [])[1:]) == mod.script_of(comm, argv) == script
 
 
 def test_the_interpreter_key_and_its_fallback():
