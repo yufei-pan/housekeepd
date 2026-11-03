@@ -1834,3 +1834,112 @@ def test_a_rule_fail_that_clears_still_does_not_push(engine):    # post-T15 fix:
     feed(engine, "host", "vps", [])
     wait(engine)
     assert calls(engine) == [] and engine.store.cases()[0]["decided"] == "none"
+
+
+# -- 2026-11-03: listener keys name the program; old port-only items carry over ------------------------------
+
+# Today's live shapes on hub: the old tool's keys, and the same listeners from the new tool.
+OLD = [COCKPIT, HTTP,
+       "warn [listen:tcp/8000] docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list",
+       "warn [listen:tcp/9443] docker-proxy listens on 0.0.0.0, [::] port 9443/tcp, not on the expected list"]
+TEST_OLD = "warn [listen:tcp/47123] python3 listens on 0.0.0.0 port 47123/tcp, not on the expected list"
+
+
+def new_form(line, prog):
+    head, _, rest = line.partition("] ")
+    return "%s:%s] %s" % (head, prog, rest)
+
+
+NEW = [new_form(l, p) for l, p in zip(OLD, ("cockpit.socket", "python3", "docker-proxy", "docker-proxy"))]
+TEST_NEW = new_form(TEST_OLD, "python3")
+
+
+def live_old_state(engine):
+    """The baseline as it is live: four known listeners, and 47123 pushed once (seen), its case still open."""
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, OLD)
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, OLD + [TEST_OLD])
+    wait(engine)
+    assert kinds(engine) == ["security"]
+    return {i["key"]: (i["state"], i["first_seen"]) for i in engine.store.items()}
+
+
+def test_old_rekeyed_items_carry_over_with_no_burst(engine):
+    before = live_old_state(engine)
+    first = {r["ident"]: r["first_seen"] for r in open_rows(engine)}
+    [case] = sec_cases(engine)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, NEW + [TEST_NEW])
+    wait(engine)
+    assert kinds(engine) == ["security"] and sec_cases(engine) == [engine.store.case(case["id"])]    # nothing new
+    after = {i["key"]: (i["state"], i["first_seen"]) for i in engine.store.items()}
+    rename = {"listen:tcp/9090": "cockpit.socket", "listen:tcp/11079": "python3", "listen:tcp/8000": "docker-proxy",
+              "listen:tcp/9443": "docker-proxy", "listen:tcp/47123": "python3"}
+    assert before["listen:tcp/47123"][0] == "seen" and before["listen:tcp/9090"][0] == "known"
+    assert after == {"%s:%s" % (k, rename[k]): v for k, v in before.items()}    # same states, same first sightings
+    rows = {r["ident"]: r for r in open_rows(engine)}
+    assert set(rows) == {"listen:tcp/9090:cockpit.socket", "listen:tcp/11079:python3", "listen:tcp/8000:docker-proxy",
+                         "listen:tcp/9443:docker-proxy", "listen:tcp/47123:python3"}
+    assert rows["listen:tcp/9090:cockpit.socket"]["first_seen"] == first["listen:tcp/9090"]    # the same finding
+    assert rows["listen:tcp/47123:python3"]["kind"] == "security"    # still the open security case's finding
+    c = engine.store.case(case["id"])
+    assert c["ident"] == "security/listen:tcp/47123:python3" and c["closed"] is None
+    assert engine.cases.expectable_item(c)["key"] == "listen:tcp/47123:python3"    # its Expected tap still works
+
+
+def test_an_old_expected_item_stays_expected_under_its_new_key(engine):
+    live_old_state(engine)
+    engine.expect("security", "hub", "listen:tcp/11079", engine.clock.t)
+    engine.run_now("security", "hub", {}, False, None)
+    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/11079"
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, NEW)    # the first new run still prints it (the param was old)
+    wait(engine)
+    assert engine.store.item("security", "hub", "listen:tcp/11079:python3")["state"] == "expected"
+    assert "listen:tcp/11079:python3" not in open_idents(engine) and kinds(engine) == ["security"]
+    engine.run_now("security", "hub", {}, False, None)
+    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/11079:python3"    # P10 now gives the new key
+
+
+def test_a_different_program_on_a_known_port_pushes_once(engine):
+    live_old_state(engine)
+    feed_kind(engine, "security", "hub", SEC, NEW)    # the deploy: re-keyed
+    nc = "warn [listen:tcp/11079:nc] nc listens on 0.0.0.0 port 11079/tcp, not on the expected list (nc -l 11079)"
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "11079" not in l] + [nc])
+    wait(engine)
+    assert kinds(engine) == ["security", "security"] and "nc listens" in calls(engine)[-1][1]
+    for _ in range(2):    # http.server back, then nc again: neither is new any more
+        feed_kind(engine, "security", "hub", SEC, NEW)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [l for l in NEW if "11079" not in l] + [nc])
+    wait(engine)
+    assert kinds(engine) == ["security", "security"]
+
+
+def test_an_old_key_still_reported_is_not_moved(engine):
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NEW[0]])
+    assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "known"
+    assert engine.store.item("security", "hub", "listen:tcp/9090:cockpit.socket") is None
+
+
+def test_old_key_is_only_for_rekeyed_prefixes():
+    from hkcore.engine import old_key
+    assert old_key("listen:tcp/9090:cockpit.socket") == "listen:tcp/9090"
+    assert old_key("listen:tcp/9090") is None
+    assert old_key("setuid:/usr/bin/sudo:x") is None    # a setuid path with a colon never inherits another's state
+    assert old_key("login:root@2001:db8::1") is None
+
+
+def test_expect_takes_a_listeners_old_port_only_key(engine):
+    live_old_state(engine)
+    feed_kind(engine, "security", "hub", SEC, NEW)
+    assert engine.expect("security", "hub", "listen:tcp/9090", engine.clock.t) == "listen:tcp/9090:cockpit.socket"
+    assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
+    assert engine.store.item("security", "hub", "listen:tcp/9090:cockpit.socket") is None
+    engine.store.set_item("security", "hub", "listen:tcp/9443:nc", "seen", "x", engine.clock.t)
+    with pytest.raises(LookupError):    # two programs on that port: the short form names neither
+        engine.expect("security", "hub", "listen:tcp/9443", engine.clock.t)

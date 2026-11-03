@@ -980,7 +980,7 @@ def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
     assert c["close_reason"] == "expected" and [x[0] for x in e.notifier.calls] == ["security"]    # no Resolved
     # a known item has no case: Expected by item, then Undo
     item = {"host": "HUB", "tool": "security", "key": "listen:tcp/9090"}
-    assert post(tool_srv, "/api/expected", item) == (200, {"ok": True, "changed": True})
+    assert post(tool_srv, "/api/expected", item) == (200, {"ok": True, "changed": True, "key": "listen:tcp/9090"})
     expected = get(tool_srv, "/api/notes")[1]["expected"]["hub"]
     assert sorted(i["key"] for i in expected) == ["listen:tcp/4444", "listen:tcp/9090"]
     assert post(tool_srv, "/api/expected", {**item, "expected": False}) == (200, {"ok": True, "changed": True})

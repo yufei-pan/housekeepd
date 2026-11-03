@@ -768,19 +768,22 @@ def test_hk_case_taps(srv, book):
 
 
 def test_hk_expected_and_undo(srv):
-    srv.engine.items.add(("security", "hub", "listen:tcp/9090"))
-    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090"], srv)
-    assert (code, out, err) == (0, "hub security listen:tcp/9090: expected\n", "")
-    assert ("security", "hub", "listen:tcp/9090") in srv.engine.expected
-    code, out, _ = run_hk(["expect", "hub", "security", "listen:tcp/9090", "--UNDO", "--json"], srv)
+    srv.engine.items.add(("security", "hub", "listen:tcp/9090:cockpit.socket"))
+    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
+    assert (code, out, err) == (0, "hub security listen:tcp/9090:cockpit.socket: expected\n", "")
+    assert ("security", "hub", "listen:tcp/9090:cockpit.socket") in srv.engine.expected
+    code, out, _ = run_hk(["expect", "hub", "security", "listen:tcp/9090:cockpit.socket", "--UNDO", "--json"], srv)
     assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
-    code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090"], srv)
+    code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090:cockpit.socket"], srv)
     assert code == 0 and "nothing to undo" in out
+    # the old port-only form: housekeepd names the one item on that port, and hk prints its full key
+    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090"], srv)
+    assert (code, out, err) == (0, "hub security listen:tcp/9090:cockpit.socket: expected\n", "")
     code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/1"], srv)
     assert code == 2 and out == "" and "no baseline item" in err
     code, out, err = run_hk(["expected", "hub", "security"], srv)
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk expected")
     code, out, _ = run_hk(["expected", "-h"], srv)
-    assert code == 0 and all(w in out for w in ("listen:tcp/9090", "setuid:/usr/bin/sudo", "login:root@"))
+    assert code == 0 and all(w in out for w in ("listen:tcp/9090:cockpit.socket", "setuid:/usr/bin/sudo", "login:root@"))
     code, out, _ = run_hk(["--help"], srv)
     assert all(w in out for w in ("dismiss", "should-push", "hk expected HOST TOOL KEY [--undo]"))

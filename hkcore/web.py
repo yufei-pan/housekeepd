@@ -546,10 +546,10 @@ class _Handler(BaseHTTPRequestHandler):
         if not want:
             return {"ok": True, "changed": engine.unexpect(fields["tool"], fields["host"], fields["key"])}
         try:
-            engine.expect(fields["tool"], fields["host"], fields["key"], now)
+            key = engine.expect(fields["tool"], fields["host"], fields["key"], now)
         except LookupError as e:
             raise _Reply(404, str(e))
-        return {"ok": True, "changed": True}
+        return {"ok": True, "changed": True, "key": key}
 
     def _status(self, who):
         """The engine's status; a page caller also gets the run code. A CLI caller never does: `hk status

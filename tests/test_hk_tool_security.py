@@ -66,9 +66,9 @@ def judge(text, expected, host="h"):
 # -- the seeded lists against the 2026-11-01 listeners ------------------------------------------------------
 
 @pytest.mark.parametrize("host,expected", [
-    ("hub", {"tcp/9090", "tcp/11079", "tcp/8000", "tcp/9443"}),
-    ("web1", {"tcp/9090", "tcp/61209"}),
-    ("router", {"tcp/9090"}), ("vps", {"tcp/9090"}),
+    ("hub", {"tcp/9090:cockpit.socket", "tcp/11079:python3", "tcp/8000:docker-proxy", "tcp/9443:docker-proxy"}),
+    ("web1", {"tcp/9090:cockpit.socket", "tcp/61209:glances"}),
+    ("router", {"tcp/9090:cockpit.socket"}), ("vps", {"tcp/9090:cockpit.socket"}),
     ("vm1", set()), ("gpu1", set()), ("kvm", set())])
 def test_live_test_cases_from_the_2026_11_01_listeners(host, expected):
     f = mod.judge(mod.parse_ss(fixture(host)), mod.load_expected(TOOL / "expected" / ("%s.txt" % host)), host, sockets=SOCKET_UNITS)
@@ -111,18 +111,19 @@ def test_the_left_out_sockets_are_not_on_any_list():
 
 def test_cockpit_is_named_by_its_socket_unit():
     f = mod.judge(mod.parse_ss(fixture("hub")), mod.load_expected(TOOL / "expected" / "hub.txt"), "hub", sockets=SOCKET_UNITS)
-    text = next(x.text for x in f if x.key == "listen:tcp/9090")
+    text = next(x.text for x in f if x.key == "listen:tcp/9090:cockpit.socket")
     assert text == "cockpit.socket listens on * port 9090/tcp, not on the expected list"
     # without the socket list the process is all there is
     f = mod.judge(mod.parse_ss(fixture("router")), mod.load_expected(TOOL / "expected" / "router.txt"), "router")
     assert f[0].text == "systemd listens on * port 9090/tcp, not on the expected list"
+    assert f[0].key == "listen:tcp/9090:systemd"
 
 
 def test_socket_relay_is_expected_by_its_process_or_its_socket_unit():
     line = tcp("192.0.2.18:10091", u("systemd"))
     assert judge(line, expect("tcp 10091 systemd")) == []
     assert judge(line, expect("tcp 10091 backup-relay.socket")) == []
-    assert warn_keys(judge(line, expect("tcp 2223 systemd"))) == {"listen:tcp/10091"}
+    assert warn_keys(judge(line, expect("tcp 2223 systemd"))) == {"listen:tcp/10091:backup-relay.socket"}
 
 
 # -- what counts as beyond ------------------------------------------------------------------------------------
@@ -143,7 +144,7 @@ def test_link_local_and_lan_count_as_beyond():
     assert {m.sock.port for m in mod.classify(mod.parse_ss(text), [])} == {546, 53, 9, 10, 11, 12, 67, 13, 14, 15}
     assert judge(text, expect("udp 546 systemd-network", "tcp 53 dnsmasq", "udp 67 dnsmasq")) != []    # the rest warn
     assert warn_keys(judge(text, expect("udp 546 systemd-network", "tcp 53 dnsmasq", "udp 67 dnsmasq"))) == {
-        "listen:tcp/%d" % p for p in (9, 10, 11, 12, 13, 14, 15)}
+        "listen:tcp/%d:%s" % pn for pn in zip((9, 10, 11, 12, 13, 14, 15), "abcdefg")}
 
 
 # -- matching ------------------------------------------------------------------------------------------------
@@ -154,15 +155,15 @@ def test_random_port_entry_and_process_prefix_match():
               tcp("*:10429", u("pveproxy worker", "pveproxy")), tcp("*:10130", u("spiceproxy work", "spiceproxy")))
     assert judge(text, exp) == []
     # a prefix must end at a space: "pveproxy" is not "pveproxyX", and the proto must agree
-    assert warn_keys(judge(ss(tcp("*:10429", u("pveproxyX"))), exp)) == {"listen:tcp/10429"}
-    assert warn_keys(judge(ss(tcp("0.0.0.0:10936", u("rpc.statd"))), exp)) == {"listen:tcp/10936"}
-    assert warn_keys(judge(ss(udp("0.0.0.0:53", u("rpc.statdx"))), exp)) == {"listen:udp/53"}
+    assert warn_keys(judge(ss(tcp("*:10429", u("pveproxyX"))), exp)) == {"listen:tcp/10429:pveproxyX"}
+    assert warn_keys(judge(ss(tcp("0.0.0.0:10936", u("rpc.statd"))), exp)) == {"listen:tcp/10936:rpc.statd"}
+    assert warn_keys(judge(ss(udp("0.0.0.0:53", u("rpc.statdx"))), exp)) == {"listen:udp/53:rpc.statdx"}
 
 
 def test_process_dash_matches_any_and_the_port_must_equal():
     assert judge(ss(tcp("0.0.0.0:80", u("anything"))), expect("tcp 80 -")) == []
     assert judge(ss(tcp("0.0.0.0:80", u("anything"))), expect("tcp 80")) == []    # no process = any
-    assert warn_keys(judge(ss(tcp("0.0.0.0:81", u("anything"))), expect("tcp 80 -"))) == {"listen:tcp/81"}
+    assert warn_keys(judge(ss(tcp("0.0.0.0:81", u("anything"))), expect("tcp 80 -"))) == {"listen:tcp/81:anything"}
 
 
 def test_any_of_the_socket_users_can_match():
@@ -176,23 +177,23 @@ def test_kernel_socket_without_process():
     assert [s.names for s in mod.parse_ss(text)] == [["kernel"]] * 4
     assert judge(text, expect("tcp 10078 kernel", "tcp * kernel", "udp * kernel")) == []
     f = judge(text, expect("tcp 10078 kernel"))
-    assert warn_keys(f) == {"listen:tcp/11027", "listen:udp/11092"}
-    assert next(x.text for x in f if x.key == "listen:tcp/11027") == "kernel listens on 0.0.0.0 port 11027/tcp, not on the expected list"
+    assert warn_keys(f) == {"listen:tcp/11027:kernel", "listen:udp/11092:kernel"}
+    assert next(x.text for x in f if x.key == "listen:tcp/11027:kernel") == "kernel listens on 0.0.0.0 port 11027/tcp, not on the expected list"
 
 
 def test_one_warn_per_proto_and_port_with_every_address():
     text = ss(tcp("0.0.0.0:8000", u("docker-proxy")), tcp("[::]:8000", u("docker-proxy")), udp("0.0.0.0:8000", u("docker-proxy")))
     f = judge(text, expect("tcp 22 sshd"))
     assert [(x.key, x.text) for x in f] == [
-        ("listen:tcp/8000", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list"),
-        ("listen:udp/8000", "docker-proxy listens on 0.0.0.0 port 8000/udp, not on the expected list")]
+        ("listen:tcp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list"),
+        ("listen:udp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0 port 8000/udp, not on the expected list")]
 
 
 def test_no_list_file_warns_everything_and_notes():
     assert mod.load_expected(TOOL / "expected" / "nosuchhost.txt") is None
     text = ss(tcp("0.0.0.0:22", u("sshd")), tcp("127.0.0.1:1", u("x")), udp("[::]:10195", u("avahi-daemon")))
     f = judge(text, None, "newbox")
-    assert [(x.level, x.key) for x in f] == [("warn", "listen:tcp/22"), ("warn", "listen:udp/10195"), ("note", "no-list")]
+    assert [(x.level, x.key) for x in f] == [("warn", "listen:tcp/22:sshd"), ("warn", "listen:udp/10195:avahi-daemon"), ("note", "no-list")]
     assert next(x.text for x in f if x.key == "no-list") == "no expected list for newbox"
     assert plain_line(mod.classify(mod.parse_ss(text), None)) == \
         "2 listening ports beyond loopback and the tailnet, 2 not expected"
@@ -215,7 +216,7 @@ def test_tailscaled_random_port_probes_are_expected(host):
     assert ("udp", 41641) in {(e.proto, e.port) for e in exp}    # the fixed port stays listed
     # only tailscaled gets a random port: another process on a random UDP port still warns
     other = udp("0.0.0.0:47259", u("python3"))
-    assert "listen:udp/47259" in warn_keys(mod.judge(mod.parse_ss(other), exp, host))
+    assert "listen:udp/47259:python3" in warn_keys(mod.judge(mod.parse_ss(other), exp, host))
 
 
 @pytest.mark.parametrize("host", ["web1", "vps"])
@@ -228,8 +229,8 @@ def test_pihole_ftl_random_port_sockets_are_expected(host):
         warn_keys(mod.judge(mod.parse_ss(fixture(host)), exp, host, SOCKET_UNITS))
     assert ("udp", 53) in {(e.proto, e.port) for e in exp}    # the fixed port stays listed
     # only pihole-FTL gets a random port, and only on UDP
-    assert "listen:udp/33224" in warn_keys(mod.judge(mod.parse_ss(udp("0.0.0.0:33224", u("python3"))), exp, host))
-    assert "listen:tcp/33225" in warn_keys(mod.judge(mod.parse_ss(tcp("0.0.0.0:33225", u("pihole-FTL"))), exp, host))
+    assert "listen:udp/33224:python3" in warn_keys(mod.judge(mod.parse_ss(udp("0.0.0.0:33224", u("python3"))), exp, host))
+    assert "listen:tcp/33225:pihole-FTL" in warn_keys(mod.judge(mod.parse_ss(tcp("0.0.0.0:33225", u("pihole-FTL"))), exp, host))
 
 
 def test_card_counts_are_per_proto_and_port_like_the_warns():
@@ -298,7 +299,8 @@ def test_whole_run_hub_fixture(monkeypatch):
     assert text.splitlines()[0] == "44 listening ports beyond loopback and the tailnet, {{warn:4 not expected}}"
     from hkcore import blocks
     parsed = blocks.parse(text)
-    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/11079", "listen:tcp/8000", "listen:tcp/9090", "listen:tcp/9443"]
+    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/11079:python3", "listen:tcp/8000:docker-proxy", "listen:tcp/9090:cockpit.socket",
+                                                         "listen:tcp/9443:docker-proxy"]
     assert all(f.level == "warn" for f in parsed.findings) and not parsed.actions and not parsed.bad_lines
     assert "```log" not in text
 
@@ -327,9 +329,10 @@ def test_process_name_with_backticks_stays_text(monkeypatch):
     for argv in ([], ["--detail"]):
         rc, out = go("hub", text, argv)
         parsed = blocks.parse(out)
-        assert [(f.level, f.key) for f in parsed.findings] == [("warn", "listen:tcp/%d" % p) for p in names]
+        assert [(f.level, f.key) for f in parsed.findings] == [("warn", "listen:tcp/%d:%s" % (p, mod.KEY_ODD.sub("_", mod.clean_name(n)))) for p, n in names.items()]
+        assert parsed.findings[1].key == "listen:tcp/31338:fail__evil__pwned"
         assert not parsed.actions and not parsed.bad_lines
-        assert next(f.text for f in parsed.findings if f.key == "listen:tcp/31337") == \
+        assert next(f.text for f in parsed.findings if f.key == "listen:tcp/31337:a___b") == \
             "a```b listens on 0.0.0.0 port 31337/tcp, not on the expected list"
 
 
@@ -352,7 +355,7 @@ def test_whole_tool_on_python_39(tmp_path):
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "ss": str(HK / "tests" / "fixtures" / "ss" / "hub.txt")}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list" in r.stdout
+    assert "warn [listen:tcp/9090:cockpit.socket] cockpit.socket listens on * port 9090/tcp, not on the expected list" in r.stdout
     assert r.stdout.startswith("44 listening ports")
 
 
@@ -388,7 +391,7 @@ def test_unexpected_listener_is_a_security_finding_with_its_command_line(monkeyp
     from hkcore import blocks
     assert "```status security known=warn" in out
     [f] = blocks.parse(out).findings
-    assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079", "security", "warn")
+    assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079:python3", "security", "warn")
     assert f.text == "python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list (python3 -m http.server 11079)"
     assert out.splitlines()[0].endswith("{{warn:1 not expected}}")
 
@@ -413,14 +416,48 @@ def test_no_command_line_leaves_the_text_as_it_was(monkeypatch):
 def test_housekeepd_expected_items_print_nothing_and_count_as_expected(monkeypatch):    # P10
     monkeypatch.setenv("HK_HOST", "hub")
     text = ss(tcp("0.0.0.0:7777", u("srv")), tcp("0.0.0.0:22", u("sshd")))
-    rc, out = go_with("hub", text, ["expected=listen:tcp/7777"])
+    rc, out = go_with("hub", text, ["expected=listen:tcp/7777:srv"])
     from hkcore import blocks
     assert blocks.parse(out).findings == []
     assert strip_spans(out.splitlines()[0]).startswith("2 listening ports beyond loopback and the tailnet, all expected")
-    rc, out = go_with("hub", text, ["expected= listen:tcp/7777 , listen:tcp/1 "])
+    rc, out = go_with("hub", text, ["expected= listen:tcp/7777:srv , listen:tcp/1 "])
     assert blocks.parse(out).findings == []
 
 
 def test_the_pid_is_read_from_ss_users():
     [s] = mod.parse_ss(ss(tcp("0.0.0.0:80", 'users:(("nginx",pid=11,fd=6),("nginx",pid=12,fd=6))')))
     assert s.names == ["nginx"] and s.pids == [11, 12]
+
+
+# -- 2026-11-03: the key names the program -------------------------------------------------------------------
+
+def test_a_different_program_on_a_known_port_is_another_key():
+    """A backdoor replacing the http.server on 11079 is a new listener, not the known one."""
+    known = judge(ss(tcp("0.0.0.0:11079", u("python3"))), expect("tcp 22 sshd"))
+    other = judge(ss(tcp("0.0.0.0:11079", u("nc"))), expect("tcp 22 sshd"))
+    assert warn_keys(known) == {"listen:tcp/11079:python3"} and warn_keys(other) == {"listen:tcp/11079:nc"}
+
+
+def test_two_programs_on_one_port_warn_apart_and_count_apart():
+    text = ss(tcp("0.0.0.0:10260", u("a")), tcp("[::]:10260", u("b")))
+    f = judge(text, expect("tcp 22 sshd"))
+    assert [x.key for x in f] == ["listen:tcp/10260:a", "listen:tcp/10260:b"]
+    assert plain_line(mod.classify(mod.parse_ss(text), expect("tcp 22 sshd"))).endswith(", 2 not expected")
+
+
+def test_the_program_part_has_no_spaces_or_odd_bytes():
+    [x] = judge(ss(tcp("0.0.0.0:7001", u("pveproxy worker"))), expect("tcp 22 sshd"))
+    assert x.key == "listen:tcp/7001:pveproxy_worker"
+    [x] = judge(ss(tcp("0.0.0.0:7002", u("a\\tb"))), expect("tcp 22 sshd"))
+    assert x.key == "listen:tcp/7002:a_tb"    # the backslash goes
+    [x] = judge(ss(tcp("0.0.0.0:7003", u("x]:y"))), expect("tcp 22 sshd"))
+    assert x.key == "listen:tcp/7003:x__y"
+
+
+def test_an_expected_key_covers_only_its_program(monkeypatch):    # P10 with the new keys
+    monkeypatch.setenv("HK_HOST", "hub")
+    from hkcore import blocks
+    rc, out = go_with("hub", ss(tcp("0.0.0.0:7777", u("nc"))), ["expected=listen:tcp/7777:srv"])
+    assert [f.key for f in blocks.parse(out).findings] == ["listen:tcp/7777:nc"]
+    rc, out = go_with("hub", ss(tcp("0.0.0.0:7777", u("srv"))), ["expected=listen:tcp/7777"])    # an old key covers nothing
+    assert [f.key for f in blocks.parse(out).findings] == ["listen:tcp/7777:srv"]

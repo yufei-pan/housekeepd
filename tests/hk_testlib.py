@@ -220,9 +220,13 @@ class FakeEngine:
 
     def expect(self, tool, host, key, now):
         self._call("expect", tool, host, key)
+        hits = [k for t, h, k in self.items if (t, h) == (tool, host) and k.startswith(key + ":")]
+        if (tool, host, key) not in self.items and len(hits) == 1:    # a listener's old port-only key
+            key = hits[0]
         if (tool, host, key) not in self.items:
             raise LookupError("no baseline item %s on %s: %s" % (tool, host, key))
         self.expected.add((tool, host, key))
+        return key
 
     def unexpect(self, tool, host, key):
         self._call("unexpect", tool, host, key)

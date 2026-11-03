@@ -38,6 +38,18 @@ GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting (P11)
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run (P10)
+# Item key prefixes whose keys gained a `:<who>` tail: security's `listen:tcp/9090` became
+# `listen:tcp/9090:cockpit.socket` (2026-11-03). An item under the old key carries over to the first new key seen.
+REKEYED = ("listen:",)
+
+
+def old_key(key):
+    """The key `key` had before its prefix in REKEYED gained a `:<who>` tail, or None."""
+    for prefix in REKEYED:
+        head, sep, _ = key[len(prefix):].partition(":") if key.startswith(prefix) else ("", "", "")
+        if sep and head:
+            return prefix + head
+    return None
 
 
 def _core_ident(ident):
@@ -387,7 +399,8 @@ class Engine:
           plain finding at its `known` level, or no finding at all when that is `hide`;
         - an expected item is no finding (its idents are returned: an open row of one closes quietly);
         - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
-        Until the baseline is taken (only incomplete runs so far) every one is treated as known."""
+        Until the baseline is taken (only incomplete runs so far) every one is treated as known. An item stored under
+        a key's old form (REKEYED) is moved to the new key first, so it keeps its state."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
         taken = self.store.meta_get(mark) is not None
@@ -400,6 +413,8 @@ class Engine:
         expected = set()
         for ident, f in sec.items():
             item = self.store.item(tool.name, host.name, ident) if taken else None
+            if taken and item is None:
+                item = self._carry_over(tool.name, host.name, ident, sec, rows)
             state = item["state"] if item else ("known" if not taken else None)
             row = rows.get(ident)
             if state == "expected":
@@ -411,6 +426,16 @@ class Engine:
                 else:
                     current[ident] = dataclasses.replace(f, level=f.known, kind="")
         return expected
+
+    def _carry_over(self, tool, host, ident, sec, rows):
+        """The item under ident's old key (REKEYED), moved to ident, or None. An old key the run still reports
+        stays its own item. `rows` (the open findings by ident) follows the move."""
+        old = old_key(ident)
+        if old is None or old in sec or not self.store.rekey_item(tool, host, old, ident):
+            return None
+        if old in rows:
+            rows[ident] = {**rows.pop(old), "ident": ident, "key": ident}
+        return self.store.item(tool, host, ident)
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -538,10 +563,11 @@ class Engine:
     def expect(self, tool, host, key, now):
         """Expected by item, for one that has no case (a known listener such as Cockpit, a Security review's
         entry): the item is expected from now on, and its open finding and case close as mark_expected's do. The
-        tool and host are matched in any case. LookupError when there is no such baseline item."""
+        tool and host are matched in any case, and a listener's old port-only key names its one item on that port.
+        Returns the item's key. LookupError when there is no such baseline item."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
-            item = self.store.item(tool_name, host_name, str(key).strip())
+            item = self.store.item(tool_name, host_name, self._item_key(tool_name, host_name, key))
             if item is None:
                 raise LookupError("no baseline item %s on %s: %s" % (tool_name, host_name, str(key).strip()[:100]))
             row = self._find(tool_name, host_name, item["key"])
@@ -550,6 +576,20 @@ class Engine:
                     self.cases.expected(row["case_id"], now)
                 self._close(row, now, resolve=False)
             self._expect_item(item, now)
+            return item["key"]
+
+    def _item_key(self, tool, host, key, state=None):
+        """The key as given when it names an item (in `state`, when given); else, for a key in its old form
+        (REKEYED: `listen:tcp/9090`), the one such item's new key when exactly one has it as its old key."""
+        key = str(key).strip()
+        if any(i["tool"] == tool and i["key"] == key for i in self.store.items(host=host, state=state)):
+            return key
+        if any(key.startswith(p) and ":" not in key[len(p):] for p in REKEYED):
+            hits = [i["key"] for i in self.store.items(host=host, state=state)
+                    if i["tool"] == tool and old_key(i["key"]) == key]
+            if len(hits) == 1:
+                return hits[0]
+        return key
 
     def _expect_item(self, item, now):
         self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
@@ -566,7 +606,8 @@ class Engine:
         The tool and host are matched in any case."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
-            gone = self.store.delete_item(tool_name, host_name, str(key).strip(), state="expected")
+            gone = self.store.delete_item(tool_name, host_name, self._item_key(tool_name, host_name, key, "expected"),
+                                          state="expected")
             if gone:
                 self._run_soon(tool_name, host_name)
             return gone

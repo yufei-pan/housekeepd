@@ -7,8 +7,9 @@ every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bri
 list or it is a warn. Firewalls are ignored on purpose. The readers and the judge take text, so the tests feed them
 `ss -Hltnup` fixtures; process names are untrusted (they appear in the warn text and the detail log only).
 
-The warns are security findings (`status security known=warn`): housekeepd pushes a new one once and keeps a
-known one amber. Each names its first process's command line, masked (hktool.mask_cmdline). The `expected`
+The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>` (the socket
+unit, or the first process's name): housekeepd pushes a new one once and keeps a known one amber, so a different
+program on a known port is new. Each names its first process's command line, masked (hktool.mask_cmdline). The `expected`
 parameter holds the keys housekeepd's Expected taps cover (the engine fills it on every run): they print no
 finding and count as expected on the card, like a line of the list."""
 from collections import namedtuple
@@ -32,6 +33,7 @@ USER = re.compile(r'\("(.*?)",pid=(\d+)')
 CMDLINE_MAX = 100
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
+KEY_ODD = re.compile(r"[^\w.@+-]")
 
 
 # -- readers ---------------------------------------------------------------------------------------------
@@ -167,24 +169,36 @@ def addr_text(sock):
     return sock.addr + ("%" + sock.iface if sock.iface else "")
 
 
-def listen_key(proto, port):
-    return "listen:%s/%d" % (proto, port)
+def program(m):
+    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), else its first
+    process's name (python3, docker-proxy, kernel). Cleaned, and anything but letters, digits and ._@+- becomes _,
+    so the key has no spaces, colons or brackets (a finding key turns ] into ), which Expected would then miss)."""
+    return KEY_ODD.sub("_", clean_name(m.unit or m.sock.names[0]))
+
+
+def listen_key(proto, port, prog):
+    """A listener's identity names who listens, not only where: a different program on a known port is new."""
+    return "listen:%s/%d:%s" % (proto, port, prog)
+
+
+def match_key(m):
+    return listen_key(m.sock.proto, m.sock.port, program(m))
 
 
 def unexpected(m, tapped):
     """Not on the list, and not one of housekeepd's Expected keys."""
-    return m.entry is None and listen_key(m.sock.proto, m.sock.port) not in tapped
+    return m.entry is None and match_key(m) not in tapped
 
 
 def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None):
-    """Findings: a warn per unexpected (proto, port), and a note when the host has no list (expected is None).
+    """Findings: a warn per unexpected (proto, port, program), and a note when the host has no list (expected is None).
     `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None."""
     findings = []
     groups = {}
     for m in classify(socks, expected, sockets):
         if unexpected(m, tapped):
-            groups.setdefault((m.sock.proto, m.sock.port), []).append(m)
-    for (proto, port), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0])):
+            groups.setdefault((m.sock.proto, m.sock.port, program(m)), []).append(m)
+    for (proto, port, prog), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])):
         names = []
         for m in ms:
             for n in m.sock.names:
@@ -201,7 +215,7 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
             if argv:
                 cmd = " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
         addrs = sorted(set(addr_text(m.sock) for m in ms))
-        findings.append(Finding("warn", listen_key(proto, port),
+        findings.append(Finding("warn", listen_key(proto, port, prog),
                                 "%s listens on %s port %d/%s, not on the expected list%s" % (who, ", ".join(addrs), port, proto, cmd)))
     if expected is None:
         findings.append(Finding("note", "no-list", "no expected list for %s" % host_name))
@@ -209,10 +223,10 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
 
 
 def card_line(matches, tapped=()):
-    """The card line, without the host name (the card heads each host's section). Counts are per (proto, port),
-    the same unit as the warns, so `N not expected` equals the number of warns."""
-    ports = set((m.sock.proto, m.sock.port) for m in matches)
-    bad = set((m.sock.proto, m.sock.port) for m in matches if unexpected(m, tapped))
+    """The card line, without the host name (the card heads each host's section). Counts are per listener key
+    (proto, port, program), the same unit as the warns, so `N not expected` equals the number of warns."""
+    ports = set(match_key(m) for m in matches)
+    bad = set(match_key(m) for m in matches if unexpected(m, tapped))
     n = len(ports)
     if not n:
         return "no listening ports beyond loopback and the tailnet"

@@ -795,9 +795,10 @@ def cmd_expected(client, argv):
     if found.get("--help"):
         say(EXPECTED_USAGE + "\n\nMarks one baseline item Expected (it stops counting against the Security card and "
             "never pushes),\nor with --undo forgets that mark, so the item is new again at its next sighting. KEY is "
-            "the item's\nkey as the page lists it (security: listen:tcp/9090, setuid: setuid:/usr/bin/sudo, "
-            "logins: login:root@203.0.113.9);\nwords after TOOL are joined by spaces. Exit: 0 done, 2 no such item "
-            "or a wrong command line,\n3 housekeepd not answering.\n")
+            "the item's\nkey as the page lists it (security: listen:tcp/9090:cockpit.socket, setuid: "
+            "setuid:/usr/bin/sudo,\nlogins: login:root@203.0.113.9); a listener's port alone (listen:tcp/9090) "
+            "names it when one program\nholds that port. Words after TOOL are joined by spaces. Exit: 0 done, 2 no "
+            "such item or a wrong\ncommand line, 3 housekeepd not answering.\n")
         return 0
     if len(positional) < 3:
         raise UsageError("HOST, TOOL and KEY are needed", EXPECTED_USAGE)
@@ -807,7 +808,7 @@ def cmd_expected(client, argv):
     if "--json" in found:
         say(json.dumps(answer) + "\n")
     elif not undo:
-        say(term.safe("%s %s %s: expected" % (host, tool, key)) + "\n")
+        say(term.safe("%s %s %s: expected" % (host, tool, answer.get("key") or key)) + "\n")
     elif answer.get("changed"):
         say(term.safe("%s %s %s: no longer expected (new again at its next sighting)" % (host, tool, key)) + "\n")
     else:

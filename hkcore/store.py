@@ -424,6 +424,22 @@ class Store:
         with self._lock, self._db:
             return self._db.execute(sql, args).rowcount > 0
 
+    def rekey_item(self, tool: str, host: str, old: str, new: str) -> bool:
+        """Moves the item `old` to the key `new`, with its open finding (ident and key) and its cases (ident
+        `<tool>/<key>`), in one transaction, so its state, first sighting and Expected tap carry over. False (and
+        nothing changes) when there is no `old` item, or a `new` one exists already."""
+        with self._lock, self._db:
+            if self._db.execute("SELECT 1 FROM items WHERE tool=? AND host=? AND key=?", (tool, host, new)).fetchone():
+                return False
+            if not self._db.execute("UPDATE items SET key=? WHERE tool=? AND host=? AND key=?",
+                                    (new, tool, host, old)).rowcount:
+                return False
+            self._db.execute("UPDATE findings SET ident=?, key=? WHERE tool=? AND host=? AND ident=? AND closed IS NULL",
+                             (new, new, tool, host, old))
+            self._db.execute("UPDATE cases SET ident=? WHERE host=? AND source='finding' AND ident=?",
+                             ("%s/%s" % (tool, new), host, "%s/%s" % (tool, old)))
+            return True
+
     def items(self, host=None, state=None) -> list:
         where, args = [], []
         if host is not None:
