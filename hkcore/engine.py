@@ -12,6 +12,7 @@ import collections
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import datetime
+import json
 import os
 from pathlib import Path
 import sys
@@ -20,8 +21,8 @@ import time
 import traceback
 
 from hkcore import toolspec
-from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
-from hkcore.cases import EXCERPT_MAX, HOG_AGAIN_S, CaseBook, cut_bytes
+from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
+from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, CaseBook, cut_bytes
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY
@@ -530,24 +531,108 @@ class Engine:
             item = self.store.item(tool, case["host"], ident) if case["source"] == "finding" else None
             if item is None:
                 raise LookupError("case %d has no baseline item to mark expected" % case_id)
-            self.store.set_item(tool, case["host"], ident, "expected", item["text"], now)
             self.cases.expected(case_id, now)
             row = self.store.finding(case["finding_id"]) if case["finding_id"] is not None else None
             if row is not None and row["closed"] is None:
                 self._close(row, now, resolve=False)
-            self._run_soon(tool, case["host"])    # its card counts the item expected at once
+            self._expect_item(item, now)
+
+    def expect(self, tool, host, key, now):
+        """Expected by item, for one that has no case (a known listener such as Cockpit, a Security review's
+        entry): the item is expected from now on, and its open finding and case close as mark_expected's do. The
+        tool and host are matched in any case. LookupError when there is no such baseline item."""
+        tool_name, host_name = self._item_names(tool, host)
+        with self._lock:
+            item = self.store.item(tool_name, host_name, str(key).strip())
+            if item is None:
+                raise LookupError("no baseline item %s on %s: %s" % (tool_name, host_name, str(key).strip()[:100]))
+            row = self._find(tool_name, host_name, item["key"])
+            if row is not None:
+                if row["case_id"] is not None:
+                    self.cases.expected(row["case_id"], now)
+                self._close(row, now, resolve=False)
+            self._expect_item(item, now)
+
+    def _expect_item(self, item, now):
+        self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
+        self._run_soon(item["tool"], item["host"])    # its card counts the item expected at once
+
+    def _item_names(self, tool, host):
+        t = self._tool_named(tool)
+        h = find_host(self.hosts, host)
+        return t.name if t else str(tool).strip(), h.name if h else str(host).strip()
 
     def unexpect(self, tool, host, key):
         """Undo of Expected: the item is forgotten, so its next sighting is new again. True when there was one.
         The tool and host are matched in any case."""
-        t = self._tool_named(tool)
-        h = find_host(self.hosts, host)
-        tool_name, host_name = t.name if t else str(tool).strip(), h.name if h else str(host).strip()
+        tool_name, host_name = self._item_names(tool, host)
         with self._lock:
             gone = self.store.delete_item(tool_name, host_name, str(key).strip())
             if gone:
                 self._run_soon(tool_name, host_name)
             return gone
+
+    def expected_items(self):
+        """{host: [{tool, key, text, since}]}: the items the user marked expected, with when."""
+        out = {}
+        for i in self.store.items(state="expected"):
+            out.setdefault(i["host"], []).append({"tool": i["tool"], "key": i["key"], "text": i["text"],
+                                                  "since": i["changed"] or i["first_seen"]})
+        return out
+
+    # -- host notes (design 4.4) ---------------------------------------------------------------------------
+
+    def notes(self):
+        """{"notes": {host: text} for every host, "expected": expected_items()}."""
+        have = self.store.all_host_notes()
+        return {"notes": {h.name: have.get(h.name, "") for h in self.hosts}, "expected": self.expected_items()}
+
+    def set_notes(self, host, text, now):
+        """Replaces a host's notes (any case of its name). LookupError for an unknown host, cases.TooLong over the
+        limit."""
+        h = find_host(self.hosts, host)
+        if h is None:
+            raise LookupError("unknown host %r" % (str(host)[:60],))
+        self.cases.set_notes(h.name, text, now)
+
+    # -- one-tap fixes (design 4.3) --------------------------------------------------------------------------
+
+    def run_fix(self, code, now):
+        """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
+        thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
+        for an unknown code, PermissionError for one used or expired (nothing runs)."""
+        code = str(code)
+        row = self.store.use_fix_code(code, now)
+        if row is None:
+            if self.store.fix_code(code) is None:
+                raise LookupError("no such fix")
+            raise PermissionError(FIX_GONE)
+        self.store.add_line(row["case_id"], now, "fix", "fix started: %s" % row["label"])
+        threading.Thread(target=self._fix_work, args=(row,), name="hk-fix", daemon=True).start()
+        return row["case_id"]
+
+    def _fix_work(self, row):
+        cid, label = row["case_id"], row["label"]
+        try:
+            args = json.loads(row["args"] or "{}")
+            r = self.run_now(row["tool"], row["host"], args if isinstance(args, dict) else {}, False, None,
+                             confirm=True)
+            ok, output = r.ok, r.output
+            reason = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
+        except Exception as e:    # the tool went away, its args no longer pass, ...
+            ok, output, reason = False, "", one_line(e)[:200] or type(e).__name__
+        now = self.clock()
+        text = "%s worked" % label if ok else "%s failed: %s" % (label, reason)
+        try:
+            self.store.add_line(cid, now, "fix", text, detail=cut_bytes(output, EXCERPT_MAX) if output else None)
+            if self.notifier is not None:    # the tap was the approval: this push counts toward the rate limit
+                case = self.store.case(cid) or {}
+                page = self.config.page_url
+                self.notifier.queue("fixresult", "%s: %s" % (row["host"], text), case.get("title") or label,
+                                    PRIORITY["fixresult"], click=page + "#case/%d" % cid if page else None,
+                                    case_id=cid)
+        except Exception as e:
+            self._log("recording the fix of case %d" % cid, e)
 
     def _run_soon(self, tool_name, host_name):
         """The (tool, host) instance is due now; a running one starts again once it ends (as _mark_due)."""
@@ -686,6 +771,7 @@ class Engine:
                               "sections": sections})
         return {"verdict": {"text": verdict_text(need, notes), "need_you": need, "notes": notes},
                 "generated": now, "findings": findings, "cards": cards,
+                "open_cases": self.cases.briefs(open_only=True),
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url}}
 

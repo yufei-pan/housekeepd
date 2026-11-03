@@ -8,19 +8,31 @@ then cases, and the CaseBook never calls the engine. Pushes are only rows queued
 import dataclasses
 import datetime
 import json
+import re
+import secrets
 import sys
 import threading
 import time
 import traceback
+import urllib.parse
 
 from hkcore import scrub
+from hkcore.blocks import one_line, strip_spans
 from hkcore.notify import PRIORITY
+from hkcore.triage import llm_pushes
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day (Task 8)
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long (Task 11)
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
+HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for llm
+TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
+FIX_GONE = "this fix was already used or has expired"
+DISMISSABLE = ("capture", "note", "look", "review")    # a finding's case closes when its finding clears, never by a tap
+TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",
+         "should-have-pushed": "should-push"}
+TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
 
 FINDING_KINDS = ("rule", "security", "hog", "detector")
 PUSH_KIND = {"rule": "fail"}    # the notifier kind a case pushes with; every other kind pushes as itself
@@ -51,6 +63,30 @@ def _verdict_of(case):
     except ValueError:
         return None
     return v if isinstance(v, dict) else None
+
+
+def teach_verb(verb):
+    """`noise` or `should-push` for a teach verb and its synonyms (any case, `_` or spaces for `-`), else None."""
+    return TEACH.get(re.sub(r"[\s_-]+", "-", str(verb).strip().lower()))
+
+
+def quoted_title(title):
+    """A case title as it goes into the user's trusted notes: plain one-line text (no spans, no control characters),
+    no double quotes (so it cannot close its quotes), at most TITLE_IN_NOTE characters."""
+    text = strip_spans(one_line(title)).replace('"', "'")
+    return text if len(text) <= TITLE_IN_NOTE else text[:TITLE_IN_NOTE - 1].rstrip() + "…"
+
+
+class TooLong(ValueError):
+    """Host notes over HOST_NOTES_MAX."""
+
+
+def _json_of(text, default):
+    try:
+        value = json.loads(text) if text else default
+    except ValueError:
+        return default
+    return value if isinstance(value, type(default)) else default
 
 
 def _as_dict(verdict):
@@ -180,14 +216,56 @@ class CaseBook:
             lines.append((event or {}).get("body") or "")
         kind = PUSH_KIND.get(case["kind"], case["kind"])
         page = self.config.page_url
+        fix = self._ensure_fix(case, verdict, now)
+        actions = None
+        if fix is not None and page:
+            if getattr(self.config, "fix_buttons", "http") == "view":
+                actions = [{"label": "Open case", "url": page + "#case/%d" % case["id"], "method": "VIEW"}]
+            else:    # P22
+                actions = [{"label": fix["label"], "url": urllib.parse.urljoin(page, "api/fix/" + fix["code"]),
+                            "method": "POST"}]
         try:
             pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), "\n".join(x for x in lines if x),
                                       PRIORITY[kind], click=page + "#case/%d" % case["id"] if page else None,
-                                      security=bool(case.get("security")), case_id=case["id"])
+                                      actions=actions, security=bool(case.get("security")), case_id=case["id"])
         except Exception as e:
             self._log("queueing the push of case %d" % case["id"], e)
             return False, None
         return True, pid
+
+    # -- one-tap fixes (design 4.3) ---------------------------------------------------------------------
+
+    @staticmethod
+    def fix_of(case, verdict):
+        """(tool, host, args) the case's fix button runs, or None: the card's own action for the finding comes
+        first (planted text cannot steer it), then llm's checked fix."""
+        for a in _json_of(case.get("actions"), []):
+            if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
+                return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {})
+        v = _as_dict(verdict)
+        fx = v.get("fix") if v else None
+        if isinstance(fx, dict) and isinstance(fx.get("tool"), str) and fx["tool"].strip():
+            return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {})
+        return None
+
+    def _ensure_fix(self, case, verdict, now):
+        """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
+        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes or FIX_TTL_S."""
+        if case.get("closed") is not None:
+            return None
+        have = self.store.case_fix_code(case["id"], now)
+        if have is not None:
+            return {"code": have["code"], "label": have["label"]}
+        fix = self.fix_of(case, verdict)
+        if fix is None:
+            return None
+        tool, host, args = fix
+        args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else str(v) for k, v in args.items()}
+        label = " ".join(["Run:", tool] + [str(v) for v in args.values() if v not in (None, "")])
+        code = secrets.token_urlsafe(16)
+        self.store.add_fix_code(code, case["id"], tool, host, args, label, now, now + FIX_TTL_S)
+        self.store.add_line(case["id"], now, "fix", "fix offered: %s" % label)
+        return {"code": code, "label": label}
 
     def _apply(self, case, verdict, now, no_verdict=None):
         """Decides an undecided case and acts on it: the push, the note's suffix, the timeline lines (first the
@@ -216,6 +294,7 @@ class CaseBook:
             self._close(case, "nothing to push: the finding cleared", now)
         else:
             self._settle(case, now)
+            self._ensure_fix(self.store.case(case["id"]), verdict, now)    # the case page offers it too
         return True
 
     def _suffix(self, case, decision):
@@ -300,6 +379,7 @@ class CaseBook:
                     self._settle(case, now)
             else:
                 self._settle(case, now)
+            self._ensure_fix(self.store.case(case_id), v, now)    # a late fix: on the case page
 
     # -- closing --------------------------------------------------------------------------------------
 
@@ -369,6 +449,81 @@ class CaseBook:
                 if case["decided"] is None:
                     self.store.update_case(case_id, decided="none", decided_at=now)
                 self._close(self.store.case(case_id), "expected", now)
+
+    # -- the user's taps ---------------------------------------------------------------------------------
+
+    def _case(self, case_id):
+        case = self.store.case(case_id) if isinstance(case_id, int) else None
+        if case is None:
+            raise LookupError("no case %r" % (case_id,))
+        return case
+
+    def dismiss(self, case_id, now):
+        """Dismiss: an open capture, note, look or review case closes (`dismissed`), with no push. A finding's case
+        closes when its finding clears, so a tap can never silence a rule fail or a security push (ValueError)."""
+        with self._locked():
+            case = self._case(case_id)
+            if case["kind"] not in DISMISSABLE:
+                raise ValueError("a %s case closes when its finding clears; it cannot be dismissed" % case["kind"])
+            if case["closed"] is not None:
+                return
+            self.store.add_line(case_id, now, "dismissed", "dismissed by the user")
+            if case["decided"] is None:
+                self.store.update_case(case_id, decided="none", decided_at=now)
+            self._close(self.store.case(case_id), "dismissed", now)
+
+    def teach(self, case_id, verb, now):
+        """Noise or Should have pushed (design 4.4, P24): one line in the host's notes for llm, on a case llm
+        decides (a capture, a hog, an urgent note), open or closed. Returns the line."""
+        which = teach_verb(verb)
+        if which is None:
+            raise ValueError("unknown tap %r: use noise or should-push" % (str(verb)[:40],))
+        with self._locked():
+            case = self._case(case_id)
+            if not llm_pushes(case):
+                raise ValueError("noise and should-push are only for cases llm decides (captures, hogs and urgent "
+                                 "notes), not this %s case" % case["kind"])
+            day = datetime.datetime.fromtimestamp(now, self.zone).date().isoformat()
+            line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or ""), day)
+            notes = self.store.host_note(case["host"])
+            text = notes + ("\n" if notes and not notes.endswith("\n") else "") + line
+            if len(text.encode()) > HOST_NOTES_MAX:
+                raise ValueError("the notes for %s are at their limit of %d bytes: shorten them on the page first"
+                                 % (case["host"], HOST_NOTES_MAX))
+            self.store.set_host_note(case["host"], text, now)
+            self.store.add_line(case_id, now, "taught", line)
+            return line
+
+    def set_notes(self, host, text, now):
+        """The user's own edit of a host's notes (the host is a configured name): replaced whole."""
+        if len(str(text).encode()) > HOST_NOTES_MAX:
+            raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
+        self.store.set_host_note(host, str(text), now)
+
+    # -- what the page and hk read ------------------------------------------------------------------------
+
+    @staticmethod
+    def brief(case):
+        why = (_verdict_of(case) or {}).get("why") or []
+        return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
+                "title": case["title"], "opened": case["opened"], "closed": case["closed"],
+                "decided": case["decided"], "quiet": case["decided"] == "quiet",
+                "needs_claude": bool(case.get("needs_claude")),
+                "why": str(why[0]) if isinstance(why, list) and why else "", "triage": case["triage"]}
+
+    def briefs(self, open_only=False, since=None):
+        return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
+
+    def detail(self, case_id, now, with_code=False):
+        """The case with its evidence, verdict, timeline and fix ({"label", "code"} while a code is valid; the code
+        only `with_code`, for the page). LookupError for no such case."""
+        case = self._case(case_id)
+        code = self.store.case_fix_code(case_id, now)
+        fix = None
+        if code is not None:
+            fix = {"label": code["label"], **({"code": code["code"]} if with_code else {})}
+        return {**case, **self.brief(case), "verdict": _verdict_of(case), "actions": _json_of(case.get("actions"), []),
+                "lines": self.store.lines(case_id), "fix": fix}
 
     # -- the triage queue -------------------------------------------------------------------------------
 

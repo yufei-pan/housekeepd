@@ -37,7 +37,7 @@ CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
 CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
 CREATE TABLE IF NOT EXISTS host_notes (host TEXT PRIMARY KEY, text TEXT, updated REAL);
-CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, changed REAL, PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL);
 """
 
@@ -48,6 +48,7 @@ ADDED_COLUMNS = {
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
     "cases": (("card", "TEXT"), ("actions", "TEXT")),
     "timeline": (("run_id", "INTEGER"),),
+    "items": (("changed", "REAL"),),
 }
 
 PUSH_FIELDS = frozenset(("kind", "title", "body", "priority", "status", "attempts", "next_try", "sent", "error"))
@@ -408,10 +409,10 @@ class Store:
         return rows[0] if rows else None
 
     def set_item(self, tool: str, host: str, key: str, state: str, text: str, now: float) -> None:
-        """Adds the item or changes its state and text; first_seen stays from the first time."""
-        self._write("INSERT INTO items (tool, host, key, state, first_seen, text) VALUES (?, ?, ?, ?, ?, ?) "
-                    "ON CONFLICT (tool, host, key) DO UPDATE SET state=excluded.state, text=excluded.text",
-                    (tool, host, key, state, now, text))
+        """Adds the item or changes its state and text; first_seen stays from the first time, `changed` is now."""
+        self._write("INSERT INTO items (tool, host, key, state, first_seen, text, changed) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (tool, host, key) DO UPDATE SET state=excluded.state, text=excluded.text, "
+                    "changed=excluded.changed", (tool, host, key, state, now, text, now))
 
     def delete_item(self, tool: str, host: str, key: str) -> bool:
         with self._lock, self._db:

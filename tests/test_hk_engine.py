@@ -33,11 +33,13 @@ class FakeNotifier:
 
     def __init__(self):
         self.calls = []
+        self.extras = []    # per call: {"click", "actions", "security", "case_id"}
         self.fates = {}
         self.withdrawn = []
 
     def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
         self.calls.append((kind, title, body, priority))
+        self.extras.append({"click": click, "actions": actions, "security": security, "case_id": case_id})
         return len(self.calls)
 
     def withdraw(self, push_id):
@@ -899,7 +901,12 @@ def test_status_shape_verdict_and_order(engine):
     feed(engine, "updates", "gpu1", ["warn [update] daily update failed at agent-runner (ops)"])
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
-    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links"} and s["generated"] == NOW + 1000
+    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases"}
+    assert s["generated"] == NOW + 1000
+    assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
+                                                                           (1, "rule", "frps.service failed")]
+    assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
+                                       "quiet", "needs_claude", "why", "triage"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
@@ -1525,3 +1532,140 @@ def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engin
     wait(engine)
     assert "listen:tcp/4444" in open_idents(engine)
     assert len(sec_cases(engine)) == 1 and kinds(engine) == ["security"]
+
+
+# -- Task 11: one-tap fixes, Expected by item, host notes -----------------------------------------------------
+
+def wait_for(check, timeout=5):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def fix_case(engine, fix=None):
+    """A pushed rule case on vps whose verdict proposes `fix`; returns (case id, its code)."""
+    from hkcore.triage import Verdict
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    [case] = engine.store.cases(limit=10)
+    fix = fix or {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    engine.cases.verdict(case["id"], Verdict(["frps is stuck"], fix=fix), None, engine.clock.t)
+    return case["id"], engine.store.case_fix_code(case["id"], engine.clock.t)["code"]
+
+
+def fix_lines(engine, cid):
+    return [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "fix"]
+
+
+def test_run_fix_runs_the_one_fix_once_and_pushes_the_result(engine):
+    cid, code = fix_case(engine)
+    assert engine.run_fix(code, engine.clock.t) == cid
+    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_lines(engine, cid) == ["fix offered: Run: unit-restart frps.service",
+                                      "fix started: Run: unit-restart frps.service",
+                                      "Run: unit-restart frps.service worked"]
+    assert [c[:3] for c in engine.runner.calls if c[0] == "unit-restart"] == [("unit-restart", "vps",
+                                                                               {"unit": "frps.service"})]
+    kind, title, body, priority = calls(engine)[-1]
+    assert (kind, title, priority) == ("fixresult", "vps: Run: unit-restart frps.service worked", 3)
+    assert engine.notifier.extras[-1]["click"] == PAGE + "#case/%d" % cid
+    with pytest.raises(PermissionError, match="already used or has expired"):
+        engine.run_fix(code, engine.clock.t)
+    with pytest.raises(LookupError):
+        engine.run_fix("forged-code", engine.clock.t)
+    assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 1
+
+
+def test_a_failed_fix_says_why(engine):
+    cid, code = fix_case(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, "no such unit\n",
+                                                          exit=1, reason="exit 1")
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_lines(engine, cid)[-1] == "Run: unit-restart frps.service failed: exit 1"
+    assert calls(engine)[-1][1] == "vps: Run: unit-restart frps.service failed: exit 1"
+    assert engine.store.lines(cid)[-1]["detail"] == "no such unit\n"
+
+
+def test_an_expired_fix_code_runs_nothing(engine):
+    from hkcore.cases import FIX_TTL_S
+    cid, code = fix_case(engine)
+    with pytest.raises(PermissionError):
+        engine.run_fix(code, engine.clock.t + FIX_TTL_S + 1)
+    assert not [c for c in engine.runner.calls if c[0] == "unit-restart"]
+
+
+def test_fix_code_survives_restart(tmp_path):
+    first = make_engine(tmp_path)
+    cid, code = fix_case(first)
+    first.close()
+    first.store.close()
+    again = make_engine(tmp_path)    # the same database
+    try:
+        again.clock.t = NOW + 600
+        assert again.run_fix(code, again.clock.t) == cid
+        assert wait_for(lambda: len(fix_lines(again, cid)) == 3)
+    finally:
+        again.close()
+        again.store.close()
+
+
+def test_fix_result_push_counts_toward_the_rate_limit(tmp_path):
+    from hkcore.notify import RATE_LIMITED, WINDOW_MAX, Notifier
+    sent = []
+    engine = make_engine(tmp_path)
+    notifier = Notifier(engine.store, engine.config, clock=engine.clock,
+                        send=lambda url, title, body, priority, click, actions=None: sent.append(title))
+    engine.notifier = engine.cases.notifier = notifier
+    try:
+        cid, code = fix_case(engine)
+        for i in range(WINDOW_MAX):
+            notifier.queue("fail", "other %d" % i, "x", 4)
+        notifier.pump(engine.clock.t)
+        assert len(sent) == WINDOW_MAX and sent[0] == "vps: frps.service failed"    # the window is full
+        engine.run_fix(code, engine.clock.t)
+        assert wait_for(lambda: any(p["kind"] == "fixresult" for p in engine.store.due_pushes(engine.clock.t + 1)))
+        notifier.pump(engine.clock.t + 1)
+        [fr] = [p for p in engine.store.due_pushes(engine.clock.t + 1) if p["kind"] == "fixresult"]
+        assert fr["error"] == RATE_LIMITED and not any("worked" in t for t in sent)
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):    # Task 8 carry
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the baseline: both known, amber
+    assert level_of(engine, "hub", "listen:tcp/9090") == "warn"
+    engine.expect("Security", "HUB", "listen:tcp/9090", engine.clock.t)
+    assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
+    assert level_of(engine, "hub", "listen:tcp/9090") is None and due(engine, "security", "hub")
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    assert level_of(engine, "hub", "listen:tcp/9090") is None and calls(engine) == []
+    [mine] = engine.notes()["expected"]["hub"]
+    assert (mine["tool"], mine["key"], mine["since"]) == ("security", "listen:tcp/9090", engine.clock.t - 60)
+    with pytest.raises(LookupError):
+        engine.expect("security", "hub", "listen:tcp/1", engine.clock.t)
+    assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
+    assert engine.notes()["expected"] == {}
+
+
+def test_expect_by_item_closes_an_open_security_case(engine):
+    case = new_listener_pushed(engine)
+    engine.expect("security", "hub", "listen:tcp/4444", engine.clock.t)
+    c = engine.store.case(case["id"])
+    assert c["close_reason"] == "expected" and kinds(engine) == ["security"]
+    assert "listen:tcp/4444" not in open_idents(engine)
+
+
+def test_host_notes_set_and_read(engine):
+    from hkcore.cases import TooLong
+    engine.set_notes("VPS", "sshd restarts at 04:00 are the update", engine.clock.t)
+    n = engine.notes()
+    assert n["notes"]["vps"] == "sshd restarts at 04:00 are the update" and set(n["notes"]) == {h.name for h in HOSTS}
+    with pytest.raises(LookupError):
+        engine.set_notes("nope", "x", engine.clock.t)
+    with pytest.raises(TooLong):
+        engine.set_notes("vps", "x" * 8193, engine.clock.t)

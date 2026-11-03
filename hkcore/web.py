@@ -18,7 +18,8 @@ connection closes, so its bytes are never taken for a next request.
 Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
 or `Sec-Fetch-Site`. So a page run of a tool that changes something must also carry the run code, a secret
 made once per daemon start that only `/api/status` hands out (to page callers only): a request can only have it by reading it from
-us. CLI-token runs (`hk`, root only) need no code."""
+us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
+housekeepd issued for exactly one proposed fix (cases.py): it runs that fix once, and nothing else."""
 import datetime
 import email.errors
 import hmac
@@ -39,6 +40,7 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from hkcore.cases import FIX_GONE, TooLong, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.toolspec import parse_duration
 
@@ -58,6 +60,9 @@ _STATIC = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|svg|png|ico)")
 _OUT = re.compile(r"/out/(\d+)/([^/]+)")
 _OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(svg|png|ico|jpg|webp)")    # images only: a tool's file is never a script
 _SURROGATE = re.compile("[\ud800-\udfff]")
+_FIX = re.compile(r"/api/fix/([^/]+)")
+_CASE = re.compile(r"/api/cases/(\d+)(?:/([^/]+))?")
+_NOTES = re.compile(r"/api/notes/([^/]+)")
 _LINE_DEFECTS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.FirstHeaderLineIsContinuationDefect,
                  email.errors.InvalidHeaderDefect)    # not the MIME-body ones a multipart Content-Type gives
 
@@ -362,6 +367,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/run":
             self._method(method, "POST")
             return self._run(who)
+        routed = self._case_routes(method, path, query, who)
+        if routed is not None:
+            return routed
         self._method(method, "GET")
         if path in ("/", "/index.html"):
             return self._file(srv.config.web_dir, "index.html")
@@ -373,6 +381,110 @@ class _Handler(BaseHTTPRequestHandler):
         if m and _OUT_NAME.fullmatch(unquote(m.group(2))):
             return self._file(Path(srv.config.out_dir) / m.group(1), unquote(m.group(2)))
         raise _Reply(404, "not found")
+
+    def _case_routes(self, method, path, query, who):
+        """The cases, the one-tap fix, host notes and Expected by item; None when `path` is none of them."""
+        srv, now = self.server, self.server.clock()
+        if m := _FIX.fullmatch(path):
+            self._method(method, "POST")
+            self._body()    # the ntfy app's `{}`: read so it is never taken for a next request
+            try:
+                cid = srv.engine.run_fix(unquote(m.group(1)), now)
+            except LookupError:
+                raise _Reply(404, "no such fix")
+            except PermissionError:
+                raise _Reply(410, FIX_GONE)
+            self._json(202, {"case": cid})
+            return True
+        if path == "/api/cases":
+            self._method(method, "GET")
+            q = parse_qs(query, keep_blank_values=True)
+            try:
+                open_only = parse_bool((q.get("open") or ["0"])[0] or "0")
+            except ValueError as e:
+                raise _Reply(400, "open: %s" % e)
+            since = (q.get("since") or [""])[0].strip()
+            self._json(200, {"cases": srv.engine.cases.briefs(open_only=open_only,
+                                                              since=self._when(since, "since") if since else None)})
+            return True
+        if m := _CASE.fullmatch(path):
+            cid, verb = int(m.group(1)), m.group(2)
+            if verb is None:
+                self._method(method, "GET")
+                try:
+                    self._json(200, srv.engine.cases.detail(cid, now, with_code=who == "page"))
+                except LookupError as e:
+                    raise _Reply(404, str(e))
+                return True
+            self._method(method, "POST")
+            self._body()
+            self._json(200, self._case_tap(cid, unquote(verb), now))
+            return True
+        if path == "/api/notes":
+            self._method(method, "GET")
+            self._json(200, srv.engine.notes())
+            return True
+        if m := _NOTES.fullmatch(path):
+            self._method(method, "POST")
+            req = self._read_json()
+            text = req.get("text") if isinstance(req, dict) else None
+            if not isinstance(text, str):
+                raise _Reply(400, "text: required text")
+            try:
+                srv.engine.set_notes(unquote(m.group(1)), text, now)
+            except LookupError as e:
+                raise _Reply(404, str(e))
+            except TooLong as e:
+                raise _Reply(413, str(e))
+            self._json(200, {"ok": True})
+            return True
+        if path == "/api/expected":
+            self._method(method, "POST")
+            self._json(200, self._expected(self._read_json(), now))
+            return True
+        return None
+
+    def _case_tap(self, cid, verb, now):
+        """dismiss, noise or should-push (and their synonyms), or expected, on case `cid`."""
+        engine = self.server.engine
+        word = verb.strip().lower()
+        if word not in ("dismiss", "expected", "expect") and teach_verb(verb) is None:
+            raise _Reply(400, "unknown action %r: use dismiss, noise, should-push or expected" % verb[:40])
+        if engine.cases.store.case(cid) is None:
+            raise _Reply(404, "no case %d" % cid)
+        try:
+            if word == "dismiss":
+                engine.cases.dismiss(cid, now)
+                return {"ok": True}
+            if word in ("expected", "expect"):
+                engine.mark_expected(cid, now)
+                return {"ok": True}
+            return {"ok": True, "note": engine.cases.teach(cid, verb, now)}
+        except (LookupError, ValueError) as e:    # the case exists: what is left is the reason it cannot
+            raise _Reply(400, str(e))
+
+    def _expected(self, req, now):
+        """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false)."""
+        if not isinstance(req, dict):
+            raise _Reply(400, "expected a JSON object")
+        fields = {}
+        for name in ("host", "tool", "key"):
+            value = req.get(name)
+            if not isinstance(value, str) or not value.strip():
+                raise _Reply(400, "%s: required text" % name)
+            fields[name] = value
+        try:
+            want = parse_bool(req.get("expected", True))
+        except ValueError as e:
+            raise _Reply(400, "expected: %s" % e)
+        engine = self.server.engine
+        if not want:
+            return {"ok": True, "changed": engine.unexpect(fields["tool"], fields["host"], fields["key"])}
+        try:
+            engine.expect(fields["tool"], fields["host"], fields["key"], now)
+        except LookupError as e:
+            raise _Reply(404, str(e))
+        return {"ok": True, "changed": True}
 
     def _status(self, who):
         """The engine's status; a page caller also gets the run code. A CLI caller never does: `hk status

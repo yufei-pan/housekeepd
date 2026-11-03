@@ -183,6 +183,17 @@ def _devices(value):
     return tuple(found)
 
 
+FIX_BUTTONS = {"http": "http", "post": "http", "run": "http", "view": "view", "open": "view", "case": "view"}
+
+
+def _fix_buttons(value):
+    """`http` (the button runs the fix) or `view` (it opens the case); a few synonyms, any case."""
+    word = str(value).strip().lower()
+    if word not in FIX_BUTTONS:
+        raise ValueError('expected "http" or "view", got %r' % (value,))
+    return FIX_BUTTONS[word]
+
+
 @dataclass
 class Config:
     user_login: str = ""
@@ -193,6 +204,7 @@ class Config:
     llm_url: str = "http://gpu1:8888/v1"    # llm's OpenAI-compatible API (triage)
     llm_key: str = ""    # empty means triage off: every case pushes by the rules
     llm_model: str = ""    # empty means the first id llm's /models lists
+    fix_buttons: str = "http"    # a push's fix button: "http" runs it on the tap, "view" opens the case instead
     digest_at: datetime.time = datetime.time(8, 0)
     timezone: str = "UTC"
     events_listen: object = ("127.0.0.1", 8446)    # tuple[str, int] | None
@@ -252,6 +264,7 @@ def load_config(path=None):
     # a key copied with its trailing newline would make every request fail as unreachable
     get("llm_key", text, lambda v: setattr(c, "llm_key", v.strip()))
     c.llm_url = c.llm_url or Config.llm_url
+    get("fix_buttons", _fix_buttons, lambda v: setattr(c, "fix_buttons", v))
     get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
     get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))

@@ -237,3 +237,19 @@ def test_secrets_are_the_key_the_topic_and_the_tokens():
     c = Config(llm_key="gk-1234567", ntfy_url="https://ntfy.sh/firewatcher-abc123", tokens={"a": "t-1", "b": "t-2"})
     assert c.secrets() == ("gk-1234567", "t-1", "t-2")    # not the topic: the push's reader has it
     assert Config().secrets() == ()
+
+
+@pytest.mark.parametrize("value, want", [("http", "http"), (" HTTP ", "http"), ("post", "http"), ("view", "view"),
+                                         ("Open", "view")])
+def test_fix_buttons_default_and_tolerant(tmp_path, value, want):    # T11
+    assert load_config(tmp_path / "none.toml").fix_buttons == "http"
+    f = tmp_path / "hk.toml"
+    f.write_text('fix_buttons = "%s"\n' % value)
+    assert load_config(f).fix_buttons == want
+
+
+def test_bad_fix_buttons_names_file_and_key(tmp_path):
+    f = tmp_path / "hk.toml"
+    f.write_text('fix_buttons = "sms"\n')
+    with pytest.raises(ValueError, match=r"hk.toml: fix_buttons: expected \"http\" or \"view\""):
+        load_config(f)
