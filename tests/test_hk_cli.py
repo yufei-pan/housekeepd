@@ -600,6 +600,11 @@ def test_hk_tell_400_exits_2_with_reason(srv, book):
         assert code == 2 and out == "" and why in err and err.startswith("hk: "), argv
     code, out, err = run_hk(["tell", "-"], srv, input="é" * 2049)
     assert (code, out, err) == (2, "", "hk: a note is at most 4 KB (this one is 4098 bytes)\n")
+    for size in (100 << 10, 2 << 20):    # over the 64 KiB body cap and over 1 MiB: still the note's own limit
+        code, out, err = run_hk(["tell", "-"], srv, input="z" * size)
+        assert (code, out, err) == (2, "", "hk: a note is at most 4 KB (this one is %d bytes)\n" % size)
+    code, out, err = run_hk(["tell", "-"], srv, input="  " + "z" * 4096 + "\n\n")    # stripped, as the server does
+    assert code == 0, err
     before = len(book.cases(limit=100))
     for argv, inp in ((["tell"], None), (["tell", "-"], "  \n"), (["tell", "--urgent=maybe", "x"], None),
                       (["tell", "--bogus", "x"], None)):
@@ -684,7 +689,10 @@ def test_hk_notes_append_from_stdin(srv):
     code, out, err = run_hk(["notes", "hub", "--set", "a", "--append", "b"], srv)
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk notes")
     code, out, err = run_hk(["notes", "hub", "--set", "x" * 9000], srv)
-    assert code == 2 and "8192" in err
+    assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
+    code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="y" * (2 << 20))    # 2 MiB on stdin
+    assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
+    assert not any(c[0] == "set_notes" and len(c[2]) > 8192 for c in srv.engine.calls)    # refused before sending
 
 
 def test_hk_help_lists_the_case_commands(srv):
@@ -697,3 +705,51 @@ def test_hk_help_lists_the_case_commands(srv):
         assert text in out, text
     assert run_hk(["notes", "-h"], srv)[0] == 0 and run_hk(["cases", "-h"], srv)[0] == 0
     assert srv.engine.calls == []    # help asks nothing of the daemon
+
+
+def test_hk_case_taps(srv, book):
+    from hkcore.cases import CaseBook
+    cid = _rule_case(book)
+    code, out, err = run_hk(["case", str(cid), "dismiss"], srv)    # a finding's case: the server's reason, exit 2
+    assert code == 2 and out == "" and "cannot be dismissed" in err and "Usage" not in err
+    look = _rule_case(book, source="look", kind="look", title="nginx restarts every hour", ident="attention:x")
+    code, out, err = run_hk(["case", "#%d" % look, "DISMISS"], srv)
+    assert (code, out, err) == (0, "case %d: dismissed\n" % look, "")
+    assert book.case(look)["close_reason"] == "dismissed"
+    hog = _rule_case(book, kind="hog", title="python eats 95% CPU")
+    code, out, err = run_hk(["case", "should", "have", "pushed", str(hog)], srv)    # the verb first, several words
+    assert code == 0 and err == "" and out.startswith("case %d: added to the host's notes: should have pushed: " % hog)
+    code, out, _ = run_hk(["cases", str(hog), "quiet", "--json"], srv)
+    assert code == 0 and json.loads(out)["note"].startswith("noise: ")
+    code, out, err = run_hk(["case", str(cid), "noise"], srv)    # a rule case cannot be taught: the server's reason
+    assert code == 2 and out == "" and err.startswith("hk: ") and "Usage" not in err
+    srv.engine.expectable.add(hog)
+    assert run_hk(["case", str(hog), "Expect"], srv)[:2] == (0, "case %d: marked expected\n" % hog)
+    code, _, err = run_hk(["case", str(cid), "expected"], srv)
+    assert code == 2 and "no baseline item" in err
+    code, _, err = run_hk(["case", "99999", "dismiss"], srv)
+    assert code == 2 and "no case" in err
+    before = len(srv.engine.calls)
+    for argv in (["case", str(cid), "explode"], ["case", "1", "2"], ["case", "dismiss", "now"]):
+        code, out, err = run_hk(argv, srv)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk case"), argv
+    assert len(srv.engine.calls) == before    # nothing was sent
+    assert isinstance(srv.engine.cases, CaseBook)
+
+
+def test_hk_expected_and_undo(srv):
+    srv.engine.items.add(("security", "hub", "0.0.0.0:9090/tcp"))
+    code, out, err = run_hk(["expected", "hub", "security", "0.0.0.0:9090/tcp"], srv)
+    assert (code, out, err) == (0, "hub security 0.0.0.0:9090/tcp: expected\n", "")
+    assert ("security", "hub", "0.0.0.0:9090/tcp") in srv.engine.expected
+    code, out, _ = run_hk(["expect", "hub", "security", "0.0.0.0:9090/tcp", "--UNDO", "--json"], srv)
+    assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
+    code, out, _ = run_hk(["expected", "--undo", "hub", "security", "0.0.0.0:9090/tcp"], srv)
+    assert code == 0 and "nothing to undo" in out
+    code, out, err = run_hk(["expected", "hub", "security", "203.0.113.4:1/tcp"], srv)
+    assert code == 2 and out == "" and "no baseline item" in err
+    code, out, err = run_hk(["expected", "hub", "security"], srv)
+    assert code == 2 and err.splitlines()[-1].startswith("Usage: hk expected")
+    assert run_hk(["expected", "-h"], srv)[0] == 0
+    code, out, _ = run_hk(["--help"], srv)
+    assert all(w in out for w in ("dismiss", "should-push", "hk expected HOST TOOL KEY [--undo]"))

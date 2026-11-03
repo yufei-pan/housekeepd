@@ -165,6 +165,8 @@ class FakeEngine:
         self.hosts = []    # config.Host list, for code that reads engine.hosts
         self.cases = None    # a CaseBook, for code that reads engine.cases
         self.metric_names_result = {}    # host -> [metric]
+        self.expectable = set()    # case ids mark_expected takes
+        self.items, self.expected = set(), set()    # (tool, host, key) baseline items, and the ones marked expected
         self.notes_result = {"notes": {}, "expected": {}}    # what notes() answers; set_notes() replaces a host's text
         self._run_ids = itertools.count(1)
         self._lock = threading.Lock()
@@ -210,6 +212,23 @@ class FakeEngine:
         if len(text.encode()) > HOST_NOTES_MAX:
             raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
         self.notes_result["notes"][name] = text
+
+    def mark_expected(self, case_id, now):
+        self._call("mark_expected", case_id)
+        if case_id not in self.expectable:
+            raise LookupError("case %d has no baseline item to mark expected" % case_id)
+
+    def expect(self, tool, host, key, now):
+        self._call("expect", tool, host, key)
+        if (tool, host, key) not in self.items:
+            raise LookupError("no baseline item %s on %s: %s" % (tool, host, key))
+        self.expected.add((tool, host, key))
+
+    def unexpect(self, tool, host, key):
+        self._call("unexpect", tool, host, key)
+        gone = (tool, host, key) in self.expected
+        self.expected.discard((tool, host, key))
+        return gone
 
     def on_event(self, client, payload, now):
         self._call("on_event", client, payload, now)
