@@ -1,4 +1,5 @@
 """bin/hk and hkcore.cli: `bin/hk` runs as a subprocess against make_servers + FakeEngine on a temp socket."""
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -554,7 +555,8 @@ def book(srv):
     from hkcore.store import Store
     store = Store(srv.base / "cases.sqlite")
     try:
-        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))
+        config = dataclasses.replace(srv.config, llm_key="gk-test-key-1")    # llm on; the off case builds its own
+        srv.engine.cases = CaseBook(store, config, load_hosts(HK / "hosts.toml"))
         yield store
     finally:
         store.close()
@@ -584,6 +586,25 @@ def test_hk_tell_posts_and_prints_when(srv, book):
     assert book.case(int(out.split()[1].rstrip(":")))["evidence"] == "-5 degrees in the rack"
     code, out, _ = run_hk(["tell", "later", "--json"], srv)
     assert code == 0 and set(json.loads(out)) == {"case", "when"}
+
+
+def test_hk_tell_says_what_happens_with_llm_off(srv):    # final review
+    from hkcore.cases import CaseBook
+    from hkcore.config import load_hosts
+    from hkcore.store import Store
+    store = Store(srv.base / "cases.sqlite")
+    try:
+        assert not srv.config.llm_key
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))
+        for flag in ("--urgent", "--security"):
+            code, out, _ = run_hk(["tell", flag, "smbd", "is", "down"], srv)
+            assert code == 0 and re.fullmatch(r"case \d+: pushes in 3 min without a why \(llm off\)\n", out), out
+        code, out, _ = run_hk(["tell", "look", "at", "it", "later"], srv)
+        assert code == 0 and re.fullmatch(r"case \d+: waits for Claude Code \(llm off\)\n", out), out
+        code, out, _ = run_hk(["tell", "--urgent", "x", "--json"], srv)
+        assert json.loads(out)["llm"] == "off"
+    finally:
+        store.close()
 
 
 def test_hk_tell_reads_stdin_dash(srv, book):
@@ -710,7 +731,7 @@ def test_hk_help_lists_the_case_commands(srv):
     code, out, err = run_hk(["tell", "--help"], srv)
     assert code == 0 and err == ""
     for text in ("Usage: hk tell", "--urgent", "--security", "--after", "today", "tomorrow", "YYYY-MM-DD", "--host",
-                 "--from", "stdin", "4 KB", "triaged now", "waits for the daily look", "Exit:"):
+                 "--from", "stdin", "4 KB", "triaged now", "waits for the daily look", "llm off", "Exit:"):
         assert text in out, text
     assert run_hk(["notes", "-h"], srv)[0] == 0 and run_hk(["cases", "-h"], srv)[0] == 0
     assert srv.engine.calls == []    # help asks nothing of the daemon

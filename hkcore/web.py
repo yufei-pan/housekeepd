@@ -485,6 +485,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(400, str(e))
         case = cases.store.case(cid)
         answer = {"case": cid, "when": "now" if case["urgent"] else "the daily look on or after %s" % case["after"]}
+        if not cases.llm_on:    # nothing triages it: the CLI says what happens instead
+            answer["llm"] = "off"
         if case["urgent"] and after is not None:
             answer["note"] = "--after ignored for an urgent note"
         return answer

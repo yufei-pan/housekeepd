@@ -667,13 +667,17 @@ TEXT            The note: the remaining words, joined by spaces. `-` alone reads
 --security      A security matter: looked at now and always pushed (implies --urgent).
 --host H        The host the note is about (name, address or alias; default hub).
 --from NAME     Who is telling: an agent, project or session name, shown on the case (also --sender).
---json          Print housekeepd's answer as JSON ({"case", "when", "note"?}).
+--json          Print housekeepd's answer as JSON ({"case", "when", "llm"?, "note"?};
+                "llm": "off" says no llm key is set, so nothing triages the note).
 
 Options may come before or after the words, in any case; --urgent=no and the like are read as booleans.
 
 Prints one line:
   case <id>: triaged now
   case <id>: waits for the daily look on or after YYYY-MM-DD
+and with llm off (no llm_key):
+  case <id>: pushes in 3 min without a why (llm off)        (urgent or security)
+  case <id>: waits for Claude Code (llm off)                (deferred)
 and on a second line any note from housekeepd (--after ignored for an urgent note).
 `hk case <id>` shows the case and llm's answer later; `hk cases --open` lists what is still open.
 
@@ -885,7 +889,11 @@ def cmd_tell(client, argv):
         say(json.dumps(answer) + "\n")
         return 0
     when = str(answer.get("when") or "")
-    line = "case %s: %s" % (answer.get("case"), "triaged now" if when == "now" else "waits for " + when)
+    if answer.get("llm") == "off":    # no triage: an urgent note pushes untriaged, a deferred one waits for Claude Code
+        what = "pushes in 3 min without a why (llm off)" if when == "now" else "waits for Claude Code (llm off)"
+    else:
+        what = "triaged now" if when == "now" else "waits for " + when
+    line = "case %s: %s" % (answer.get("case"), what)
     say(term.safe(line) + "\n" + (term.safe(answer["note"]) + "\n" if answer.get("note") else ""))
     return 0
 
