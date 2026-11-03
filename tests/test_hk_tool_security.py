@@ -391,7 +391,7 @@ def test_unexpected_listener_is_a_security_finding_with_its_command_line(monkeyp
     from hkcore import blocks
     assert "```status security known=warn" in out
     [f] = blocks.parse(out).findings
-    assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079:python3", "security", "warn")
+    assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079:python3+http.server", "security", "warn")
     assert f.text == "python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list (python3 -m http.server 11079)"
     assert out.splitlines()[0].endswith("{{warn:1 not expected}}")
 
@@ -461,3 +461,70 @@ def test_an_expected_key_covers_only_its_program(monkeypatch):    # P10 with the
     assert [f.key for f in blocks.parse(out).findings] == ["listen:tcp/7777:nc"]
     rc, out = go_with("hub", ss(tcp("0.0.0.0:7777", u("srv"))), ["expected=listen:tcp/7777"])    # an old key covers nothing
     assert [f.key for f in blocks.parse(out).findings] == ["listen:tcp/7777:srv"]
+
+
+# -- 2026-11-03 round 2: an interpreter's key takes its script or module ----------------------------------------
+
+@pytest.mark.parametrize("comm,argv,script", [
+    ("python3", ["/usr/bin/python3", "-m", "http.server", "11079", "--bind", "0.0.0.0"], "http.server"),
+    ("python3", ["python3", "-u", "-mhttp.server"], "http.server"),
+    ("python3", ["python3", "/tmp/evil.py", "47123"], "evil.py"),
+    ("python3.11", ["python3.11", "-W", "ignore", "-X", "dev", "./srv/app.py"], "app.py"),
+    ("python3", ["python3", "-c", "import socket; ..."], "inline"),
+    ("python3", ["python3"], ""),
+    ("node", ["node", "--require", "dotenv/config", "/srv/app/server.js"], "server.js"),
+    ("node", ["node", "-e", "require('net').createServer().listen(1)"], "inline"),
+    ("node", ["node", "--eval", "x"], "inline"),
+    ("perl", ["perl", "-e", "use IO::Socket"], "inline"),
+    ("perl", ["perl", "-w", "/usr/local/bin/listen.pl"], "listen.pl"),
+    ("ruby", ["ruby", "-e", "x"], "inline"),
+    ("ruby", ["ruby", "app.rb"], "app.rb"),
+    ("php", ["php", "-S", "0.0.0.0:8080"], "0.0.0.0:8080"),
+    ("php8.2", ["php8.2", "artisan", "serve"], "artisan"),
+    ("bash", ["bash", "-c", "nc -lk 1 -e /bin/sh"], "inline"),
+    ("bash", ["/bin/bash", "-lc", "x"], "inline"),
+    ("sh", ["sh", "-e", "/opt/run.sh"], "run.sh"),    # -e is errexit in a shell, not code
+    ("dash", ["dash", "/opt/x.sh"], "x.sh"),
+    ("zsh", ["zsh", "--", "/opt/y"], "y"),
+    ("bash", ["bash"], ""),
+    ("java", ["java", "-cp", "/opt/lib", "-jar", "/opt/app/server.jar"], "server.jar"),
+    ("docker-proxy", ["/usr/bin/docker-proxy", "-proto", "tcp"], ""),
+    ("python3", None, ""),
+])
+def test_script_of_each_interpreter_form(comm, argv, script):
+    assert mod.script_of(comm, argv) == script
+
+
+def test_the_interpreter_key_and_its_fallback():
+    text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'))
+    argv = {42: ["/usr/bin/python3", "-m", "http.server", "11079"]}
+    [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline=argv.get)
+    assert f.key == "listen:tcp/11079:python3+http.server"
+    [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline={42: ["python3", "/tmp/evil.py"]}.get)
+    assert f.key == "listen:tcp/11079:python3+evil.py"
+    [f] = mod.judge(mod.parse_ss(text), [], "h", "")    # command line unreadable: the plain program
+    assert f.key == "listen:tcp/11079:python3"
+    [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline={42: ["python3", "/tmp/a b:c].py"]}.get)
+    assert f.key == "listen:tcp/11079:python3+a_b_c_.py"
+
+
+def test_a_list_entry_by_process_covers_every_script_and_by_key_part_only_its_own():
+    text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'))
+    http, evil = {42: ["python3", "-m", "http.server"]}.get, {42: ["python3", "evil.py"]}.get
+    assert mod.judge(mod.parse_ss(text), expect("tcp 11079 python3"), "h", "", cmdline=evil) == []
+    assert mod.judge(mod.parse_ss(text), expect("tcp 11079 python3+http.server"), "h", "", cmdline=http) == []
+    [f] = mod.judge(mod.parse_ss(text), expect("tcp 11079 python3+http.server"), "h", "", cmdline=evil)
+    assert f.key == "listen:tcp/11079:python3+evil.py"
+
+
+def test_one_command_line_read_per_process_a_run(monkeypatch):
+    monkeypatch.setenv("HK_HOST", "hub")
+    reads = []
+
+    def read(pid):
+        reads.append(pid)
+        return ["python3", "-m", "http.server"]
+    text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'), tcp("[::]:11079", 'users:(("python3",pid=42,fd=3))'))
+    out = io.StringIO()
+    mod.main(["--detail"], run=fake_run(text), expected_dir=TOOL / "expected", out=out, read_cmdline=read)
+    assert reads == [42] and "warn [listen:tcp/11079:python3+http.server]" in out.getvalue()

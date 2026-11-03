@@ -8,12 +8,13 @@ list or it is a warn. Firewalls are ignored on purpose. The readers and the judg
 `ss -Hltnup` fixtures; process names are untrusted (they appear in the warn text and the detail log only).
 
 The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>` (the socket
-unit, or the first process's name): housekeepd pushes a new one once and keeps a known one amber, so a different
+unit, or the first process's name, plus `+<script>` for an interpreter: python3+http.server): housekeepd pushes a new one once and keeps a known one amber, so a different
 program on a known port is new. Each names its first process's command line, masked (hktool.mask_cmdline). The `expected`
 parameter holds the keys housekeepd's Expected taps cover (the engine fills it on every run): they print no
 finding and count as expected on the card, like a line of the list."""
 from collections import namedtuple
 import ipaddress
+import os
 from pathlib import Path
 import re
 import sys
@@ -24,7 +25,7 @@ from hktool import Report, color, run_cmd
 Finding = namedtuple("Finding", "level key text")
 Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
 Entry = namedtuple("Entry", "proto port process comment")    # port: int or "*"; process: "-" = any
-Match = namedtuple("Match", "sock unit entry")
+Match = namedtuple("Match", "sock unit entry prog")    # prog: the key's program part (program())
 
 LOOPBACK_IFACES = {"lo"}
 TAILNET_IFACES = {"tailscale0"}
@@ -34,6 +35,11 @@ CMDLINE_MAX = 100
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
 KEY_ODD = re.compile(r"[^\w.@+-]")
+# Interpreters, whose name alone says little: the key takes their script or module too (script_of). The engine's
+# carry-over (hkcore/engine.py, _listen_who) reads old texts with the same rules.
+INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
+SHELLS = {"bash", "sh", "dash", "zsh"}
+VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script
 
 
 # -- readers ---------------------------------------------------------------------------------------------
@@ -135,16 +141,59 @@ def load_expected(path):
 
 # -- judge -----------------------------------------------------------------------------------------------
 
-def entry_matches(entry, sock, unit=""):
+def entry_matches(entry, sock, unit="", prog=""):
+    """A process name covers every script of it (python3); the key's program part names one (python3+http.server)."""
     if entry.proto != sock.proto or entry.port not in ("*", sock.port):
         return False
-    if entry.process == "-":
+    if entry.process == "-" or (prog and entry.process == prog):
         return True
     return any(n == entry.process or n.startswith(entry.process + " ") for n in sock.names + ([unit] if unit else []))
 
 
-def classify(socks, expected, sockets_text=""):
-    """[Match] for every distinct socket beyond loopback and the tailnet; entry is None when it is not expected."""
+def script_of(comm, argv):
+    """An interpreter's script or module from its argv: the module after -m, `inline` for -c (and -e, --eval
+    outside the shells), else the first argument that is no flag, by basename. "" when `comm` is no interpreter
+    or there is none (an interactive shell)."""
+    if not argv or not INTERPRETER.match(comm):
+        return ""
+    shell = comm in SHELLS
+    args = [str(a) for a in argv[1:]]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-m":
+            return args[i + 1] if i + 1 < len(args) else ""
+        if a.startswith("-m") and not shell and not a.startswith("--"):
+            return a[2:]
+        if a == "-c" or (shell and a.startswith("-") and not a.startswith("--") and "c" in a[1:]) or \
+                (not shell and a in ("-e", "--eval")):
+            return "inline"
+        if a == "--":
+            return os.path.basename(args[i + 1]) if i + 1 < len(args) else ""
+        if a.startswith("-"):
+            i += 2 if a in VALUE_FLAGS else 1
+            continue
+        return os.path.basename(a.rstrip("/")) or a
+    return ""
+
+
+def program(sock, unit, cmdline=lambda pid: None):
+    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), else its first
+    process's name (docker-proxy, kernel), and for an interpreter `+` its script or module (python3+http.server;
+    plain python3 when its command line can't be read). Each part is cleaned, and anything but letters, digits and
+    ._@+- becomes _, so the key has no spaces, colons or brackets (a finding key turns ] into ), which Expected
+    would then miss)."""
+    if unit:
+        return KEY_ODD.sub("_", clean_name(unit))
+    comm = sock.names[0]
+    script = script_of(comm, cmdline(sock.pids[0])) if sock.pids else ""
+    who = KEY_ODD.sub("_", clean_name(comm))
+    return who + "+" + KEY_ODD.sub("_", clean_name(script)) if script else who
+
+
+def classify(socks, expected, sockets_text="", cmdline=lambda pid: None):
+    """[Match] for every distinct socket beyond loopback and the tailnet; entry is None when it is not expected.
+    `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key)."""
     units = parse_socket_units(sockets_text or "")
     merged = {}    # one socket per (proto, address, port), the users of all its lines together
     for s in socks:
@@ -160,20 +209,14 @@ def classify(socks, expected, sockets_text=""):
     matches = []
     for s in merged.values():
         unit = socket_unit(s, units) if s.names == ["systemd"] else ""
-        entry = next((e for e in expected or [] if entry_matches(e, s, unit)), None)
-        matches.append(Match(s, unit, entry))
+        prog = program(s, unit, cmdline)
+        entry = next((e for e in expected or [] if entry_matches(e, s, unit, prog)), None)
+        matches.append(Match(s, unit, entry, prog))
     return matches
 
 
 def addr_text(sock):
     return sock.addr + ("%" + sock.iface if sock.iface else "")
-
-
-def program(m):
-    """What holds the socket, as a key part: its socket unit when systemd holds it (cockpit.socket), else its first
-    process's name (python3, docker-proxy, kernel). Cleaned, and anything but letters, digits and ._@+- becomes _,
-    so the key has no spaces, colons or brackets (a finding key turns ] into ), which Expected would then miss)."""
-    return KEY_ODD.sub("_", clean_name(m.unit or m.sock.names[0]))
 
 
 def listen_key(proto, port, prog):
@@ -182,7 +225,7 @@ def listen_key(proto, port, prog):
 
 
 def match_key(m):
-    return listen_key(m.sock.proto, m.sock.port, program(m))
+    return listen_key(m.sock.proto, m.sock.port, m.prog)
 
 
 def unexpected(m, tapped):
@@ -195,9 +238,9 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
     `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None."""
     findings = []
     groups = {}
-    for m in classify(socks, expected, sockets):
+    for m in classify(socks, expected, sockets, cmdline):
         if unexpected(m, tapped):
-            groups.setdefault((m.sock.proto, m.sock.port, program(m)), []).append(m)
+            groups.setdefault((m.sock.proto, m.sock.port, m.prog), []).append(m)
     for (proto, port, prog), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])):
         names = []
         for m in ms:
@@ -266,11 +309,18 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     _, sockets_text, _ = run(["systemctl", "list-sockets", "--all", "--no-legend", "--plain"], 10)
     expected = load_expected(Path(expected_dir or Path(__file__).resolve().parent / "expected") / (name + ".txt"))
     socks = parse_ss(ss_text)
-    matches = classify(socks, expected, sockets_text)
+    argvs = {}
+
+    def cmdline(pid):    # read once a run, so the card and the warns key a process alike
+        if pid not in argvs:
+            argvs[pid] = read_cmdline(pid)
+        return argvs[pid]
+
+    matches = classify(socks, expected, sockets_text, cmdline)
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
-    for f in judge(socks, expected, name, sockets_text, tapped, read_cmdline):
+    for f in judge(socks, expected, name, sockets_text, tapped, cmdline):
         if f.key.startswith("listen:"):
             report.status(f.level, f.text, f.key, kind="security", known="warn")
         else:

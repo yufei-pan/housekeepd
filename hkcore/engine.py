@@ -39,11 +39,61 @@ GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting (P11)
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run (P10)
-# Item key prefixes whose keys gained a `:<who>` tail, each with the pattern that finds the who in an old item's
-# text: security's `listen:tcp/9090` became `listen:tcp/9090:cockpit.socket` (2026-11-03); its old texts start
-# `<who>[, <who>...] listens on`. An old item carries over only to the same who (carry_who).
-REKEYED = {"listen:": re.compile(r"(.+?)(?:, | listens on )")}
+# An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
+_LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
+_LISTEN_CMD = re.compile(r"not on the expected list \((.*)\)$")
 WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
+# The same rules as script_of in tools/security/run (a tool script, not importable from here).
+_INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
+_SHELLS = {"bash", "sh", "dash", "zsh"}
+_VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}
+
+
+def _script_of(comm, args):
+    """An interpreter's script or module from the words after it (the security tool's script_of), or ""."""
+    if not _INTERPRETER.match(comm):
+        return ""
+    shell = comm in _SHELLS
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-m":
+            return args[i + 1] if i + 1 < len(args) else ""
+        if a.startswith("-m") and not shell and not a.startswith("--"):
+            return a[2:]
+        if a == "-c" or (shell and a.startswith("-") and not a.startswith("--") and "c" in a[1:]) or \
+                (not shell and a in ("-e", "--eval")):
+            return "inline"
+        if a == "--":
+            return os.path.basename(args[i + 1]) if i + 1 < len(args) else ""
+        if a.startswith("-"):
+            i += 2 if a in _VALUE_FLAGS else 1
+            continue
+        return os.path.basename(a.rstrip("/")) or a
+    return ""
+
+
+def _key_part(text):
+    """As the security tool's clean_name then KEY_ODD: at most 40 characters, odd ones as _."""
+    text = " ".join(text.split())
+    return WHO_ODD.sub("_", text if len(text) <= 40 else text[:39] + "…")
+
+
+def _listen_who(text):
+    """The program part an old listener item's text names (python3+http.server, cockpit.socket), or None."""
+    m = _LISTEN_WHO.match(text or "")
+    if m is None:
+        return None
+    who, cmd = m.group(1), _LISTEN_CMD.search(text)
+    words = cmd.group(1).split() if cmd else []
+    script = _script_of(who, words[1:]) if words else ""
+    return _key_part(who) + ("+" + _key_part(script) if script else "")
+
+
+# Item key prefixes whose keys gained a `:<who>` tail, each with the reader of the who in an old item's text:
+# security's `listen:tcp/9090` became `listen:tcp/9090:cockpit.socket` (2026-11-03), with an interpreter's script
+# (`listen:tcp/11079:python3+http.server`). An old item carries over only to the same who (carry_who).
+REKEYED = {"listen:": _listen_who}
 
 
 def old_key(key):
@@ -57,10 +107,10 @@ def old_key(key):
 
 def carry_who(new_key, old_text):
     """The old item, whose text is `old_text`, names the same who as `new_key`'s tail: only then it carries over."""
-    for prefix, who in REKEYED.items():
+    for prefix, who_of in REKEYED.items():
         if new_key.startswith(prefix):
-            m = who.match(old_text or "")
-            return m is not None and WHO_ODD.sub("_", m.group(1)) == new_key[len(prefix):].partition(":")[2]
+            who = who_of(old_text)
+            return who is not None and who == new_key[len(prefix):].partition(":")[2]
     return False
 
 
