@@ -46,7 +46,7 @@ def new_marker():
 
 # -- replies --------------------------------------------------------------------------------------------------
 
-_THINK = re.compile(r"\s*(?:<think>)?.*?</think>", re.S | re.I)    # a leading think block, or its tail
+_THINK = re.compile(r"\s*<think>.*?</think>", re.S | re.I)    # a think block the reply starts with
 _FENCE = re.compile(r"^[ \t]*```[\w+-]*[ \t]*$", re.M)    # a JSON string never holds a raw newline, so never one
 
 
@@ -67,9 +67,9 @@ def _one_object(text):
 
 def parse_reply(text):
     """The reply's one JSON object, or None. Code fence lines are removed; what is left must be exactly one JSON
-    object (P14: prose around it, a second object or an array is no answer). Only when it is not is one leading
-    think block (`<think>…</think>`, or just `…</think>`) removed and the rest read again, so think tags inside
-    the JSON's own strings are never touched."""
+    object (P14: prose around it, a second object or an array is no answer). Only when it is not is a
+    `<think>…</think>` block the reply starts with removed and the rest read again, so think tags inside the
+    JSON's own strings are never touched. A reply that starts mid-thought (a bare `…</think>`) is no answer."""
     if not isinstance(text, str):
         return None
     obj = _one_object(text)
@@ -193,7 +193,7 @@ def _check_fix(fix, case, tools, hosts, today):
 # and the page still run them, on the user's own word.
 HOST_STOPPING_UNITS = frozenset((
     "poweroff", "reboot", "halt", "kexec", "shutdown", "ctrl-alt-del", "soft-reboot", "rescue", "emergency",
-    "final", "exit", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
+    "final", "exit", "umount", "sleep", "suspend", "hibernate", "hybrid-sleep", "suspend-then-hibernate",
     "systemd-poweroff", "systemd-reboot", "systemd-halt", "systemd-kexec", "systemd-soft-reboot", "systemd-exit",
     "systemd-suspend", "systemd-hibernate", "systemd-hybrid-sleep", "systemd-suspend-then-hibernate"))
 _UNIT_SUFFIX = re.compile(r"\.(?:service|socket|timer|mount|automount|target|path|slice|scope|swap|device)$", re.I)
