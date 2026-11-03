@@ -493,7 +493,8 @@ CASE_KINDS = ("rule", "security", "hog", "capture", "note", "fixresult", "resolv
 def test_every_push_kind_has_a_priority():
     for kind in CASE_KINDS:
         assert PRIORITY[kind] in (1, 2, 3, 4, 5), kind
-    assert PRIORITY["security"] == PRIORITY["capture"] == PRIORITY["note"] == 4 and PRIORITY["fixresult"] == 3
+    assert PRIORITY["security"] == PRIORITY["capture"] == PRIORITY["note"] == PRIORITY["hog"] == 4
+    assert PRIORITY["fixresult"] == 3
 
 
 def test_push_click_is_its_case_link(ntfy, store):
@@ -524,11 +525,11 @@ def test_actions_header_simple_format_and_label_cleaned(ntfy, store):
 def test_view_actions_for_fix_buttons_view(ntfy):
     send_ntfy(ntfy.url, "t", "b", 4, PAGE, actions=[
         {"label": "Open case", "url": PAGE + "#case/4", "method": "view"},
-        {"label": "Fix", "url": "https://p/a,b;c", "method": "POST"}])
+        {"label": "Fix", "url": PAGE + "api/fix/abc", "method": "POST"}])
     header = ntfy.posts[0][1]["Actions"]
     first, second = header.split("; ")
     assert first == "view, Open case, %s#case/4, clear=true" % PAGE
-    assert second.startswith("http, Fix, https://p/a%2Cb%3Bc, method=POST")
+    assert second.startswith("http, Fix, %sapi/fix/abc, method=POST" % PAGE)
 
 
 def test_non_ascii_label_is_rfc2047_encoded(ntfy):
@@ -597,3 +598,47 @@ def test_summary_drops_plain_lines_before_security_lines(ntfy):
     assert not any(line.startswith("vps: ") for line in lines)
     kept = sum(line.startswith("hub: ") for line in lines)
     assert lines[-2:] == ["… 30 more on the page", "… %d more security alerts on the page" % (40 - kept)]
+
+
+TOKEN = "ghp_" + "A" * 36    # a fake GitHub token shape
+
+
+def fake_scrub(text):
+    import re
+    return re.sub(r"ghp_[A-Za-z0-9]{30,}", "[redacted]", text)
+
+
+def test_summary_and_digest_lines_are_scrubbed_before_they_are_cut(monkeypatch):    # fix round 1
+    monkeypatch.setattr(notify, "scrub_push", fake_scrub)
+    title = "hub: " + "x" * 140 + " " + TOKEN    # the token spans character 160
+    assert title.index(TOKEN) < notify.LINE_MAX < title.index(TOKEN) + len(TOKEN)
+    body = notify.summary_text([{"title": title, "security": 1}, {"title": "vps: " + TOKEN, "security": 0}])
+    assert "ghp_" not in body and body.splitlines()[1] == "vps: [redacted]"
+    status = {"verdict": {"text": "1", "need_you": 1, "notes": 0},
+              "findings": [{"tool": "t", "host": "vps", "key": "k", "level": "warn", "text": "x" * 280 + TOKEN}]}
+    _, digest = digest_text(status, {}, 0, PAGE)
+    assert "ghp_" not in digest and "[redacted]" in digest
+
+
+def test_a_waiting_summary_is_never_folded_into_another(ntfy, store):    # fix round 1
+    n = make(store, ntfy, clock=lambda: T)
+    for i in range(7):
+        n.queue("security", "hub: listener %d" % i, "b", 4, security=True)
+    n.pump(T)    # four go alone, three wait
+    ntfy.statuses = [500]
+    t1 = T + WINDOW_S + 1
+    n.pump(t1)    # the summary fails once; its retry is due at t1 + 60
+    for i in range(4):    # these fill the next window before the retry
+        store.queue_push("rule", "vps: plain %d" % i, "b", 4, t1 + 30)
+    n.pump(t1 + 30)
+    for i in range(2):
+        store.queue_push("security", "hub: late %d" % i, "b", 4, t1 + 40, security=True)
+    n.pump(t1 + 61)    # the window is full: the summary and the late two wait, rate limited
+    assert store._dicts("SELECT error FROM pushes WHERE kind='summary'") == [{"error": notify.RATE_LIMITED}]
+    n.pump(t1 + 30 + WINDOW_S + 1)
+    summaries = store._dicts("SELECT status, body FROM pushes WHERE kind='summary' ORDER BY id")
+    assert [r["status"] for r in summaries] == ["sent", "sent"]    # the first went out on its own, not merged
+    assert summaries[1]["body"].splitlines() == ["hub: late 0", "hub: late 1"]
+    bodies = [decoded(p[1]["Title"]) + "\n" + p[2] for p in ntfy.posts]
+    for name in ["listener %d" % i for i in range(7)] + ["late 0", "late 1"]:
+        assert any(name in b for b in bodies), name

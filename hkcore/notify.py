@@ -23,7 +23,7 @@ BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
 # ntfy priority per push kind. Every kind the CaseBook pushes is here (P9): a case pushes with its own kind.
 PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3, "rule": 4, "security": 4, "capture": 4, "note": 4,
-            "hog": 3, "fixresult": 3}
+            "hog": 4, "fixresult": 3}
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
@@ -44,8 +44,9 @@ def _row(push_id, kind, title, body, priority, click=None, actions=None):
 
 
 def scrub_push(text):
-    """The one place every push's title and body pass through on the way to ntfy (P29). Task 6 plugs in
-    hkcore/scrub.py's secret patterns here; until then it returns the text as it is."""
+    """Secret patterns out of push text (P29). Task 6 plugs in hkcore/scrub.py here; until then it returns the
+    text as it is. `_attempt` runs it on every push's title and body; summary and digest lines also run it before
+    they are cut, so a cut never leaves a token too short for the patterns to see."""
     return text
 
 
@@ -78,11 +79,6 @@ def _label(text):
     return _oneline(text)[:LABEL_MAX].strip() or "Open"
 
 
-def _action_url(url):
-    """A URL that cannot split ntfy's simple format: `,` and `;` are percent-encoded, spaces too."""
-    return _oneline(url).replace(",", "%2C").replace(";", "%3B").replace(" ", "%20")
-
-
 def actions_header(actions):
     """ntfy's simple Actions format, one action per `;`: a POST is an http action that sends `{}` as JSON, a VIEW
     opens the URL. Both clear the notification. Actions without a URL are skipped, and at most ACTIONS_MAX go."""
@@ -90,7 +86,7 @@ def actions_header(actions):
     for a in actions or ():
         if not isinstance(a, dict) or not a.get("url"):
             continue
-        label, url = _label(a.get("label") or ""), _action_url(a["url"])
+        label, url = _label(a.get("label") or ""), _oneline(a["url"])
         if str(a.get("method") or "").strip().upper() == "VIEW":
             parts.append("view, %s, %s, clear=true" % (label, url))
         else:
@@ -122,8 +118,8 @@ def summary_text(pushes):
     """The body of a summary push: one line per push title (cut at LINE_MAX characters), security ones first.
     Over BODY_MAX bytes, plain lines go first and become "… N more on the page"; when even the security lines do
     not fit, the last line is "… N more security alerts on the page"."""
-    sec = [_oneline(p["title"])[:LINE_MAX] for p in pushes if p.get("security")]
-    plain = [_oneline(p["title"])[:LINE_MAX] for p in pushes if not p.get("security")]
+    sec = [_oneline(scrub_push(p["title"]))[:LINE_MAX] for p in pushes if p.get("security")]    # scrub, then cut
+    plain = [_oneline(scrub_push(p["title"]))[:LINE_MAX] for p in pushes if not p.get("security")]
 
     def build(ns, np):
         lines = sec[:ns] + plain[:np]
@@ -161,8 +157,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None)
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
-    lines = [_oneline("%s %s: %s" % (f["level"], f["host"], f["text"]))[:300] for f in rows]
-    gone = [_oneline("%s %s: %s" % (c["level"], c["host"], c["text"]))[:200] + " (first seen %s, lasted %s)" % (
+    lines = [_oneline(scrub_push("%s %s: %s" % (f["level"], f["host"], f["text"])))[:300] for f in rows]
+    gone = [_oneline(scrub_push("%s %s: %s" % (c["level"], c["host"], c["text"])))[:200] + " (first seen %s, lasted %s)" % (
         datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
         _lasted(c["closed"] - c["first_seen"])) for c in cleared]
     footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
@@ -247,7 +243,8 @@ class Notifier:
             sent_today = self.store.sent_since(self._midnight(now))
             in_window = self.store.sent_since(now - WINDOW_S, exclude_kinds=("digest",))
 
-            waiting = [p for p in due if p["kind"] != "digest" and p["error"] == RATE_LIMITED]
+            # A summary is never folded into a later one: a retried summary waits for a slot of its own.
+            waiting = [p for p in due if p["kind"] not in ("digest", "summary") and p["error"] == RATE_LIMITED]
             if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
                 title = "housekeepd: %d more alerts" % len(waiting)
                 body = summary_text(waiting)
