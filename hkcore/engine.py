@@ -5,8 +5,8 @@ takes events, and builds the status JSON the page and `hk` show.
 The findings' state (streaks, the pushed flag) lives in the store, so a restart neither pushes an open
 `fail` again nor reports anything resolved because the daemon was away. Runs happen on a thread pool;
 everything that changes findings holds one lock, so two runs on the same host cannot both open (and push)
-its unreachable finding. `on_output` callbacks go straight to the runner, which calls them from a reader
-thread: the engine itself never touches them."""
+its unreachable finding. `on_output` callbacks are called from the runner's reader thread with the run's
+output after image blocks are decoded (_run), and once more from the run's own thread for what is left at its end."""
 import collections
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
@@ -21,6 +21,7 @@ import traceback
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
 from hkcore.config import find_host
+from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY
 from hkcore.runner import RunResult, run_tool
 
@@ -198,25 +199,53 @@ class Engine:
         return {**self.env, "HK_SOCKET": str(self.config.socket), "HK_TOKEN_FILE": str(self.config.cli_token)}
 
     def _run(self, tool, host, args, detail, on_output, scheduled):
+        """One run, with an output folder of its own (removed again when it stays empty). Image blocks are
+        decoded into that folder on the way through (images.ImageFilter, once per run): `on_output` and the
+        returned output both carry the filtered text, never the base64. Only a local tool learns the folder."""
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
-        out_dir = Path(self.config.out_dir) / str(run_id) if host.local else None
+        out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
+        images = ImageFilter(out_dir)
+        fed, passed, lock = [], [], threading.Lock()
+        listener, done = [on_output], []
+
+        def pass_on(text):
+            if not text:
+                return
+            passed.append(text)
+            if listener[0] is not None:
+                try:
+                    listener[0](text)
+                except Exception:
+                    listener[0] = None    # a broken listener must not stop the filtering
+
+        def sink(text):
+            with lock:
+                if not done:    # a straggling reader thread's piece after the run ended goes nowhere
+                    fed.append(text)
+                    pass_on(images.feed(text))
+
         try:
-            if out_dir is not None:
-                out_dir.mkdir(parents=True, exist_ok=True)
-            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir,
-                            env=self._tool_env(host), on_output=on_output)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir,
+                            out_dir=out_dir if host.local else None, env=self._tool_env(host), on_output=sink)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
                           "housekeepd error: %s" % e)
-        finally:
-            if out_dir is not None:
-                try:
-                    out_dir.rmdir()    # most runs write nothing there
-                except OSError:
-                    pass
-        return run_id, dataclasses.replace(r, run_id=run_id, reason=STOPPED if self.stopping else r.reason)
+        with lock:
+            seen = "".join(fed)
+            if r.output.startswith(seen):    # output the runner kept but never streamed (a fake, a late flush)
+                pass_on(images.feed(r.output[len(seen):]))
+            pass_on(images.end())
+            done.append(True)
+            output = "".join(passed)
+        try:
+            out_dir.rmdir()    # most runs write nothing there
+        except OSError:
+            pass
+        return run_id, dataclasses.replace(r, run_id=run_id, output=output,
+                                           reason=STOPPED if self.stopping else r.reason)
 
     def _tool_named(self, tool_name):
         """The installed tool by name, case-insensitively, or None."""

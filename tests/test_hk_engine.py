@@ -993,3 +993,56 @@ def test_manual_run_ended_by_shutdown_says_so(engine):
     r = engine.run_now("power-day", "hub", {}, False, None)
     assert r.reason == "stopped by housekeepd shutdown"
     assert engine.store._dicts("SELECT reason FROM runs WHERE id=?", (r.run_id,))[0]["reason"] == r.reason
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+def _image_output():
+    import base64
+    b = base64.b64encode(PNG).decode()
+    body = "\n".join(b[i:i + 76] for i in range(0, len(b), 76))
+    return "# vps\n```image disk.png Disk use\n" + body + "\n```\n```status\nwarn [k] something\n```\n", b[:76]
+
+
+def test_remote_run_image_lands_in_out_and_status_has_no_base64(engine):
+    import json
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+    engine.clock.t += 1
+    for f in engine.tick(engine.clock.t):
+        f.result(10)
+    call = next(c for c in engine.runner.calls if c[:2] == ("host", "vps"))
+    assert call[4] is None    # a remote tool still gets no HK_OUT
+    latest = engine.store.latest("host", "vps")
+    assert b64 not in latest["output"] and "![Disk use](disk.png)\n" in latest["output"]
+    assert (engine.config.out_dir / str(latest["run_id"]) / "disk.png").read_bytes() == PNG
+    status = json.dumps(engine.status(engine.clock.t))
+    assert b64 not in status and "disk.png" in status
+
+
+def test_manual_run_streams_the_filtered_text_and_writes_the_image_once(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+    pieces = []
+    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](disk.png)" in r.output
+    assert os.listdir(engine.config.out_dir / str(r.run_id)) == ["disk.png"]
+
+
+def test_runner_output_not_streamed_is_filtered_too(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = result("host", "vps", NOW, output)    # returned, never streamed
+    pieces = []
+    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](disk.png)" in r.output
+
+
+def test_a_broken_listener_still_gets_the_output_filtered(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+
+    def broken(text):
+        raise RuntimeError("gone")
+    r = engine.run_now("host", "vps", {}, False, broken)
+    assert b64 not in r.output and "![Disk use](disk.png)" in r.output
