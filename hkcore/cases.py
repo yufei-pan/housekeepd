@@ -396,6 +396,13 @@ class CaseBook:
             return None
         return f
 
+    def _gone(self, case):
+        """The security case's finding, when it cleared before the case pushed (it still pushes, once), else None."""
+        f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+        if f is None or f["closed"] is None or f["case_id"] != case["id"]:
+            return None
+        return f
+
     def decide(self, case, verdict, now):
         """push, quiet, digest or none for `case` (design 4.2); `verdict` is llm's (a Verdict or its dict) or
         None. It changes nothing."""
@@ -406,8 +413,9 @@ class CaseBook:
             f = self._finding_open(case)
             return "push" if f is not None and f["level"] == "fail" else "none"
         if kind == "security":
-            if case.get("source") == "finding":
-                return "push" if self._finding_open(case) is not None else "none"
+            if case.get("source") == "finding":    # one that appeared and went during the wait still pushes
+                found = self._finding_open(case) is not None or self._gone(case) is not None
+                return "push" if found else "none"
             return "push"
         if kind == "capture":
             if case.get("always_notify") or say is True:
@@ -435,6 +443,8 @@ class CaseBook:
         if case["source"] == "finding":
             f = self.store.finding(case["finding_id"])
             text = f["text"] if f else case["title"]
+            if case["kind"] == "security" and self._gone(case) is not None:
+                text += ", gone again after %d min" % max(1, round((f["closed"] - f["first_seen"]) / 60.0))
             since = datetime.datetime.fromtimestamp(f["first_seen"] if f else case["opened"],
                                                     self.zone).strftime("%H:%M")
             lines.append("%s · since %s" % (case.get("card") or (f or {}).get("tool") or "", since))
@@ -543,6 +553,8 @@ class CaseBook:
             self._close(case, "settled" if case["verdict"] else "no verdict coming", now)
         elif case["kind"] == "hog" and case["decided"] == "quiet":
             self._close(case, "kept quiet by llm", now)
+        elif case["kind"] == "security" and self._gone(case) is not None:
+            self._close(case, "pushed; the item was gone again", now)
 
     def _no_verdict_reason(self, case):
         triage = case["triage"]
@@ -560,13 +572,14 @@ class CaseBook:
 
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
-        already (its push could not be queued then) is due at once, and pushes with it."""
+        already, or a security case whose item is gone again (its push could not be queued then), is due at once."""
         with self._locked():
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
                 if case["decided"] is not None or _waits_for_triage(case):
                     continue
                 v = _verdict_of(case)
-                if v is None and now < (case["deadline"] or 0):
+                gone = case["kind"] == "security" and self._gone(case) is not None    # its push failed when it went
+                if v is None and not gone and now < (case["deadline"] or 0):
                     continue
                 try:
                     self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
@@ -703,12 +716,18 @@ class CaseBook:
         case = self.store.case(f["case_id"])
         return (case if case is not None and case["closed"] is None else None), f
 
-    def finding_closed(self, finding_id, now):
+    def finding_closed(self, finding_id, now, gone=False):
         """The finding cleared (or expired, or left): its open case closes. One still undecided closes as `none`:
-        no push and no Resolved (design 4.1)."""
+        no push and no Resolved (design 4.1). An undecided security case whose finding cleared (`gone`: not one
+        that departed or expired) pushes now instead, once, saying it is gone again; when its push cannot be
+        queued it stays open and the next tick pushes it."""
         with self._locked():
             case, _ = self._case_of_finding(finding_id)
             if case is None:
+                return
+            if case["decided"] is None and gone and case["kind"] == "security" and case["source"] == "finding":
+                v = _verdict_of(case)
+                self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
                 return
             if case["decided"] is None:
                 self.store.update_case(case["id"], decided="none", decided_at=now)

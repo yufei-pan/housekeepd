@@ -666,7 +666,7 @@ class Engine:
             return False
         self.store.close_finding(row["id"], now)
         try:
-            self.cases.finding_closed(row["id"], now)
+            self.cases.finding_closed(row["id"], now, gone=resolve)    # a cleared security item still pushes
         except Exception as e:    # the finding is closed whatever becomes of its case
             self._log("closing the case of finding %d" % row["id"], e)
         return True

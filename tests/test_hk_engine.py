@@ -1750,3 +1750,54 @@ def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine): 
     assert "expected" not in engine.cases.detail(case["id"], engine.clock.t)["taps"]
     with pytest.raises(LookupError):
         engine.mark_expected(case["id"], engine.clock.t)
+
+
+def test_a_security_finding_that_clears_inside_the_wait_still_pushes_once(engine):    # post-T15 fix
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the baseline
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # its case opens; the wait starts
+    [case] = sec_cases(engine)
+    assert calls(engine) == []
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # gone again, 2 min into the wait
+    assert kinds(engine) == ["security"]    # pushed at once, saying it is gone
+    assert calls(engine)[0][1] == ("hub: nc listens on 0.0.0.0 port 4444/tcp, not on the expected list "
+                                   "(nc -l 4444), gone again after 3 min")
+    case = engine.store.case(case["id"])
+    assert (case["decided"], case["closed"]) == ("push", engine.clock.t)
+    wait(engine)
+    assert kinds(engine) == ["security"]
+    for _ in range(3):    # the same item comes back later: seen, so no second push
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1
+
+
+def test_a_cleared_security_push_that_cannot_be_queued_goes_at_the_next_tick(engine):    # post-T15 fix
+    real, failures = engine.notifier.queue, []
+
+    def flaky(*a, **kw):
+        if not failures:
+            failures.append(a)
+            raise RuntimeError("queue down")
+        return real(*a, **kw)
+
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    engine.notifier.queue = flaky
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    [case] = sec_cases(engine)
+    assert calls(engine) == [] and case["closed"] is None and case["decided"] is None
+    engine.cases.tick(engine.clock.t + 5)
+    assert kinds(engine) == ["security"] and calls(engine)[0][1].endswith("gone again after 3 min")
+    assert engine.store.case(case["id"])["closed"] == engine.clock.t + 5
+
+
+def test_a_rule_fail_that_clears_still_does_not_push(engine):    # post-T15 fix: P4 stays for rule fails
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    wait(engine)
+    assert calls(engine) == [] and engine.store.cases()[0]["decided"] == "none"
