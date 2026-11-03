@@ -165,6 +165,7 @@ class FakeEngine:
         self.hosts = []    # config.Host list, for code that reads engine.hosts
         self.cases = None    # a CaseBook, for code that reads engine.cases
         self.metric_names_result = {}    # host -> [metric]
+        self.notes_result = {"notes": {}, "expected": {}}    # what notes() answers; set_notes() replaces a host's text
         self._run_ids = itertools.count(1)
         self._lock = threading.Lock()
 
@@ -195,6 +196,20 @@ class FakeEngine:
     def metric_names(self, host, prefix):
         self._call("metric_names", host, prefix)
         return sorted(m for m in self.metric_names_result.get(host, []) if m.startswith(prefix))
+
+    def notes(self):
+        self._call("notes")
+        return self.notes_result
+
+    def set_notes(self, host, text, now):
+        from hkcore.cases import HOST_NOTES_MAX, TooLong
+        self._call("set_notes", host, text)
+        name = next((h for h in self.notes_result["notes"] if h.lower() == str(host).lower()), None)
+        if name is None:
+            raise LookupError("unknown host %r" % host)
+        if len(text.encode()) > HOST_NOTES_MAX:
+            raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
+        self.notes_result["notes"][name] = text
 
     def on_event(self, client, payload, now):
         self._call("on_event", client, payload, now)

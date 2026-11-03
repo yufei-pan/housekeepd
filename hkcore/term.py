@@ -480,13 +480,45 @@ def _finding_text(f):
     return "● " + (f["host"] + ": " if f.get("host") else "") + f["text"]
 
 
+def _case_tag(f):
+    """` [case <id>]` for a finding that has a case (`hk case <id>`), else ""."""
+    cid = f.get("case")
+    return " [case %d]" % cid if isinstance(cid, int) and not isinstance(cid, bool) else ""
+
+
+def _tagged(f, width, compact):
+    """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard)."""
+    tag = _case_tag(f)
+    text = safe(_finding_text(f))
+    if compact and tag and vwidth(text) + len(tag) > width:
+        return clip(text, max(1, width - len(tag))) + tag
+    return text + tag
+
+
+PENDING_TRIAGE = ("queued", "running", "retry", "waiting")    # a case still with llm (or waiting for its date)
+
+
+def own_cases(status, host):
+    """The open cases that wait on the user but have no finding of their own: notes for Claude Code, Security
+    reviews, what a daily look raised (and the security cases those opened)."""
+    linked = {f.get("case") for f in status.get("findings") or []}
+    return [c for c in status.get("open_cases") or []
+            if isinstance(c, dict) and c.get("id") not in linked and (host is None or c.get("host") == host)
+            and c.get("triage") not in PENDING_TRIAGE
+            and (c.get("needs_claude") or c.get("kind") in ("review", "look", "security"))]
+
+
+def _case_line(c):
+    return "case %s %s: %s" % (c.get("id"), c.get("host") or "?", c.get("title") or "")
+
+
 def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them; one too long for a line is
     clipped), each line led by a blue dot and dim, as (text, style)."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
     for f in notes:
-        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
+        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"]) + _case_tag(f)
         joined = cur + " · " + item if cur else item
         if cur and vwidth(joined) + 2 > width:
             lines.append(cur)
@@ -511,23 +543,32 @@ def _head(status, host, width, compact=False):
     top = "red" if any(f["level"] == "fail" for f in need) else "yellow" if need else "blue" if notes else "green"
     lines = []
     _emit(lines, verdict, "bold " + top, width)
+    cases = own_cases(status, host)
     if compact:
         for f in need[:NEED_SHOWN]:
-            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, "clip")
+            _emit(lines, _tagged(f, width, True), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width, "clip")
         if len(need) > NEED_SHOWN:
             _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
         lines.extend(_note_lines(notes, width))
+        for c in cases[:NEED_SHOWN]:
+            _emit(lines, _case_line(c), "red" if c.get("kind") == "security" else "yellow", width, "clip")
+        if len(cases) > NEED_SHOWN:
+            _emit(lines, "+%d more cases (hk cases --open)" % (len(cases) - NEED_SHOWN), "dim", width, "clip")
         return lines
     for group in (need, notes):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, indent="  ")
+            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent="  ", ready=True)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
                       indent="    ")
+    if cases:
+        lines.append(("", None))
+    for c in cases:
+        _emit(lines, _case_line(c), "red" if c.get("kind") == "security" else "yellow", width, indent="  ")
     return lines
 
 
