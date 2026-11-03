@@ -218,10 +218,19 @@ class Engine:
                     pass
         return run_id, dataclasses.replace(r, run_id=run_id, reason=STOPPED if self.stopping else r.reason)
 
+    def _tool_named(self, tool_name):
+        """The installed tool by name, case-insensitively, or None."""
+        return self.tools.get(tool_name) or next(
+            (t for n, t in self.tools.items() if n.lower() == str(tool_name).strip().lower()), None)
+
+    def tool_changes(self, tool_name):
+        """True only for an installed, working tool with `changes = true` (named as run_now names it)."""
+        tool = self._tool_named(tool_name)
+        return bool(tool is not None and not tool.error and tool.changes)
+
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
         """A manual run: never touches findings or the card's latest output."""
-        tool = self.tools.get(tool_name) or next(
-            (t for n, t in self.tools.items() if n.lower() == str(tool_name).strip().lower()), None)
+        tool = self._tool_named(tool_name)
         if tool is None:
             raise LookupError("unknown tool %r" % tool_name)
         if tool.error:

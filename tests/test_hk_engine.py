@@ -632,6 +632,23 @@ def test_out_folder_failure_finishes_the_run_row(engine, capsys):
     capsys.readouterr()
 
 
+def test_tool_changes_is_true_only_for_installed_changes_tools(tmp_path):
+    tools_dir = tmp_path / "tools"
+    make_tools(tools_dir)
+    broken = make_tool(tools_dir, "svc-stop", 'title = "Stop"\nchanges = true\nhost = "any"\n', RUN)
+    (broken / "run").chmod(0o644)
+    engine = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    try:
+        assert engine.tools["svc-stop"].error and engine.tools["svc-stop"].changes
+        assert engine.tool_changes("Unit-Restart") is True and engine.tool_changes(" unit-restart ") is True
+        assert engine.tool_changes("power") is False and engine.tool_changes("nope") is False
+        assert engine.tool_changes("svc-stop") is False and engine.tool_changes("bad") is False
+        assert engine.runner.calls == []
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_run_now_lookup_and_arg_errors(engine):
     with pytest.raises(LookupError):
         engine.run_now("nope", "hub", {}, False, None)

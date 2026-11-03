@@ -140,7 +140,7 @@ def test_status_tools_self_come_from_the_engine(srv):
     srv.engine.inventory_result = [{"name": "power"}]
     srv.engine.self_result = {"pid": 42}
     code, headers, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
-    assert code == 200 and json.loads(body) == srv.engine.status_result
+    assert code == 200 and json.loads(body) == {**srv.engine.status_result, "run_code": srv.servers[0].run_code}
     assert headers["content-type"] == "application/json" and headers["content-length"] == str(len(body))
     assert json.loads(unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))[2]) == [{"name": "power"}]
     assert json.loads(unix_request(srv.sock, "GET", "/api/self", headers=user(srv))[2]) == {"pid": 42}
@@ -271,6 +271,81 @@ def test_run_errors_map_to_status_codes(srv):
                 {"tool": "x", "detail": "maybe"}, ["tool"]):
         assert run(bad)[0] == 400, bad
     assert status_of(srv, "GET", "/api/run", headers=user(srv)) == 405
+
+
+NTFY_LIKE = {**PHONE, "Content-Type": "application/json"}    # the ntfy app's HTTP action: no Origin, no Sec-Fetch-Site
+POWEROFF = {"tool": "unit-restart", "host": "hub", "args": {"unit": "poweroff.target"}, "confirm": True}
+
+
+def page_run(srv, body, headers=NTFY_LIKE):
+    return unix_request(srv.sock, "POST", "/api/run", json.dumps(body).encode(), headers)
+
+
+def run_calls(srv):
+    return [c for c in srv.engine.calls if c[0] == "run_now"]
+
+
+def test_fake_ntfy_post_to_api_run_without_code_is_refused(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    status, _, body = page_run(srv, POWEROFF)
+    assert status == 403 and b"run code" in body
+    assert json.loads(body) == {"error": "this run changes something and needs the page's run code: reload the page"}
+    assert not run_calls(srv)
+
+
+def test_run_code_is_checked_before_confirm(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    status, _, body = page_run(srv, {**POWEROFF, "confirm": False})
+    assert status == 403 and b"run code" in body and not run_calls(srv)
+
+
+def test_changes_run_from_the_page_with_the_status_run_code_runs(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    code = json.loads(unix_request(srv.sock, "GET", "/api/status", None, PHONE)[2])["run_code"]
+    assert isinstance(code, str) and len(code) >= 24
+    status, _, body = page_run(srv, {**POWEROFF, "code": code})
+    assert status == 200 and json.loads(body.splitlines()[0]) == {"out": "x\n"}
+    assert len(run_calls(srv)) == 1
+
+
+def test_wrong_run_code_is_refused(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    for bad in ("x", "", 5, None, [srv.servers[0].run_code], srv.servers[0].run_code + "x"):
+        status, _, body = page_run(srv, {**POWEROFF, "code": bad})
+        assert status == 403 and b"run code" in body, bad
+    assert not run_calls(srv)
+
+
+def test_cli_token_runs_changes_without_a_code(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    status, _, _ = page_run(srv, POWEROFF, {**user(srv), **JSON})
+    assert status == 200 and len(run_calls(srv)) == 1
+
+
+def test_read_only_run_from_the_page_needs_no_code(srv):
+    srv.engine.runs["power"] = FakeRun(changes=False, lines=["ok\n"])
+    status, _, _ = page_run(srv, {"tool": "power"})
+    assert status == 200 and len(run_calls(srv)) == 1
+
+
+def test_unknown_tool_from_the_page_is_still_404(srv):
+    status, _, body = page_run(srv, {"tool": "nope"})
+    assert status == 404 and b"unknown tool" in body
+
+
+def test_run_code_differs_per_server_start():
+    codes = []
+    for _ in range(2):
+        base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+        try:
+            ns, stop = serve(FakeEngine(), base)
+            try:
+                codes.append(json.loads(unix_request(ns.sock, "GET", "/api/status", None, PHONE)[2])["run_code"])
+            finally:
+                stop()
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+    assert codes[0] != codes[1] and all(codes)
 
 
 def test_history_query(srv):

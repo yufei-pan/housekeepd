@@ -13,7 +13,12 @@ Event clients (firewatcher) send their own token from `[tokens]`; the client nam
 Every POST must say `Content-Type: application/json` and must not come from another web origin (`Origin`
 other than page_url's, or `Sec-Fetch-Site` cross-site/same-site): a web page the user opens elsewhere cannot
 send that without a CORS preflight, which is never answered. A request body is always read in full or the
-connection closes, so its bytes are never taken for a next request."""
+connection closes, so its bytes are never taken for a next request.
+
+Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
+or `Sec-Fetch-Site`. So a page run of a tool that changes something must also carry the run code, a secret
+made once per daemon start that only `/api/status` hands out: a request can only have it by reading it from
+us. CLI-token runs (`hk`, root only) need no code."""
 import datetime
 import email.errors
 import hmac
@@ -24,6 +29,7 @@ import os
 from pathlib import Path
 import queue
 import re
+import secrets
 import socket
 import socketserver
 import stat
@@ -37,6 +43,7 @@ from hkcore.config import parse_bool, tailnet_address
 from hkcore.toolspec import parse_duration
 
 BODY_MAX = 64 * 1024
+RUN_CODE_REFUSED = "this run changes something and needs the page's run code: reload the page"
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413
 HEALTH_STALE_S = 120
 TCP_MAX_CONNECTIONS = 16    # the loopback listener: more at once are closed straight away
@@ -195,8 +202,9 @@ class _Handler(BaseHTTPRequestHandler):
         return value.strip() if scheme.lower() == "bearer" else ""
 
     def _user(self):
-        """The user: the configured login's Tailscale identity from a device in page_devices, or the CLI token.
-        A refused identity is answered with what was refused (its device, or its login)."""
+        """Who the user is acting through: "page" (the configured login's Tailscale identity from a device in
+        page_devices) or "cli" (the CLI token). A refused identity is answered with what was refused (its
+        device, or its login)."""
         config = self.server.config
         login = self.headers.get("Tailscale-User-Login", "").strip()
         refused = None
@@ -207,13 +215,14 @@ class _Handler(BaseHTTPRequestHandler):
             elif not _same(login.lower(), config.user_login.strip().lower()):
                 refused = "this login (%s) is not user_login" % login[:100]
             else:
-                return
+                return "page"
         try:
             token = Path(config.cli_token).read_text().strip()
         except (OSError, UnicodeDecodeError):
             token = ""
         if not _same(self._bearer(), token):
             raise _Reply(403, refused or "forbidden")
+        return "cli"
 
     def _device(self):
         """(address, shown) of the device tailscale serve forwarded the request from: its last X-Forwarded-For
@@ -337,8 +346,9 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(404, "not found")
         if method == "POST":
             self._post_guard()
-        self._user()
-        api = {"/api/status": lambda: srv.engine.status(srv.clock()), "/api/tools": srv.engine.inventory,
+        who = self._user()
+        api = {"/api/status": lambda: {**srv.engine.status(srv.clock()), "run_code": srv.run_code},
+               "/api/tools": srv.engine.inventory,
                "/api/self": lambda: srv.engine.self_stats(srv.clock())}
         if path in api:
             self._method(method, "GET")
@@ -348,7 +358,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._json(200, self._history(query))
         if path == "/api/run":
             self._method(method, "POST")
-            return self._run()
+            return self._run(who)
         self._method(method, "GET")
         if path in ("/", "/index.html"):
             return self._file(srv.config.web_dir, "index.html")
@@ -422,7 +432,7 @@ class _Handler(BaseHTTPRequestHandler):
             t = t.replace(tzinfo=self.server.config.zone)
         return t.timestamp()
 
-    def _run(self):
+    def _run(self, who):
         req = self._read_json()
         if not isinstance(req, dict):
             raise _Reply(400, "expected a JSON object")
@@ -439,6 +449,10 @@ class _Handler(BaseHTTPRequestHandler):
                 flags[name] = parse_bool(req.get(name, False))
             except ValueError as e:
                 raise _Reply(400, "%s: %s" % (name, e))
+        if who == "page" and self.server.engine.tool_changes(tool.strip()):
+            code = req.get("code")
+            if not isinstance(code, str) or not _same(code, self.server.run_code):
+                raise _Reply(403, RUN_CODE_REFUSED)
 
         # The run goes on a thread of its own and its lines come through a queue, so a slow client never
         # holds up the tool's output. Errors come before the first line: the status is known by then.
@@ -497,6 +511,7 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def __init__(self, path, engine, config, clock):
         self.engine, self.config, self.clock = engine, config, clock
+        self.run_code = secrets.token_urlsafe(18)    # page runs that change something carry it (module text)
         self._inode = None
         super().__init__(str(path), _Handler)
 

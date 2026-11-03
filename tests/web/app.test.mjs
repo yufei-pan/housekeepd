@@ -83,12 +83,19 @@ class FakeEl extends FakeNode {
 
   closest() { return null; }
 
+  showModal() { this.open = true; }
+
+  close() { this.open = false; }
+
   focus() { globalThis.document.activeElement = this; }
 }
 
 const byId = new Map();
 const statuses = [];    // what /api/status answers next
 const intervals = [];
+const runs = [];    // what each POST /api/run answers next: {status, body} (an error) or {lines} (a stream)
+const posts = [];    // the bodies POSTed to /api/run
+const listeners = {};    // document event type -> handler
 
 globalThis.Node = FakeNode;
 globalThis.document = {
@@ -103,11 +110,21 @@ globalThis.document = {
     return byId.get(id);
   },
   createElement: (tag) => new FakeEl(tag),
-  addEventListener() {},
+  addEventListener(type, fn) { listeners[type] = fn; },
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
-globalThis.fetch = async (url) => {
+globalThis.window = { confirm: () => true };
+globalThis.fetch = async (url, opts = {}) => {
+  if (url === "/api/run") {
+    posts.push(JSON.parse(opts.body));
+    const r = runs.shift();
+    if (r.status) return { ok: false, status: r.status, statusText: "Forbidden", json: async () => r.body };
+    const data = new TextEncoder().encode(r.lines.map((x) => JSON.stringify(x) + "\n").join(""));
+    let sent = false;
+    const reader = { read: async () => (sent ? { done: true } : ((sent = true), { value: data, done: false })) };
+    return { ok: true, status: 200, body: { getReader: () => reader } };
+  }
   const body = url.startsWith("/api/status") ? statuses.shift() : [];
   return { ok: true, status: 200, json: async () => body };
 };
@@ -161,4 +178,63 @@ test("a poll with the same findings keeps their elements and the focus on a fix 
   await settle();
   assert.equal(need.children.length, 0);
   assert.equal(notes.children[0], note);
+});
+
+const DONE = { done: { exit: 0, timed_out: false, unreachable: false, reason: null, wall_s: 0.1, run_id: 7 } };
+const STALE = { status: 403, body: { error: "this run changes something and needs the page's run code: reload the page" } };
+
+function tapFix() {
+  const fix = button(document.getElementById("need").children[0]);
+  listeners.click({ target: { closest: (sel) => (sel === "button.action" ? fix : null) }, preventDefault() {} });
+}
+
+test("a fix button sends the run code from the last poll", async () => {
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  statuses.push({ ...status(T + 700, [SMBD]), run_code: "code-1" });
+  poll();
+  await settle();
+  posts.length = 0;
+  runs.push({ lines: [{ out: "restarted\n" }, DONE] });
+  statuses.push({ ...status(T + 710, [SMBD]), run_code: "code-1" });    // the poll after a fix
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(posts.length, 1);
+  assert.deepEqual(posts[0], { tool: "unit-restart", args: { unit: "smbd" }, confirm: true, host: "hub", code: "code-1" });
+  assert.equal(document.getElementById("panel").open, true);
+});
+
+test("a stale run code refetches status and retries once", async () => {
+  posts.length = 0;
+  runs.push(STALE, { lines: [{ out: "restarted\n" }, DONE] });
+  statuses.push({ ...status(T + 720, [SMBD]), run_code: "code-2" },    // the refetch after the refusal
+    { ...status(T + 721, [SMBD]), run_code: "code-2" });    // the poll after the fix
+  tapFix();
+  await settle();
+  await settle();
+  assert.deepEqual(posts.map((p) => p.code), ["code-1", "code-2"]);
+
+  posts.length = 0;    // refused twice: shown, no third POST
+  runs.push(STALE, STALE, STALE);
+  statuses.push({ ...status(T + 730, [SMBD]), run_code: "code-3" });
+  tapFix();
+  await settle();
+  await settle();
+  assert.deepEqual(posts.map((p) => p.code), ["code-2", "code-3"]);
+  runs.length = 0;
+  const foot = document.getElementById("panel-body").descendants().find((e) => e.className.startsWith("run-foot"));
+  assert.equal(foot.className, "run-foot bad");
+  assert.match(foot.textContent, /403 .*run code/);
+});
+
+test("another 403 is shown at once, with no retry", async () => {
+  posts.length = 0;
+  runs.push({ status: 403, body: { error: "this device (100.64.0.7) is not in page_devices" } }, STALE);
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(posts.length, 1);
+  runs.length = 0;
+  const foot = document.getElementById("panel-body").descendants().find((e) => e.className.startsWith("run-foot"));
+  assert.match(foot.textContent, /page_devices/);
 });

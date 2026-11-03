@@ -147,7 +147,8 @@ class FakeRun:
 class FakeEngine:
     """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
     Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]},
-    history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun}."""
+    history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun} (tool_changes reads their
+    `changes`)."""
 
     def __init__(self):
         self.last_tick = time.time()
@@ -194,6 +195,10 @@ class FakeEngine:
         with self._lock:
             self.events.append((client, payload, now))
             return len(self.events)
+
+    def tool_changes(self, name):
+        run = self.runs.get(name)
+        return bool(run is not None and run.changes)
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
         from hkcore.runner import RunResult

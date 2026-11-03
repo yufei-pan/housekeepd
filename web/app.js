@@ -15,6 +15,7 @@ const $ = (id) => document.getElementById(id);
 
 let lastStatus = null;    // the last good /api/status and when it arrived (local ms)
 let lastAt = 0;
+let runCode = "";    // from every /api/status: a page run that changes something must carry it (hkcore/web.py)
 let toolsAt = 0;    // when /api/tools last answered (local ms)
 const toolCache = new Map();    // tool name -> {sig, el}: an unchanged tool keeps its form and what was typed
 const toolsRunning = new Set();    // names of tools whose form has a run streaming: never rebuilt under it
@@ -318,6 +319,19 @@ function doneText(done) {
   return { text: `Done in ${secs}.`, bad: false };
 }
 
+// A fresh run code, for a run refused with a stale one (housekeepd restarted since the last poll).
+async function refreshRunCode() {
+  try {
+    const res = await fetch("/api/status", { credentials: "same-origin", cache: "no-store" });
+    if (res.ok) {
+      const s = await res.json();
+      if (s && typeof s.run_code === "string") runCode = s.run_code;
+    }
+  } catch {
+    // the retry is refused again and says so
+  }
+}
+
 // POSTs `req` to /api/run and draws the output into `box` as it arrives. Resolves to the `done` object, or null.
 async function streamRun(box, req, signal) {
   const out = el("div", { class: "md" });
@@ -367,17 +381,24 @@ async function streamRun(box, req, signal) {
     fillCharts(out);
   };
   let res;
-  try {
-    res = await fetch("/api/run", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(req), signal, credentials: "same-origin" });
-  } catch (e) {
-    if (signal && signal.aborted) return null;
-    foot.textContent = "Could not reach housekeepd.";
-    foot.className = "run-foot bad";
-    return null;
-  }
-  if (!res.ok) {
-    foot.textContent = await errorText(res);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch("/api/run", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...req, code: runCode }), signal, credentials: "same-origin" });
+    } catch (e) {
+      if (signal && signal.aborted) return null;
+      foot.textContent = "Could not reach housekeepd.";
+      foot.className = "run-foot bad";
+      return null;
+    }
+    if (res.ok) break;
+    const msg = await errorText(res);
+    if (res.status === 403 && msg.includes("run code") && attempt === 0) {    // a stale code: once more
+      await refreshRunCode();
+      if (signal && signal.aborted) return null;
+      continue;
+    }
+    foot.textContent = msg;
     foot.className = "run-foot bad";
     return null;
   }
@@ -631,6 +652,7 @@ async function poll() {
     const s = await res.json();
     lastStatus = s;
     lastAt = Date.now();
+    if (s && typeof s.run_code === "string") runCode = s.run_code;
     banner("");
     const now = serverNow();
     renderSummary(s, now);
