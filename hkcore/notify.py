@@ -38,10 +38,10 @@ class PushError(Exception):
         self.status = status
 
 
-def _row(push_id, kind, title, body, priority, click=None, actions=None):
-    """The fields _attempt reads, for a push row this module just inserted."""
+def _row(push_id, kind, title, body, priority, click=None, actions=None, security=False):
+    """The fields _attempt and pump read, for a push row this module just inserted."""
     return {"id": push_id, "kind": kind, "title": title, "body": body, "priority": priority, "attempts": 0,
-            "error": None, "click": click, "actions": actions}
+            "error": None, "click": click, "actions": actions, "security": int(bool(security))}
 
 
 def scrub_push(text, known=()):
@@ -286,13 +286,15 @@ class Notifier:
                 body = summary_text(waiting, self.config.secrets())
                 top = max(p["priority"] for p in waiting)    # a merged fail still pops over
                 # No actions and no click of its own: it opens the page.
-                summary = self.store.queue_push("summary", title, body, top, now,
-                                                security=any(p.get("security") for p in waiting))
+                security = any(p.get("security") for p in waiting)
+                summary = self.store.queue_push("summary", title, body, top, now, security=security)
                 for p in waiting:
                     self.store.update_push(p["id"], status="merged")
-                due = [_row(summary, "summary", title, body, top)] + [p for p in due if p not in waiting]
+                due = [_row(summary, "summary", title, body, top, security=security)] \
+                    + [p for p in due if p not in waiting]
             for p in due:
-                if sent_today >= DAILY_CAP:
+                # A security push is never held by the daily cap (the user, 2026-11-03); it still counts toward it.
+                if sent_today >= DAILY_CAP and not p.get("security"):
                     self.store.update_push(p["id"], status="held")
                     continue
                 if p["kind"] != "digest" and in_window >= WINDOW_MAX:

@@ -737,3 +737,18 @@ def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):
     n = make(store, ntfy)
     assert n.maybe_digest(T, GOOD, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
     assert "llm kept 2 captures quiet: https://page/#cases" in ntfy.posts[-1][2]
+
+
+def test_daily_cap_never_holds_a_security_push(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 3)
+    n = make(store, ntfy)
+    for i in range(3):
+        store.queue_push("fail", "h%d" % i, "b", 4, T + i * 700)
+        n.pump(T + i * 700)
+    assert len(ntfy.posts) == 3
+    store.queue_push("security", "new port", "b", 4, T + 3000, security=True)
+    store.queue_push("fail", "plain", "b", 4, T + 3000)
+    n.pump(T + 3000)
+    assert [p[1]["Title"] for p in ntfy.posts][3:] == ["new port"]
+    assert statuses_of(store)[3:] == ["sent", "held"]
+    assert store.sent_since(T) == 4    # the security push still counts toward the day's total
