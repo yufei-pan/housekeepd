@@ -65,7 +65,7 @@ def test_every_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES)
     assert [n for n, t in tools.items() if t.error] == []
     assert {"host", "updates", "security", "guests", "gpus",
-            "housekeepd", "unit-restart", "journal", "unit-status"} <= set(tools)
+            "housekeepd", "unit-restart", "journal", "unit-status", "setuid", "logins", "disk-trend"} <= set(tools)
 
 
 def test_card_orders_are_unique():
@@ -86,6 +86,45 @@ def test_example_config_loads():
     assert "never paste it anywhere else" in text
     assert "tailscale ip -4 on each phone or laptop you browse from" in text
     assert "Never list a server; list only your phone and laptop" in text
+
+
+SKILL = "housekeepd/docs/inbox.md"
+
+
+def test_manifest_installs_the_inbox_skill():
+    rows = {(r[0], r[3]): r for r in manifest_rows()}
+    dest = "/home/ops/notes/inbox.md"
+    assert rows[("hub", dest)] == ("hub", "0644", SKILL, dest, "-")
+    text = (REPO / SKILL).read_text()
+    head, sep, body = text.partition("\n---\n")
+    assert text.startswith("---\n") and sep, "front matter"
+    meta = dict(line.split(":", 1) for line in head[4:].splitlines() if line.strip())
+    assert meta["name"].strip() == "inbox"
+    desc = meta["description"].strip().lower()
+    for word in ("hk tell", "later", "urgent", "outside", "not for"):
+        assert word in desc, word
+    assert len(body.strip().splitlines()) < 60
+    for word in ("hk tell", "--urgent", "--security", "--after", "--host", "--from", "4 KB", "hub", "root",
+                 "read-only", "Claude Code", "llm"):
+        assert word in body, word
+
+
+def test_example_config_has_the_triage_keys_and_loads():
+    text = (HK / "housekeepd.toml.example").read_text()
+    lines = text.splitlines()
+    want = {"llm_url": 'llm_url = "http://gpu1:8888/v1"', "llm_key": 'llm_key = ""', "llm_model": 'llm_model = ""',
+            "fix_buttons": 'fix_buttons = "http"', "look_at": 'look_at = "07:30"'}
+    for key, line in want.items():
+        assert line in lines, key
+        i = lines.index(line)
+        assert lines[i - 1].startswith("# "), "%s has no comment" % key
+    i = lines.index(want["llm_key"])
+    assert "llm's API key; copied in at deploy time; never print or paste it" in " ".join(
+        ln.lstrip("# ") for ln in lines[i - 3:i])
+    c = load_config(HK / "housekeepd.toml.example")
+    assert c == load_config(None)
+    assert (c.llm_url, c.llm_key, c.llm_model, c.fix_buttons) == ("http://gpu1:8888/v1", "", "", "http")
+    assert c.look_at.strftime("%H:%M") == "07:30"
 
 
 def test_unit_file_keys():
