@@ -140,7 +140,7 @@ def test_status_tools_self_come_from_the_engine(srv):
     srv.engine.inventory_result = [{"name": "power"}]
     srv.engine.self_result = {"pid": 42}
     code, headers, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
-    assert code == 200 and json.loads(body) == {**srv.engine.status_result, "run_code": srv.servers[0].run_code}
+    assert code == 200 and json.loads(body) == srv.engine.status_result
     assert headers["content-type"] == "application/json" and headers["content-length"] == str(len(body))
     assert json.loads(unix_request(srv.sock, "GET", "/api/tools", headers=user(srv))[2]) == [{"name": "power"}]
     assert json.loads(unix_request(srv.sock, "GET", "/api/self", headers=user(srv))[2]) == {"pid": 42}
@@ -314,6 +314,16 @@ def test_wrong_run_code_is_refused(srv):
         status, _, body = page_run(srv, {**POWEROFF, "code": bad})
         assert status == 403 and b"run code" in body, bad
     assert not run_calls(srv)
+
+
+def test_run_code_is_only_given_to_the_page(srv):
+    cli = json.loads(unix_request(srv.sock, "GET", "/api/status", None, user(srv))[2])
+    assert "run_code" not in cli    # hk status --json prints it raw: it would land in agents' transcripts
+    page = json.loads(unix_request(srv.sock, "GET", "/api/status", None, PHONE)[2])
+    assert page["run_code"] == srv.servers[0].run_code
+    both = json.loads(unix_request(srv.sock, "GET", "/api/status", None, {**PHONE, **user(srv)})[2])
+    assert both["run_code"] == srv.servers[0].run_code    # a page identity counts as the page
+    assert "run_code" not in srv.engine.status_result
 
 
 def test_cli_token_runs_changes_without_a_code(srv):

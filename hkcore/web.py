@@ -17,7 +17,7 @@ connection closes, so its bytes are never taken for a next request.
 
 Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
 or `Sec-Fetch-Site`. So a page run of a tool that changes something must also carry the run code, a secret
-made once per daemon start that only `/api/status` hands out: a request can only have it by reading it from
+made once per daemon start that only `/api/status` hands out (to page callers only): a request can only have it by reading it from
 us. CLI-token runs (`hk`, root only) need no code."""
 import datetime
 import email.errors
@@ -347,7 +347,7 @@ class _Handler(BaseHTTPRequestHandler):
         if method == "POST":
             self._post_guard()
         who = self._user()
-        api = {"/api/status": lambda: {**srv.engine.status(srv.clock()), "run_code": srv.run_code},
+        api = {"/api/status": lambda: self._status(who),
                "/api/tools": srv.engine.inventory,
                "/api/self": lambda: srv.engine.self_stats(srv.clock())}
         if path in api:
@@ -370,6 +370,12 @@ class _Handler(BaseHTTPRequestHandler):
         if m and _OUT_NAME.fullmatch(unquote(m.group(2))):
             return self._file(Path(srv.config.out_dir) / m.group(1), unquote(m.group(2)))
         raise _Reply(404, "not found")
+
+    def _status(self, who):
+        """The engine's status; a page caller also gets the run code. A CLI caller never does: `hk status
+        --json` prints it raw, into agents' transcripts."""
+        status = self.server.engine.status(self.server.clock())
+        return {**status, "run_code": self.server.run_code} if who == "page" else status
 
     @staticmethod
     def _method(method, allowed):
