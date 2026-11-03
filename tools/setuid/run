@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
-"""Setuid and setgid files on the host's root filesystem (housekeepd detector `setuid`; Python 3.9; read-only).
+"""Setuid and setgid files on the host's system filesystems (housekeepd detector `setuid`; Python 3.9; read-only).
 
-One `find -xdev` over the root filesystem lists every file with the setuid or setgid bit. Each file is a security
-finding keyed by its path; housekeepd's baseline makes the files of the first complete scan known (hidden: known=hide)
-and pushes a file that appears later.
+One `find -xdev` over the root filesystem and the host's other system filesystems lists every file with the setuid or
+setgid bit. Each file is a security finding keyed by its path; housekeepd's baseline makes the files of the first
+complete scan known (hidden: known=hide) and pushes a file that appears later.
+
+What is scanned: the root filesystem, plus each separate mount at the top of / (/var, /root, /home, /boot, ...) that
+is a local disk filesystem (LOCAL_FS) not mounted nosuid, read from /proc/self/mounts (never stat()ed). Never /mnt or
+/media (the data pools) and never proc, sys, dev or run. Docker's and podman's storage (PRUNE) is skipped wherever it
+sits: their image layers hold every image's own setuid files. Each added filesystem is its own baseline group
+(`baseline=<mount point>`), so the first scan of one takes its baseline silently instead of pushing all it holds.
 
 Never touched: /srv/pool* and /srv/parity (the backup pool and the parity disks). `find / -xdev` with a
 -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / and of /mnt
@@ -16,6 +22,7 @@ that scan is still whole, so a busy host takes its baseline. find failing with n
 import datetime
 import fnmatch
 import os
+import re
 import stat
 import sys
 from collections import namedtuple
@@ -25,6 +32,9 @@ from hktool import Report, cell, fmt_bytes, run_cmd
 
 TIMEOUT_S = 280    # inside the tool's 300 s
 OFF_LIMITS = ("pool*", "parity")    # names under /mnt
+LOCAL_FS = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs")
+NEVER = ("mnt", "media", "proc", "sys", "dev", "run")    # top-level names never added as a filesystem
+PRUNE = ("/var/lib/docker", "/var/lib/containers")
 MATCH = ["-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
 
 File = namedtuple("File", "mode user group size mtime path")
@@ -34,9 +44,41 @@ def off_limits(name):
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in OFF_LIMITS)
 
 
-def start_points(listdir=os.listdir, lstat=os.lstat):
-    """The paths find starts at: each entry of / and of /mnt on the root filesystem, never an off-limits /mnt entry
-    (it is dropped by name, before any stat)."""
+def _unescape(field):
+    """A /proc/self/mounts field: space, tab, newline and backslash are written as octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), field)
+
+
+def read_mounts():
+    with open("/proc/self/mounts", encoding="utf-8", errors="surrogateescape") as f:
+        return f.read()
+
+
+def separate_mounts(text):
+    """The added filesystems: mount points at the top of / that are a LOCAL_FS mount without nosuid, by the last
+    mount on each point (an overmount hides the one below). Read from the mounts text alone, nothing is stat()ed."""
+    last = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        point = _unescape(parts[1])
+        name = point[1:]
+        if not point.startswith("/") or not name or "/" in name:
+            continue
+        last[point] = parts[2] in LOCAL_FS and "nosuid" not in parts[3].split(",") and name not in NEVER
+    return sorted(p for p, ok in last.items() if ok)
+
+
+def group_name(point):
+    """A mount point as a baseline group name (hkcore/blocks.py BASELINE_NAME)."""
+    return re.sub(r"[^A-Za-z0-9_./-]", "_", point)[:64]
+
+
+def start_points(listdir=os.listdir, lstat=os.lstat, mounts=None):
+    """(starts, added): the paths find starts at, and which of them are added filesystems. The starts are each entry
+    of / and of /mnt on the root filesystem, never an off-limits /mnt entry (it is dropped by name, before any stat),
+    then each of separate_mounts() not already among them."""
     root_dev = lstat("/").st_dev
     out = []
     for name in sorted(listdir("/")):
@@ -59,11 +101,29 @@ def start_points(listdir=os.listdir, lstat=os.lstat):
                     out.append(sub)
             except OSError:
                 pass
-    return out
+    added = [p for p in separate_mounts(read_mounts() if mounts is None else mounts) if p not in out]
+    return out + added, added
 
 
 def find_argv(starts):
-    return ["find"] + list(starts) + ["-xdev"] + MATCH
+    prune = ["("]
+    for path in PRUNE:
+        prune += (["-o"] if len(prune) > 1 else []) + ["-path", path]
+    return ["find"] + list(starts) + ["-xdev"] + prune + [")", "-prune", "-o"] + MATCH
+
+
+def scanned(starts, added):
+    """The filesystems scanned, for the text: / when any start is on it, then the added ones."""
+    return (["/"] if any(s not in added for s in starts) else []) + list(added)
+
+
+def group_of(path, added):
+    """The baseline group of a found path: its added filesystem's, or "" (the root filesystem's)."""
+    best = ""
+    for point in added:
+        if (path == point or path.startswith(point + "/")) and len(point) > len(best):
+            best = point
+    return group_name(best) if best else ""
 
 
 def parse(text):
@@ -110,12 +170,12 @@ def changed(ts):
     return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
-def main(argv=None, run=run_cmd, out=None, starts=None):
+def main(argv=None, run=run_cmd, out=None, starts=None, added=()):
     argv = list(sys.argv[1:] if argv is None else argv)
     try:
-        starts = start_points() if starts is None else starts
+        starts, added = start_points() if starts is None else (starts, list(added))
     except OSError as e:
-        sys.stderr.write("setuid: cannot list the root filesystem: %s\n" % e)
+        sys.stderr.write("setuid: cannot list the root filesystem or its mounts: %s\n" % e)
         return 1
     rc, text, err = run(find_argv(starts), timeout=TIMEOUT_S, errors="surrogateescape")
     files = parse(text)
@@ -127,7 +187,7 @@ def main(argv=None, run=run_cmd, out=None, starts=None):
             sys.stderr.write("\n".join(shown(l) for l in tail) + "\n")
         return 1
     report = Report()
-    head = "%d setuid or setgid files on the root filesystem" % len(files)
+    head = "%d setuid or setgid files on %s" % (len(files), ", ".join(scanned(starts, added)) or "nothing")
     if timed_out:
         head += ("; the scan timed out after %d s" % TIMEOUT_S if rc == 124 else "; find was killed (signal %d)" % -rc) \
             + ", so this list is partial"
@@ -142,7 +202,10 @@ def main(argv=None, run=run_cmd, out=None, starts=None):
         report.status("warn", "new setuid file %s (owner %s:%s, mode %s, %s, changed %s)"
                       % (shown(f.path), shown(f.user, 32), shown(f.group, 32), shown(f.mode, 8), fmt_bytes(f.size),
                          changed(f.mtime)),
-                      "setuid:" + key_text(f.path), kind="security", known="hide")
+                      "setuid:" + key_text(f.path), kind="security", known="hide", baseline=group_of(f.path, added))
+    for point in added:    # names each added filesystem's group, so an empty one takes its baseline too
+        report.status("ok", "%s scanned" % shown(point), "fs:" + key_text(point), kind="security", known="hide",
+                      baseline=group_name(point))
     report.metric("files", len(files))
     report.emit(out)
     return hktool.INCOMPLETE if timed_out else 0

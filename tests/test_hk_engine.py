@@ -1381,6 +1381,52 @@ def test_known_hide_skips_known_items(engine):    # setuid style (ruling 2)
     assert open_idents(engine) == set()    # seen before, and known=hide: no finding
 
 
+def test_an_added_baseline_group_takes_its_own_baseline_silently(engine):    # setuid scans /var later
+    root = "status security known=hide"
+    var = "status security known=hide baseline=/var"
+    su = "warn [setuid:/usr/bin/su] /usr/bin/su root 4755"
+    x = "warn [setuid:/tmp/x] /tmp/x root 4755"
+    olds = ["warn [setuid:/var/lib/a%d] /var/lib/a%d root 4755" % (i, i) for i in range(5)]
+    var_ok = "ok [fs:/var] /var scanned"
+    for _ in range(2):
+        feed_kind(engine, "security", "vps", root, [su])
+    engine.store.meta_set("review:security:vps", "1")    # the first baseline was reviewed
+    taken = engine.store.meta_get("baseline:security:vps")
+
+    def scan(root_lines, var_lines, exit=0):
+        feed(engine, "security", "vps", [], extra=block(root, root_lines) + block(var, var_lines), exit=exit)
+
+    scan([su], olds + [var_ok], exit=3)    # an incomplete scan takes no group baseline
+    assert engine.store.meta_get("baseline:security:vps:/var") is None
+    for _ in range(3):
+        scan([su], olds + [var_ok])
+    wait(engine)
+    assert sec_cases(engine) == [] and calls(engine) == [] and open_idents(engine) == set()
+    assert {engine.store.item("security", "vps", "setuid:/var/lib/a%d" % i)["state"] for i in range(5)} == {"known"}
+    assert engine.store.meta_get("baseline:security:vps") == taken
+    assert engine.store.meta_get("baseline:security:vps:/var") is not None
+    assert engine.store.meta_get("review:security:vps") is None    # the added items get the one-time review
+    for _ in range(2):    # the root filesystem's baseline still holds: a new file there is new
+        scan([su, x], olds + [var_ok])
+    assert open_idents(engine) == {"setuid:/tmp/x"}
+
+
+def test_an_empty_added_group_still_takes_its_baseline(engine):
+    root = "status security known=hide"
+    var = "status security known=hide baseline=/var"
+    y = "warn [setuid:/var/y] /var/y root 4755"
+
+    def scan(var_lines):
+        feed(engine, "security", "vps", [], extra=block(root, ["warn [setuid:/usr/bin/su] su"]) + block(var, var_lines))
+
+    scan(["ok [fs:/var] /var scanned"])
+    assert engine.store.meta_get("baseline:security:vps:/var") is not None
+    assert engine.store.meta_get("review:security:vps") is None
+    for _ in range(2):
+        scan(["ok [fs:/var] /var scanned", y])
+    assert open_idents(engine) == {"setuid:/var/y"} and len(sec_cases(engine)) == 1
+
+
 def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path):    # P12
     from hkcore.notify import Notifier, WINDOW_S
 

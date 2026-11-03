@@ -3,10 +3,13 @@
 A tool builds a Report and prints it: markdown, then the status blocks, one metrics block and one action
 block per action. Put untrusted text (journal lines, process names) in log(), never in md().
 
-Status blocks: a plain `status` block for card findings, then one block per distinct (kind, hold, known) given to
-status(), its fence info carrying them: ```status security known=warn, ```status hog hold=1800s. kind says what the
-finding is (security, hog or detector), apart from how bad it is; hold is how long the condition must last before it
-counts; known is how a known (baseline) item shows (a level, or hide). Command lines go through mask_cmdline().
+Status blocks: a plain `status` block for card findings, then one block per distinct (kind, hold, known, baseline)
+given to status(), its fence info carrying them: ```status security known=warn, ```status hog hold=1800s. kind says
+what the finding is (security, hog or detector), apart from how bad it is; hold is how long the condition must last
+before it counts; known is how a known (baseline) item shows (a level, or hide). baseline names a baseline group
+(letters, digits and _ . / -): the core takes each group's baseline silently on the first complete run that names it,
+so a source the tool starts watching later (a new filesystem) does not push all it holds. An `ok` line in a group
+names it even when it has no items. Command lines go through mask_cmdline().
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
 timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
@@ -70,7 +73,7 @@ def seconds(value):
     return total
 
 
-def _status_info(kind, hold, known):
+def _status_info(kind, hold, known, baseline=""):
     words = ["status"]
     if kind:
         words.append(kind)
@@ -78,6 +81,8 @@ def _status_info(kind, hold, known):
         words.append("hold=%ss" % (int(hold) if hold == int(hold) else repr(hold)))
     if known:
         words.append("known=" + known)
+    if baseline:
+        words.append("baseline=" + baseline)
     return " ".join(words)
 
 
@@ -143,16 +148,17 @@ def _one_line(text):
 class Report:
     def __init__(self):
         self._parts = []      # md / log / chart text, in the order added
-        self._findings = {}    # (kind, hold, known) -> status lines, in first-use order
+        self._findings = {}    # (kind, hold, known, baseline) -> status lines, in first-use order
         self._metrics = []
         self._actions = []
 
     def md(self, text):
         self._parts.append(str(text).rstrip("\n"))
 
-    def status(self, level, text, key=None, kind=None, hold=None, known=None):
+    def status(self, level, text, key=None, kind=None, hold=None, known=None, baseline=None):
         """A finding. kind: security (or sec), hog or detector; none for a card finding. hold: seconds or a
-        duration text ('30m'). known: a level or hide, for a baseline item already known."""
+        duration text ('30m'). known: a level or hide, for a baseline item already known. baseline: the item's
+        baseline group (letters, digits and _ . / -), when it is not the tool's own."""
         lv = _LEVELS.get(str(level).strip().lower())
         if lv is None:
             raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
@@ -165,10 +171,13 @@ class Report:
             kn = "hide" if w in _HIDE else _LEVELS.get(w)
             if kn is None:
                 raise ValueError("unknown known %r (use a level or hide)" % (known,))
+        bl = str(baseline).strip() if baseline else ""
+        if bl and not re.match(r"^[A-Za-z0-9_./-]{1,64}$", bl):
+            raise ValueError("bad baseline group %r (letters, digits and _ . / -, at most 64)" % (baseline,))
         hd = seconds(hold) if hold is not None else None
         k = _one_line(key).replace("]", ")") if key else ""
         t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
-        self._findings.setdefault((kd, hd, kn), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
+        self._findings.setdefault((kd, hd, kn, bl), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):
         n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name).strip())[:64]
@@ -207,7 +216,7 @@ class Report:
         """Print what was added since the last emit (a tool may emit progress, then more)."""
         out = out or sys.stdout
         blocks = list(self._parts)
-        plain = ("", None, None)
+        plain = ("", None, None, "")
         for attrs in sorted(self._findings, key=lambda a: a != plain):    # stable: the plain block, then first use
             blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(self._findings[attrs])))
         if self._metrics:

@@ -362,7 +362,8 @@ class Engine:
                 if row["tool"] == tool.name and row["host"] == host.name}
         if GREY in rows:
             self._close(rows[GREY], now)
-        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        groups = {f.baseline for f in parsed.findings if f.baseline}    # an ok line names a group too
+        expected = self._baseline(tool, host, current, rows, r.incomplete, now, groups)
         quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
@@ -380,9 +381,13 @@ class Engine:
             else:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
 
-    def _baseline(self, tool, host, current, rows, incomplete, now):
+    def _baseline(self, tool, host, current, rows, incomplete, now, groups=()):
         """The security baseline (design 5) for this run's `security` findings, which it rewrites in `current`:
         - the first complete run of (tool, host) stores every one as a `known` item, once (the meta key says when);
+        - a finding in a named baseline group (`baseline=<group>`, e.g. a filesystem setuid starts scanning later)
+          gets the same per group, under its own meta key `baseline:<tool>:<host>:<group>`, taken on the first
+          complete run that names the group. When that stores a new known item, the tool's one-time review
+          (`review:<tool>:<host>`) is due again, so the added items are looked at once like the first ones;
         - a known item, or a seen one that is not open as a security finding ("new means not seen before"), is a
           plain finding at its `known` level, or no finding at all when that is `hide`;
         - an expected item is no finding (its idents are returned: an open row of one closes quietly);
@@ -390,17 +395,25 @@ class Engine:
         Until the baseline is taken (only incomplete runs so far) every one is treated as known."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
-        taken = self.store.meta_get(mark) is not None
-        if not taken and not incomplete:
+        taken = {}
+        for group in sorted({""} | set(groups) | {f.baseline for f in sec.values()}):
+            key = mark + (":" + group if group else "")
+            taken[group] = self.store.meta_get(key) is not None
+            if taken[group] or incomplete:
+                continue
+            added = False
             for ident, f in sec.items():
-                if self.store.item(tool.name, host.name, ident) is None:
+                if f.baseline == group and self.store.item(tool.name, host.name, ident) is None:
                     self.store.set_item(tool.name, host.name, ident, "known", f.text, now)
-            self.store.meta_set(mark, repr(now))
-            taken = True
+                    added = True
+            if group and added:
+                self.store.meta_delete("review:%s:%s" % (tool.name, host.name))
+            self.store.meta_set(key, repr(now))
+            taken[group] = True
         expected = set()
         for ident, f in sec.items():
-            item = self.store.item(tool.name, host.name, ident) if taken else None
-            state = item["state"] if item else ("known" if not taken else None)
+            item = self.store.item(tool.name, host.name, ident) if taken[f.baseline] else None
+            state = item["state"] if item else ("known" if not taken[f.baseline] else None)
             row = rows.get(ident)
             if state == "expected":
                 expected.add(ident)

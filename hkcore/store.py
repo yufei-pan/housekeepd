@@ -477,6 +477,9 @@ class Store:
     def meta_set(self, key: str, value: str) -> None:
         self._write("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
 
+    def meta_delete(self, key: str) -> None:
+        self._write("DELETE FROM meta WHERE key=?", (key,))
+
     def size_bytes(self) -> int:
         total = 0
         for suffix in ("", "-wal"):

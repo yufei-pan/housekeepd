@@ -40,11 +40,11 @@ def test_setuid_items_are_security_with_known_hide():
     assert (su.level, su.kind, su.known) == ("warn", "security", "hide")
     when = __import__("datetime").datetime.fromtimestamp(T).strftime("%Y-%m-%d %H:%M")
     assert su.text == "new setuid file /usr/bin/su (owner root:root, mode 4755, 18.0 KiB, changed %s)" % when
-    assert "| 2755 | root:tty |" in text and text.startswith("2 setuid or setgid files")
+    assert "| 2755 | root:tty |" in text and text.startswith("2 setuid or setgid files on /\n")
     assert "```status security known=hide" in text
     argv, timeout, errors = fake.calls[0]
-    assert argv == ["find", "/usr", "-xdev", "-type", "f", "-perm", "/6000",
-                    "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
+    assert argv == ["find", "/usr", "-xdev", "(", "-path", "/var/lib/docker", "-o", "-path", "/var/lib/containers", ")",
+                    "-prune", "-o", "-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
     assert timeout == 280 and errors == "surrogateescape"
     _, plain, _ = go(fake)
     assert "| Mode |" not in plain
@@ -113,10 +113,73 @@ def test_setuid_never_stats_pool_or_parity():
             "/srv/pool": (3, True), "/srv/pool_b": (4, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
             "/srv/empty": (1, True), "/srv/storage": (7, True)}
     listdir, lstat, asked = fs(tree)
-    starts = mod.start_points(listdir, lstat)
-    assert starts == ["/srv/empty", "/usr", "/vmlinuz"]
+    starts, added = mod.start_points(listdir, lstat, mounts="")
+    assert starts == ["/srv/empty", "/usr", "/vmlinuz"] and added == []
     assert not any("pool" in a or "parity" in a for a in asked)
     argv = mod.find_argv(starts)
     assert argv[:argv.index("-xdev") + 1] == ["find", "/srv/empty", "/usr", "/vmlinuz", "-xdev"]
     assert "/" not in argv and "/mnt" not in argv    # never one start point above the off-limits mounts
     assert not any("pool" in a or "parity" in a for a in argv)
+
+
+MOUNTS = r"""
+/dev/nvme0n1p2 / ext4 rw,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+sysfs /sys sysfs rw,nosuid,nodev,noexec,relatime 0 0
+udev /dev devtmpfs rw,nosuid,relatime 0 0
+tmpfs /run tmpfs rw,nosuid,nodev 0 0
+/dev/nvme0n1p3 /var ext4 rw,relatime 0 0
+/dev/nvme0n1p4 /root xfs rw,relatime 0 0
+/dev/nvme0n1p5 /tmp ext4 rw,nosuid,nodev,relatime 0 0
+/dev/nvme0n1p1 /boot/efi vfat rw,relatime 0 0
+/dev/sdb1 /home btrfs rw,relatime 0 0
+tmpfs /home tmpfs rw,nosuid 0 0
+rpool/data /srv zfs rw,xattr 0 0
+/dev/sdc1 /media ext4 rw,relatime 0 0
+/dev/sdd1 /mnt ext4 rw,relatime 0 0
+pool /srv/pool fuse.mergerfs rw 0 0
+/dev/sde1 /srv/parity ext4 rw 0 0
+/dev/sdf1 /srv/fast xfs rw 0 0
+/dev/sdg1 /proc2 nfs4 rw 0 0
+/dev/sdh1 /my\040dir ext4 rw 0 0
+"""
+
+
+def test_separate_mounts_takes_local_disk_filesystems_at_the_top_of_root():
+    assert mod.separate_mounts(MOUNTS) == ["/my dir", "/root", "/srv", "/var"]
+    # nosuid /tmp, vfat /boot/efi, an overmounted /home, /media, /mnt and below, virtual and network mounts: left out
+
+
+def test_start_points_add_a_separate_var_without_stat_and_never_mnt_or_media():
+    tree = {"/": (1, True), "/usr": (1, True), "/var": (9, True), "/root": (8, True), "/tmp": (10, True),
+            "/mnt": (11, True), "/srv/pool": (3, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
+            "/media": (12, True), "/srv": (13, True), "/my dir": (14, True)}
+    listdir, lstat, asked = fs(tree)
+    starts, added = mod.start_points(listdir, lstat, mounts=MOUNTS)
+    assert starts == ["/usr", "/my dir", "/root", "/srv", "/var"] and added == ["/my dir", "/root", "/srv", "/var"]
+    assert "/tmp" not in starts
+    assert not any(s == p or s.startswith(p + "/") for s in starts for p in ("/mnt", "/media", "/proc", "/sys"))
+    argv = mod.find_argv(starts)
+    assert not any("pool" in a or "parity" in a for a in argv) and not any("pool" in a for a in asked)
+    assert argv[:argv.index("-xdev")] == ["find", "/usr", "/my dir", "/root", "/srv", "/var"]
+
+
+def test_docker_storage_is_pruned_below_any_start_point():
+    argv = mod.find_argv(["/var"])
+    i = argv.index("-prune")
+    assert argv[argv.index("-xdev") + 1:i] == ["(", "-path", "/var/lib/docker", "-o", "-path", "/var/lib/containers",
+                                                ")"]
+    assert argv[i + 1:i + 3] == ["-o", "-type"]
+
+
+def test_added_filesystems_are_named_and_their_items_carry_their_group():
+    fake = Find(rec("/usr/bin/su") + rec("/var/opt/x") + rec("/usr/local/bin/y") + rec("/variable/z"))
+    out = io.StringIO()
+    assert mod.main([], run=fake, out=out, starts=["/usr", "/root", "/var"], added=["/root", "/var"]) == 0
+    text = out.getvalue()
+    assert text.startswith("4 setuid or setgid files on /, /root, /var\n")
+    groups = {f.key: f.baseline for f in blocks.parse(text).findings}
+    assert groups == {"setuid:/usr/bin/su": "", "setuid:/var/opt/x": "/var", "setuid:/usr/local/bin/y": "/root",
+                      "setuid:/variable/z": "", "fs:/root": "/root", "fs:/var": "/var"}
+    oks = [f for f in blocks.parse(text).findings if f.level == "ok"]
+    assert {f.key for f in oks} == {"fs:/root", "fs:/var"} and all(f.kind == "security" for f in oks)
