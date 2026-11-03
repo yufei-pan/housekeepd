@@ -266,6 +266,15 @@ def test_a_fresh_case_is_triaged_before_cases_that_already_pushed(store, book, n
     assert book.next_triage()["kind"] == "rule"
 
 
+def test_a_digest_capture_waiting_for_its_verdict_is_not_behind_a_queued_look(store, book, notifier):
+    cid, _ = capture(store, book)
+    book.tick(NOW + WAIT_S)
+    assert store.case(cid)["decided"] == "digest" and store.case(cid)["triage"] == "queued"
+    look = book.open_for_finding(finding(store, ident="d2"), "detector", NOW + WAIT_S)    # a P3 case, queued later
+    assert store.case(look)["priority"] == P_LOOK
+    assert book.next_triage()["id"] == cid
+
+
 def test_triage_fails_once_to_retry_then_gives_up(store, book):
     cid, _ = open_fail(store, book)
     book.triage_failed(cid, "timeout", NOW + 1)

@@ -378,9 +378,9 @@ class Store:
 
     def triage_rows(self, states: tuple) -> list:
         """Open cases whose triage is in `states`, in queue order: a case that has not pushed yet first (a burst of
-        pushed cases never holds a fresh one back), then priority, then the oldest first."""
+        pushed cases never holds a fresh one back; one in the digest still waits for a late verdict in its turn), then priority, then the oldest first."""
         marks = ",".join("?" * len(states))
-        return self._dicts("SELECT * FROM cases WHERE closed IS NULL AND triage IN (%s) ORDER BY decided IS NOT NULL, priority, id"
+        return self._dicts("SELECT * FROM cases WHERE closed IS NULL AND triage IN (%s) ORDER BY IFNULL(decided, '') = 'push', priority, id"
                            % marks, tuple(states))
 
     def add_line(self, case_id: int, ts: float, kind: str, text: str, detail=None, run_id=None) -> int:

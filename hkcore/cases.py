@@ -560,8 +560,8 @@ class CaseBook:
             return "still triaging"
         if triage == "queued":
             ahead = [c for c in self.store.triage_rows(IN_QUEUE)
-                     if c["triage"] == "running" or (c["decided"] is not None, c["priority"], c["id"])
-                     < (case["decided"] is not None, case["priority"], case["id"])]
+                     if c["triage"] == "running" or (c["decided"] == "push", c["priority"], c["id"])
+                     < (case["decided"] == "push", case["priority"], case["id"])]
             return "queued behind %d" % len(ahead) if ahead else "still queued"
         last = next((ln["text"] for ln in reversed(self.store.lines(case["id"]))
                      if ln["kind"] == "triage" and ln["text"].startswith("triage failed: ")), "")
@@ -898,7 +898,7 @@ class CaseBook:
     # -- the triage queue -------------------------------------------------------------------------------
 
     def next_triage(self):
-        """The next case to triage: queued, an undecided one before one that has pushed, then lowest priority first,
+        """The next case to triage: queued, one that has not pushed before one that has, then lowest priority first,
         then the oldest; or None. Alerts, notes, the daily looks, reviews and due notes are all queued the same
         way."""
         with self._lock:
