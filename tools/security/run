@@ -202,6 +202,7 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
                 if n not in names:
                     names.append(n)
         units = sorted(set(m.unit for m in ms if m.unit))
+        cmd = ""    # last, so the port survives a cut (a summary push's 160 characters)
         if names == ["systemd"] and units:
             who = ", ".join(units)
         else:
@@ -209,10 +210,10 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
             pid = next((p for m in ms for p in m.sock.pids), None)
             argv = cmdline(pid) if pid is not None else None
             if argv:
-                who += " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
+                cmd = " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
         addrs = sorted(set(addr_text(m.sock) for m in ms))
         findings.append(Finding("warn", listen_key(proto, port),
-                                "%s listens on %s port %d/%s, not on the expected list" % (who, ", ".join(addrs), port, proto)))
+                                "%s listens on %s port %d/%s, not on the expected list%s" % (who, ", ".join(addrs), port, proto, cmd)))
     if expected is None:
         findings.append(Finding("note", "no-list", "no expected list for %s" % host_name))
     return findings

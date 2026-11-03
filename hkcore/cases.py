@@ -290,12 +290,14 @@ class CaseBook:
                 if v.get("push") is True:
                     self.store.update_case(case_id, decided=None, decided_at=None)
                     self._apply(self.store.case(case_id), v, now)    # a failed queue: the next tick retries
-                else:
+                elif v.get("push") is False:
                     if case["kind"] == "hog":    # as if llm had kept it quiet in time: it closes, a quiet note
                         self.store.update_case(case_id, decided="quiet", decided_at=now)
                         self.store.add_line(case_id, now, "kept quiet", "kept quiet by llm")
                     self._suffix(case, "quiet")
                     self._settle(self.store.case(case_id), now)
+                else:    # a why without a push or no-push: it stays in the digest
+                    self._settle(case, now)
             else:
                 self._settle(case, now)
 

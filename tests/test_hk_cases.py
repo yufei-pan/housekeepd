@@ -352,3 +352,23 @@ def test_a_late_verdict_never_changes_a_decision_llm_or_always_notify_made(store
     book.verdict(quiet, Verdict(["changed my mind"], push=True), None, NOW + 400)
     book.verdict(always, Verdict(["x"], push=True), None, NOW + 400)
     assert [c[1] for c in notifier.calls] == ["vps: always"]
+
+
+def test_a_late_verdict_without_push_keeps_a_capture_in_the_digest(store, book, notifier):    # T8 fix round 1
+    cid, fid = capture(store, book)
+    book.tick(NOW + WAIT_S)
+    book.verdict(cid, Verdict(["unclear"]), None, NOW + 400)    # push=None
+    case = store.case(cid)
+    assert notifier.calls == [] and case["decided"] == "digest"
+    assert store.finding(fid)["text"] == "coturn crashed (no verdict)"
+    assert "kept quiet" not in [ln["kind"] for ln in store.lines(cid)]
+
+
+def test_a_late_verdict_without_push_keeps_a_hog_in_the_digest(store, book, notifier):    # T8 fix round 1
+    row = finding(store, level="note", text="sd-cli at 100% CPU", ident="hog:cpu:sd-cli")
+    cid = book.open_for_finding(row, "hog", NOW, card="vps")
+    book.tick(NOW + WAIT_S)
+    book.verdict(cid, Verdict(["unclear"]), None, NOW + 400)
+    case = store.case(cid)
+    assert notifier.calls == [] and case["decided"] == "digest" and case["closed"] is None
+    assert "kept quiet" not in [ln["kind"] for ln in store.lines(cid)]

@@ -485,8 +485,8 @@ class Engine:
         case_kind = None
         if kind == "hog":
             case_kind = "hog" if now - since >= (hold or 0) and self._hog_due(fid, host, tool, ident, now) else None
-        elif kind == "security":
-            case_kind = "security" if passed else None
+        elif kind == "security":    # pushes once, however its case closes: never again once the item is seen
+            case_kind = "security" if passed and self.store.item(tool, host, ident) is None else None
         elif level == "fail":
             case_kind = "rule" if passed and not pushed else None
         elif kind == "detector":
@@ -497,7 +497,7 @@ class Engine:
             latest = {(tool, host): self.store.latest(tool, host) or {}}
             self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host),
                                         actions=self._actions(row, latest, {}))
-            if case_kind == "security" and self.store.item(tool, host, ident) is None:
+            if case_kind == "security":
                 self.store.set_item(tool, host, ident, "seen", text, now)    # it has been new once
         if level != "fail" and pushed:
             if self._resolve(prev, tool, host, text, since):
@@ -535,15 +535,27 @@ class Engine:
             row = self.store.finding(case["finding_id"]) if case["finding_id"] is not None else None
             if row is not None and row["closed"] is None:
                 self._close(row, now, resolve=False)
+            self._run_soon(tool, case["host"])    # its card counts the item expected at once
 
     def unexpect(self, tool, host, key):
         """Undo of Expected: the item is forgotten, so its next sighting is new again. True when there was one.
         The tool and host are matched in any case."""
         t = self._tool_named(tool)
         h = find_host(self.hosts, host)
+        tool_name, host_name = t.name if t else str(tool).strip(), h.name if h else str(host).strip()
         with self._lock:
-            return self.store.delete_item(t.name if t else str(tool).strip(), h.name if h else str(host).strip(),
-                                          str(key).strip())
+            gone = self.store.delete_item(tool_name, host_name, str(key).strip())
+            if gone:
+                self._run_soon(tool_name, host_name)
+            return gone
+
+    def _run_soon(self, tool_name, host_name):
+        """The (tool, host) instance is due now; a running one starts again once it ends (as _mark_due)."""
+        with self._lock:
+            key = (tool_name, host_name)
+            self.next_due[key] = 0
+            if key in self._running:
+                self._rerun.add(key)
 
     def _close(self, row, now, resolve=True):
         """Closes the finding and its case (every close goes through here, P2), after its "Resolved" push when

@@ -1186,7 +1186,7 @@ def test_remote_run_out_folder_failure_costs_only_its_images(engine):
 SEC = "status security known=warn"
 COCKPIT = "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list"
 HTTP = "warn [listen:tcp/11079] python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list"
-NC = "warn [listen:tcp/4444] nc (nc -l 4444) listens on 0.0.0.0 port 4444/tcp, not on the expected list"
+NC = "warn [listen:tcp/4444] nc listens on 0.0.0.0 port 4444/tcp, not on the expected list (nc -l 4444)"
 
 
 def block(info, lines):
@@ -1226,7 +1226,7 @@ def test_new_listener_after_the_baseline_opens_a_security_case_and_pushes(engine
     assert level_of(engine, "hub", "listen:tcp/4444") == "warn"
     assert next(f["kind"] for f in findings(engine) if f["key"] == "listen:tcp/4444") == "security"
     wait(engine)
-    assert kinds(engine) == ["security"] and calls(engine)[0][1].startswith("hub: nc (nc -l 4444) listens")
+    assert kinds(engine) == ["security"] and calls(engine)[0][1].startswith("hub: nc listens on 0.0.0.0 port 4444/tcp")
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])
     assert kinds(engine) == ["security"]    # no Resolved after a security warn (P1)
@@ -1502,3 +1502,26 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
     finally:
         e.close()
         e.store.close()
+
+
+def test_expected_and_undo_rerun_the_card_at_once(engine):    # T8 fix round 1
+    case = new_listener_pushed(engine)
+    engine.next_due[("security", "hub")] = engine.clock.t + 300
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert due(engine, "security", "hub")
+    engine.next_due[("security", "hub")] = engine.clock.t + 300
+    engine._running.add(("security", "hub"))    # a run in flight starts again once it ends
+    assert engine.unexpect("security", "hub", "listen:tcp/4444")
+    assert due(engine, "security", "hub") and ("security", "hub") in engine._rerun
+    engine._running.discard(("security", "hub"))
+    assert not engine.unexpect("security", "hub", "listen:tcp/4444")
+
+
+def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engine):    # T8 fix round 1
+    case = new_listener_pushed(engine)
+    engine.cases._close(engine.store.case(case["id"]), "dismissed", engine.clock.t)    # as Task 11's Dismiss
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert "listen:tcp/4444" in open_idents(engine)
+    assert len(sec_cases(engine)) == 1 and kinds(engine) == ["security"]

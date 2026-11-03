@@ -389,7 +389,7 @@ def test_unexpected_listener_is_a_security_finding_with_its_command_line(monkeyp
     assert "```status security known=warn" in out
     [f] = blocks.parse(out).findings
     assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079", "security", "warn")
-    assert f.text == "python3 (python3 -m http.server 11079) listens on 0.0.0.0 port 11079/tcp, not on the expected list"
+    assert f.text == "python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list (python3 -m http.server 11079)"
     assert out.splitlines()[0].endswith("{{warn:1 not expected}}")
 
 
@@ -399,7 +399,7 @@ def test_secret_in_a_listener_command_line_is_masked(monkeypatch):
     rc, out = go_with("hub", text, table={7: ["srv", "--token", "hunter2hunter2", "--port=7777"]})
     from hkcore import blocks
     [f] = blocks.parse(out).findings
-    assert "hunter2" not in out and f.text.startswith("srv (srv --token *** --port=7777) listens")
+    assert "hunter2" not in out and f.text.endswith("port 7777/tcp, not on the expected list (srv --token *** --port=7777)")
 
 
 def test_no_command_line_leaves_the_text_as_it_was(monkeypatch):
