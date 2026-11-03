@@ -161,6 +161,8 @@ class FakeEngine:
         self.metric_hosts_result = {}
         self.history_result = {}
         self.runs = {}
+        self.tools = {}    # name -> toolspec.Tool, for code that reads engine.tools
+        self.hosts = []    # config.Host list, for code that reads engine.hosts
         self._run_ids = itertools.count(1)
         self._lock = threading.Lock()
 
@@ -216,7 +218,8 @@ class FakeEngine:
             for i, line in enumerate(run.lines):
                 if i == 1 and run.gate is not None:
                     run.gate.wait(10)
-                on_output(line)
+                if on_output is not None:
+                    on_output(line)
 
         reader = threading.Thread(target=emit)
         reader.start()
@@ -224,6 +227,95 @@ class FakeEngine:
         return RunResult(tool_name, host_name or "hub", started, time.time(), run.exit, run.timed_out,
                          run.unreachable, "".join(run.lines), False, "", None, None, run.reason,
                          run_id=next(self._run_ids))
+
+
+class FakeLLM(ThreadingHTTPServer):
+    """A local stand-in for llm's OpenAI-compatible API at `url` (http://127.0.0.1:<port>/v1).
+    POST /v1/chat/completions answers the next of `replies`: a string (the message content), ("status", code),
+    ("hang", seconds) (holds the request, then 200 with "{}" content) or ("redirect", url) (a 302). With no reply
+    left it answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
+    `requests`: (method, path, headers dict, body text) per request."""
+
+    def __init__(self, port=0):
+        super().__init__(("127.0.0.1", port), _LLMHandler)
+        self.replies = []
+        self.models = ["llm-test"]
+        self.requests = []
+        self._released = threading.Event()
+        self._thread = None
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:%d/v1" % self.server_port
+
+    def bodies(self):
+        """The JSON bodies of the chat requests, in order."""
+        return [json.loads(r[3]) for r in self.requests if r[1].endswith("/chat/completions")]
+
+    def start(self):
+        self._thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._released.set()    # hung requests end now
+        self.shutdown()
+        self.server_close()
+
+
+class _LLMHandler(BaseHTTPRequestHandler):
+    def _answer(self, reply, content):
+        server = self.server
+        if isinstance(reply, tuple) and reply[0] == "status":
+            self._send(reply[1], {"error": {"message": "scripted %d" % reply[1]}})
+        elif isinstance(reply, tuple) and reply[0] == "redirect":
+            self.send_response(302)
+            self.send_header("Location", reply[1])
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            if isinstance(reply, tuple) and reply[0] == "hang":
+                server._released.wait(reply[1])
+                reply = content("{}")
+            self._send(200, reply)
+
+    def _send(self, code, obj):
+        data = json.dumps(obj).encode()
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        except OSError:
+            pass    # the client gave up first
+
+    def _record(self, body):
+        self.server.requests.append((self.command, self.path, {k: v for k, v in self.headers.items()}, body))
+
+    def do_GET(self):
+        self._record("")
+        if self.path.rstrip("/") != "/v1/models":
+            return self._send(404, {"error": "no such path"})
+        models = self.server.models
+        self._answer(models if isinstance(models, tuple) else {"object": "list", "data": [
+            {"id": m, "object": "model"} for m in models]}, lambda c: {"data": []})
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        self._record(body)
+        if self.path.rstrip("/") != "/v1/chat/completions":
+            return self._send(404, {"error": "no such path"})
+        replies = self.server.replies
+        reply = replies.pop(0) if replies else ("status", 500)
+
+        def content(text):
+            return {"choices": [{"index": 0, "message": {"role": "assistant", "content": text,
+                                                         "reasoning_content": "thinking"}}]}
+        self._answer(content(reply) if isinstance(reply, str) else reply, content)
+
+    def log_message(self, format, *args):
+        pass
 
 
 class FakeNtfy(ThreadingHTTPServer):

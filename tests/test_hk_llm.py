@@ -1,0 +1,148 @@
+"""hkcore.llm against FakeLLM: never the real llm."""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import socket
+import threading
+import time
+
+import pytest
+
+from hkcore.llm import LLM, LLMError
+from hk_testlib import FakeLLM
+
+KEY = "k-" + "s3cr3t" * 4
+
+
+def test_chat_sends_key_effort_and_returns_content(fake_llm):
+    fake_llm.replies = ["hello"]
+    g = LLM(fake_llm.url, KEY, "m1", timeout=5)
+    assert g.chat([{"role": "user", "content": "hi"}], effort="low") == "hello"
+    method, path, headers, body = fake_llm.requests[-1]
+    assert (method, path) == ("POST", "/v1/chat/completions")
+    assert headers["Authorization"] == "Bearer " + KEY
+    assert json.loads(body) == {"model": "m1", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4096,
+                                "temperature": 0.2, "reasoning_effort": "low", "stream": False}
+
+
+def test_model_from_models_when_unset(fake_llm):
+    fake_llm.models = ["first", "second"]
+    fake_llm.replies = ["a", "b"]
+    g = LLM(fake_llm.url + "/", KEY, timeout=5)
+    assert g.model_id() == "first"
+    g.chat([], effort="medium")
+    g.chat([], effort="medium")
+    assert [b["model"] for b in fake_llm.bodies()] == ["first", "first"]
+    assert sum(r[1] == "/v1/models" for r in fake_llm.requests) == 1    # asked once
+
+
+def test_alive(fake_llm):
+    assert LLM(fake_llm.url, KEY, timeout=5).alive()
+    fake_llm.models = ("status", 503)
+    assert not LLM(fake_llm.url, KEY, timeout=5).alive()
+
+
+def test_hung_llm_times_out_per_request(fake_llm):
+    fake_llm.replies = [("hang", 5)]
+    g = LLM(fake_llm.url, KEY, "m", timeout=0.5)
+    started = time.monotonic()
+    with pytest.raises(LLMError) as e:
+        g.chat([], effort="low")
+    assert e.value.reason == "timeout" and time.monotonic() - started < 2
+
+
+def test_http_error_and_unreachable_reasons(fake_llm):
+    fake_llm.replies = [("status", 500)]
+    with pytest.raises(LLMError) as e:
+        LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
+    assert e.value.reason == "http 500"
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    with pytest.raises(LLMError) as e:
+        LLM("http://127.0.0.1:%d/v1" % port, KEY, "m", timeout=5).chat([], effort="low")
+    assert e.value.reason == "unreachable"
+
+
+@pytest.mark.parametrize("answer", ["not json", '{"choices": []}', '{"choices": [{"message": {"content": null}}]}'])
+def test_bad_answers(fake_llm, answer, monkeypatch):
+    g = LLM(fake_llm.url, KEY, "m", timeout=5)
+    monkeypatch.setattr(g, "_opener", _Canned(answer.encode()))
+    with pytest.raises(LLMError) as e:
+        g.chat([], effort="low")
+    assert e.value.reason == "bad answer"
+
+
+class _Canned:
+    def __init__(self, data):
+        self.data = data
+
+    def open(self, request, timeout):
+        import io
+        return _Resp(io.BytesIO(self.data))
+
+
+class _Resp:
+    def __init__(self, f):
+        self.f = f
+
+    def read(self, n):
+        return self.f.read(n)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        pass
+
+
+def test_redirect_is_refused_and_key_never_in_errors(fake_llm):
+    other = FakeLLM().start()
+    try:
+        fake_llm.replies = [("redirect", other.url + "/chat/completions")]
+        g = LLM(fake_llm.url, KEY, "m", timeout=5)
+        with pytest.raises(LLMError) as e:
+            g.chat([], effort="low")
+        assert e.value.reason == "http 302"
+        assert other.requests == []    # never followed
+        assert KEY not in str(e.value) and KEY not in repr(e.value) and KEY not in repr(g)
+        assert e.value.__cause__ is None and e.value.__suppress_context__
+    finally:
+        other.stop()
+
+
+class _Proxy(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self):
+        self.hits = []
+        super().__init__(("127.0.0.1", 0), _ProxyHandler)
+
+
+class _ProxyHandler(BaseHTTPRequestHandler):
+    def _any(self):
+        self.server.hits.append(self.path)
+        self.send_response(500)
+        self.end_headers()
+
+    do_GET = do_POST = _any
+
+    def log_message(self, *a):
+        pass
+
+
+def test_no_proxy_even_with_http_proxy_env(fake_llm, monkeypatch):
+    proxy = _Proxy()
+    threading.Thread(target=proxy.serve_forever, daemon=True).start()
+    try:
+        url = "http://127.0.0.1:%d" % proxy.server_port
+        for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+            monkeypatch.setenv(name, url)
+        monkeypatch.delenv("no_proxy", raising=False)
+        monkeypatch.delenv("NO_PROXY", raising=False)
+        fake_llm.replies = ["direct"]
+        assert LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low") == "direct"
+        assert proxy.hits == []
+    finally:
+        proxy.shutdown()
+        proxy.server_close()

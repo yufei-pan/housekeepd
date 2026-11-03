@@ -642,3 +642,12 @@ def test_a_waiting_summary_is_never_folded_into_another(ntfy, store):    # fix r
     bodies = [decoded(p[1]["Title"]) + "\n" + p[2] for p in ntfy.posts]
     for name in ["listener %d" % i for i in range(7)] + ["late 0", "late 1"]:
         assert any(name in b for b in bodies), name
+
+
+def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):    # P29
+    n = make(store, ntfy, clock=lambda: T)
+    n.queue("rule", "hub: {{fail:" + TOKEN[:8] + "}}" + TOKEN[8:], "line one\n{{warn:token=" + TOKEN + "}}", 4)
+    n.pump(T)
+    (_, headers, body), = ntfy.posts
+    assert "ghp_" not in decoded(headers["Title"]) and "[redacted]" in decoded(headers["Title"])
+    assert body == "line one\ntoken=[redacted]"
