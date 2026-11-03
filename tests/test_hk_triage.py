@@ -156,10 +156,9 @@ def test_fix_for_another_host_or_tool_is_dropped():
     assert "does not run on gpu1" in drop({"tool": "hub-only-fix"}, dict(RULE, host="gpu1"))
     assert "does not run on nowhere" in drop({"tool": "unit-restart", "args": {"unit": "x"}}, dict(RULE, host="nowhere"))
     assert drop("unit-restart smbd").startswith("fix dropped")
-    # "-x" passes the params check; unit-restart's own check runs when it runs
-    v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": "-x"}}}, RULE, TOOLS, HOSTS,
-                            TODAY)
-    assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": "-x"}} and note is None
+    # a unit that is not a unit name (hktool.unit_name's rule) never becomes a button
+    for bad in ("-x", "a b", "x;reboot", "$(id)", "u" * 257):
+        assert "not a unit name" in drop({"tool": "unit-restart", "args": {"unit": bad}}), bad
 
 
 def test_valid_fix_is_kept():

@@ -250,6 +250,9 @@ class Notifier:
         try:
             known = self.config.secrets()
             title, body = scrub_push(_oneline(p["title"]), known), scrub_push(strip_spans(_clean(p["body"])), known)
+            if isinstance(actions, list):    # a button label is as free text as the body
+                actions = [dict(a, label=scrub_push(_oneline(a.get("label") or ""), known)) if isinstance(a, dict)
+                           else a for a in actions]
             self.send(self.config.ntfy_url, title, body, p["priority"], p.get("click") or self.config.page_url,
                       actions=actions if isinstance(actions, list) else None)
         except PushError as e:

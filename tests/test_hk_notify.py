@@ -662,6 +662,16 @@ def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    #
     assert headers["Title"] == "vps: key [redacted] topic hk-topic" and body == "[redacted] and [redacted]"
 
 
+def test_a_button_label_is_scrubbed_of_secrets(ntfy, store):    # final review
+    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", llm_key="gk-1234567"),
+                 clock=lambda: T)
+    n.queue("rule", "vps: x", "b", 4, actions=[{"label": "Run: tool gk-1234567", "url": PAGE + "api/fix/abc",
+                                               "method": "POST"}])
+    n.pump(T)
+    header = ntfy.posts[0][1]["Actions"]
+    assert "gk-1234567" not in header and "Run: tool [redacted]" in header
+
+
 # -- Task 12: the digest's new sections and its wait for the daily look ---------------------------------------
 
 from hkcore.notify import LOOK_WAIT_S    # noqa: E402

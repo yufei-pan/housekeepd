@@ -188,9 +188,21 @@ def _check_fix(fix, case, tools, hosts, today):
         resolved = resolve_args(tool, args, today)
     except ArgError as e:
         return None, "fix dropped: %s: %s" % (tool.name, _cut(_line(e), 160))
+    if "unit" in resolved and not _unit_ok(resolved["unit"]):
+        return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name, _cut(_line(resolved["unit"]), 60))
     if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
         return None, "fix dropped: unit-restart %s would stop or isolate %s" % (_cut(_line(resolved["unit"]), 60), host)
     return {"tool": tool.name, "host": host, "args": resolved}, None
+
+
+# The same rule as hktool.unit_name in tools/_lib/hktool.py (a tool script's library, not importable from here):
+# letters, digits and @ . _ : - up to 256 characters, never a leading dash.
+_UNIT_NAME = re.compile(r"[A-Za-z0-9@._:\-]{1,256}")
+
+
+def _unit_ok(unit):
+    unit = str(unit).strip()
+    return not unit.startswith("-") and _UNIT_NAME.fullmatch(unit) is not None
 
 
 # Units whose restart stops, reboots, suspends or isolates the host: llm never proposes them as a fix. `hk run`
