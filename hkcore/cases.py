@@ -23,6 +23,7 @@ from hkcore.notify import PRIORITY
 from hkcore.triage import cap_output, llm_pushes
 
 WAIT_S = 180    # from the case opening to its push, at the latest
+LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day (Task 8)
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long (Task 11)
@@ -564,7 +565,8 @@ class CaseBook:
             return "still triaging"
         if triage == "queued":
             ahead = [c for c in self.store.triage_rows(("queued", "running"))
-                     if (c["priority"], c["id"]) < (case["priority"], case["id"])]
+                     if c["triage"] == "running" or (c["decided"] is not None, c["priority"], c["id"])
+                     < (case["decided"] is not None, case["priority"], case["id"])]
             return "queued behind %d" % len(ahead) if ahead else "still queued"
         last = next((ln["text"] for ln in reversed(self.store.lines(case["id"]))
                      if ln["kind"] == "triage" and ln["text"].startswith("triage failed: ")), "")
@@ -608,17 +610,17 @@ class CaseBook:
                 self._apply(case, v, now)
             elif case["decided"] == "digest" and case["kind"] in ("capture", "hog") and v:
                 # it went to the digest only because no verdict came in time (a verdict or always_notify
-                # decides push or quiet): a late push still pushes, once; a late no-push only fixes the note
-                if v.get("push") is True:
+                # decides push or quiet): a late push still pushes, once, within LATE_PUSH_S of the case opening
+                # (after that the why only lands on the case); a late no-push is as if llm had kept it quiet
+                if v.get("push") is True and now - case["opened"] <= LATE_PUSH_S:
                     self.store.update_case(case_id, decided=None, decided_at=None)
                     self._apply(self.store.case(case_id), v, now)    # a failed queue: the next tick retries
                 elif v.get("push") is False:
-                    if case["kind"] == "hog":    # as if llm had kept it quiet in time: it closes, a quiet note
-                        self.store.update_case(case_id, decided="quiet", decided_at=now)
-                        self.store.add_line(case_id, now, "kept quiet", "kept quiet by llm")
+                    self.store.update_case(case_id, decided="quiet", decided_at=now)
+                    self.store.add_line(case_id, now, "kept quiet", "kept quiet by llm")
                     self._suffix(case, "quiet")
                     self._settle(self.store.case(case_id), now)
-                else:    # a why without a push or no-push: it stays in the digest
+                else:    # a why without a push or no-push, or a push too late: it stays in the digest
                     self._settle(case, now)
             else:
                 self._settle(case, now)
@@ -901,8 +903,9 @@ class CaseBook:
     # -- the triage queue -------------------------------------------------------------------------------
 
     def next_triage(self):
-        """The next case to triage: queued, lowest priority first, then the oldest; or None. Alerts, notes, the
-        daily looks, reviews and due notes are all queued the same way."""
+        """The next case to triage: queued, an undecided one before one that has pushed, then lowest priority first,
+        then the oldest; or None. Alerts, notes, the daily looks, reviews and due notes are all queued the same
+        way."""
         with self._lock:
             rows = self.store.triage_rows(("queued",))
             return rows[0] if rows else None

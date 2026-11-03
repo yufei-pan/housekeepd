@@ -4,7 +4,7 @@ import json
 import pytest
 
 from hk_testlib import HK
-from hkcore.cases import FIX_TTL_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK, P_URGENT, WAIT_S, CaseBook, TooLong
+from hkcore.cases import FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK, P_URGENT, WAIT_S, CaseBook, TooLong
 from hkcore.config import Config, load_hosts
 from hkcore.store import Store
 from hkcore.triage import Verdict, check_verdict
@@ -255,6 +255,17 @@ def test_queue_is_priority_then_age_and_a_closed_case_never_runs(store, book):
     assert book.next_triage()["id"] == cap
 
 
+def test_a_fresh_case_is_triaged_before_cases_that_already_pushed(store, book, notifier):    # final review
+    for n in range(20):
+        cid, _ = open_fail(store, book, ident="burst%d" % n)
+        book.tick(NOW + WAIT_S)
+        assert store.case(cid)["decided"] == "push"
+    note = book.open_note("the disk on vps is full", host="vps", urgent=True, now=NOW + WAIT_S)
+    assert book.next_triage()["id"] == note
+    book.triage_started(note, NOW + WAIT_S)
+    assert book.next_triage()["kind"] == "rule"
+
+
 def test_triage_fails_once_to_retry_then_gives_up(store, book):
     cid, _ = open_fail(store, book)
     book.triage_failed(cid, "timeout", NOW + 1)
@@ -333,14 +344,31 @@ def test_a_late_push_verdict_pushes_once_after_the_digest(store, book, notifier,
     assert len(notifier.calls) == 1
 
 
+@pytest.mark.parametrize("kind", ["capture", "hog"])
+def test_a_push_verdict_after_thirty_minutes_only_lands_the_why(store, book, notifier, kind):    # final review
+    if kind == "capture":
+        cid, fid = capture(store, book)
+    else:
+        row = finding(store, level="note", text="sd-cli at 100% CPU", ident="hog:cpu:sd-cli")
+        cid = book.open_for_finding(row, "hog", NOW, card="vps")
+    book.tick(NOW + WAIT_S)
+    book.verdict(cid, Verdict(["a real problem"], push=True), None, NOW + LATE_PUSH_S + 1)
+    case = store.case(cid)
+    assert notifier.calls == [] and case["decided"] == "digest"
+    assert "a real problem" in [ln["text"] for ln in store.lines(cid) if ln["kind"] == "verdict"]
+
+
 def test_a_late_no_push_verdict_stays_quiet_and_fixes_the_note(store, book, notifier):    # fix round 1, F2
     cid, fid = capture(store, book)
     book.tick(NOW + WAIT_S)
     assert store.finding(fid)["text"] == "coturn crashed (no verdict)"
     book.verdict(cid, Verdict(["a loop test"], push=False), None, NOW + 400)
     case = store.case(cid)
-    assert notifier.calls == [] and case["decided"] == "digest" and case["closed"] == NOW + 400
+    assert notifier.calls == [] and case["decided"] == "quiet" and case["closed"] == NOW + 400
+    assert "kept quiet" in [ln["kind"] for ln in store.lines(cid)]
     assert store.finding(fid)["text"] == "coturn crashed (kept quiet by llm)"
+    assert book.digest_parts(NOW, NOW)["quiet"]["capture"] == 1    # the digest's count agrees with the page
+    assert book.detail(cid, NOW + 400)["quiet"] is True
 
 
 def test_a_late_verdict_never_changes_a_decision_llm_or_always_notify_made(store, book, notifier):    # F2
