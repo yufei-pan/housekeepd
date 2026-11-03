@@ -350,9 +350,41 @@ def test_mask_cmdline_more_forms():
     assert mask_cmdline(["curl", "-H", "Authorization:", "Bearer", "tok", "x"]) == "curl -H Authorization: Bearer *** x"
     assert mask_cmdline(["curl", "-H", "authorization: rawtok", "x"]) == "curl -H authorization: *** x"
     assert mask_cmdline(["x", "--auth_token", "t", "--db-passwd=p", "db_pwd=q", "--monkey", "m"]) == \
-        "x --auth_token *** --db-passwd=*** db_pwd=*** --monkey m"
+        "x --auth_token *** --db-passwd=*** db_pwd=*** --monkey ***"
     assert mask_cmdline(["x", "basic", "abc", "--secret"]) == "x basic *** --secret"
     assert mask_cmdline(["git", "clone", "ssh://git@h/r", "https://h/a:b@c"]) == "git clone ssh://git@h/r https://h/a:b@c"
+
+
+def test_mask_cmdline_any_flag_naming_a_secret():
+    assert mask_cmdline(["jupyter-lab", "--ServerApp.token=T", "--port=8888"]) == "jupyter-lab --ServerApp.token=*** --port=8888"
+    assert mask_cmdline(["app", "--authToken", "T", "--clientSecret", "T"]) == "app --authToken *** --clientSecret ***"
+    assert mask_cmdline(["x", "--authkey=T", "--privatekey", "T", "--requirepass", "T"]) == \
+        "x --authkey=*** --privatekey *** --requirepass ***"
+    assert mask_cmdline(["x", "--api-keys", "T", "--key-file", "/etc/k"]) == "x --api-keys *** --key-file ***"
+    assert mask_cmdline(["java", "-Djavax.net.ssl.keyStorePassword=T", "-jar", "a.jar"]) == \
+        "java -Djavax.net.ssl.keyStorePassword=*** -jar a.jar"
+
+
+def test_mask_cmdline_inside_a_shell_script():
+    assert mask_cmdline(["sh", "-c", "app --api-key=K && TOKEN=t run"]) == "sh -c app --api-key=*** && TOKEN=*** run"
+    assert mask_cmdline(["sh", "-c", "curl -H 'Authorization: Bearer abc' u"]) == "sh -c curl -H 'Authorization: Bearer *** u"
+
+
+def test_mask_cmdline_never_masks_the_next_flag():
+    assert mask_cmdline(["app", "--no-auth", "--port", "80"]) == "app --no-auth --port 80"
+    assert mask_cmdline(["chrome", "--password-store=basic", "--foo"]) == "chrome --password-store=*** --foo"
+    assert mask_cmdline(["x", "Bearer", "--v"]) == "x Bearer --v"
+    assert mask_cmdline(["x", "Authorization:Bearer", "t", "Authorization:raw"]) == "x Authorization:Bearer *** Authorization:***"
+
+
+def test_mask_cmdline_user_password_and_nested_assignments():
+    assert mask_cmdline(["curl", "-u", "admin:pw", "u"]) == "curl -u admin:*** u"
+    assert mask_cmdline(["curl", "--user=admin:pw", "-u", "admin", "--user", "a:b:c"]) == "curl --user=admin:*** -u admin --user a:***"
+    assert mask_cmdline(["docker", "run", "--env=API_KEY=sk-1", "--build-arg=TOKEN=x", "--name=web"]) == \
+        "docker run --env=API_KEY=*** --build-arg=TOKEN=*** --name=web"
+    assert mask_cmdline(["curl", "--data=password=pw", "-e", "SECRET=s"]) == "curl --data=password=*** -e SECRET=***"
+    assert mask_cmdline(["app", "--password", "--api-key", "sk-1"]) == "app --password --api-key ***"
+    assert mask_cmdline(["curl", "https://u:p@ss@h/x", "ftp://a:b@c"]) == "curl https://u:***@h/x ftp://a:***@c"
 
 
 def test_mask_cmdline_is_one_cell_and_cut():
