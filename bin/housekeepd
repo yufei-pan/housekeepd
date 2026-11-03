@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside 
 
 from hkcore import web    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
-from hkcore.engine import Engine    # noqa: E402
+from hkcore.engine import Engine, tree_bytes    # noqa: E402
 from hkcore.notify import Notifier    # noqa: E402
 from hkcore.store import Store    # noqa: E402
 from hkcore.toolspec import load_tools    # noqa: E402
@@ -28,6 +28,7 @@ from hkcore.toolspec import load_tools    # noqa: E402
 DEFAULT_CONFIG = "/etc/housekeepd/housekeepd.toml"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OUT_KEEP_S = 7 * 86400
+OUT_MAX_BYTES = 1 << 30    # the whole out folder: a host sending images every run cannot fill the disk
 TERM_GRACE_S = 3    # running tools get this long after SIGTERM, then SIGKILL
 
 
@@ -50,20 +51,33 @@ def write_token(path):
     os.replace(tmp, path)
 
 
-def clean_out(out_dir, store, now):
-    """Removes run output folders older than OUT_KEEP_S, except those a card's latest output names."""
+def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
+    """Removes run output folders older than OUT_KEEP_S, then the oldest ones (by mtime) until the out folder
+    holds at most max_bytes, never one that a card's latest output names."""
     keep = {str(r["run_id"]) for r in store.all_latest() if r["run_id"] is not None}
     try:
         entries = list(os.scandir(out_dir))
     except FileNotFoundError:
         return
+    folders, total = [], 0
     for e in entries:
         try:
-            old = e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < now - OUT_KEEP_S
+            is_dir = e.is_dir(follow_symlinks=False)
+            mtime = e.stat(follow_symlinks=False).st_mtime
+            size = tree_bytes(e.path) if is_dir else e.stat(follow_symlinks=False).st_size
         except OSError:
             continue
-        if old and e.name not in keep:
+        if is_dir and e.name not in keep and mtime < now - OUT_KEEP_S:
             shutil.rmtree(e.path, ignore_errors=True)
+            continue
+        total += size
+        if is_dir and e.name not in keep:
+            folders.append((mtime, e.path, size))
+    for _, path, size in sorted(folders):
+        if total <= max_bytes:
+            break
+        shutil.rmtree(path, ignore_errors=True)
+        total -= size
 
 
 def every(name, period, fn, stop):

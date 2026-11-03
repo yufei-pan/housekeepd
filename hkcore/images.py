@@ -5,14 +5,14 @@ A tool on any host may print an image as a fenced block, ```image <name> <alt>, 
 image block until it closes, and replaces it with one markdown line. A PNG or JPEG (checked by its magic bytes)
 is written into the run's own output folder under a safe name of ours and becomes `![alt](name)`; anything else
 becomes a dim "dropped" line. The base64 text never passes through, so it never reaches the card's stored text
-or /api/status. The block is bounded by the runner's output cap (runner.OUTPUT_CAP).
+or /api/status. The block is bounded by the runner's output cap (runner.OUTPUT_CAP), a run by IMAGES_MAX images,
+and the whole out folder by the daemon's clean_out.
 
 Fence rules are blocks.segments()'s, so an image fence inside a `log` or `code` fence stays text."""
 import base64
 import binascii
 import os
 import re
-import threading
 
 from hkcore.blocks import _CLOSE, _LINES, _OPEN
 
@@ -22,6 +22,7 @@ _UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
 _IMAGE_EXT = re.compile(r"\.(png|jpe?g)$", re.IGNORECASE)
 _WS = re.compile(rb"\s+")
 NAME_MAX = 64
+IMAGES_MAX = 8    # per run: later image blocks are dropped, so one run cannot make thousands of files
 
 
 def safe_stem(name):
@@ -49,34 +50,34 @@ def decode(body):
 
 class ImageFilter:
     """feed() a run's output piece by piece; it returns the text to pass on. end() returns the rest when the
-    stream ends: a held partial line, or the dropped line for an image fence that never closed. Thread-safe."""
+    stream ends: a held partial line, or the dropped line for an image fence that never closed. The caller
+    serialises the calls (Engine._run holds its lock around each). The folder is made when the first image is
+    written, so a run without images, or one whose folder cannot be made, costs only its images."""
 
     def __init__(self, out_dir):
         self.out_dir = out_dir
         self._tail = ""    # an incomplete last line
         self._fence = None    # the open fence's marker
         self._image = None    # (name, alt, body lines) while an image fence is open
-        self._lock = threading.Lock()
+        self._written = 0
 
     def feed(self, piece):
-        with self._lock:
-            data = self._tail + piece
-            stop = len(data) - 1 if data.endswith("\r") else len(data)    # a "\r" may be half of a "\r\n"
-            out, start = [], 0
-            for m in _LINES.finditer(data, 0, stop):
-                out.append(self._line(data[start:m.start()], data[start:m.end()]))
-                start = m.end()
-            self._tail = data[start:]
-            return "".join(out)
+        data = self._tail + piece
+        stop = len(data) - 1 if data.endswith("\r") else len(data)    # a "\r" may be half of a "\r\n"
+        out, start = [], 0
+        for m in _LINES.finditer(data, 0, stop):
+            out.append(self._line(data[start:m.start()], data[start:m.end()]))
+            start = m.end()
+        self._tail = data[start:]
+        return "".join(out)
 
     def end(self):
-        with self._lock:
-            tail, self._tail = self._tail, ""
-            out = self._line(tail, tail) if tail else ""
-            if self._image is not None:
-                self._image, self._fence = None, None
-                out += DROPPED
-            return out
+        tail, self._tail = self._tail, ""
+        out = self._line(tail, tail) if tail else ""
+        if self._image is not None:
+            self._image, self._fence = None, None
+            out += DROPPED
+        return out
 
     def _line(self, line, raw):
         """What one line (`raw` with its line ending) turns into."""
@@ -103,10 +104,14 @@ class ImageFilter:
         return raw
 
     def _write(self, name, alt, body):
-        found = decode(body)
+        found = decode(body) if self._written < IMAGES_MAX else None
         if found is None:
             return DROPPED
         data, ext = found
+        try:
+            os.makedirs(self.out_dir, exist_ok=True)
+        except OSError:
+            return DROPPED
         stem = safe_stem(name)
         for n in range(1, 1000):
             fname = stem + ("-%d" % n if n > 1 else "") + ext
@@ -126,5 +131,6 @@ class ImageFilter:
                 except OSError:
                     pass
                 return DROPPED
+            self._written += 1
             return "![%s](%s)\n" % (_alt(alt), fname)
         return DROPPED

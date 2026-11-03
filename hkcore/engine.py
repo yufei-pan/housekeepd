@@ -49,7 +49,7 @@ def _color(rank, grey):
     return "blue" if rank == LEVEL_ORDER["note"] else "green"
 
 
-def _tree_bytes(path):
+def tree_bytes(path):
     total = 0
     try:
         entries = os.scandir(path)
@@ -59,7 +59,7 @@ def _tree_bytes(path):
         for e in entries:
             try:
                 if e.is_dir(follow_symlinks=False):
-                    total += _tree_bytes(e.path)
+                    total += tree_bytes(e.path)
                 else:
                     total += e.stat(follow_symlinks=False).st_size
             except OSError:
@@ -226,7 +226,8 @@ class Engine:
                     pass_on(images.feed(text))
 
         try:
-            out_dir.mkdir(parents=True, exist_ok=True)
+            if host.local:    # a remote run's folder is made by its first image (ImageFilter)
+                out_dir.mkdir(parents=True, exist_ok=True)
             r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir,
                             out_dir=out_dir if host.local else None, env=self._tool_env(host), on_output=sink)
         except Exception as e:    # the run row is finished like any failed run
@@ -235,7 +236,11 @@ class Engine:
                           "housekeepd error: %s" % e)
         with lock:
             seen = "".join(fed)
-            if r.output.startswith(seen):    # output the runner kept but never streamed (a fake, a late flush)
+            # Output the runner kept but never streamed (a fake runner; a piece kept just as the runner returned).
+            # The runner keeps each piece before streaming it, and the cap and the decoder treat both alike, so
+            # one of r.output and `seen` is a prefix of the other. When r.output is the shorter one (an error
+            # result's "", a straggler's piece streamed after the runner joined its output) nothing is missing.
+            if r.output.startswith(seen):
                 pass_on(images.feed(r.output[len(seen):]))
             pass_on(images.end())
             done.append(True)
@@ -614,7 +619,7 @@ class Engine:
         return {"pid": os.getpid(), "uptime_s": max(0, int(boot - start / tck)),
                 "rss_kb": rss_pages * os.sysconf("SC_PAGE_SIZE") // 1024, "cpu_s": round((utime + stime) / tck, 2),
                 "cpu_s_1h": self._own_cpu_1h((utime + stime) / tck),
-                "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": _tree_bytes(self.config.out_dir),
+                "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
                            "queued": self.store.push_counts(0).get("queued", 0),

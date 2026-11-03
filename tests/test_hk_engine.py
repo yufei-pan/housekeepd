@@ -1046,3 +1046,12 @@ def test_a_broken_listener_still_gets_the_output_filtered(engine):
         raise RuntimeError("gone")
     r = engine.run_now("host", "vps", {}, False, broken)
     assert b64 not in r.output and "![Disk use](disk.png)" in r.output
+
+
+def test_remote_run_out_folder_failure_costs_only_its_images(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+    engine.config.out_dir.parent.mkdir(parents=True, exist_ok=True)
+    engine.config.out_dir.write_text("a file where the out folder should be")
+    r = engine.run_now("host", "vps", {}, False, None)
+    assert r.exit == 0 and r.reason is None and "image dropped" in r.output and "warn [k] something" in r.output

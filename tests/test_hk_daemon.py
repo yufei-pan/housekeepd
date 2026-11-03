@@ -260,3 +260,34 @@ def test_daemon_startup_errors_name_the_file(daemon):
                        text=True, timeout=30)
     assert r.returncode == 2 and "housekeepd: %s: " % (daemon.base / "db" / "h.sqlite") in r.stderr
     assert "Traceback" not in r.stderr
+
+
+def _daemon_module():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("hk_daemon_bin", str(DAEMON))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def test_clean_out_keeps_the_out_folder_under_its_cap_oldest_first_sparing_latest(tmp_path):
+    from hkcore.store import Store
+    d = _daemon_module()
+    assert d.OUT_MAX_BYTES == 1 << 30
+    now = time.time()
+    out = tmp_path / "out"
+    for run_id in range(1, 7):    # 6 folders of 100 bytes, run 1 oldest
+        folder = out / str(run_id)
+        folder.mkdir(parents=True)
+        (folder / "x.png").write_bytes(b"x" * 100)
+        os.utime(folder, (now - 7000 + run_id * 1000, now - 7000 + run_id * 1000))
+    old = out / "9"
+    old.mkdir()
+    os.utime(old, (now - d.OUT_KEEP_S - 10,) * 2)
+    store = Store(tmp_path / "h.sqlite")
+    store.set_latest("power", "hub", 1, "", now, None, None)    # the oldest is a card's latest: spared
+    d.clean_out(out, store, now, max_bytes=350)
+    assert sorted(p.name for p in out.iterdir()) == ["1", "5", "6"]    # 600 bytes: 2, 3, 4 go
+    d.clean_out(out, store, now, max_bytes=50)
+    assert sorted(p.name for p in out.iterdir()) == ["1"]

@@ -97,3 +97,20 @@ def test_other_text_streams_through_at_once(tmp_path):
     assert f.feed("```image y.png\nAAAA") == ""
     assert f.feed("\n```\nz") == DROPPED
     assert f.end() == "z"
+
+
+def test_at_most_images_max_per_run(tmp_path):
+    from hkcore.images import IMAGES_MAX
+    assert IMAGES_MAX == 8
+    out = run("".join(block(PNG, "same") for _ in range(IMAGES_MAX + 3)), tmp_path)
+    assert out.count("](same") == IMAGES_MAX and out.count(DROPPED) == 3
+    assert len(os.listdir(tmp_path)) == IMAGES_MAX
+
+
+def test_the_folder_is_made_by_the_first_image_and_a_failure_drops_only_images(tmp_path):
+    folder = tmp_path / "out" / "7"
+    assert run("text\n", folder) == "text\n" and not folder.exists()
+    assert run(block(PNG, "p"), folder) == "![](p.png)\n" and (folder / "p.png").exists()
+    blocked = tmp_path / "file"
+    blocked.write_text("a file where the folder should be")
+    assert run("a\n" + block(PNG, "p") + "b\n", blocked / "7") == "a\n" + DROPPED + "b\n"
