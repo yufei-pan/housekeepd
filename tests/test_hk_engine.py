@@ -1737,3 +1737,16 @@ def test_a_capture_kept_quiet_is_quiet_in_status(engine):
     engine.store.update_case(case["id"], decided="quiet")
     [f] = findings(engine)
     assert f["quiet"] is True and f["case"] == case["id"]
+
+
+def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):    # Task 14 fix round 2
+    case = new_listener_pushed(engine)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the listener went away: the case closes
+    assert engine.store.case(case["id"])["closed"] is not None
+    assert "expected" in engine.cases.detail(case["id"], engine.clock.t)["taps"]
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "expected"
+    assert "expected" not in engine.cases.detail(case["id"], engine.clock.t)["taps"]
+    with pytest.raises(LookupError):
+        engine.mark_expected(case["id"], engine.clock.t)

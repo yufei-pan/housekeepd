@@ -125,13 +125,19 @@ function caseId(v) {
   return Number.isInteger(v) && v > 0 ? v : null;
 }
 
+// The dot of a finding or case: its level's colour, hollow and grey when llm kept it quiet. One function, so a
+// quiet case looks the same on the home page and in its own view.
+function dotEl(level, quiet) {
+  return el("span", { class: `dot c-${TONE[level] || "grey"}${quiet ? " quiet" : ""}` });
+}
+
 // `f.why` (set by renderSummary from the finding's open case) is llm's first why line, shown under the text.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
   const text = f.quiet && !String(f.text).includes(QUIET) ? `${f.text} (${QUIET})` : f.text;
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
-    el("span", { class: "dot" }),
+    dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
       cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
@@ -183,13 +189,10 @@ function renderSummary(s, now) {
 const KIND_LABEL = { rule: "rule", security: "security", capture: "capture", hog: "hog", detector: "detector",
   note: "note", look: "daily look", review: "review" };
 
-// A case's colour as a finding level: the server's (cases.level_of: its finding's level, so a case and its
-// finding and card agree), and the same rule for an older server that sends none.
+// A case's colour as a finding level: the server's (cases.level_of: its finding's level, so a case, its finding
+// and its card agree). The page and the API ship together, so there is no fallback.
 function caseLevel(c) {
-  if (["fail", "warn", "note", "ok"].includes(c.level)) return c.level;
-  if (c.quiet) return "note";
-  if (c.closed !== null && c.closed !== undefined) return "ok";
-  return c.kind === "security" || c.kind === "rule" ? "fail" : "warn";
+  return c.level;
 }
 
 // llm's first why line for a one-line summary: a line that ends in a colon goes on, so it ends in "…" instead.
@@ -216,7 +219,7 @@ function caseRowEl(c, now, where) {
   const when = c.closed ? c.closed : c.opened;
   const why = where === "row" && c.why ? shortWhy(c.why) : c.quiet ? QUIET : "";
   return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
-    el("span", { class: "dot" }),
+    dotEl(caseLevel(c), c.quiet),
     el("span", { class: "ftext" }, c.host ? el("span", { class: "fhost" }, c.host) : null,
       el("a", { href: `#case/${c.id}`, class: "caselink" }, c.title || `case ${c.id}`)),
     el("span", { class: "fmeta" }, caseMeta(c),
@@ -736,7 +739,7 @@ async function drawCase(cid, signal, message = "") {
   const now = serverNow();
   const closed = c.closed !== null && c.closed !== undefined;
   $("panel-title").replaceChildren(
-    el("span", { class: `dot c-${TONE[caseLevel(c)] || "grey"}` }),
+    dotEl(caseLevel(c), c.quiet),
     el("span", { class: "case-title" }, `${c.host || "?"} · ${c.title || "case " + cid}`));
   $("panel-body").replaceChildren(...caseEls(c, now, message));
 }

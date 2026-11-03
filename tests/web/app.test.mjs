@@ -289,7 +289,7 @@ const named = (root, label) => buttons(root).find((b) => b.textContent === label
 const CASE = {
   id: 12, host: "hub", kind: "rule", source: "finding", title: "restic backup failed", opened: T - 720,
   closed: null, decided: "push", quiet: false, needs_claude: false, why: "restic could not lock the repo:",
-  triage: "done", urgent: 0, security: 0, evidence: "fail hub restic: backup failed (exit 1)",
+  triage: "done", urgent: 0, security: 0, level: "fail", evidence: "fail hub restic: backup failed (exit 1)",
   verdict: { why: ["restic could not lock the repo:", "a stale lock from the 03:00 run that was killed by the OOM at 03:41."] },
   no_verdict: null,
   fix: { label: "Run: unit-restart restic", tool: "unit-restart", host: "hub", args: { unit: "restic" }, code: "fix-1" },
@@ -451,7 +451,7 @@ test("quiet findings are dim", async () => {
   const cap = { tool: "firewatcher", host: "vps", key: "event:3", level: "note", since: T - 100, kind: "", case: 51,
     quiet: true, text: "backup loop test (kept quiet by llm)" };
   const quietCase = { ...CASE, id: 52, kind: "capture", source: "event", decided: "quiet", quiet: true,
-    closed: T - 50, needs_you: false };
+    closed: T - 50, needs_you: false, level: "note" };
   statuses.push({ ...status(T, []), run_code: "code-4", open_cases: [{ ...quietCase, closed: null }] });
   poll();
   await settle();
@@ -463,6 +463,11 @@ test("quiet findings are dim", async () => {
   assert.equal(closed.length, 1);
   assert.match(closed[0].className, /case-row lvl-note quiet/);
   assert.match(closed[0].textContent, /restic backup failed.*capture.*restic could not lock/);
+  const dot = closed[0].children[0].className;
+  assert.equal(dot, "dot c-blue quiet");
+  await showCase(quietCase);    // the case view draws the same dot
+  assert.equal(document.getElementById("panel-title").children[0].className, dot);
+  assert.equal(document.getElementById("notes").children[0].children[0].className, "dot c-blue quiet");
   const notes = document.getElementById("notes").children;
   assert.ok(notes.every((li) => li.className.includes("quiet")));
   assert.match(notes[0].textContent, /sd-cli at 100% CPU for 30 min \(kept quiet by llm\)/);

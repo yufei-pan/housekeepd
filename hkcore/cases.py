@@ -848,15 +848,23 @@ class CaseBook:
         return {**case, **self.brief(case), "verdict": verdict, "actions": _json_of(case.get("actions"), []),
                 "lines": lines, "fix": fix, "no_verdict": no_verdict, "taps": self.taps(case)}
 
+    def expectable_item(self, case):
+        """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):
+        a finding's case whose item is known or seen, open or closed. None when there is none, or it is expected
+        already."""
+        if case["source"] != "finding":
+            return None
+        tool, _, ident = (case["ident"] or "").partition("/")
+        item = self.store.item(tool, case["host"], ident)
+        return item if item is not None and item["state"] != "expected" else None
+
     def taps(self, case):
         """The taps this case takes now, in the order the page shows them: noise and should-push where llm
-        decides (P24), expected on an open security case with a baseline item, dismiss where dismiss() allows it.
+        decides (P24), expected where expectable_item() finds an item, dismiss where dismiss() allows it.
         The page and hk show exactly these, so neither repeats the rules."""
         out = ["noise", "should-push"] if llm_pushes(case) else []
-        if case["kind"] == "security" and case["source"] == "finding" and case["closed"] is None:
-            tool, _, ident = (case["ident"] or "").partition("/")
-            if self.store.item(tool, case["host"], ident) is not None:
-                out.append("expected")
+        if self.expectable_item(case) is not None:
+            out.append("expected")
         if _dismiss_refused(case) is None:
             out.append("dismiss")
         return out

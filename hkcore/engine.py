@@ -527,10 +527,9 @@ class Engine:
             case = self.store.case(case_id)
             if case is None:
                 raise LookupError("no case %r" % (case_id,))
-            tool, _, ident = (case["ident"] or "").partition("/")
-            item = self.store.item(tool, case["host"], ident) if case["source"] == "finding" else None
+            item = self.cases.expectable_item(case)
             if item is None:
-                raise LookupError("case %d has no baseline item to mark expected" % case_id)
+                raise LookupError("case %d has no baseline item to mark expected (or it is expected already)" % case_id)
             self.cases.expected(case_id, now)
             row = self.store.finding(case["finding_id"]) if case["finding_id"] is not None else None
             if row is not None and row["closed"] is None:

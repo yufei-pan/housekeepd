@@ -954,7 +954,9 @@ def test_detail_lists_the_taps_the_server_takes(store, book):    # Task 14 fix r
     assert taps(kind="security", source="finding", ident="security/listen:tcp/4444") == []    # no baseline item
     store.set_item("security", "vps", "listen:tcp/4444", "seen", "nc", NOW)
     assert taps() == ["expected"]
-    assert taps(closed=NOW) == []
+    assert taps(closed=NOW) == ["expected"]    # closed too: the same rule as Engine.mark_expected
+    store.set_item("security", "vps", "listen:tcp/4444", "expected", "nc", NOW)
+    assert taps() == []    # nothing left to mark
     assert taps(kind="capture", source="event") == ["noise", "should-push"]    # closed: it still teaches
 
 
