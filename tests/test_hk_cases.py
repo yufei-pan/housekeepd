@@ -542,11 +542,11 @@ def test_briefs_and_detail(store, book):
     [b] = book.briefs(open_only=True)
     assert b == {"id": cid, "host": "vps", "kind": "rule", "source": "finding", "title": "frps.service failed",
                  "opened": NOW, "closed": None, "decided": "push", "quiet": False, "needs_claude": False,
-                 "why": "stale lock", "triage": "done"}
+                 "why": "stale lock", "triage": "done", "level": "fail"}
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
-    assert d["no_verdict"] is None
+    assert d["no_verdict"] is None and d["taps"] == []    # a rule fail: no teach taps, no Dismiss
     assert book.briefs(since=NOW + 1) == []
 
 
@@ -941,3 +941,30 @@ def test_a_security_item_open_only_as_a_plain_case_still_pushes(store, book, not
     book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True}]),
                  None, day + 86460)
     assert len(notifier.calls) == 1
+
+
+def test_detail_lists_the_taps_the_server_takes(store, book):    # Task 14 fix round: the page and hk read these
+    cid, _ = open_fail(store, book)
+    taps = lambda **kw: (store.update_case(cid, **kw), book.detail(cid, NOW)["taps"])[1]
+    assert taps(kind="capture", source="event") == ["noise", "should-push", "dismiss"]
+    assert taps(kind="hog", source="finding") == ["noise", "should-push"]
+    assert taps(kind="note", source="inbox", urgent=1) == ["noise", "should-push", "dismiss"]
+    assert taps(kind="note", source="inbox", urgent=1, security=1, decided="push") == ["dismiss"]
+    assert taps(kind="security", source="look", security=1, decided=None) == []    # it pushes first
+    assert taps(kind="security", source="finding", ident="security/listen:tcp/4444") == []    # no baseline item
+    store.set_item("security", "vps", "listen:tcp/4444", "seen", "nc", NOW)
+    assert taps() == ["expected"]
+    assert taps(closed=NOW) == []
+    assert taps(kind="capture", source="event") == ["noise", "should-push"]    # closed: it still teaches
+
+
+def test_a_case_takes_its_findings_colour(store, book):
+    cid, row = open_fail(store, book, level="warn", text="nc listens", ident="listen:tcp/4444")
+    store.update_case(cid, kind="security", security=1)
+    assert book.detail(cid, NOW)["level"] == "warn"    # amber like its card, not red
+    store.update_case(cid, finding_id=None)
+    assert book.detail(cid, NOW)["level"] == "fail"    # a security case with no finding
+    store.update_case(cid, kind="review", security=0)
+    assert book.detail(cid, NOW)["level"] == "warn"
+    store.update_case(cid, decided="quiet")
+    assert book.detail(cid, NOW)["level"] == "note"

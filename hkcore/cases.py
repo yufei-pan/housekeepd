@@ -125,6 +125,17 @@ def needs_you(brief, linked):
             and (bool(brief.get("needs_claude")) or brief.get("kind") in NEEDS_YOU_KINDS))
 
 
+def _dismiss_refused(case):
+    """Why Dismiss is refused for this case, or None when it may be dismissed."""
+    if case["source"] == "finding":
+        return "a %s case closes when its finding clears; it cannot be dismissed" % case["kind"]
+    if case["closed"] is not None:
+        return "the case is closed"
+    if (case.get("security") or case["kind"] == "security") and case["decided"] is None:
+        return "a security case pushes before it can be dismissed: try again in a few minutes"
+    return None
+
+
 def _same_title(title):
     return re.sub(r"\s+", " ", str(title or "")).strip().lower()
 
@@ -756,12 +767,11 @@ class CaseBook:
         first): a tap can never silence a rule fail or a security push."""
         with self._locked():
             case = self._case(case_id)
-            if case["source"] == "finding":
-                raise ValueError("a %s case closes when its finding clears; it cannot be dismissed" % case["kind"])
-            if case["closed"] is not None:
+            if case["closed"] is not None and case["source"] != "finding":
                 return
-            if (case.get("security") or case["kind"] == "security") and case["decided"] is None:
-                raise ValueError("a security case pushes before it can be dismissed: try again in a few minutes")
+            refused = _dismiss_refused(case)
+            if refused:
+                raise ValueError(refused)
             self.store.add_line(case_id, now, "dismissed", "dismissed by the user")
             if case["decided"] is None:
                 self.store.update_case(case_id, decided="none", decided_at=now)
@@ -797,14 +807,27 @@ class CaseBook:
 
     # -- what the page and hk read ------------------------------------------------------------------------
 
-    @staticmethod
-    def brief(case):
+    def level_of(self, case):
+        """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
+        when it has one (a security listener is amber, like its card); without one a security case is `fail` and
+        any other `warn`; a case llm kept quiet is `note`, a closed one `ok`."""
+        if case["decided"] == "quiet":
+            return "note"
+        if case["closed"] is not None:
+            return "ok"
+        f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+        if f is not None and f["closed"] is None and f["level"] in ("fail", "warn", "note"):
+            return f["level"]
+        return "fail" if case["kind"] == "security" or case.get("security") else "warn"
+
+    def brief(self, case):
         why = (_verdict_of(case) or {}).get("why") or []
         return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
                 "title": case["title"], "opened": case["opened"], "closed": case["closed"],
                 "decided": case["decided"], "quiet": case["decided"] == "quiet",
                 "needs_claude": bool(case.get("needs_claude")),
-                "why": str(why[0]) if isinstance(why, list) and why else "", "triage": case["triage"]}
+                "why": str(why[0]) if isinstance(why, list) and why else "", "triage": case["triage"],
+                "level": self.level_of(case)}
 
     def briefs(self, open_only=False, since=None):
         return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
@@ -823,7 +846,20 @@ class CaseBook:
         lines = self.store.lines(case_id)
         no_verdict = None if verdict and verdict.get("why") else self._why_missing(case, lines)
         return {**case, **self.brief(case), "verdict": verdict, "actions": _json_of(case.get("actions"), []),
-                "lines": lines, "fix": fix, "no_verdict": no_verdict}
+                "lines": lines, "fix": fix, "no_verdict": no_verdict, "taps": self.taps(case)}
+
+    def taps(self, case):
+        """The taps this case takes now, in the order the page shows them: noise and should-push where llm
+        decides (P24), expected on an open security case with a baseline item, dismiss where dismiss() allows it.
+        The page and hk show exactly these, so neither repeats the rules."""
+        out = ["noise", "should-push"] if llm_pushes(case) else []
+        if case["kind"] == "security" and case["source"] == "finding" and case["closed"] is None:
+            tool, _, ident = (case["ident"] or "").partition("/")
+            if self.store.item(tool, case["host"], ident) is not None:
+                out.append("expected")
+        if _dismiss_refused(case) is None:
+            out.append("dismiss")
+        return out
 
     def _why_missing(self, case, lines):
         """Why the case has no why from llm, in a few words, for the case page."""

@@ -670,6 +670,14 @@ def test_hk_case_folds_tool_output(srv, book):
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk case")
 
 
+def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):    # Task 14 fix round
+    cid = _rule_case(book)
+    book.update_case(cid, kind="capture", source="event", verdict=None, triage="queued")
+    code, out, _ = run_hk(["case", str(cid)], srv)
+    assert code == 0 and "No verdict yet: still queued" in out
+    assert ("Taps: hk case %d noise | should-push | dismiss" % cid) in out
+
+
 def test_hk_notes_append_from_stdin(srv):
     srv.engine.notes_result = {"notes": {"hub": "noise: \"x\" (2026-11-02)", "gpu1": ""}, "expected": {}}
     code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="check y\n")

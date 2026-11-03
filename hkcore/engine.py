@@ -584,10 +584,10 @@ class Engine:
     # -- host notes (design 4.4) ---------------------------------------------------------------------------
 
     def known_items(self):
-        """{host: [{tool, key, text, since}]}: the baseline items nobody marked expected that still show as a
-        finding (a known listener such as Cockpit, amber). Hidden known items (setuid files, login addresses) are
-        left out: they show nowhere, so there is nothing to mark."""
-        shown = {(r["tool"], r["host"], r["ident"]) for r in self.store.open_findings()}
+        """{host: [{tool, key, text, since}]}: the baseline items nobody marked expected that still show as a plain
+        amber finding (a known listener such as Cockpit). A new item's security finding has its own case, and hidden
+        known items (setuid files, login addresses) show nowhere: neither is listed."""
+        shown = {(r["tool"], r["host"], r["ident"]) for r in self.store.open_findings() if r["kind"] != "security"}
         out = {}
         for i in self.store.items():
             if i["state"] != "expected" and (i["tool"], i["host"], i["key"]) in shown:

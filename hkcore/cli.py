@@ -836,6 +836,8 @@ def _show_case(client, cid, as_json, detail):
         if isinstance(items, list) and items:
             out.append("\n%s:\n" % name)
             out += [_indented(bullet + str(x)) for x in items]
+    if c.get("no_verdict") and not (isinstance(v.get("why"), list) and v["why"]):
+        out.append("\n" + term.safe("No verdict yet: %s" % c["no_verdict"]) + "\n")
     fix = c.get("fix") if isinstance(c.get("fix"), dict) else None
     if fix and fix.get("label"):
         out.append("\n" + term.safe("Fix: %s (one tap on the page or the push)" % fix["label"]) + "\n")
@@ -854,6 +856,9 @@ def _show_case(client, cid, as_json, detail):
                 n = len(str(ln["detail"]).splitlines())
                 out.append(" " * 15 + "▸ %d line%s of output folded (--detail shows them)\n"
                            % (n, "" if n == 1 else "s"))
+    taps = [t for t in c.get("taps") or [] if isinstance(t, str)]
+    if taps:
+        out.append("\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n")
     say("".join(out))
     return 0
 

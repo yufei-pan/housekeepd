@@ -906,7 +906,7 @@ def test_status_shape_verdict_and_order(engine):
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
-                                       "quiet", "needs_claude", "why", "triage", "needs_you"}
+                                       "quiet", "needs_claude", "why", "triage", "needs_you", "level"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
@@ -1725,6 +1725,10 @@ def test_notes_list_the_known_items_still_shown(engine):
     n = engine.notes()
     assert [i["key"] for i in n["known"]["hub"]] == ["listen:tcp/11079"]
     assert [i["key"] for i in n["expected"]["hub"]] == ["listen:tcp/9090"]
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])    # a new listener: seen, with its own case
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+    assert [i["key"] for i in engine.notes()["known"]["hub"]] == ["listen:tcp/11079"]    # not "not reviewed"
 
 
 def test_a_capture_kept_quiet_is_quiet_in_status(engine):

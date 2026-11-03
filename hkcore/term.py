@@ -502,6 +502,12 @@ def own_cases(status, host):
             if isinstance(c, dict) and c.get("needs_you") is True and (host is None or c.get("host") == host)]
 
 
+def _case_style(c):
+    """The case's colour from the daemon's `level` (cases.level_of), as the page colours it."""
+    level = c.get("level") or ("fail" if c.get("kind") == "security" else "warn")
+    return "red" if level == "fail" else "yellow"
+
+
 def _case_line(c):
     return "case %s %s: %s" % (c.get("id"), c.get("host") or "?", c.get("title") or "")
 
@@ -535,8 +541,8 @@ def _head(status, host, width, compact=False):
         verdict = status["verdict"]["text"]
     else:
         verdict = verdict_text(len(need) + len(cases), len(notes))
-    top = ("red" if any(f["level"] == "fail" for f in need) else "yellow" if need or cases else "blue" if notes
-           else "green")
+    top = ("red" if any(f["level"] == "fail" for f in need) or any(c.get("level") == "fail" for c in cases)
+           else "yellow" if need or cases else "blue" if notes else "green")
     lines = []
     _emit(lines, verdict, "bold " + top, width)
     if compact:
@@ -548,7 +554,7 @@ def _head(status, host, width, compact=False):
             _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
         lines.extend(_note_lines(notes, width))
         for c in cases[:NEED_SHOWN]:
-            _emit(lines, _case_line(c), "red" if c.get("kind") == "security" else "yellow", width, "clip")
+            _emit(lines, _case_line(c), _case_style(c), width, "clip")
         if len(cases) > NEED_SHOWN:
             _emit(lines, "+%d more cases (hk cases --open)" % (len(cases) - NEED_SHOWN), "dim", width, "clip")
         return lines
@@ -563,7 +569,7 @@ def _head(status, host, width, compact=False):
     if cases:
         lines.append(("", None))
     for c in cases:
-        _emit(lines, _case_line(c), "red" if c.get("kind") == "security" else "yellow", width, indent="  ")
+        _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
     return lines
 
 

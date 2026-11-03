@@ -320,18 +320,23 @@ test("case link opens the case panel", async () => {
   const link = need.children[0].descendants().find((e) => e.tagName === "A");
   assert.equal(link.attrs.href, "#case/12");
   assert.equal(need.children[1].descendants().find((e) => e.tagName === "A").attrs.href, "#case/21");
-  assert.match(document.getElementById("cases-open").textContent, /restic backup failed.*Security review: gpu1/);
+  assert.match(need.children[0].textContent, /restic could not lock the repo…/);    // the case's why, under it
+  assert.equal(document.getElementById("cases-open").children.length, 0);    // each open case is listed once
+  assert.equal(document.getElementById("cases-open").hidden, true);
 
   document.getElementById("panel").open = false;
   await showCase(CASE);
   assert.equal(document.getElementById("panel").open, true);
   const title = document.getElementById("panel-title");
-  assert.match(title.textContent, /^hub · restic backup failed12 min$/);
+  assert.equal(title.textContent, "hub · restic backup failed");
   assert.equal(title.children[0].className, "dot c-red");
+  assert.equal(byClass(panelBody(), "case-meta")[0].textContent, "rule · open · 12 min");
 });
 
 test("case view orders evidence, why, fix, timeline", async () => {
-  await showCase({ ...CASE, id: 13, kind: "security", security: 1, title: "nc listens on 0.0.0.0 port 4444/tcp" });
+  await showCase({ ...CASE, id: 13, kind: "security", security: 1, title: "nc listens on 0.0.0.0 port 4444/tcp",
+    level: "warn", taps: ["expected"] });
+  assert.equal(document.getElementById("panel-title").children[0].className, "dot c-amber");    // the server's level
   const order = panelBody().children.map((e) => e.className || e.tagName);
   assert.deepEqual(order, ["case-meta dim", "case-h", "evidence", "why", "actions fix-row", "case-h", "timeline",
     "actions taps", "tap-say"]);
@@ -355,26 +360,22 @@ test("case view orders evidence, why, fix, timeline", async () => {
 });
 
 test("noise and should-push only on llm kinds; expected only on security", async () => {
+  // Which taps a case takes is the server's (CaseBook.taps, tested in test_hk_cases): the page shows exactly those.
   const labels = () => buttons(panelBody()).map((b) => b.textContent);
   const shown = async (c) => {
     await showCase({ ...CASE, fix: null, ...c });
     return labels();
   };
-  assert.deepEqual(await shown({ id: 30, kind: "rule" }), []);
-  assert.deepEqual(await shown({ id: 31, kind: "capture", source: "event", decided: "quiet" }),
+  assert.deepEqual(await shown({ id: 30, kind: "rule", taps: [] }), []);
+  assert.deepEqual(await shown({ id: 31, kind: "capture", taps: ["noise", "should-push", "dismiss"] }),
     ["Noise", "Should have pushed", "Dismiss"]);
-  assert.deepEqual(await shown({ id: 32, kind: "hog" }), ["Noise", "Should have pushed"]);
-  assert.deepEqual(await shown({ id: 33, kind: "security", security: 1 }), ["Expected"]);
-  assert.deepEqual(await shown({ id: 34, kind: "security", security: 1, source: "look", decided: null }), []);
-  assert.deepEqual(await shown({ id: 35, kind: "security", security: 1, source: "look", decided: "push" }), ["Dismiss"]);
-  assert.deepEqual(await shown({ id: 36, kind: "note", source: "inbox", urgent: 1 }),
-    ["Noise", "Should have pushed", "Dismiss"]);
-  assert.deepEqual(await shown({ id: 37, kind: "note", source: "inbox", urgent: 1, security: 1 }), ["Dismiss"]);
-  assert.deepEqual(await shown({ id: 38, kind: "capture", source: "event", closed: T - 60 }),
-    ["Noise", "Should have pushed"]);    // closed: still teaches, nothing to dismiss
+  assert.deepEqual(await shown({ id: 33, kind: "security", taps: ["expected"] }), ["Expected"]);
+  assert.deepEqual(await shown({ id: 34, kind: "hog", taps: ["noise", "should-push", "rm -rf"] }),
+    ["Noise", "Should have pushed"]);    // an unknown verb is no button
+  assert.deepEqual(await shown({ id: 35, kind: "rule" }), []);    // an older server: none
 
   sent.length = 0;
-  await showCase({ ...CASE, id: 39, kind: "capture", source: "event", fix: null });
+  await showCase({ ...CASE, id: 39, kind: "capture", source: "event", fix: null, taps: ["noise", "dismiss"] });
   answers.push({ status: 403, body: { error: "this run changes something and needs the page's run code: reload the page" } },
     { status: 200, body: { ok: true, note: 'noise: "x" (2026-11-03)' } });
   statuses.push({ ...status(T, []), run_code: "code-4" });    // the refetch after the refusal
@@ -397,7 +398,7 @@ test("fix button confirms once and posts the code", async () => {
   await settle();
   assert.deepEqual(confirms, ["Run unit-restart on hub with unit=restic?"]);
   assert.equal(sent[0][0], "/api/fix/fix-1");
-  assert.equal(sent[0][1].code, "code-4");
+  assert.equal(sent[0][1].code, "code-4");    // the fresh one, from the retry in the test before
   assert.equal(fix.disabled, true);    // one tap, once
   assert.match(byClass(panelBody(), "tap-say")[0].textContent, /Started/);
 });
@@ -428,10 +429,14 @@ test("notes save posts the text", async () => {
   assert.deepEqual(sent[0], ["/api/notes/hub", { text: "restic runs at 03:00", code: "code-4" }]);
 
   sent.length = 0;
+  area.value = "half-typed, not saved";
   named(box, "Undo").click();
   await settle();
   assert.deepEqual(sent[0], ["/api/expected", { tool: "security", host: "hub", key: "listen:tcp/4444",
     expected: false, code: "code-4" }]);
+  const again = byClass(panelBody(), "hostnotes")[0].descendants().find((e) => e.tagName === "TEXTAREA");
+  assert.notEqual(again, area);    // the lists were drawn again...
+  assert.equal(again.value, "half-typed, not saved");    // ...and the unsaved text is kept (F3)
   confirms.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Expected").click();
   await settle();
@@ -484,5 +489,5 @@ test("an image whose file is gone becomes a dim line", () => {
   listeners.error({ target: img });
   assert.equal(box.children.length, 1);
   assert.equal(box.children[0].className, "img-gone dim");
-  assert.equal(box.children[0].textContent, "image no longer kept: load");
+  assert.equal(box.children[0].textContent, "image not available: load");
 });
