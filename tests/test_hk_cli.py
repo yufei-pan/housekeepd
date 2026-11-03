@@ -747,18 +747,19 @@ def test_hk_case_taps(srv, book):
 
 
 def test_hk_expected_and_undo(srv):
-    srv.engine.items.add(("security", "hub", "0.0.0.0:9090/tcp"))
-    code, out, err = run_hk(["expected", "hub", "security", "0.0.0.0:9090/tcp"], srv)
-    assert (code, out, err) == (0, "hub security 0.0.0.0:9090/tcp: expected\n", "")
-    assert ("security", "hub", "0.0.0.0:9090/tcp") in srv.engine.expected
-    code, out, _ = run_hk(["expect", "hub", "security", "0.0.0.0:9090/tcp", "--UNDO", "--json"], srv)
+    srv.engine.items.add(("security", "hub", "listen:tcp/9090"))
+    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090"], srv)
+    assert (code, out, err) == (0, "hub security listen:tcp/9090: expected\n", "")
+    assert ("security", "hub", "listen:tcp/9090") in srv.engine.expected
+    code, out, _ = run_hk(["expect", "hub", "security", "listen:tcp/9090", "--UNDO", "--json"], srv)
     assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
-    code, out, _ = run_hk(["expected", "--undo", "hub", "security", "0.0.0.0:9090/tcp"], srv)
+    code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090"], srv)
     assert code == 0 and "nothing to undo" in out
-    code, out, err = run_hk(["expected", "hub", "security", "203.0.113.4:1/tcp"], srv)
+    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/1"], srv)
     assert code == 2 and out == "" and "no baseline item" in err
     code, out, err = run_hk(["expected", "hub", "security"], srv)
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk expected")
-    assert run_hk(["expected", "-h"], srv)[0] == 0
+    code, out, _ = run_hk(["expected", "-h"], srv)
+    assert code == 0 and all(w in out for w in ("listen:tcp/9090", "setuid:/usr/bin/sudo", "login:root@"))
     code, out, _ = run_hk(["--help"], srv)
     assert all(w in out for w in ("dismiss", "should-push", "hk expected HOST TOOL KEY [--undo]"))

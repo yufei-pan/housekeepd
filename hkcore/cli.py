@@ -791,9 +791,9 @@ def cmd_expected(client, argv):
     if found.get("--help"):
         say(EXPECTED_USAGE + "\n\nMarks one baseline item Expected (it stops counting against the Security card and "
             "never pushes),\nor with --undo forgets that mark, so the item is new again at its next sighting. KEY is "
-            "the item's\nkey as the page lists it (a listener such as 0.0.0.0:9090/tcp, a setuid path, a login "
-            "address);\nwords after TOOL are joined by spaces. Exit: 0 done, 2 no such item or a wrong command "
-            "line,\n3 housekeepd not answering.\n")
+            "the item's\nkey as the page lists it (security: listen:tcp/9090, setuid: setuid:/usr/bin/sudo, "
+            "logins: login:root@203.0.113.9);\nwords after TOOL are joined by spaces. Exit: 0 done, 2 no such item "
+            "or a wrong command line,\n3 housekeepd not answering.\n")
         return 0
     if len(positional) < 3:
         raise UsageError("HOST, TOOL and KEY are needed", EXPECTED_USAGE)
