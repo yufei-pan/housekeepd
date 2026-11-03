@@ -339,14 +339,13 @@ class CaseBook:
                 rows.setdefault(c["id"], c)
             order = {name: i for i, name in enumerate(self._host_names())}
             cases = sorted(rows.values(), key=lambda c: (order.get(c["host"], len(order)), c["opened"], c["id"]))
-            look_lines = []
-            for c in cases:    # in host order: each look's lines, then what it opened that still needs the user
+            # what the looks opened that still needs the user comes first (the 8-line cap never cuts it before a
+            # routine line), then each look's own lines; both in host order
+            look_lines = ["%s: needs you: %s" % (c["host"], c["title"]) for c in cases
+                          if _attention(c) and c["closed"] is None and c["opened"] >= since]
+            for c in cases:
                 if c["kind"] == "look" and c["ident"] == "daily" and (c["closed"] or 0) >= since:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
-            for c in cases:
-                if _attention(c) and c["closed"] is None and c["opened"] >= since:
-                    look_lines.append("%s: needs you: %s" % (c["host"], c["title"]))
-            look_lines.sort(key=lambda line: order.get(line.split(":", 1)[0], len(order)))    # stable: host order
             inbox = []
             for c in sorted(cases, key=lambda c: (c["decided_at"] or c["opened"], c["id"])):
                 if c["kind"] != "note" or not any(ln["kind"] == "verdict" and ln["ts"] >= since
@@ -604,20 +603,25 @@ class CaseBook:
                 self._needs_claude(cid, now)
         elif kind == "look" and case["ident"] == "daily":
             attention = [a for a in v.get("attention") or [] if isinstance(a, dict)]
-            already = {_same_title(c["title"]) for c in self.store.cases(open_only=True, limit=1000000)
-                       if _attention(c) and c["host"] == case["host"]}
+            open_att = [c for c in self.store.cases(open_only=True, limit=1000000)
+                        if _attention(c) and c["host"] == case["host"]]
+            already = {_same_title(c["title"]) for c in open_att}    # a plain item matches either kind
+            already_sec = {_same_title(c["title"]) for c in open_att if c["kind"] == "security"}
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
-                if _same_title(title) in already or _same_title(LOOK_SECURITY + title) in already:
+                sec = a.get("security") is True
+                # a security item is still open only as a security case: one open as a plain case still pushes (P8)
+                seen = (_same_title(LOOK_SECURITY + title) in already_sec if sec else
+                        _same_title(title) in already or _same_title(LOOK_SECURITY + title) in already)
+                if seen:
                     self.store.add_line(cid, now, "attention", "still open: %s" % title)
                     continue
-                sec = a.get("security") is True
                 self._open_from(case, "look", "security" if sec else "look", (LOOK_SECURITY if sec else "") + title,
                                 "attention:%d:%d" % (cid, n), a.get("why") or [], now)
             if v.get("security") and not any(a.get("security") is True for a in attention):
                 why = v.get("why") or []
                 title = LOOK_SECURITY + (str(why[0])[:NOTE_TITLE] if why else "?")
-                if _same_title(title) in already:
+                if _same_title(title) in already_sec:
                     self.store.add_line(cid, now, "attention", "still open: %s" % title)
                 else:
                     self._open_from(case, "look", "security", title, "attention:%d:security" % cid, why, now)

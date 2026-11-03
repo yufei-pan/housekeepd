@@ -841,11 +841,9 @@ def test_attention_cases_reach_the_digest_inside_the_8_line_cap(store, book):   
             att = [{"title": "sshd allows passwords", "security": True}]
         book.verdict(c["id"], Verdict(["ok"], digest=["%s is fine" % c["host"]], attention=att), None, NOW + 60)
     parts = book.digest_parts(NOW - 1, NOW + 120)
-    assert parts["look_lines"][:2] == ["hub: hub is fine",
-                                       "hub: needs you: a security problem in the daily look: sshd allows passwords"]
-    assert "vps: needs you: frps restarts hourly" in parts["look_lines"]
-    vps = [x for x in parts["look_lines"] if x.startswith("vps: ")]
-    assert vps == ["vps: vps is fine", "vps: needs you: frps restarts hourly"]    # each host's lines together
+    assert parts["look_lines"][:3] == ["hub: needs you: a security problem in the daily look: sshd allows passwords",
+                                       "vps: needs you: frps restarts hourly",    # first: the cap never cuts them
+                                       "hub: hub is fine"]
     [plain] = [c for c in store.cases(limit=100) if c["title"] == "frps restarts hourly"]
     book.dismiss(plain["id"], NOW + 130)
     assert "vps: needs you: frps restarts hourly" not in book.digest_parts(NOW - 1, NOW + 140)["look_lines"]
@@ -894,3 +892,38 @@ def test_the_look_sees_old_open_cases_and_does_not_raise_them_again(store, book,
                               "frps restarts hourly"]
     assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == [
         "still open: SSHD allows  passwords", "still open: frps restarts hourly"]
+
+
+def test_needs_you_lines_survive_the_8_line_cap(store, book):    # Task 12 fix round 2
+    book.maybe_look(NOW)
+    for c in store.triage_rows(("queued",)):    # every host writes 3 routine lines; kvm, the last, needs the user
+        att = [{"title": "kvm's disk is failing"}] if c["host"] == "kvm" else []
+        book.verdict(c["id"], Verdict(["ok"], digest=["%s line %d" % (c["host"], i) for i in range(3)],
+                                      attention=att), None, NOW + 60)
+    from hkcore.notify import digest_text
+    body = digest_text({"verdict": {"text": "x"}, "findings": []}, {}, 0, PAGE,
+                       extras=book.digest_parts(NOW - 1, NOW + 120))[1]
+    lines = body.splitlines()
+    look = lines.index("Daily look:")
+    assert lines[look + 1] == "kvm: needs you: kvm's disk is failing"
+    assert lines[look + 9] == "… %d more on the page" % (3 * len(HOSTS) + 1 - 8)
+
+
+def test_a_security_item_open_only_as_a_plain_case_still_pushes(store, book, notifier):    # fix round 2, P8
+    book.maybe_look(NOW)
+    [look] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
+    book.verdict(look["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords"}]), None, NOW + 60)
+    assert notifier.calls == []
+    day = NOW + 86400
+    book.maybe_look(day)
+    [look2] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
+    book.verdict(look2["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True},
+                                                        {"title": "sshd allows passwords"}]), None, day + 60)
+    assert [c[:2] for c in notifier.calls] == [("security", "vps: a security problem in the daily look: sshd allows passwords")]
+    assert [ln["text"] for ln in store.lines(look2["id"]) if ln["kind"] == "attention"] == \
+        ["still open: sshd allows passwords"]    # the plain item is the one still open
+    book.maybe_look(day + 86400)    # and once the security case is open, it does not push again
+    [look3] = [c for c in store.triage_rows(("queued",)) if c["host"] == "vps"]
+    book.verdict(look3["id"], Verdict(["x"], attention=[{"title": "sshd allows passwords", "security": True}]),
+                 None, day + 86460)
+    assert len(notifier.calls) == 1
