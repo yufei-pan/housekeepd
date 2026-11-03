@@ -321,21 +321,38 @@ _USER_FLAGS = ("-u", "--user")    # curl -u user:password
 _URL_PASSWORD = re.compile(r"\b([a-z][a-z0-9+.-]*://[^/\s:@]*):[^/\s]*@", re.I)    # up to the last @: p@ss
 
 
+def _unquote(word):
+    """(leading quotes, the word without them, trailing quotes): the rules match the middle, the quotes are kept."""
+    core = word.strip("'\"")
+    lead = word[:len(word) - len(word.lstrip("'\""))]
+    return lead, core, word[len(lead) + len(core):]
+
+
+def _stars(value):
+    """The value written ***, its quotes kept."""
+    lead, _, trail = _unquote(value)
+    return lead + "***" + trail
+
+
 def _mask_value(value):
     """A flag's or NAME='s value with a NAME=secret inside it masked (--env=API_KEY=***), else as it is."""
-    m = _ASSIGN.match(value)
-    return m.group(0) + "***" if m and _SECRET_NAME.search(m.group(1)) else value
+    lead, core, trail = _unquote(value)
+    m = _ASSIGN.match(core)
+    if not (m and _SECRET_NAME.search(m.group(1))):
+        return value
+    return lead + m.group(0) + _stars(core[m.end():]) + trail
 
 
 def _mask_user(value):
     """user:password as user:***; a bare user name stays."""
-    user, sep, _ = value.partition(":")
-    return user + ":***" if sep else value
+    lead, core, trail = _unquote(value)
+    user, sep, _ = core.partition(":")
+    return lead + user + ":***" + trail if sep else value
 
 
 def mask_cmdline(argv, limit=120):
     """A command line as one cell, with secret values written ***. The words are split on whitespace (so a script
-    given to sh -c is masked too), then:
+    given to sh -c is masked too), and quotes at a word's ends are kept but do not hide it from the rules:
     - a flag (-x, --x, -Dx) or a NAME= word whose name holds pass, pwd, secret, token, key or auth, in any case,
       has its value masked: --x=*** or NAME=***, or the next word for --x v. Another flag's attached value gets the
       NAME= rule too (--env=API_KEY=***);
@@ -345,13 +362,17 @@ def mask_cmdline(argv, limit=120):
     A following word that starts with "-" is never masked (it is the next flag). Then cut at `limit` as cell() does."""
     out = []
     pending = None    # what the next word is: "mask", "auth" (an Authorization value) or "user" (-u's value)
-    for word in " ".join(str(a) for a in argv).split():
+    for raw in " ".join(str(a) for a in argv).split():
+        lead, word, trail = _unquote(raw)
+        if not word:    # only quotes
+            out.append(raw)
+            continue
         if pending and not word.startswith("-"):
             if pending == "auth" and word.lower() in _SCHEMES:
                 pending = "mask"
-                out.append(word)
+                out.append(raw)
                 continue
-            out.append(_mask_user(word) if pending == "user" else "***")
+            out.append(_mask_user(raw) if pending == "user" else _stars(raw))
             pending = None
             continue
         pending = None
@@ -369,7 +390,7 @@ def mask_cmdline(argv, limit=120):
             name, sep, value = word.partition("=")
             if _SECRET_NAME.search(name):
                 if value:
-                    word = name + "=***"
+                    word = name + "=" + _stars(value)
                 else:
                     pending = "mask"
             elif name in _USER_FLAGS:
@@ -381,7 +402,7 @@ def mask_cmdline(argv, limit=120):
                 word = name + "=" + _mask_value(value)
         else:
             word = _mask_value(word)
-        out.append(_URL_PASSWORD.sub(lambda u: u.group(1) + ":***@", word))
+        out.append(lead + _URL_PASSWORD.sub(lambda u: u.group(1) + ":***@", word) + trail)
     return cell(" ".join(out), limit)
 
 

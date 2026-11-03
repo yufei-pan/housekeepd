@@ -367,7 +367,7 @@ def test_mask_cmdline_any_flag_naming_a_secret():
 
 def test_mask_cmdline_inside_a_shell_script():
     assert mask_cmdline(["sh", "-c", "app --api-key=K && TOKEN=t run"]) == "sh -c app --api-key=*** && TOKEN=*** run"
-    assert mask_cmdline(["sh", "-c", "curl -H 'Authorization: Bearer abc' u"]) == "sh -c curl -H 'Authorization: Bearer *** u"
+    assert mask_cmdline(["sh", "-c", "curl -H 'Authorization: Bearer abc' u"]) == "sh -c curl -H 'Authorization: Bearer ***' u"
 
 
 def test_mask_cmdline_never_masks_the_next_flag():
@@ -385,6 +385,15 @@ def test_mask_cmdline_user_password_and_nested_assignments():
     assert mask_cmdline(["curl", "--data=password=pw", "-e", "SECRET=s"]) == "curl --data=password=*** -e SECRET=***"
     assert mask_cmdline(["app", "--password", "--api-key", "sk-1"]) == "app --password --api-key ***"
     assert mask_cmdline(["curl", "https://u:p@ss@h/x", "ftp://a:b@c"]) == "curl https://u:***@h/x ftp://a:***@c"
+
+
+def test_mask_cmdline_sees_through_quotes_and_keeps_them():
+    assert mask_cmdline(["sh", "-c", "app '--token=x'"]) == "sh -c app '--token=***'"
+    assert mask_cmdline(["sh", "-c", 'app "--api-key" "K" --port 1']) == 'sh -c app "--api-key" "***" --port 1'
+    assert mask_cmdline(["curl", '--data="password=pw"', "--token=\"t\""]) == 'curl --data="password=***" --token="***"'
+    assert mask_cmdline(["sh", "-c", "TOKEN='x' curl -u 'a:b' 'https://u:p@h/' \"Bearer\" 'zz'"]) == \
+        "sh -c TOKEN='***' curl -u 'a:***' 'https://u:***@h/' \"Bearer\" '***'"
+    assert mask_cmdline(["sh", "-c", "echo '' \"\" x"]) == "sh -c echo '' \"\" x"
 
 
 def test_mask_cmdline_is_one_cell_and_cut():
