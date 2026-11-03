@@ -4,6 +4,7 @@ parameter is untrusted and checked before journalctl sees it: the unit as unit-r
 dash), `since` becomes an @epoch the tool computes itself, `grep` is matched here as plain text and never reaches
 journalctl, and `lines` is at most 400. The lines go in one log block; the tool prints no status block."""
 import datetime
+import re
 import sys
 import time
 
@@ -16,6 +17,7 @@ GREP_MAX = 200         # characters
 SINCE_MAX_S = 7 * 86400
 LINE_MAX = 1000        # characters per line shown
 TIMEOUT_S = 25         # inside the tool's 30 s
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:[+-][0-9:]+|Z)?(?=\s)")    # a short-iso line's time
 
 
 class BadParam(ValueError):
@@ -23,9 +25,13 @@ class BadParam(ValueError):
 
 
 def since_epoch(text, now):
-    """The start time as an epoch: now minus a duration (30m, 2h, 1h30m, 7d at most), or today's or yesterday's
-    local midnight."""
+    """The start time as an epoch: now minus a duration (30m, 2h, 1h30m, 1w; 7 days at most), or today's or
+    yesterday's local midnight. journalctl's own relative forms work too: -2h, 2h ago, 2 hours ago."""
     word = str(text).strip().lower()
+    if word.endswith("ago"):
+        word = word[:-3].strip()
+    if word.startswith("-"):
+        word = word[1:].strip()
     if word in ("today", "yesterday"):
         midnight = datetime.datetime.combine(datetime.datetime.fromtimestamp(now).date(), datetime.time())
         if word == "yesterday":
@@ -84,13 +90,20 @@ def main(argv=None, run=run_cmd, out=None, now=None):
         sys.stderr.write("journal: journalctl %s\n" % why)
         return 1
     kept = [l for l in text.splitlines() if l != "-- No entries --"]
+    stamps = [m.group(0) for m in (STAMP.match(l) for l in kept) if m]
+    asked = GREP_READ if grep else lines
+    cut = len(stamps) >= asked    # journalctl gave all it was asked for: older lines may be there too
     if grep:
         needle = grep.casefold()
         kept = [l for l in kept if needle in l.casefold()]
     kept = [clip(l) for l in kept[-lines:]]
     report = Report()
     when = datetime.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M")
-    report.md("%d lines from %s since %s" % (len(kept), "`%s`" % unit if unit else "all units", when))
+    head = "%d lines from %s since %s" % (len(kept), "`%s`" % unit if unit else "all units", when)
+    if cut:    # a read cut by the cap says so, so "0 lines" never reads as "none since then"
+        head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
+                 % (asked, stamps[0]))
+    report.md(head)
     report.log(kept or ["(no lines)"], ("%s, containing %s" % (unit or "journal", grep)) if grep else (unit or "journal"))
     report.emit(out)
     return 0

@@ -41,7 +41,10 @@ def test_journal_builds_the_command_and_caps_lines():
     assert fake.calls == [["journalctl", "--no-pager", "-o", "short-iso", "--since", "@%d" % (NOW - 7200),
                            "-u", "smbd.service", "-n", "400"]]
     assert len(log_body(out)) == 400 and log_body(out)[-1].endswith("line 499")
-    assert out.splitlines()[0].startswith("400 lines from `smbd.service` since ")
+    head = out.splitlines()[0]
+    assert head.startswith("400 lines from `smbd.service` since ")
+    assert head.endswith("; searched only the last 400 lines, back to 2026-11-03T06:00:00+00:00; "
+                         "name a unit or a shorter since to reach further")
     assert "```status" not in out
 
     fake = Fake(["a", "b"])
@@ -71,6 +74,7 @@ def test_journal_grep_is_a_plain_substring():
     assert log_body(out) == ["x sshd[3]: ACCEPTED again"]
     rc, out = go(["grep=a.c*"], fake)    # not a regex: "abc" does not match
     assert log_body(out) == ["x sshd[1]: a.c* literal"]
+    assert "searched only" not in out    # journalctl gave fewer than it was asked for: the whole window was read
     rc, out = go(["grep=nothing here"], fake)
     assert rc == 0 and out.startswith("0 lines from all units since ") and log_body(out) == ["(no lines)"]
 
@@ -81,13 +85,31 @@ def test_journal_no_entries_line_is_not_a_line():
 
 
 @pytest.mark.parametrize("arg", ["unit=-k", "unit=--grep=x", "unit=a b", "unit=a/b", "unit=$(x)", "unit=*", "unit=" + "a" * 300,
-                                 "since=8d", "since=169h", "since=0", "since=-1h", "since=@0", "since=2026-01-01", "since=1y",
+                                 "since=8d", "since=169h", "since=0", "since=--1h", "since=2w", "since=@0", "since=ago", "since=2026-01-01", "since=1y",
                                  "lines=abc", "lines=0", "lines=-5", "grep=" + "x" * 201, "grep=a\nb", "grep=a\x00b"])
 def test_journal_refuses_a_dash_unit_and_long_since(arg, capsys):
     fake = Fake(["a"])
     rc, out = go([arg], fake)
     assert rc == 2 and fake.calls == [] and out == ""
     assert "journal:" in capsys.readouterr().err
+
+
+def test_journal_grep_cut_by_the_read_cap_says_so():
+    lines = ["2026-11-0%dT%02d:00:00+0000 hub x[1]: n %d" % (2 + i // 10000, i % 24, i) for i in range(20000)]
+    rc, out = go(["grep=oom", "since=7d"], Fake(lines))
+    assert rc == 0
+    assert out.splitlines()[0].endswith("; searched only the last 20000 lines, back to 2026-11-02T00:00:00+0000; "
+                                        "name a unit or a shorter since to reach further")
+    assert out.startswith("0 lines from all units since ")
+    rc, out = go(["grep=oom"], Fake(lines[:19999] + ["-- Boot abc --"]))    # boot markers are not entries
+    assert "searched only" not in out
+
+
+@pytest.mark.parametrize("since, back", [("-2h", 7200), ("2h ago", 7200), ("2 hours ago", 7200), ("1w", 7 * 86400),
+                                         ("1 week", 7 * 86400), ("- 90 min", 5400)])
+def test_journal_takes_journalctls_relative_forms(since, back):
+    fake = Fake([])
+    assert go(["since=" + since], fake)[0] == 0 and fake.calls[0][5] == "@%d" % (NOW - back)
 
 
 def test_journal_takes_7_days_and_bare_flags_are_ignored():

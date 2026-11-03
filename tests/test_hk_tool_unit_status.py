@@ -42,6 +42,11 @@ def test_unit_status_reports_inactive_and_missing():
 
 
 def test_unit_status_failing_otherwise_is_exit_1(capsys):
+    rc, out = go(["unit=smbd"], Fake(1, "● smbd.service - Samba\n     Active: inactive (dead)\n"))
+    assert rc == 0 and out.startswith("`smbd` is not running (systemctl status exit 1)")
+    for code in (1, 2):    # nothing printed: systemctl could not look (a template, a bus failure), not "not running"
+        rc, out = go(["unit=getty@"], Fake(code, "", "Failed to get properties: Access denied\n"))
+        assert rc == 1 and out == "" and "Access denied" in capsys.readouterr().err
     assert go(["unit=smbd"], Fake(124))[0] == 1
     assert go(["unit=smbd"], Fake(127, "", "systemctl: not found"))[0] == 1
     assert "unit-status:" in capsys.readouterr().err

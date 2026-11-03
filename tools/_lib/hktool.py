@@ -39,7 +39,8 @@ _KINDS = {"security": "security", "sec": "security", "hog": "hog", "detector": "
 _HIDE = ("hide", "none", "off")
 _UNITS = {}
 for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),
-                      (("h", "hr", "hrs", "hour", "hours"), 3600), (("d", "day", "days"), 86400)):
+                      (("h", "hr", "hrs", "hour", "hours"), 3600), (("d", "day", "days"), 86400),
+                      (("w", "wk", "wks", "week", "weeks"), 7 * 86400)):
     _UNITS.update(dict.fromkeys(_names, _secs))
 _DURATION = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*")
 
