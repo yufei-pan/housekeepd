@@ -266,3 +266,16 @@ def test_md_js_and_the_terminal_colour_the_same_spans():
     assert r.returncode == 0, r.stderr
     for text, js in zip(texts, json.loads(r.stdout)):
         assert js == _term_spans(text), text
+
+
+def test_the_page_has_the_cases_section_and_no_text_under_13px():
+    html = (WEB / "index.html").read_text()
+    for ident in ("cases", "cases-open", "cases-closed"):
+        assert 'id="%s"' % ident in html, ident    # #cases lands on the list, even before app.js runs
+    css = _without_comments("style.css", (WEB / "style.css").read_text())
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        if selector.strip().startswith(".plot-svg"):
+            continue    # chart labels in SVG user units: the chart scales them with its width
+        for size in re.findall(r"font(?:-size)?:\s*([^;]+)", body):
+            px = re.search(r"(?<![\w.(])(\d+(?:\.\d+)?)px", size)
+            assert not px or float(px.group(1)) >= 13, (selector.strip(), size)

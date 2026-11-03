@@ -495,17 +495,11 @@ def _tagged(f, width, compact):
     return text + tag
 
 
-PENDING_TRIAGE = ("queued", "running", "retry", "waiting")    # a case still with llm (or waiting for its date)
-
-
 def own_cases(status, host):
-    """The open cases that wait on the user but have no finding of their own: notes for Claude Code, Security
-    reviews, what a daily look raised (and the security cases those opened)."""
-    linked = {f.get("case") for f in status.get("findings") or []}
+    """The open cases that wait on the user but have no finding of their own: the ones the daemon flags
+    `needs_you` (cases.needs_you), which its verdict counts too."""
     return [c for c in status.get("open_cases") or []
-            if isinstance(c, dict) and c.get("id") not in linked and (host is None or c.get("host") == host)
-            and c.get("triage") not in PENDING_TRIAGE
-            and (c.get("needs_claude") or c.get("kind") in ("review", "look", "security"))]
+            if isinstance(c, dict) and c.get("needs_you") is True and (host is None or c.get("host") == host)]
 
 
 def _case_line(c):
@@ -536,14 +530,15 @@ def _head(status, host, width, compact=False):
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
+    cases = own_cases(status, host)
     if host is None and isinstance(status.get("verdict"), dict) and status["verdict"].get("text"):
         verdict = status["verdict"]["text"]
     else:
-        verdict = verdict_text(len(need), len(notes))
-    top = "red" if any(f["level"] == "fail" for f in need) else "yellow" if need else "blue" if notes else "green"
+        verdict = verdict_text(len(need) + len(cases), len(notes))
+    top = ("red" if any(f["level"] == "fail" for f in need) else "yellow" if need or cases else "blue" if notes
+           else "green")
     lines = []
     _emit(lines, verdict, "bold " + top, width)
-    cases = own_cases(status, host)
     if compact:
         for f in need[:NEED_SHOWN]:
             _emit(lines, _tagged(f, width, True), LEVEL_STYLE[f["level"]], width, "clip", ready=True)

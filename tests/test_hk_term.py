@@ -4,6 +4,7 @@ import unicodedata
 
 import pytest
 
+from hkcore.cases import needs_you
 from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -530,6 +531,8 @@ def test_dashboard_shows_case_links(width):
         _case(23, "vm1", "look", "Daily look: vm1", triage="queued"),    # still being looked at: not for the user
         _case(24, "hub", "note", "check later", source="inbox", triage="waiting"),    # deferred, not due
     ]
+    for c in st["open_cases"]:    # the daemon's flag (Engine.status): the rule lives in one place
+        c["needs_you"] = needs_you(c, {12, 14})
     lines = render_dashboard(st, width, False, host=None, hide=set()).splitlines()
     head = lines[:lines.index("")]
     assert all(vwidth(l) <= width for l in lines)

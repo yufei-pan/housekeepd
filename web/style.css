@@ -305,6 +305,79 @@ dialog.panel::backdrop { background: rgba(0, 0, 0, 0.45); }
 .run-foot { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .run-foot.bad { color: var(--red); }
 
+/* -- cases ------------------------------------------------------------------------------------------- */
+
+a.caselink { color: inherit; text-decoration: underline; text-decoration-color: var(--muted);
+  text-underline-offset: 2px; }
+a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
+.finding.quiet { opacity: 0.75; border-left-color: var(--line); }
+.finding.quiet .ftext { color: var(--muted); }
+.finding.lvl-ok { border-left-color: var(--green); }
+.fwhy { grid-column: 2 / -1; grid-row: 2; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.cases h2 { font-size: 1.15em; margin: 28px 0 8px; }
+.cases h3.sub { font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
+.flist .empty { padding: 2px 4px; }
+
+/* The case view in the panel ("Short verdict on top"): the dot, host · title and age on the head line, then the
+   evidence (security), llm's why, the fix button, the timeline and the taps. */
+.panel-head h2 { display: flex; align-items: baseline; gap: 8px; }
+.panel-head h2 .dot { align-self: center; }
+.case-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.case-age { color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; }
+.case-meta { font-size: 13px; margin: 8px 0 4px; }
+.case-h { font-size: 13px; font-weight: 600; color: var(--muted); margin: 14px 0 4px; text-transform: none; }
+.why { margin: 10px 0; line-height: 1.45; overflow-wrap: anywhere; }
+.why-h { font-weight: 600; }
+.why-l + .why-l::before { content: " "; }
+pre.evidence {
+  font-family: var(--mono);
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.fix-row { margin: 10px 0 6px; }
+button.fix-run { border: 2px solid var(--amber); font-weight: 600; min-height: 40px; }
+ul.timeline { list-style: none; padding: 0; margin: 0; display: grid; gap: 3px; }
+li.tl { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
+.tl-t { font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tl-x { overflow-wrap: anywhere; white-space: pre-line; }
+li.tl.c-fail .tl-x { color: var(--red); }
+details.tl-fold > summary { cursor: pointer; color: var(--text); }
+details.tl-fold > summary::marker { color: var(--muted); }
+details.tl-fold > .md, details.tl-fold > .dim { margin: 4px 0 6px; }
+.tl-tools { display: grid; gap: 2px; margin: 4px 0 4px 14px; }
+.ev-fold { margin-top: 12px; }
+.ev-fold > summary { color: var(--muted); font-size: 13px; }
+.actions.taps { margin-top: 16px; }
+button.tap.small { min-height: 30px; padding: 2px 10px; }
+.tap-say { font-size: 13px; color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
+.tap-say:empty { display: none; }
+.tap-say.bad { color: var(--red); }
+ul.suggestions, ul.items { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 6px; }
+ul.suggestions li, ul.items li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px;
+  overflow-wrap: anywhere; }
+ul.items .item-text { flex: 1 1 16em; min-width: 0; }
+.img-gone { display: block; font-size: 13px; font-style: italic; margin: 4px 0; }
+
+/* -- notes under a host ------------------------------------------------------------------------------ */
+
+.hostnotes { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 4px; }
+.hostnotes .hint { font-size: 13px; margin: 0 0 6px; }
+textarea.notes-text {
+  display: block;
+  width: 100%;
+  font: 14px/1.4 var(--mono);
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 8px;
+  resize: vertical;
+}
+
 /* -- tools ------------------------------------------------------------------------------------------- */
 
 .tools h2 { font-size: 1.15em; margin: 28px 0 8px; }
@@ -360,6 +433,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .verdict { font-size: 1.35em; }
   .tform { flex-direction: column; align-items: stretch; }
   .field { min-width: 0; }
+  textarea.notes-text { font-size: 16px; }    /* iOS zooms into a field under 16 px */
   dialog.panel {
     width: 100vw;
     max-width: 100vw;

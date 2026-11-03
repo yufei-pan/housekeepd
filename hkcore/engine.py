@@ -22,7 +22,7 @@ import traceback
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
-from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, CaseBook, cut_bytes
+from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, CaseBook, cut_bytes, needs_you
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY
@@ -583,10 +583,25 @@ class Engine:
 
     # -- host notes (design 4.4) ---------------------------------------------------------------------------
 
+    def known_items(self):
+        """{host: [{tool, key, text, since}]}: the baseline items nobody marked expected that still show as a
+        finding (a known listener such as Cockpit, amber). Hidden known items (setuid files, login addresses) are
+        left out: they show nowhere, so there is nothing to mark."""
+        shown = {(r["tool"], r["host"], r["ident"]) for r in self.store.open_findings()}
+        out = {}
+        for i in self.store.items():
+            if i["state"] != "expected" and (i["tool"], i["host"], i["key"]) in shown:
+                out.setdefault(i["host"], []).append({"tool": i["tool"], "key": i["key"], "text": i["text"],
+                                                      "since": i["first_seen"]})
+        return out
+
     def notes(self):
-        """{"notes": {host: text} for every host, "expected": expected_items()}."""
+        """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}."""
         have = self.store.all_host_notes()
-        return {"notes": {h.name: have.get(h.name, "") for h in self.hosts}, "expected": self.expected_items()}
+        with self._lock:
+            known = self.known_items()
+        return {"notes": {h.name: have.get(h.name, "") for h in self.hosts}, "expected": self.expected_items(),
+                "known": known}
 
     def set_notes(self, host, text, now):
         """Replaces a host's notes (any case of its name). LookupError for an unknown host, cases.TooLong over the
@@ -744,7 +759,9 @@ class Engine:
 
         rows.sort(key=lambda r: (-LEVEL_ORDER.get(r["level"], 0), card_order(r["tool"]),
                                  host_rank.get(r["host"], len(host_rank)), r["first_seen"], r["id"]))
-        need = sum(r["level"] in ("warn", "fail") for r in rows)
+        linked = {r["case_id"] for r in rows if r["case_id"] is not None}
+        open_cases = [{**c, "needs_you": needs_you(c, linked)} for c in self.cases.briefs(open_only=True)]
+        need = sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
@@ -772,13 +789,13 @@ class Engine:
                               "sections": sections})
         return {"verdict": {"text": verdict_text(need, notes), "need_you": need, "notes": notes},
                 "generated": now, "findings": findings, "cards": cards,
-                "open_cases": self.cases.briefs(open_only=True),
+                "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url}}
 
     def _quiet(self, row):
-        """True for a hog whose case llm kept quiet (it stays a note)."""
-        if row["kind"] != "hog" or row["case_id"] is None:
+        """True for a finding whose case llm kept quiet: a hog (it stays a note) or a capture's event note."""
+        if row["case_id"] is None or row["level"] != "note":
             return False
         case = self.store.case(row["case_id"])
         return bool(case and case["decided"] == "quiet")

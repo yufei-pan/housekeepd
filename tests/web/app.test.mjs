@@ -1,5 +1,6 @@
 // The page's app.js under `node --test`, with a small stand-in for the DOM: a poll that brings the same findings
-// keeps their elements (a focused or half-tapped fix button survives the 15 s poll), and their ages still move.
+// keeps their elements (a focused or half-tapped fix button survives the 15 s poll), and their ages still move;
+// the cases, the case view and its taps, and the notes and expected items under a host (Task 14).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -25,6 +26,16 @@ class FakeEl extends FakeNode {
   }
 
   removeAttribute(k) { delete this.attrs[k]; }
+
+  getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+
+  get parentNode() { return this.parent; }
+
+  replaceWith(e) {
+    const p = this.parent;
+    p.insertBefore(e, this);
+    this.remove();
+  }
 
   append(...kids) {
     for (const k of kids) {
@@ -67,7 +78,10 @@ class FakeEl extends FakeNode {
 
   set textContent(v) { this.replaceChildren(String(v)); }
 
-  set innerHTML(v) { this.text = String(v); }
+  set innerHTML(v) {
+    this.text = String(v);
+    this.html = String(v);    // what the page handed the browser as markup
+  }
 
   descendants() { return this.children.flatMap((c) => [c, ...c.descendants()]); }
 
@@ -79,7 +93,9 @@ class FakeEl extends FakeNode {
 
   querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
 
-  addEventListener() {}
+  addEventListener(type, fn) { (this.on ||= {})[type] = fn; }
+
+  click() { return this.on && this.on.click && this.on.click({ target: this, preventDefault() {} }); }
 
   closest() { return null; }
 
@@ -114,8 +130,30 @@ globalThis.document = {
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
-globalThis.window = { confirm: () => true };
+const confirms = [];    // what each window.confirm asked
+const winListeners = {};
+globalThis.window = {
+  confirm: (msg) => (confirms.push(msg), true),
+  location: { hash: "", pathname: "/", search: "" },
+  history: { replaceState(_, __, url) { window.location.hash = ""; window.replaced = url; } },
+  addEventListener(type, fn) { winListeners[type] = fn; },
+};
+const gets = {};    // GET url -> body (or {status, body} with `fail`), for everything but /api/status
+const sent = [];    // [url, body] of every POST but /api/run
+let closedList = [];    // what /api/cases?since= answers
+const answers = [];    // what each of those POSTs answers next: {status, body}; default 200 {ok: true}
 globalThis.fetch = async (url, opts = {}) => {
+  if (opts.method === "POST" && url !== "/api/run") {
+    sent.push([url, JSON.parse(opts.body)]);
+    const a = answers.shift() || { status: 200, body: { ok: true } };
+    return { ok: a.status < 400, status: a.status, statusText: "x", json: async () => a.body };
+  }
+  if (url.startsWith("/api/cases?")) return { ok: true, status: 200, json: async () => ({ cases: closedList }) };
+  if (url in gets) {
+    const g = gets[url];
+    if (g && g.fail) return { ok: false, status: g.fail, statusText: "Not Found", json: async () => g.body };
+    return { ok: true, status: 200, json: async () => g };
+  }
   if (url === "/api/run") {
     posts.push(JSON.parse(opts.body));
     const r = runs.shift();
@@ -237,4 +275,214 @@ test("another 403 is shown at once, with no retry", async () => {
   runs.length = 0;
   const foot = document.getElementById("panel-body").descendants().find((e) => e.className.startsWith("run-foot"));
   assert.match(foot.textContent, /page_devices/);
+});
+
+// -- Task 14: cases, the case view, notes under each host ------------------------------------------------------
+
+const poll = () => intervals.find((i) => i.ms === 15000).fn();
+const all = () => [...byId.values()].flatMap((e) => [e, ...e.descendants()]);
+const panelBody = () => document.getElementById("panel-body");
+const byClass = (root, cls) => root.descendants().filter((e) => e.className.split(" ").includes(cls));
+const buttons = (root) => root.descendants().filter((e) => e.tagName === "BUTTON");
+const named = (root, label) => buttons(root).find((b) => b.textContent === label);
+
+const CASE = {
+  id: 12, host: "hub", kind: "rule", source: "finding", title: "restic backup failed", opened: T - 720,
+  closed: null, decided: "push", quiet: false, needs_claude: false, why: "restic could not lock the repo:",
+  triage: "done", urgent: 0, security: 0, evidence: "fail hub restic: backup failed (exit 1)",
+  verdict: { why: ["restic could not lock the repo:", "a stale lock from the 03:00 run that was killed by the OOM at 03:41."] },
+  no_verdict: null,
+  fix: { label: "Run: unit-restart restic", tool: "unit-restart", host: "hub", args: { unit: "restic" }, code: "fix-1" },
+  lines: [
+    { ts: T - 720, kind: "opened", text: "fail restic 3 h old", detail: null, run_id: null },
+    { ts: T - 600, kind: "tool", text: "journal on hub", detail: "earlyoom killed restic", run_id: 7 },
+    { ts: T - 599, kind: "tool", text: "host on hub", detail: "![load](load.png)", run_id: 8 },
+    { ts: T - 598, kind: "verdict", text: "restic could not lock the repo:", detail: null, run_id: null },
+    { ts: T - 598, kind: "pushed", text: "pushed", detail: null, run_id: null },
+  ],
+};
+
+async function showCase(c) {
+  gets[`/api/cases/${c.id}`] = c;
+  window.location.hash = `#case/${c.id}`;
+  winListeners.hashchange();
+  await settle();
+}
+
+test("case link opens the case panel", async () => {
+  const own = { ...CASE, id: 21, kind: "review", source: "look", title: "Security review: gpu1", host: "gpu1",
+    needs_you: true };
+  statuses.push({ ...status(T, [{ ...SMBD, case: 12 }]), run_code: "code-3", open_cases: [{ ...CASE, needs_you: false }, own] });
+  poll();
+  await settle();
+  const need = document.getElementById("need");
+  assert.equal(need.children.length, 2);    // the finding, then the open case without one
+  const link = need.children[0].descendants().find((e) => e.tagName === "A");
+  assert.equal(link.attrs.href, "#case/12");
+  assert.equal(need.children[1].descendants().find((e) => e.tagName === "A").attrs.href, "#case/21");
+  assert.match(document.getElementById("cases-open").textContent, /restic backup failed.*Security review: gpu1/);
+
+  document.getElementById("panel").open = false;
+  await showCase(CASE);
+  assert.equal(document.getElementById("panel").open, true);
+  const title = document.getElementById("panel-title");
+  assert.match(title.textContent, /^hub · restic backup failed12 min$/);
+  assert.equal(title.children[0].className, "dot c-red");
+});
+
+test("case view orders evidence, why, fix, timeline", async () => {
+  await showCase({ ...CASE, id: 13, kind: "security", security: 1, title: "nc listens on 0.0.0.0 port 4444/tcp" });
+  const order = panelBody().children.map((e) => e.className || e.tagName);
+  assert.deepEqual(order, ["case-meta dim", "case-h", "evidence", "why", "actions fix-row", "case-h", "timeline",
+    "actions taps", "tap-say"]);
+  assert.equal(panelBody().children[1].textContent, "Evidence");
+  assert.match(byClass(panelBody(), "why")[0].textContent, /^Why \(llm\): restic could not lock/);
+  const tl = byClass(panelBody(), "timeline")[0].children;
+  assert.deepEqual(tl.map((li) => byClass(li, "tl-t")[0].textContent.length), [5, 5, 5, 5]);    // HH:MM
+  assert.match(tl[0].textContent, /opened: fail restic 3 h old/);
+  assert.equal(tl[0].className, "tl c-fail");
+  assert.match(tl[1].textContent, /llm ran 2 tools/);    // folded together
+  const html = tl[1].descendants().map((e) => e.html || "").join("");
+  assert.match(html, /earlyoom killed restic/);
+  assert.match(html, /src="\/out\/8\/load.png"/);    // images from the tool's own run folder
+  assert.match(tl[2].textContent, /llm triaged/);
+
+  await showCase({ ...CASE, id: 14, verdict: null, no_verdict: "queued behind 2", fix: null });    // a rule case
+  const kinds = panelBody().children.map((e) => e.className || e.tagName);
+  assert.ok(!kinds.includes("evidence") && !kinds.includes("actions fix-row"));    // evidence only folded, below
+  assert.equal(byClass(panelBody(), "why")[0].textContent, "No verdict yet: queued behind 2");
+  assert.ok(kinds.indexOf("timeline") < kinds.indexOf("tl-fold ev-fold"));
+});
+
+test("noise and should-push only on llm kinds; expected only on security", async () => {
+  const labels = () => buttons(panelBody()).map((b) => b.textContent);
+  const shown = async (c) => {
+    await showCase({ ...CASE, fix: null, ...c });
+    return labels();
+  };
+  assert.deepEqual(await shown({ id: 30, kind: "rule" }), []);
+  assert.deepEqual(await shown({ id: 31, kind: "capture", source: "event", decided: "quiet" }),
+    ["Noise", "Should have pushed", "Dismiss"]);
+  assert.deepEqual(await shown({ id: 32, kind: "hog" }), ["Noise", "Should have pushed"]);
+  assert.deepEqual(await shown({ id: 33, kind: "security", security: 1 }), ["Expected"]);
+  assert.deepEqual(await shown({ id: 34, kind: "security", security: 1, source: "look", decided: null }), []);
+  assert.deepEqual(await shown({ id: 35, kind: "security", security: 1, source: "look", decided: "push" }), ["Dismiss"]);
+  assert.deepEqual(await shown({ id: 36, kind: "note", source: "inbox", urgent: 1 }),
+    ["Noise", "Should have pushed", "Dismiss"]);
+  assert.deepEqual(await shown({ id: 37, kind: "note", source: "inbox", urgent: 1, security: 1 }), ["Dismiss"]);
+  assert.deepEqual(await shown({ id: 38, kind: "capture", source: "event", closed: T - 60 }),
+    ["Noise", "Should have pushed"]);    // closed: still teaches, nothing to dismiss
+
+  sent.length = 0;
+  await showCase({ ...CASE, id: 39, kind: "capture", source: "event", fix: null });
+  answers.push({ status: 403, body: { error: "this run changes something and needs the page's run code: reload the page" } },
+    { status: 200, body: { ok: true, note: 'noise: "x" (2026-11-03)' } });
+  statuses.push({ ...status(T, []), run_code: "code-4" });    // the refetch after the refusal
+  named(panelBody(), "Noise").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent.slice(0, 2).map(([u, b]) => [u, b.code]), [["/api/cases/39/noise", "code-3"],
+    ["/api/cases/39/noise", "code-4"]]);
+  await settle();
+  assert.equal(byClass(panelBody(), "tap-say")[0].textContent, 'Added to the notes for hub: noise: "x" (2026-11-03)');
+});
+
+test("fix button confirms once and posts the code", async () => {
+  await showCase({ ...CASE, id: 40 });
+  confirms.length = 0;
+  sent.length = 0;
+  answers.push({ status: 202, body: { case: 40 } });
+  const fix = named(panelBody(), "Run: unit-restart restic");
+  fix.click();
+  await settle();
+  assert.deepEqual(confirms, ["Run unit-restart on hub with unit=restic?"]);
+  assert.equal(sent[0][0], "/api/fix/fix-1");
+  assert.equal(sent[0][1].code, "code-4");
+  assert.equal(fix.disabled, true);    // one tap, once
+  assert.match(byClass(panelBody(), "tap-say")[0].textContent, /Started/);
+});
+
+test("notes save posts the text", async () => {
+  gets["/api/notes"] = { notes: { hub: "sshd restarts at 04:00 are the update" },
+    expected: { hub: [{ tool: "security", key: "listen:tcp/4444", text: "nc on 4444", since: T - 60 }] },
+    known: { hub: [{ tool: "security", key: "listen:tcp/9090", text: "cockpit on 9090", since: T - 999 }] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T, []), run_code: "code-4", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  assert.ok(box, "a host card's panel has the notes");
+  assert.match(box.textContent, /Notes for llm.*Known here, not reviewed.*security listen:tcp\/9090.*Marked expected here.*listen:tcp\/4444/);
+  const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  assert.equal(area.value, "sshd restarts at 04:00 are the update");
+  area.value = "restic runs at 03:00";
+  sent.length = 0;
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/notes/hub", { text: "restic runs at 03:00", code: "code-4" }]);
+
+  sent.length = 0;
+  named(box, "Undo").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/expected", { tool: "security", host: "hub", key: "listen:tcp/4444",
+    expected: false, code: "code-4" }]);
+  confirms.length = 0;
+  named(byClass(panelBody(), "hostnotes")[0], "Expected").click();
+  await settle();
+  assert.equal(confirms.length, 1);
+  assert.deepEqual(sent[sent.length - 1][1], { tool: "security", host: "hub", key: "listen:tcp/9090", expected: true,
+    code: "code-4" });
+});
+
+test("quiet findings are dim", async () => {
+  const hog = { tool: "host", host: "gpu1", key: "hog:cpu:sd-cli", level: "note", text: "sd-cli at 100% CPU for 30 min",
+    since: T - 2000, kind: "hog", case: 50, quiet: true };
+  const cap = { tool: "firewatcher", host: "vps", key: "event:3", level: "note", since: T - 100, kind: "", case: 51,
+    quiet: true, text: "backup loop test (kept quiet by llm)" };
+  const quietCase = { ...CASE, id: 52, kind: "capture", source: "event", decided: "quiet", quiet: true,
+    closed: T - 50, needs_you: false };
+  statuses.push({ ...status(T, []), run_code: "code-4", open_cases: [{ ...quietCase, closed: null }] });
+  poll();
+  await settle();
+  closedList = [quietCase];
+  statuses.push({ ...status(T, [hog, cap]), run_code: "code-4", open_cases: [] });    // it closed: fetched at once
+  poll();
+  await settle();
+  const closed = document.getElementById("cases-closed").children;
+  assert.equal(closed.length, 1);
+  assert.match(closed[0].className, /case-row lvl-note quiet/);
+  assert.match(closed[0].textContent, /restic backup failed.*capture.*restic could not lock/);
+  const notes = document.getElementById("notes").children;
+  assert.ok(notes.every((li) => li.className.includes("quiet")));
+  assert.match(notes[0].textContent, /sd-cli at 100% CPU for 30 min \(kept quiet by llm\)/);
+  assert.equal(notes[1].textContent.match(/kept quiet by llm/g).length, 1);    // not said twice
+});
+
+test("untrusted case text is never HTML", async () => {
+  const evil = '<img src=x onerror="alert(1)">';
+  await showCase({ ...CASE, id: 60, kind: "security", security: 1, title: evil, evidence: evil,
+    verdict: { why: [evil], suggestions: [{ item: evil, suggestion: evil }] },
+    lines: [{ ts: T, kind: "opened", text: evil, detail: null, run_id: null },
+      { ts: T, kind: "tool", text: evil, detail: evil, run_id: 3 }] });
+  assert.ok(document.getElementById("panel-title").textContent.includes(evil));    // shown as text
+  assert.ok(byClass(panelBody(), "evidence")[0].textContent === evil);
+  assert.ok(!all().some((e) => e.tagName === "IMG"));
+  for (const e of all()) assert.ok(!(e.html || "").includes("<img src=x"), e.html);    // markup only from the renderer
+});
+
+test("an image whose file is gone becomes a dim line", () => {
+  const box = document.createElement("div");
+  const img = document.createElement("img");
+  img.setAttribute("alt", "load");
+  box.append(img);
+  listeners.error({ target: img });
+  assert.equal(box.children.length, 1);
+  assert.equal(box.children[0].className, "img-gone dim");
+  assert.equal(box.children[0].textContent, "image no longer kept: load");
 });

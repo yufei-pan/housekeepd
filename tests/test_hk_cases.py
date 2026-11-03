@@ -546,7 +546,21 @@ def test_briefs_and_detail(store, book):
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
+    assert d["no_verdict"] is None
     assert book.briefs(since=NOW + 1) == []
+
+
+def test_detail_says_why_there_is_no_why_yet(store, book):    # Task 14: "No verdict yet: <reason>"
+    cid, _ = open_fail(store, book)
+    store.update_case(cid, triage="queued")
+    assert book.detail(cid, NOW)["no_verdict"] == "still queued"
+    store.update_case(cid, triage="running")
+    assert book.detail(cid, NOW)["no_verdict"] == "still triaging"
+    store.update_case(cid, triage="waiting", after="2026-11-09")
+    assert book.detail(cid, NOW)["no_verdict"] == "waits for the daily look on or after 2026-11-09"
+    store.update_case(cid, triage="done")
+    store.add_line(cid, NOW, "no verdict", "llm answered with no JSON")
+    assert book.detail(cid, NOW)["no_verdict"] == "llm answered with no JSON"
 
 
 # -- Task 12: the inbox and the daily look --------------------------------------------------------------------

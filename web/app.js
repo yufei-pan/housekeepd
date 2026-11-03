@@ -1,5 +1,7 @@
-// The page: the verdict, the findings with their fix buttons, the notes, one card per watched thing, the
-// tools with a form each (design section 5). Data comes from the same-origin JSON API (hkcore/web.py).
+// The page: the verdict, the findings with their fix buttons, the notes, one card per watched thing, the cases,
+// the tools with a form each (design section 5). `#case/<id>` opens a case in the panel ("Short verdict on top",
+// phase 2 design section 2); `#cases` goes to the cases list. Data comes from the same-origin JSON API
+// (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
 // renderMarkdown or renderChart, which escape every piece of tool text. Fix buttons exist only where those
@@ -11,6 +13,8 @@ const POLL_MS = 15000;
 const CHART_CACHE_MS = 60000;
 const TOOLS_EVERY_MS = 600000;    // the tool list is fetched again at most this often (and when the tab shows)
 const DRAW_EVERY_MS = 250;    // a streaming run is redrawn at most this often
+const CLOSED_EVERY_MS = 60000;    // the last 24 h of closed cases is fetched again at most this often
+const DAY_S = 86400;
 const $ = (id) => document.getElementById(id);
 
 let lastStatus = null;    // the last good /api/status and when it arrived (local ms)
@@ -26,6 +30,10 @@ const cardCache = new Map();    // card id -> {sig, el}
 const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
 let panelAbort = null;
+let closedCases = [];    // the cases closed in the last 24 h, from /api/cases
+let closedAt = 0;
+let openIds = new Set();    // the open case ids of the last poll: one gone means a case just closed
+const caseRowCache = new Map();    // "need:<id>" or "row:<id>" -> {sig, el}
 
 // -- small helpers ------------------------------------------------------------------------------------------
 
@@ -111,11 +119,20 @@ function sinceText(since, now) {
 
 // One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
 // tool and how long it has been open, muted at the right.
+const QUIET = "kept quiet by llm";
+
+function caseId(v) {
+  return Number.isInteger(v) && v > 0 ? v : null;
+}
+
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
-  return el("li", { class: `finding lvl-${f.level}` },
+  const cid = caseId(f.case);
+  const text = f.quiet && !String(f.text).includes(QUIET) ? `${f.text} (${QUIET})` : f.text;
+  return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     el("span", { class: "dot" }),
-    el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null, f.text),
+    el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
+      cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
     actions.length ? el("span", { class: "actions" }, actions.map(actionButton)) : null,
     el("span", { class: "fmeta" }, f.tool,
       f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null));
@@ -140,14 +157,88 @@ function renderSummary(s, now) {
   const findings = s.findings || [];
   const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
   const notes = findings.filter((f) => f.level === "note");
-  const tone = need.some((f) => f.level === "fail") ? "red" : need.length ? "amber" : notes.length ? "blue" : "green";
+  const own = (s.open_cases || []).filter((c) => c && c.needs_you === true && caseId(c.id));    // counted by the server
+  const tone = need.some((f) => f.level === "fail") || own.some((c) => c.kind === "security") ? "red"
+    : need.length || own.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
   $("verdict-text").textContent = (s.verdict && s.verdict.text) || "All good";
   const seen = new Set();
-  syncChildren($("need"), findingEls(need, now, seen));
+  const caseSeen = new Set();
+  syncChildren($("need"), [...findingEls(need, now, seen), ...own.map((c) => cachedCase("need", c, now, caseSeen))]);
   syncChildren($("notes"), findingEls(notes, now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
+  renderCases(s.open_cases || [], now, caseSeen);
+  for (const id of [...caseRowCache.keys()]) if (!caseSeen.has(id)) caseRowCache.delete(id);
   document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
+}
+
+// -- cases ----------------------------------------------------------------------------------------------------
+
+const KIND_LABEL = { rule: "rule", security: "security", capture: "capture", hog: "hog", detector: "detector",
+  note: "note", look: "daily look", review: "review" };
+
+// A case's colour as a finding level: open security and rule cases red, other open ones amber, quiet ones blue
+// (dim), closed ones green.
+function caseLevel(c) {
+  if (c.quiet) return "note";
+  if (c.closed !== null && c.closed !== undefined) return "ok";
+  return c.kind === "security" || c.kind === "rule" ? "fail" : "warn";
+}
+
+function caseMeta(c) {
+  if (c.needs_claude) return "for Claude Code";
+  return KIND_LABEL[c.kind] || String(c.kind || "case");
+}
+
+// One case as a line: the dot, the host and the title (a link to the case), its kind and age at the right, and
+// llm's first why line under it (dim). `where` is "need" (the home page's Needs you) or "row" (the cases list).
+function caseRowEl(c, now, where) {
+  const quiet = c.quiet ? " quiet" : "";
+  const when = c.closed ? c.closed : c.opened;
+  const why = where === "row" && c.why ? c.why : c.quiet ? QUIET : "";
+  return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
+    el("span", { class: "dot" }),
+    el("span", { class: "ftext" }, c.host ? el("span", { class: "fhost" }, c.host) : null,
+      el("a", { href: `#case/${c.id}`, class: "caselink" }, c.title || `case ${c.id}`)),
+    el("span", { class: "fmeta" }, caseMeta(c),
+      when ? el("span", { class: "since", "data-since": when }, sinceText(when, now)) : null),
+    why ? el("span", { class: "fwhy" }, why) : null);
+}
+
+function cachedCase(where, c, now, seen) {
+  const id = `${where}:${c.id}`;
+  seen.add(id);
+  const sig = JSON.stringify(c);
+  const hit = caseRowCache.get(id);
+  if (hit && hit.sig === sig) return hit.el;
+  const e = caseRowEl(c, now, where);
+  caseRowCache.set(id, { sig, el: e });
+  return e;
+}
+
+// The cases section below the cards: the open cases, then the ones closed in the last 24 h.
+function renderCases(open, now, seen) {
+  const rows = open.filter((c) => c && caseId(c.id));
+  syncChildren($("cases-open"), rows.length ? rows.map((c) => cachedCase("row", c, now, seen))
+    : [el("li", { class: "dim empty" }, "No open cases.")]);
+  const ids = new Set(rows.map((c) => c.id));
+  const closed = closedCases.filter((c) => c && caseId(c.id) && c.closed && !ids.has(c.id) && c.closed >= now - DAY_S);
+  syncChildren($("cases-closed"), closed.length ? closed.map((c) => cachedCase("row", c, now, seen))
+    : [el("li", { class: "dim empty" }, "None.")]);
+}
+
+async function loadClosed(force = false) {
+  if (!force && Date.now() - closedAt < CLOSED_EVERY_MS) return;
+  closedAt = Date.now();
+  try {
+    const since = Math.floor(serverNow() - DAY_S);
+    const res = await fetch(`/api/cases?since=${since}`, { credentials: "same-origin", cache: "no-store" });
+    if (!res.ok) return;
+    const body = await res.json();
+    closedCases = Array.isArray(body && body.cases) ? body.cases.filter((c) => c && c.closed) : [];
+  } catch {
+    // the list keeps what it had; the next poll tries again
+  }
 }
 
 // -- cards ----------------------------------------------------------------------------------------------------
@@ -476,6 +567,11 @@ function openDetail(card, hosts) {
     body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, host), box) : box);
     streamRun(box, { tool: card.tool, host, detail: true }, signal);
   }
+  if (card.tool === "host" && hosts.length === 1) {
+    const notes = el("section", { class: "hostnotes" });
+    body.append(notes);
+    drawHostNotes(notes, hosts[0], signal);
+  }
 }
 
 async function runAction(a) {
@@ -487,6 +583,295 @@ async function runAction(a) {
   if (a.host) req.host = a.host;
   const done = await streamRun(box, req, signal);
   if (done) poll();    // the engine re-runs that host's cards after a fix
+}
+
+// -- POSTs that change something -------------------------------------------------------------------------------
+
+// POSTs `body` with the run code to `url`. A refusal for a stale code (housekeepd restarted since the last poll)
+// fetches a fresh one and tries once more. Resolves to {ok, status, body} or {ok: false, error}.
+async function postJSON(url, body = {}) {
+  for (let attempt = 0; ; attempt++) {
+    let res;
+    try {
+      res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, code: runCode }), credentials: "same-origin" });
+    } catch {
+      return { ok: false, error: "Could not reach housekeepd." };
+    }
+    if (res.ok) {
+      let answer = {};
+      try {
+        answer = await res.json();
+      } catch {
+        // an empty answer is fine
+      }
+      return { ok: true, status: res.status, body: answer || {} };
+    }
+    const msg = await errorText(res);
+    if (res.status === 403 && msg.includes("run code") && attempt === 0) {
+      await refreshRunCode();
+      continue;
+    }
+    return { ok: false, status: res.status, error: msg };
+  }
+}
+
+// A button that POSTs once when tapped (after `ask`, when given, is confirmed) and says how it went in `say`.
+function tapButton(label, cls, say, work, ask) {
+  const b = el("button", { type: "button", class: cls }, label);
+  b.addEventListener("click", async () => {
+    if (ask && !window.confirm(ask)) return;
+    b.disabled = true;
+    say.className = "tap-say";
+    say.textContent = "…";
+    const r = await work();
+    if (!r.ok) {
+      b.disabled = false;
+      say.className = "tap-say bad";
+      say.textContent = r.error;
+    }
+  });
+  return b;
+}
+
+// -- the case view --------------------------------------------------------------------------------------------
+
+function hhmm(ts, now) {
+  const d = new Date(ts * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  const t = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
+}
+
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped"]);
+
+function lineText(ln) {
+  if (ln.kind === "verdict") return "llm triaged";
+  const text = String(ln.text ?? "");
+  return LINE_PREFIX.has(ln.kind) ? `${ln.kind}: ${text}` : text;
+}
+
+// A folded output: its summary is the line, its body the output through the renderer (images from the run's
+// folder; one cleaned away since shows as a dim line, see the error listener below).
+function foldEl(summary, ln) {
+  const d = el("details", { class: "tl-fold" }, el("summary", {}, summary));
+  if (ln.detail) {
+    const body = el("div", { class: "md" });
+    body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id });
+    d.append(body);
+  } else {
+    d.append(el("p", { class: "dim" }, "output no longer kept (30 days)"));
+  }
+  return d;
+}
+
+function timelineEls(lines, now) {
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
+    if (ln.kind === "tool") {    // llm's tool runs, one fold for the lot
+      const group = [];
+      while (i < lines.length && lines[i].kind === "tool") group.push(lines[i++]);
+      i--;
+      const fold = el("details", { class: "tl-fold" },
+        el("summary", {}, `llm ran ${group.length} tool${group.length === 1 ? "" : "s"}`),
+        el("div", { class: "tl-tools" }, group.map((g) => foldEl(String(g.text ?? ""), g))));
+      out.push(el("li", { class: "tl" }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), fold));
+      continue;
+    }
+    const text = lineText(ln);
+    out.push(el("li", { class: `tl${tone}` }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)),
+      ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, text)));
+  }
+  return out;
+}
+
+function llmDecides(c) {
+  return c.kind === "capture" || c.kind === "hog" || (c.kind === "note" && !!c.urgent && !c.security);
+}
+
+function canDismiss(c) {
+  if (c.closed || c.source === "finding") return false;
+  return !((c.security || c.kind === "security") && (c.decided === null || c.decided === undefined));
+}
+
+let caseShown = null;    // the id of the case the panel shows
+
+export async function openCase(id) {
+  const cid = Number(id);
+  if (!Number.isInteger(cid) || cid <= 0) return;
+  const { body, signal } = openPanel(`case ${cid}`);
+  caseShown = cid;
+  body.append(el("p", { class: "dim" }, "Loading…"));
+  await drawCase(cid, signal);
+}
+
+async function drawCase(cid, signal, message = "") {
+  let c;
+  try {
+    const res = await fetch(`/api/cases/${cid}`, { credentials: "same-origin", cache: "no-store", signal });
+    if (!res.ok) throw new Error(await errorText(res));
+    c = await res.json();
+  } catch (e) {
+    if (signal && signal.aborted) return;
+    $("panel-body").replaceChildren(el("p", { class: "error" }, `Could not load case ${cid}: ${e.message}`));
+    return;
+  }
+  if ((signal && signal.aborted) || caseShown !== cid) return;
+  const now = serverNow();
+  const closed = c.closed !== null && c.closed !== undefined;
+  $("panel-title").replaceChildren(
+    el("span", { class: `dot c-${TONE[caseLevel(c)] || "grey"}` }),
+    el("span", { class: "case-title" }, `${c.host || "?"} · ${c.title || "case " + cid}`),
+    el("span", { class: "case-age" }, closed ? `closed ${ago(now - c.closed)}` : ago(now - c.opened).replace(" ago", "")));
+  $("panel-body").replaceChildren(...caseEls(c, now, message));
+}
+
+// The case's parts top to bottom; `message` is what the last tap said (kept across the redraw after it).
+function caseEls(c, now, message) {
+  const out = [];
+  const closed = c.closed !== null && c.closed !== undefined;
+  const security = c.kind === "security" || !!c.security;
+  const meta = [KIND_LABEL[c.kind] || c.kind, closed ? `closed: ${c.close_reason || "closed"}` : "open"];
+  if (c.needs_claude && !closed) meta.push("waits for Claude Code");
+  out.push(el("p", { class: "case-meta dim" }, meta.join(" · ")));
+  const evidence = el("pre", { class: "evidence" }, String(c.evidence || ""));
+  if (security && c.evidence) {    // the raw item first: Expected rests on the facts, not on a summary (design 5)
+    out.push(el("h3", { class: "case-h" }, "Evidence"), evidence);
+  }
+  const why = c.verdict && Array.isArray(c.verdict.why) ? c.verdict.why.map(String).filter(Boolean) : [];
+  if (why.length) {
+    out.push(el("div", { class: "why" }, el("span", { class: "why-h" }, "Why (llm): "),
+      why.map((w) => el("span", { class: "why-l" }, w))));
+  } else {
+    out.push(el("p", { class: "why dim" }, `No verdict yet: ${c.no_verdict || "no why from llm"}`));
+  }
+  const say = el("p", { class: "tap-say", role: "status" }, message || "");
+  const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
+  if (suggestions.length) out.push(suggestionsEl(suggestions, say));
+  if (c.fix && c.fix.code && !closed) {
+    const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {} };
+    const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
+      async () => {
+        const r = await postJSON(`/api/fix/${encodeURIComponent(c.fix.code)}`);
+        if (r.ok) {
+          say.textContent = "Started: the result lands here and in a push.";
+          setTimeout(() => refreshCase(c.id, say.textContent), 3000);
+          poll();
+        }
+        return r;
+      }, confirmText(a));
+    out.push(el("div", { class: "actions fix-row" }, fix));
+  }
+  out.push(el("h3", { class: "case-h" }, "Timeline"),
+    el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now)));
+  if (!security && c.evidence) {
+    out.push(el("details", { class: "tl-fold ev-fold" }, el("summary", {}, "Evidence"), evidence));
+  }
+  const taps = [];
+  const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
+    const r = await postJSON(`/api/cases/${c.id}/${verb}`);
+    if (r.ok) {
+      say.textContent = r.body && r.body.note ? `Added to the notes for ${c.host}: ${r.body.note}` : "Done.";
+      refreshCase(c.id, say.textContent);
+      loadClosed(true).then(poll);
+    }
+    return r;
+  }, ask);
+  if (llmDecides(c)) taps.push(tap("Noise", "noise"), tap("Should have pushed", "should-push"));
+  if (security && c.source === "finding" && !closed) {
+    taps.push(tap("Expected", "expected", `Mark this as expected on ${c.host}? It will not alert again.`));
+  }
+  if (canDismiss(c)) taps.push(tap("Dismiss", "dismiss"));
+  if (taps.length) out.push(el("div", { class: "actions taps" }, taps));
+  out.push(say);
+  return out;
+}
+
+// A Security review's suggestions, each item with its Expected tap when it is a baseline item (cases.py).
+function suggestionsEl(list, say) {
+  const ul = el("ul", { class: "suggestions" });
+  for (const s of list) {
+    if (!s || typeof s !== "object") continue;
+    const ex = s.expected && typeof s.expected === "object" ? s.expected : null;
+    ul.append(el("li", {}, el("code", {}, String(s.item ?? "")), " ", String(s.suggestion ?? ""),
+      ex ? tapButton("Expected", "tap small", say, async () => {
+        const r = await postJSON("/api/expected", { tool: ex.tool, host: ex.host, key: ex.key, expected: true });
+        if (r.ok) say.textContent = `Marked expected: ${ex.key}`;
+        return r;
+      }, `Mark ${ex.key} as expected on ${ex.host}?`) : null));
+  }
+  return el("div", {}, el("h3", { class: "case-h" }, "Suggestions"), ul);
+}
+
+function refreshCase(cid, message) {
+  if (caseShown === cid && $("panel").open && panelAbort) drawCase(cid, panelAbort.signal, message);
+}
+
+// -- notes and expected items under a host --------------------------------------------------------------------
+
+async function drawHostNotes(box, host, signal) {
+  let data;
+  try {
+    const res = await fetch("/api/notes", { credentials: "same-origin", cache: "no-store", signal });
+    if (!res.ok) throw new Error(await errorText(res));
+    data = await res.json();
+  } catch (e) {
+    if (signal && signal.aborted) return;
+    box.replaceChildren(el("p", { class: "error" }, `Could not load the notes: ${e.message}`));
+    return;
+  }
+  if (signal && signal.aborted) return;
+  const say = el("p", { class: "tap-say", role: "status" });
+  const area = el("textarea", { class: "notes-text", rows: "5", "aria-label": `Notes for llm about ${host}`,
+    spellcheck: "false" });
+  area.value = (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
+  const save = tapButton("Save", "tap", say, async () => {
+    const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text: area.value });
+    if (r.ok) {
+      save.disabled = false;
+      say.textContent = "Saved.";
+    }
+    return r;
+  });
+  const redraw = () => drawHostNotes(box, host, signal);
+  const item = (i, label, expected, ask) => el("li", {},
+    el("span", { class: "item-text" }, el("code", {}, `${i.tool} ${i.key}`), i.text ? ` ${i.text}` : ""),
+    tapButton(label, "tap small", say, async () => {
+      const r = await postJSON("/api/expected", { tool: i.tool, host, key: i.key, expected });
+      if (r.ok) {
+        redraw();
+        poll();
+      }
+      return r;
+    }, ask));
+  const known = (data.known && Array.isArray(data.known[host])) ? data.known[host] : [];
+  const expected = (data.expected && Array.isArray(data.expected[host])) ? data.expected[host] : [];
+  box.replaceChildren(
+    el("h3", { class: "case-h" }, "Notes for llm"),
+    el("p", { class: "dim hint" }, "llm reads these in every triage and in the daily look."),
+    area, el("div", { class: "actions" }, save),
+    known.length ? el("h3", { class: "case-h" }, "Known here, not reviewed") : null,
+    known.length ? el("ul", { class: "items" }, known.map((i) => item(i, "Expected", true,
+      `Mark ${i.key} as expected on ${host}? It turns green and stops counting.`))) : null,
+    el("h3", { class: "case-h" }, "Marked expected here"),
+    expected.length ? el("ul", { class: "items" }, expected.map((i) => item(i, "Undo", false)))
+      : el("p", { class: "dim" }, "Nothing marked expected."),
+    say);
+}
+
+// -- routes ---------------------------------------------------------------------------------------------------
+
+export function route() {
+  const hash = String(window.location.hash || "");
+  const m = /^#case\/(\d{1,12})$/.exec(hash);
+  if (m) {
+    openCase(m[1]);
+  } else if (hash === "#cases") {
+    closePanel();
+    $("cases").scrollIntoView?.({ block: "start" });
+  }
 }
 
 // -- tools ----------------------------------------------------------------------------------------------------
@@ -653,6 +1038,9 @@ async function poll() {
     lastStatus = s;
     lastAt = Date.now();
     if (s && typeof s.run_code === "string") runCode = s.run_code;
+    const ids = new Set((s.open_cases || []).map((c) => c && c.id));
+    await loadClosed([...openIds].some((id) => !ids.has(id)));    // a case closed since: list it at once
+    openIds = ids;
     banner("");
     const now = serverNow();
     renderSummary(s, now);
@@ -719,6 +1107,10 @@ $("panel-close").addEventListener("click", closePanel);
 $("panel").addEventListener("close", () => {
   if (panelAbort) panelAbort.abort();
   panelAbort = null;
+  caseShown = null;
+  if (/^#case\//.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again
+  }
 });
 $("panel").addEventListener("click", (e) => {
   if (e.target === $("panel")) closePanel();    // a tap on the backdrop
@@ -730,6 +1122,17 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
+// An image whose file is gone (run folders are cleaned after 7 days) becomes a dim line, never a broken image.
+// Error events do not bubble, so this listens in the capture phase.
+document.addEventListener("error", (e) => {
+  const img = e.target;
+  if (!img || img.tagName !== "IMG" || !img.parentNode) return;
+  const alt = img.getAttribute("alt");
+  img.replaceWith(el("span", { class: "img-gone dim" }, `image no longer kept${alt ? ": " + alt : ""}`));
+}, true);
+window.addEventListener("hashchange", route);
+
 poll();
+route();
 setInterval(poll, POLL_MS);
 setInterval(updateAges, 30000);

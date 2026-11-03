@@ -906,7 +906,7 @@ def test_status_shape_verdict_and_order(engine):
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
-                                       "quiet", "needs_claude", "why", "triage"}
+                                       "quiet", "needs_claude", "why", "triage", "needs_you"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
@@ -1673,3 +1673,63 @@ def test_host_notes_set_and_read(engine):
         engine.set_notes("nope", "x", engine.clock.t)
     with pytest.raises(TooLong):
         engine.set_notes("vps", "x" * 8193, engine.clock.t)
+
+
+# -- Task 14: one "needs you" set, computed here ---------------------------------------------------------------
+
+
+def _own_case(engine, kind, title, *, source="look", triage="done", **kw):
+    t = engine.clock.t
+    return engine.store.add_case(host="vps", source=source, kind=kind, title=title, ident="t:%s" % title, opened=t,
+                                 priority=3, deadline=t, triage=triage, **kw)
+
+
+def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(engine, monkeypatch):
+    from hkcore import cli, term
+    review = _own_case(engine, "review", "Security review: vps")
+    look = _own_case(engine, "look", "nginx restarts every hour")
+    sec = _own_case(engine, "security", "a security problem in the daily look: x", security=1)
+    note = _own_case(engine, "note", "confirm the restic prune", source="inbox", needs_claude=1)
+    _own_case(engine, "review", "Security review: gpu1", triage="queued")    # still with llm
+    _own_case(engine, "note", "check later", source="inbox", triage="waiting")    # waits for its date
+    _own_case(engine, "capture", "coturn crashed", source="event")    # llm's: not the user's
+    s = engine.status(engine.clock.t)
+    flagged = sorted(c["id"] for c in s["open_cases"] if c["needs_you"])
+    assert flagged == sorted([review, look, sec, note])
+    assert s["verdict"] == {"text": "4 things need you", "need_you": 4, "notes": 0}    # never "All good"
+    out = term.render_status(s, 100, False)
+    assert sorted(int(l.split()[1]) for l in out.splitlines() if l.strip().startswith("case ")) == flagged
+    monkeypatch.setattr(cli, "say", lambda *a: None)
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 1
+    for cid in flagged:
+        engine.store.update_case(cid, closed=engine.clock.t, close_reason="dismissed")
+    s = engine.status(engine.clock.t)
+    assert s["verdict"]["need_you"] == 0 and s["verdict"]["text"] == "All good"
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 0
+    assert not [l for l in term.render_status(s, 100, False).splitlines() if l.strip().startswith("case ")]
+
+
+def test_a_case_with_a_shown_finding_counts_once(engine):
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])
+    s = engine.status(engine.clock.t)
+    assert s["verdict"]["need_you"] == 1 and [c["needs_you"] for c in s["open_cases"]] == [False]
+
+
+def test_notes_list_the_known_items_still_shown(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the baseline: both known, amber
+    known = engine.notes()["known"]["hub"]
+    assert sorted(i["key"] for i in known) == ["listen:tcp/11079", "listen:tcp/9090"]
+    assert all(i["tool"] == "security" and i["text"] for i in known)
+    engine.expect("security", "hub", "listen:tcp/9090", engine.clock.t)
+    n = engine.notes()
+    assert [i["key"] for i in n["known"]["hub"]] == ["listen:tcp/11079"]
+    assert [i["key"] for i in n["expected"]["hub"]] == ["listen:tcp/9090"]
+
+
+def test_a_capture_kept_quiet_is_quiet_in_status(engine):
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "backup loop test", "push": False}, engine.clock.t)
+    [case] = engine.store.cases(limit=10)
+    engine.store.update_case(case["id"], decided="quiet")
+    [f] = findings(engine)
+    assert f["quiet"] is True and f["case"] == case["id"]

@@ -111,6 +111,20 @@ def _attention(case):
     return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
 
 
+PENDING_TRIAGE = ("waiting", "queued", "running", "retry")    # still with llm, or waiting for its date
+NEEDS_YOU_KINDS = ("review", "look", "security")
+
+
+def needs_you(brief, linked):
+    """True for an open case that waits on the user and has no shown finding of its own (`linked`: the case ids of
+    the findings in status): a note for Claude Code, a Security review, what a daily look raised, and a security
+    case with no finding. A case still with llm is not the user's yet. Counted in the verdict (Engine.status),
+    listed by the page and `hk` (term.own_cases), so the three always agree."""
+    return (brief.get("closed") is None and brief.get("id") not in linked
+            and brief.get("triage") not in PENDING_TRIAGE
+            and (bool(brief.get("needs_claude")) or brief.get("kind") in NEEDS_YOU_KINDS))
+
+
 def _same_title(title):
     return re.sub(r"\s+", " ", str(title or "")).strip().lower()
 
@@ -796,15 +810,30 @@ class CaseBook:
         return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
 
     def detail(self, case_id, now, with_code=False):
-        """The case with its evidence, verdict, timeline and fix ({"label", "code"} while a code is valid; the code
-        only `with_code`, for the page). LookupError for no such case."""
+        """The case with its evidence, verdict, timeline and fix ({"label", "tool", "host", "args", "code"} while a
+        code is valid; the code only `with_code`, for the page). `no_verdict` says why there is no why yet (None when
+        there is one). LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
         fix = None
         if code is not None:
-            fix = {"label": code["label"], **({"code": code["code"]} if with_code else {})}
-        return {**case, **self.brief(case), "verdict": _verdict_of(case), "actions": _json_of(case.get("actions"), []),
-                "lines": self.store.lines(case_id), "fix": fix}
+            fix = {"label": code["label"], "tool": code["tool"], "host": code["host"],
+                   "args": _json_of(code["args"], {}), **({"code": code["code"]} if with_code else {})}
+        verdict = _verdict_of(case)
+        lines = self.store.lines(case_id)
+        no_verdict = None if verdict and verdict.get("why") else self._why_missing(case, lines)
+        return {**case, **self.brief(case), "verdict": verdict, "actions": _json_of(case.get("actions"), []),
+                "lines": lines, "fix": fix, "no_verdict": no_verdict}
+
+    def _why_missing(self, case, lines):
+        """Why the case has no why from llm, in a few words, for the case page."""
+        if case["triage"] == "waiting":
+            return "waits for the daily look on or after %s" % case["after"] if case.get("after") else "waiting"
+        if case["triage"] in ("done", None):
+            last = next((ln["text"] for ln in reversed(lines) if ln["kind"] == "no verdict"), "")
+            return last or "llm gave no why"
+        with self._lock:
+            return self._no_verdict_reason(case)
 
     # -- the triage queue -------------------------------------------------------------------------------
 

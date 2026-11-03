@@ -940,11 +940,12 @@ def test_case_api_lists_and_shows_cases(tool_srv):
     assert get(tool_srv, "/api/cases?open=maybe")[0] == 400
     status, case = get(tool_srv, "/api/cases/%d" % cid)
     code = tool_srv.store.case_fix_code(cid, time.time())["code"]
-    assert status == 200 and case["fix"] == {"label": "Run: unit-restart frps.service", "code": code}
+    assert status == 200 and case["fix"] == {"label": "Run: unit-restart frps.service", "code": code, "tool": "unit-restart",
+                                     "host": "vps", "args": {"unit": "frps.service"}}
     assert case["verdict"]["why"] == ["frps is stuck"] and case["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in case["lines"]][:2] == ["opened", "verdict"]
     cli = get(tool_srv, "/api/cases/%d" % cid, user(tool_srv))[1]
-    assert cli["fix"] == {"label": "Run: unit-restart frps.service"}    # hk prints it raw: no code
+    assert "code" not in cli["fix"] and cli["fix"]["label"] == "Run: unit-restart frps.service"    # hk prints it raw
     assert get(tool_srv, "/api/cases/999")[0] == 404
 
 
