@@ -29,7 +29,6 @@ EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for llm
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
-DISMISSABLE = ("capture", "note", "look", "review")    # a finding's case closes when its finding clears, never by a tap
 TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",
          "should-have-pushed": "should-push"}
 TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
@@ -459,14 +458,17 @@ class CaseBook:
         return case
 
     def dismiss(self, case_id, now):
-        """Dismiss: an open capture, note, look or review case closes (`dismissed`), with no push. A finding's case
-        closes when its finding clears, so a tap can never silence a rule fail or a security push (ValueError)."""
+        """Dismiss: an open case that is not a finding's closes (`dismissed`), with no push. ValueError for a
+        finding's case (it closes when its finding clears) and for a security case not decided yet (it pushes
+        first): a tap can never silence a rule fail or a security push."""
         with self._locked():
             case = self._case(case_id)
-            if case["kind"] not in DISMISSABLE:
+            if case["source"] == "finding":
                 raise ValueError("a %s case closes when its finding clears; it cannot be dismissed" % case["kind"])
             if case["closed"] is not None:
                 return
+            if (case.get("security") or case["kind"] == "security") and case["decided"] is None:
+                raise ValueError("a security case pushes before it can be dismissed: try again in a few minutes")
             self.store.add_line(case_id, now, "dismissed", "dismissed by the user")
             if case["decided"] is None:
                 self.store.update_case(case_id, decided="none", decided_at=now)

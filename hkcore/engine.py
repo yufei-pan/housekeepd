@@ -563,11 +563,12 @@ class Engine:
         return t.name if t else str(tool).strip(), h.name if h else str(host).strip()
 
     def unexpect(self, tool, host, key):
-        """Undo of Expected: the item is forgotten, so its next sighting is new again. True when there was one.
+        """Undo of Expected: the expected item is forgotten, so its next sighting is new again. True when there was
+        one. A known or seen item nobody marked expected stays as it is (forgetting it would push a false "new").
         The tool and host are matched in any case."""
         tool_name, host_name = self._item_names(tool, host)
         with self._lock:
-            gone = self.store.delete_item(tool_name, host_name, str(key).strip())
+            gone = self.store.delete_item(tool_name, host_name, str(key).strip(), state="expected")
             if gone:
                 self._run_soon(tool_name, host_name)
             return gone

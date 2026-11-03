@@ -882,9 +882,12 @@ def tool_srv(tmp_path):
         shutil.rmtree(base, ignore_errors=True)
 
 
-def post(srv, path, body=None, headers=NTFY_LIKE):
-    status, _, answer = unix_request(srv.sock, "POST", path, json.dumps({} if body is None else body).encode(),
-                                     headers)
+def post(srv, path, body=None, headers=NTFY_LIKE, code=True):
+    """A page POST; `code` adds the page's run code (what app.js sends), as /api/run needs it."""
+    body = dict({} if body is None else body)
+    if code:
+        body["code"] = srv.servers[0].run_code
+    status, _, answer = unix_request(srv.sock, "POST", path, json.dumps(body).encode(), headers)
     return status, json.loads(answer)
 
 
@@ -919,12 +922,12 @@ def test_fix_code_runs_once_second_tap_and_fake_message_fail(tool_srv):
     [button] = tool_srv.engine.notifier.extras[0]["actions"]
     path = "/" + button["url"].split("/", 3)[3]    # https://page/api/fix/<code>: what the ntfy app POSTs
     assert path.startswith("/api/fix/")
-    assert post(tool_srv, path) == (202, {"case": cid})
+    assert post(tool_srv, path, code=False) == (202, {"case": cid})
     from test_hk_engine import wait_for
     assert wait_for(lambda: any(ln["text"].endswith("worked") for ln in tool_srv.store.lines(cid)))
-    assert post(tool_srv, path) == (410, {"error": "this fix was already used or has expired"})
-    assert post(tool_srv, "/api/fix/forged")[0] == 404
-    assert post(tool_srv, "/api/run", POWEROFF)[0] == 403    # a fake button straight to /api/run: no run code
+    assert post(tool_srv, path, code=False) == (410, {"error": "this fix was already used or has expired"})
+    assert post(tool_srv, "/api/fix/forged", code=False)[0] == 404
+    assert post(tool_srv, "/api/run", POWEROFF, code=False)[0] == 403    # a fake button straight to /api/run: no run code
     assert len([c for c in tool_srv.engine.runner.calls if c[0] == "unit-restart"]) == 1
     assert [c[0] for c in tool_srv.engine.notifier.calls] == ["fail", "fixresult"]
 
@@ -994,3 +997,36 @@ def test_notes_round_trip_and_size_limit(tool_srv):
     assert post(tool_srv, "/api/notes/nope", {"text": "x"})[0] == 404
     assert post(tool_srv, "/api/notes/vps", {"text": 5})[0] == 400
     assert status_of(tool_srv, "GET", "/api/notes/vps", PHONE) == 405
+
+
+def test_page_posts_that_change_state_need_the_run_code(tool_srv):    # fix round 1, F1
+    from test_hk_engine import COCKPIT, SEC, feed_kind
+    feed_kind(tool_srv.engine, "security", "hub", SEC, [COCKPIT])    # the baseline: Cockpit known
+    eid = tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, time.time())
+    [case] = [c for c in tool_srv.store.cases(limit=10) if c["event_id"] == eid]
+    item = {"host": "hub", "tool": "security", "key": "listen:tcp/9090"}
+    routes = [("/api/cases/%d/noise" % case["id"], {}), ("/api/notes/vps", {"text": "x"}),
+              ("/api/expected", item), ("/api/cases/%d/dismiss" % case["id"], {})]
+    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    for path, body in routes:
+        assert post(tool_srv, path, body, code=False) == (403, refused), path
+        assert post(tool_srv, path, {**body, "code": "wrong"}, code=False) == (403, refused), path
+    assert tool_srv.store.host_note("vps") == "" and tool_srv.store.case(case["id"])["closed"] is None
+    assert tool_srv.store.item("security", "hub", "listen:tcp/9090")["state"] == "known"
+    for path, body in routes:
+        assert post(tool_srv, path, body)[0] == 200, path
+    assert tool_srv.store.case(case["id"])["close_reason"] == "dismissed"
+    assert tool_srv.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
+    cli = {**user(tool_srv), **JSON}
+    for path, body in routes[1:3]:
+        assert post(tool_srv, path, body, headers=cli, code=False)[0] == 200, path
+    assert status_of(tool_srv, "POST", "/api/notes/vps", cli, b"") == 400    # no text
+    assert status_of(tool_srv, "POST", "/api/cases/%d/dismiss" % case["id"], cli, b"") == 200    # an empty body
+
+
+def test_a_huge_case_id_is_404_not_500(tool_srv, capfd):    # Step: int() refuses over 4300 digits
+    long = "9" * 4301
+    assert get(tool_srv, "/api/cases/" + long)[0] == 404
+    assert post(tool_srv, "/api/cases/%s/dismiss" % long)[0] == 404
+    assert get(tool_srv, "/api/cases/999999999999")[0] == 404
+    assert "Traceback" not in capfd.readouterr().err

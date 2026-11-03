@@ -414,10 +414,14 @@ class Store:
                     "ON CONFLICT (tool, host, key) DO UPDATE SET state=excluded.state, text=excluded.text, "
                     "changed=excluded.changed", (tool, host, key, state, now, text, now))
 
-    def delete_item(self, tool: str, host: str, key: str) -> bool:
+    def delete_item(self, tool: str, host: str, key: str, state=None) -> bool:
+        """Deletes the item (only when it is in `state`, when given); True when it did."""
+        sql, args = "DELETE FROM items WHERE tool=? AND host=? AND key=?", [tool, host, key]
+        if state is not None:
+            sql += " AND state=?"
+            args.append(state)
         with self._lock, self._db:
-            return self._db.execute("DELETE FROM items WHERE tool=? AND host=? AND key=?",
-                                    (tool, host, key)).rowcount > 0
+            return self._db.execute(sql, args).rowcount > 0
 
     def items(self, host=None, state=None) -> list:
         where, args = [], []

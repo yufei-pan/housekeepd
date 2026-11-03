@@ -1648,6 +1648,10 @@ def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):   
     assert (mine["tool"], mine["key"], mine["since"]) == ("security", "listen:tcp/9090", engine.clock.t - 60)
     with pytest.raises(LookupError):
         engine.expect("security", "hub", "listen:tcp/1", engine.clock.t)
+    assert engine.unexpect("security", "hub", "listen:tcp/11079") is False    # known, never tapped: kept (F3)
+    assert engine.store.item("security", "hub", "listen:tcp/11079")["state"] == "known"
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    assert calls(engine) == [] and engine.store.cases(limit=10) == []    # no false "new listener"
     assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
     assert engine.notes()["expected"] == {}
 

@@ -408,6 +408,8 @@ class _Handler(BaseHTTPRequestHandler):
                                                               since=self._when(since, "since") if since else None)})
             return True
         if m := _CASE.fullmatch(path):
+            if len(m.group(1)) > 12:    # no case has such an id (and int() refuses over 4300 digits)
+                raise _Reply(404, "no such case")
             cid, verb = int(m.group(1)), m.group(2)
             if verb is None:
                 self._method(method, "GET")
@@ -417,7 +419,7 @@ class _Handler(BaseHTTPRequestHandler):
                     raise _Reply(404, str(e))
                 return True
             self._method(method, "POST")
-            self._body()
+            self._run_code(who, self._object())
             self._json(200, self._case_tap(cid, unquote(verb), now))
             return True
         if path == "/api/notes":
@@ -426,8 +428,9 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if m := _NOTES.fullmatch(path):
             self._method(method, "POST")
-            req = self._read_json()
-            text = req.get("text") if isinstance(req, dict) else None
+            req = self._object()
+            self._run_code(who, req)
+            text = req.get("text")
             if not isinstance(text, str):
                 raise _Reply(400, "text: required text")
             try:
@@ -440,9 +443,31 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if path == "/api/expected":
             self._method(method, "POST")
-            self._json(200, self._expected(self._read_json(), now))
+            req = self._object()
+            self._run_code(who, req)
+            self._json(200, self._expected(req, now))
             return True
         return None
+
+    def _run_code(self, who, req):
+        """A page caller's POST that changes something carries the run code (`code`), whatever its headers say:
+        the ntfy app sends none of the browser ones. CLI-token callers need none."""
+        code = req.get("code") if isinstance(req, dict) else None
+        if who == "page" and (not isinstance(code, str) or not _same(code, self.server.run_code)):
+            raise _Reply(403, RUN_CODE_REFUSED)
+
+    def _object(self):
+        """The JSON object of the body; an empty body is {}."""
+        raw = self._body()
+        if not raw.strip():
+            return {}
+        try:
+            req = _clean(json.loads(raw))
+        except (ValueError, RecursionError) as e:
+            raise _Reply(400, "invalid JSON: %s" % e)
+        if not isinstance(req, dict):
+            raise _Reply(400, "expected a JSON object")
+        return req
 
     def _case_tap(self, cid, verb, now):
         """dismiss, noise or should-push (and their synonyms), or expected, on case `cid`."""
@@ -465,8 +490,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _expected(self, req, now):
         """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false)."""
-        if not isinstance(req, dict):
-            raise _Reply(400, "expected a JSON object")
         fields = {}
         for name in ("host", "tool", "key"):
             value = req.get(name)
@@ -582,10 +605,8 @@ class _Handler(BaseHTTPRequestHandler):
                 flags[name] = parse_bool(req.get(name, False))
             except ValueError as e:
                 raise _Reply(400, "%s: %s" % (name, e))
-        if who == "page" and self.server.engine.tool_changes(tool.strip()):
-            code = req.get("code")
-            if not isinstance(code, str) or not _same(code, self.server.run_code):
-                raise _Reply(403, RUN_CODE_REFUSED)
+        if self.server.engine.tool_changes(tool.strip()):
+            self._run_code(who, req)
 
         # The run goes on a thread of its own and its lines come through a queue, so a slow client never
         # holds up the tool's output. Errors come before the first line: the status is known by then.

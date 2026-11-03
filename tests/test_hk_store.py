@@ -522,6 +522,9 @@ def test_items_keep_first_seen_and_delete(store):
     assert [x["key"] for x in store.items(host="vps")] == ["/usr/bin/su"]
     assert [x["key"] for x in store.items(state="expected")] == ["tcp:22"]
     assert store.items(host="vps", state="expected") == []
+    assert store.delete_item("setuid", "vps", "/usr/bin/su", state="expected") is False    # it is seen: kept
+    assert store.item("setuid", "vps", "/usr/bin/su")["state"] == "seen"
+    assert store.item("security", "hub", "tcp:22")["changed"] == NOW + 100
     assert store.delete_item("security", "hub", "tcp:22") is True
     assert store.delete_item("security", "hub", "tcp:22") is False and store.item("security", "hub", "tcp:22") is None
 

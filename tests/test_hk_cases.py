@@ -520,8 +520,18 @@ def test_dismiss_closes_a_capture_or_note_and_never_a_findings_case(store, book,
     for c in (rule, sec, hog(store, book)):
         with pytest.raises(ValueError, match="cannot be dismissed"):
             book.dismiss(c, NOW + 30)
+    sec_note = store.add_case(host="vps", source="inbox", kind="note", title="s", opened=NOW, urgent=1, security=1,
+                              deadline=NOW + WAIT_S, triage="queued", priority=P_URGENT)
+    look_sec = store.add_case(host="vps", source="look", kind="security", title="odd sudoers", opened=NOW, security=1,
+                              deadline=NOW + WAIT_S, triage="queued", priority=P_LOOK)
+    for c in (sec_note, look_sec):    # undecided: it pushes first
+        with pytest.raises(ValueError, match="pushes before"):
+            book.dismiss(c, NOW + 30)
     book.tick(NOW + WAIT_S + 60)
-    assert [c[0] for c in notifier.calls] == ["fail", "security"]    # the rule fail and the security case pushed
+    assert sorted(c[0] for c in notifier.calls) == ["fail", "note", "security", "security"]    # every one pushed
+    for c in (sec_note, look_sec):    # decided: now it may go
+        book.dismiss(c, NOW + WAIT_S + 70)
+        assert store.case(c)["close_reason"] == "dismissed"
     with pytest.raises(LookupError):
         book.dismiss(10 ** 6, NOW)
 
