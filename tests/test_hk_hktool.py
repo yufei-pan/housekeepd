@@ -451,13 +451,3 @@ def test_read_cmdline_from_a_root(tmp_path):
     assert hktool.read_cmdline(7, tmp_path) == ["python3", "-c", "x y"]
     assert hktool.read_cmdline(8, tmp_path) is None and hktool.read_cmdline(9, tmp_path) is None
     assert hktool.read_cmdline("../x", tmp_path) is None
-
-
-def test_report_status_baseline_group_gets_its_own_block():
-    r = Report()
-    r.status("warn", "a", key="setuid:/usr/bin/su", kind="security", known="hide")
-    r.status("warn", "b", key="setuid:/var/x", kind="security", known="hide", baseline="/var")
-    assert [s.info for s in segments(emit(r))] == ["status security known=hide",
-                                                    "status security known=hide baseline=/var"]
-    with pytest.raises(ValueError):
-        r.status("warn", "x", baseline="has space")

@@ -1381,50 +1381,37 @@ def test_known_hide_skips_known_items(engine):    # setuid style (ruling 2)
     assert open_idents(engine) == set()    # seen before, and known=hide: no finding
 
 
-def test_an_added_baseline_group_takes_its_own_baseline_silently(engine):    # setuid scans /var later
-    root = "status security known=hide"
-    var = "status security known=hide baseline=/var"
-    su = "warn [setuid:/usr/bin/su] /usr/bin/su root 4755"
-    x = "warn [setuid:/tmp/x] /tmp/x root 4755"
-    olds = ["warn [setuid:/var/lib/a%d] /var/lib/a%d root 4755" % (i, i) for i in range(5)]
-    var_ok = "ok [fs:/var] /var scanned"
-    for _ in range(2):
-        feed_kind(engine, "security", "vps", root, [su])
-    engine.store.meta_set("review:security:vps", "1")    # the first baseline was reviewed
-    taken = engine.store.meta_get("baseline:security:vps")
+def test_a_filesystem_mounted_after_the_baseline_is_scanned_and_its_setuid_file_pushes(engine):
+    """The setuid tool's real start points and output, fed to the engine: /srv is an empty dir on / at the
+    baseline, then a separate ext4 mount holding a setuid file. "New ones push"."""
+    import io
+    from types import SimpleNamespace
 
-    def scan(root_lines, var_lines, exit=0):
-        feed(engine, "security", "vps", [], extra=block(root, root_lines) + block(var, var_lines), exit=exit)
+    from hk_testlib import load_run
+    setuid = load_run("setuid")
 
-    scan([su], olds + [var_ok], exit=3)    # an incomplete scan takes no group baseline
-    assert engine.store.meta_get("baseline:security:vps:/var") is None
-    for _ in range(3):
-        scan([su], olds + [var_ok])
+    def scan(devs, mounts, files):
+        starts, added = setuid.start_points(lambda path: [p[1:] for p in devs if p != "/"] if path == "/" else [],
+                                            lambda path: SimpleNamespace(st_dev=devs[path], st_mode=0o040755),
+                                            mounts=mounts)
+        record = "".join("4755\troot\troot\t10\t%.1f\t%s\0" % (NOW, f) for f in files)
+        out = io.StringIO()
+        assert setuid.main([], run=lambda argv, timeout=10, errors="replace": (0, record, ""), out=out,
+                           starts=starts, added=added) == 0
+        feed(engine, "security", "vps", [], extra=out.getvalue())
+        return starts, out.getvalue()
+
+    root = "/dev/sda1 / ext4 rw 0 0\n"
+    for _ in range(2):    # the baseline: /srv is an empty dir on the root filesystem
+        starts, text = scan({"/": 1, "/usr": 1, "/srv": 1}, root, ["/usr/bin/su"])
+    assert "on /\n" in text and open_idents(engine) == set()
+    for _ in range(2):    # /srv mounted later, a separate ext4 filesystem
+        starts, text = scan({"/": 1, "/usr": 1, "/srv": 2}, root + "/dev/sdb1 /srv ext4 rw 0 0\n",
+                            ["/usr/bin/su", "/srv/bin/evil"])
+    assert "/srv" in starts and "on /, /srv\n" in text
+    assert open_idents(engine) == {"setuid:/srv/bin/evil"} and len(sec_cases(engine)) == 1
     wait(engine)
-    assert sec_cases(engine) == [] and calls(engine) == [] and open_idents(engine) == set()
-    assert {engine.store.item("security", "vps", "setuid:/var/lib/a%d" % i)["state"] for i in range(5)} == {"known"}
-    assert engine.store.meta_get("baseline:security:vps") == taken
-    assert engine.store.meta_get("baseline:security:vps:/var") is not None
-    assert engine.store.meta_get("review:security:vps") is None    # the added items get the one-time review
-    for _ in range(2):    # the root filesystem's baseline still holds: a new file there is new
-        scan([su, x], olds + [var_ok])
-    assert open_idents(engine) == {"setuid:/tmp/x"}
-
-
-def test_an_empty_added_group_still_takes_its_baseline(engine):
-    root = "status security known=hide"
-    var = "status security known=hide baseline=/var"
-    y = "warn [setuid:/var/y] /var/y root 4755"
-
-    def scan(var_lines):
-        feed(engine, "security", "vps", [], extra=block(root, ["warn [setuid:/usr/bin/su] su"]) + block(var, var_lines))
-
-    scan(["ok [fs:/var] /var scanned"])
-    assert engine.store.meta_get("baseline:security:vps:/var") is not None
-    assert engine.store.meta_get("review:security:vps") is None
-    for _ in range(2):
-        scan(["ok [fs:/var] /var scanned", y])
-    assert open_idents(engine) == {"setuid:/var/y"} and len(sec_cases(engine)) == 1
+    assert kinds(engine) == ["security"]
 
 
 def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path):    # P12

@@ -8,8 +8,8 @@ complete scan known (hidden: known=hide) and pushes a file that appears later.
 What is scanned: the root filesystem, plus each separate mount at the top of / (/var, /root, /home, /boot, ...) that
 is a local disk filesystem (LOCAL_FS) not mounted nosuid, read from /proc/self/mounts (never stat()ed). Never /mnt or
 /media (the data pools) and never proc, sys, dev or run. Docker's and podman's storage (PRUNE) is skipped wherever it
-sits: their image layers hold every image's own setuid files. Each added filesystem is its own baseline group
-(`baseline=<mount point>`), so the first scan of one takes its baseline silently instead of pushing all it holds.
+sits: their image layers hold every image's own setuid files. The first complete scan takes the baseline over all
+of them together; a filesystem mounted at the top of / later is scanned from then on, and its files push as new.
 
 Never touched: /srv/pool* and /srv/parity (the backup pool and the parity disks). `find / -xdev` with a
 -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / and of /mnt
@@ -70,11 +70,6 @@ def separate_mounts(text):
     return sorted(p for p, ok in last.items() if ok)
 
 
-def group_name(point):
-    """A mount point as a baseline group name (hkcore/blocks.py BASELINE_NAME)."""
-    return re.sub(r"[^A-Za-z0-9_./-]", "_", point)[:64]
-
-
 def start_points(listdir=os.listdir, lstat=os.lstat, mounts=None):
     """(starts, added): the paths find starts at, and which of them are added filesystems. The starts are each entry
     of / and of /mnt on the root filesystem, never an off-limits /mnt entry (it is dropped by name, before any stat),
@@ -115,15 +110,6 @@ def find_argv(starts):
 def scanned(starts, added):
     """The filesystems scanned, for the text: / when any start is on it, then the added ones."""
     return (["/"] if any(s not in added for s in starts) else []) + list(added)
-
-
-def group_of(path, added):
-    """The baseline group of a found path: its added filesystem's, or "" (the root filesystem's)."""
-    best = ""
-    for point in added:
-        if (path == point or path.startswith(point + "/")) and len(point) > len(best):
-            best = point
-    return group_name(best) if best else ""
 
 
 def parse(text):
@@ -202,10 +188,7 @@ def main(argv=None, run=run_cmd, out=None, starts=None, added=()):
         report.status("warn", "new setuid file %s (owner %s:%s, mode %s, %s, changed %s)"
                       % (shown(f.path), shown(f.user, 32), shown(f.group, 32), shown(f.mode, 8), fmt_bytes(f.size),
                          changed(f.mtime)),
-                      "setuid:" + key_text(f.path), kind="security", known="hide", baseline=group_of(f.path, added))
-    for point in added:    # names each added filesystem's group, so an empty one takes its baseline too
-        report.status("ok", "%s scanned" % shown(point), "fs:" + key_text(point), kind="security", known="hide",
-                      baseline=group_name(point))
+                      "setuid:" + key_text(f.path), kind="security", known="hide")
     report.metric("files", len(files))
     report.emit(out)
     return hktool.INCOMPLETE if timed_out else 0

@@ -168,7 +168,6 @@ class Finding:
     kind: str = ""    # "" (a card finding), security, hog or detector: what the finding is, apart from its level
     hold: object = None    # float | None: seconds the condition must last before the finding counts
     known: str = "hide"    # what a known (baseline) item shows as: a status level, or hide
-    baseline: str = ""    # the baseline group: "" is the tool's own; a named one is taken on its own first sighting
 
     @property
     def ident(self):
@@ -198,17 +197,16 @@ _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
 
 # A status block's info: `status [word ...]`, words read in any case. A word is a kind (FINDING_KINDS or a synonym),
-# hold=<duration>, known=<level|hide> or baseline=<group> (BASELINE_NAME, case kept); spaces around "=" are allowed. Any other word, or a bad value, is ignored
+# hold=<duration> or known=<level|hide>; spaces around "=" are allowed. Any other word, or a bad value, is ignored
 # and recorded in bad_lines, so a newer tool's attribute never breaks an older engine. With two kinds the first wins.
 FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")
-BASELINE_NAME = re.compile(r"^[A-Za-z0-9_./-]{1,64}$")
 
 
 def status_attrs(info, bad=None):
-    """(kind, hold, known, baseline) from a status fence's info string. Bad words are appended to `bad` when given."""
-    kind, hold, known, baseline = "", None, "hide", ""
+    """(kind, hold, known) from a status fence's info string. Bad words are appended to `bad` when given."""
+    kind, hold, known = "", None, "hide"
     words = re.sub(r"\s*=\s*", "=", info).split()[1:]    # words[0] is "status"
     for word in words:
         w = word.lower()
@@ -228,17 +226,12 @@ def status_attrs(info, bad=None):
                 if level is None:
                     raise ValueError
                 known = level
-            elif name == "baseline":
-                group = word.partition("=")[2]
-                if not BASELINE_NAME.match(group):
-                    raise ValueError
-                baseline = group
             else:
                 raise ValueError
         except ValueError:
             if bad is not None:
                 bad.append("status %s" % word[:200])
-    return kind, hold, known, baseline
+    return kind, hold, known
 
 
 def parse(text):
@@ -255,7 +248,7 @@ def parse(text):
     return p
 
 
-def _parse_status(body, p, attrs=("", None, "hide", "")):
+def _parse_status(body, p, attrs=("", None, "hide")):
     for line in _LINES.split(body):
         line = line.strip()
         if not line:

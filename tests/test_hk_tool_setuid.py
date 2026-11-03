@@ -172,14 +172,12 @@ def test_docker_storage_is_pruned_below_any_start_point():
     assert argv[i + 1:i + 3] == ["-o", "-type"]
 
 
-def test_added_filesystems_are_named_and_their_items_carry_their_group():
-    fake = Find(rec("/usr/bin/su") + rec("/var/opt/x") + rec("/usr/local/bin/y") + rec("/variable/z"))
+def test_added_filesystems_are_named_in_the_text():
+    fake = Find(rec("/usr/bin/su") + rec("/var/opt/x") + rec("/usr/local/bin/y"))
     out = io.StringIO()
     assert mod.main([], run=fake, out=out, starts=["/usr", "/root", "/var"], added=["/root", "/var"]) == 0
     text = out.getvalue()
-    assert text.startswith("4 setuid or setgid files on /, /root, /var\n")
-    groups = {f.key: f.baseline for f in blocks.parse(text).findings}
-    assert groups == {"setuid:/usr/bin/su": "", "setuid:/var/opt/x": "/var", "setuid:/usr/local/bin/y": "/root",
-                      "setuid:/variable/z": "", "fs:/root": "/root", "fs:/var": "/var"}
-    oks = [f for f in blocks.parse(text).findings if f.level == "ok"]
-    assert {f.key for f in oks} == {"fs:/root", "fs:/var"} and all(f.kind == "security" for f in oks)
+    assert text.startswith("3 setuid or setgid files on /, /root, /var\n")
+    p = blocks.parse(text)
+    assert {f.key for f in p.findings} == {"setuid:/usr/bin/su", "setuid:/var/opt/x", "setuid:/usr/local/bin/y"}
+    assert {f.level for f in p.findings} == {"warn"} and "baseline=" not in text

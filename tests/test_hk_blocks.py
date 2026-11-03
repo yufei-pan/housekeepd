@@ -177,10 +177,3 @@ def test_kind_never_changes_a_findings_ident():
 def test_attributes_inside_a_log_fence_never_count():
     p = parse("````log\n```status security\nwarn [k] x\n```\n````")
     assert p.findings == [] and p.bad_lines == []
-
-
-def test_status_baseline_group_keeps_its_case_and_a_bad_one_is_reported():
-    p = parse("```status security known=hide Baseline = /Var\nwarn [a] a\n```\n"
-              "```status security baseline=has*star\nwarn [b] b\n```\n```status security\nwarn [c] c\n```")
-    assert [f.baseline for f in p.findings] == ["/Var", "", ""]
-    assert len(p.bad_lines) == 1 and "has*star" in p.bad_lines[0]
