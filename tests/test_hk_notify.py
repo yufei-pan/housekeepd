@@ -10,7 +10,7 @@ import pytest
 from hk_testlib import FakeNtfy
 from hkcore import engine, notify
 from hkcore.config import Config
-from hkcore.notify import (BODY_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
+from hkcore.notify import (BODY_MAX, LABEL_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
                            digest_text, send_ntfy)
 from hkcore.store import Store
 
@@ -303,7 +303,9 @@ def test_unreachable_ntfy_retries(ntfy, store):
 
 
 def test_priorities_live_in_one_place():
-    assert engine.PRIORITY is PRIORITY and PRIORITY == {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
+    assert engine.PRIORITY is PRIORITY
+    assert {k: PRIORITY[k] for k in ("fail", "event", "resolved", "digest")} == {"fail": 4, "event": 4, "resolved": 3,
+                                                                              "digest": 3}
     assert DAILY_CAP == 100 and engine.DAILY_CAP == 100
 
 
@@ -481,3 +483,117 @@ def test_pushes_and_the_digest_show_colour_spans_as_plain_text():
     title, body = digest_text(status, {}, 0, "")
     assert "pack at 9.5 V over the cutoff" in body and "{{" not in body
     assert notify._oneline("{{fail:down}} since {{dim:2 min}}") == "down since 2 min"
+
+
+# -- click links, buttons, the security-first summary (Task 5) -------------------------------------------
+
+CASE_KINDS = ("rule", "security", "hog", "capture", "note", "fixresult", "resolved", "digest")    # P9
+
+
+def test_every_push_kind_has_a_priority():
+    for kind in CASE_KINDS:
+        assert PRIORITY[kind] in (1, 2, 3, 4, 5), kind
+    assert PRIORITY["security"] == PRIORITY["capture"] == PRIORITY["note"] == 4 and PRIORITY["fixresult"] == 3
+
+
+def test_push_click_is_its_case_link(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    n.queue("rule", "vps: frps failed", "b", 4, click=PAGE + "#case/7", case_id=7)
+    n.queue("fail", "vps: other", "b", 4)
+    n.pump(T)
+    assert [p[1]["Click"] for p in ntfy.posts] == [PAGE + "#case/7", PAGE]
+    assert "Actions" not in ntfy.posts[0][1]
+    assert store._dicts("SELECT case_id FROM pushes ORDER BY id") == [{"case_id": 7}, {"case_id": None}]
+
+
+def test_actions_header_simple_format_and_label_cleaned(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    label = "Run: unit-restart a,b;c=d " + "x" * 60
+    n.queue("rule", "vps: frps failed", "b", 4, click=PAGE + "#case/3",
+            actions=[{"label": label, "url": PAGE + "api/fix/abc123", "method": "POST"}])
+    assert store._dicts("SELECT actions FROM pushes")[0]["actions"].startswith("[{")    # stored as JSON
+    n.pump(T)
+    header = ntfy.posts[0][1]["Actions"]
+    kind, shown, url, *rest = [x.strip() for x in header.split(",")]
+    assert kind == "http" and url == PAGE + "api/fix/abc123"
+    assert shown == ("Run: unit-restart a b c d " + "x" * 60)[:LABEL_MAX] and len(shown) == LABEL_MAX
+    assert rest == ["method=POST", "headers.Content-Type=application/json", "body={}", "clear=true"]
+    assert ";" not in header
+
+
+def test_view_actions_for_fix_buttons_view(ntfy):
+    send_ntfy(ntfy.url, "t", "b", 4, PAGE, actions=[
+        {"label": "Open case", "url": PAGE + "#case/4", "method": "view"},
+        {"label": "Fix", "url": "https://p/a,b;c", "method": "POST"}])
+    header = ntfy.posts[0][1]["Actions"]
+    first, second = header.split("; ")
+    assert first == "view, Open case, %s#case/4, clear=true" % PAGE
+    assert second.startswith("http, Fix, https://p/a%2Cb%3Bc, method=POST")
+
+
+def test_non_ascii_label_is_rfc2047_encoded(ntfy):
+    send_ntfy(ntfy.url, "t", "b", 4, PAGE, actions=[{"label": "Neustart · sshd", "url": PAGE, "method": "VIEW"}])
+    header = ntfy.posts[0][1]["Actions"]
+    assert header.startswith("=?UTF-8?B?") and decoded(header) == "view, Neustart · sshd, %s, clear=true" % PAGE
+
+
+def test_broken_actions_column_still_pushes(ntfy, store):
+    store.queue_push("rule", "vps: x", "b", 4, T, actions="{not json")
+    make(store, ntfy).pump(T)
+    assert len(ntfy.posts) == 1 and "Actions" not in ntfy.posts[0][1]
+
+
+def test_title_and_body_go_through_the_scrub(ntfy, store, monkeypatch):    # P29: Task 6 plugs scrub.py in here
+    monkeypatch.setattr(notify, "scrub_push", lambda text: text.replace("hunter2", "[REDACTED]"))
+    n = make(store, ntfy, clock=lambda: T)
+    n.queue("rule", "vps: pw hunter2", "body hunter2", 4)
+    n.pump(T)
+    _, headers, body = ntfy.posts[0]
+    assert headers["Title"] == "vps: pw [REDACTED]" and body == "body [REDACTED]"
+
+
+def test_summary_lists_every_security_title_first(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    sec = ["hub: new listener %02d " % i + "s" * 128 for i in range(20)]
+    plain = ["vps: plain thing %02d " % i + "p" * 131 for i in range(10)]
+    assert all(len(t) == 150 for t in sec + plain)
+    for i in range(10):    # interleaved, so the first WINDOW_MAX out on their own are a mix
+        n.queue("security", sec[2 * i], "b", 4, click=PAGE + "#case/%d" % i, security=True,
+                actions=[{"label": "Expected", "url": PAGE + "api/fix/x", "method": "POST"}])
+        n.queue("rule", plain[i], "b", 4)
+        n.queue("security", sec[2 * i + 1], "b", 4, security=True)
+    n.pump(T)
+    assert len(ntfy.posts) == WINDOW_MAX
+    n.pump(T + WINDOW_S + 1)
+    assert len(ntfy.posts) == WINDOW_MAX + 1
+    _, headers, body = ntfy.posts[-1]
+    assert headers["Title"] == "housekeepd: %d more alerts" % (30 - WINDOW_MAX)
+    assert "Actions" not in headers and headers["Click"] == PAGE
+    assert len(body.encode()) < 4000
+    alone = [decoded(p[1]["Title"]) for p in ntfy.posts[:WINDOW_MAX]]
+    lines = body.splitlines()
+    for t in sec:
+        assert t in alone or t in lines
+    first_plain = min(i for i, line in enumerate(lines) if line.startswith("vps: "))
+    assert all(line.startswith("hub: ") for line in lines[:first_plain])
+    assert all(line.startswith("vps: ") for line in lines[first_plain:])
+
+
+def test_summary_drops_plain_lines_before_security_lines(ntfy):
+    sec = [{"title": "hub: security %03d " % i + "s" * 200, "security": 1} for i in range(10)]
+    plain = [{"title": "vps: plain %03d " % i + "p" * 200, "security": 0} for i in range(30)]
+    body = notify.summary_text(plain + sec)
+    lines = body.splitlines()
+    assert len(body.encode()) <= BODY_MAX
+    assert all(len(line) <= notify.LINE_MAX for line in lines)
+    assert lines[:10] == [s["title"][:notify.LINE_MAX] for s in sec]
+    kept = len(lines) - 11
+    assert 0 < kept < 30 and lines[-1] == "… %d more on the page" % (30 - kept)
+
+    many = [{"title": "hub: security %03d " % i + "s" * 200, "security": True} for i in range(40)]
+    body = notify.summary_text(plain + many)
+    lines = body.splitlines()
+    assert len(body.encode()) <= BODY_MAX
+    assert not any(line.startswith("vps: ") for line in lines)
+    kept = sum(line.startswith("hub: ") for line in lines)
+    assert lines[-2:] == ["… 30 more on the page", "… %d more security alerts on the page" % (40 - kept)]

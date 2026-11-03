@@ -35,7 +35,7 @@ class FakeNotifier:
         self.fates = {}
         self.withdrawn = []
 
-    def queue(self, kind, title, body, priority):
+    def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
         self.calls.append((kind, title, body, priority))
         return len(self.calls)
 
@@ -301,7 +301,7 @@ def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    #
     engine = make_engine(tmp_path)
     sent = []
     engine.notifier = Notifier(engine.store, engine.config, clock=engine.clock,
-                               send=lambda url, title, body, priority, click: sent.append(title))
+                               send=lambda url, title, body, priority, click, actions=None: sent.append(title))
     try:
         feed(engine, "host", "vps", [FRPS])
         feed(engine, "host", "vps", [FRPS])    # queued; ntfy's pump has not run yet (an outage, the window)

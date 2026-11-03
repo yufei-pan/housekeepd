@@ -202,7 +202,7 @@ def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):
 
 def test_an_event_whose_push_cannot_be_queued_is_500(real_srv, capfd):    # I7: firewatcher then pushes it itself
     class Broken:
-        def queue(self, *args):
+        def queue(self, *args, **kwargs):
             raise RuntimeError("queue down")
 
     real_srv.engine.notifier = Broken()

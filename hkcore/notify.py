@@ -6,6 +6,7 @@ retry times, the day of the last digest) lives in the Store."""
 import base64
 import datetime
 import http.client
+import json
 import threading
 import time
 import unicodedata
@@ -20,7 +21,12 @@ DAILY_CAP = 100
 RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
-PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
+# ntfy priority per push kind. Every kind the CaseBook pushes is here (P9): a case pushes with its own kind.
+PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3, "rule": 4, "security": 4, "capture": 4, "note": 4,
+            "hog": 3, "fixresult": 3}
+LINE_MAX = 160     # characters per title line in a summary push
+LABEL_MAX = 40     # characters per action button label
+ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
 REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried (R61)
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
 
@@ -31,10 +37,16 @@ class PushError(Exception):
         self.status = status
 
 
-def _row(push_id, kind, title, body, priority):
+def _row(push_id, kind, title, body, priority, click=None, actions=None):
     """The fields _attempt reads, for a push row this module just inserted."""
     return {"id": push_id, "kind": kind, "title": title, "body": body, "priority": priority, "attempts": 0,
-            "error": None}
+            "error": None, "click": click, "actions": actions}
+
+
+def scrub_push(text):
+    """The one place every push's title and body pass through on the way to ntfy (P29). Task 6 plugs in
+    hkcore/scrub.py's secret patterns here; until then it returns the text as it is."""
+    return text
 
 
 def _clean(text):
@@ -59,11 +71,43 @@ def _cut_bytes(text, limit):
     return _clean(text).encode()[:limit].decode(errors="ignore")
 
 
-def send_ntfy(url, title, body, priority, click, timeout=10):
+def _label(text):
+    """A button label for ntfy's simple Actions format: `,`, `;` and `=` (its separators) and quotes become
+    spaces, then one line of at most LABEL_MAX characters."""
+    text = "".join(" " if c in ",;=\"'" else c for c in _clean(text))
+    return _oneline(text)[:LABEL_MAX].strip() or "Open"
+
+
+def _action_url(url):
+    """A URL that cannot split ntfy's simple format: `,` and `;` are percent-encoded, spaces too."""
+    return _oneline(url).replace(",", "%2C").replace(";", "%3B").replace(" ", "%20")
+
+
+def actions_header(actions):
+    """ntfy's simple Actions format, one action per `;`: a POST is an http action that sends `{}` as JSON, a VIEW
+    opens the URL. Both clear the notification. Actions without a URL are skipped, and at most ACTIONS_MAX go."""
+    parts = []
+    for a in actions or ():
+        if not isinstance(a, dict) or not a.get("url"):
+            continue
+        label, url = _label(a.get("label") or ""), _action_url(a["url"])
+        if str(a.get("method") or "").strip().upper() == "VIEW":
+            parts.append("view, %s, %s, clear=true" % (label, url))
+        else:
+            parts.append("http, %s, %s, method=POST, headers.Content-Type=application/json, body={}, clear=true"
+                         % (label, url))
+    return "; ".join(parts[:ACTIONS_MAX])
+
+
+def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
+    """One push. `click` is the link the notification opens; `actions` a list of {"label", "url", "method"}."""
     headers = {"Title": _header(_oneline(title)[:TITLE_MAX]), "Priority": str(int(priority)),
                "Content-Type": "text/plain; charset=utf-8"}
     if click:
         headers["Click"] = _header(click)
+    buttons = actions_header(actions)
+    if buttons:
+        headers["Actions"] = _header(buttons)
     request = urllib.request.Request(url, data=_cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as r:
@@ -72,6 +116,30 @@ def send_ntfy(url, title, body, priority, click, timeout=10):
         raise PushError("ntfy answered %d" % e.code, e.code)
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise PushError("ntfy unreachable: %s" % e, None)
+
+
+def summary_text(pushes):
+    """The body of a summary push: one line per push title (cut at LINE_MAX characters), security ones first.
+    Over BODY_MAX bytes, plain lines go first and become "… N more on the page"; when even the security lines do
+    not fit, the last line is "… N more security alerts on the page"."""
+    sec = [_oneline(p["title"])[:LINE_MAX] for p in pushes if p.get("security")]
+    plain = [_oneline(p["title"])[:LINE_MAX] for p in pushes if not p.get("security")]
+
+    def build(ns, np):
+        lines = sec[:ns] + plain[:np]
+        if np < len(plain):
+            lines.append("… %d more on the page" % (len(plain) - np))
+        if ns < len(sec):
+            lines.append("… %d more security alerts on the page" % (len(sec) - ns))
+        return "\n".join(lines)
+
+    ns, np = len(sec), len(plain)
+    while (ns > 0 or np > 0) and len(build(ns, np).encode()) > BODY_MAX:
+        if np > 0:
+            np -= 1
+        else:
+            ns -= 1
+    return build(ns, np)
 
 
 CLEARED_MAX = 20    # lines of "Cleared since the last digest", then one "… N more"
@@ -124,9 +192,12 @@ class Notifier:
         self.zone = config.zone
         self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
 
-    def queue(self, kind, title, body, priority):
-        """Queues a push; returns its id."""
-        return self.store.queue_push(kind, title, body, priority, self.clock())
+    def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
+        """Queues a push; returns its id. `click` is the link it opens (`page_url` when None); `actions` a list
+        of {"label", "url", "method": "POST" | "VIEW"}, stored as JSON; `security` puts it first in a summary."""
+        return self.store.queue_push(kind, title, body, priority, self.clock(), click=click,
+                                     actions=json.dumps(actions) if actions else None, security=security,
+                                     case_id=case_id)
 
     def withdraw(self, push_id):
         """What became of a push whose finding has cleared. One still queued (waiting for its turn or a retry) is
@@ -146,7 +217,12 @@ class Notifier:
         """One send of push row `p`. Returns True when it went out; False when it was not sent (refused,
         failed, waiting for a retry) with the row updated; None when ntfy could not be reached at all."""
         try:
-            self.send(self.config.ntfy_url, p["title"], p["body"], p["priority"], self.config.page_url)
+            actions = json.loads(p.get("actions") or "null")
+        except ValueError:
+            actions = None    # a broken actions column never stops the push itself
+        try:
+            self.send(self.config.ntfy_url, scrub_push(p["title"]), scrub_push(p["body"]), p["priority"],
+                      p.get("click") or self.config.page_url, actions=actions if isinstance(actions, list) else None)
         except PushError as e:
             if e.status in REFUSED:
                 self.store.update_push(p["id"], status="refused", error=str(e))
@@ -173,14 +249,15 @@ class Notifier:
 
             waiting = [p for p in due if p["kind"] != "digest" and p["error"] == RATE_LIMITED]
             if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
-                titles = "\n".join(_oneline(p["title"]) for p in waiting)
+                title = "housekeepd: %d more alerts" % len(waiting)
+                body = summary_text(waiting)
                 top = max(p["priority"] for p in waiting)    # a merged fail still pops over
-                summary = self.store.queue_push("summary", "housekeepd: %d more alerts" % len(waiting), titles,
-                                                top, now)
+                # No actions and no click of its own: it opens the page.
+                summary = self.store.queue_push("summary", title, body, top, now,
+                                                security=any(p.get("security") for p in waiting))
                 for p in waiting:
                     self.store.update_push(p["id"], status="merged")
-                due = [_row(summary, "summary", "housekeepd: %d more alerts" % len(waiting), titles,
-                            top)] + [p for p in due if p not in waiting]
+                due = [_row(summary, "summary", title, body, top)] + [p for p in due if p not in waiting]
             for p in due:
                 if sent_today >= DAILY_CAP:
                     self.store.update_push(p["id"], status="held")
