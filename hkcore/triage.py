@@ -14,6 +14,7 @@ import time
 import traceback
 
 from hkcore.blocks import one_line as _line
+from hkcore.config import find_host
 from hkcore.llm import LLMError
 from hkcore.toolspec import ArgError, resolve_args
 
@@ -165,15 +166,31 @@ def _scalar_args(args):
     return out
 
 
+def _is_case_host(want, host, hosts):
+    """`want` names the case's host: its name in any case, or as find_host matches it (user@name, an address,
+    an alias)."""
+    if not isinstance(want, str):
+        return False
+    if want.strip().rsplit("@", 1)[-1].lower() == str(host).lower():
+        return True
+    known = [h for h in hosts if hasattr(h, "aliases")]    # Host objects (the daemon); a plain name list has none
+    h = find_host(known, want) if known else None
+    return h is not None and h.name == host
+
+
 def _check_fix(fix, case, tools, hosts, today):
-    """(fix, None) when the fix passes, else (None, why it was dropped)."""
+    """(fix, None) when the fix passes, else (None, why it was dropped). A `host`, at the top or among a tool's
+    args that has no such parameter, may name the case's own host (llm adds it unasked); any other host drops
+    the fix."""
     host = case.get("host")
     if not isinstance(fix, dict) or not isinstance(fix.get("tool"), str):
         return None, "fix dropped: not {\"tool\", \"args\"}"
     label = _cut(_line(fix["tool"]), 40) or "?"
-    want = fix.get("host")
-    if want is not None and (not isinstance(want, str) or want.strip().lower() != str(host).lower()):
-        return None, "fix dropped: %s is for %s, not this case's host %s" % (label, _cut(_line(want), 40), host)
+    raw = fix.get("args")
+    named = [k for k in raw if str(k).strip().lower() == "host"] if isinstance(raw, dict) else []
+    for want in [fix.get("host")] + [raw[k] for k in named]:
+        if want is not None and not _is_case_host(want, host, hosts):
+            return None, "fix dropped: %s is for %s, not this case's host %s" % (label, _cut(_line(want), 40), host)
     tool = find_tool(tools, fix["tool"])
     if tool is None:
         return None, "fix dropped: %s is not an installed tool" % label
@@ -181,7 +198,9 @@ def _check_fix(fix, case, tools, hosts, today):
         return None, "fix dropped: %s is not a fix tool" % tool.name
     if not runs_on(tool, host, hosts):
         return None, "fix dropped: %s does not run on %s" % (tool.name, host)
-    args = _scalar_args(fix.get("args"))
+    if named and "host" not in tool.params:
+        raw = {k: v for k, v in raw.items() if k not in named}
+    args = _scalar_args(raw)
     if args is None:
         return None, "fix dropped: %s: args must be a table of plain values" % tool.name
     try:

@@ -509,3 +509,34 @@ def test_the_look_is_read_only(world):    # F5
     t.run_one(store.case(look["id"]))
     user = llm.bodies()[0]["messages"][1]["content"]
     assert user.endswith("Fix tools you may propose for hub:\n(none)")
+
+
+def host_obj(name, address, aliases=()):
+    return Host(name=name, local=False, address=address, ssh_options=[], may_be_off=False, aliases=list(aliases))
+
+
+def test_a_host_naming_the_cases_own_host_is_tolerated():
+    """Live 2026-11-03 14:29: llm put the case's host into the args; the fix was dropped as an unknown parameter."""
+    want = {"tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}}
+    for fix in ({"tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}},
+                {"tool": "unit-restart", "args": {"Host": "HUB", "unit": "smbd"}},
+                {"tool": "unit-restart", "host": "root@hub", "args": {"host": "hub", "unit": "smbd"}}):
+        v, note = check_verdict({"why": "x", "fix": fix}, RULE, TOOLS, HOSTS, TODAY)
+        assert (v.fix, note) == (want, None), fix
+    # matched as find_host matches: an alias or the address, with Host objects as the daemon passes them
+    hosts = [host_obj("hub", "192.0.2.10", ["nas"]), host_obj("gpu1", "gpu1.example")]
+    for name in ("nas", "192.0.2.10", "root@NAS"):
+        v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "host": name,
+                                                     "args": {"host": name, "unit": "smbd"}}}, RULE, TOOLS, hosts, TODAY)
+        assert (v.fix, note) == (want, None), name
+
+
+def test_a_host_naming_another_host_still_drops_the_fix():
+    hosts = [host_obj("hub", "192.0.2.10"), host_obj("gpu1", "gpu1.example")]
+    for fix in ({"tool": "unit-restart", "args": {"host": "gpu1", "unit": "smbd"}},
+                {"tool": "unit-restart", "host": "hub", "args": {"host": "gpu1.example", "unit": "smbd"}},
+                {"tool": "unit-restart", "args": {"host": "nowhere", "unit": "smbd"}},
+                {"tool": "unit-restart", "args": {"host": 3, "unit": "smbd"}}):
+        for hs in (HOSTS, hosts):
+            v, note = check_verdict({"why": "x", "fix": fix}, RULE, TOOLS, hs, TODAY)
+            assert v.fix is None and note.startswith("fix dropped: unit-restart is for "), fix
