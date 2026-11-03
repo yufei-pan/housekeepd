@@ -19,7 +19,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import PRIORITY
+from hkcore.notify import PRIORITY, cut_bytes
 from hkcore.triage import cap_output, llm_pushes
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -57,12 +57,6 @@ def priority_of(kind, urgent=False):
     if kind in ("capture", "hog"):
         return P_JUDGE
     return P_LOOK
-
-
-def cut_bytes(text, limit):
-    """`text` cut to at most `limit` UTF-8 bytes (never mid-character)."""
-    data = str(text).encode()
-    return str(text) if len(data) <= limit else data[:limit].decode(errors="ignore")
 
 
 def _verdict_of(case):
@@ -112,7 +106,8 @@ def _attention(case):
     return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
 
 
-PENDING_TRIAGE = ("waiting", "queued", "running", "retry")    # still with llm, or waiting for its date
+IN_QUEUE = ("queued", "running")    # triage states of a case llm is on or about to be on
+PENDING_TRIAGE = ("waiting",) + IN_QUEUE + ("retry",)    # still with llm, or waiting for its date
 NEEDS_YOU_KINDS = ("review", "look", "security")
 
 
@@ -144,7 +139,7 @@ def _same_title(title):
 def _waits_for_triage(case):
     """A case that never pushes (a daily look, a review, a deferred note) and whose triage is still to come: no
     deadline decides it, its verdict does."""
-    if case["triage"] not in ("waiting", "queued", "running", "retry"):
+    if case["triage"] not in PENDING_TRIAGE:
         return False
     return case["kind"] in LOOK_KINDS or (case["kind"] == "note" and not case.get("urgent"))
 
@@ -386,7 +381,7 @@ class CaseBook:
             return {"look_lines": look_lines, "inbox_lines": inbox,
                     "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]),
                     "quiet": quiet,
-                    "look_pending": any(c["closed"] is None and c["triage"] in ("queued", "running")
+                    "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
                                         and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}
 
     # -- the push rule ----------------------------------------------------------------------------------
@@ -564,7 +559,7 @@ class CaseBook:
         if triage == "running":
             return "still triaging"
         if triage == "queued":
-            ahead = [c for c in self.store.triage_rows(("queued", "running"))
+            ahead = [c for c in self.store.triage_rows(IN_QUEUE)
                      if c["triage"] == "running" or (c["decided"] is not None, c["priority"], c["id"])
                      < (case["decided"] is not None, case["priority"], case["id"])]
             return "queued behind %d" % len(ahead) if ahead else "still queued"

@@ -22,10 +22,10 @@ import traceback
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
-from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, CaseBook, cut_bytes, needs_you
+from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
-from hkcore.notify import DAILY_CAP, PRIORITY
+from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
 from hkcore.runner import RunResult, run_tool
 
 GREY_WARN_S = 600
@@ -35,7 +35,6 @@ EVENT_KEEP_S = 86400
 
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
-UNREACHABLE = "hk:unreachable"
 STOPPED = "stopped by housekeepd shutdown"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting (P11)
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run (P10)

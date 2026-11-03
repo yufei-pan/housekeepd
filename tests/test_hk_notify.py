@@ -304,8 +304,7 @@ def test_unreachable_ntfy_retries(ntfy, store):
 
 def test_priorities_live_in_one_place():
     assert engine.PRIORITY is PRIORITY
-    assert {k: PRIORITY[k] for k in ("fail", "event", "resolved", "digest")} == {"fail": 4, "event": 4, "resolved": 3,
-                                                                              "digest": 3}
+    assert {k: PRIORITY[k] for k in ("fail", "resolved", "digest")} == {"fail": 4, "resolved": 3, "digest": 3}
     assert DAILY_CAP == 100 and engine.DAILY_CAP == 100
 
 
@@ -487,7 +486,7 @@ def test_pushes_and_the_digest_show_colour_spans_as_plain_text():
 
 # -- click links, buttons, the security-first summary (Task 5) -------------------------------------------
 
-CASE_KINDS = ("rule", "security", "hog", "capture", "note", "fixresult", "resolved", "digest")    # P9
+CASE_KINDS = ("fail", "security", "hog", "capture", "note", "fixresult", "resolved", "digest")    # P9
 
 
 def test_every_push_kind_has_a_priority():

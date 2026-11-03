@@ -22,8 +22,7 @@ RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
 # ntfy priority per push kind. Every kind the CaseBook pushes is here (P9): a case pushes with its own kind.
-PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3, "rule": 4, "security": 4, "capture": 4, "note": 4,
-            "hog": 4, "fixresult": 3}
+PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3}
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
@@ -71,7 +70,8 @@ def _header(text):
     return "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
 
 
-def _cut_bytes(text, limit):
+def cut_bytes(text, limit):
+    """`text` cut to at most `limit` UTF-8 bytes (never mid-character; a lone surrogate becomes U+FFFD)."""
     return _clean(text).encode()[:limit].decode(errors="ignore")
 
 
@@ -107,7 +107,7 @@ def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
     buttons = actions_header(actions)
     if buttons:
         headers["Actions"] = _header(buttons)
-    request = urllib.request.Request(url, data=_cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
+    request = urllib.request.Request(url, data=cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as r:
             r.read()
