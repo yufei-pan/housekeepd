@@ -219,3 +219,21 @@ def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypa
     assert load_config(tmp_path / "none.toml").zone is datetime.timezone.utc
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     assert str(load_config(tmp_path / "none.toml").zone) == "Asia/Tokyo"
+
+
+def test_llm_keys_default_and_strip(tmp_path):    # T7
+    c = load_config(tmp_path / "none.toml")
+    assert (c.llm_url, c.llm_key, c.llm_model) == ("http://gpu1:8888/v1", "", "")
+    f = tmp_path / "hk.toml"
+    f.write_text('llm_url = " http://h:1/v1 "\nllm_key = "k-123456\\n"\nllm_model = "m"\n')
+    c = load_config(f)
+    assert (c.llm_url, c.llm_key, c.llm_model) == ("http://h:1/v1", "k-123456", "m")    # a newline would be fatal
+    f.write_text('llm_url = ""\n')
+    assert load_config(f).llm_url == "http://gpu1:8888/v1"
+
+
+def test_secrets_are_the_key_the_topic_and_the_tokens():
+    from hkcore.config import Config
+    c = Config(llm_key="gk-1234567", ntfy_url="https://ntfy.sh/firewatcher-abc123", tokens={"a": "t-1", "b": "t-2"})
+    assert c.secrets() == ("gk-1234567", "firewatcher-abc123", "t-1", "t-2")
+    assert Config().secrets() == ()

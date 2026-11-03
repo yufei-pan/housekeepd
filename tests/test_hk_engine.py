@@ -5,6 +5,7 @@ import threading
 import pytest
 
 from hk_testlib import HK, make_tool
+from hkcore.cases import WAIT_S
 from hkcore.config import Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE_AFTER_S, Engine
 from hkcore.runner import RunResult
@@ -130,6 +131,20 @@ def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reas
     return run_id
 
 
+def wait(engine, seconds=WAIT_S):
+    """The cases' wait passes (design 4.1): every undecided case past its deadline is decided and pushes."""
+    engine.clock.t += seconds
+    engine.cases.tick(engine.clock.t)
+
+
+def fail_twice(engine, host, line, *, then_wait=True):
+    """A `fail` seen twice (its case opens), then the wait: its push goes out."""
+    feed(engine, "host", host, [line])
+    feed(engine, "host", host, [line])
+    if then_wait:
+        wait(engine)
+
+
 def calls(engine):
     return engine.notifier.calls
 
@@ -198,11 +213,16 @@ def test_fail_pushes_only_after_two_runs(engine):
     feed(engine, "host", "vps", [FRPS])
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
+    assert calls(engine) == []    # its case waits up to WAIT_S for llm's why
+    wait(engine, WAIT_S - 1)
+    assert calls(engine) == []
+    wait(engine, 1)
     assert kinds(engine) == ["fail"]
     first = engine.store.open_findings()[0]["first_seen"]
     assert first == NOW + 60
-    assert calls(engine)[0] == ("fail", "vps: frps.service failed", "vps · since 08:01\n" + PAGE, 4)
+    assert calls(engine)[0] == ("fail", "vps: frps.service failed", "vps · since 08:01", 4)
     feed(engine, "host", "vps", [FRPS])
+    wait(engine)
     assert len(calls(engine)) == 1    # a refresh never re-pushes
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
@@ -210,12 +230,75 @@ def test_fail_pushes_only_after_two_runs(engine):
     assert calls(engine)[1][1:] == ("Resolved: vps: frps.service failed", "vps · since 08:01\n" + PAGE, 3)
 
 
+def test_fail_opens_a_case_after_two_runs_and_pushes_after_the_wait(engine):
+    feed(engine, "host", "vps", [FRPS])
+    assert engine.store.cases() == []
+    feed(engine, "host", "vps", [FRPS])
+    [case] = engine.store.cases()
+    row = open_rows(engine)[0]
+    assert (case["kind"], case["source"], case["ident"], case["host"], case["card"], case["finding_id"]) == \
+        ("rule", "finding", "host/unit:frps.service", "vps", "vps", row["id"])
+    assert case["deadline"] == engine.clock.t + WAIT_S and row["case_id"] == case["id"]
+    assert case["triage"] == "off" and calls(engine) == []    # no llm_key: llm off
+    feed(engine, "host", "vps", [FRPS])
+    assert len(engine.store.cases()) == 1    # one case per finding
+    wait(engine)
+    assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 1
+    assert findings(engine)[0]["case"] == case["id"]
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    assert kinds(engine) == ["fail", "resolved"]
+    case = engine.store.case(case["id"])
+    assert case["closed"] == engine.clock.t and [ln["kind"] for ln in engine.store.lines(case["id"])][-2:] == \
+        ["resolved", "closed"]
+
+
+def test_a_fail_that_clears_during_the_wait_is_never_pushed(engine):    # design 4.1
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    wait(engine)
+    [case] = engine.store.cases()
+    assert calls(engine) == [] and (case["decided"], case["closed"]) == ("none", engine.clock.t - WAIT_S)
+
+
+def test_a_fail_that_drops_to_warn_during_the_wait_closes_its_case(engine):    # P4
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
+    wait(engine)
+    assert calls(engine) == [] and open_rows(engine)[0]["case_id"] is None
+    fail_twice(engine, "vps", FRPS)
+    assert kinds(engine) == ["fail"] and len(engine.store.cases()) == 2
+
+
+def test_a_departed_findings_case_closes_with_it(tmp_path):    # P2
+    a = make_engine(tmp_path)
+    fail_twice(a, "vps", FRPS, then_wait=False)
+    a.close()
+    a.store.close()
+    (tmp_path / "tools" / "host" / "tool.toml").unlink()
+    import shutil
+    shutil.rmtree(tmp_path / "tools" / "host")
+    b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"),
+                    tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    try:
+        [case] = b.store.cases()
+        assert case["closed"] is not None and case["decided"] == "none" and open_rows(b) == []
+        wait(b)
+        assert calls(b) == []
+    finally:
+        b.close()
+        b.store.close()
+
+
 def test_one_fail_after_a_long_warn_does_not_push(engine):
     for _ in range(5):
         feed(engine, "host", "vps", ["warn [unit:frps.service] frps.service activating"])
     feed(engine, "host", "vps", [FRPS])    # one observation at fail
+    wait(engine)
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
+    wait(engine)
     assert kinds(engine) == ["fail"]
 
 
@@ -223,8 +306,10 @@ def test_fail_pushes_only_after_two_consecutive_sightings(engine):
     feed(engine, "host", "vps", [FRPS])
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [FRPS])    # fail, absent, fail: not two in a row
+    wait(engine)
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
+    wait(engine)
     assert kinds(engine) == ["fail"]
 
 
@@ -232,18 +317,17 @@ def test_a_failed_queue_is_retried_and_does_not_grey(engine, capsys):
     real = engine.notifier.queue
     failures = []
 
-    def flaky(*a):
+    def flaky(*a, **kw):
         if not failures:
             failures.append(a)
             raise RuntimeError("queue down")
-        return real(*a)
+        return real(*a, **kw)
 
     engine.notifier.queue = flaky
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])    # the push fails: not marked pushed
+    fail_twice(engine, "vps", FRPS)    # the push fails: not marked pushed
     assert calls(engine) == [] and open_rows(engine)[0]["pushed"] == 0
     assert section(engine, "host", "vps")["grey"] is None
-    feed(engine, "host", "vps", [FRPS])    # retried
+    engine.cases.tick(engine.clock.t + 5)    # retried at the next tick
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 1
     assert "queue down" in capsys.readouterr().err
 
@@ -252,6 +336,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
     silent = "incomplete: systemctl did not answer"
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
+    wait(engine)
     assert kinds(engine) == ["fail"]
     for _ in range(3):    # systemctl does not answer: the unit findings are not printed
         feed(engine, "host", "vps", ["warn [disk:/] / at 91% (2 GiB free)"], exit=3, reason=silent)
@@ -262,6 +347,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
     assert section(engine, "host", "vps")["grey"] is None and "91%" in section(engine, "host", "vps")["markdown"]
     feed(engine, "host", "vps", ["fail [disk:/] / at 96% (1 GiB free)"], exit=3, reason=silent)
     feed(engine, "host", "vps", ["fail [disk:/] / at 96% (1 GiB free)"], exit=3, reason=silent)
+    wait(engine)
     assert kinds(engine) == ["fail", "fail"]    # what an incomplete run prints still counts, and pushes
     feed(engine, "host", "vps", [])    # systemctl answers again: now gone is gone
     feed(engine, "host", "vps", [])
@@ -271,8 +357,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
 @pytest.mark.parametrize("fate, resolved", [("sent", True), ("merged", True), ("cancelled", False), ("failed", False),
                                              ("refused", False), ("held", False), ("disabled", False), (None, False)])
 def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, resolved):    # R59
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])
+    fail_twice(engine, "vps", FRPS)
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["push_id"] == 1
     engine.notifier.fates[1] = fate
     feed(engine, "host", "vps", [])
@@ -282,14 +367,12 @@ def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, 
 
 
 def test_a_fail_dropping_to_warn_resolves_by_the_same_rule(engine):    # R59
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])
+    fail_twice(engine, "vps", FRPS)
     engine.notifier.fates[1] = "cancelled"
     feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 0
     assert open_rows(engine)[0]["push_id"] is None
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])    # fails again: pushes again, then resolves once it was sent
+    fail_twice(engine, "vps", FRPS)    # fails again: a new case pushes again (P4), then resolves once it was sent
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
     assert kinds(engine) == ["fail", "fail", "resolved"] and engine.notifier.withdrawn == [1, 2]
@@ -300,18 +383,17 @@ def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    #
 
     engine = make_engine(tmp_path)
     sent = []
-    engine.notifier = Notifier(engine.store, engine.config, clock=engine.clock,
-                               send=lambda url, title, body, priority, click, actions=None: sent.append(title))
+    engine.notifier = engine.cases.notifier = Notifier(
+        engine.store, engine.config, clock=engine.clock,
+        send=lambda url, title, body, priority, click, actions=None: sent.append(title))
     try:
-        feed(engine, "host", "vps", [FRPS])
-        feed(engine, "host", "vps", [FRPS])    # queued; ntfy's pump has not run yet (an outage, the window)
+        fail_twice(engine, "vps", FRPS)    # queued; ntfy's pump has not run yet (an outage, the window)
         feed(engine, "host", "vps", [])
         feed(engine, "host", "vps", [])
         engine.notifier.pump(engine.clock.t)
         pushes = engine.store._dicts("SELECT kind, status FROM pushes ORDER BY id")
         assert pushes == [{"kind": "fail", "status": "cancelled"}] and sent == []
-        feed(engine, "host", "vps", [FRPS])
-        feed(engine, "host", "vps", [FRPS])
+        fail_twice(engine, "vps", FRPS)
         engine.notifier.pump(engine.clock.t)    # this one goes out
         feed(engine, "host", "vps", [])
         feed(engine, "host", "vps", [])
@@ -334,6 +416,7 @@ def test_key_keeps_identity_when_numbers_change(engine):
     feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
     feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
     feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
+    wait(engine)
     rows = open_rows(engine)
     assert len(rows) == 1 and rows[0]["text"] == "/ at 97%" and rows[0]["seen_streak"] == 3
     assert kinds(engine) == ["fail"] and calls(engine)[0][1] == "hub: / at 97%"
@@ -346,8 +429,7 @@ def test_keyless_finding_is_known_by_its_text(engine):
 
 
 def test_fail_dropping_to_warn_sends_resolved(engine):
-    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
-    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
+    fail_twice(engine, "hub", "fail [disk:/] / at 96%")
     feed(engine, "host", "hub", ["warn [disk:/] / at 93%"])
     assert kinds(engine) == ["fail", "resolved"] and calls(engine)[1][1] == "Resolved: hub: / at 93%"
     assert level_of(engine, "hub", "disk:/") == "warn"
@@ -395,6 +477,7 @@ def unreachable_minutes(engine, host, minutes, check=None):
         for tool in ("host", "updates", "security"):
             feed(engine, tool, host, [], exit=255, unreachable=True,
                  reason=NO_ROUTE.replace("router", host), step=20)
+        engine.cases.tick(engine.clock.t)    # the daemon ticks the cases every 5 s
         if check:
             check(minute + 1)
 
@@ -403,8 +486,10 @@ def test_unreachable_host_is_one_finding_and_no_grey_warns(engine):
     def early(minute):
         if minute == 2:    # 120 s: not yet
             assert [f for f in findings(engine) if f["host"] == "router"] == []
-        if minute == 3:
-            assert level_of(engine, "router", "hk:unreachable") == "fail" and kinds(engine) == ["fail"]
+        if minute == 3:    # the finding opens at once; its case pushes within WAIT_S
+            assert level_of(engine, "router", "hk:unreachable") == "fail" and kinds(engine) == []
+        if minute == 6:
+            assert kinds(engine) == ["fail"]
 
     unreachable_minutes(engine, "router", 15, early)
     unreachable_minutes(engine, "vm1", 15)
@@ -438,7 +523,7 @@ def test_failing_tools_on_an_answering_host_are_not_unreachable(engine):
 
 
 def test_a_failed_run_closes_the_unreachable_finding(engine):
-    unreachable_minutes(engine, "router", 4)
+    unreachable_minutes(engine, "router", 7)    # its case pushed at minute 6
     assert kinds(engine) == ["fail"]
     feed(engine, "updates", "router", [], exit=1, reason="exit 1: apt broke")    # router answered
     assert level_of(engine, "router", "hk:unreachable") is None and kinds(engine) == ["fail", "resolved"]
@@ -446,7 +531,7 @@ def test_a_failed_run_closes_the_unreachable_finding(engine):
 
 
 def test_a_run_that_never_left_hub_does_not_reach_the_host(engine, capsys):
-    unreachable_minutes(engine, "router", 4)
+    unreachable_minutes(engine, "router", 7)    # its case pushed at minute 6
     assert kinds(engine) == ["fail"]
     feed(engine, "host", "router", [], exit=None, reason="cannot start: [Errno 24] Too many open files")
     assert kinds(engine) == ["fail"] and level_of(engine, "router", "hk:unreachable") == "fail"
@@ -490,8 +575,7 @@ def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
 def test_restart_does_not_repush_or_resolve(tmp_path):
     notifier = FakeNotifier()
     a = make_engine(tmp_path, notifier=notifier)
-    feed(a, "host", "vps", [FRPS])
-    feed(a, "host", "vps", [FRPS])
+    fail_twice(a, "vps", FRPS)
     assert kinds(a) == ["fail"]
     a.close()
     a.store.close()
@@ -512,7 +596,7 @@ def test_restart_does_not_repush_or_resolve(tmp_path):
 def test_restart_keeps_unreachable_state(tmp_path):
     notifier = FakeNotifier()
     a = make_engine(tmp_path, notifier=notifier)
-    unreachable_minutes(a, "router", 4)
+    unreachable_minutes(a, "router", 7)
     a.close()
     a.store.close()
     b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"), notifier=notifier)
@@ -547,8 +631,7 @@ def test_findings_of_departed_tools_close_silently_at_startup(tmp_path):
 def test_broken_tool_keeps_its_pushed_fail_across_restarts(tmp_path):
     notifier = FakeNotifier()
     a = make_engine(tmp_path, notifier=notifier)
-    feed(a, "host", "vps", [FRPS])
-    feed(a, "host", "vps", [FRPS])
+    fail_twice(a, "vps", FRPS)
     a.close()
     a.store.close()
     toml = tmp_path / "tools" / "host" / "tool.toml"
@@ -566,6 +649,7 @@ def test_broken_tool_keeps_its_pushed_fail_across_restarts(tmp_path):
     try:
         feed(c, "host", "vps", [FRPS])
         feed(c, "host", "vps", [FRPS])
+        wait(c)
         assert kinds(c) == ["fail"]
     finally:
         c.close()
@@ -705,37 +789,75 @@ def test_changes_tools_are_never_scheduled(engine):
 # -- events ---------------------------------------------------------------------------------------
 
 
-def test_event_becomes_note_and_push(engine):
-    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "body": "...", "push": True}, NOW)
-    assert ("event", "vps: coturn crashed", "...", 4) in calls(engine) and level_of(engine, "vps", f"event:{eid}") == "note"
+def test_event_opens_a_capture_case_and_answers_without_pushing(engine):
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "body": "...",
+                                             "always_notify": True}, NOW)
+    assert calls(engine) == [] and level_of(engine, "vps", f"event:{eid}") == "note"
     f = next(f for f in findings(engine) if f["key"] == f"event:{eid}")
-    assert (f["tool"], f["text"]) == ("firewatcher", "coturn crashed (pushed)")
+    case = engine.store.case(f["case"])
+    assert (case["kind"], case["source"], case["event_id"], case["always_notify"], case["triage"]) == \
+        ("capture", "event", eid, 1, "off")    # no llm_key: llm off
+    assert (f["tool"], f["text"]) == ("firewatcher", "coturn crashed")
     ev = engine.store.events(0)[0]
     assert (ev["client"], ev["source"], ev["host"], ev["push"]) == ("vps-firewatcher", "firewatcher", "vps", 1)
+    engine.cases.tick(NOW + WAIT_S)
+    assert calls(engine) == [("capture", "vps: coturn crashed", "...", 4)]
+    f = next(f for f in findings(engine) if f["key"] == f"event:{eid}")
+    assert f["text"] == "coturn crashed (pushed)" and engine.store.case(case["id"])["closed"] == NOW + WAIT_S
     engine.clock.t = NOW + EVENT_KEEP_S - 1
     engine.tick(engine.clock.t)
     assert level_of(engine, "vps", f"event:{eid}") == "note"
     engine.clock.t = NOW + 25 * 3600
     assert findings(engine) == []    # gone from the page even before a tick closes it
     engine.tick(engine.clock.t)
-    assert open_rows(engine) == [] and kinds(engine) == ["event"]
+    assert open_rows(engine) == [] and kinds(engine) == ["capture"]
 
 
-def test_event_is_kept_when_its_push_cannot_be_queued(engine, capsys):
-    def broken(*a):
+def test_old_sender_push_true_counts_as_always_notify(engine):
+    a = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": True}, NOW)
+    b = engine.on_event("vps-firewatcher", {"host": "vps", "title": "loop test", "push": False}, NOW)
+    c = engine.on_event("vps-firewatcher", {"host": "vps", "title": "no flag"}, NOW)
+    d = engine.on_event("vps-firewatcher", {"host": "vps", "title": "both", "push": True, "always_notify": False}, NOW)
+    flags = {r["event_id"]: r["always_notify"] for r in engine.store.cases()}
+    assert flags == {a: 1, b: 0, c: 1, d: 0}    # always_notify wins over push; neither means always (phase 1)
+    engine.cases.tick(NOW + WAIT_S)
+    assert [x[1] for x in calls(engine)] == ["vps: coturn crashed", "vps: no flag"]    # llm off: the rest to the digest
+    texts = {f["text"] for f in findings(engine)}
+    assert texts == {"coturn crashed (pushed)", "loop test (no verdict)", "no flag (pushed)", "both (no verdict)"}
+
+
+def test_event_excerpt_is_kept_on_the_case_and_cut_at_16k(engine):
+    excerpt = "é" * 9000 + "tail"    # 18004 bytes
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "disk stall", "excerpt": excerpt}, NOW)
+    [case] = engine.store.cases()
+    opened = engine.store.lines(case["id"])[0]
+    assert opened["kind"] == "opened" and opened["detail"] == "é" * 8192 and len(opened["detail"].encode()) == 16384
+    assert "excerpt" not in engine.store.events(0)[0]["payload"]    # kept once, on the case
+    assert case["evidence"] == "disk stall\n" and eid == case["event_id"]
+    with pytest.raises(ValueError, match="excerpt"):
+        engine.on_event("vps-firewatcher", {"host": "vps", "title": "x", "excerpt": 5}, NOW)
+
+
+def test_a_capture_push_that_cannot_be_queued_is_retried(engine, capsys):
+    real = engine.notifier.queue
+
+    def broken(*a, **kw):
         raise RuntimeError("queue down")
 
     engine.notifier.queue = broken
-    with pytest.raises(RuntimeError, match="queue down"):    # I7: the caller answers 500, so firewatcher pushes it
-        engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)
-    [event] = engine.store.events(0)
-    assert level_of(engine, "vps", "event:%d" % event["id"]) == "note"
-    assert "queue down" in capsys.readouterr().err
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)    # answered: stored
+    engine.cases.tick(NOW + WAIT_S)
+    assert level_of(engine, "vps", "event:%d" % eid) == "note" and "queue down" in capsys.readouterr().err
+    assert engine.store.cases()[0]["decided"] is None
+    engine.notifier.queue = real
+    engine.cases.tick(NOW + WAIT_S + 5)
+    assert kinds(engine) == ["capture"] and engine.store.cases()[0]["decided"] == "push"
 
 
 def test_event_title_loses_a_leading_host_name(engine):    # M3: the core adds "<host>: " itself
     for title in ("vps: coturn crashed", "VPS:coturn crashed", "vps-vps: coturn crashed"):
         engine.on_event("vps-firewatcher", {"host": "vps-vps" if "vps" in title else "vps", "title": title}, NOW)
+    engine.cases.tick(NOW + WAIT_S)
     assert [c[1] for c in calls(engine)][:2] == ["vps: coturn crashed", "vps: coturn crashed"]
     assert calls(engine)[2][1] == "vps-vps: coturn crashed"    # an unknown host is kept as given, and stripped too
     texts = sorted(f["text"] for f in findings(engine))
@@ -781,7 +903,7 @@ def test_status_shape_verdict_and_order(engine):
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
     assert f == {"tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
-                 "text": "frps.service failed", "since": NOW + 60, "actions": []}
+                 "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": ""}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")

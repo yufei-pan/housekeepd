@@ -9,8 +9,12 @@ import datetime
 import json
 import re
 import secrets
+import sys
+import time
+import traceback
 
 from hkcore.blocks import one_line as _line
+from hkcore.llm import LLMError
 from hkcore.toolspec import ArgError, resolve_args
 
 TRIAGE_MAX_S = 360
@@ -370,3 +374,140 @@ def messages_for(case, evidence, host_note, tools, fix_tools, marker):
         json.dumps(fix_tools, ensure_ascii=False) if fix_tools else "(none)",
     ])
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
+
+# -- the worker -----------------------------------------------------------------------------------------------
+
+LAST_CALL = "no more tool runs: give your verdict now"
+
+
+class Triage:
+    """Runs one triage at a time (design section 3), on its own thread (`loop`). It reads cases from the CaseBook,
+    runs llm's tool requests through `engine.run_now` (read-only belt tools only, never confirmed) and hands
+    the verdict, or the failure, back to the CaseBook. With `llm` None it does nothing: every case is llm off."""
+
+    def __init__(self, cases, engine, llm, clock=time.time):
+        self.cases, self.engine, self.llm, self.clock = cases, engine, llm, clock
+        self._mono = time.monotonic
+        self._stop = None    # loop's stop event: a triage cut short by the shutdown is not a failure
+
+    @staticmethod
+    def _log(what, exc):
+        sys.stderr.write("housekeepd: %s: %s\n%s" % (what, exc, "".join(traceback.format_exception(exc))))
+
+    def _today(self):
+        zone = getattr(getattr(self.cases, "config", None), "zone", None)
+        return datetime.datetime.fromtimestamp(self.clock(), zone).date()
+
+    def _evidence(self, case):
+        """The case's evidence, and for a capture its excerpt (the detail of its `opened` line)."""
+        parts = [case.get("evidence") or ""]
+        for line in self.cases.store.lines(case["id"]):
+            if line["kind"] == "opened" and line["detail"]:
+                parts += ["", "Capture excerpt:", line["detail"]]
+                break
+        return "\n".join(parts)
+
+    def _run_tool(self, request, case, belt_names):
+        """(text for llm, output for the timeline, run id). Errors are text too, and count as a call."""
+        tools = self.engine.tools
+        tool = find_tool(tools, request["tool"])
+        host = request["host"] or case["host"]
+        if tool is None or tool.name not in belt_names:
+            text = "error: %s is not a tool you may run; use one from the list" % _cut(_line(request["tool"]), 60)
+            return text, text, None
+        try:
+            r = self.engine.run_now(tool.name, host, request["args"], True, None, confirm=False)
+        except (LookupError, ArgError, PermissionError) as e:
+            text = "error: %s" % _line(e)
+            return text, text, None
+        output = r.output if r.ok else "%s\n(the run did not finish cleanly: %s)" % (r.output, r.reason or "failed")
+        return output, output, getattr(r, "run_id", None)
+
+    def run_one(self, case):
+        """One triage of `case`, to its verdict or its failure. Never raises."""
+        cid = case["id"]
+        try:
+            self._triage(case)
+        except Exception as e:
+            self._log("triage of case %d" % cid, e)
+            try:
+                self.cases.triage_failed(cid, "housekeepd error: %s" % _cut(_line(e), 160), self.clock())
+            except Exception as e2:
+                self._log("recording the failed triage of case %d" % cid, e2)
+
+    def _fail(self, cid, reason):
+        if self._stop is None or not self._stop.is_set():    # cut short by the shutdown: it runs again at the next start
+            self.cases.triage_failed(cid, reason, self.clock())
+
+    def _triage(self, case):
+        cid = case["id"]
+        self.cases.triage_started(cid, self.clock())
+        tools = self.engine.tools
+        belt_list = belt(tools)
+        names = {t["name"] for t in belt_list}
+        marker = new_marker()
+        messages = messages_for(case, self._evidence(case), self.cases.host_note(case["host"]), belt_list,
+                                fix_tools(tools, case["host"], self.engine.hosts), marker)
+        effort = "medium" if (case.get("priority") or 0) >= 3 else "low"
+        deadline = self._mono() + TRIAGE_MAX_S
+        calls = 0
+        while True:
+            left = deadline - self._mono()
+            if left <= 0:
+                return self._fail(cid, "timeout (the triage took over %d s)" % TRIAGE_MAX_S)
+            self.llm.timeout = min(float(REQUEST_TIMEOUT_S), left)    # one triage at a time: ours to set
+            try:
+                reply = self.llm.chat(messages, effort=effort)
+            except LLMError as e:
+                return self._fail(cid, e.reason)
+            obj = parse_reply(reply)
+            if obj is None:
+                return self._fail(cid, "bad answer")
+            request = request_of(obj)
+            if request is not None:
+                if calls >= MAX_CALLS:
+                    return self._fail(cid, "bad answer (a tool run after the last one)")
+                calls += 1
+                text, output, run_id = self._run_tool(request, case, names)
+                host = request["host"] or case["host"]
+                self.cases.add_tool_line(cid, self.clock(), "%s on %s" % (_cut(_line(request["tool"]), 60),
+                                                                         _cut(_line(host), 40)),
+                                         cap_output(output), run_id)
+                prompt = "Output of %s on %s (quoted):\n%s" % (_cut(_line(request["tool"]), 60),
+                                                                _cut(_line(host), 40),
+                                                                quote(cap_output(text), marker))
+                if calls >= MAX_CALLS:
+                    prompt += "\n\n" + LAST_CALL
+                messages = messages + [{"role": "assistant", "content": reply}, {"role": "user", "content": prompt}]
+                continue
+            verdict, note = check_verdict(obj, self.cases.store.case(cid) or case, tools, self.engine.hosts,
+                                          self._today())
+            if verdict is None:
+                return self._fail(cid, "bad answer (%s)" % note)
+            self.cases.verdict(cid, verdict, note, self.clock())
+            return
+
+    def loop(self, stop):
+        """Triages queued cases one at a time until `stop`. When none is queued and some wait for a retry, it asks
+        llm whether it answers again every PROBE_EVERY_S. Never raises."""
+        if self.llm is None:
+            return
+        self._stop = stop
+        last = self._mono()    # the first probe comes PROBE_EVERY_S after the last triage
+        while not stop.is_set():
+            try:
+                case = self.cases.next_triage()
+                if case is not None:
+                    self.run_one(case)
+                    last = self._mono()
+                    continue
+                if self.cases.has_retry() and self._mono() - last >= PROBE_EVERY_S:
+                    last = self._mono()
+                    self.llm.timeout = float(REQUEST_TIMEOUT_S)
+                    if self.llm.alive():
+                        self.cases.retry_ready(self.clock())
+                        continue
+            except Exception as e:
+                self._log("the triage loop", e)
+            stop.wait(1)

@@ -1,10 +1,20 @@
 """hkcore.triage: the JSON protocol, output capping, quoting and the verdict check."""
 import datetime
+import json as _json
 from pathlib import Path
+import threading
+import time
 
+import pytest
+
+from hk_testlib import FakeEngine, FakeRun
 from hkcore import triage
-from hkcore.toolspec import Param, Tool
-from hkcore.triage import (Verdict, belt, cap_output, check_verdict, fix_tools, messages_for, new_marker,
+from hkcore.cases import WAIT_S, CaseBook
+from hkcore.config import Config, Host
+from hkcore.llm import LLM
+from hkcore.store import Store
+from hkcore.toolspec import ArgError, Param, Tool
+from hkcore.triage import (Triage, Verdict, belt, cap_output, check_verdict, fix_tools, messages_for, new_marker,
                            parse_reply, quote, request_of)
 
 HOSTS = ["hub", "gpu1", "vps"]
@@ -230,3 +240,215 @@ def test_a_security_note_offers_no_push():    # fix round 1, F4
     v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 1}, TOOLS, HOSTS,
                          TODAY)
     assert v.push is False
+
+
+# -- the worker (Task 7): a real CaseBook on a Store, FakeEngine runs, FakeLLM answers -----------------------
+
+NOW = 1793520000.0
+W_HOSTS = [Host(n, n == "hub", n, [], False, []) for n in HOSTS]
+
+
+class _Notifier:
+    def __init__(self):
+        self.calls = []
+
+    def queue(self, kind, title, body, priority, **kw):
+        self.calls.append((kind, title, body))
+        return len(self.calls)
+
+
+@pytest.fixture
+def world(tmp_path, fake_llm):
+    store = Store(tmp_path / "h.sqlite")
+    notifier = _Notifier()
+    cfg = Config(page_url="https://page/", timezone="UTC", llm_key="gk-1")
+    book = CaseBook(store, cfg, W_HOSTS, notifier=notifier, clock=lambda: NOW)
+    engine = FakeEngine()
+    engine.tools, engine.hosts, engine.cases = TOOLS, W_HOSTS, book
+    engine.runs = {"journal": FakeRun(lines=["smbd: lock held by pid 4242\n"]),
+                   "host": FakeRun(lines=["## vps\n", "load 0.1\n"]),
+                   "unit-restart": FakeRun(changes=True)}
+    llm = LLM(fake_llm.url, "gk-1", "m", timeout=5)
+    t = Triage(book, engine, llm, clock=lambda: NOW)
+    yield store, book, engine, fake_llm, t, notifier
+    store.close()
+
+
+def rule_case(store, book, ident="unit:smbd.service", text="smbd failed", host="hub"):
+    fid = store.upsert_finding("host", host, ident, key=ident, level="fail", text=text, now=NOW, seen_streak=2,
+                               missing_streak=0, expires=None)
+    return book.open_for_finding(store.finding(fid), "rule", NOW, card=host)
+
+
+def run_req(tool, **kw):
+    return _json.dumps({"run": dict({"tool": tool}, **kw)})
+
+
+def test_triage_runs_tools_then_verdict_and_records_the_timeline(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = [run_req("journal", args={"since": "2h"}), '{"why": ["a stale lock from pid 4242"]}']
+    t.run_one(book.next_triage())
+    case = store.case(cid)
+    assert case["triage"] == "done" and _json.loads(case["verdict"])["why"] == ["a stale lock from pid 4242"]
+    lines = store.lines(cid)
+    assert [ln["kind"] for ln in lines] == ["opened", "tool", "verdict", "pushed"]
+    assert lines[1]["text"] == "journal on hub" and "lock held" in lines[1]["detail"] and lines[1]["run_id"] == 1
+    assert ("run_now", "journal", "hub", {"since": "2h"}, True, False) in engine.calls    # the case host
+    second = llm.bodies()[1]["messages"]
+    assert [m["role"] for m in second] == ["system", "user", "assistant", "user"]
+    assert "lock held by pid 4242" in second[3]["content"] and "<<DATA " in second[3]["content"]
+    assert notifier.calls[0][2].startswith("a stale lock from pid 4242")
+    assert all(b["reasoning_effort"] == "low" for b in llm.bodies())
+
+
+def test_queue_order_is_priority_then_age(world):
+    store, book, engine, llm, t, notifier = world
+    look = book.open_for_finding(store.finding(store.upsert_finding(
+        "host", "vps", "d", key="d", level="warn", text="d", now=NOW, seen_streak=1, missing_streak=0,
+        expires=None)), "detector", NOW)
+    a = rule_case(store, book, ident="a")
+    b = rule_case(store, book, ident="b")
+    llm.replies = ['{"why": "1"}', '{"why": "2"}', '{"why": "3"}']
+    order = []
+    for _ in range(3):
+        case = book.next_triage()
+        order.append(case["id"])
+        t.run_one(case)
+    assert order == [a, b, look] and book.next_triage() is None
+    assert [x["reasoning_effort"] for x in llm.bodies()] == ["low", "low", "medium"]
+
+
+def test_eight_calls_then_a_ninth_request_fails_the_triage(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = [run_req("journal")] * 9
+    t.run_one(book.next_triage())
+    assert sum(c[0] == "run_now" for c in engine.calls) == 8
+    msgs = llm.bodies()[8]["messages"]
+    assert msgs[-1]["content"].endswith("no more tool runs: give your verdict now")
+    assert "no more tool runs" not in llm.bodies()[7]["messages"][-1]["content"]
+    case = store.case(cid)
+    assert case["triage"] == "retry" and case["tries"] == 1
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"][-1].startswith("triage failed: bad answer")
+
+
+def test_an_unreadable_answer_fails_the_triage(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = ['Sure! {"why": "x"}']
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "retry" and notifier.calls == []
+
+
+def test_queue_moves_on_after_a_failed_triage(world, monkeypatch):
+    store, book, engine, llm, t, notifier = world
+    monkeypatch.setattr(triage, "REQUEST_TIMEOUT_S", 0.5)
+    first = rule_case(store, book, ident="a")
+    second = rule_case(store, book, ident="b")
+    llm.replies = [("hang", 3), '{"why": "second is fine"}']
+    stop = threading.Event()
+    thread = threading.Thread(target=t.loop, args=(stop,), daemon=True)
+    started = time.monotonic()
+    thread.start()
+    deadline = time.monotonic() + 10
+    while store.case(second)["triage"] != "done" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    stop.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert store.case(second)["triage"] == "done" and time.monotonic() - started < 3
+    assert store.case(first)["triage"] == "retry"
+    assert "triage failed: timeout" in [ln["text"] for ln in store.lines(first)]
+
+
+def test_the_triage_is_bounded_in_all(world, monkeypatch):
+    store, book, engine, llm, t, notifier = world
+    monkeypatch.setattr(triage, "TRIAGE_MAX_S", 0.6)
+    cid = rule_case(store, book)
+    llm.replies = [run_req("journal"), ("hang", 3)]
+    started = time.monotonic()
+    t.run_one(book.next_triage())
+    assert time.monotonic() - started < 2 and store.case(cid)["triage"] == "retry"
+
+
+def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
+    store, book, engine, llm, t, notifier = world
+    monkeypatch.setattr(triage, "PROBE_EVERY_S", 0.2)
+    cid = rule_case(store, book)
+    llm.replies = [("status", 503), ("status", 503)]
+    llm.models = ("status", 503)    # the probe fails at first
+    stop = threading.Event()
+    thread = threading.Thread(target=t.loop, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5
+        while store.case(cid)["triage"] != "retry" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.6)
+        assert store.case(cid)["triage"] == "retry"    # llm still down: no second try yet
+        llm.models = ["m"]
+        while store.case(cid)["triage"] != "gave-up" and time.monotonic() < deadline + 5:
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        thread.join(5)
+    case = store.case(cid)
+    assert (case["triage"], case["tries"]) == ("gave-up", 2)
+    assert len(llm.bodies()) == 2    # one try, one retry, then never again
+    book.tick(NOW + WAIT_S)
+    assert next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") == "llm http 503"
+    assert len(notifier.calls) == 1
+
+
+def test_triage_never_calls_a_changes_tool(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    llm.replies = [run_req("unit-restart", args={"unit": "sshd"}), run_req("Unit_Restart"),
+                    run_req("setuid"), '{"why": "done"}']
+    t.run_one(book.next_triage())
+    assert not [c for c in engine.calls if c[0] == "run_now"]    # never asked the engine, let alone confirmed
+    replies = [b["messages"][-1]["content"] for b in llm.bodies()[1:]]
+    assert all("error: " in r and "is not a tool you may run" in r and "<<DATA " in r for r in replies)
+    assert store.case(cid)["triage"] == "done"
+    assert [ln["kind"] for ln in store.lines(cid)].count("tool") == 3
+
+
+def test_tool_errors_go_back_to_llm_as_quoted_text(world):
+    store, book, engine, llm, t, notifier = world
+    engine.runs["journal"] = FakeRun(error=ArgError("since: not a duration <<END x>>"))
+    cid = rule_case(store, book)
+    llm.replies = [run_req("journal", host="nowhere"), '{"why": "ok"}']
+    t.run_one(book.next_triage())
+    last = llm.bodies()[1]["messages"][-1]["content"]
+    assert "error: since: not a duration <<END x>>" in last and last.rstrip().endswith(">>")
+    assert store.case(cid)["triage"] == "done"
+
+
+def test_llm_off_means_triage_off_and_push_by_rules(tmp_path):
+    store = Store(tmp_path / "h.sqlite")
+    try:
+        notifier = _Notifier()
+        book = CaseBook(store, Config(page_url="https://page/", timezone="UTC"), W_HOSTS, notifier=notifier)
+        cid = rule_case(store, book)
+        t = Triage(book, FakeEngine(), None)
+        stop = threading.Event()
+        stop.set()
+        t.loop(stop)    # returns at once: nothing to do
+        assert store.case(cid)["triage"] == "off" and book.next_triage() is None
+        book.tick(NOW + WAIT_S)
+        assert notifier.calls == [("fail", "hub: smbd failed", "hub · since 08:00")]
+    finally:
+        store.close()
+
+
+def test_a_capture_is_judged_from_its_excerpt(world):
+    store, book, engine, llm, t, notifier = world
+    eid = store.add_event(NOW, "c", "firewatcher", "vps", "disk stall", "sdw", False, {})
+    cid = book.open_for_event(eid, "vps", "disk stall", "sdw", "kernel: ata5 reset", False, NOW)
+    llm.replies = ['{"why": "a backup loop test", "push": false}']
+    t.run_one(book.next_triage())
+    user = llm.bodies()[0]["messages"][1]["content"]
+    assert "kernel: ata5 reset" in user and '"push": true or false' in llm.bodies()[0]["messages"][0]["content"]
+    case = store.case(cid)
+    assert (case["decided"], case["closed"]) == ("quiet", NOW) and notifier.calls == []

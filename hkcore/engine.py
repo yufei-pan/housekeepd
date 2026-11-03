@@ -1,6 +1,7 @@
 """The engine (design sections 5 and 6): schedules every card tool on each of its hosts, turns each run's
-findings into open findings with the debounce and push rules, tracks unreachable hosts and grey cards,
-takes events, and builds the status JSON the page and `hk` show.
+findings into open findings with the debounce, opens a case (cases.py) for a `fail` that passes it and for
+each event, sends "Resolved" for a pushed fail that clears, tracks unreachable hosts and grey cards, and builds
+the status JSON the page and `hk` show. The cases push, within their wait; the engine pushes only "Resolved".
 
 The findings' state (streaks, the pushed flag) lives in the store, so a restart neither pushes an open
 `fail` again nor reports anything resolved because the daemon was away. Runs happen on a thread pool;
@@ -20,6 +21,7 @@ import traceback
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
+from hkcore.cases import EXCERPT_MAX, CaseBook, cut_bytes
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY
@@ -69,7 +71,7 @@ def tree_bytes(path):
 
 class Engine:
     def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
-                 pool_size=8, env=None):
+                 pool_size=8, env=None, cases=None):
         self.store, self.config, self.hosts, self.tools = store, config, list(hosts), tools
         self.runner, self.notifier, self.clock = runner, notifier, clock
         self.env = dict(env or {})
@@ -83,6 +85,9 @@ class Engine:
         self._rerun = set()    # running instances to start again as soon as they finish
         self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
         self._lock = threading.RLock()
+        # the cases: a fail opens one instead of pushing (design 4.1); it takes this engine's lock first (P5)
+        self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock)
+        self.cases.outer = self._lock
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
         self.last_tick = self.started
@@ -130,7 +135,7 @@ class Engine:
                 keep = bool(tool.error) or (self._schedulable(tool) and
                                             row["host"] in {h.name for h in self._hosts_of(tool)})
             if not keep:
-                self.store.close_finding(row["id"], now)
+                self._close(row, now, resolve=False)
 
     def _card_title(self, tool_name, host):
         tool = self.tools.get(tool_name)
@@ -376,7 +381,7 @@ class Engine:
         if row is None:    # one finding per host: its cards' grey warnings go
             for other in self.store.open_findings():
                 if other["host"] == host.name and other["ident"] == GREY:
-                    self.store.close_finding(other["id"], now)
+                    self._close(other, now, resolve=False)
 
     def _set_grey(self, tool, host, reason, now):
         """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
@@ -417,20 +422,30 @@ class Engine:
                                         seen_streak=seen, missing_streak=0, expires=expires)
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
+        if prev and prev["case_id"] is not None:
+            self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail (P4)
         if level == "fail" and not pushed and (seen >= DEBOUNCE_RUNS or not debounce):
-            push_id = self._push("fail", tool, host, text, since)
-            if push_id:
-                self.store.set_pushed(fid, 1, None if push_id is True else push_id)
+            # the case pushes once, within WAIT_S (cases.py); open_for_finding finds the open one (P7)
+            row = self.store.finding(fid)
+            latest = {(tool, host): self.store.latest(tool, host) or {}}
+            self.cases.open_for_finding(row, "rule", now, card=self._card_title(tool, host),
+                                        actions=self._actions(row, latest, {}))
         elif level != "fail" and pushed:
             if self._resolve(prev, tool, host, text, since):
                 self.store.set_pushed(fid, 0)
 
-    def _close(self, row, now):
-        """Closes the finding, after its "Resolved" push when it was pushed. A push that cannot be queued
-        leaves it open, so the next run tries again. True when it closed."""
-        if row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"], row["first_seen"]):
+    def _close(self, row, now, resolve=True):
+        """Closes the finding and its case (every close goes through here, P2), after its "Resolved" push when
+        it was pushed and `resolve` (a finding that departed or expired closes silently). A push that cannot be
+        queued leaves it open, so the next run tries again. True when it closed."""
+        if resolve and row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"],
+                                                           row["first_seen"]):
             return False
         self.store.close_finding(row["id"], now)
+        try:
+            self.cases.finding_closed(row["id"], now)
+        except Exception as e:    # the finding is closed whatever becomes of its case
+            self._log("closing the case of finding %d" % row["id"], e)
         return True
 
     def _resolve(self, row, tool, host, text, since):
@@ -460,27 +475,31 @@ class Engine:
         """Expired (event) findings close silently."""
         for row in self.store.open_findings():
             if row["expires"] is not None and row["expires"] <= now:
-                self.store.close_finding(row["id"], now)
+                self._close(row, now, resolve=False)
 
     # -- events ------------------------------------------------------------------------------------
 
     def on_event(self, client, payload, now):
-        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, pushed when asked. When its
-        push cannot be queued this raises (after storing it), so the sender is told and pushes it itself."""
+        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
+        which llm judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
+        cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title: required text")
         fields = {}
-        for name, default in (("host", client), ("body", ""), ("source", "firewatcher")):
+        for name, default in (("host", client), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
             value = payload.get(name, default)
+            if value is None and name == "excerpt":
+                value = ""
             if not isinstance(value, str):
                 raise ValueError("%s: expected text" % name)
-            fields[name] = value.strip() if name != "body" else value
-        push = payload.get("push", True)
-        if not isinstance(push, bool):
-            raise ValueError("push: expected true or false")
+            fields[name] = value.strip() if name in ("host", "source") else value
+        always = payload.get("always_notify", payload.get("push", True))
+        if not isinstance(always, bool):
+            raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
         known = find_host(self.hosts, fields["host"]) if fields["host"] else None
         host = known.name if known else fields["host"] or client
         title = title.strip()
@@ -490,17 +509,14 @@ class Engine:
                 title = rest
                 break
         source = fields["source"] or "firewatcher"
+        excerpt = cut_bytes(fields["excerpt"], EXCERPT_MAX)
+        stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
-            eid = self.store.add_event(now, client, source, host, title, fields["body"], push, payload)
-            self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
-                                      text=title + (" (pushed)" if push else ""), now=now, seen_streak=1,
-                                      missing_streak=0, expires=now + EVENT_KEEP_S)
-        if push and self.notifier is not None:
-            try:
-                self.notifier.queue("event", "%s: %s" % (host, title), fields["body"], PRIORITY["event"])
-            except Exception as e:    # the event stays as a note; the error answer makes firewatcher push it itself
-                self._log("queueing the push of event %d" % eid, e)
-                raise
+            eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
+            fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
+                                            text=title, now=now, seen_streak=1, missing_streak=0,
+                                            expires=now + EVENT_KEEP_S)
+            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid)
         return eid
 
     # -- status --------------------------------------------------------------------------------------
@@ -522,7 +538,8 @@ class Engine:
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
-                     "since": r["first_seen"], "actions": self._actions(r, latest, actions)} for r in rows]
+                     "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
+                     "kind": r["kind"] or ""} for r in rows]
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])

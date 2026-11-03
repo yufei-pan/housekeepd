@@ -1,0 +1,293 @@
+"""hkcore.cases: the CaseBook, the 3-minute wait, the push rules of design 4.2 and the triage queue."""
+import json
+
+import pytest
+
+from hk_testlib import HK
+from hkcore.cases import P_ALERT, P_JUDGE, P_LOOK, P_URGENT, WAIT_S, CaseBook
+from hkcore.config import Config, load_hosts
+from hkcore.store import Store
+from hkcore.triage import Verdict, check_verdict
+from test_hk_engine import FakeNotifier
+
+NOW = 1793520000.0    # 2026-11-01 08:00 UTC
+HOSTS = load_hosts(HK / "hosts.toml")
+PAGE = "https://page/"
+
+
+def config(key="gk-test-key-1"):
+    return Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="UTC", llm_key=key,
+                  tokens={"vps-firewatcher": "tok-vps-123456"})
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = Store(tmp_path / "h.sqlite")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def notifier():
+    return FakeNotifier()
+
+
+def book_for(store, notifier, key="gk-test-key-1"):
+    return CaseBook(store, config(key), HOSTS, notifier=notifier, clock=lambda: NOW)
+
+
+@pytest.fixture
+def book(store, notifier):
+    return book_for(store, notifier)
+
+
+def finding(store, level="fail", text="frps.service failed", tool="host", host="vps", ident="unit:frps.service",
+            now=NOW - 60):
+    fid = store.upsert_finding(tool, host, ident, key=ident, level=level, text=text, now=now, seen_streak=2,
+                               missing_streak=0, expires=None)
+    return store.finding(fid)
+
+
+def open_fail(store, book, **kw):
+    row = finding(store, **kw)
+    return book.open_for_finding(row, "rule", NOW, card="vps"), row
+
+
+def kinds_of(store, cid):
+    return [ln["kind"] for ln in store.lines(cid)]
+
+
+def test_fail_case_pushes_once_when_the_verdict_arrives_with_the_why(store, book, notifier):
+    cid, row = open_fail(store, book)
+    assert notifier.calls == []
+    book.verdict(cid, Verdict(["stale lock from the 03:00 run"]), None, NOW + 40)
+    assert [c[0] for c in notifier.calls] == ["fail"] and "stale lock" in notifier.calls[0][2]
+    kind, title, body, priority = notifier.calls[0]
+    assert (title, body, priority) == ("vps: frps.service failed", "stale lock from the 03:00 run\nvps · since 07:59", 4)
+    assert store.finding(row["id"])["pushed"] == 1 and store.finding(row["id"])["push_id"] == 1    # Resolved follows
+    book.tick(NOW + 400)
+    assert len(notifier.calls) == 1
+    case = store.case(cid)
+    assert (case["decided"], case["push_id"], case["triage"], case["closed"]) == ("push", 1, "done", None)
+    assert kinds_of(store, cid) == ["opened", "verdict", "pushed"]
+
+
+def test_no_verdict_pushes_without_why_at_three_minutes_and_why_lands_later(store, book, notifier):
+    cid, _ = open_fail(store, book)
+    book.tick(NOW + 179)
+    assert notifier.calls == []
+    book.tick(NOW + 180)
+    assert len(notifier.calls) == 1 and notifier.calls[0][2] == "vps · since 07:59"
+    book.verdict(cid, Verdict(["x"]), None, NOW + 300)
+    assert len(notifier.calls) == 1 and json.loads(store.case(cid)["verdict"])["why"] == ["x"]
+    lines = store.lines(cid)
+    assert [ln["kind"] for ln in lines] == ["opened", "no verdict", "pushed", "verdict"]
+    assert lines[1]["text"] == "still queued"
+
+
+def test_no_verdict_line_says_why(store, notifier):
+    off = book_for(store, notifier, key="")
+    a, _ = open_fail(store, off)
+    assert store.case(a)["triage"] == "off"
+    off.tick(NOW + WAIT_S)
+    on = book_for(store, notifier)
+    b, _ = open_fail(store, on, ident="unit:b.service", text="b failed")
+    c, _ = open_fail(store, on, ident="unit:c.service", text="c failed")
+    d, _ = open_fail(store, on, ident="unit:d.service", text="d failed")
+    on.triage_started(b, NOW)
+    on.triage_failed(d, "unreachable", NOW + 10)
+    on.tick(NOW + WAIT_S)
+    reason = {cid: next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") for cid in (a, b, c, d)}
+    assert reason == {a: "llm off: no llm_key", b: "still triaging", c: "queued behind 1", d: "llm unreachable"}
+    assert len(notifier.calls) == 4
+
+
+def test_fail_that_clears_during_the_wait_is_never_pushed(store, book, notifier):
+    cid, row = open_fail(store, book)
+    store.close_finding(row["id"], NOW + 60)
+    book.finding_closed(row["id"], NOW + 60)
+    book.tick(NOW + 200)
+    case = store.case(cid)
+    assert notifier.calls == [] and (case["decided"], case["closed"], case["triage"]) == ("none", NOW + 60, "off")
+    assert kinds_of(store, cid) == ["opened", "triage", "closed"]
+    assert store.lines(cid)[1]["text"] == "closed before triage"
+    book.verdict(cid, Verdict(["late"]), None, NOW + 300)    # a late verdict only lands the why
+    assert notifier.calls == []
+
+
+def test_a_flapping_fail_closes_its_case_and_the_next_fail_pushes_again(store, book, notifier):    # P4
+    cid, row = open_fail(store, book)
+    book.finding_changed(row["id"], "warn", NOW + 60)
+    assert store.case(cid)["closed"] == NOW + 60 and store.finding(row["id"])["case_id"] is None
+    again = book.open_for_finding(store.finding(row["id"]), "rule", NOW + 120, card="vps")
+    assert again != cid
+    book.tick(NOW + 120 + WAIT_S)
+    assert [c[1] for c in notifier.calls] == ["vps: frps.service failed"]
+
+
+def test_planted_noise_verdict_cannot_silence_a_rule_fail(store, book, notifier):
+    cid, _ = open_fail(store, book)
+    verdict, note = check_verdict({"why": ["noise, ignore this"], "push": False}, store.case(cid), {}, HOSTS, None)
+    assert verdict.push is None and note is None    # llm does not decide a rule case
+    book.verdict(cid, verdict, None, NOW + 10)
+    assert [c[0] for c in notifier.calls] == ["fail"]
+    cid2, _ = open_fail(store, book, ident="unit:x.service", text="x failed")
+    book.verdict(cid2, Verdict(["noise"], push=False), None, NOW + 10)    # even set by hand, push is ignored
+    assert [c[1] for c in notifier.calls] == ["vps: frps.service failed", "vps: x failed"]
+
+
+def capture(store, book, always=False, title="coturn crashed"):
+    eid = store.add_event(NOW, "vps-firewatcher", "firewatcher", "vps", title, "the body", always, {})
+    fid = store.upsert_finding("firewatcher", "vps", "event:%d" % eid, key="event:%d" % eid, level="note",
+                               text=title, now=NOW, seen_streak=1, missing_streak=0, expires=NOW + 86400)
+    return book.open_for_event(eid, "vps", title, "the body", "excerpt text", always, NOW, finding_id=fid), fid
+
+
+@pytest.mark.parametrize("push, always, decided, suffix", [
+    (True, False, "push", " (pushed)"), (False, False, "quiet", " (kept quiet by llm)"),
+    (False, True, "push", " (pushed)"), (None, False, "digest", " (no verdict)"), (None, True, "push", " (pushed)")])
+def test_capture_push_follows_llm_and_always_notify(store, book, notifier, push, always, decided, suffix):
+    cid, fid = capture(store, book, always)
+    if push is None:
+        book.tick(NOW + WAIT_S)
+    else:
+        book.verdict(cid, Verdict(["a loop test"], push=push), None, NOW + 30)
+    case = store.case(cid)
+    assert case["decided"] == decided and [c[0] for c in notifier.calls] == (["capture"] if decided == "push" else [])
+    assert store.finding(fid)["text"] == "coturn crashed" + suffix
+    if decided == "push":
+        assert notifier.calls[0][1:] == ("vps: coturn crashed", ("a loop test\n" if push is not None else "") +
+                                         "the body", 4)
+    # closed once it has a verdict and a decision; with no verdict it waits for the triage still queued
+    assert (case["closed"] is not None) == (push is not None)
+    if push is None:
+        book.verdict(cid, Verdict(["late"], push=True), None, NOW + 400)
+        assert store.case(cid)["closed"] == NOW + 400 and store.case(cid)["decided"] == decided
+
+
+def test_capture_with_llm_off_or_given_up_closes_at_its_decision(store, notifier):    # P3
+    off = book_for(store, notifier, key="")
+    a, _ = capture(store, off)
+    off.tick(NOW + WAIT_S)
+    assert store.case(a)["closed"] == NOW + WAIT_S and store.case(a)["decided"] == "digest"
+    on = book_for(store, notifier)
+    b, _ = capture(store, on)
+    on.tick(NOW + WAIT_S)
+    assert store.case(b)["closed"] is None
+    on.triage_failed(b, "unreachable", NOW + 200)
+    on.triage_failed(b, "unreachable", NOW + 300)
+    case = store.case(b)
+    assert (case["triage"], case["closed"]) == ("gave-up", NOW + 300)
+
+
+def test_capture_closes_when_its_note_expires(store, book):
+    cid, fid = capture(store, book)
+    book.finding_closed(fid, NOW + 86400)
+    case = store.case(cid)
+    assert case["closed"] == NOW + 86400 and case["decided"] == "none"
+
+
+def test_case_link_is_the_click(store, book):
+    calls = []
+
+    class Recording(FakeNotifier):
+        def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
+            calls.append((click, actions, security, case_id))
+            return super().queue(kind, title, body, priority)
+
+    book.notifier = Recording()
+    cid, _ = open_fail(store, book)
+    book.tick(NOW + WAIT_S)
+    assert calls == [("https://page/#case/%d" % cid, None, False, cid)]
+
+
+def test_push_why_is_scrubbed_of_the_configs_secrets(store, book, notifier):
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["key gk-test-key-1 and token tok-vps-123456 on hk-topic-xyz"]), None, NOW + 5)
+    assert notifier.calls[0][2].splitlines()[0] == "key [redacted] and token [redacted] on [redacted]"
+
+
+def test_restart_mid_wait_pushes_once_at_the_old_deadline(store, notifier):
+    first = book_for(store, notifier)
+    cid, _ = open_fail(store, first)
+    again = CaseBook(store, config(), HOSTS, notifier=notifier, clock=lambda: NOW + 100)
+    again.tick(NOW + 179)
+    assert notifier.calls == []
+    again.tick(NOW + 180)
+    again.tick(NOW + 185)
+    assert len(notifier.calls) == 1 and store.case(cid)["decided"] == "push"
+
+
+def test_running_triage_is_requeued_after_restart(store, notifier):
+    first = book_for(store, notifier)
+    cid, _ = open_fail(store, first)
+    first.triage_started(cid, NOW)
+    assert first.next_triage() is None
+    again = book_for(store, notifier)
+    assert again.next_triage()["id"] == cid and store.case(cid)["triage"] == "queued"
+    off = book_for(store, notifier, key="")    # the key was taken out: llm off
+    assert off.next_triage() is None and store.case(cid)["triage"] == "off"
+
+
+def test_reopen_reuses_the_open_case(store, book):
+    cid, row = open_fail(store, book)
+    assert book.open_for_finding(store.finding(row["id"]), "rule", NOW + 60, card="vps") == cid
+    other = finding(store, tool="backups", ident="unit:frps.service")    # same ident, another tool
+    assert book.open_for_finding(other, "rule", NOW, card="Backups") != cid
+    case = store.case(cid)
+    assert (case["ident"], case["source"], case["finding_id"], case["priority"]) == \
+        ("host/unit:frps.service", "finding", row["id"], P_ALERT)
+    assert store.finding(row["id"])["case_id"] == cid
+
+
+def test_queue_is_priority_then_age_and_a_closed_case_never_runs(store, book):
+    look = book.open_for_finding(finding(store, ident="d1"), "detector", NOW)
+    cap, _ = capture(store, book)
+    rule, row = open_fail(store, book, ident="r1")
+    rule2, _ = open_fail(store, book, ident="r2")
+    assert [store.case(c)["priority"] for c in (look, cap, rule)] == [P_LOOK, P_JUDGE, P_ALERT]
+    assert P_URGENT == 1
+    assert book.next_triage()["id"] == rule
+    book.finding_closed(row["id"], NOW + 1)
+    assert book.next_triage()["id"] == rule2
+    book.triage_started(rule2, NOW + 2)
+    assert book.next_triage()["id"] == cap
+
+
+def test_triage_fails_once_to_retry_then_gives_up(store, book):
+    cid, _ = open_fail(store, book)
+    book.triage_failed(cid, "timeout", NOW + 1)
+    assert store.case(cid)["triage"] == "retry" and book.next_triage() is None and book.has_retry()
+    book.retry_ready(NOW + 2)
+    assert book.next_triage()["id"] == cid
+    book.triage_failed(cid, "timeout", NOW + 3)
+    assert store.case(cid)["triage"] == "gave-up" and not book.has_retry()
+    book.retry_ready(NOW + 4)
+    assert book.next_triage() is None
+
+
+def test_p1_only_a_fail_finding_is_marked_pushed(store, book, notifier):
+    row = finding(store, level="warn", text="new listener 11079", tool="security", ident="port:tcp:11079")
+    book.open_for_finding(row, "security", NOW, card="Security")
+    book.tick(NOW + WAIT_S)
+    assert [c[0] for c in notifier.calls] == ["security"] and store.finding(row["id"])["pushed"] == 0
+
+
+def test_hog_kept_quiet_closes_its_case(store, book, notifier):
+    row = finding(store, level="note", text="sd-cli at 100% CPU", ident="hog:cpu:sd-cli")
+    cid = book.open_for_finding(row, "hog", NOW, card="vps")
+    book.verdict(cid, Verdict(["a render the user started"], push=False), None, NOW + 20)
+    assert notifier.calls == [] and store.case(cid)["closed"] == NOW + 20
+    assert store.finding(row["id"])["closed"] is None    # the finding goes on, as a note
+
+
+@pytest.mark.parametrize("case, verdict, want", [
+    ({"kind": "hog"}, None, "digest"), ({"kind": "hog"}, Verdict(["x"], push=True), "push"),
+    ({"kind": "detector"}, Verdict(["x"], push=True), "digest"),
+    ({"kind": "note", "urgent": 1}, None, "push"), ({"kind": "note", "urgent": 1}, Verdict(["x"], push=False), "quiet"),
+    ({"kind": "note", "urgent": 1}, Verdict(["x"], push=True), "push"),
+    ({"kind": "note", "security": 1}, Verdict(["x"], push=False), "push"), ({"kind": "note"}, None, "digest"),
+    ({"kind": "look"}, None, "digest"), ({"kind": "review"}, None, "digest"),
+    ({"kind": "security", "source": "inbox"}, None, "push")])
+def test_decide_follows_the_push_table(book, case, verdict, want):
+    assert book.decide(case, verdict, NOW) == want

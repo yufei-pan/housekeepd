@@ -18,9 +18,11 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside bin/, installed or in the repo
 
-from hkcore import web    # noqa: E402
+from hkcore import triage, web    # noqa: E402
+from hkcore.cases import CaseBook    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
 from hkcore.engine import Engine, tree_bytes    # noqa: E402
+from hkcore.llm import LLM    # noqa: E402
 from hkcore.notify import Notifier    # noqa: E402
 from hkcore.store import Store    # noqa: E402
 from hkcore.toolspec import load_tools    # noqa: E402
@@ -197,9 +199,14 @@ def main(argv=None):
         if t.error:
             log("tool %s is broken: %s" % (t.name, t.error))
     notifier = Notifier(store, config)
-    engine = Engine(store, config, hosts, tools, notifier=notifier,
+    cases = CaseBook(store, config, hosts, notifier=notifier)    # requeues a triage a restart stopped
+    engine = Engine(store, config, hosts, tools, notifier=notifier, cases=cases,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
                          "PATH": PATH})
+    # llm off (no key): every case pushes by the rules after the wait, without a why
+    llm = LLM(config.llm_url, config.llm_key, config.llm_model, timeout=triage.REQUEST_TIMEOUT_S) \
+        if config.llm_key else None
+    triager = triage.Triage(cases, engine, llm)
     try:
         servers = web.make_servers(engine, config)
     except (OSError, ValueError) as e:
@@ -210,13 +217,18 @@ def main(argv=None):
         threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
 
     ticker = every("tick", 1, engine.tick, stop)
-    loops = [every("pump", 15, notifier.pump, stop),
+    # a running llm request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
+    triage_thread = threading.Thread(target=triager.loop, args=(stop,), name="hk-triage", daemon=True)
+    triage_thread.start()
+    loops = [every("cases", 5, cases.tick, stop),
+             every("pump", 15, notifier.pump, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now)), stop),
              every("thin", 3600, store.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
-    log("started: %d tools (%d broken), %d hosts, socket %s%s" % (
+    log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
-        ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else ""))
+        ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else "",
+        "on llm at %s" % config.llm_url if llm else "off (no llm_key)"))
 
     while not stop.wait(1):
         pass
@@ -228,9 +240,9 @@ def main(argv=None):
     finished = stop_tools(engine)
     for s in servers:
         s.server_close()
-    for t in loops:
+    for t in loops + [triage_thread]:
         t.join(2)
-    if not finished or any(t.is_alive() for t in loops):
+    if not finished or any(t.is_alive() for t in loops + [triage_thread]):
         log("stopped (some threads did not finish)")
         sys.stderr.flush()
         os._exit(0)    # the interpreter would wait for them at exit

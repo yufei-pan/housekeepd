@@ -545,7 +545,7 @@ def test_broken_actions_column_still_pushes(ntfy, store):
 
 
 def test_title_and_body_go_through_the_scrub(ntfy, store, monkeypatch):    # P29: Task 6 plugs scrub.py in here
-    monkeypatch.setattr(notify, "scrub_push", lambda text: text.replace("hunter2", "[REDACTED]"))
+    monkeypatch.setattr(notify, "scrub_push", lambda text, known=(): text.replace("hunter2", "[REDACTED]"))
     n = make(store, ntfy, clock=lambda: T)
     n.queue("rule", "vps: pw hunter2", "body hunter2", 4)
     n.pump(T)
@@ -603,7 +603,7 @@ def test_summary_drops_plain_lines_before_security_lines(ntfy):
 TOKEN = "ghp_" + "A" * 36    # a fake GitHub token shape
 
 
-def fake_scrub(text):
+def fake_scrub(text, known=()):
     import re
     return re.sub(r"ghp_[A-Za-z0-9]{30,}", "[redacted]", text)
 
@@ -651,3 +651,12 @@ def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):    # P29
     (_, headers, body), = ntfy.posts
     assert "ghp_" not in decoded(headers["Title"]) and "[redacted]" in decoded(headers["Title"])
     assert body == "line one\ntoken=[redacted]"
+
+
+def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    # T7: Config.secrets() as known
+    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", llm_key="gk-1234567",
+                               tokens={"vps-firewatcher": "tok-vps-98765"}), clock=lambda: T)
+    n.queue("rule", "vps: key gk-1234567 topic hk-topic", "tok-vps-98765 and gk-1234567", 4)
+    n.pump(T)
+    _, headers, body = ntfy.posts[0]
+    assert headers["Title"] == "vps: key [redacted] topic [redacted]" and body == "[redacted] and [redacted]"

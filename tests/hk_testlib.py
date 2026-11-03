@@ -163,6 +163,8 @@ class FakeEngine:
         self.runs = {}
         self.tools = {}    # name -> toolspec.Tool, for code that reads engine.tools
         self.hosts = []    # config.Host list, for code that reads engine.hosts
+        self.cases = None    # a CaseBook, for code that reads engine.cases
+        self.metric_names_result = {}    # host -> [metric]
         self._run_ids = itertools.count(1)
         self._lock = threading.Lock()
 
@@ -189,6 +191,10 @@ class FakeEngine:
     def history(self, metric, host, since, until):
         self._call("history", metric, host, since, until)
         return list(self.history_result.get((metric, host), []))
+
+    def metric_names(self, host, prefix):
+        self._call("metric_names", host, prefix)
+        return sorted(m for m in self.metric_names_result.get(host, []) if m.startswith(prefix))
 
     def on_event(self, client, payload, now):
         self._call("on_event", client, payload, now)

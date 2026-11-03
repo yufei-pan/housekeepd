@@ -166,10 +166,12 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     conn.request("GET", "/api/status", headers={"Authorization": "Bearer " + daemon.token_file.read_text()})
     assert conn.getresponse().status == 404
     conn.close()
-    assert wait_for(lambda: daemon.ntfy.posts, 20, 0.5), "no push within 20 s"
-    path, headers, body = daemon.ntfy.posts[0]
-    assert path == "/hk-topic" and headers["Title"] == "vps: disk stall" and body == "sdw"
-    assert len(daemon.ntfy.posts) == 1    # the warn is digest-only
+    # P20: the event opens a capture case (it pushes after the 3-minute wait, too long to wait for here)
+    event = wait_for(lambda: next((f for f in daemon.get("/api/status")["findings"]
+                                   if f["key"] == "event:1" and f["case"]), None), 10, 0.2)
+    assert event and event["text"] == "disk stall" and event["host"] == "vps", daemon.get("/api/status")
+    assert daemon.ntfy.posts == []    # nothing pushed at once; the warn is digest-only
+    assert "triage off (no llm_key)" in daemon.log.read_text()
 
 
 def test_daemon_survives_a_broken_tool(daemon):

@@ -43,11 +43,12 @@ def _row(push_id, kind, title, body, priority, click=None, actions=None):
             "error": None, "click": click, "actions": actions}
 
 
-def scrub_push(text):
+def scrub_push(text, known=()):
     """Secret patterns out of push text (P29, hkcore/scrub.py). `_attempt` runs it on every push's title and body;
     summary and digest lines run it on their one-line form before they are cut, so a colour span or a control
-    character cannot split a secret past the patterns and a cut never leaves a token too short for them to see."""
-    return scrub.redact(text)
+    character cannot split a secret past the patterns and a cut never leaves a token too short for them to see.
+    `known` are the config's own secrets (Config.secrets()), taken out whatever their form."""
+    return scrub.redact(text, known)
 
 
 def _clean(text):
@@ -114,12 +115,12 @@ def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
         raise PushError("ntfy unreachable: %s" % e, None)
 
 
-def summary_text(pushes):
+def summary_text(pushes, known=()):
     """The body of a summary push: one line per push title (cut at LINE_MAX characters), security ones first.
     Over BODY_MAX bytes, plain lines go first and become "… N more on the page"; when even the security lines do
     not fit, the last line is "… N more security alerts on the page"."""
-    sec = [scrub_push(_oneline(p["title"]))[:LINE_MAX] for p in pushes if p.get("security")]    # scrub, then cut
-    plain = [scrub_push(_oneline(p["title"]))[:LINE_MAX] for p in pushes if not p.get("security")]
+    sec = [scrub_push(_oneline(p["title"]), known)[:LINE_MAX] for p in pushes if p.get("security")]    # scrub, then cut
+    plain = [scrub_push(_oneline(p["title"]), known)[:LINE_MAX] for p in pushes if not p.get("security")]
 
     def build(ns, np):
         lines = sec[:ns] + plain[:np]
@@ -150,15 +151,15 @@ def _lasted(seconds):
     return "%d d %d h" % (minutes // 1440, minutes % 1440 // 60)
 
 
-def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None):
+def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=()):
     """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes, then the warn and
     fail findings `cleared` since the last digest (closed store rows: host, text, first seen, how long it lasted),
     the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go first, then open ones."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
-    lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])))[:300] for f in rows]
-    gone = [scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])))[:200] + " (first seen %s, lasted %s)" % (
+    lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known)[:300] for f in rows]
+    gone = [scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200] + " (first seen %s, lasted %s)" % (
         datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
         _lasted(c["closed"] - c["first_seen"])) for c in cleared]
     footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
@@ -217,7 +218,8 @@ class Notifier:
         except ValueError:
             actions = None    # a broken actions column never stops the push itself
         try:
-            title, body = scrub_push(_oneline(p["title"])), scrub_push(strip_spans(_clean(p["body"])))
+            known = self.config.secrets()
+            title, body = scrub_push(_oneline(p["title"]), known), scrub_push(strip_spans(_clean(p["body"])), known)
             self.send(self.config.ntfy_url, title, body, p["priority"], p.get("click") or self.config.page_url,
                       actions=actions if isinstance(actions, list) else None)
         except PushError as e:
@@ -248,7 +250,7 @@ class Notifier:
             waiting = [p for p in due if p["kind"] not in ("digest", "summary") and p["error"] == RATE_LIMITED]
             if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
                 title = "housekeepd: %d more alerts" % len(waiting)
-                body = summary_text(waiting)
+                body = summary_text(waiting, self.config.secrets())
                 top = max(p["priority"] for p in waiting)    # a merged fail still pops over
                 # No actions and no click of its own: it opens the page.
                 summary = self.store.queue_push("summary", title, body, top, now,
@@ -291,7 +293,8 @@ class Notifier:
                 status, {"sent": sum(v for k, v in kinds.items() if k != "digest"),
                          "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),
                          "failed": counts.get("failed", 0)},
-                len(self.store.events(now - 86400)), self.config.page_url, cleared=cleared, zone=self.zone)
+                len(self.store.events(now - 86400)), self.config.page_url, cleared=cleared, zone=self.zone,
+                known=self.config.secrets())
             # The day is marked before the row is queued, so a restart does not make a second digest. Delivery
             # is at-least-once, like every push: a crash after ntfy accepted it but before the row says
             # `sent` resends it from the queue.

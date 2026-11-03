@@ -32,9 +32,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) 
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT);
 CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
-CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT);
+CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
 CREATE TABLE IF NOT EXISTS host_notes (host TEXT PRIMARY KEY, text TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, to
 ADDED_COLUMNS = {
     "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER")),
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
+    "cases": (("card", "TEXT"), ("actions", "TEXT")),
+    "timeline": (("run_id", "INTEGER"),),
 }
 
 PUSH_FIELDS = frozenset(("kind", "title", "body", "priority", "status", "attempts", "next_try", "sent", "error"))
@@ -53,7 +55,7 @@ FINDING_FIELDS = frozenset(("level", "text", "last_seen", "seen_streak", "missin
 CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id", "event_id", "evidence", "opened",
                          "closed", "close_reason", "priority", "deadline", "triage", "tries", "verdict", "decided",
                          "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
-                         "needs_claude"))
+                         "needs_claude", "card", "actions"))
 
 
 class Store:
@@ -274,6 +276,10 @@ class Store:
                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                            (ts, client, source, host, title, body, int(bool(push)), payload))
 
+    def event(self, event_id: int):
+        rows = self._dicts("SELECT * FROM events WHERE id=?", (event_id,))
+        return rows[0] if rows else None
+
     def events(self, since: float) -> list:
         return self._dicts("SELECT * FROM events WHERE ts >= ? ORDER BY ts, id", (since,))
 
@@ -375,9 +381,10 @@ class Store:
         return self._dicts("SELECT * FROM cases WHERE closed IS NULL AND triage IN (%s) ORDER BY priority, id"
                            % marks, tuple(states))
 
-    def add_line(self, case_id: int, ts: float, kind: str, text: str, detail=None) -> int:
-        return self._write("INSERT INTO timeline (case_id, ts, kind, text, detail) VALUES (?, ?, ?, ?, ?)",
-                           (case_id, ts, kind, text, detail))
+    def add_line(self, case_id: int, ts: float, kind: str, text: str, detail=None, run_id=None) -> int:
+        """`run_id` names the run whose output `detail` is (its images are in out/<run_id>/)."""
+        return self._write("INSERT INTO timeline (case_id, ts, kind, text, detail, run_id) VALUES (?, ?, ?, ?, ?, ?)",
+                           (case_id, ts, kind, text, detail, run_id))
 
     def lines(self, case_id: int) -> list:
         return self._dicts("SELECT * FROM timeline WHERE case_id=? ORDER BY ts, id", (case_id,))

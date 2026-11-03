@@ -190,6 +190,9 @@ class Config:
     page_url: str = ""
     zellij_url: str = ""
     ntfy_url: str = ""
+    llm_url: str = "http://gpu1:8888/v1"    # llm's OpenAI-compatible API (triage)
+    llm_key: str = ""    # empty means triage off: every case pushes by the rules
+    llm_model: str = ""    # empty means the first id llm's /models lists
     digest_at: datetime.time = datetime.time(8, 0)
     timezone: str = "UTC"
     events_listen: object = ("127.0.0.1", 8446)    # tuple[str, int] | None
@@ -207,6 +210,14 @@ class Config:
     def zone(self):
         """`timezone` as a tzinfo (see resolve_zone): what the engine, the notifier and the API reckon days in."""
         return resolve_zone(self.timezone)
+
+    def secrets(self):
+        """The values that must never leave in a push or a log: llm's key, the ntfy topic (the last path part of
+        `ntfy_url`) and every event token, the non-empty ones. Push text is scrubbed of them (scrub.redact's
+        `known`)."""
+        topic = self.ntfy_url.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1] if "/" in self.ntfy_url else ""
+        values = [self.llm_key, topic, *self.tokens.values()]
+        return tuple(dict.fromkeys(v for v in values if v))
 
 
 def load_config(path=None):
@@ -238,8 +249,11 @@ def load_config(path=None):
         return Path(v)
 
     c = Config(timezone=_system_timezone())
-    for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
-        get(key, text, lambda v, key=key: setattr(c, key, v))
+    for key in ("user_login", "page_url", "zellij_url", "ntfy_url", "llm_url", "llm_model"):
+        get(key, text, lambda v, key=key: setattr(c, key, v.strip() if key.startswith("llm") else v))
+    # a key copied with its trailing newline would make every request fail as unreachable
+    get("llm_key", text, lambda v: setattr(c, "llm_key", v.strip()))
+    c.llm_url = c.llm_url or Config.llm_url
     get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
     get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
