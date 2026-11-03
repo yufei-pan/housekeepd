@@ -15,6 +15,7 @@ import datetime
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import threading
 import time
@@ -38,9 +39,11 @@ GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting (P11)
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run (P10)
-# Item key prefixes whose keys gained a `:<who>` tail: security's `listen:tcp/9090` became
-# `listen:tcp/9090:cockpit.socket` (2026-11-03). An item under the old key carries over to the first new key seen.
-REKEYED = ("listen:",)
+# Item key prefixes whose keys gained a `:<who>` tail, each with the pattern that finds the who in an old item's
+# text: security's `listen:tcp/9090` became `listen:tcp/9090:cockpit.socket` (2026-11-03); its old texts start
+# `<who>[, <who>...] listens on`. An old item carries over only to the same who (carry_who).
+REKEYED = {"listen:": re.compile(r"(.+?)(?:, | listens on )")}
+WHO_ODD = re.compile(r"[^\w.@+-]")    # as the security tool cleans a key's program part (KEY_ODD)
 
 
 def old_key(key):
@@ -50,6 +53,15 @@ def old_key(key):
         if sep and head:
             return prefix + head
     return None
+
+
+def carry_who(new_key, old_text):
+    """The old item, whose text is `old_text`, names the same who as `new_key`'s tail: only then it carries over."""
+    for prefix, who in REKEYED.items():
+        if new_key.startswith(prefix):
+            m = who.match(old_text or "")
+            return m is not None and WHO_ODD.sub("_", m.group(1)) == new_key[len(prefix):].partition(":")[2]
+    return False
 
 
 def _core_ident(ident):
@@ -400,7 +412,7 @@ class Engine:
         - an expected item is no finding (its idents are returned: an open row of one closes quietly);
         - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
         Until the baseline is taken (only incomplete runs so far) every one is treated as known. An item stored under
-        a key's old form (REKEYED) is moved to the new key first, so it keeps its state."""
+        a key's old form (REKEYED) that names the same who is moved to the new key first, so it keeps its state."""
         sec = {i: f for i, f in current.items() if f.kind == "security"}
         mark = "baseline:%s:%s" % (tool.name, host.name)
         taken = self.store.meta_get(mark) is not None
@@ -414,7 +426,7 @@ class Engine:
         for ident, f in sec.items():
             item = self.store.item(tool.name, host.name, ident) if taken else None
             if taken and item is None:
-                item = self._carry_over(tool.name, host.name, ident, sec, rows)
+                item = self._carry_over(tool.name, host.name, ident, rows)
             state = item["state"] if item else ("known" if not taken else None)
             row = rows.get(ident)
             if state == "expected":
@@ -427,11 +439,12 @@ class Engine:
                     current[ident] = dataclasses.replace(f, level=f.known, kind="")
         return expected
 
-    def _carry_over(self, tool, host, ident, sec, rows):
-        """The item under ident's old key (REKEYED), moved to ident, or None. An old key the run still reports
-        stays its own item. `rows` (the open findings by ident) follows the move."""
+    def _carry_over(self, tool, host, ident, rows):
+        """The item under ident's old key (REKEYED), moved to ident when its text names the same who, or None (a
+        different program on the port is new). `rows` (the open findings by ident) follows the move."""
         old = old_key(ident)
-        if old is None or old in sec or not self.store.rekey_item(tool, host, old, ident):
+        item = self.store.item(tool, host, old) if old else None
+        if item is None or not carry_who(ident, item["text"]) or not self.store.rekey_item(tool, host, old, ident):
             return None
         if old in rows:
             rows[ident] = {**rows.pop(old), "ident": ident, "key": ident}

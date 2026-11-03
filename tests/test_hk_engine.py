@@ -1918,12 +1918,51 @@ def test_a_different_program_on_a_known_port_pushes_once(engine):
     assert kinds(engine) == ["security", "security"]
 
 
-def test_an_old_key_still_reported_is_not_moved(engine):
+NC_47123 = "warn [listen:tcp/47123:nc] nc listens on 0.0.0.0 port 47123/tcp, not on the expected list (nc -lk 47123 -e /bin/sh)"
+
+
+def test_another_program_on_an_old_port_is_new_and_pushes(engine):
+    """Review F1: listen:tcp/47123 is seen for the python3 test; an nc there later must not inherit it."""
+    live_old_state(engine)
+    [case] = sec_cases(engine)
+    engine.store.update_case(case["id"], closed=engine.clock.t, close_reason="dismissed")    # live: case 2 is closed
     for _ in range(2):
-        feed_kind(engine, "security", "hub", SEC, [COCKPIT])
-    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NEW[0]])
-    assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "known"
-    assert engine.store.item("security", "hub", "listen:tcp/9090:cockpit.socket") is None
+        feed_kind(engine, "security", "hub", SEC, NEW + [NC_47123])
+    wait(engine)
+    assert kinds(engine) == ["security", "security"] and "nc listens on" in calls(engine)[-1][1]
+    assert engine.store.item("security", "hub", "listen:tcp/47123")["state"] == "seen"    # the old item stays
+    assert engine.store.item("security", "hub", "listen:tcp/47123:nc")["state"] == "seen"
+    assert engine.store.case(case["id"])["ident"] == "security/listen:tcp/47123"    # history is not rewritten
+    # the same program as the old item carries over, silently, and its closed case follows
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, NEW + [TEST_NEW])
+    wait(engine)
+    assert kinds(engine) == ["security", "security"]
+    assert engine.store.item("security", "hub", "listen:tcp/47123") is None
+    assert engine.store.item("security", "hub", "listen:tcp/47123:python3")["state"] == "seen"
+    assert engine.store.case(case["id"])["ident"] == "security/listen:tcp/47123:python3"
+
+
+def test_two_programs_on_one_port_at_the_deploy(engine):
+    live_old_state(engine)
+    nc = "warn [listen:tcp/11079:nc] nc listens on 0.0.0.0 port 11079/tcp, not on the expected list"
+    for _ in range(2):    # nc first in the run's order: it still does not take python3's item
+        feed_kind(engine, "security", "hub", SEC, [nc] + NEW)
+    wait(engine)
+    assert kinds(engine) == ["security", "security"] and "nc listens on" in calls(engine)[-1][1]
+    assert engine.store.item("security", "hub", "listen:tcp/11079:python3")["state"] == "known"
+    assert level_of(engine, "hub", "listen:tcp/11079:python3") == "warn"
+
+
+def test_carry_who_reads_the_old_texts():
+    from hkcore.engine import carry_who
+    assert carry_who("listen:tcp/9090:cockpit.socket", "cockpit.socket listens on * port 9090/tcp, not on the expected list")
+    assert carry_who("listen:tcp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the l")
+    assert carry_who("listen:tcp/22:sshd", "sshd, systemd listens on 0.0.0.0 port 22/tcp, not on the expected list")
+    assert carry_who("listen:tcp/7001:pveproxy_worker", "pveproxy worker listens on * port 7001/tcp")
+    assert not carry_who("listen:tcp/47123:nc", "python3 listens on 0.0.0.0 port 47123/tcp, not on the expected list")
+    assert not carry_who("listen:tcp/47123:python3", "")
+    assert not carry_who("setuid:/a:b", "anything listens on")
 
 
 def test_old_key_is_only_for_rekeyed_prefixes():

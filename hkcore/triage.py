@@ -173,8 +173,7 @@ def _is_case_host(want, host, hosts):
         return False
     if want.strip().rsplit("@", 1)[-1].lower() == str(host).lower():
         return True
-    known = [h for h in hosts if hasattr(h, "aliases")]    # Host objects (the daemon); a plain name list has none
-    h = find_host(known, want) if known else None
+    h = find_host(hosts, want)
     return h is not None and h.name == host
 
 

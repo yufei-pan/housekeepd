@@ -18,6 +18,7 @@ from hkcore.triage import (Triage, Verdict, belt, cap_output, check_verdict, fix
                            parse_reply, quote, request_of)
 
 HOSTS = ["hub", "gpu1", "vps"]
+W_HOSTS = [Host(n, n == "hub", n, [], False, []) for n in HOSTS]    # Host objects, as the daemon passes them
 TODAY = datetime.date(2026, 11, 3)
 
 
@@ -103,16 +104,16 @@ def test_messages_name_the_fields_for_each_kind():
 
 
 def test_check_verdict_why_lines_and_push_only_where_llm_decides():
-    v, _ = check_verdict({"why": "a\nb\nc\nd", "push": False}, {"kind": "rule", "host": "hub"}, TOOLS, HOSTS, TODAY)
+    v, _ = check_verdict({"why": "a\nb\nc\nd", "push": False}, {"kind": "rule", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert v.why == ["a", "b", "c"] and v.push is None
     v, _ = check_verdict({"verdict": {"why": ["x" * 300, "", "  y\x07z "], "push": False}},
-                         {"kind": "capture", "host": "hub"}, TOOLS, HOSTS, TODAY)
+                         {"kind": "capture", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert len(v.why[0]) == 200 and v.why[0].endswith("…") and v.why[1] == "y z" and v.push is False
-    v, _ = check_verdict({"why": "w", "push": "false"}, {"kind": "hog", "host": "hub"}, TOOLS, HOSTS, TODAY)
+    v, _ = check_verdict({"why": "w", "push": "false"}, {"kind": "hog", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert v.push is None    # not a JSON bool
-    assert check_verdict({"why": " \n "}, RULE, TOOLS, HOSTS, TODAY) == (None, "no why")
-    assert check_verdict({"run": {"tool": "journal"}}, RULE, TOOLS, HOSTS, TODAY) == (None, "no why")
-    assert check_verdict({"why": 3}, RULE, TOOLS, HOSTS, TODAY) == (None, "no why")
+    assert check_verdict({"why": " \n "}, RULE, TOOLS, W_HOSTS, TODAY) == (None, "no why")
+    assert check_verdict({"run": {"tool": "journal"}}, RULE, TOOLS, W_HOSTS, TODAY) == (None, "no why")
+    assert check_verdict({"why": 3}, RULE, TOOLS, W_HOSTS, TODAY) == (None, "no why")
 
 
 def test_fields_kept_only_for_their_kinds():
@@ -120,31 +121,31 @@ def test_fields_kept_only_for_their_kinds():
             "attention": [{"title": "t" * 100, "why": "because", "security": True}, {"title": ""}, "x",
                           {"title": "b"}, {"title": "c"}, {"title": "d"}],
             "suggestions": [{"item": "k%d" % i, "suggestion": "s"} for i in range(50)] + [{"item": "z"}]}
-    rule, _ = check_verdict(full, RULE, TOOLS, HOSTS, TODAY)
+    rule, _ = check_verdict(full, RULE, TOOLS, W_HOSTS, TODAY)
     assert rule == Verdict(why=["w"])
-    urgent, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 1}, TOOLS, HOSTS, TODAY)
+    urgent, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 1}, TOOLS, W_HOSTS, TODAY)
     assert (urgent.push, urgent.settled, urgent.security) == (True, True, False)
-    deferred, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, HOSTS, TODAY)
+    deferred, _ = check_verdict(full, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS, TODAY)
     assert (deferred.push, deferred.settled, deferred.security) == (None, True, True)
-    look, _ = check_verdict(full, {"kind": "look", "host": "hub"}, TOOLS, HOSTS, TODAY)
+    look, _ = check_verdict(full, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert look.security and look.push is None and look.digest == ["d1", "d2", "d3"] and not look.suggestions
     assert [a["title"] for a in look.attention] == ["t" * 79 + "…", "b", "c"]
     assert look.attention[0] == {"title": "t" * 79 + "…", "why": ["because"], "security": True}
     assert look.attention[1]["security"] is False
-    review, _ = check_verdict(full, {"kind": "review", "host": "hub"}, TOOLS, HOSTS, TODAY)
+    review, _ = check_verdict(full, {"kind": "review", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert len(review.suggestions) == 40 and review.suggestions[0] == {"item": "k0", "suggestion": "s"}
     assert not review.attention and not review.digest and review.security is False
 
 
 def drop(fix, case=RULE):
-    v, note = check_verdict({"why": "x", "fix": fix}, case, TOOLS, HOSTS, TODAY)
+    v, note = check_verdict({"why": "x", "fix": fix}, case, TOOLS, W_HOSTS, TODAY)
     assert v.fix is None and v.why == ["x"], fix    # the why stays
     return note
 
 
 def test_fix_for_another_host_or_tool_is_dropped():
     v, dropped = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "host": "gpu1", "args": {"unit": "sshd"}}},
-                               {"kind": "rule", "host": "hub"}, TOOLS, HOSTS, TODAY)
+                               {"kind": "rule", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert v.fix is None and "gpu1" in dropped and dropped.startswith("fix dropped: ")
     assert "not a fix tool" in drop({"tool": "journal", "args": {}})
     assert "not an installed tool" in drop({"tool": "rm-rf", "args": {}})
@@ -163,10 +164,10 @@ def test_fix_for_another_host_or_tool_is_dropped():
 
 def test_valid_fix_is_kept():
     v, note = check_verdict({"why": "x", "fix": {"tool": "Unit-Restart", "args": {"unit": "smbd"}}}, RULE, TOOLS,
-                            HOSTS, TODAY)
+                            W_HOSTS, TODAY)
     assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}} and note is None
     v, _ = check_verdict({"verdict": {"why": "x", "fix": {"tool": "unit_restart", "host": "HUB",
-                                                          "args": {"Unit": "smbd"}}}}, RULE, TOOLS, HOSTS, TODAY)
+                                                          "args": {"Unit": "smbd"}}}}, RULE, TOOLS, W_HOSTS, TODAY)
     assert v.fix == {"tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}}
 
 
@@ -223,20 +224,20 @@ def test_a_fix_that_stops_the_host_is_dropped():    # fix round 1, F1
         assert note.startswith("fix dropped: unit-restart") and "stop or isolate hub" in note, unit
     for unit in ["smbd", "sshd.service", "reboot-guard.service", "rescue-helper"]:
         v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}, RULE, TOOLS,
-                                HOSTS, TODAY)
+                                W_HOSTS, TODAY)
         assert v.fix is not None and note is None, unit
 
 
 def test_a_security_note_offers_no_push():    # fix round 1, F4
     sec = {"kind": "note", "host": "hub", "urgent": 1, "security": 1}
-    v, _ = check_verdict({"why": "w", "push": False, "settled": True}, sec, TOOLS, HOSTS, TODAY)
+    v, _ = check_verdict({"why": "w", "push": False, "settled": True}, sec, TOOLS, W_HOSTS, TODAY)
     assert v.push is None and v.settled is True
     system = messages_for(dict(RULE, **sec), "", "", [], [], "m")[0]["content"]
     assert '"push": true or false' not in system and 'there is no "push" field' in system
-    v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, HOSTS,
+    v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 0}, TOOLS, W_HOSTS,
                          TODAY)
     assert v.push is None    # a deferred note goes to the digest
-    v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 1}, TOOLS, HOSTS,
+    v, _ = check_verdict({"why": "w", "push": False}, {"kind": "note", "host": "hub", "urgent": 1}, TOOLS, W_HOSTS,
                          TODAY)
     assert v.push is False
 
@@ -244,7 +245,6 @@ def test_a_security_note_offers_no_push():    # fix round 1, F4
 # -- the worker (Task 7): a real CaseBook on a Store, FakeEngine runs, FakeLLM answers -----------------------
 
 NOW = 1793520000.0
-W_HOSTS = [Host(n, n == "hub", n, [], False, []) for n in HOSTS]
 
 
 class _Notifier:
@@ -503,7 +503,7 @@ def test_the_look_is_read_only(world):    # F5
     system = messages_for(look, "", "", [], fix_tools(TOOLS, "hub", HOSTS), "m")[0]["content"]
     assert '"fix"' not in system.split("for this look case:")[1].split("A fix may")[0]
     v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": "smbd"}}}, look, TOOLS,
-                            HOSTS, TODAY)
+                            W_HOSTS, TODAY)
     assert v.fix is None and note is None
     llm.replies = ['{"why": "fine", "digest": ["ok"]}']
     t.run_one(store.case(look["id"]))
@@ -521,7 +521,7 @@ def test_a_host_naming_the_cases_own_host_is_tolerated():
     for fix in ({"tool": "unit-restart", "args": {"host": "hub", "unit": "smbd"}},
                 {"tool": "unit-restart", "args": {"Host": "HUB", "unit": "smbd"}},
                 {"tool": "unit-restart", "host": "root@hub", "args": {"host": "hub", "unit": "smbd"}}):
-        v, note = check_verdict({"why": "x", "fix": fix}, RULE, TOOLS, HOSTS, TODAY)
+        v, note = check_verdict({"why": "x", "fix": fix}, RULE, TOOLS, W_HOSTS, TODAY)
         assert (v.fix, note) == (want, None), fix
     # matched as find_host matches: an alias or the address, with Host objects as the daemon passes them
     hosts = [host_obj("hub", "192.0.2.10", ["nas"]), host_obj("gpu1", "gpu1.example")]
@@ -537,6 +537,6 @@ def test_a_host_naming_another_host_still_drops_the_fix():
                 {"tool": "unit-restart", "host": "hub", "args": {"host": "gpu1.example", "unit": "smbd"}},
                 {"tool": "unit-restart", "args": {"host": "nowhere", "unit": "smbd"}},
                 {"tool": "unit-restart", "args": {"host": 3, "unit": "smbd"}}):
-        for hs in (HOSTS, hosts):
+        for hs in (W_HOSTS, hosts):
             v, note = check_verdict({"why": "x", "fix": fix}, RULE, TOOLS, hs, TODAY)
             assert v.fix is None and note.startswith("fix dropped: unit-restart is for "), fix
