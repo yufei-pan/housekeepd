@@ -6,13 +6,14 @@ retry times, the day of the last digest) lives in the Store."""
 import base64
 import datetime
 import http.client
+import json
 import threading
 import time
-import unicodedata
 import urllib.error
 import urllib.request
 
-from hkcore.blocks import strip_spans
+from hkcore import scrub
+from hkcore.blocks import one_line, strip_spans
 
 WINDOW_S = 600
 WINDOW_MAX = 4
@@ -20,9 +21,15 @@ DAILY_CAP = 100
 RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
-PRIORITY = {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
+# ntfy priority per push kind. Every kind the CaseBook pushes is here (P9): a case pushes with its own kind.
+PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3}
+LINE_MAX = 160     # characters per title line in a summary push
+LABEL_MAX = 40     # characters per action button label
+ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
 REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried (R61)
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
+LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (P25: here, not cases.py)
+LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
 
 
 class PushError(Exception):
@@ -31,10 +38,18 @@ class PushError(Exception):
         self.status = status
 
 
-def _row(push_id, kind, title, body, priority):
-    """The fields _attempt reads, for a push row this module just inserted."""
+def _row(push_id, kind, title, body, priority, click=None, actions=None, security=False):
+    """The fields _attempt and pump read, for a push row this module just inserted."""
     return {"id": push_id, "kind": kind, "title": title, "body": body, "priority": priority, "attempts": 0,
-            "error": None}
+            "error": None, "click": click, "actions": actions, "security": int(bool(security))}
+
+
+def scrub_push(text, known=()):
+    """Secret patterns out of push text (P29, hkcore/scrub.py). `_attempt` runs it on every push's title and body;
+    summary and digest lines run it on their one-line form before they are cut, so a colour span or a control
+    character cannot split a secret past the patterns and a cut never leaves a token too short for them to see.
+    `known` are the config's own secrets (Config.secrets()), taken out whatever their form."""
+    return scrub.redact(text, known)
 
 
 def _clean(text):
@@ -44,7 +59,7 @@ def _clean(text):
 
 def _oneline(text):
     """One line of plain text: control characters become spaces and colour spans their text (pushes, the digest)."""
-    return " ".join("".join(" " if unicodedata.category(c) == "Cc" else c for c in strip_spans(_clean(text))).split())
+    return one_line(strip_spans(_clean(text)))
 
 
 def _header(text):
@@ -55,16 +70,44 @@ def _header(text):
     return "=?UTF-8?B?%s?=" % base64.b64encode(text.encode()).decode()
 
 
-def _cut_bytes(text, limit):
+def cut_bytes(text, limit):
+    """`text` cut to at most `limit` UTF-8 bytes (never mid-character; a lone surrogate becomes U+FFFD)."""
     return _clean(text).encode()[:limit].decode(errors="ignore")
 
 
-def send_ntfy(url, title, body, priority, click, timeout=10):
+def _label(text):
+    """A button label for ntfy's simple Actions format: `,`, `;` and `=` (its separators) and quotes become
+    spaces, then one line of at most LABEL_MAX characters."""
+    text = "".join(" " if c in ",;=\"'" else c for c in _clean(text))
+    return _oneline(text)[:LABEL_MAX].strip() or "Open"
+
+
+def actions_header(actions):
+    """ntfy's simple Actions format, one action per `;`: a POST is an http action that sends `{}` as JSON, a VIEW
+    opens the URL. Both clear the notification. Actions without a URL are skipped, and at most ACTIONS_MAX go."""
+    parts = []
+    for a in actions or ():
+        if not isinstance(a, dict) or not a.get("url"):
+            continue
+        label, url = _label(a.get("label") or ""), _oneline(a["url"])
+        if str(a.get("method") or "").strip().upper() == "VIEW":
+            parts.append("view, %s, %s, clear=true" % (label, url))
+        else:
+            parts.append("http, %s, %s, method=POST, headers.Content-Type=application/json, body={}, clear=true"
+                         % (label, url))
+    return "; ".join(parts[:ACTIONS_MAX])
+
+
+def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
+    """One push. `click` is the link the notification opens; `actions` a list of {"label", "url", "method"}."""
     headers = {"Title": _header(_oneline(title)[:TITLE_MAX]), "Priority": str(int(priority)),
                "Content-Type": "text/plain; charset=utf-8"}
     if click:
         headers["Click"] = _header(click)
-    request = urllib.request.Request(url, data=_cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
+    buttons = actions_header(actions)
+    if buttons:
+        headers["Actions"] = _header(buttons)
+    request = urllib.request.Request(url, data=cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as r:
             r.read()
@@ -72,6 +115,30 @@ def send_ntfy(url, title, body, priority, click, timeout=10):
         raise PushError("ntfy answered %d" % e.code, e.code)
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise PushError("ntfy unreachable: %s" % e, None)
+
+
+def summary_text(pushes, known=()):
+    """The body of a summary push: one line per push title (cut at LINE_MAX characters), security ones first.
+    Over BODY_MAX bytes, plain lines go first and become "… N more on the page"; when even the security lines do
+    not fit, the last line is "… N more security alerts on the page"."""
+    sec = [scrub_push(_oneline(p["title"]), known)[:LINE_MAX] for p in pushes if p.get("security")]    # scrub, then cut
+    plain = [scrub_push(_oneline(p["title"]), known)[:LINE_MAX] for p in pushes if not p.get("security")]
+
+    def build(ns, np):
+        lines = sec[:ns] + plain[:np]
+        if np < len(plain):
+            lines.append("… %d more on the page" % (len(plain) - np))
+        if ns < len(sec):
+            lines.append("… %d more security alerts on the page" % (len(sec) - ns))
+        return "\n".join(lines)
+
+    ns, np = len(sec), len(plain)
+    while (ns > 0 or np > 0) and len(build(ns, np).encode()) > BODY_MAX:
+        if np > 0:
+            np -= 1
+        else:
+            ns -= 1
+    return build(ns, np)
 
 
 CLEARED_MAX = 20    # lines of "Cleared since the last digest", then one "… N more"
@@ -86,15 +153,39 @@ def _lasted(seconds):
     return "%d d %d h" % (minutes // 1440, minutes % 1440 // 60)
 
 
-def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None):
-    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes, then the warn and
-    fail findings `cleared` since the last digest (closed store rows: host, text, first seen, how long it lasted),
-    the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go first, then open ones."""
+def _plural(n, one, many=None):
+    return "%d %s" % (n, one if n == 1 else (many or one + "s"))
+
+
+def quiet_line(quiet, page_url):
+    """`llm kept 4 captures and 1 hog alert quiet: <page>#cases`, or None when llm kept nothing quiet."""
+    parts = [_plural(n, word) for n, word in ((quiet.get("capture", 0), "capture"),
+                                              (quiet.get("hog", 0), "hog alert")) if n]
+    if not parts:
+        return None
+    return "llm kept %s quiet%s" % (" and ".join(parts), ": %s#cases" % page_url if page_url else "")
+
+
+def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
+    """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
+    `extras` (CaseBook.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the Inbox answers, the
+    notes needing Claude Code and what llm kept quiet; then the warn and fail findings `cleared` since the last
+    digest (closed store rows: host, text, first seen, how long it lasted), the 24 h numbers and the page link.
+    Over BODY_MAX bytes, cleared lines go first, then the look lines, then the inbox lines, then open ones."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
+    extras = extras or {}
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
-    lines = [_oneline("%s %s: %s" % (f["level"], f["host"], f["text"]))[:300] for f in rows]
-    gone = [_oneline("%s %s: %s" % (c["level"], c["host"], c["text"]))[:200] + " (first seen %s, lasted %s)" % (
+    lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known)[:300] for f in rows]
+    looks = [scrub_push(_oneline(x), known)[:300] for x in extras.get("look_lines") or ()]
+    inbox = [scrub_push(_oneline(x), known)[:300] for x in extras.get("inbox_lines") or ()]
+    tail = []
+    if extras.get("needs_claude"):
+        tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
+    quiet = quiet_line(extras.get("quiet") or {}, page_url)
+    if quiet:
+        tail.append(quiet)
+    gone = [scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200] + " (first seen %s, lasted %s)" % (
         datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
         _lasted(c["closed"] - c["first_seen"])) for c in cleared]
     footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
@@ -103,19 +194,23 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None)
     if page_url:
         footer.append(page_url)
 
-    def build(n, k):
+    def section(head, items, n):
+        if not items:
+            return []
+        return [head] + items[:n] + (["… %d more on the page" % (len(items) - n)] if n < len(items) else [])
+
+    def build(n, lk, ik, k):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
         part = (["Cleared since the last digest:"] + gone[:k] + (["… %d more" % (len(gone) - k)] if k < len(gone) else [])
                 if gone else [])
-        return "\n".join(lines[:n] + more + part + footer)
+        return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik) + tail
+                         + part + footer)
 
-    n, k = len(lines), min(len(gone), CLEARED_MAX)
-    while (n > 0 or k > 0) and len(build(n, k).encode()) > BODY_MAX:
-        if k > 0:
-            k -= 1
-        else:
-            n -= 1
-    return "housekeepd: " + status["verdict"]["text"], build(n, k)
+    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), min(len(gone), CLEARED_MAX)]
+    for i in (3, 1, 2, 0):    # what goes first: cleared, look, inbox, then the open findings
+        while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
+            counts[i] -= 1
+    return "housekeepd: " + status["verdict"]["text"], build(*counts)
 
 
 class Notifier:
@@ -124,9 +219,12 @@ class Notifier:
         self.zone = config.zone
         self._lock = threading.Lock()    # one sender at a time (pump and maybe_digest); not the engine's
 
-    def queue(self, kind, title, body, priority):
-        """Queues a push; returns its id."""
-        return self.store.queue_push(kind, title, body, priority, self.clock())
+    def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
+        """Queues a push; returns its id. `click` is the link it opens (`page_url` when None); `actions` a list
+        of {"label", "url", "method": "POST" | "VIEW"}, stored as JSON; `security` puts it first in a summary."""
+        return self.store.queue_push(kind, title, body, priority, self.clock(), click=click,
+                                     actions=json.dumps(actions) if actions else None, security=security,
+                                     case_id=case_id)
 
     def withdraw(self, push_id):
         """What became of a push whose finding has cleared. One still queued (waiting for its turn or a retry) is
@@ -146,7 +244,17 @@ class Notifier:
         """One send of push row `p`. Returns True when it went out; False when it was not sent (refused,
         failed, waiting for a retry) with the row updated; None when ntfy could not be reached at all."""
         try:
-            self.send(self.config.ntfy_url, p["title"], p["body"], p["priority"], self.config.page_url)
+            actions = json.loads(p.get("actions") or "null")
+        except ValueError:
+            actions = None    # a broken actions column never stops the push itself
+        try:
+            known = self.config.secrets()
+            title, body = scrub_push(_oneline(p["title"]), known), scrub_push(strip_spans(_clean(p["body"])), known)
+            if isinstance(actions, list):    # a button label is as free text as the body
+                actions = [dict(a, label=scrub_push(_oneline(a.get("label") or ""), known)) if isinstance(a, dict)
+                           else a for a in actions]
+            self.send(self.config.ntfy_url, title, body, p["priority"], p.get("click") or self.config.page_url,
+                      actions=actions if isinstance(actions, list) else None)
         except PushError as e:
             if e.status in REFUSED:
                 self.store.update_push(p["id"], status="refused", error=str(e))
@@ -171,18 +279,22 @@ class Notifier:
             sent_today = self.store.sent_since(self._midnight(now))
             in_window = self.store.sent_since(now - WINDOW_S, exclude_kinds=("digest",))
 
-            waiting = [p for p in due if p["kind"] != "digest" and p["error"] == RATE_LIMITED]
+            # A summary is never folded into a later one: a retried summary waits for a slot of its own.
+            waiting = [p for p in due if p["kind"] not in ("digest", "summary") and p["error"] == RATE_LIMITED]
             if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
-                titles = "\n".join(_oneline(p["title"]) for p in waiting)
+                title = "housekeepd: %d more alerts" % len(waiting)
+                body = summary_text(waiting, self.config.secrets())
                 top = max(p["priority"] for p in waiting)    # a merged fail still pops over
-                summary = self.store.queue_push("summary", "housekeepd: %d more alerts" % len(waiting), titles,
-                                                top, now)
+                # No actions and no click of its own: it opens the page.
+                security = any(p.get("security") for p in waiting)
+                summary = self.store.queue_push("summary", title, body, top, now, security=security)
                 for p in waiting:
                     self.store.update_push(p["id"], status="merged")
-                due = [_row(summary, "summary", "housekeepd: %d more alerts" % len(waiting), titles,
-                            top)] + [p for p in due if p not in waiting]
+                due = [_row(summary, "summary", title, body, top, security=security)] \
+                    + [p for p in due if p not in waiting]
             for p in due:
-                if sent_today >= DAILY_CAP:
+                # A security push is never held by the daily cap (the user, 2026-11-03); it still counts toward it.
+                if sent_today >= DAILY_CAP and not p.get("security"):
                     self.store.update_push(p["id"], status="held")
                     continue
                 if p["kind"] != "digest" and in_window >= WINDOW_MAX:
@@ -199,14 +311,18 @@ class Notifier:
 
     # -- the digest ----------------------------------------------------------------------------------
 
-    def maybe_digest(self, now, status):
+    def maybe_digest(self, now, status, extras=None):
         """Sends today's digest when it is past `digest_at` local time and none went out today. True when
-        one was made (sent, or recorded as held/disabled)."""
+        one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts(): while its
+        `look_pending` says the daily look is still running, the digest waits, at most LOOK_WAIT_S past
+        `digest_at`, then goes without the rest."""
         with self._lock:
             local = datetime.datetime.fromtimestamp(now, self.zone)
             today = local.date().isoformat()
             at = datetime.datetime.combine(local.date(), self.config.digest_at.replace(tzinfo=None), tzinfo=self.zone)
             if self.store.meta_get("digest_day") == today or now < at.timestamp():
+                return False
+            if extras and extras.get("look_pending") and now < at.timestamp() + LOOK_WAIT_S:
                 return False
             counts = self.store.push_counts(now - 86400)
             kinds = self.store.push_kinds(now - 86400)
@@ -216,7 +332,8 @@ class Notifier:
                 status, {"sent": sum(v for k, v in kinds.items() if k != "digest"),
                          "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),
                          "failed": counts.get("failed", 0)},
-                len(self.store.events(now - 86400)), self.config.page_url, cleared=cleared, zone=self.zone)
+                len(self.store.events(now - 86400)), self.config.page_url, cleared=cleared, zone=self.zone,
+                known=self.config.secrets(), extras=extras)
             # The day is marked before the row is queued, so a restart does not make a second digest. Delivery
             # is at-least-once, like every push: a crash after ntfy accepted it but before the row says
             # `sent` resends it from the queue.

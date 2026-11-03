@@ -5,8 +5,9 @@ import threading
 import pytest
 
 from hk_testlib import HK, make_tool
+from hkcore.cases import WAIT_S
 from hkcore.config import Config, find_host, load_hosts
-from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE_AFTER_S, Engine
+from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
 from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.toolspec import ArgError, load_tools
@@ -32,11 +33,13 @@ class FakeNotifier:
 
     def __init__(self):
         self.calls = []
+        self.extras = []    # per call: {"click", "actions", "security", "case_id"}
         self.fates = {}
         self.withdrawn = []
 
-    def queue(self, kind, title, body, priority):
+    def queue(self, kind, title, body, priority, *, click=None, actions=None, security=False, case_id=None):
         self.calls.append((kind, title, body, priority))
+        self.extras.append({"click": click, "actions": actions, "security": security, "case_id": case_id})
         return len(self.calls)
 
     def withdraw(self, push_id):
@@ -82,7 +85,8 @@ class FakeRunner:
 def make_tools(folder):
     make_tool(folder, "power", 'title = "Power"\ncard = true\norder = 10\nhost = "hub"\n', RUN)
     make_tool(folder, "updates", 'title = "Updates"\ncard = true\norder = 30\nevery = "10m"\nhost = "all"\n', RUN)
-    make_tool(folder, "security", 'title = "Security"\ncard = true\norder = 40\nevery = "5m"\nhost = "all"\n', RUN)
+    make_tool(folder, "security", 'title = "Security"\ncard = true\norder = 40\nevery = "5m"\nhost = "all"\n'
+                                  '[params]\nexpected = { type = "text", default = "" }\n', RUN)
     make_tool(folder, "host", 'title = "{host}"\ncard = "per-host"\norder = 100\nhost = "all"\n', RUN)
     make_tool(folder, "unit-restart", 'title = "Restart a unit"\nchanges = true\nhost = "any"\n'
                                       '[params]\nunit = { type = "text" }\n', RUN)
@@ -128,6 +132,20 @@ def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reas
                timed_out=timed_out)
     engine.apply(engine.tools[tool], host_of(host), run_id, r, now)
     return run_id
+
+
+def wait(engine, seconds=WAIT_S):
+    """The cases' wait passes (design 4.1): every undecided case past its deadline is decided and pushes."""
+    engine.clock.t += seconds
+    engine.cases.tick(engine.clock.t)
+
+
+def fail_twice(engine, host, line, *, then_wait=True):
+    """A `fail` seen twice (its case opens), then the wait: its push goes out."""
+    feed(engine, "host", host, [line])
+    feed(engine, "host", host, [line])
+    if then_wait:
+        wait(engine)
 
 
 def calls(engine):
@@ -198,11 +216,16 @@ def test_fail_pushes_only_after_two_runs(engine):
     feed(engine, "host", "vps", [FRPS])
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
+    assert calls(engine) == []    # its case waits up to WAIT_S for llm's why
+    wait(engine, WAIT_S - 1)
+    assert calls(engine) == []
+    wait(engine, 1)
     assert kinds(engine) == ["fail"]
     first = engine.store.open_findings()[0]["first_seen"]
     assert first == NOW + 60
-    assert calls(engine)[0] == ("fail", "vps: frps.service failed", "vps · since 08:01\n" + PAGE, 4)
+    assert calls(engine)[0] == ("fail", "vps: frps.service failed", "vps · since 08:01", 4)
     feed(engine, "host", "vps", [FRPS])
+    wait(engine)
     assert len(calls(engine)) == 1    # a refresh never re-pushes
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
@@ -210,12 +233,75 @@ def test_fail_pushes_only_after_two_runs(engine):
     assert calls(engine)[1][1:] == ("Resolved: vps: frps.service failed", "vps · since 08:01\n" + PAGE, 3)
 
 
+def test_fail_opens_a_case_after_two_runs_and_pushes_after_the_wait(engine):
+    feed(engine, "host", "vps", [FRPS])
+    assert engine.store.cases() == []
+    feed(engine, "host", "vps", [FRPS])
+    [case] = engine.store.cases()
+    row = open_rows(engine)[0]
+    assert (case["kind"], case["source"], case["ident"], case["host"], case["card"], case["finding_id"]) == \
+        ("rule", "finding", "host/unit:frps.service", "vps", "vps", row["id"])
+    assert case["deadline"] == engine.clock.t + WAIT_S and row["case_id"] == case["id"]
+    assert case["triage"] == "off" and calls(engine) == []    # no llm_key: llm off
+    feed(engine, "host", "vps", [FRPS])
+    assert len(engine.store.cases()) == 1    # one case per finding
+    wait(engine)
+    assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 1
+    assert findings(engine)[0]["case"] == case["id"]
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    assert kinds(engine) == ["fail", "resolved"]
+    case = engine.store.case(case["id"])
+    assert case["closed"] == engine.clock.t and [ln["kind"] for ln in engine.store.lines(case["id"])][-2:] == \
+        ["resolved", "closed"]
+
+
+def test_a_fail_that_clears_during_the_wait_is_never_pushed(engine):    # design 4.1
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    wait(engine)
+    [case] = engine.store.cases()
+    assert calls(engine) == [] and (case["decided"], case["closed"]) == ("none", engine.clock.t - WAIT_S)
+
+
+def test_a_fail_that_drops_to_warn_during_the_wait_closes_its_case(engine):    # P4
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
+    wait(engine)
+    assert calls(engine) == [] and open_rows(engine)[0]["case_id"] is None
+    fail_twice(engine, "vps", FRPS)
+    assert kinds(engine) == ["fail"] and len(engine.store.cases()) == 2
+
+
+def test_a_departed_findings_case_closes_with_it(tmp_path):    # P2
+    a = make_engine(tmp_path)
+    fail_twice(a, "vps", FRPS, then_wait=False)
+    a.close()
+    a.store.close()
+    (tmp_path / "tools" / "host" / "tool.toml").unlink()
+    import shutil
+    shutil.rmtree(tmp_path / "tools" / "host")
+    b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"),
+                    tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    try:
+        [case] = b.store.cases()
+        assert case["closed"] is not None and case["decided"] == "none" and open_rows(b) == []
+        wait(b)
+        assert calls(b) == []
+    finally:
+        b.close()
+        b.store.close()
+
+
 def test_one_fail_after_a_long_warn_does_not_push(engine):
     for _ in range(5):
         feed(engine, "host", "vps", ["warn [unit:frps.service] frps.service activating"])
     feed(engine, "host", "vps", [FRPS])    # one observation at fail
+    wait(engine)
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
+    wait(engine)
     assert kinds(engine) == ["fail"]
 
 
@@ -223,8 +309,10 @@ def test_fail_pushes_only_after_two_consecutive_sightings(engine):
     feed(engine, "host", "vps", [FRPS])
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [FRPS])    # fail, absent, fail: not two in a row
+    wait(engine)
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
+    wait(engine)
     assert kinds(engine) == ["fail"]
 
 
@@ -232,18 +320,17 @@ def test_a_failed_queue_is_retried_and_does_not_grey(engine, capsys):
     real = engine.notifier.queue
     failures = []
 
-    def flaky(*a):
+    def flaky(*a, **kw):
         if not failures:
             failures.append(a)
             raise RuntimeError("queue down")
-        return real(*a)
+        return real(*a, **kw)
 
     engine.notifier.queue = flaky
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])    # the push fails: not marked pushed
+    fail_twice(engine, "vps", FRPS)    # the push fails: not marked pushed
     assert calls(engine) == [] and open_rows(engine)[0]["pushed"] == 0
     assert section(engine, "host", "vps")["grey"] is None
-    feed(engine, "host", "vps", [FRPS])    # retried
+    engine.cases.tick(engine.clock.t + 5)    # retried at the next tick
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 1
     assert "queue down" in capsys.readouterr().err
 
@@ -252,6 +339,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
     silent = "incomplete: systemctl did not answer"
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
+    wait(engine)
     assert kinds(engine) == ["fail"]
     for _ in range(3):    # systemctl does not answer: the unit findings are not printed
         feed(engine, "host", "vps", ["warn [disk:/] / at 91% (2 GiB free)"], exit=3, reason=silent)
@@ -262,6 +350,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
     assert section(engine, "host", "vps")["grey"] is None and "91%" in section(engine, "host", "vps")["markdown"]
     feed(engine, "host", "vps", ["fail [disk:/] / at 96% (1 GiB free)"], exit=3, reason=silent)
     feed(engine, "host", "vps", ["fail [disk:/] / at 96% (1 GiB free)"], exit=3, reason=silent)
+    wait(engine)
     assert kinds(engine) == ["fail", "fail"]    # what an incomplete run prints still counts, and pushes
     feed(engine, "host", "vps", [])    # systemctl answers again: now gone is gone
     feed(engine, "host", "vps", [])
@@ -271,8 +360,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
 @pytest.mark.parametrize("fate, resolved", [("sent", True), ("merged", True), ("cancelled", False), ("failed", False),
                                              ("refused", False), ("held", False), ("disabled", False), (None, False)])
 def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, resolved):    # R59
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])
+    fail_twice(engine, "vps", FRPS)
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["push_id"] == 1
     engine.notifier.fates[1] = fate
     feed(engine, "host", "vps", [])
@@ -282,14 +370,12 @@ def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, 
 
 
 def test_a_fail_dropping_to_warn_resolves_by_the_same_rule(engine):    # R59
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])
+    fail_twice(engine, "vps", FRPS)
     engine.notifier.fates[1] = "cancelled"
     feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 0
     assert open_rows(engine)[0]["push_id"] is None
-    feed(engine, "host", "vps", [FRPS])
-    feed(engine, "host", "vps", [FRPS])    # fails again: pushes again, then resolves once it was sent
+    fail_twice(engine, "vps", FRPS)    # fails again: a new case pushes again (P4), then resolves once it was sent
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
     assert kinds(engine) == ["fail", "fail", "resolved"] and engine.notifier.withdrawn == [1, 2]
@@ -300,18 +386,17 @@ def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    #
 
     engine = make_engine(tmp_path)
     sent = []
-    engine.notifier = Notifier(engine.store, engine.config, clock=engine.clock,
-                               send=lambda url, title, body, priority, click: sent.append(title))
+    engine.notifier = engine.cases.notifier = Notifier(
+        engine.store, engine.config, clock=engine.clock,
+        send=lambda url, title, body, priority, click, actions=None: sent.append(title))
     try:
-        feed(engine, "host", "vps", [FRPS])
-        feed(engine, "host", "vps", [FRPS])    # queued; ntfy's pump has not run yet (an outage, the window)
+        fail_twice(engine, "vps", FRPS)    # queued; ntfy's pump has not run yet (an outage, the window)
         feed(engine, "host", "vps", [])
         feed(engine, "host", "vps", [])
         engine.notifier.pump(engine.clock.t)
         pushes = engine.store._dicts("SELECT kind, status FROM pushes ORDER BY id")
         assert pushes == [{"kind": "fail", "status": "cancelled"}] and sent == []
-        feed(engine, "host", "vps", [FRPS])
-        feed(engine, "host", "vps", [FRPS])
+        fail_twice(engine, "vps", FRPS)
         engine.notifier.pump(engine.clock.t)    # this one goes out
         feed(engine, "host", "vps", [])
         feed(engine, "host", "vps", [])
@@ -334,6 +419,7 @@ def test_key_keeps_identity_when_numbers_change(engine):
     feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
     feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
     feed(engine, "host", "hub", ["fail [disk:/] / at 97%"])
+    wait(engine)
     rows = open_rows(engine)
     assert len(rows) == 1 and rows[0]["text"] == "/ at 97%" and rows[0]["seen_streak"] == 3
     assert kinds(engine) == ["fail"] and calls(engine)[0][1] == "hub: / at 97%"
@@ -346,8 +432,7 @@ def test_keyless_finding_is_known_by_its_text(engine):
 
 
 def test_fail_dropping_to_warn_sends_resolved(engine):
-    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
-    feed(engine, "host", "hub", ["fail [disk:/] / at 96%"])
+    fail_twice(engine, "hub", "fail [disk:/] / at 96%")
     feed(engine, "host", "hub", ["warn [disk:/] / at 93%"])
     assert kinds(engine) == ["fail", "resolved"] and calls(engine)[1][1] == "Resolved: hub: / at 93%"
     assert level_of(engine, "hub", "disk:/") == "warn"
@@ -395,6 +480,7 @@ def unreachable_minutes(engine, host, minutes, check=None):
         for tool in ("host", "updates", "security"):
             feed(engine, tool, host, [], exit=255, unreachable=True,
                  reason=NO_ROUTE.replace("router", host), step=20)
+        engine.cases.tick(engine.clock.t)    # the daemon ticks the cases every 5 s
         if check:
             check(minute + 1)
 
@@ -403,8 +489,10 @@ def test_unreachable_host_is_one_finding_and_no_grey_warns(engine):
     def early(minute):
         if minute == 2:    # 120 s: not yet
             assert [f for f in findings(engine) if f["host"] == "router"] == []
-        if minute == 3:
-            assert level_of(engine, "router", "hk:unreachable") == "fail" and kinds(engine) == ["fail"]
+        if minute == 3:    # the finding opens at once; its case pushes within WAIT_S
+            assert level_of(engine, "router", "hk:unreachable") == "fail" and kinds(engine) == []
+        if minute == 6:
+            assert kinds(engine) == ["fail"]
 
     unreachable_minutes(engine, "router", 15, early)
     unreachable_minutes(engine, "vm1", 15)
@@ -438,7 +526,7 @@ def test_failing_tools_on_an_answering_host_are_not_unreachable(engine):
 
 
 def test_a_failed_run_closes_the_unreachable_finding(engine):
-    unreachable_minutes(engine, "router", 4)
+    unreachable_minutes(engine, "router", 7)    # its case pushed at minute 6
     assert kinds(engine) == ["fail"]
     feed(engine, "updates", "router", [], exit=1, reason="exit 1: apt broke")    # router answered
     assert level_of(engine, "router", "hk:unreachable") is None and kinds(engine) == ["fail", "resolved"]
@@ -446,7 +534,7 @@ def test_a_failed_run_closes_the_unreachable_finding(engine):
 
 
 def test_a_run_that_never_left_hub_does_not_reach_the_host(engine, capsys):
-    unreachable_minutes(engine, "router", 4)
+    unreachable_minutes(engine, "router", 7)    # its case pushed at minute 6
     assert kinds(engine) == ["fail"]
     feed(engine, "host", "router", [], exit=None, reason="cannot start: [Errno 24] Too many open files")
     assert kinds(engine) == ["fail"] and level_of(engine, "router", "hk:unreachable") == "fail"
@@ -490,8 +578,7 @@ def test_grey_warn_closes_when_its_host_becomes_unreachable(engine):
 def test_restart_does_not_repush_or_resolve(tmp_path):
     notifier = FakeNotifier()
     a = make_engine(tmp_path, notifier=notifier)
-    feed(a, "host", "vps", [FRPS])
-    feed(a, "host", "vps", [FRPS])
+    fail_twice(a, "vps", FRPS)
     assert kinds(a) == ["fail"]
     a.close()
     a.store.close()
@@ -512,7 +599,7 @@ def test_restart_does_not_repush_or_resolve(tmp_path):
 def test_restart_keeps_unreachable_state(tmp_path):
     notifier = FakeNotifier()
     a = make_engine(tmp_path, notifier=notifier)
-    unreachable_minutes(a, "router", 4)
+    unreachable_minutes(a, "router", 7)
     a.close()
     a.store.close()
     b = make_engine(tmp_path, store=Store(tmp_path / "history.sqlite"), notifier=notifier)
@@ -547,8 +634,7 @@ def test_findings_of_departed_tools_close_silently_at_startup(tmp_path):
 def test_broken_tool_keeps_its_pushed_fail_across_restarts(tmp_path):
     notifier = FakeNotifier()
     a = make_engine(tmp_path, notifier=notifier)
-    feed(a, "host", "vps", [FRPS])
-    feed(a, "host", "vps", [FRPS])
+    fail_twice(a, "vps", FRPS)
     a.close()
     a.store.close()
     toml = tmp_path / "tools" / "host" / "tool.toml"
@@ -566,6 +652,7 @@ def test_broken_tool_keeps_its_pushed_fail_across_restarts(tmp_path):
     try:
         feed(c, "host", "vps", [FRPS])
         feed(c, "host", "vps", [FRPS])
+        wait(c)
         assert kinds(c) == ["fail"]
     finally:
         c.close()
@@ -632,6 +719,23 @@ def test_out_folder_failure_finishes_the_run_row(engine, capsys):
     capsys.readouterr()
 
 
+def test_tool_changes_is_true_only_for_installed_changes_tools(tmp_path):
+    tools_dir = tmp_path / "tools"
+    make_tools(tools_dir)
+    broken = make_tool(tools_dir, "svc-stop", 'title = "Stop"\nchanges = true\nhost = "any"\n', RUN)
+    (broken / "run").chmod(0o644)
+    engine = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    try:
+        assert engine.tools["svc-stop"].error and engine.tools["svc-stop"].changes
+        assert engine.tool_changes("Unit-Restart") is True and engine.tool_changes(" unit-restart ") is True
+        assert engine.tool_changes("power") is False and engine.tool_changes("nope") is False
+        assert engine.tool_changes("svc-stop") is False and engine.tool_changes("bad") is False
+        assert engine.runner.calls == []
+    finally:
+        engine.close()
+        engine.store.close()
+
+
 def test_run_now_lookup_and_arg_errors(engine):
     with pytest.raises(LookupError):
         engine.run_now("nope", "hub", {}, False, None)
@@ -688,37 +792,75 @@ def test_changes_tools_are_never_scheduled(engine):
 # -- events ---------------------------------------------------------------------------------------
 
 
-def test_event_becomes_note_and_push(engine):
-    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "body": "...", "push": True}, NOW)
-    assert ("event", "vps: coturn crashed", "...", 4) in calls(engine) and level_of(engine, "vps", f"event:{eid}") == "note"
+def test_event_opens_a_capture_case_and_answers_without_pushing(engine):
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "body": "...",
+                                             "always_notify": True}, NOW)
+    assert calls(engine) == [] and level_of(engine, "vps", f"event:{eid}") == "note"
     f = next(f for f in findings(engine) if f["key"] == f"event:{eid}")
-    assert (f["tool"], f["text"]) == ("firewatcher", "coturn crashed (pushed)")
+    case = engine.store.case(f["case"])
+    assert (case["kind"], case["source"], case["event_id"], case["always_notify"], case["triage"]) == \
+        ("capture", "event", eid, 1, "off")    # no llm_key: llm off
+    assert (f["tool"], f["text"]) == ("firewatcher", "coturn crashed")
     ev = engine.store.events(0)[0]
     assert (ev["client"], ev["source"], ev["host"], ev["push"]) == ("vps-firewatcher", "firewatcher", "vps", 1)
+    engine.cases.tick(NOW + WAIT_S)
+    assert calls(engine) == [("capture", "vps: coturn crashed", "...", 4)]
+    f = next(f for f in findings(engine) if f["key"] == f"event:{eid}")
+    assert f["text"] == "coturn crashed (pushed)" and engine.store.case(case["id"])["closed"] == NOW + WAIT_S
     engine.clock.t = NOW + EVENT_KEEP_S - 1
     engine.tick(engine.clock.t)
     assert level_of(engine, "vps", f"event:{eid}") == "note"
     engine.clock.t = NOW + 25 * 3600
     assert findings(engine) == []    # gone from the page even before a tick closes it
     engine.tick(engine.clock.t)
-    assert open_rows(engine) == [] and kinds(engine) == ["event"]
+    assert open_rows(engine) == [] and kinds(engine) == ["capture"]
 
 
-def test_event_is_kept_when_its_push_cannot_be_queued(engine, capsys):
-    def broken(*a):
+def test_old_sender_push_true_counts_as_always_notify(engine):
+    a = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": True}, NOW)
+    b = engine.on_event("vps-firewatcher", {"host": "vps", "title": "loop test", "push": False}, NOW)
+    c = engine.on_event("vps-firewatcher", {"host": "vps", "title": "no flag"}, NOW)
+    d = engine.on_event("vps-firewatcher", {"host": "vps", "title": "both", "push": True, "always_notify": False}, NOW)
+    flags = {r["event_id"]: r["always_notify"] for r in engine.store.cases()}
+    assert flags == {a: 1, b: 0, c: 1, d: 0}    # always_notify wins over push; neither means always (phase 1)
+    engine.cases.tick(NOW + WAIT_S)
+    assert [x[1] for x in calls(engine)] == ["vps: coturn crashed", "vps: no flag"]    # llm off: the rest to the digest
+    texts = {f["text"] for f in findings(engine)}
+    assert texts == {"coturn crashed (pushed)", "loop test (no verdict)", "no flag (pushed)", "both (no verdict)"}
+
+
+def test_event_excerpt_is_kept_on_the_case_and_cut_at_16k(engine):
+    excerpt = "é" * 9000 + "tail"    # 18004 bytes
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "disk stall", "excerpt": excerpt}, NOW)
+    [case] = engine.store.cases()
+    opened = engine.store.lines(case["id"])[0]
+    assert opened["kind"] == "opened" and opened["detail"] == "é" * 8192 and len(opened["detail"].encode()) == 16384
+    assert "excerpt" not in engine.store.events(0)[0]["payload"]    # kept once, on the case
+    assert case["evidence"] == "disk stall\n" and eid == case["event_id"]
+    with pytest.raises(ValueError, match="excerpt"):
+        engine.on_event("vps-firewatcher", {"host": "vps", "title": "x", "excerpt": 5}, NOW)
+
+
+def test_a_capture_push_that_cannot_be_queued_is_retried(engine, capsys):
+    real = engine.notifier.queue
+
+    def broken(*a, **kw):
         raise RuntimeError("queue down")
 
     engine.notifier.queue = broken
-    with pytest.raises(RuntimeError, match="queue down"):    # I7: the caller answers 500, so firewatcher pushes it
-        engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)
-    [event] = engine.store.events(0)
-    assert level_of(engine, "vps", "event:%d" % event["id"]) == "note"
-    assert "queue down" in capsys.readouterr().err
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, NOW)    # answered: stored
+    engine.cases.tick(NOW + WAIT_S)
+    assert level_of(engine, "vps", "event:%d" % eid) == "note" and "queue down" in capsys.readouterr().err
+    assert engine.store.cases()[0]["decided"] is None
+    engine.notifier.queue = real
+    engine.cases.tick(NOW + WAIT_S + 5)
+    assert kinds(engine) == ["capture"] and engine.store.cases()[0]["decided"] == "push"
 
 
 def test_event_title_loses_a_leading_host_name(engine):    # M3: the core adds "<host>: " itself
     for title in ("vps: coturn crashed", "VPS:coturn crashed", "vps-vps: coturn crashed"):
         engine.on_event("vps-firewatcher", {"host": "vps-vps" if "vps" in title else "vps", "title": title}, NOW)
+    engine.cases.tick(NOW + WAIT_S)
     assert [c[1] for c in calls(engine)][:2] == ["vps: coturn crashed", "vps: coturn crashed"]
     assert calls(engine)[2][1] == "vps-vps: coturn crashed"    # an unknown host is kept as given, and stripped too
     texts = sorted(f["text"] for f in findings(engine))
@@ -759,12 +901,18 @@ def test_status_shape_verdict_and_order(engine):
     feed(engine, "updates", "gpu1", ["warn [update] daily update failed at agent-runner (ops)"])
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
-    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links"} and s["generated"] == NOW + 1000
+    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases"}
+    assert s["generated"] == NOW + 1000
+    assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
+                                                                           (1, "rule", "frps.service failed")]
+    assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
+                                       "quiet", "needs_claude", "why", "triage", "needs_you", "level"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
     assert f == {"tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
-                 "text": "frps.service failed", "since": NOW + 60, "actions": []}
+                 "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": "",
+                 "quiet": False}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")
@@ -976,3 +1124,713 @@ def test_manual_run_ended_by_shutdown_says_so(engine):
     r = engine.run_now("power-day", "hub", {}, False, None)
     assert r.reason == "stopped by housekeepd shutdown"
     assert engine.store._dicts("SELECT reason FROM runs WHERE id=?", (r.run_id,))[0]["reason"] == r.reason
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4
+
+
+def _image_output():
+    import base64
+    b = base64.b64encode(PNG).decode()
+    body = "\n".join(b[i:i + 76] for i in range(0, len(b), 76))
+    return "# vps\n```image disk.png Disk use\n" + body + "\n```\n```status\nwarn [k] something\n```\n", b[:76]
+
+
+def test_remote_run_image_lands_in_out_and_status_has_no_base64(engine):
+    import json
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+    engine.clock.t += 1
+    for f in engine.tick(engine.clock.t):
+        f.result(10)
+    call = next(c for c in engine.runner.calls if c[:2] == ("host", "vps"))
+    assert call[4] is None    # a remote tool still gets no HK_OUT
+    latest = engine.store.latest("host", "vps")
+    assert b64 not in latest["output"] and "![Disk use](disk.png)\n" in latest["output"]
+    assert (engine.config.out_dir / str(latest["run_id"]) / "disk.png").read_bytes() == PNG
+    status = json.dumps(engine.status(engine.clock.t))
+    assert b64 not in status and "disk.png" in status
+
+
+def test_manual_run_streams_the_filtered_text_and_writes_the_image_once(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+    pieces = []
+    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](disk.png)" in r.output
+    assert os.listdir(engine.config.out_dir / str(r.run_id)) == ["disk.png"]
+
+
+def test_runner_output_not_streamed_is_filtered_too(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = result("host", "vps", NOW, output)    # returned, never streamed
+    pieces = []
+    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](disk.png)" in r.output
+
+
+def test_a_broken_listener_still_gets_the_output_filtered(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+
+    def broken(text):
+        raise RuntimeError("gone")
+    r = engine.run_now("host", "vps", {}, False, broken)
+    assert b64 not in r.output and "![Disk use](disk.png)" in r.output
+
+
+def test_remote_run_out_folder_failure_costs_only_its_images(engine):
+    output, b64 = _image_output()
+    engine.runner.script[("host", "vps")] = output
+    engine.config.out_dir.parent.mkdir(parents=True, exist_ok=True)
+    engine.config.out_dir.write_text("a file where the out folder should be")
+    r = engine.run_now("host", "vps", {}, False, None)
+    assert r.exit == 0 and r.reason is None and "image dropped" in r.output and "warn [k] something" in r.output
+
+
+# -- Task 8: the security baseline, hogs, detector cases, run_on ----------------------------------------------
+
+SEC = "status security known=warn"
+COCKPIT = "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list"
+HTTP = "warn [listen:tcp/11079] python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list"
+NC = "warn [listen:tcp/4444] nc listens on 0.0.0.0 port 4444/tcp, not on the expected list (nc -l 4444)"
+
+
+def block(info, lines):
+    return "```%s\n%s\n```\n" % (info, "\n".join(lines))
+
+
+def feed_kind(engine, tool, host, info, lines, *, exit=0, step=60):
+    """One scheduled run whose findings sit in a `status <attrs>` block."""
+    return feed(engine, tool, host, [], extra=block(info, lines) if lines else "", exit=exit, step=step)
+
+
+def sec_cases(engine):
+    return [c for c in engine.store.cases(limit=1000) if c["kind"] == "security"]
+
+
+def test_first_complete_run_takes_the_baseline_and_pushes_nothing(engine):
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    wait(engine)
+    assert calls(engine) == [] and engine.store.cases(limit=10) == []
+    assert {(f["key"], f["level"], f["kind"]) for f in findings(engine)} == {
+        ("listen:tcp/9090", "warn", ""), ("listen:tcp/11079", "warn", "")}    # known: amber, plain
+    assert {i["key"]: i["state"] for i in engine.store.items()} == {"listen:tcp/9090": "known",
+                                                                   "listen:tcp/11079": "known"}
+    assert engine.store.meta_get("baseline:security:hub") is not None
+
+
+def test_new_listener_after_the_baseline_opens_a_security_case_and_pushes(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    assert engine.store.cases(limit=10) == []    # the debounce: one sighting
+    assert engine.store.item("security", "hub", "listen:tcp/4444") is None
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    [case] = sec_cases(engine)
+    assert case["ident"] == "security/listen:tcp/4444" and case["security"] == 1
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+    assert level_of(engine, "hub", "listen:tcp/4444") == "warn"
+    assert next(f["kind"] for f in findings(engine) if f["key"] == "listen:tcp/4444") == "security"
+    wait(engine)
+    assert kinds(engine) == ["security"] and calls(engine)[0][1].startswith("hub: nc listens on 0.0.0.0 port 4444/tcp")
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    assert kinds(engine) == ["security"]    # no Resolved after a security warn (P1)
+
+
+def test_a_fail_level_keeps_the_security_kind(engine):
+    feed_kind(engine, "security", "hub", SEC, [])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [NC.replace("warn", "fail", 1)])
+    [case] = engine.store.cases(limit=10)
+    assert case["kind"] == "security"
+
+
+def test_a_daily_security_tool_skips_the_debounce(tmp_path):    # P11
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "setuid", 'title = "setuid"\nevery = "24h"\nhost = "hub"\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    try:
+        feed_kind(e, "setuid", "hub", "status security", ["warn [setuid:/usr/bin/su] /usr/bin/su root 4755"])
+        feed_kind(e, "setuid", "hub", "status security", ["warn [setuid:/usr/bin/su] /usr/bin/su root 4755",
+                                                           "warn [setuid:/tmp/x] /tmp/x root 4755"])
+        assert [c["ident"] for c in e.store.cases(limit=10)] == ["setuid/setuid:/tmp/x"]    # the first sighting
+    finally:
+        e.close()
+        e.store.close()
+
+
+def new_listener_pushed(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    [case] = sec_cases(engine)
+    return case
+
+
+def test_expected_tap_closes_finding_and_case_without_resolved_and_hides_it(engine):
+    case = new_listener_pushed(engine)
+    engine.mark_expected(case["id"], engine.clock.t)
+    c = engine.store.case(case["id"])
+    assert c["closed"] is not None and c["close_reason"] == "expected"
+    assert "expected" in [ln["kind"] for ln in engine.store.lines(case["id"])]
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "expected"
+    assert "listen:tcp/4444" not in open_idents(engine)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # even if the tool printed it
+    wait(engine)
+    assert kinds(engine) == ["security"] and "listen:tcp/4444" not in open_idents(engine)
+    assert len(sec_cases(engine)) == 1
+    assert engine.runner.calls == []    # (feed applies runs itself) the param is filled in _run:
+    engine.run_now("security", "hub", {}, False, None)
+    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/4444"
+    with pytest.raises(LookupError):
+        engine.mark_expected(10 ** 6, engine.clock.t)
+
+
+def test_expected_on_a_case_with_no_item_raises(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    with pytest.raises(LookupError):
+        engine.mark_expected(case["id"], engine.clock.t)
+
+
+def test_expected_on_a_fail_security_finding_sends_no_resolved(engine):
+    feed_kind(engine, "security", "hub", SEC, [])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [NC.replace("warn", "fail", 1)])
+    wait(engine)
+    [case] = sec_cases(engine)
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert kinds(engine) == ["security"]
+
+
+def test_unexpect_makes_the_item_new_again(engine):
+    case = new_listener_pushed(engine)
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert engine.unexpect("Security", "HUB", "listen:tcp/4444") is True
+    assert engine.unexpect("security", "hub", "listen:tcp/4444") is False
+    assert engine.store.item("security", "hub", "listen:tcp/4444") is None
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert kinds(engine) == ["security", "security"] and len(sec_cases(engine)) == 2
+
+
+def test_seen_item_that_comes_back_later_does_not_push_again(engine):
+    new_listener_pushed(engine)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    assert "listen:tcp/4444" not in open_idents(engine)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1
+    assert level_of(engine, "hub", "listen:tcp/4444") == "warn"    # amber, like a known one
+    assert next(f["kind"] for f in findings(engine) if f["key"] == "listen:tcp/4444") == ""
+
+
+def test_incomplete_first_run_takes_no_baseline(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT], exit=3)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC], exit=3)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC], exit=3)
+    assert engine.store.meta_get("baseline:security:hub") is None and engine.store.items() == []
+    assert engine.store.cases(limit=10) == [] and level_of(engine, "hub", "listen:tcp/4444") == "warn"
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # the first complete run: both are known
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert calls(engine) == [] and {i["state"] for i in engine.store.items()} == {"known"}
+
+
+def test_baseline_is_taken_once_across_restart(tmp_path):
+    e = make_engine(tmp_path)
+    feed_kind(e, "security", "hub", SEC, [COCKPIT])
+    taken = e.store.meta_get("baseline:security:hub")
+    store = e.store
+    e.close()
+    e2 = make_engine(tmp_path, store=store)
+    try:
+        e2.clock.t = NOW + 600
+        feed_kind(e2, "security", "hub", SEC, [COCKPIT, NC])
+        feed_kind(e2, "security", "hub", SEC, [COCKPIT, NC])
+        assert e2.store.meta_get("baseline:security:hub") == taken
+        assert e2.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+        wait(e2)
+        assert kinds(e2) == ["security"]
+    finally:
+        e2.close()
+        store.close()
+
+
+def test_known_hide_skips_known_items(engine):    # setuid style (ruling 2)
+    info = "status security known=hide"
+    su = "warn [setuid:/usr/bin/su] /usr/bin/su root 4755"
+    x = "warn [setuid:/tmp/x] /tmp/x root 4755"
+    feed_kind(engine, "security", "vps", info, [su])
+    feed_kind(engine, "security", "vps", info, [su])
+    assert open_idents(engine) == set() and engine.store.item("security", "vps", "setuid:/usr/bin/su")["state"] == "known"
+    feed_kind(engine, "security", "vps", info, [su, x])
+    feed_kind(engine, "security", "vps", info, [su, x])
+    assert open_idents(engine) == {"setuid:/tmp/x"} and len(sec_cases(engine)) == 1
+    feed_kind(engine, "security", "vps", info, [su])
+    feed_kind(engine, "security", "vps", info, [su])
+    feed_kind(engine, "security", "vps", info, [su, x])
+    assert open_idents(engine) == set()    # seen before, and known=hide: no finding
+
+
+def test_a_filesystem_mounted_after_the_baseline_is_scanned_and_its_setuid_file_pushes(engine):
+    """The setuid tool's real start points and output, fed to the engine: /srv is an empty dir on / at the
+    baseline, then a separate ext4 mount holding a setuid file. "New ones push"."""
+    import io
+    from types import SimpleNamespace
+
+    from hk_testlib import load_run
+    setuid = load_run("setuid")
+
+    def scan(devs, mounts, files):
+        starts, added = setuid.start_points(lambda path: [p[1:] for p in devs if p != "/"] if path == "/" else [],
+                                            lambda path: SimpleNamespace(st_dev=devs[path], st_mode=0o040755),
+                                            mounts=mounts)
+        record = "".join("4755\troot\troot\t10\t%.1f\t%s\0" % (NOW, f) for f in files)
+        out = io.StringIO()
+        assert setuid.main([], run=lambda argv, timeout=10, errors="replace": (0, record, ""), out=out,
+                           starts=starts, added=added) == 0
+        feed(engine, "security", "vps", [], extra=out.getvalue())
+        return starts, out.getvalue()
+
+    root = "/dev/sda1 / ext4 rw 0 0\n"
+    for _ in range(2):    # the baseline: /srv is an empty dir on the root filesystem
+        starts, text = scan({"/": 1, "/usr": 1, "/srv": 1}, root, ["/usr/bin/su"])
+    assert "on /\n" in text and open_idents(engine) == set()
+    for _ in range(2):    # /srv mounted later, a separate ext4 filesystem
+        starts, text = scan({"/": 1, "/usr": 1, "/srv": 2}, root + "/dev/sdb1 /srv ext4 rw 0 0\n",
+                            ["/usr/bin/su", "/srv/bin/evil"])
+    assert "/srv" in starts and "on /, /srv\n" in text
+    assert open_idents(engine) == {"setuid:/srv/bin/evil"} and len(sec_cases(engine)) == 1
+    wait(engine)
+    assert kinds(engine) == ["security"]
+
+
+def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path):    # P12
+    from hkcore.notify import Notifier, WINDOW_S
+
+    engine = make_engine(tmp_path)
+    sent = []
+    engine.notifier = engine.cases.notifier = Notifier(
+        engine.store, engine.config, clock=engine.clock,
+        send=lambda url, title, body, priority, click, actions=None: sent.append((title, body)))
+    try:
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+        lines = [COCKPIT] + ["warn [listen:tcp/%d] evil%d listens on 0.0.0.0 port %d/tcp, not on the expected list"
+                             % (p, p, p) for p in range(5000, 5020)]
+        feed_kind(engine, "security", "hub", SEC, lines)
+        feed_kind(engine, "security", "hub", SEC, lines)
+        assert len(sec_cases(engine)) == 20
+        wait(engine)
+        engine.notifier.pump(engine.clock.t)
+        engine.clock.t += WINDOW_S + 1
+        engine.notifier.pump(engine.clock.t)
+        text = "\n".join(t + "\n" + b for t, b in sent)
+        for p in range(5000, 5020):
+            assert "evil%d listens" % p in text
+        assert len(sent) <= 5    # four alone, then one summary
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+HOG = "status hog hold=30m"
+BUSY = "note [hog:cpu:sd-cli] sd-cli at 100% of a core"
+
+
+def test_hog_hidden_until_hold_then_one_case_a_day(engine):
+    feed_kind(engine, "host", "vps", HOG, [BUSY], step=0)
+    start = engine.clock.t
+    for _ in range(28):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert findings(engine) == [] and engine.status(engine.clock.t)["verdict"]["notes"] == 0
+    assert engine.store.cases(limit=10) == []
+    assert engine.store.open_findings()[0]["hold"] == 1800
+    while engine.clock.t < start + 1800:
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    assert case["kind"] == "hog" and [f["key"] for f in findings(engine)] == ["hog:cpu:sd-cli"]
+    assert findings(engine)[0]["level"] == "note"
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])    # it stops: its finding and case close
+    assert engine.store.case(case["id"])["closed"] is not None
+    for _ in range(31):    # back within the day: shown as a note after its hold, no second case
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1 and [f["key"] for f in findings(engine)] == ["hog:cpu:sd-cli"]
+    engine.clock.t = engine.store.case(case["id"])["closed"] + 86400
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 2
+
+
+def test_quiet_hog_stays_a_note_marked_quiet(engine):
+    from hkcore.triage import Verdict
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["a render the user started"], push=False), None, engine.clock.t)
+    assert engine.store.case(case["id"])["closed"] is not None
+    [f] = findings(engine)
+    assert f["level"] == "note" and f["quiet"] is True
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert len(engine.store.cases(limit=10)) == 1
+
+
+def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):    # Task 7 call 13
+    from hkcore.triage import Verdict
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [case] = engine.store.cases(limit=10)
+    wait(engine)
+    assert engine.store.case(case["id"])["decided"] == "digest"
+    engine.cases.verdict(case["id"], Verdict(["fine"], push=False), None, engine.clock.t)
+    c = engine.store.case(case["id"])
+    assert c["closed"] is not None and c["decided"] == "quiet" and findings(engine)[0]["quiet"] is True
+
+
+def test_detector_warn_opens_a_case_that_never_pushes(engine):
+    det = "warn [disk:/] / 85% full, full in about 9 h"
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    assert engine.store.cases(limit=10) == []
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    [case] = engine.store.cases(limit=10)
+    assert case["kind"] == "detector"
+    wait(engine)
+    assert calls(engine) == [] and engine.store.case(case["id"])["decided"] == "digest"
+    hot = "fail [disk:/] / 97% full, full in about 2 h"
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    rule = [c for c in engine.store.cases(limit=10) if c["kind"] == "rule"]
+    assert len(rule) == 1 and engine.store.case(case["id"])["closed"] is not None
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+
+
+def run_on_tools(tmp_path):
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "trend", 'title = "Trend"\nevery = "5m"\nhost = "all"\nrun_on = "local"\n', RUN)
+    return load_tools(tools_dir, [h.name for h in HOSTS], local="hub")
+
+
+def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tmp_path):
+    e = make_engine(tmp_path, tools=run_on_tools(tmp_path))
+    try:
+        e.config.socket, e.config.cli_token = Path("/run/x/w.sock"), Path("/run/x/c.token")
+        for f in e.tick(NOW):
+            f.result(10)
+        names = sorted(c[1] for c in e.runner.calls)
+        assert names == sorted(h.name for h in HOSTS)
+        assert all(c[4] is not None for c in e.runner.calls)    # every one has a local output folder
+        assert all(env.get("HK_SOCKET") == "/run/x/w.sock" for _, env in e.runner.envs)
+        assert e._last_ok == {}
+        e.runner.script[("trend", "vps")] = result("trend", "vps", NOW, unreachable=True, reason=NO_ROUTE)
+        for _ in range(10):
+            e.clock.t += 300
+            e.next_due.clear()
+            for f in e.tick(e.clock.t):
+                f.result(10)
+        assert UNREACHABLE not in {r["ident"] for r in e.store.open_findings()}
+        e.run_now("trend", "router", {}, False, None)
+        assert e.runner.calls[-1][1] == "router" and e.runner.calls[-1][4] is not None
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_expected_and_undo_rerun_the_card_at_once(engine):    # T8 fix round 1
+    case = new_listener_pushed(engine)
+    engine.next_due[("security", "hub")] = engine.clock.t + 300
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert due(engine, "security", "hub")
+    engine.next_due[("security", "hub")] = engine.clock.t + 300
+    engine._running.add(("security", "hub"))    # a run in flight starts again once it ends
+    assert engine.unexpect("security", "hub", "listen:tcp/4444")
+    assert due(engine, "security", "hub") and ("security", "hub") in engine._rerun
+    engine._running.discard(("security", "hub"))
+    assert not engine.unexpect("security", "hub", "listen:tcp/4444")
+
+
+def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engine):    # T8 fix round 1
+    case = new_listener_pushed(engine)
+    engine.cases._close(engine.store.case(case["id"]), "dismissed", engine.clock.t)    # as Task 11's Dismiss
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert "listen:tcp/4444" in open_idents(engine)
+    assert len(sec_cases(engine)) == 1 and kinds(engine) == ["security"]
+
+
+# -- Task 11: one-tap fixes, Expected by item, host notes -----------------------------------------------------
+
+def wait_for(check, timeout=5):
+    import time
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def fix_case(engine, fix=None):
+    """A pushed rule case on vps whose verdict proposes `fix`; returns (case id, its code)."""
+    from hkcore.triage import Verdict
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    [case] = engine.store.cases(limit=10)
+    fix = fix or {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    engine.cases.verdict(case["id"], Verdict(["frps is stuck"], fix=fix), None, engine.clock.t)
+    return case["id"], engine.store.case_fix_code(case["id"], engine.clock.t)["code"]
+
+
+def fix_lines(engine, cid):
+    return [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "fix"]
+
+
+def test_run_fix_runs_the_one_fix_once_and_pushes_the_result(engine):
+    cid, code = fix_case(engine)
+    assert engine.run_fix(code, engine.clock.t) == cid
+    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_lines(engine, cid) == ["fix offered: Run: unit-restart frps.service",
+                                      "fix started: Run: unit-restart frps.service",
+                                      "Run: unit-restart frps.service worked"]
+    assert [c[:3] for c in engine.runner.calls if c[0] == "unit-restart"] == [("unit-restart", "vps",
+                                                                               {"unit": "frps.service"})]
+    kind, title, body, priority = calls(engine)[-1]
+    assert (kind, title, priority) == ("fixresult", "vps: Run: unit-restart frps.service worked", 3)
+    assert engine.notifier.extras[-1]["click"] == PAGE + "#case/%d" % cid
+    with pytest.raises(PermissionError, match="already used or has expired"):
+        engine.run_fix(code, engine.clock.t)
+    with pytest.raises(LookupError):
+        engine.run_fix("forged-code", engine.clock.t)
+    assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 1
+
+
+def test_a_failed_fix_says_why(engine):
+    cid, code = fix_case(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, "no such unit\n",
+                                                          exit=1, reason="exit 1")
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_lines(engine, cid)[-1] == "Run: unit-restart frps.service failed: exit 1"
+    assert calls(engine)[-1][1] == "vps: Run: unit-restart frps.service failed: exit 1"
+    assert engine.store.lines(cid)[-1]["detail"] == "no such unit\n"
+
+
+def test_an_expired_fix_code_runs_nothing(engine):
+    from hkcore.cases import FIX_TTL_S
+    cid, code = fix_case(engine)
+    with pytest.raises(PermissionError):
+        engine.run_fix(code, engine.clock.t + FIX_TTL_S + 1)
+    assert not [c for c in engine.runner.calls if c[0] == "unit-restart"]
+
+
+def test_fix_code_survives_restart(tmp_path):
+    first = make_engine(tmp_path)
+    cid, code = fix_case(first)
+    first.close()
+    first.store.close()
+    again = make_engine(tmp_path)    # the same database
+    try:
+        again.clock.t = NOW + 600
+        assert again.run_fix(code, again.clock.t) == cid
+        assert wait_for(lambda: len(fix_lines(again, cid)) == 3)
+    finally:
+        again.close()
+        again.store.close()
+
+
+def test_fix_result_push_counts_toward_the_rate_limit(tmp_path):
+    from hkcore.notify import RATE_LIMITED, WINDOW_MAX, Notifier
+    sent = []
+    engine = make_engine(tmp_path)
+    notifier = Notifier(engine.store, engine.config, clock=engine.clock,
+                        send=lambda url, title, body, priority, click, actions=None: sent.append(title))
+    engine.notifier = engine.cases.notifier = notifier
+    try:
+        cid, code = fix_case(engine)
+        for i in range(WINDOW_MAX):
+            notifier.queue("fail", "other %d" % i, "x", 4)
+        notifier.pump(engine.clock.t)
+        assert len(sent) == WINDOW_MAX and sent[0] == "vps: frps.service failed"    # the window is full
+        engine.run_fix(code, engine.clock.t)
+        assert wait_for(lambda: any(p["kind"] == "fixresult" for p in engine.store.due_pushes(engine.clock.t + 1)))
+        notifier.pump(engine.clock.t + 1)
+        [fr] = [p for p in engine.store.due_pushes(engine.clock.t + 1) if p["kind"] == "fixresult"]
+        assert fr["error"] == RATE_LIMITED and not any("worked" in t for t in sent)
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):    # Task 8 carry
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the baseline: both known, amber
+    assert level_of(engine, "hub", "listen:tcp/9090") == "warn"
+    engine.expect("Security", "HUB", "listen:tcp/9090", engine.clock.t)
+    assert engine.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
+    assert level_of(engine, "hub", "listen:tcp/9090") is None and due(engine, "security", "hub")
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    assert level_of(engine, "hub", "listen:tcp/9090") is None and calls(engine) == []
+    [mine] = engine.notes()["expected"]["hub"]
+    assert (mine["tool"], mine["key"], mine["since"]) == ("security", "listen:tcp/9090", engine.clock.t - 60)
+    with pytest.raises(LookupError):
+        engine.expect("security", "hub", "listen:tcp/1", engine.clock.t)
+    assert engine.unexpect("security", "hub", "listen:tcp/11079") is False    # known, never tapped: kept (F3)
+    assert engine.store.item("security", "hub", "listen:tcp/11079")["state"] == "known"
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    assert calls(engine) == [] and engine.store.cases(limit=10) == []    # no false "new listener"
+    assert engine.unexpect("security", "hub", "listen:tcp/9090") is True
+    assert engine.notes()["expected"] == {}
+
+
+def test_expect_by_item_closes_an_open_security_case(engine):
+    case = new_listener_pushed(engine)
+    engine.expect("security", "hub", "listen:tcp/4444", engine.clock.t)
+    c = engine.store.case(case["id"])
+    assert c["close_reason"] == "expected" and kinds(engine) == ["security"]
+    assert "listen:tcp/4444" not in open_idents(engine)
+
+
+def test_host_notes_set_and_read(engine):
+    from hkcore.cases import TooLong
+    engine.set_notes("VPS", "sshd restarts at 04:00 are the update", engine.clock.t)
+    n = engine.notes()
+    assert n["notes"]["vps"] == "sshd restarts at 04:00 are the update" and set(n["notes"]) == {h.name for h in HOSTS}
+    with pytest.raises(LookupError):
+        engine.set_notes("nope", "x", engine.clock.t)
+    with pytest.raises(TooLong):
+        engine.set_notes("vps", "x" * 8193, engine.clock.t)
+
+
+# -- Task 14: one "needs you" set, computed here ---------------------------------------------------------------
+
+
+def _own_case(engine, kind, title, *, source="look", triage="done", **kw):
+    t = engine.clock.t
+    return engine.store.add_case(host="vps", source=source, kind=kind, title=title, ident="t:%s" % title, opened=t,
+                                 priority=3, deadline=t, triage=triage, **kw)
+
+
+def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(engine, monkeypatch):
+    from hkcore import cli, term
+    review = _own_case(engine, "review", "Security review: vps")
+    look = _own_case(engine, "look", "nginx restarts every hour")
+    sec = _own_case(engine, "security", "a security problem in the daily look: x", security=1)
+    note = _own_case(engine, "note", "confirm the restic prune", source="inbox", needs_claude=1)
+    _own_case(engine, "review", "Security review: gpu1", triage="queued")    # still with llm
+    _own_case(engine, "note", "check later", source="inbox", triage="waiting")    # waits for its date
+    _own_case(engine, "capture", "coturn crashed", source="event")    # llm's: not the user's
+    s = engine.status(engine.clock.t)
+    flagged = sorted(c["id"] for c in s["open_cases"] if c["needs_you"])
+    assert flagged == sorted([review, look, sec, note])
+    assert s["verdict"] == {"text": "4 things need you", "need_you": 4, "notes": 0}    # never "All good"
+    out = term.render_status(s, 100, False)
+    assert sorted(int(l.split()[1]) for l in out.splitlines() if l.strip().startswith("case ")) == flagged
+    monkeypatch.setattr(cli, "say", lambda *a: None)
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 1
+    for cid in flagged:
+        engine.store.update_case(cid, closed=engine.clock.t, close_reason="dismissed")
+    s = engine.status(engine.clock.t)
+    assert s["verdict"]["need_you"] == 0 and s["verdict"]["text"] == "All good"
+    assert cli.cmd_status(type("C", (), {"get_json": lambda self, path: s})(), []) == 0
+    assert not [l for l in term.render_status(s, 100, False).splitlines() if l.strip().startswith("case ")]
+
+
+def test_a_case_with_a_shown_finding_counts_once(engine):
+    feed(engine, "host", "vps", [FRPS])
+    feed(engine, "host", "vps", [FRPS])
+    s = engine.status(engine.clock.t)
+    assert s["verdict"]["need_you"] == 1 and [c["needs_you"] for c in s["open_cases"]] == [False]
+
+
+def test_notes_list_the_known_items_still_shown(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the baseline: both known, amber
+    known = engine.notes()["known"]["hub"]
+    assert sorted(i["key"] for i in known) == ["listen:tcp/11079", "listen:tcp/9090"]
+    assert all(i["tool"] == "security" and i["text"] for i in known)
+    engine.expect("security", "hub", "listen:tcp/9090", engine.clock.t)
+    n = engine.notes()
+    assert [i["key"] for i in n["known"]["hub"]] == ["listen:tcp/11079"]
+    assert [i["key"] for i in n["expected"]["hub"]] == ["listen:tcp/9090"]
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])    # a new listener: seen, with its own case
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "seen"
+    assert [i["key"] for i in engine.notes()["known"]["hub"]] == ["listen:tcp/11079"]    # not "not reviewed"
+
+
+def test_a_capture_kept_quiet_is_quiet_in_status(engine):
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "backup loop test", "push": False}, engine.clock.t)
+    [case] = engine.store.cases(limit=10)
+    engine.store.update_case(case["id"], decided="quiet")
+    [f] = findings(engine)
+    assert f["quiet"] is True and f["case"] == case["id"]
+
+
+def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):    # Task 14 fix round 2
+    case = new_listener_pushed(engine)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the listener went away: the case closes
+    assert engine.store.case(case["id"])["closed"] is not None
+    assert "expected" in engine.cases.detail(case["id"], engine.clock.t)["taps"]
+    engine.mark_expected(case["id"], engine.clock.t)
+    assert engine.store.item("security", "hub", "listen:tcp/4444")["state"] == "expected"
+    assert "expected" not in engine.cases.detail(case["id"], engine.clock.t)["taps"]
+    with pytest.raises(LookupError):
+        engine.mark_expected(case["id"], engine.clock.t)
+
+
+def test_a_security_finding_that_clears_inside_the_wait_still_pushes_once(engine):    # post-T15 fix
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the baseline
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # its case opens; the wait starts
+    [case] = sec_cases(engine)
+    assert calls(engine) == []
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # gone again, 2 min into the wait
+    assert kinds(engine) == ["security"]    # pushed at once, saying it is gone
+    assert calls(engine)[0][1] == ("hub: nc listens on 0.0.0.0 port 4444/tcp, not on the expected list "
+                                   "(nc -l 4444), gone again after 3 min")
+    case = engine.store.case(case["id"])
+    assert (case["decided"], case["closed"]) == ("push", engine.clock.t)
+    wait(engine)
+    assert kinds(engine) == ["security"]
+    for _ in range(3):    # the same item comes back later: seen, so no second push
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    wait(engine)
+    assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1
+
+
+def test_a_cleared_security_push_that_cannot_be_queued_goes_at_the_next_tick(engine):    # post-T15 fix
+    real, failures = engine.notifier.queue, []
+
+    def flaky(*a, **kw):
+        if not failures:
+            failures.append(a)
+            raise RuntimeError("queue down")
+        return real(*a, **kw)
+
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    engine.notifier.queue = flaky
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    [case] = sec_cases(engine)
+    assert calls(engine) == [] and case["closed"] is None and case["decided"] is None
+    engine.cases.tick(engine.clock.t + 5)
+    assert kinds(engine) == ["security"] and calls(engine)[0][1].endswith("gone again after 3 min")
+    assert engine.store.case(case["id"])["closed"] == engine.clock.t + 5
+
+
+def test_a_rule_fail_that_clears_still_does_not_push(engine):    # post-T15 fix: P4 stays for rule fails
+    fail_twice(engine, "vps", FRPS, then_wait=False)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    wait(engine)
+    assert calls(engine) == [] and engine.store.cases()[0]["decided"] == "none"

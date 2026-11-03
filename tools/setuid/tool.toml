@@ -1,0 +1,7 @@
+title = "setuid files"
+description = "Setuid and setgid files on the host's root and other system filesystems; a new one is a security finding."
+card = false
+every = "24h"
+timeout = "300s"
+host = "all"
+user = "root"

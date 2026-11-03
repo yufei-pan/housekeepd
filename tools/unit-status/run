@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""systemctl status of one unit (housekeepd evidence tool `unit-status`; Python 3.9; read-only). llm calls it, so
+the unit is checked as unit-restart checks it (never a leading dash) and `--` ends the options. The output goes in
+one log block, at most 200 lines of at most 1000 characters; the tool prints no status block."""
+import sys
+
+import hktool
+from hktool import Report, run_cmd
+
+MAX_LINES = 200
+LINE_MAX = 1000
+TIMEOUT_S = 15    # inside the tool's 20 s
+DEAD = (1, 2)    # systemctl status (LSB): dead with a pid file, dead with a lock file (3 is not running)
+
+
+def main(argv=None, run=run_cmd, out=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    unit = hktool.unit_name(hktool.args(argv).get("unit", ""))
+    if unit is None:
+        sys.stderr.write("unit-status: need unit=<name> with only letters, digits and @ . _ : - (not starting with -)\n")
+        return 2
+    rc, text, err = run(["systemctl", "status", "--no-pager", "--full", "-n", "30", "--", unit], timeout=TIMEOUT_S)
+    if rc == 0:
+        line = "`%s` is active" % unit
+    elif rc == 3 or (rc in DEAD and text.strip()):    # 1 or 2 with nothing printed: systemctl could not look
+        line = "`%s` is not running (systemctl status exit %d)" % (unit, rc)
+    elif rc == 4:
+        line = "`%s` is not a known unit (systemctl status exit 4)" % unit
+    else:
+        why = "timed out after %d s" % TIMEOUT_S if rc == 124 else (err.strip() or "exited %d" % rc)
+        sys.stderr.write("unit-status: systemctl status %s\n" % why)
+        return 1
+    lines = (text.rstrip("\n") + ("\n" + err.rstrip("\n") if err.strip() else "")).strip("\n").splitlines()
+    shown = [l if len(l) <= LINE_MAX else l[:LINE_MAX - 1] + "…" for l in lines[:MAX_LINES]]
+    if len(lines) > MAX_LINES:
+        shown.append("(… %d more lines)" % (len(lines) - MAX_LINES))
+    report = Report()
+    report.md(line)
+    report.log(shown or ["(no output)"], unit)
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

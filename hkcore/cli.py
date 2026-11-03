@@ -4,6 +4,9 @@ page (section 5). The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk [dashboard] [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
     hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
+    hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
+    hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
+    hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
@@ -21,9 +24,10 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from hkcore import term
+from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, teach_verb
 from hkcore.config import parse_bool
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
@@ -34,6 +38,12 @@ RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --k
 HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
+CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] [--json]   |   "
+               "hk case <id> dismiss|noise|should-push|expected")
+CASE_USAGE = "Usage: hk case <id> [--detail] [--json]   |   hk case <id> dismiss|noise|should-push|expected [--json]"
+EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
+TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
+NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
 Commands:
@@ -47,6 +57,21 @@ Commands:
               255 host unreachable, 2 a refused argument.
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
+  cases       one line per case: id, state, host, kind, age, title — llm's why (also: case).
+                hk cases [--open] [--json]
+  case <id>   one case: header, evidence, why, fix, then the timeline, tool outputs folded:
+                hk case <id> [--detail] [--json]      (--detail unfolds them; also: cases <id>)
+              and the page's taps on it, a reason printed and exit 2 when the case cannot take one:
+                hk case <id> dismiss          close it, no push
+                hk case <id> noise            llm should have kept it quiet (also: quiet); a line in its notes
+                hk case <id> should-push      llm should have pushed it (also: missed, should-have-pushed)
+                hk case <id> expected         its security item is fine: Expected from now on (also: expect)
+  expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
+                hk expected HOST TOOL KEY [--undo] [--json]
+  tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
+                hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
+  notes       the hosts' notes for llm; set or add to one host's (also: note):
+                hk notes [HOST] [--set TEXT | --append TEXT]      (TEXT - reads stdin)
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
                            --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
@@ -107,7 +132,7 @@ class Client:
         return token
 
     def open(self, method, path, body=None, timeout=GET_TIMEOUT_S):
-        """(connection, response) of one request; any answer other than 200 is raised as Fail."""
+        """(connection, response) of one request; any answer other than 2xx is raised as Fail."""
         headers = {"Authorization": "Bearer " + self._token()}
         data = None
         if body is not None:
@@ -117,7 +142,7 @@ class Client:
         try:
             conn.request(method, path, body=data, headers=headers)
             resp = conn.getresponse()
-            if resp.status != 200:
+            if not 200 <= resp.status < 300:
                 self._refused(resp.status, resp.read())
         except PermissionError:
             conn.close()
@@ -139,8 +164,8 @@ class Client:
             raise Fail(3, "housekeepd refused the token in %s (run as root)" % self.token_file)
         raise Fail(2 if 400 <= status < 500 else 1, message)
 
-    def get_json(self, path):
-        conn, resp = self.open("GET", path)
+    def get_json(self, path, method="GET", body=None):
+        conn, resp = self.open(method, path, body)
         try:
             return json.loads(resp.read())
         except (OSError, http.client.HTTPException):
@@ -149,6 +174,9 @@ class Client:
             raise Fail(1, "housekeepd sent something that is not JSON")
         finally:
             conn.close()
+
+    def post_json(self, path, body):
+        return self.get_json(path, "POST", body)
 
     def stream_run(self, payload):
         """The events of POST /api/run, one dict per line, as they arrive."""
@@ -295,13 +323,20 @@ def split_options(argv, usage, *, flags=(), valued=()):
         if a in ("-h", "--help"):
             found["--help"] = True
             continue
-        if not a.startswith("-"):
+        if not a.startswith("-") or a == "-":    # `-` alone is stdin
             positional.append(a)
             continue
         name, eq, value = a.partition("=")
         low = name.lower()
         if low in flags:
-            found[low] = True
+            try:
+                on = parse_bool(value) if eq else True    # --urgent=no is no --urgent
+            except ValueError as e:
+                raise UsageError("%s: %s" % (name, e), usage)
+            if on:
+                found[low] = True
+            else:
+                found.pop(low, None)
         elif low in valued:
             if not eq:
                 if i >= len(args):
@@ -610,6 +645,313 @@ def cmd_history(client, argv):
     return 0
 
 
+# -- cases, tell, notes (phase 2) -------------------------------------------------------------------
+
+TELL_HELP = """%s
+
+Leaves a note for housekeepd's agent (llm, on gpu1). The note opens a case (source inbox). llm checks
+it with its read-only tools and answers in the 08:00 digest ("Inbox:") or as a case. A note it cannot
+settle that way stays open under Needs you, marked for Claude Code. Use it for a follow-up check the
+user agreed to, something to look at later, or something urgent found outside your own task.
+With llm off, an urgent note pushes untriaged after 3 minutes, and a deferred one waits for
+Claude Code under Needs you.
+
+TEXT            The note: the remaining words, joined by spaces. `-` alone reads the whole note from
+                stdin instead (use it for several lines or text with quotes). At most 4 KB (4096 bytes,
+                UTF-8). Put -- before words that start with a dash.
+--after DATE    Deferred, the default: the note waits for the first daily look (07:30, local time) on
+                or after DATE. DATE is YYYY-MM-DD (a local date), today or tomorrow; default today
+                (the next daily look).
+--urgent        Looked at now; the usual push rules decide whether the phone buzzes. --after is then
+                ignored, and the answer says so.
+--security      A security matter: looked at now and always pushed (implies --urgent).
+--host H        The host the note is about (name, address or alias; default hub).
+--from NAME     Who is telling: an agent, project or session name, shown on the case (also --sender).
+--json          Print housekeepd's answer as JSON ({"case", "when", "llm"?, "note"?};
+                "llm": "off" says no llm key is set, so nothing triages the note).
+
+Options may come before or after the words, in any case; --urgent=no and the like are read as booleans.
+
+Prints one line:
+  case <id>: triaged now
+  case <id>: waits for the daily look on or after YYYY-MM-DD
+and with llm off (no llm_key):
+  case <id>: pushes in 3 min without a why (llm off)        (urgent or security)
+  case <id>: waits for Claude Code (llm off)                (deferred)
+and on a second line any note from housekeepd (--after ignored for an urgent note).
+`hk case <id>` shows the case and llm's answer later; `hk cases --open` lists what is still open.
+
+Exit: 0 told, 1 housekeepd failed (a server error; the reason is on stderr), 2 refused with the
+reason on stderr (empty or over 4 KB, a bad date, an unknown host, a wrong option; nothing is
+told), 3 housekeepd not answering or not run as root (it needs root's CLI token).
+
+Examples:
+  hk tell --after 2026-11-09 --from nightly-backup "confirm both restic repos were pruned on 2026-11-08"
+  hk tell --urgent --host gpu1 --from my-agent "llm stopped answering after the 14:00 update"
+  printf '%%s\\n' "line one" "line two" | hk tell --from my-agent -"""
+
+CASES_HELP = """%s
+
+hk cases lists the cases, newest first (housekeepd keeps the last 200), one line each:
+  <id> <state> <host> <kind> <age> <title> — <the first line of llm's why>
+state is open, needs-claude (a note llm could not settle) or closed. --open lists the open ones only.
+hk case <id> shows one case: its header, evidence, llm's why and suggestions, the fix on offer (tap it
+on the page or the push), then the timeline with tool outputs folded; --detail unfolds them.
+--json prints housekeepd's answer as it is. Exit: 0 shown, 2 no such case, 3 housekeepd not answering."""
+
+NOTES_HELP = """%s
+
+The notes llm reads for each host (the page edits them too; "Noise" and "Should have pushed" taps add
+lines). With no HOST, every host's notes. With HOST, that host's notes as they are.
+--set TEXT replaces that host's notes; --append TEXT adds TEXT as a new line. TEXT `-` reads stdin.
+A host's notes are at most 8192 bytes. --json prints housekeepd's answer (notes and Expected items).
+Exit: 0 done, 2 unknown host, over the limit or a wrong option, 3 housekeepd not answering."""
+
+
+def _stdin_text():
+    return sys.stdin.read().rstrip("\n")
+
+
+def _case_state(c):
+    if c.get("closed") is not None:
+        return "closed"
+    return "needs-claude" if c.get("needs_claude") else "open"
+
+
+def _age_of(ts):
+    return term._age(time.time() - ts) if isinstance(ts, (int, float)) else "?"
+
+
+def _stamp(ts, fmt="%Y-%m-%d %H:%M"):
+    return time.strftime(fmt, time.localtime(ts)) if isinstance(ts, (int, float)) else "?"
+
+
+def _case_id(text):
+    """The id in `12`, `#12` or `case/12`; UsageError otherwise."""
+    m = re.fullmatch(r"\s*(?:#|case[/#:]?)?(\d{1,12})\s*", text, re.I)
+    if not m:
+        raise UsageError("a case id is a number (got: %s)" % text, CASE_USAGE)
+    return int(m.group(1))
+
+
+def cmd_cases(client, argv):
+    """hk cases / hk case: the list, or one case when an id is given (either word does both)."""
+    found, positional = split_options(argv, CASES_USAGE, flags=("--json", "--open", "--detail"))
+    if found.get("--help"):
+        say(CASES_HELP % CASES_USAGE + "\n")
+        return 0
+    if len(positional) > 1:
+        return _tap_case(client, positional, "--json" in found)
+    if positional:
+        return _show_case(client, _case_id(positional[0]), "--json" in found, "--detail" in found)
+    data = client.get_json("/api/cases" + ("?open=1" if "--open" in found else ""))
+    if "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    out = []
+    for c in data.get("cases") or []:
+        line = "%s %s %s %s %s %s" % (c.get("id"), _case_state(c), c.get("host"), c.get("kind"),
+                                      _age_of(c.get("opened")), c.get("title") or "")
+        if c.get("why"):
+            line += " — " + str(c["why"])
+        out.append(term.safe(line) + "\n")
+    say("".join(out))
+    return 0
+
+
+TAP_WORDS = {"dismiss": "dismiss", "dismissed": "dismiss", "close": "dismiss", "expected": "expected",
+             "expect": "expected"}
+TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected"}
+
+
+def _tap_word(text):
+    """The API verb for a tap word (any case; `should have pushed` may be several words), else None."""
+    word = re.sub(r"[\s_-]+", "-", text.strip().lower())
+    return TAP_WORDS.get(word) or teach_verb(word)
+
+
+def _tap_case(client, positional, as_json):
+    """hk case <id> <verb>, the id and the verb in either order."""
+    ids = [i for i, p in enumerate(positional) if re.fullmatch(r"\s*(?:#|case[/#:]?)?\d+\s*", p, re.I)]
+    if len(ids) != 1 or ids[0] not in (0, len(positional) - 1):
+        raise UsageError("one case id and one action are needed", CASE_USAGE)
+    cid = _case_id(positional.pop(ids[0]))
+    verb = _tap_word(" ".join(positional))
+    if verb is None:
+        raise UsageError("unknown action: %s (dismiss, noise, should-push or expected)" % " ".join(positional),
+                         CASE_USAGE)
+    answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {})
+    if as_json:
+        say(json.dumps(answer) + "\n")
+    elif answer.get("note"):
+        say(term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"])) + "\n")
+    else:
+        say("case %d: %s\n" % (cid, TAP_DONE[verb]))
+    return 0
+
+
+def cmd_expected(client, argv):
+    found, positional = split_options(argv, EXPECTED_USAGE, flags=("--undo", "--json"))
+    if found.get("--help"):
+        say(EXPECTED_USAGE + "\n\nMarks one baseline item Expected (it stops counting against the Security card and "
+            "never pushes),\nor with --undo forgets that mark, so the item is new again at its next sighting. KEY is "
+            "the item's\nkey as the page lists it (security: listen:tcp/9090, setuid: setuid:/usr/bin/sudo, "
+            "logins: login:root@203.0.113.9);\nwords after TOOL are joined by spaces. Exit: 0 done, 2 no such item "
+            "or a wrong command line,\n3 housekeepd not answering.\n")
+        return 0
+    if len(positional) < 3:
+        raise UsageError("HOST, TOOL and KEY are needed", EXPECTED_USAGE)
+    host, tool, key = positional[0], positional[1], " ".join(positional[2:])
+    undo = "--undo" in found
+    answer = client.post_json("/api/expected", {"host": host, "tool": tool, "key": key, "expected": not undo})
+    if "--json" in found:
+        say(json.dumps(answer) + "\n")
+    elif not undo:
+        say(term.safe("%s %s %s: expected" % (host, tool, key)) + "\n")
+    elif answer.get("changed"):
+        say(term.safe("%s %s %s: no longer expected (new again at its next sighting)" % (host, tool, key)) + "\n")
+    else:
+        say(term.safe("%s %s %s: was not marked expected; nothing to undo" % (host, tool, key)) + "\n")
+    return 0
+
+
+def _indented(text, lead="  "):
+    return "".join(lead + term.safe(line) + "\n" for line in str(text).splitlines() or [""])
+
+
+def _show_case(client, cid, as_json, detail):
+    c = client.get_json("/api/cases/%d" % cid)
+    if as_json:
+        say(json.dumps(c) + "\n")
+        return 0
+    head = "case %s · %s · %s · %s · opened %s (%s)" % (c.get("id"), c.get("host"), c.get("kind"), _case_state(c),
+                                                        _stamp(c.get("opened")), _age_of(c.get("opened")))
+    out = [term.safe(head) + "\n", term.safe(c.get("title") or "") + "\n"]
+    if c.get("closed") is not None:
+        out.append(term.safe("closed %s: %s" % (_stamp(c["closed"]), c.get("close_reason") or "")) + "\n")
+    if c.get("sender"):
+        out.append(term.safe("from %s" % c["sender"]) + "\n")
+    if c.get("evidence"):
+        out += ["\nEvidence:\n", _indented(c["evidence"])]
+    v = c.get("verdict") if isinstance(c.get("verdict"), dict) else {}
+    for name, key, bullet in (("Why (llm)", "why", ""), ("Suggestions", "suggestions", "- "),
+                              ("Digest lines", "digest", "- ")):
+        items = v.get(key)
+        if isinstance(items, list) and items:
+            out.append("\n%s:\n" % name)
+            out += [_indented(bullet + str(x)) for x in items]
+    if c.get("no_verdict") and not (isinstance(v.get("why"), list) and v["why"]):
+        out.append("\n" + term.safe("No verdict yet: %s" % c["no_verdict"]) + "\n")
+    fix = c.get("fix") if isinstance(c.get("fix"), dict) else None
+    if fix and fix.get("label"):
+        out.append("\n" + term.safe("Fix: %s (one tap on the page or the push)" % fix["label"]) + "\n")
+    lines = c.get("lines") or []
+    if lines:
+        out.append("\nTimeline:\n")
+    for ln in lines:
+        text = str(ln.get("text") or "").splitlines() or [""]
+        what = "%s: %s" % (ln.get("kind"), text[0]) if ln.get("kind") else text[0]
+        out.append(term.safe("  %s  %s" % (_stamp(ln.get("ts"), "%m-%d %H:%M"), what)) + "\n")
+        out += [_indented(t, " " * 15) for t in text[1:]]
+        if ln.get("detail"):
+            if detail:
+                out.append(_indented(ln["detail"], " " * 15))
+            else:
+                n = len(str(ln["detail"]).splitlines())
+                out.append(" " * 15 + "▸ %d line%s of output folded (--detail shows them)\n"
+                           % (n, "" if n == 1 else "s"))
+    taps = [t for t in c.get("taps") or [] if isinstance(t, str)]
+    if taps:
+        out.append("\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n")
+    say("".join(out))
+    return 0
+
+
+def cmd_tell(client, argv):
+    found, words = split_options(argv, TELL_USAGE, flags=("--urgent", "--security", "--json"),
+                                 valued=("--after", "--host", "--from", "--sender"))
+    if found.get("--help"):
+        say(TELL_HELP % TELL_USAGE + "\n")
+        return 0
+    text = _stdin_text() if words == ["-"] else " ".join(words)
+    if not text.strip():
+        raise UsageError("the note's text is needed (the words, or - to read stdin)", TELL_USAGE)
+    size = len(text.strip().encode())
+    if size > NOTE_MAX:    # the server's limit and wording, checked here: a huge body never reaches it
+        raise Fail(2, "a note is at most %d KB (this one is %d bytes)" % (NOTE_MAX // 1024, size))
+    body = {"text": text, "urgent": "--urgent" in found, "security": "--security" in found}
+    for key, names in (("after", ("--after",)), ("host", ("--host",)), ("from", ("--from", "--sender"))):
+        for name in names:
+            if found.get(name):
+                body[key] = found[name]
+    answer = client.post_json("/api/tell", body)
+    if "--json" in found:
+        say(json.dumps(answer) + "\n")
+        return 0
+    when = str(answer.get("when") or "")
+    if answer.get("llm") == "off":    # no triage: an urgent note pushes untriaged, a deferred one waits for Claude Code
+        what = "pushes in 3 min without a why (llm off)" if when == "now" else "waits for Claude Code (llm off)"
+    else:
+        what = "triaged now" if when == "now" else "waits for " + when
+    line = "case %s: %s" % (answer.get("case"), what)
+    say(term.safe(line) + "\n" + (term.safe(answer["note"]) + "\n" if answer.get("note") else ""))
+    return 0
+
+
+def _notes_host(client, notes, text):
+    """The configured name of host `text` (any case, or an address or alias the status knows); Fail 2 if none."""
+    for name in notes:
+        if name.lower() == text.strip().lower():
+            return name
+    name = term.resolve_host(client.get_json("/api/status"), text)
+    if name is None or name not in notes:
+        raise Fail(2, "unknown host: %s (known: %s)" % (text, ", ".join(notes)))
+    return name
+
+
+def cmd_notes(client, argv):
+    found, positional = split_options(argv, NOTES_USAGE, flags=("--json",), valued=("--set", "--append"))
+    if found.get("--help"):
+        say(NOTES_HELP % NOTES_USAGE + "\n")
+        return 0
+    if "--set" in found and "--append" in found:
+        raise UsageError("--set or --append, not both", NOTES_USAGE)
+    if len(positional) > 1:
+        raise UsageError("unexpected argument: %s (quote the text)" % positional[1], NOTES_USAGE)
+    change = "--set" if "--set" in found else "--append" if "--append" in found else None
+    if change and not positional:
+        raise UsageError("%s needs a HOST" % change, NOTES_USAGE)
+    data = client.get_json("/api/notes")
+    notes = data.get("notes") if isinstance(data.get("notes"), dict) else {}
+    if change is None and "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    if not positional:
+        out = []
+        for host, text in notes.items():
+            out.append(term.safe(host) + (":\n" + _indented(text) if text else ": (none)\n"))
+        say("".join(out))
+        return 0
+    host = _notes_host(client, notes, positional[0])
+    current = notes.get(host) or ""
+    if change is None:
+        say("".join(term.safe(line) + "\n" for line in current.splitlines()))
+        return 0
+    text = _stdin_text() if found[change] == "-" else found[change]
+    if change == "--append":
+        if not text.strip():
+            raise UsageError("--append needs text", NOTES_USAGE)
+        text = current + ("\n" if current and not current.endswith("\n") else "") + text
+    if len(text.encode()) > HOST_NOTES_MAX:    # the server's limit and wording, checked before sending
+        raise Fail(2, "host notes are at most %d bytes" % HOST_NOTES_MAX)
+    answer = client.post_json("/api/notes/" + quote(host, safe=""), {"text": text})
+    if "--json" in found:
+        say(json.dumps(answer) + "\n")
+    else:
+        say(term.safe("%s: notes saved (%d bytes)" % (host, len(text.encode()))) + "\n")
+    return 0
+
+
 # -- entry ------------------------------------------------------------------------------------------
 
 def take_globals(argv):
@@ -640,7 +982,8 @@ def take_globals(argv):
 
 
 COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "run": "run",
-            "history": "history", "hist": "history"}
+            "history": "history", "hist": "history", "cases": "cases", "case": "cases", "tell": "tell",
+            "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected"}
 
 
 def main(argv, prog="hk"):
@@ -663,7 +1006,8 @@ def main(argv, prog="hk"):
             return cmd_dashboard(client, parse_dashboard(argv[1:], prog, "hk dashboard"), "hk dashboard")
         if command is None:    # no command: the dashboard, with whatever options and host were typed
             return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
-        return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history}[command](client, argv[1:])
+        return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
+                "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

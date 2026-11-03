@@ -1,7 +1,12 @@
 """Helper shipped with every housekeepd tool (Python 3.9; standard library only).
 
-A tool builds a Report and prints it: markdown, then one status block, one metrics block and one action
+A tool builds a Report and prints it: markdown, then the status blocks, one metrics block and one action
 block per action. Put untrusted text (journal lines, process names) in log(), never in md().
+
+Status blocks: a plain `status` block for card findings, then one block per distinct (kind, hold, known) given to
+status(), its fence info carrying them: ```status security known=warn, ```status hog hold=1800s. kind says what the
+finding is (security, hog or detector), apart from how bad it is; hold is how long the condition must last before it
+counts; known is how a known (baseline) item shows (a level, or hide). Command lines go through mask_cmdline().
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
 timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
@@ -15,10 +20,13 @@ text and table cells: a value at its own finding's level, never above (no findin
 through cell() first (cell() breaks up "{{" and "}}", so a process name can never open a span): color("warn",
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
 color() prints exactly what it printed before."""
+import base64
+import http.client
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -27,6 +35,50 @@ INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see 
 
 _LEVELS = {"ok": "ok", "good": "ok", "note": "note", "info": "note", "warn": "warn", "warning": "warn",
            "fail": "fail", "error": "fail", "crit": "fail", "critical": "fail", "bad": "fail"}
+
+
+_KINDS = {"security": "security", "sec": "security", "hog": "hog", "detector": "detector"}
+_HIDE = ("hide", "none", "off")
+_UNITS = {}
+for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),
+                      (("h", "hr", "hrs", "hour", "hours"), 3600), (("d", "day", "days"), 86400),
+                      (("w", "wk", "wks", "week", "weeks"), 7 * 86400)):
+    _UNITS.update(dict.fromkeys(_names, _secs))
+_DURATION = re.compile(r"\s*(\d+(?:\.\d+)?)\s*([a-z]*)\s*")
+
+
+def seconds(value):
+    """A hold or a time span as seconds: a number, or a duration text as tool.toml reads it ('30m', '1h30m', '90')."""
+    if isinstance(value, bool):
+        raise ValueError("not a duration: %r" % (value,))
+    if isinstance(value, (int, float)):
+        if not value >= 0 or value == float("inf"):
+            raise ValueError("not a duration: %r" % (value,))
+        return float(value)
+    t = str(value).strip().lower()
+    total, pos = 0.0, 0
+    while pos < len(t):
+        m = _DURATION.match(t, pos)
+        if not m or m.end() == pos or (m.group(2) == "" and not (pos == 0 and m.end() == len(t))):
+            break
+        if m.group(2) and m.group(2) not in _UNITS:
+            break
+        total += float(m.group(1)) * _UNITS.get(m.group(2), 1)
+        pos = m.end()
+    if not t or pos != len(t):
+        raise ValueError("not a duration: %r (use 1800, 30m, 1h30m)" % (value,))
+    return total
+
+
+def _status_info(kind, hold, known):
+    words = ["status"]
+    if kind:
+        words.append(kind)
+    if hold is not None:
+        words.append("hold=%ss" % (int(hold) if hold == int(hold) else repr(hold)))
+    if known:
+        words.append("known=" + known)
+    return " ".join(words)
 
 
 _SPAN = re.compile(r"\{\{([ \tA-Za-z]+):([^\n\r]+?)\}\}")    # a colour span (hkcore/blocks.py SPAN)
@@ -91,20 +143,32 @@ def _one_line(text):
 class Report:
     def __init__(self):
         self._parts = []      # md / log / chart text, in the order added
-        self._findings = []
+        self._findings = {}    # (kind, hold, known) -> status lines, in first-use order
         self._metrics = []
         self._actions = []
 
     def md(self, text):
         self._parts.append(str(text).rstrip("\n"))
 
-    def status(self, level, text, key=None):
+    def status(self, level, text, key=None, kind=None, hold=None, known=None):
+        """A finding. kind: security (or sec), hog or detector; none for a card finding. hold: seconds or a
+        duration text ('30m'). known: a level or hide, for a baseline item already known."""
         lv = _LEVELS.get(str(level).strip().lower())
         if lv is None:
             raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
+        kd = _KINDS.get(str(kind).strip().lower()) if kind else ""
+        if kd is None:
+            raise ValueError("unknown kind %r (use security, hog or detector)" % (kind,))
+        kn = None
+        if known is not None:
+            w = str(known).strip().lower()
+            kn = "hide" if w in _HIDE else _LEVELS.get(w)
+            if kn is None:
+                raise ValueError("unknown known %r (use a level or hide)" % (known,))
+        hd = seconds(hold) if hold is not None else None
         k = _one_line(key).replace("]", ")") if key else ""
         t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
-        self._findings.append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
+        self._findings.setdefault((kd, hd, kn), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):
         n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name).strip())[:64]
@@ -122,6 +186,14 @@ class Report:
         info = "log" + (" " + _one_line(title).replace("`", "'") if title else "")
         self._parts.append("%s%s\n%s\n%s" % (fence, info, body, fence))
 
+    def image(self, data, name, alt=""):
+        """An image for the card: a ```image <name> <alt> block, the bytes as base64 in 76-character lines."""
+        n = "_".join(str(name).replace("`", "'").split()) or "image"
+        a = _one_line(alt).replace("`", "'")
+        b = base64.b64encode(bytes(data)).decode("ascii")
+        body = "\n".join(b[i:i + 76] for i in range(0, len(b), 76))
+        self._parts.append("```image %s%s\n%s\n```" % (n, " " + a if a else "", body))
+
     def chart(self, spec):
         self._parts.append("```chart\n%s\n```" % json.dumps(spec))
 
@@ -135,27 +207,29 @@ class Report:
         """Print what was added since the last emit (a tool may emit progress, then more)."""
         out = out or sys.stdout
         blocks = list(self._parts)
-        if self._findings:
-            blocks.append("```status\n%s\n```" % "\n".join(self._findings))
+        plain = ("", None, None)
+        for attrs in sorted(self._findings, key=lambda a: a != plain):    # stable: the plain block, then first use
+            blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(self._findings[attrs])))
         if self._metrics:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
             blocks.append("```action\n%s\n```" % a)
-        self._parts, self._findings, self._metrics, self._actions = [], [], [], []
+        self._parts, self._findings, self._metrics, self._actions = [], {}, [], []
         if blocks:
             out.write("\n\n".join(blocks) + "\n")
             out.flush()
 
 
-def run_cmd(argv, timeout=10):
+def run_cmd(argv, timeout=10, errors="replace"):
     """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout; never raises.
+    errors: how bytes that are not UTF-8 are decoded ("surrogateescape" keeps them apart, for file names).
     On timeout the child and the descendants still linked to it are killed; one that detached (its parent
     exited first) is not found here, and the runner's kill of the tool's process group after the run sweeps
     it up. The child stays in the tool's own process group so that kill reaches it. Returns within about
     4 s of the timeout even if a detached process holds the pipes (the output read so far is returned)."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, errors="replace")
+                                text=True, errors=errors)
     except FileNotFoundError:
         return 127, "", "%s: not found" % argv[0]
     except (OSError, ValueError) as e:
@@ -174,7 +248,7 @@ def run_cmd(argv, timeout=10):
     try:
         out, err = proc.communicate(timeout=2)
     except subprocess.TimeoutExpired as e:    # something that escaped still holds the pipes
-        out, err = _decode(e.output), _decode(e.stderr)
+        out, err = _decode(e.output, errors), _decode(e.stderr, errors)
         for pipe in (proc.stdout, proc.stderr):
             try:
                 pipe.close()
@@ -183,9 +257,9 @@ def run_cmd(argv, timeout=10):
     return 124, out or "", err or ""
 
 
-def _decode(data):
+def _decode(data, errors="replace"):
     if isinstance(data, bytes):
-        return data.decode("utf-8", "replace")
+        return data.decode("utf-8", errors)
     return data or ""
 
 
@@ -241,6 +315,200 @@ def cell(text, limit=60):
     if len(s) > limit:
         s = s[:max(0, limit - 1)] + "…"
     return s.replace("|", "\\|")
+
+
+_SECRET_NAME = re.compile(r"pass|pwd|secret|token|key|auth", re.I)
+_ASSIGN = re.compile(r"^([A-Za-z_][\w.-]*)=")
+_AUTH_HEADER = re.compile(r"authorization:(.*)$", re.I)    # searched: -HAuthorization:, Proxy-Authorization:
+_SCHEMES = ("bearer", "basic", "digest", "token", "negotiate", "ntlm")
+_USER_FLAGS = ("-u", "--user")    # curl -u user:password
+_URL_PASSWORD = re.compile(r"\b([a-z][a-z0-9+.-]*://[^/\s:@]*):[^/\s]*@", re.I)    # up to the last @: p@ss
+
+
+def _unquote(word):
+    """(leading quotes, the word without them, trailing quotes): the rules match the middle, the quotes are kept."""
+    core = word.strip("'\"")
+    lead = word[:len(word) - len(word.lstrip("'\""))]
+    return lead, core, word[len(lead) + len(core):]
+
+
+def _stars(value):
+    """The value written ***, its quotes kept."""
+    lead, _, trail = _unquote(value)
+    return lead + "***" + trail
+
+
+def _mask_value(value):
+    """A flag's or NAME='s value with a NAME=secret inside it masked (--env=API_KEY=***), else as it is."""
+    lead, core, trail = _unquote(value)
+    m = _ASSIGN.match(core)
+    if not (m and _SECRET_NAME.search(m.group(1))):
+        return value
+    return lead + m.group(0) + _stars(core[m.end():]) + trail
+
+
+def _mask_user(value):
+    """user:password as user:***; a bare user name stays."""
+    lead, core, trail = _unquote(value)
+    user, sep, _ = core.partition(":")
+    return lead + user + ":***" + trail if sep else value
+
+
+def _pending_value(value, pending):
+    """A pending value masked, its leading scheme word kept: (text, what is still pending after it)."""
+    words = value.split()
+    if not words:
+        return value, pending
+    if pending == "user":
+        return _mask_user(value.strip()), None
+    if _unquote(words[0])[1].lower() in _SCHEMES:    # Bearer T: the token is what follows
+        return (words[0], "mask") if len(words) == 1 else (words[0] + " " + _stars(" ".join(words[1:])), None)
+    return _stars(value.strip()), None
+
+
+def _starts_flag(text):
+    return _unquote(text.lstrip())[1].startswith("-")
+
+
+def _mask_word(raw, pending):
+    """One word outside a pending value: (masked word, what the next word is)."""
+    lead, word, trail = _unquote(raw)
+    if not word:    # only quotes
+        return raw, pending
+    pending = None
+    a = _AUTH_HEADER.search(word)
+    if a:    # Authorization: (its value follows), or glued as Authorization:Bearer or Authorization:tok
+        if a.group(1).lower() in _SCHEMES:
+            pending = "mask"
+        elif a.group(1):
+            word = word[:a.start(1)] + "***"
+        else:
+            pending = "auth"
+    elif word.lower() in ("bearer", "basic"):
+        pending = "mask"
+    elif word.startswith("-"):
+        name, sep, value = word.partition("=")
+        if _SECRET_NAME.search(name):
+            if value:
+                word = name + "=" + _stars(value)
+            else:
+                pending = "mask"
+        elif name in _USER_FLAGS:
+            if sep:
+                word = name + "=" + _mask_user(value)
+            else:
+                pending = "user"
+        elif sep:
+            word = name + "=" + _mask_value(value)
+    else:
+        word = _mask_value(word)
+    return lead + _URL_PASSWORD.sub(lambda u: u.group(1) + ":***@", word) + trail, pending
+
+
+def mask_cmdline(argv, limit=120):
+    """A command line as one cell, with secret values written ***. Quotes at a word's ends are kept but do not
+    hide it from the rules:
+    - a flag (-x, --x, -Dx) or a NAME= word whose name holds pass, pwd, secret, token, key or auth, in any case,
+      has its value masked: --x=*** or NAME=***, or the next argument for --x v (all of it: --password "two words"
+      gives --password ***, and --password="two words" gives --password=***). Another flag's attached value gets the NAME= rule too (--env=API_KEY=***);
+    - -u and --user keep the user and mask the password: -u admin:***;
+    - the value after Bearer or Basic, and after Authorization: or Proxy-Authorization: (a scheme word there
+      stays: Authorization: Bearer ***);
+    - the password in scheme://user:pass@ (user:***@).
+    A following argument that starts with "-" is never masked (it is the next flag). An argument that is not a
+    pending value is split on whitespace, so a script given to sh -c is masked word by word. Then cut at `limit`
+    as cell() does."""
+    out = []
+    pending = None    # what comes next: "mask", "auth" (an Authorization value) or "user" (-u's value)
+    for arg in (str(a) for a in argv):
+        if pending and arg.strip() and not _starts_flag(arg):
+            text, pending = _pending_value(arg, pending)
+            out.append(text)
+            continue
+        lead, core, trail = _unquote(arg.strip())
+        name, sep, value = core.partition("=")
+        if (len(value.split()) > 1 and name.startswith("-") and not re.search(r"\s", name)
+                and _SECRET_NAME.search(name)):
+            text, pending = _pending_value(value, "mask")    # --password=two words: all of the value
+            out.append(lead + name + "=" + text + trail)
+            continue
+        for raw in arg.split():
+            if pending and not _starts_flag(raw):
+                text, pending = _pending_value(raw, pending)
+            else:
+                text, pending = _mask_word(raw, pending)
+            out.append(text)
+    return cell(" ".join(out), limit)
+
+
+UNIT_NAME = re.compile(r"[A-Za-z0-9@._:\-]{1,256}")
+
+
+def unit_name(text):
+    """A systemd unit name from untrusted text (trimmed), or None when it is not acceptable: only letters, digits and
+    @ . _ : -, at most 256 characters, never a leading dash, so a command never reads it as an option."""
+    unit = str(text).strip()
+    if unit.startswith("-") or not UNIT_NAME.fullmatch(unit):
+        return None
+    return unit
+
+
+def read_cmdline(pid, root="/"):
+    """The process's argv from <root>/proc/<pid>/cmdline (its first 64 KiB), or None (gone, a kernel thread, not
+    readable)."""
+    try:
+        with open(os.path.join(str(root), "proc", str(int(pid)), "cmdline"), "rb") as f:
+            data = f.read(65536)
+    except (OSError, ValueError):
+        return None
+    argv = [a.decode("utf-8", "replace") for a in data.split(b"\0") if a]
+    return argv or None
+
+
+DEFAULT_SOCKET = "/run/housekeepd/web.sock"    # as `hk` uses them
+DEFAULT_TOKEN = "/run/housekeepd/cli.token"
+
+
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        try:
+            s.connect(self.unix_path)
+        except OSError:
+            s.close()
+            raise
+        self.sock = s
+
+
+def api_get(path, timeout=10, environ=None):
+    """GET `path` (/api/history?metric=...) from the daemon's API: (HTTP status, the parsed JSON or None).
+    It goes over the unix socket HK_SOCKET with the bearer from HK_TOKEN_FILE (the runner sets both for local
+    tools; the defaults are hk's paths). (0, None) when there is no answer: no socket, no token, refused, timed
+    out. A body that is not JSON gives (status, None). Never raises."""
+    environ = os.environ if environ is None else environ
+    sock = environ.get("HK_SOCKET") or DEFAULT_SOCKET
+    token_file = environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
+    try:
+        with open(token_file, encoding="utf-8") as f:
+            token = f.read().strip()
+        conn = _UnixConnection(sock, timeout)
+        try:
+            conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+            r = conn.getresponse()
+            status, body = r.status, r.read()
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        return 0, None
+    try:
+        return status, json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return status, None
 
 
 def fmt_bytes(n):

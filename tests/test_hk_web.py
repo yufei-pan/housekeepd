@@ -1,6 +1,7 @@
 """hkcore.web: the HTTP API on a temp unix socket and a loopback listener, with a FakeEngine (no tools run)."""
 import datetime
 import http.client
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -200,12 +201,11 @@ def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):
     assert json.loads(event["payload"])["extra"] == {"k�": ["�"]}
 
 
-def test_an_event_whose_push_cannot_be_queued_is_500(real_srv, capfd):    # I7: firewatcher then pushes it itself
-    class Broken:
-        def queue(self, *args):
-            raise RuntimeError("queue down")
+def test_an_event_whose_case_cannot_be_opened_is_500(real_srv, capfd):    # I7: firewatcher then pushes it itself
+    def broken(*args, **kwargs):
+        raise RuntimeError("queue down")
 
-    real_srv.engine.notifier = Broken()
+    real_srv.engine.cases.open_for_event = broken
     code, _, answer = unix_request(real_srv.sock, "POST", "/api/events", body={"title": "coturn crashed"}, headers=VPS)
     assert (code, answer) == (500, b'{"error": "internal error"}')
     assert [e["title"] for e in real_srv.store.events(0)] == ["coturn crashed"]    # kept, as a note
@@ -273,6 +273,91 @@ def test_run_errors_map_to_status_codes(srv):
     assert status_of(srv, "GET", "/api/run", headers=user(srv)) == 405
 
 
+NTFY_LIKE = {**PHONE, "Content-Type": "application/json"}    # the ntfy app's HTTP action: no Origin, no Sec-Fetch-Site
+POWEROFF = {"tool": "unit-restart", "host": "hub", "args": {"unit": "poweroff.target"}, "confirm": True}
+
+
+def page_run(srv, body, headers=NTFY_LIKE):
+    return unix_request(srv.sock, "POST", "/api/run", json.dumps(body).encode(), headers)
+
+
+def run_calls(srv):
+    return [c for c in srv.engine.calls if c[0] == "run_now"]
+
+
+def test_fake_ntfy_post_to_api_run_without_code_is_refused(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    status, _, body = page_run(srv, POWEROFF)
+    assert status == 403 and b"run code" in body
+    assert json.loads(body) == {"error": "this run changes something and needs the page's run code: reload the page"}
+    assert not run_calls(srv)
+
+
+def test_run_code_is_checked_before_confirm(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    status, _, body = page_run(srv, {**POWEROFF, "confirm": False})
+    assert status == 403 and b"run code" in body and not run_calls(srv)
+
+
+def test_changes_run_from_the_page_with_the_status_run_code_runs(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    code = json.loads(unix_request(srv.sock, "GET", "/api/status", None, PHONE)[2])["run_code"]
+    assert isinstance(code, str) and len(code) >= 24
+    status, _, body = page_run(srv, {**POWEROFF, "code": code})
+    assert status == 200 and json.loads(body.splitlines()[0]) == {"out": "x\n"}
+    assert len(run_calls(srv)) == 1
+
+
+def test_wrong_run_code_is_refused(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    for bad in ("x", "", 5, None, [srv.servers[0].run_code], srv.servers[0].run_code + "x"):
+        status, _, body = page_run(srv, {**POWEROFF, "code": bad})
+        assert status == 403 and b"run code" in body, bad
+    assert not run_calls(srv)
+
+
+def test_run_code_is_only_given_to_the_page(srv):
+    cli = json.loads(unix_request(srv.sock, "GET", "/api/status", None, user(srv))[2])
+    assert "run_code" not in cli    # hk status --json prints it raw: it would land in agents' transcripts
+    page = json.loads(unix_request(srv.sock, "GET", "/api/status", None, PHONE)[2])
+    assert page["run_code"] == srv.servers[0].run_code
+    both = json.loads(unix_request(srv.sock, "GET", "/api/status", None, {**PHONE, **user(srv)})[2])
+    assert both["run_code"] == srv.servers[0].run_code    # a page identity counts as the page
+    assert "run_code" not in srv.engine.status_result
+
+
+def test_cli_token_runs_changes_without_a_code(srv):
+    srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
+    status, _, _ = page_run(srv, POWEROFF, {**user(srv), **JSON})
+    assert status == 200 and len(run_calls(srv)) == 1
+
+
+def test_read_only_run_from_the_page_needs_no_code(srv):
+    srv.engine.runs["power"] = FakeRun(changes=False, lines=["ok\n"])
+    status, _, _ = page_run(srv, {"tool": "power"})
+    assert status == 200 and len(run_calls(srv)) == 1
+
+
+def test_unknown_tool_from_the_page_is_still_404(srv):
+    status, _, body = page_run(srv, {"tool": "nope"})
+    assert status == 404 and b"unknown tool" in body
+
+
+def test_run_code_differs_per_server_start():
+    codes = []
+    for _ in range(2):
+        base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+        try:
+            ns, stop = serve(FakeEngine(), base)
+            try:
+                codes.append(json.loads(unix_request(ns.sock, "GET", "/api/status", None, PHONE)[2])["run_code"])
+            finally:
+                stop()
+        finally:
+            shutil.rmtree(base, ignore_errors=True)
+    assert codes[0] != codes[1] and all(codes)
+
+
 def test_history_query(srv):
     e = srv.engine
     e.metric_hosts_result = {"power.batt_v": ["hub"], "disk.used_pct": ["hub", "vps"]}
@@ -300,6 +385,25 @@ def test_history_query(srv):
     assert get("metric=power.batt_v&from=yesterday")[0] == 400
     assert get("metric=disk.used_pct&host=vps&from=1793520000&to=1793523600")[0] == 200
     assert e.calls[-1][3:] == (1793520000.0, 1793523600.0)
+
+
+def test_api_metrics_needs_host_and_prefix(srv):
+    from hkcore.config import Host
+    e = srv.engine
+    e.hosts = [Host("hub", True, "hub", [], False, []), Host("vps", False, "vps", [], False, [])]
+    e.metric_names_result = {"vps": ["host.disk_pct.root", "host.disk_pct.srv", "host.cpu_pct"]}
+    get = lambda q: unix_request(srv.sock, "GET", "/api/metrics?" + q, headers=user(srv))
+    code, _, body = get("host=VPS&prefix=host.disk_pct.")
+    assert code == 200 and json.loads(body) == {"host": "vps", "metrics": ["host.disk_pct.root", "host.disk_pct.srv"]}
+    assert e.calls[-1] == ("metric_names", "vps", "host.disk_pct.")
+    code, _, body = get("prefix=host.")
+    assert code == 400 and json.loads(body)["error"] == "host: required"
+    code, _, body = get("host=vps&prefix=")
+    assert code == 400 and json.loads(body)["error"] == "prefix: required"
+    assert get("")[0] == 400
+    assert json.loads(get("host=nohost&prefix=host.")[2]) == {"host": "nohost", "metrics": []}
+    assert unix_request(srv.sock, "POST", "/api/metrics?host=vps&prefix=h", headers={**user(srv), **JSON}, body=b"{}")[0] == 405
+    assert status_of(srv, "GET", "/api/metrics?host=vps&prefix=h") in (401, 403)
 
 
 def test_static_files_and_traversal(srv):
@@ -755,3 +859,226 @@ def test_any_byte_after_a_content_length_is_never_a_500(srv, capfd):
         got, _ = raw_exchange(srv.sock, request)
         assert got.startswith(b"HTTP/1.1 ") and not got.startswith(b"HTTP/1.1 500"), (b, got[:40])
     assert "Traceback" not in capfd.readouterr().err
+
+
+# -- Task 11: the case API, one-tap fixes, host notes and Expected by item ------------------------------------
+
+@pytest.fixture
+def tool_srv(tmp_path):
+    """A real Engine with test_hk_engine's tools and FakeRunner, on today's clock, behind make_servers."""
+    from test_hk_engine import make_engine
+    engine = make_engine(tmp_path)
+    engine.clock.t = time.time()
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        ns, stop = serve(engine, base)
+        ns.store = engine.store
+        try:
+            yield ns
+        finally:
+            stop()
+    finally:
+        engine.close()
+        engine.store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def post(srv, path, body=None, headers=NTFY_LIKE, code=True):
+    """A page POST; `code` adds the page's run code (what app.js sends), as /api/run needs it."""
+    body = dict({} if body is None else body)
+    if code:
+        body["code"] = srv.servers[0].run_code
+    status, _, answer = unix_request(srv.sock, "POST", path, json.dumps(body).encode(), headers)
+    return status, json.loads(answer)
+
+
+def get(srv, path, headers=PHONE):
+    status, _, answer = unix_request(srv.sock, "GET", path, None, headers)
+    return status, json.loads(answer)
+
+
+def test_case_routes_need_the_user(srv):
+    stranger = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.77"}
+    for headers in ({}, stranger, {"Authorization": "Bearer wrong"}):
+        for path in ("/api/cases", "/api/cases/1", "/api/notes"):
+            assert status_of(srv, "GET", path, headers) == 403, (path, headers)
+        for path in ("/api/fix/abc", "/api/cases/1/dismiss", "/api/cases/1/noise", "/api/notes/vps", "/api/expected"):
+            assert status_of(srv, "POST", path, {**headers, **JSON}, b"{}") == 403, (path, headers)
+    assert not [c for c in srv.engine.calls if c[0] != "status"]
+
+
+def make_fix_case(srv):
+    from hkcore.triage import Verdict
+    from test_hk_engine import FRPS, fail_twice
+    fail_twice(srv.engine, "vps", FRPS, then_wait=False)
+    [case] = [c for c in srv.store.cases(limit=10) if c["kind"] == "rule"]
+    srv.engine.cases.verdict(case["id"], Verdict(["frps is stuck"], fix={"tool": "unit-restart", "host": "vps",
+                                                                         "args": {"unit": "frps.service"}}),
+                             None, srv.engine.clock.t)
+    return case["id"]
+
+
+def test_fix_code_runs_once_second_tap_and_fake_message_fail(tool_srv):
+    cid = make_fix_case(tool_srv)
+    [button] = tool_srv.engine.notifier.extras[0]["actions"]
+    path = "/" + button["url"].split("/", 3)[3]    # https://page/api/fix/<code>: what the ntfy app POSTs
+    assert path.startswith("/api/fix/")
+    assert post(tool_srv, path, code=False) == (202, {"case": cid})
+    from test_hk_engine import wait_for
+    assert wait_for(lambda: any(ln["text"].endswith("worked") for ln in tool_srv.store.lines(cid)))
+    assert post(tool_srv, path, code=False) == (410, {"error": "this fix was already used or has expired"})
+    assert post(tool_srv, "/api/fix/forged", code=False)[0] == 404
+    assert post(tool_srv, "/api/run", POWEROFF, code=False)[0] == 403    # a fake button straight to /api/run: no run code
+    assert len([c for c in tool_srv.engine.runner.calls if c[0] == "unit-restart"]) == 1
+    assert [c[0] for c in tool_srv.engine.notifier.calls] == ["fail", "fixresult"]
+
+
+def test_case_api_lists_and_shows_cases(tool_srv):
+    cid = make_fix_case(tool_srv)
+    status, body = get(tool_srv, "/api/cases?open=1")
+    assert status == 200 and [(c["id"], c["why"]) for c in body["cases"]] == [(cid, "frps is stuck")]
+    assert get(tool_srv, "/api/cases?open=yes&since=%f" % (time.time() + 3600))[1] == {"cases": []}
+    assert get(tool_srv, "/api/cases?open=maybe")[0] == 400
+    status, case = get(tool_srv, "/api/cases/%d" % cid)
+    code = tool_srv.store.case_fix_code(cid, time.time())["code"]
+    assert status == 200 and case["fix"] == {"label": "Run: unit-restart frps.service", "code": code, "tool": "unit-restart",
+                                     "host": "vps", "args": {"unit": "frps.service"}}
+    assert case["verdict"]["why"] == ["frps is stuck"] and case["evidence"].startswith("fail vps")
+    assert [ln["kind"] for ln in case["lines"]][:2] == ["opened", "verdict"]
+    cli = get(tool_srv, "/api/cases/%d" % cid, user(tool_srv))[1]
+    assert "code" not in cli["fix"] and cli["fix"]["label"] == "Run: unit-restart frps.service"    # hk prints it raw
+    assert get(tool_srv, "/api/cases/999")[0] == 404
+
+
+def test_case_taps_via_api(tool_srv):
+    eid = tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, time.time())
+    [case] = [c for c in tool_srv.store.cases(limit=10) if c["event_id"] == eid]
+    status, body = post(tool_srv, "/api/cases/%d/should%%20have%%20pushed" % case["id"])
+    assert status == 200 and body["note"].startswith('should have pushed: "coturn crashed" (')
+    assert get(tool_srv, "/api/notes")[1]["notes"]["vps"] == body["note"]
+    assert post(tool_srv, "/api/cases/%d/Dismiss" % case["id"]) == (200, {"ok": True})
+    assert tool_srv.store.case(case["id"])["close_reason"] == "dismissed"
+    assert post(tool_srv, "/api/cases/%d/loud" % case["id"])[0] == 400
+    assert post(tool_srv, "/api/cases/999/dismiss")[0] == 404
+    rule = make_fix_case(tool_srv)
+    for verb in ("dismiss", "noise", "expected"):
+        status, body = post(tool_srv, "/api/cases/%d/%s" % (rule, verb))
+        assert status == 400 and body["error"], verb
+    assert tool_srv.store.case(rule)["closed"] is None
+
+
+def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
+    from test_hk_engine import COCKPIT, NC, SEC, feed_kind, wait
+    e = tool_srv.engine
+    feed_kind(e, "security", "hub", SEC, [COCKPIT])
+    feed_kind(e, "security", "hub", SEC, [COCKPIT, NC])
+    feed_kind(e, "security", "hub", SEC, [COCKPIT, NC])
+    wait(e)
+    [case] = [c for c in tool_srv.store.cases(limit=10) if c["kind"] == "security"]
+    assert post(tool_srv, "/api/cases/%d/expected" % case["id"]) == (200, {"ok": True})
+    c = tool_srv.store.case(case["id"])
+    assert c["close_reason"] == "expected" and [x[0] for x in e.notifier.calls] == ["security"]    # no Resolved
+    # a known item has no case: Expected by item, then Undo
+    item = {"host": "HUB", "tool": "security", "key": "listen:tcp/9090"}
+    assert post(tool_srv, "/api/expected", item) == (200, {"ok": True, "changed": True})
+    expected = get(tool_srv, "/api/notes")[1]["expected"]["hub"]
+    assert sorted(i["key"] for i in expected) == ["listen:tcp/4444", "listen:tcp/9090"]
+    assert post(tool_srv, "/api/expected", {**item, "expected": False}) == (200, {"ok": True, "changed": True})
+    assert post(tool_srv, "/api/expected", {**item, "expected": "no"}) == (200, {"ok": True, "changed": False})
+    assert post(tool_srv, "/api/expected", {**item, "key": "listen:tcp/1"})[0] == 404
+    assert post(tool_srv, "/api/expected", {"host": "hub"})[0] == 400
+
+
+def test_notes_round_trip_and_size_limit(tool_srv):
+    assert post(tool_srv, "/api/notes/VPS", {"text": "the 04:00 restarts are updates"}) == (200, {"ok": True})
+    notes = get(tool_srv, "/api/notes")[1]["notes"]
+    assert notes["vps"] == "the 04:00 restarts are updates" and notes["hub"] == ""
+    status, body = post(tool_srv, "/api/notes/vps", {"text": "é" * 4097})
+    assert status == 413 and "8192" in body["error"]
+    assert post(tool_srv, "/api/notes/vps", {"text": "x" * 8192})[0] == 200
+    assert post(tool_srv, "/api/notes/nope", {"text": "x"})[0] == 404
+    assert post(tool_srv, "/api/notes/vps", {"text": 5})[0] == 400
+    assert status_of(tool_srv, "GET", "/api/notes/vps", PHONE) == 405
+
+
+def test_page_posts_that_change_state_need_the_run_code(tool_srv):    # fix round 1, F1
+    from test_hk_engine import COCKPIT, SEC, feed_kind
+    feed_kind(tool_srv.engine, "security", "hub", SEC, [COCKPIT])    # the baseline: Cockpit known
+    eid = tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, time.time())
+    [case] = [c for c in tool_srv.store.cases(limit=10) if c["event_id"] == eid]
+    item = {"host": "hub", "tool": "security", "key": "listen:tcp/9090"}
+    routes = [("/api/cases/%d/noise" % case["id"], {}), ("/api/notes/vps", {"text": "x"}),
+              ("/api/expected", item), ("/api/cases/%d/dismiss" % case["id"], {})]
+    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    for path, body in routes:
+        assert post(tool_srv, path, body, code=False) == (403, refused), path
+        assert post(tool_srv, path, {**body, "code": "wrong"}, code=False) == (403, refused), path
+    assert tool_srv.store.host_note("vps") == "" and tool_srv.store.case(case["id"])["closed"] is None
+    assert tool_srv.store.item("security", "hub", "listen:tcp/9090")["state"] == "known"
+    for path, body in routes:
+        assert post(tool_srv, path, body)[0] == 200, path
+    assert tool_srv.store.case(case["id"])["close_reason"] == "dismissed"
+    assert tool_srv.store.item("security", "hub", "listen:tcp/9090")["state"] == "expected"
+    cli = {**user(tool_srv), **JSON}
+    for path, body in routes[1:3]:
+        assert post(tool_srv, path, body, headers=cli, code=False)[0] == 200, path
+    assert status_of(tool_srv, "POST", "/api/notes/vps", cli, b"") == 400    # no text
+    assert status_of(tool_srv, "POST", "/api/cases/%d/dismiss" % case["id"], cli, b"") == 200    # an empty body
+
+
+def test_a_huge_case_id_is_404_not_500(tool_srv, capfd):    # Step: int() refuses over 4300 digits
+    long = "9" * 4301
+    assert get(tool_srv, "/api/cases/" + long)[0] == 404
+    assert post(tool_srv, "/api/cases/%s/dismiss" % long)[0] == 404
+    assert get(tool_srv, "/api/cases/999999999999")[0] == 404
+    assert "Traceback" not in capfd.readouterr().err
+
+
+# -- Task 12: hk tell's endpoint ------------------------------------------------------------------------------
+
+def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
+    from hkcore.cases import CaseBook
+    store = Store(srv.base / "cases.sqlite")
+    try:
+        srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, llm_key="gk-test-key-1"),
+                                    load_hosts(HK / "hosts.toml"))
+        cli = {**user(srv), **JSON}
+        today = datetime.datetime.now(srv.config.zone).date()
+        status, body = post(srv, "/api/tell", {"text": "check the prune", "after": "2026-11-09", "from": "nightly-backup",
+                                               "host": "HUB"}, headers=cli, code=False)    # a CLI token needs no code
+        assert (status, body) == (201, {"case": body["case"], "when": "the daily look on or after 2026-11-09"})
+        case = store.case(body["case"])
+        assert (case["host"], case["sender"], case["after"], case["triage"]) == ("hub", "nightly-backup", "2026-11-09",
+                                                                                "waiting")
+        status, body = post(srv, "/api/tell", {"text": "smbd is down", "urgent": "Yes", "after": "tomorrow"},
+                            headers=cli, code=False)
+        assert (status, body) == (201, {"case": body["case"], "when": "now",
+                                        "note": "--after ignored for an urgent note"})
+        assert store.case(body["case"])["after"] is None
+        assert post(srv, "/api/tell", {"text": "odd key", "security": "on"}, headers=cli, code=False)[1]["when"] == "now"
+        assert post(srv, "/api/tell", {"text": "later", "after": "Today"}, headers=cli, code=False)[1]["when"] == \
+            "the daily look on or after %s" % today.isoformat()
+        assert post(srv, "/api/tell", {"text": "later", "after": " tomorrow "}, headers=cli, code=False)[1]["when"] == \
+            "the daily look on or after %s" % (today + datetime.timedelta(days=1)).isoformat()
+        assert post(srv, "/api/tell", {"text": "plain"}, headers=cli, code=False)[1]["when"] == \
+            "the daily look on or after %s" % today.isoformat()
+        status, body = post(srv, "/api/tell", {"text": "é" * 2049}, headers=cli, code=False)
+        assert (status, body) == (413, {"error": "a note is at most 4 KB (this one is 4098 bytes)"})
+        for bad, why in (({"text": " "}, "needs text"), ({}, "text: required"), ({"text": "x", "urgent": "maybe"}, "urgent"),
+                         ({"text": "x", "after": "soon"}, "after"), ({"text": "x", "host": "nowhere"}, "unknown host"),
+                         ({"text": "x", "from": 5}, "from")):
+            status, body = post(srv, "/api/tell", bad, headers=cli, code=False)
+            assert status == 400 and why in body["error"], bad
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))    # no llm key: llm off
+        assert post(srv, "/api/tell", {"text": "off", "urgent": True}, headers=cli, code=False)[1]["llm"] == "off"
+        srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, llm_key="gk-test-key-1"),
+                                    load_hosts(HK / "hosts.toml"))
+        # a page caller sends the run code (Task 11's rule); without it nothing is told
+        before = len(store.cases(limit=100))
+        refused = (403, {"error": "this run changes something and needs the page's run code: reload the page"})
+        assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON}, code=False) == refused
+        assert len(store.cases(limit=100)) == before
+        assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON})[0] == 201
+        assert status_of(srv, "GET", "/api/tell", PHONE) == 405
+    finally:
+        store.close()

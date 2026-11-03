@@ -6,3 +6,6 @@ every = "5m"
 timeout = "30s"
 host = "all"
 user = "root"
+
+[params]
+expected = { type = "text", default = "", description = "Keys housekeepd's Expected taps cover (the engine fills this on every run)" }

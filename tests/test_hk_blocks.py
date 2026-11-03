@@ -133,3 +133,47 @@ def test_strip_spans_is_the_plain_text_of_a_colour_span():
     assert strip_spans("{{warn:a}}}") == "a}"
     assert strip_spans("{{warning:a}} {{ error :b}} {{Info:c}} {{good:d}} {{DIM:e}} {{constructor:f}}") == \
         "a b c d e {{constructor:f}}"    # the status levels' synonyms and spacing, and dim
+
+
+def test_status_block_attributes():
+    p = parse("```status security known=warn\nwarn [listen:tcp/9090] x\n```\n```status hog hold=30m\nnote [cpu:cc1plus] y\n```\n```status\nfail [z] z\n```")
+    assert [(f.kind, f.hold, f.known) for f in p.findings] == [("security", None, "warn"), ("hog", 1800.0, "hide"), ("", None, "hide")]
+    assert p.bad_lines == []
+
+
+def test_status_attributes_are_tolerant():
+    p = parse("```STATUS  Sec   HOLD = 1h30m  Known=Warning\nwarn [a] a\n```\n```status detector known=None\nnote b\n```\n"
+              "```status hog hold=1800s known=off\nnote c\n```")
+    assert [(f.kind, f.hold, f.known) for f in p.findings] == [("security", 5400.0, "warn"), ("detector", None, "hide"),
+                                                               ("hog", 1800.0, "hide")]
+    assert p.bad_lines == []
+
+
+def test_unknown_attribute_is_ignored_and_reported():
+    p = parse("```status Security bogus hold=soon\nwarn [k] x\n```")
+    assert [(f.level, f.key, f.text, f.kind, f.hold, f.known) for f in p.findings] == [("warn", "k", "x", "security", None, "hide")]
+    assert len(p.bad_lines) == 2 and "bogus" in p.bad_lines[0] and "soon" in p.bad_lines[1]
+
+
+def test_two_kinds_first_wins_and_a_bad_known_keeps_the_last_good_one():
+    p = parse("```status hog security known=warn known=purple\nnote x\n```")
+    assert [(f.kind, f.known) for f in p.findings] == [("hog", "warn")]
+    assert len(p.bad_lines) == 2
+
+
+def test_phase1_status_blocks_parse_as_before():
+    text = "# Disks\n\n```status\nok all fine\nWARNING [disk:/] / at 91%\nerror [x] boom\n```\n```metrics\nused 3\n```\n"
+    p = parse(text)
+    assert p.findings == [Finding("ok", None, "all fine"), Finding("warn", "disk:/", "/ at 91%"), Finding("fail", "x", "boom")]
+    assert [(f.kind, f.hold, f.known) for f in p.findings] == [("", None, "hide")] * 3
+    assert p.bad_lines == []
+
+
+def test_kind_never_changes_a_findings_ident():
+    assert Finding("warn", "k", "x", kind="security").ident == Finding("warn", "k", "x").ident == "k"
+    assert Finding("note", None, " a  b ", kind="hog", hold=60.0).ident == "a b"
+
+
+def test_attributes_inside_a_log_fence_never_count():
+    p = parse("````log\n```status security\nwarn [k] x\n```\n````")
+    assert p.findings == [] and p.bad_lines == []

@@ -1,9 +1,11 @@
 """The history store: one SQLite file with metric history (raw samples, then 5-minute rollups), tool runs,
-the latest output per card, findings, events, the push queue and a small key-value meta table.
+the latest output per card, findings, events, the push queue, cases with their timelines, host notes, baseline
+items, one-tap fix codes and a small key-value meta table.
 
 One connection behind one lock; every public method takes the lock, so the engine and the notifier can
 share a Store between threads. The engine and the notifier own the rules (what a finding's level means,
-when a push is due); this module only keeps the rows."""
+when a push is due); this module only keeps the rows. A phase 1 database gains the newer columns in place
+when it is opened."""
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ ROLLUP_KEEP_S = 365 * 86400
 BUCKET_S = 300
 RUNS_KEEP_S = 7 * 86400
 KEEP_30D = 30 * 86400
+CASES_KEEP_S = 365 * 86400
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value REAL, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
@@ -24,15 +27,36 @@ CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, scheduled INTEGER, started REAL, ended REAL, exit INTEGER, timed_out INTEGER, unreachable INTEGER, wall_s REAL, cpu_s REAL, maxrss_kb INTEGER, reason TEXT);
 CREATE INDEX IF NOT EXISTS runs_by_time ON runs (started);
 CREATE TABLE IF NOT EXISTS latest (tool TEXT, host TEXT, run_id INTEGER, output TEXT, updated REAL, grey_since REAL, grey_reason TEXT, PRIMARY KEY (tool, host));
-CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER);
+CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER, kind TEXT DEFAULT '', hold REAL, case_id INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
-CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT);
+CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT);
+CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
+CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
+CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
+CREATE TABLE IF NOT EXISTS host_notes (host TEXT PRIMARY KEY, text TEXT, updated REAL);
+CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, changed REAL, PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL);
 """
+
+# Columns added after phase 1; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
+# ones a table lacks. A new column goes in both places: here and in the table's CREATE above.
+ADDED_COLUMNS = {
+    "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER")),
+    "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
+    "cases": (("card", "TEXT"), ("actions", "TEXT")),
+    "timeline": (("run_id", "INTEGER"),),
+    "items": (("changed", "REAL"),),
+}
 
 PUSH_FIELDS = frozenset(("kind", "title", "body", "priority", "status", "attempts", "next_try", "sent", "error"))
 FINDING_FIELDS = frozenset(("level", "text", "last_seen", "seen_streak", "missing_streak", "expires", "pushed"))
+CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id", "event_id", "evidence", "opened",
+                         "closed", "close_reason", "priority", "deadline", "triage", "tries", "verdict", "decided",
+                         "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
+                         "needs_claude", "card", "actions"))
 
 
 class Store:
@@ -44,10 +68,27 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
 
     def close(self):
         with self._lock:
             self._db.close()
+
+    def _migrate(self):
+        """Adds the ADDED_COLUMNS a table lacks, in one transaction. BEGIN IMMEDIATE makes a second process
+        opening the same file wait, then see the columns already there."""
+        db = self._db
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            for table, columns in ADDED_COLUMNS.items():
+                have = {row[1] for row in db.execute("PRAGMA table_info(%s)" % table)}
+                for name, decl in columns:
+                    if name not in have:
+                        db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, decl))
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
 
     # -- helpers (callers hold no lock) ---------------------------------------------------------
 
@@ -87,6 +128,22 @@ class Store:
                            "ORDER BY host", (metric, metric))
         return [r[0] for r in rows]
 
+    def metric_names(self, host: str, prefix: str) -> list:
+        """The metrics of `host` whose names start with `prefix`, taken literally (no wildcards), sorted."""
+        # a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and not
+        # substr (a full scan): text compares as UTF-8 bytes, which order like code points
+        where, args = "host=?", [host]
+        if prefix:
+            where += " AND metric >= ?"
+            args.append(prefix)
+            upper = _next_prefix(prefix)
+            if upper is not None:
+                where += " AND metric < ?"
+                args.append(upper)
+        rows = self._query("SELECT metric FROM samples WHERE %s UNION SELECT metric FROM rollup WHERE %s ORDER BY 1"
+                           % (where, where), (*args, *args))
+        return [r[0] for r in rows]
+
     def thin(self, now: float) -> None:
         """Fold raw samples older than RAW_KEEP_S into 5-minute buckets (whole buckets only) and drop what
         has outlived its keep time."""
@@ -109,6 +166,15 @@ class Store:
             db.execute("DELETE FROM findings WHERE closed IS NOT NULL AND closed < ?", (old,))
             db.execute("DELETE FROM events WHERE ts < ?", (old,))
             db.execute("DELETE FROM pushes WHERE created < ?", (old,))
+            db.execute("UPDATE timeline SET detail=NULL WHERE ts < ? AND detail IS NOT NULL", (old,))
+            gone = now - CASES_KEEP_S
+            # a case an open finding still points at stays (a dismissed or quiet case whose finding goes on);
+            # the IS NOT NULL matters: one NULL inside NOT IN makes it match nothing
+            old_cases = ("SELECT id FROM cases WHERE closed IS NOT NULL AND closed < ? AND id NOT IN "
+                         "(SELECT case_id FROM findings WHERE closed IS NULL AND case_id IS NOT NULL)")
+            db.execute("DELETE FROM timeline WHERE case_id IN (%s)" % old_cases, (gone,))
+            db.execute("DELETE FROM cases WHERE id IN (%s)" % old_cases, (gone,))
+            db.execute("DELETE FROM fix_codes WHERE expires < ?", (old,))
 
     # -- runs and latest output ----------------------------------------------------------------
 
@@ -154,27 +220,36 @@ class Store:
         return self._dicts("SELECT * FROM findings WHERE closed IS NULL ORDER BY id")
 
     def upsert_finding(self, tool: str, host: str, ident: str, *, key: str, level: str, text: str, now: float,
-                       seen_streak: int, missing_streak: int, expires) -> int:
+                       seen_streak: int, missing_streak: int, expires, kind: str = "", hold=None) -> int:
         """Opens the finding, or updates the open one with the same (tool, host, ident); returns its id.
         Every state field is required, so a caller cannot reset one by leaving it out. first_seen and the
-        pushed flag are set once and kept; update_finding changes single fields."""
+        pushed flag are set once and kept; kind and hold are stored on every sighting; update_finding changes
+        single fields."""
         with self._lock, self._db:
             row = self._db.execute("SELECT id FROM findings WHERE tool=? AND host=? AND ident=? AND closed IS NULL",
                                    (tool, host, ident)).fetchone()
             if row:
                 self._db.execute(
                     "UPDATE findings SET key=?, level=?, text=?, last_seen=?, seen_streak=?, missing_streak=?, "
-                    "expires=? WHERE id=?", (key, level, text, now, seen_streak, missing_streak, expires, row[0]))
+                    "expires=?, kind=?, hold=? WHERE id=?",
+                    (key, level, text, now, seen_streak, missing_streak, expires, kind, hold, row[0]))
                 return row[0]
             return self._db.execute(
                 "INSERT INTO findings (tool, host, ident, key, level, text, first_seen, last_seen, seen_streak, "
-                "missing_streak, expires) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (tool, host, ident, key, level, text, now, now, seen_streak, missing_streak, expires)).lastrowid
+                "missing_streak, expires, kind, hold) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (tool, host, ident, key, level, text, now, now, seen_streak, missing_streak, expires, kind,
+                 hold)).lastrowid
+
+    def finding(self, finding_id: int):
+        rows = self._dicts("SELECT * FROM findings WHERE id=?", (finding_id,))
+        return rows[0] if rows else None
+
+    def set_finding_case(self, finding_id: int, case_id) -> None:
+        """The case this finding opened (None clears it)."""
+        self._write("UPDATE findings SET case_id=? WHERE id=?", (case_id, finding_id))
 
     def update_finding(self, finding_id: int, **fields) -> None:
-        bad = set(fields) - FINDING_FIELDS
-        if bad:
-            raise ValueError("update_finding: unknown field(s) %s" % ", ".join(sorted(bad)))
+        _check_fields("update_finding", fields, FINDING_FIELDS)
         if fields:
             sets = ", ".join("%s=?" % name for name in fields)
             self._write("UPDATE findings SET %s WHERE id=?" % sets, (*fields.values(), finding_id))
@@ -202,14 +277,21 @@ class Store:
                            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                            (ts, client, source, host, title, body, int(bool(push)), payload))
 
+    def event(self, event_id: int):
+        rows = self._dicts("SELECT * FROM events WHERE id=?", (event_id,))
+        return rows[0] if rows else None
+
     def events(self, since: float) -> list:
         return self._dicts("SELECT * FROM events WHERE ts >= ? ORDER BY ts, id", (since,))
 
     # -- the push queue ----------------------------------------------------------------------------
 
-    def queue_push(self, kind, title, body, priority, now) -> int:
-        return self._write("INSERT INTO pushes (created, kind, title, body, priority, status, next_try) "
-                           "VALUES (?, ?, ?, ?, ?, 'queued', ?)", (now, kind, title, body, priority, now))
+    def queue_push(self, kind, title, body, priority, now, *, click=None, actions=None, security=False,
+                   case_id=None) -> int:
+        """`click` is the link the push opens; `actions` is ntfy's actions as JSON text (or None)."""
+        return self._write("INSERT INTO pushes (created, kind, title, body, priority, status, next_try, click, "
+                           "actions, security, case_id) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+                           (now, kind, title, body, priority, now, click, actions, int(bool(security)), case_id))
 
     def due_pushes(self, now: float) -> list:
         return self._dicts("SELECT * FROM pushes WHERE status='queued' AND next_try <= ? ORDER BY id", (now,))
@@ -225,9 +307,7 @@ class Store:
         return rows[0][0] if rows else None
 
     def update_push(self, push_id: int, **fields) -> None:
-        bad = set(fields) - PUSH_FIELDS
-        if bad:
-            raise ValueError("update_push: unknown field(s) %s" % ", ".join(sorted(bad)))
+        _check_fields("update_push", fields, PUSH_FIELDS)
         if not fields:
             return
         sets = ", ".join("%s=?" % name for name in fields)
@@ -255,6 +335,139 @@ class Store:
             sql += " AND kind NOT IN (%s)" % marks
         return self._query(sql, (ts, *exclude_kinds))[0][0]
 
+    # -- cases and their timelines ------------------------------------------------------------------
+
+    def add_case(self, **fields) -> int:
+        _check_fields("add_case", fields, CASE_FIELDS)
+        names = ", ".join(fields)
+        marks = ", ".join("?" * len(fields))
+        return self._write("INSERT INTO cases (%s) VALUES (%s)" % (names, marks), tuple(fields.values()))
+
+    def update_case(self, case_id: int, **fields) -> None:
+        _check_fields("update_case", fields, CASE_FIELDS)
+        if fields:
+            sets = ", ".join("%s=?" % name for name in fields)
+            self._write("UPDATE cases SET %s WHERE id=?" % sets, (*fields.values(), case_id))
+
+    def case(self, case_id: int):
+        rows = self._dicts("SELECT * FROM cases WHERE id=?", (case_id,))
+        return rows[0] if rows else None
+
+    def cases(self, open_only=False, since=None, limit=200) -> list:
+        """Newest first. `since` keeps open cases opened at or after it and closed cases closed at or after it."""
+        where, args = [], []
+        if open_only:
+            where.append("closed IS NULL")
+        if since is not None:
+            where.append("((closed IS NULL AND opened >= ?) OR closed >= ?)")
+            args += [since, since]
+        sql = "SELECT * FROM cases"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return self._dicts(sql + " ORDER BY opened DESC, id DESC LIMIT ?", (*args, limit))
+
+    def open_case_for(self, source: str, host: str, ident: str):
+        rows = self._dicts("SELECT * FROM cases WHERE source=? AND host=? AND ident=? AND closed IS NULL "
+                           "ORDER BY id DESC LIMIT 1", (source, host, ident))
+        return rows[0] if rows else None
+
+    def last_closed_case(self, host: str, kind: str, ident: str):
+        rows = self._dicts("SELECT * FROM cases WHERE host=? AND kind=? AND ident=? AND closed IS NOT NULL "
+                           "ORDER BY closed DESC, id DESC LIMIT 1", (host, kind, ident))
+        return rows[0] if rows else None
+
+    def triage_rows(self, states: tuple) -> list:
+        """Open cases whose triage is in `states`, in queue order: a case that has not pushed yet first (a burst of
+        pushed cases never holds a fresh one back; one in the digest still waits for a late verdict in its turn), then priority, then the oldest first."""
+        marks = ",".join("?" * len(states))
+        return self._dicts("SELECT * FROM cases WHERE closed IS NULL AND triage IN (%s) ORDER BY IFNULL(decided, '') = 'push', priority, id"
+                           % marks, tuple(states))
+
+    def add_line(self, case_id: int, ts: float, kind: str, text: str, detail=None, run_id=None) -> int:
+        """`run_id` names the run whose output `detail` is (its images are in out/<run_id>/)."""
+        return self._write("INSERT INTO timeline (case_id, ts, kind, text, detail, run_id) VALUES (?, ?, ?, ?, ?, ?)",
+                           (case_id, ts, kind, text, detail, run_id))
+
+    def lines(self, case_id: int) -> list:
+        return self._dicts("SELECT * FROM timeline WHERE case_id=? ORDER BY ts, id", (case_id,))
+
+    # -- host notes ------------------------------------------------------------------------------
+
+    def host_note(self, host: str) -> str:
+        rows = self._query("SELECT text FROM host_notes WHERE host=?", (host,))
+        return (rows[0][0] or "") if rows else ""
+
+    def set_host_note(self, host: str, text: str, now: float) -> None:
+        self._write("INSERT OR REPLACE INTO host_notes (host, text, updated) VALUES (?, ?, ?)", (host, text, now))
+
+    def all_host_notes(self) -> dict:
+        return {r[0]: r[1] or "" for r in self._query("SELECT host, text FROM host_notes ORDER BY host")}
+
+    # -- baseline items (state: known, seen or expected) -------------------------------------------
+
+    def item(self, tool: str, host: str, key: str):
+        rows = self._dicts("SELECT * FROM items WHERE tool=? AND host=? AND key=?", (tool, host, key))
+        return rows[0] if rows else None
+
+    def set_item(self, tool: str, host: str, key: str, state: str, text: str, now: float) -> None:
+        """Adds the item or changes its state and text; first_seen stays from the first time, `changed` is now."""
+        self._write("INSERT INTO items (tool, host, key, state, first_seen, text, changed) VALUES (?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT (tool, host, key) DO UPDATE SET state=excluded.state, text=excluded.text, "
+                    "changed=excluded.changed", (tool, host, key, state, now, text, now))
+
+    def delete_item(self, tool: str, host: str, key: str, state=None) -> bool:
+        """Deletes the item (only when it is in `state`, when given); True when it did."""
+        sql, args = "DELETE FROM items WHERE tool=? AND host=? AND key=?", [tool, host, key]
+        if state is not None:
+            sql += " AND state=?"
+            args.append(state)
+        with self._lock, self._db:
+            return self._db.execute(sql, args).rowcount > 0
+
+    def items(self, host=None, state=None) -> list:
+        where, args = [], []
+        if host is not None:
+            where.append("host=?")
+            args.append(host)
+        if state is not None:
+            where.append("state=?")
+            args.append(state)
+        sql = "SELECT * FROM items"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return self._dicts(sql + " ORDER BY tool, host, key", tuple(args))
+
+    # -- one-tap fix codes -----------------------------------------------------------------------
+
+    def add_fix_code(self, code: str, case_id: int, tool: str, host: str, args: dict, label: str, now: float,
+                     expires: float) -> None:
+        self._write("INSERT INTO fix_codes (code, case_id, tool, host, args, label, created, expires) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (code, case_id, tool, host, json.dumps(args), label, now,
+                                                        expires))
+
+    def fix_code(self, code: str):
+        rows = self._dicts("SELECT * FROM fix_codes WHERE code=?", (code,))
+        return rows[0] if rows else None
+
+    def use_fix_code(self, code: str, now: float):
+        """Marks the code used if it is unused and unexpired; the row when this call used it, else None."""
+        with self._lock, self._db:
+            if self._db.execute("UPDATE fix_codes SET used=? WHERE code=? AND used IS NULL AND expires > ?",
+                                (now, code, now)).rowcount != 1:
+                return None
+            return dict(self._db.execute("SELECT * FROM fix_codes WHERE code=?", (code,)).fetchone())
+
+    def case_fix_code(self, case_id: int, now: float):
+        """The case's newest code that is unused and unexpired, or None."""
+        rows = self._dicts("SELECT * FROM fix_codes WHERE case_id=? AND used IS NULL AND expires > ? "
+                           "ORDER BY created DESC, rowid DESC LIMIT 1", (case_id, now))
+        return rows[0] if rows else None
+
+    def expire_fix_codes(self, case_id: int, now: float) -> None:
+        """The case's unused codes stop working now (its case closed)."""
+        self._write("UPDATE fix_codes SET expires=? WHERE case_id=? AND used IS NULL AND expires > ?",
+                    (now, case_id, now))
+
     # -- meta and size -----------------------------------------------------------------------------
 
     def meta_get(self, key: str):
@@ -272,3 +485,20 @@ class Store:
             except OSError:
                 pass
         return total
+
+
+def _next_prefix(prefix: str):
+    """The smallest string above every string that starts with `prefix` (its last character raised by one),
+    or None when there is none (every character is U+10FFFF)."""
+    while prefix:
+        last = ord(prefix[-1])
+        if last < 0x10FFFF:
+            return prefix[:-1] + chr(0xE000 if last == 0xD7FF else last + 1)    # skip the surrogates
+        prefix = prefix[:-1]
+    return None
+
+
+def _check_fields(method: str, fields: dict, allowed: frozenset) -> None:
+    bad = set(fields) - allowed
+    if bad:
+        raise ValueError("%s: unknown field(s) %s" % (method, ", ".join(sorted(bad))))

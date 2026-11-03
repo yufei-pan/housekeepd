@@ -4,6 +4,7 @@ import unicodedata
 
 import pytest
 
+from hkcore.cases import needs_you
 from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -505,3 +506,62 @@ def test_three_wide_columns_at_the_users_width_keep_every_power_and_backups_colu
     for word in ("Charge/load", "Age", "Detail", "+4.2 V over cutoff", "1.8 W cable", "State", "FAILED 1.0 h",
                  "vault not mounted", "input/output error"):
         assert word in text, word
+
+
+# -- Task 13: case links on the dashboard ---------------------------------------------------------------------
+
+def _case(cid, host, kind, title, **kw):
+    return {"id": cid, "host": host, "kind": kind, "source": kw.pop("source", "look"), "title": title,
+            "opened": NOW - 600, "closed": None, "decided": None, "quiet": False,
+            "needs_claude": kw.pop("needs_claude", False), "why": "", "triage": kw.pop("triage", "done"), **kw}
+
+
+@pytest.mark.parametrize("width", [80, 240, 257])
+def test_dashboard_shows_case_links(width):
+    st = host_status()
+    st["findings"][0]["case"] = 12    # the smbd fail has a case
+    st["findings"][2]["case"] = 14    # and so does the note
+    st["open_cases"] = [
+        _case(12, "hub", "rule", "smbd.service failed", source="finding"),
+        _case(14, "hub", "hog", "reboot pending", source="finding"),
+        _case(20, "hub", "note", "confirm both restic repos were pruned " + "z" * 300, source="inbox",
+              needs_claude=True),
+        _case(21, "gpu1", "review", "Security review: gpu1"),
+        _case(22, "gpu1", "look", "nginx restarts every hour"),
+        _case(23, "vm1", "look", "Daily look: vm1", triage="queued"),    # still being looked at: not for the user
+        _case(24, "hub", "note", "check later", source="inbox", triage="waiting"),    # deferred, not due
+    ]
+    for c in st["open_cases"]:    # the daemon's flag (Engine.status): the rule lives in one place
+        c["needs_you"] = needs_you(c, {12, 14})
+    lines = render_dashboard(st, width, False, host=None, hide=set()).splitlines()
+    head = lines[:lines.index("")]
+    assert all(vwidth(l) <= width for l in lines)
+    assert head[1] == "● hub: smbd.service failed [case 12]"
+    assert any(l.startswith("● hub: reboot pending [case 14]") for l in head)
+    shown = [l for l in head if l.startswith("case ")]
+    assert [l.split(":")[0] for l in shown] == ["case 20 hub", "case 21 gpu1", "case 22 gpu1"]
+    assert shown[1] == "case 21 gpu1: Security review: gpu1" and shown[0].endswith("…") == (width < 340)
+    assert head.index(shown[0]) > head.index("● gpu1: daily update failed")    # under the findings
+    one = render_dashboard(st, width, False, host="gpu1", hide=set()).splitlines()
+    assert [l for l in one if l.startswith("case ")] == ["case 21 gpu1: Security review: gpu1",
+                                                          "case 22 gpu1: nginx restarts every hour"]
+    status = render_status(st, width, False)    # hk status shows the same links
+    assert "● hub: smbd.service failed [case 12]" in status and "case 22 gpu1: nginx restarts every hour" in status
+
+
+def test_a_long_finding_keeps_its_case_link_when_clipped():
+    st = host_status()
+    st["findings"][1].update(text="daily update failed " + "y" * 200, case=7)
+    lines = render_dashboard(st, 80, False, host=None, hide=set()).splitlines()
+    line = next(l for l in lines if l.startswith("● gpu1: daily"))
+    assert line.endswith("… [case 7]") and vwidth(line) <= 80
+
+
+def test_a_security_case_without_a_finding_turns_the_verdict_red():    # Task 14 fix round (F2)
+    st = host_status()
+    st.update(findings=[], verdict={"text": "1 thing needs you", "need_you": 1, "notes": 0})
+    st["open_cases"] = [_case(5, "vps", "security", "a security problem in the daily look: x", needs_you=True,
+                              level="fail")]
+    assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;31m1 thing needs you\x1b[0m"
+    st["open_cases"][0]["level"] = "warn"    # a review, say: amber, as on the page
+    assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;33m1 thing needs you\x1b[0m"

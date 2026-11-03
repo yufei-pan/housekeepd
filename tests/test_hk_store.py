@@ -1,3 +1,4 @@
+import sqlite3
 import threading
 
 import pytest
@@ -344,3 +345,258 @@ def test_rollup_just_inside_a_year_is_kept(store):
                      (ts,))
     store.thin(NOW)
     assert [r[0] for r in store.history("m.x", "h", 0, NOW)] == [keep_edge + BUCKET_S]
+
+
+# phase 1 as deployed (store.py at ce4c2a2), so the migration is tested against the live layout
+PHASE1_SCHEMA = """
+CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value REAL, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL, vavg REAL, vmax REAL, n INTEGER, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, scheduled INTEGER, started REAL, ended REAL, exit INTEGER, timed_out INTEGER, unreachable INTEGER, wall_s REAL, cpu_s REAL, maxrss_kb INTEGER, reason TEXT);
+CREATE INDEX IF NOT EXISTS runs_by_time ON runs (started);
+CREATE TABLE IF NOT EXISTS latest (tool TEXT, host TEXT, run_id INTEGER, output TEXT, updated REAL, grey_since REAL, grey_reason TEXT, PRIMARY KEY (tool, host));
+CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER);
+CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) WHERE closed IS NULL;
+CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
+CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def test_phase1_database_gains_the_new_columns_and_keeps_rows(tmp_path):
+    db = tmp_path / "history.sqlite"
+    old = sqlite3.connect(str(db))
+    old.executescript(PHASE1_SCHEMA)
+    old.execute("INSERT INTO findings (tool, host, ident, key, level, text, first_seen, last_seen, seen_streak, "
+                "missing_streak, expires) VALUES ('disk', 'hub', 'disk:/', 'disk', 'warn', '90 %', 1, 2, 1, 0, NULL)")
+    old.execute("INSERT INTO pushes (created, kind, title, body, priority, status, next_try) "
+                "VALUES (?, 'fail', 't', 'b', 4, 'queued', ?)", (NOW, NOW))
+    old.execute("INSERT INTO meta (key, value) VALUES ('baseline', 'x')")
+    old.commit()
+    old.close()
+    s = Store(db)
+    f = s.open_findings()[0]
+    assert (f["kind"], f["hold"], f["case_id"], f["text"]) == ("", None, None, "90 %")
+    p = s.due_pushes(NOW)[0]
+    assert (p["click"], p["actions"], p["security"], p["case_id"], p["title"]) == (None, None, 0, None, "t")
+    assert s.meta_get("baseline") == "x"
+    s.set_finding_case(f["id"], 7)
+    assert s.finding(f["id"])["case_id"] == 7 and s.add_case(host="hub", kind="rule") == 1
+    s.close()
+    s = Store(db)    # opening again changes nothing
+    assert s.finding(f["id"])["case_id"] == 7 and s.case(1)["kind"] == "rule"
+    s.close()
+
+
+def test_new_and_migrated_databases_have_the_same_columns(tmp_path):
+    def columns(path):
+        db = sqlite3.connect(str(path))
+        out = {t: [r[1:] for r in db.execute("PRAGMA table_info(%s)" % t)] for t in ("findings", "pushes")}
+        db.close()
+        return out
+    old = sqlite3.connect(str(tmp_path / "old.sqlite"))
+    old.executescript(PHASE1_SCHEMA)
+    old.close()
+    Store(tmp_path / "old.sqlite").close()
+    Store(tmp_path / "new.sqlite").close()
+    assert columns(tmp_path / "old.sqlite") == columns(tmp_path / "new.sqlite")
+
+
+def test_upsert_finding_stores_kind_and_hold_on_every_sighting(store):
+    fid = store.upsert_finding("host", "hub", "hog:1", key="hog", level="note", text="x", now=1, seen_streak=1,
+                               missing_streak=0, expires=None, kind="hog", hold=1800)
+    assert (store.finding(fid)["kind"], store.finding(fid)["hold"]) == ("hog", 1800)
+    store.upsert_finding("host", "hub", "hog:1", key="hog", level="note", text="x", now=2, seen_streak=2,
+                         missing_streak=0, expires=None, kind="hog", hold=600)
+    assert store.finding(fid)["hold"] == 600 and store.finding(999) is None
+    assert finding(store, "plain", 3) and store.finding(finding(store, "plain", 4))["kind"] == ""
+
+
+def test_case_round_trip_and_unknown_field_refused(store):
+    cid = store.add_case(host="hub", source="finding", kind="rule", title="hub: disk 95 %", ident="disk:/",
+                         finding_id=3, opened=NOW, priority=0, deadline=NOW + 180, triage="queued")
+    c = store.case(cid)
+    assert (c["title"], c["tries"], c["decided"], c["always_notify"], c["security"]) == ("hub: disk 95 %", 0,
+                                                                                          None, 0, 0)
+    store.update_case(cid, triage="done", verdict='{"noise": false}', decided="push", decided_at=NOW + 5)
+    c = store.case(cid)
+    assert (c["triage"], c["verdict"], c["decided"]) == ("done", '{"noise": false}', "push")
+    with pytest.raises(ValueError, match="look_day"):
+        store.add_case(host="hub", look_day="2026-11-03")
+    with pytest.raises(ValueError, match="bogus"):
+        store.update_case(cid, bogus=1)
+    with pytest.raises(ValueError):
+        store.update_case(cid, id=5)
+    assert store.case(cid + 1) is None
+    store.update_case(cid)    # nothing to change
+
+
+def test_cases_newest_first_and_open_only(store):
+    a = store.add_case(host="hub", source="finding", kind="rule", ident="a", opened=NOW, triage="queued",
+                       priority=3)
+    b = store.add_case(host="hub", source="event", kind="capture", ident="b", opened=NOW + 10, triage="queued",
+                       priority=2)
+    c = store.add_case(host="vps", source="finding", kind="rule", ident="a", opened=NOW + 20, triage="running",
+                       priority=0)
+    store.update_case(a, closed=NOW + 30, close_reason="cleared", triage="done")
+    assert [x["id"] for x in store.cases()] == [c, b, a]
+    assert [x["id"] for x in store.cases(open_only=True)] == [c, b]
+    assert [x["id"] for x in store.cases(limit=1)] == [c]
+    # an open case counts from its opening, a closed one from its closing
+    assert [x["id"] for x in store.cases(since=NOW + 15)] == [c, a]
+    assert [x["id"] for x in store.cases(open_only=True, since=NOW + 15)] == [c]
+    assert store.open_case_for("finding", "hub", "a") is None
+    assert store.open_case_for("event", "hub", "b")["id"] == b
+    assert store.last_closed_case("hub", "rule", "a")["id"] == a and store.last_closed_case("vps", "rule", "a") is None
+    assert [x["id"] for x in store.triage_rows(("queued", "running"))] == [c, b]
+    store.update_case(a, triage="queued")    # a closed case never comes back to the queue
+    assert [x["id"] for x in store.triage_rows(("queued",))] == [b]
+    assert store.triage_rows(()) == []
+
+
+def test_timeline_lines_oldest_first(store):
+    cid = store.add_case(host="hub", kind="rule")
+    store.add_line(cid, NOW + 5, "tool", "ran journal", detail="out")
+    store.add_line(cid, NOW, "opened", "opened")
+    store.add_line(cid + 1, NOW, "opened", "other case")
+    assert [(x["kind"], x["detail"]) for x in store.lines(cid)] == [("opened", None), ("tool", "out")]
+
+
+def test_host_notes(store):
+    assert store.host_note("hub") == "" and store.all_host_notes() == {}
+    store.set_host_note("hub", "pool sleeps at night", NOW)
+    store.set_host_note("vps", "busy sshd", NOW)
+    store.set_host_note("hub", "pool sleeps", NOW + 1)
+    assert store.host_note("hub") == "pool sleeps"
+    assert store.all_host_notes() == {"hub": "pool sleeps", "vps": "busy sshd"}
+
+
+def test_use_fix_code_once_and_never_after_expiry(store):
+    s = store
+    s.add_fix_code("c1", 1, "unit-restart", "hub", {"unit": "smbd"}, "Restart smbd", NOW, NOW + 60)
+    assert s.use_fix_code("c1", NOW + 1)["args"] == '{"unit": "smbd"}' and s.use_fix_code("c1", NOW + 2) is None
+    assert s.fix_code("c1")["used"] == NOW + 1 and s.fix_code("nope") is None
+    s.add_fix_code("c2", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    assert s.use_fix_code("c2", NOW + 61) is None and s.use_fix_code("nope", NOW) is None
+
+
+def test_expire_fix_codes_ends_a_case_s_unused_codes(store):
+    store.add_fix_code("a", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.add_fix_code("b", 2, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.add_fix_code("u", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.use_fix_code("u", NOW + 1)
+    store.expire_fix_codes(1, NOW + 10)
+    assert store.use_fix_code("a", NOW + 11) is None and store.use_fix_code("b", NOW + 11)["code"] == "b"
+    assert store.fix_code("u")["expires"] == NOW + 60
+
+
+def test_use_fix_code_is_atomic_across_threads(tmp_path):
+    db = tmp_path / "h.sqlite"
+    first = Store(db)
+    first.add_fix_code("c", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    stores = [first] + [Store(db) for _ in range(3)]    # one shared connection and three others
+    start = threading.Barrier(8)
+    got = []
+
+    def tap(s):
+        start.wait()
+        got.append(s.use_fix_code("c", NOW + 1))
+
+    threads = [threading.Thread(target=tap, args=(stores[i % 4],)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    for s in stores:
+        s.close()
+    assert len(got) == 8 and len([g for g in got if g]) == 1
+
+
+def test_items_keep_first_seen_and_delete(store):
+    assert store.item("security", "hub", "tcp:22") is None
+    store.set_item("security", "hub", "tcp:22", "known", "sshd", NOW)
+    store.set_item("security", "hub", "tcp:22", "expected", "sshd (tapped)", NOW + 100)
+    store.set_item("setuid", "vps", "/usr/bin/su", "seen", "su", NOW + 5)
+    it = store.item("security", "hub", "tcp:22")
+    assert (it["state"], it["first_seen"], it["text"]) == ("expected", NOW, "sshd (tapped)")
+    assert [x["key"] for x in store.items()] == ["tcp:22", "/usr/bin/su"]
+    assert [x["key"] for x in store.items(host="vps")] == ["/usr/bin/su"]
+    assert [x["key"] for x in store.items(state="expected")] == ["tcp:22"]
+    assert store.items(host="vps", state="expected") == []
+    assert store.delete_item("setuid", "vps", "/usr/bin/su", state="expected") is False    # it is seen: kept
+    assert store.item("setuid", "vps", "/usr/bin/su")["state"] == "seen"
+    assert store.item("security", "hub", "tcp:22")["changed"] == NOW + 100
+    assert store.delete_item("security", "hub", "tcp:22") is True
+    assert store.delete_item("security", "hub", "tcp:22") is False and store.item("security", "hub", "tcp:22") is None
+
+
+def test_metric_names_by_prefix_is_literal(store):
+    store.add_samples("host", "hub", {"disk_pct.root": 50, "disk_pct.mnt_a": 60, "disk_pctX": 1, "Disk_pct.z": 2,
+                                       "diskApct.q": 3}, NOW)
+    store.add_samples("host", "vps", {"disk_pct.other": 1}, NOW)
+    store._write("INSERT INTO rollup (metric, host, ts, vmin, vavg, vmax, n) "
+                 "VALUES ('host.disk_pct.old', 'hub', 0, 1, 1, 1, 1), ('host.disk_pct.root', 'hub', 0, 1, 1, 1, 1)")
+    assert store.metric_names("hub", "host.disk_pct.") == ["host.disk_pct.mnt_a", "host.disk_pct.old",
+                                                           "host.disk_pct.root"]
+    assert store.metric_names("hub", "host.disk_") == ["host.disk_pct.mnt_a", "host.disk_pct.old",
+                                                       "host.disk_pct.root", "host.disk_pctX"]
+    assert store.metric_names("hub", "host.%") == [] and store.metric_names("nohost", "") == []
+    assert store.metric_names("vps", "") == ["host.disk_pct.other"]
+    store.add_samples("odd", "hub", {"\U0010ffff": 1, "\U0010ffffz": 2, "\ud7ffa": 3}, NOW)
+    store.add_samples("odd\ud7fe", "hub", {"b": 4}, NOW)
+    assert store.metric_names("hub", "odd.\U0010ffff") == ["odd.\U0010ffff", "odd.\U0010ffffz"]
+    assert store.metric_names("hub", "odd.\ud7ff") == ["odd.\ud7ffa"]
+
+
+def test_thin_drops_details_after_30_days_and_cases_after_a_year(store):
+    old = store.add_case(host="hub", kind="rule", opened=NOW - 400 * 86400, closed=NOW - 366 * 86400)
+    kept = store.add_case(host="hub", kind="rule", opened=NOW - 400 * 86400, closed=NOW - 364 * 86400)
+    still_open = store.add_case(host="hub", kind="rule", opened=NOW - 400 * 86400)
+    for cid in (old, kept, still_open):
+        store.add_line(cid, NOW - 400 * 86400, "tool", "ran", detail="old output")
+    store.add_line(kept, NOW - 29 * 86400, "tool", "ran", detail="recent output")
+    store.add_fix_code("gone", kept, "unit-restart", "hub", {}, "x", NOW - 40 * 86400, NOW - 31 * 86400)
+    store.add_fix_code("stays", kept, "unit-restart", "hub", {}, "x", NOW - 40 * 86400, NOW - 29 * 86400)
+    store.thin(NOW)
+    assert store.case(old) is None and store.lines(old) == []
+    assert [x["detail"] for x in store.lines(kept)] == [None, "recent output"]
+    assert [x["text"] for x in store.lines(still_open)] == ["ran"] and store.case(still_open)
+    assert store.fix_code("gone") is None and store.fix_code("stays")
+
+
+def test_queue_push_keeps_click_actions_security_and_case(store):
+    actions = '[{"action": "http", "label": "Restart smbd", "url": "https://x/api/fix/c"}]'
+    p = store.queue_push("security", "hub: new listener", "b", 4, NOW, click="https://x/#case/3", actions=actions,
+                         security=True, case_id=3)
+    q = store.queue_push("fail", "t", "b", 4, NOW)
+    rows = {r["id"]: r for r in store.due_pushes(NOW)}
+    assert (rows[p]["click"], rows[p]["actions"], rows[p]["security"], rows[p]["case_id"]) == (
+        "https://x/#case/3", actions, 1, 3)
+    assert (rows[q]["click"], rows[q]["actions"], rows[q]["security"], rows[q]["case_id"]) == (None, None, 0, None)
+
+
+def test_thin_keeps_an_old_case_while_its_finding_is_open(store):
+    year = NOW - 366 * 86400
+    held = store.add_case(host="hub", kind="hog", opened=year, closed=year)
+    free = store.add_case(host="hub", kind="hog", opened=year, closed=year)
+    for cid in (held, free):
+        store.add_line(cid, year, "opened", "opened")
+    fid = finding(store, "hog:1", NOW)
+    store.set_finding_case(fid, held)
+    finding(store, "no-case", NOW)    # an open finding with no case (NULL case_id) must not stop the delete
+    store.thin(NOW)
+    assert store.case(held) and [x["text"] for x in store.lines(held)] == ["opened"]
+    assert store.case(free) is None and store.lines(free) == []
+    store.close_finding(fid, NOW)
+    store.thin(NOW)
+    assert store.case(held) is None and store.lines(held) == []
+
+
+def test_case_fix_code_is_the_newest_live_one(store):
+    assert store.case_fix_code(1, NOW) is None
+    store.add_fix_code("older", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.add_fix_code("newer", 1, "unit-restart", "hub", {}, "x", NOW + 1, NOW + 60)
+    store.add_fix_code("other", 2, "unit-restart", "hub", {}, "x", NOW + 2, NOW + 60)
+    assert store.case_fix_code(1, NOW + 5)["code"] == "newer"
+    store.use_fix_code("newer", NOW + 6)
+    assert store.case_fix_code(1, NOW + 7)["code"] == "older"
+    assert store.case_fix_code(1, NOW + 60) is None

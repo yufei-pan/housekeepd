@@ -1,16 +1,18 @@
 """The engine (design sections 5 and 6): schedules every card tool on each of its hosts, turns each run's
-findings into open findings with the debounce and push rules, tracks unreachable hosts and grey cards,
-takes events, and builds the status JSON the page and `hk` show.
+findings into open findings with the debounce, opens a case (cases.py) for a `fail` that passes it and for
+each event, sends "Resolved" for a pushed fail that clears, tracks unreachable hosts and grey cards, and builds
+the status JSON the page and `hk` show. The cases push, within their wait; the engine pushes only "Resolved".
 
 The findings' state (streaks, the pushed flag) lives in the store, so a restart neither pushes an open
 `fail` again nor reports anything resolved because the daemon was away. Runs happen on a thread pool;
 everything that changes findings holds one lock, so two runs on the same host cannot both open (and push)
-its unreachable finding. `on_output` callbacks go straight to the runner, which calls them from a reader
-thread: the engine itself never touches them."""
+its unreachable finding. `on_output` callbacks are called from the runner's reader thread with the run's
+output after image blocks are decoded (_run), and once more from the run's own thread for what is left at its end."""
 import collections
 from concurrent.futures import ThreadPoolExecutor
 import dataclasses
 import datetime
+import json
 import os
 from pathlib import Path
 import sys
@@ -19,9 +21,11 @@ import time
 import traceback
 
 from hkcore import toolspec
-from hkcore.blocks import LEVEL_ORDER, parse, verdict_text
+from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
+from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
 from hkcore.config import find_host
-from hkcore.notify import DAILY_CAP, PRIORITY
+from hkcore.images import ImageFilter
+from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
 from hkcore.runner import RunResult, run_tool
 
 GREY_WARN_S = 600
@@ -31,8 +35,9 @@ EVENT_KEEP_S = 86400
 
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
-UNREACHABLE = "hk:unreachable"
 STOPPED = "stopped by housekeepd shutdown"
+NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting (P11)
+EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run (P10)
 
 
 def _core_ident(ident):
@@ -48,7 +53,7 @@ def _color(rank, grey):
     return "blue" if rank == LEVEL_ORDER["note"] else "green"
 
 
-def _tree_bytes(path):
+def tree_bytes(path):
     total = 0
     try:
         entries = os.scandir(path)
@@ -58,7 +63,7 @@ def _tree_bytes(path):
         for e in entries:
             try:
                 if e.is_dir(follow_symlinks=False):
-                    total += _tree_bytes(e.path)
+                    total += tree_bytes(e.path)
                 else:
                     total += e.stat(follow_symlinks=False).st_size
             except OSError:
@@ -68,7 +73,7 @@ def _tree_bytes(path):
 
 class Engine:
     def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
-                 pool_size=8, env=None):
+                 pool_size=8, env=None, cases=None):
         self.store, self.config, self.hosts, self.tools = store, config, list(hosts), tools
         self.runner, self.notifier, self.clock = runner, notifier, clock
         self.env = dict(env or {})
@@ -82,6 +87,9 @@ class Engine:
         self._rerun = set()    # running instances to start again as soon as they finish
         self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
         self._lock = threading.RLock()
+        # the cases: a fail opens one instead of pushing (design 4.1); it takes this engine's lock first (P5)
+        self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock)
+        self.cases.outer = self._lock
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
         self.last_tick = self.started
@@ -129,7 +137,7 @@ class Engine:
                 keep = bool(tool.error) or (self._schedulable(tool) and
                                             row["host"] in {h.name for h in self._hosts_of(tool)})
             if not keep:
-                self.store.close_finding(row["id"], now)
+                self._close(row, now, resolve=False)
 
     def _card_title(self, tool_name, host):
         tool = self.tools.get(tool_name)
@@ -198,30 +206,81 @@ class Engine:
         return {**self.env, "HK_SOCKET": str(self.config.socket), "HK_TOKEN_FILE": str(self.config.cli_token)}
 
     def _run(self, tool, host, args, detail, on_output, scheduled):
+        """One run, with an output folder of its own (removed again when it stays empty). Image blocks are
+        decoded into that folder on the way through (images.ImageFilter, once per run): `on_output` and the
+        returned output both carry the filtered text, never the base64. Only a local tool learns the folder. A
+        `run_on = "local"` tool runs here for every host, as that host (HK_HOST); a tool with an `expected` param
+        gets the host's Expected item keys in it."""
+        if tool.run_on == "local" and not host.local:    # P23: every run of it, scheduled, manual or llm's
+            here = next((h for h in self.hosts if h.local), None)
+            host = dataclasses.replace(here, name=host.name) if here else dataclasses.replace(host, local=True)
+        if EXPECTED_PARAM in tool.params:    # never what the caller gave: only housekeepd's taps say expected
+            args = {**args, EXPECTED_PARAM: " ".join(i["key"] for i in self.store.items(host=host.name,
+                                                                                         state="expected")
+                                                     if i["tool"] == tool.name)}
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock())
-        out_dir = Path(self.config.out_dir) / str(run_id) if host.local else None
+        out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
+        images = ImageFilter(out_dir)
+        fed, passed, lock = [], [], threading.Lock()
+        listener, done = [on_output], []
+
+        def pass_on(text):
+            if not text:
+                return
+            passed.append(text)
+            if listener[0] is not None:
+                try:
+                    listener[0](text)
+                except Exception:
+                    listener[0] = None    # a broken listener must not stop the filtering
+
+        def sink(text):
+            with lock:
+                if not done:    # a straggling reader thread's piece after the run ended goes nowhere
+                    fed.append(text)
+                    pass_on(images.feed(text))
+
         try:
-            if out_dir is not None:
+            if host.local:    # a remote run's folder is made by its first image (ImageFilter)
                 out_dir.mkdir(parents=True, exist_ok=True)
-            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir, out_dir=out_dir,
-                            env=self._tool_env(host), on_output=on_output)
+            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir,
+                            out_dir=out_dir if host.local else None, env=self._tool_env(host), on_output=sink)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
                           "housekeepd error: %s" % e)
-        finally:
-            if out_dir is not None:
-                try:
-                    out_dir.rmdir()    # most runs write nothing there
-                except OSError:
-                    pass
-        return run_id, dataclasses.replace(r, run_id=run_id, reason=STOPPED if self.stopping else r.reason)
+        with lock:
+            seen = "".join(fed)
+            # Output the runner kept but never streamed (a fake runner; a piece kept just as the runner returned).
+            # The runner keeps each piece before streaming it, and the cap and the decoder treat both alike, so
+            # one of r.output and `seen` is a prefix of the other. When r.output is the shorter one (an error
+            # result's "", a straggler's piece streamed after the runner joined its output) nothing is missing.
+            if r.output.startswith(seen):
+                pass_on(images.feed(r.output[len(seen):]))
+            pass_on(images.end())
+            done.append(True)
+            output = "".join(passed)
+        try:
+            out_dir.rmdir()    # most runs write nothing there
+        except OSError:
+            pass
+        return run_id, dataclasses.replace(r, run_id=run_id, output=output,
+                                           reason=STOPPED if self.stopping else r.reason)
+
+    def _tool_named(self, tool_name):
+        """The installed tool by name, case-insensitively, or None."""
+        return self.tools.get(tool_name) or next(
+            (t for n, t in self.tools.items() if n.lower() == str(tool_name).strip().lower()), None)
+
+    def tool_changes(self, tool_name):
+        """True only for an installed, working tool with `changes = true` (named as run_now names it)."""
+        tool = self._tool_named(tool_name)
+        return bool(tool is not None and not tool.error and tool.changes)
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
         """A manual run: never touches findings or the card's latest output."""
-        tool = self.tools.get(tool_name) or next(
-            (t for n, t in self.tools.items() if n.lower() == str(tool_name).strip().lower()), None)
+        tool = self._tool_named(tool_name)
         if tool is None:
             raise LookupError("unknown tool %r" % tool_name)
         if tool.error:
@@ -270,11 +329,12 @@ class Engine:
             self.store.finish_run(run_id, r)
             if not scheduled:
                 return
+            here = tool.run_on == "local"    # it ran on this host: it says nothing about `host`
             with self._lock:
-                if r.unreachable:
+                if r.unreachable and not here:
                     self._apply_unreachable(tool, host, r, now)
                     return
-                if r.exit is not None or r.timed_out:    # the host answered (not "cannot start" on hub)
+                if (r.exit is not None or r.timed_out) and not here:    # the host answered (not "cannot start")
                     self._reached(tool, host, now)
                 if r.ok or r.incomplete:
                     self._apply_ok(tool, host, run_id, r, now)
@@ -302,10 +362,16 @@ class Engine:
                 if row["tool"] == tool.name and row["host"] == host.name}
         if GREY in rows:
             self._close(rows[GREY], now)
+        expected = self._baseline(tool, host, current, rows, r.incomplete, now)
+        quick = tool.every is not None and tool.every >= NO_DEBOUNCE_EVERY_S
         for ident, f in current.items():
             self._observe(tool.name, host.name, ident, rows.get(ident), key=f.key, level=f.level, text=f.text,
-                          now=now)
+                          now=now, kind=f.kind, hold=f.hold if f.kind == "hog" else None,
+                          debounce=not (quick and f.kind == "security"))
         for ident, row in rows.items():
+            if ident in expected:
+                self._close(row, now, resolve=False)    # an Expected item never counts as missing: it goes quietly
+                continue
             if ident in current or _core_ident(ident) or r.incomplete:
                 continue
             missing = row["missing_streak"] + 1
@@ -313,6 +379,38 @@ class Engine:
                 self._close(row, now)
             else:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
+
+    def _baseline(self, tool, host, current, rows, incomplete, now):
+        """The security baseline (design 5) for this run's `security` findings, which it rewrites in `current`:
+        - the first complete run of (tool, host) stores every one as a `known` item, once (the meta key says when);
+        - a known item, or a seen one that is not open as a security finding ("new means not seen before"), is a
+          plain finding at its `known` level, or no finding at all when that is `hide`;
+        - an expected item is no finding (its idents are returned: an open row of one closes quietly);
+        - anything else is new: it stays a security finding, and its case marks the item seen (_observe).
+        Until the baseline is taken (only incomplete runs so far) every one is treated as known."""
+        sec = {i: f for i, f in current.items() if f.kind == "security"}
+        mark = "baseline:%s:%s" % (tool.name, host.name)
+        taken = self.store.meta_get(mark) is not None
+        if not taken and not incomplete:
+            for ident, f in sec.items():
+                if self.store.item(tool.name, host.name, ident) is None:
+                    self.store.set_item(tool.name, host.name, ident, "known", f.text, now)
+            self.store.meta_set(mark, repr(now))
+            taken = True
+        expected = set()
+        for ident, f in sec.items():
+            item = self.store.item(tool.name, host.name, ident) if taken else None
+            state = item["state"] if item else ("known" if not taken else None)
+            row = rows.get(ident)
+            if state == "expected":
+                expected.add(ident)
+                del current[ident]
+            elif state == "known" or (state == "seen" and not (row and row["kind"] == "security")):
+                if f.known in ("hide", "ok"):
+                    del current[ident]
+                else:
+                    current[ident] = dataclasses.replace(f, level=f.known, kind="")
+        return expected
 
     def _reached(self, tool, host, now):
         """A run the host answered (any exit, or a timeout) proves it is up, whatever the tool did."""
@@ -333,7 +431,7 @@ class Engine:
         if row is None:    # one finding per host: its cards' grey warnings go
             for other in self.store.open_findings():
                 if other["host"] == host.name and other["ident"] == GREY:
-                    self.store.close_finding(other["id"], now)
+                    self._close(other, now, resolve=False)
 
     def _set_grey(self, tool, host, reason, now):
         """Keeps the last good output, marks the card grey and, after GREY_WARN_S, opens the grey warning
@@ -366,28 +464,210 @@ class Engine:
         return next((r for r in self.store.open_findings()
                      if r["tool"] == tool and r["host"] == host and r["ident"] == ident), None)
 
-    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None):
+    def _observe(self, tool, host, ident, prev, *, key, level, text, now, debounce=True, expires=None, kind="",
+                 hold=None):
         """One sighting of a finding. The streak counts consecutive sightings at the same level, so a
-        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push."""
+        finding that turns `fail` after a long `warn` still needs DEBOUNCE_RUNS sightings to push. By `kind`:
+        - "" (a card finding): a `fail` opens a rule case;
+        - security (new, _baseline): a security case, at any level;
+        - detector: a detector case (never pushed), or a rule case at `fail`;
+        - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
+        if kind == "hog":
+            level = "note"    # llm decides whether a hog pushes (design 4.2): never a warn or fail of its own
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
-                                        seen_streak=seen, missing_streak=0, expires=expires)
+                                        seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
         pushed = prev["pushed"] if prev else 0
         since = prev["first_seen"] if prev else now
-        if level == "fail" and not pushed and (seen >= DEBOUNCE_RUNS or not debounce):
-            push_id = self._push("fail", tool, host, text, since)
-            if push_id:
-                self.store.set_pushed(fid, 1, None if push_id is True else push_id)
-        elif level != "fail" and pushed:
+        if prev and prev["case_id"] is not None:
+            self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail (P4)
+        passed = seen >= DEBOUNCE_RUNS or not debounce
+        case_kind = None
+        if kind == "hog":
+            case_kind = "hog" if now - since >= (hold or 0) and self._hog_due(fid, host, tool, ident, now) else None
+        elif kind == "security":    # pushes once, however its case closes: never again once the item is seen
+            case_kind = "security" if passed and self.store.item(tool, host, ident) is None else None
+        elif level == "fail":
+            case_kind = "rule" if passed and not pushed else None
+        elif kind == "detector":
+            case_kind = "detector" if passed else None
+        if case_kind:
+            # the case pushes (or not) within WAIT_S (cases.py); open_for_finding finds the open one (P7)
+            row = self.store.finding(fid)
+            latest = {(tool, host): self.store.latest(tool, host) or {}}
+            self.cases.open_for_finding(row, case_kind, now, card=self._card_title(tool, host),
+                                        actions=self._actions(row, latest, {}))
+            if case_kind == "security":
+                self.store.set_item(tool, host, ident, "seen", text, now)    # it has been new once
+        if level != "fail" and pushed:
             if self._resolve(prev, tool, host, text, since):
                 self.store.set_pushed(fid, 0)
 
-    def _close(self, row, now):
-        """Closes the finding, after its "Resolved" push when it was pushed. A push that cannot be queued
-        leaves it open, so the next run tries again. True when it closed."""
-        if row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"], row["first_seen"]):
+    def _hog_due(self, fid, host, tool, ident, now):
+        """A hog past its hold opens a case unless it has one, or one closed less than HOG_AGAIN_S ago."""
+        row = self.store.finding(fid)
+        case = self.store.case(row["case_id"]) if row["case_id"] is not None else None
+        if case is not None and case["closed"] is None:
+            return False
+        last = self.store.last_closed_case(host, "hog", "%s/%s" % (tool, ident))
+        return last is None or now - last["closed"] >= HOG_AGAIN_S
+
+    def _held(self, row, now):
+        """A hog still inside its hold: hidden from status, the verdict and the digest (P13)."""
+        return row["kind"] == "hog" and now - row["first_seen"] < (row["hold"] or 0)
+
+    # -- Expected (design 5) ---------------------------------------------------------------------------
+
+    def mark_expected(self, case_id, now):
+        """The user tapped Expected on a case: its item is expected from now on, its finding closes silently (no
+        Resolved, even when it was pushed) and the case closes with the reason `expected`. LookupError when the
+        case has no baseline item."""
+        with self._lock:
+            case = self.store.case(case_id)
+            if case is None:
+                raise LookupError("no case %r" % (case_id,))
+            item = self.cases.expectable_item(case)
+            if item is None:
+                raise LookupError("case %d has no baseline item to mark expected (or it is expected already)" % case_id)
+            self.cases.expected(case_id, now)
+            row = self.store.finding(case["finding_id"]) if case["finding_id"] is not None else None
+            if row is not None and row["closed"] is None:
+                self._close(row, now, resolve=False)
+            self._expect_item(item, now)
+
+    def expect(self, tool, host, key, now):
+        """Expected by item, for one that has no case (a known listener such as Cockpit, a Security review's
+        entry): the item is expected from now on, and its open finding and case close as mark_expected's do. The
+        tool and host are matched in any case. LookupError when there is no such baseline item."""
+        tool_name, host_name = self._item_names(tool, host)
+        with self._lock:
+            item = self.store.item(tool_name, host_name, str(key).strip())
+            if item is None:
+                raise LookupError("no baseline item %s on %s: %s" % (tool_name, host_name, str(key).strip()[:100]))
+            row = self._find(tool_name, host_name, item["key"])
+            if row is not None:
+                if row["case_id"] is not None:
+                    self.cases.expected(row["case_id"], now)
+                self._close(row, now, resolve=False)
+            self._expect_item(item, now)
+
+    def _expect_item(self, item, now):
+        self.store.set_item(item["tool"], item["host"], item["key"], "expected", item["text"], now)
+        self._run_soon(item["tool"], item["host"])    # its card counts the item expected at once
+
+    def _item_names(self, tool, host):
+        t = self._tool_named(tool)
+        h = find_host(self.hosts, host)
+        return t.name if t else str(tool).strip(), h.name if h else str(host).strip()
+
+    def unexpect(self, tool, host, key):
+        """Undo of Expected: the expected item is forgotten, so its next sighting is new again. True when there was
+        one. A known or seen item nobody marked expected stays as it is (forgetting it would push a false "new").
+        The tool and host are matched in any case."""
+        tool_name, host_name = self._item_names(tool, host)
+        with self._lock:
+            gone = self.store.delete_item(tool_name, host_name, str(key).strip(), state="expected")
+            if gone:
+                self._run_soon(tool_name, host_name)
+            return gone
+
+    def expected_items(self):
+        """{host: [{tool, key, text, since}]}: the items the user marked expected, with when."""
+        out = {}
+        for i in self.store.items(state="expected"):
+            out.setdefault(i["host"], []).append({"tool": i["tool"], "key": i["key"], "text": i["text"],
+                                                  "since": i["changed"] or i["first_seen"]})
+        return out
+
+    # -- host notes (design 4.4) ---------------------------------------------------------------------------
+
+    def known_items(self):
+        """{host: [{tool, key, text, since}]}: the baseline items nobody marked expected that still show as a plain
+        amber finding (a known listener such as Cockpit). A new item's security finding has its own case, and hidden
+        known items (setuid files, login addresses) show nowhere: neither is listed."""
+        shown = {(r["tool"], r["host"], r["ident"]) for r in self.store.open_findings() if r["kind"] != "security"}
+        out = {}
+        for i in self.store.items():
+            if i["state"] != "expected" and (i["tool"], i["host"], i["key"]) in shown:
+                out.setdefault(i["host"], []).append({"tool": i["tool"], "key": i["key"], "text": i["text"],
+                                                      "since": i["first_seen"]})
+        return out
+
+    def notes(self):
+        """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}."""
+        have = self.store.all_host_notes()
+        with self._lock:
+            known = self.known_items()
+        return {"notes": {h.name: have.get(h.name, "") for h in self.hosts}, "expected": self.expected_items(),
+                "known": known}
+
+    def set_notes(self, host, text, now):
+        """Replaces a host's notes (any case of its name). LookupError for an unknown host, cases.TooLong over the
+        limit."""
+        h = find_host(self.hosts, host)
+        if h is None:
+            raise LookupError("unknown host %r" % (str(host)[:60],))
+        self.cases.set_notes(h.name, text, now)
+
+    # -- one-tap fixes (design 4.3) --------------------------------------------------------------------------
+
+    def run_fix(self, code, now):
+        """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
+        thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
+        for an unknown code, PermissionError for one used or expired (nothing runs)."""
+        code = str(code)
+        row = self.store.use_fix_code(code, now)
+        if row is None:
+            if self.store.fix_code(code) is None:
+                raise LookupError("no such fix")
+            raise PermissionError(FIX_GONE)
+        self.store.add_line(row["case_id"], now, "fix", "fix started: %s" % row["label"])
+        threading.Thread(target=self._fix_work, args=(row,), name="hk-fix", daemon=True).start()
+        return row["case_id"]
+
+    def _fix_work(self, row):
+        cid, label = row["case_id"], row["label"]
+        try:
+            args = json.loads(row["args"] or "{}")
+            r = self.run_now(row["tool"], row["host"], args if isinstance(args, dict) else {}, False, None,
+                             confirm=True)
+            ok, output = r.ok, r.output
+            reason = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
+        except Exception as e:    # the tool went away, its args no longer pass, ...
+            ok, output, reason = False, "", one_line(e)[:200] or type(e).__name__
+        now = self.clock()
+        text = "%s worked" % label if ok else "%s failed: %s" % (label, reason)
+        try:
+            self.store.add_line(cid, now, "fix", text, detail=cut_bytes(output, EXCERPT_MAX) if output else None)
+            if self.notifier is not None:    # the tap was the approval: this push counts toward the rate limit
+                case = self.store.case(cid) or {}
+                page = self.config.page_url
+                self.notifier.queue("fixresult", "%s: %s" % (row["host"], text), case.get("title") or label,
+                                    PRIORITY["fixresult"], click=page + "#case/%d" % cid if page else None,
+                                    case_id=cid)
+        except Exception as e:
+            self._log("recording the fix of case %d" % cid, e)
+
+    def _run_soon(self, tool_name, host_name):
+        """The (tool, host) instance is due now; a running one starts again once it ends (as _mark_due)."""
+        with self._lock:
+            key = (tool_name, host_name)
+            self.next_due[key] = 0
+            if key in self._running:
+                self._rerun.add(key)
+
+    def _close(self, row, now, resolve=True):
+        """Closes the finding and its case (every close goes through here, P2), after its "Resolved" push when
+        it was pushed and `resolve` (a finding that departed or expired closes silently). A push that cannot be
+        queued leaves it open, so the next run tries again. True when it closed."""
+        if resolve and row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"],
+                                                           row["first_seen"]):
             return False
         self.store.close_finding(row["id"], now)
+        try:
+            self.cases.finding_closed(row["id"], now, gone=resolve)    # a cleared security item still pushes
+        except Exception as e:    # the finding is closed whatever becomes of its case
+            self._log("closing the case of finding %d" % row["id"], e)
         return True
 
     def _resolve(self, row, tool, host, text, since):
@@ -417,27 +697,31 @@ class Engine:
         """Expired (event) findings close silently."""
         for row in self.store.open_findings():
             if row["expires"] is not None and row["expires"] <= now:
-                self.store.close_finding(row["id"], now)
+                self._close(row, now, resolve=False)
 
     # -- events ------------------------------------------------------------------------------------
 
     def on_event(self, client, payload, now):
-        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, pushed when asked. When its
-        push cannot be queued this raises (after storing it), so the sender is told and pushes it itself."""
+        """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
+        which llm judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
+        cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
+        `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
         if not isinstance(payload, dict):
             raise ValueError("an event is a JSON object")
         title = payload.get("title")
         if not isinstance(title, str) or not title.strip():
             raise ValueError("title: required text")
         fields = {}
-        for name, default in (("host", client), ("body", ""), ("source", "firewatcher")):
+        for name, default in (("host", client), ("body", ""), ("source", "firewatcher"), ("excerpt", "")):
             value = payload.get(name, default)
+            if value is None and name == "excerpt":
+                value = ""
             if not isinstance(value, str):
                 raise ValueError("%s: expected text" % name)
-            fields[name] = value.strip() if name != "body" else value
-        push = payload.get("push", True)
-        if not isinstance(push, bool):
-            raise ValueError("push: expected true or false")
+            fields[name] = value.strip() if name in ("host", "source") else value
+        always = payload.get("always_notify", payload.get("push", True))
+        if not isinstance(always, bool):
+            raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
         known = find_host(self.hosts, fields["host"]) if fields["host"] else None
         host = known.name if known else fields["host"] or client
         title = title.strip()
@@ -447,23 +731,21 @@ class Engine:
                 title = rest
                 break
         source = fields["source"] or "firewatcher"
+        excerpt = cut_bytes(fields["excerpt"], EXCERPT_MAX)
+        stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
-            eid = self.store.add_event(now, client, source, host, title, fields["body"], push, payload)
-            self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
-                                      text=title + (" (pushed)" if push else ""), now=now, seen_streak=1,
-                                      missing_streak=0, expires=now + EVENT_KEEP_S)
-        if push and self.notifier is not None:
-            try:
-                self.notifier.queue("event", "%s: %s" % (host, title), fields["body"], PRIORITY["event"])
-            except Exception as e:    # the event stays as a note; the error answer makes firewatcher push it itself
-                self._log("queueing the push of event %d" % eid, e)
-                raise
+            eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)
+            fid = self.store.upsert_finding(source, host, "event:%d" % eid, key="event:%d" % eid, level="note",
+                                            text=title, now=now, seen_streak=1, missing_streak=0,
+                                            expires=now + EVENT_KEEP_S)
+            self.cases.open_for_event(eid, host, title, fields["body"], excerpt, always, now, finding_id=fid)
         return eid
 
     # -- status --------------------------------------------------------------------------------------
 
     def status(self, now):
-        rows = [r for r in self.store.open_findings() if r["expires"] is None or r["expires"] > now]
+        rows = [r for r in self.store.open_findings()
+                if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
         host_rank = {h.name: i for i, h in enumerate(self.hosts)}
 
@@ -475,11 +757,14 @@ class Engine:
 
         rows.sort(key=lambda r: (-LEVEL_ORDER.get(r["level"], 0), card_order(r["tool"]),
                                  host_rank.get(r["host"], len(host_rank)), r["first_seen"], r["id"]))
-        need = sum(r["level"] in ("warn", "fail") for r in rows)
+        linked = {r["case_id"] for r in rows if r["case_id"] is not None}
+        open_cases = [{**c, "needs_you": needs_you(c, linked)} for c in self.cases.briefs(open_only=True)]
+        need = sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
-                     "since": r["first_seen"], "actions": self._actions(r, latest, actions)} for r in rows]
+                     "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
+                     "kind": r["kind"] or "", "quiet": self._quiet(r)} for r in rows]
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])
@@ -502,8 +787,16 @@ class Engine:
                               "sections": sections})
         return {"verdict": {"text": verdict_text(need, notes), "need_you": need, "notes": notes},
                 "generated": now, "findings": findings, "cards": cards,
+                "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url}}
+
+    def _quiet(self, row):
+        """True for a finding whose case llm kept quiet: a hog (it stays a note) or a capture's event note."""
+        if row["case_id"] is None or row["level"] != "note":
+            return False
+        case = self.store.case(row["case_id"])
+        return bool(case and case["decided"] == "quiet")
 
     def _section(self, tool, host, latest, worst, down):
         row = latest.get((tool.name, host.name)) or {}
@@ -534,6 +827,10 @@ class Engine:
 
     def history(self, metric, host, since, until):
         return self.store.history(metric, host, since, until)
+
+    def metric_names(self, host, prefix):
+        """The names of `host`'s metrics that start with `prefix` (literally)."""
+        return self.store.metric_names(host, prefix)
 
     def metric_hosts(self, metric):
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
@@ -576,7 +873,7 @@ class Engine:
         return {"pid": os.getpid(), "uptime_s": max(0, int(boot - start / tck)),
                 "rss_kb": rss_pages * os.sysconf("SC_PAGE_SIZE") // 1024, "cpu_s": round((utime + stime) / tck, 2),
                 "cpu_s_1h": self._own_cpu_1h((utime + stime) / tck),
-                "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": _tree_bytes(self.config.out_dir),
+                "threads": threads, "db_bytes": self.store.size_bytes(), "out_bytes": tree_bytes(self.config.out_dir),
                 "pushes": {"sent_24h": counts.get("sent", 0), "failed_24h": counts.get("failed", 0),
                            "refused_24h": counts.get("refused", 0), "held_24h": counts.get("held", 0),
                            "queued": self.store.push_counts(0).get("queued", 0),

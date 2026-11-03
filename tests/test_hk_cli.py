@@ -1,4 +1,5 @@
 """bin/hk and hkcore.cli: `bin/hk` runs as a subprocess against make_servers + FakeEngine on a temp socket."""
+import dataclasses
 import json
 import os
 from pathlib import Path
@@ -41,7 +42,8 @@ def srv():
         for s in servers:
             threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         try:
-            yield SimpleNamespace(engine=engine, sock=str(config.socket), token_file=str(config.cli_token), base=base)
+            yield SimpleNamespace(engine=engine, sock=str(config.socket), token_file=str(config.cli_token), base=base,
+                                  config=config)
         finally:
             for s in servers:
                 s.shutdown()
@@ -56,7 +58,8 @@ def base_env(extra=None):
     return env
 
 
-def run_hk(argv, srv=None, *, prog="hk", env=None, sock=None, token_file=None, stdin=subprocess.DEVNULL, timeout=30):
+def run_hk(argv, srv=None, *, prog="hk", env=None, sock=None, token_file=None, stdin=subprocess.DEVNULL, timeout=30,
+           input=None):
     """(exit code, stdout, stderr) of bin/hk (symlinked as `prog`) with --socket/--token-file prepended."""
     base = Path(tempfile.mkdtemp(prefix="hkp-", dir="/tmp"))
     try:
@@ -64,7 +67,7 @@ def run_hk(argv, srv=None, *, prog="hk", env=None, sock=None, token_file=None, s
         exe.symlink_to(HK / "bin" / "hk")
         head = ["--socket", sock or srv.sock, "--token-file", token_file or srv.token_file]
         r = subprocess.run([sys.executable, str(exe), *head, *argv], capture_output=True, text=True, env=base_env(env),
-                           stdin=stdin, timeout=timeout)
+                           timeout=timeout, **({"input": input} if input is not None else {"stdin": stdin}))
         return r.returncode, r.stdout, r.stderr
     finally:
         shutil.rmtree(base, ignore_errors=True)
@@ -541,3 +544,243 @@ def test_run_sends_those_tolerant_forms(srv):
     srv.engine.runs["unit-restart"] = FakeRun(lines=["ok\n"], changes=True)
     assert run_hk(["run", "unit=smbd", "unit-restart", "--host", "hub", "--detail=yes"], srv)[0] == 0
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, True, True)
+
+
+# -- Task 13: hk cases, hk case, hk tell, hk notes -----------------------------------------------------------
+
+@pytest.fixture
+def book(srv):
+    from hkcore.cases import CaseBook
+    from hkcore.config import load_hosts
+    from hkcore.store import Store
+    store = Store(srv.base / "cases.sqlite")
+    try:
+        config = dataclasses.replace(srv.config, llm_key="gk-test-key-1")    # llm on; the off case builds its own
+        srv.engine.cases = CaseBook(store, config, load_hosts(HK / "hosts.toml"))
+        yield store
+    finally:
+        store.close()
+
+
+def test_hk_tell_posts_and_prints_when(srv, book):
+    code, out, err = run_hk(["tell", "--after", "2026-11-09", "--host", "HUB", "--from", "nightly-backup",
+                             "confirm", "both", "restic", "repos", "were", "pruned"], srv)
+    assert (code, err) == (0, "")
+    cid = int(re.fullmatch(r"case (\d+): waits for the daily look on or after 2026-11-09\n", out).group(1))
+    case = book.case(cid)
+    assert (case["evidence"], case["host"], case["sender"], case["urgent"]) == (
+        "confirm both restic repos were pruned", "hub", "nightly-backup", 0)
+    # options after the words, any case, the --sender synonym; urgent wins over --after and says so
+    code, out, err = run_hk(["tell", "smbd", "is", "down", "--URGENT", "--after=tomorrow", "--sender", "agent"], srv)
+    assert code == 0 and err == ""
+    first, second = out.splitlines()
+    cid = int(re.fullmatch(r"case (\d+): triaged now", first).group(1))
+    assert second == "--after ignored for an urgent note"
+    assert (book.case(cid)["evidence"], book.case(cid)["urgent"], book.case(cid)["sender"]) == ("smbd is down", 1,
+                                                                                                "agent")
+    code, out, _ = run_hk(["tell", "--security", "odd", "ssh", "key"], srv)
+    assert code == 0 and out.endswith(": triaged now\n")
+    assert book.case(int(out.split()[1].rstrip(":")))["security"] == 1
+    code, out, _ = run_hk(["tell", "--urgent=no", "--", "-5", "degrees", "in", "the", "rack"], srv)
+    assert code == 0 and "waits for the daily look" in out
+    assert book.case(int(out.split()[1].rstrip(":")))["evidence"] == "-5 degrees in the rack"
+    code, out, _ = run_hk(["tell", "later", "--json"], srv)
+    assert code == 0 and set(json.loads(out)) == {"case", "when"}
+
+
+def test_hk_tell_says_what_happens_with_llm_off(srv):    # final review
+    from hkcore.cases import CaseBook
+    from hkcore.config import load_hosts
+    from hkcore.store import Store
+    store = Store(srv.base / "cases.sqlite")
+    try:
+        assert not srv.config.llm_key
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))
+        for flag in ("--urgent", "--security"):
+            code, out, _ = run_hk(["tell", flag, "smbd", "is", "down"], srv)
+            assert code == 0 and re.fullmatch(r"case \d+: pushes in 3 min without a why \(llm off\)\n", out), out
+        code, out, _ = run_hk(["tell", "look", "at", "it", "later"], srv)
+        assert code == 0 and re.fullmatch(r"case \d+: waits for Claude Code \(llm off\)\n", out), out
+        code, out, _ = run_hk(["tell", "--urgent", "x", "--json"], srv)
+        assert json.loads(out)["llm"] == "off"
+    finally:
+        store.close()
+
+
+def test_hk_tell_reads_stdin_dash(srv, book):
+    code, out, err = run_hk(["tell", "--from", "agent", "-"], srv, input="line one\nline two `x` $(no)\n")
+    assert code == 0 and err == ""
+    cid = int(re.match(r"case (\d+):", out).group(1))
+    assert book.case(cid)["evidence"] == "line one\nline two `x` $(no)"
+
+
+def test_hk_tell_400_exits_2_with_reason(srv, book):
+    for argv, why in ((["tell", "--after", "soon", "x"], "after:"),
+                      (["tell", "--host", "nowhere", "x"], "unknown host")):
+        code, out, err = run_hk(argv, srv)
+        assert code == 2 and out == "" and why in err and err.startswith("hk: "), argv
+    code, out, err = run_hk(["tell", "-"], srv, input="é" * 2049)
+    assert (code, out, err) == (2, "", "hk: a note is at most 4 KB (this one is 4098 bytes)\n")
+    for size in (100 << 10, 2 << 20):    # over the 64 KiB body cap and over 1 MiB: still the note's own limit
+        code, out, err = run_hk(["tell", "-"], srv, input="z" * size)
+        assert (code, out, err) == (2, "", "hk: a note is at most 4 KB (this one is %d bytes)\n" % size)
+    code, out, err = run_hk(["tell", "-"], srv, input="  " + "z" * 4096 + "\n\n")    # stripped, as the server does
+    assert code == 0, err
+    before = len(book.cases(limit=100))
+    for argv, inp in ((["tell"], None), (["tell", "-"], "  \n"), (["tell", "--urgent=maybe", "x"], None),
+                      (["tell", "--bogus", "x"], None)):
+        code, out, err = run_hk(argv, srv, input=inp)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk tell"), argv
+    assert len(book.cases(limit=100)) == before    # nothing was told
+
+
+def _rule_case(book, **kw):
+    fields = dict(host="hub", source="finding", kind="rule", title="restic backup failed", ident="k1",
+                  evidence="fail Backups: restic backup failed", opened=time.time() - 720, priority=0, triage="done",
+                  verdict=json.dumps({"why": ["restic could not lock the repo:", "a stale lock from the 03:00 run"],
+                                      "suggestions": ["unlock it"]}))
+    fields.update(kw)
+    return book.add_case(**fields)
+
+
+def test_hk_cases_lines_and_json(srv, book):
+    rule = _rule_case(book)
+    note = srv.engine.cases.open_note("check the prune\nsecond line", host="hub", sender="a", now=time.time() - 60)
+    gone = _rule_case(book, title="old one", closed=time.time() - 10, close_reason="the finding cleared",
+                      verdict=None)
+    book.update_case(note, needs_claude=1)
+    code, out, err = run_hk(["cases"], srv)
+    assert code == 0 and err == ""
+    lines = out.splitlines()
+    assert "%d open hub rule 12m ago restic backup failed — restic could not lock the repo:" % rule in lines
+    assert "%d needs-claude hub note 1m ago check the prune" % note in lines
+    assert "%d closed hub rule 12m ago old one" % gone in lines
+    code, out, _ = run_hk(["case", "--open"], srv)    # the singular lists too; --open drops the closed one
+    assert code == 0 and not any(l.startswith("%d " % gone) for l in out.splitlines()) and len(out.splitlines()) == 2
+    code, out, _ = run_hk(["cases", "--json"], srv)
+    assert code == 0 and {c["id"] for c in json.loads(out)["cases"]} == {rule, note, gone}
+    assert len(json.loads(run_hk(["cases", "--open", "--json"], srv)[1])["cases"]) == 2
+
+
+def test_hk_case_folds_tool_output(srv, book):
+    cid = _rule_case(book)
+    t = time.time()
+    book.add_line(cid, t - 700, "opened", "fail restic backup failed")
+    book.add_line(cid, t - 600, "tool", "journal unit=restic.service", detail="l1\nl2\x1b[31m\nl3")
+    book.add_line(cid, t - 590, "verdict", "restic could not lock the repo:\na stale lock from the 03:00 run")
+    book.add_fix_code("SECRETFIXCODE123", cid, "unit-restart", "hub", {"unit": "restic"}, "Run: unit-restart restic",
+                      t - 580, t + 3600)
+    code, out, err = run_hk(["case", str(cid)], srv)
+    assert code == 0 and err == ""
+    assert out.splitlines()[0].startswith("case %d · hub · rule · open · opened " % cid)
+    assert "restic backup failed" in out.splitlines()[1]
+    for text in ("fail Backups: restic backup failed", "Why (llm):", "  restic could not lock the repo:",
+                 "  a stale lock from the 03:00 run", "  - unlock it", "Fix: Run: unit-restart restic",
+                 "journal unit=restic.service", "▸ 3 lines of output folded (--detail shows them)"):
+        assert text in out, text
+    assert "l2" not in out and "SECRETFIXCODE123" not in out and "\x1b" not in out
+    code, out, _ = run_hk(["cases", "#%d" % cid, "--detail"], srv)    # the plural, a #id and --detail unfold it
+    assert code == 0 and "l1" in out and "l2�[31m" in out and "folded" not in out and "SECRETFIXCODE123" not in out
+    code, out, _ = run_hk(["case", str(cid), "--json"], srv)
+    detail = json.loads(out)
+    assert detail["id"] == cid and detail["fix"] == {"label": "Run: unit-restart restic", "tool": "unit-restart",
+                                                "host": "hub", "args": {"unit": "restic"}}
+    code, out, err = run_hk(["case", "99999"], srv)
+    assert code == 2 and "no case" in err.lower()
+    code, out, err = run_hk(["case", "abc"], srv)
+    assert code == 2 and err.splitlines()[-1].startswith("Usage: hk case")
+
+
+def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):    # Task 14 fix round
+    cid = _rule_case(book)
+    book.update_case(cid, kind="capture", source="event", verdict=None, triage="queued")
+    code, out, _ = run_hk(["case", str(cid)], srv)
+    assert code == 0 and "No verdict yet: still queued" in out
+    assert ("Taps: hk case %d noise | should-push | dismiss" % cid) in out
+
+
+def test_hk_notes_append_from_stdin(srv):
+    srv.engine.notes_result = {"notes": {"hub": "noise: \"x\" (2026-11-02)", "gpu1": ""}, "expected": {}}
+    code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="check y\n")
+    assert (code, err) == (0, "") and "hub" in out
+    assert srv.engine.notes_result["notes"]["hub"] == "noise: \"x\" (2026-11-02)\ncheck y"
+    code, out, _ = run_hk(["note", "HUB", "--set", "fresh start"], srv)    # the singular, any case
+    assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start"
+    code, out, _ = run_hk(["notes", "--append=then this", "hub"], srv)    # the option before the host
+    assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start\nthen this"
+    code, out, _ = run_hk(["notes", "hub"], srv)
+    assert (code, out) == (0, "fresh start\nthen this\n")
+    code, out, _ = run_hk(["notes"], srv)
+    assert code == 0 and out == "hub:\n  fresh start\n  then this\ngpu1: (none)\n"
+    code, out, _ = run_hk(["notes", "--json"], srv)
+    assert code == 0 and json.loads(out) == srv.engine.notes_result
+    code, out, err = run_hk(["notes", "nowhere"], srv)
+    assert code == 2 and "unknown host" in err
+    code, out, err = run_hk(["notes", "hub", "--set", "a", "--append", "b"], srv)
+    assert code == 2 and err.splitlines()[-1].startswith("Usage: hk notes")
+    code, out, err = run_hk(["notes", "hub", "--set", "x" * 9000], srv)
+    assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
+    code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="y" * (2 << 20))    # 2 MiB on stdin
+    assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
+    assert not any(c[0] == "set_notes" and len(c[2]) > 8192 for c in srv.engine.calls)    # refused before sending
+
+
+def test_hk_help_lists_the_case_commands(srv):
+    code, out, _ = run_hk(["--help"], srv)
+    assert code == 0 and all(w in out for w in ("cases", "case <id>", "tell", "notes"))
+    code, out, err = run_hk(["tell", "--help"], srv)
+    assert code == 0 and err == ""
+    for text in ("Usage: hk tell", "--urgent", "--security", "--after", "today", "tomorrow", "YYYY-MM-DD", "--host",
+                 "--from", "stdin", "4 KB", "triaged now", "waits for the daily look", "llm off", "Exit:"):
+        assert text in out, text
+    assert run_hk(["notes", "-h"], srv)[0] == 0 and run_hk(["cases", "-h"], srv)[0] == 0
+    assert srv.engine.calls == []    # help asks nothing of the daemon
+
+
+def test_hk_case_taps(srv, book):
+    from hkcore.cases import CaseBook
+    cid = _rule_case(book)
+    code, out, err = run_hk(["case", str(cid), "dismiss"], srv)    # a finding's case: the server's reason, exit 2
+    assert code == 2 and out == "" and "cannot be dismissed" in err and "Usage" not in err
+    look = _rule_case(book, source="look", kind="look", title="nginx restarts every hour", ident="attention:x")
+    code, out, err = run_hk(["case", "#%d" % look, "DISMISS"], srv)
+    assert (code, out, err) == (0, "case %d: dismissed\n" % look, "")
+    assert book.case(look)["close_reason"] == "dismissed"
+    hog = _rule_case(book, kind="hog", title="python eats 95% CPU")
+    code, out, err = run_hk(["case", "should", "have", "pushed", str(hog)], srv)    # the verb first, several words
+    assert code == 0 and err == "" and out.startswith("case %d: added to the host's notes: should have pushed: " % hog)
+    code, out, _ = run_hk(["cases", str(hog), "quiet", "--json"], srv)
+    assert code == 0 and json.loads(out)["note"].startswith("noise: ")
+    code, out, err = run_hk(["case", str(cid), "noise"], srv)    # a rule case cannot be taught: the server's reason
+    assert code == 2 and out == "" and err.startswith("hk: ") and "Usage" not in err
+    srv.engine.expectable.add(hog)
+    assert run_hk(["case", str(hog), "Expect"], srv)[:2] == (0, "case %d: marked expected\n" % hog)
+    code, _, err = run_hk(["case", str(cid), "expected"], srv)
+    assert code == 2 and "no baseline item" in err
+    code, _, err = run_hk(["case", "99999", "dismiss"], srv)
+    assert code == 2 and "no case" in err
+    before = len(srv.engine.calls)
+    for argv in (["case", str(cid), "explode"], ["case", "1", "2"], ["case", "dismiss", "now"]):
+        code, out, err = run_hk(argv, srv)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk case"), argv
+    assert len(srv.engine.calls) == before    # nothing was sent
+    assert isinstance(srv.engine.cases, CaseBook)
+
+
+def test_hk_expected_and_undo(srv):
+    srv.engine.items.add(("security", "hub", "listen:tcp/9090"))
+    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/9090"], srv)
+    assert (code, out, err) == (0, "hub security listen:tcp/9090: expected\n", "")
+    assert ("security", "hub", "listen:tcp/9090") in srv.engine.expected
+    code, out, _ = run_hk(["expect", "hub", "security", "listen:tcp/9090", "--UNDO", "--json"], srv)
+    assert code == 0 and json.loads(out) == {"ok": True, "changed": True} and not srv.engine.expected
+    code, out, _ = run_hk(["expected", "--undo", "hub", "security", "listen:tcp/9090"], srv)
+    assert code == 0 and "nothing to undo" in out
+    code, out, err = run_hk(["expected", "hub", "security", "listen:tcp/1"], srv)
+    assert code == 2 and out == "" and "no baseline item" in err
+    code, out, err = run_hk(["expected", "hub", "security"], srv)
+    assert code == 2 and err.splitlines()[-1].startswith("Usage: hk expected")
+    code, out, _ = run_hk(["expected", "-h"], srv)
+    assert code == 0 and all(w in out for w in ("listen:tcp/9090", "setuid:/usr/bin/sudo", "login:root@"))
+    code, out, _ = run_hk(["--help"], srv)
+    assert all(w in out for w in ("dismiss", "should-push", "hk expected HOST TOOL KEY [--undo]"))

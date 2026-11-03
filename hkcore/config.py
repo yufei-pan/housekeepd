@@ -183,6 +183,17 @@ def _devices(value):
     return tuple(found)
 
 
+FIX_BUTTONS = {"http": "http", "post": "http", "run": "http", "view": "view", "open": "view", "case": "view"}
+
+
+def _fix_buttons(value):
+    """`http` (the button runs the fix) or `view` (it opens the case); a few synonyms, any case."""
+    word = str(value).strip().lower()
+    if word not in FIX_BUTTONS:
+        raise ValueError('expected "http" or "view", got %r' % (value,))
+    return FIX_BUTTONS[word]
+
+
 @dataclass
 class Config:
     user_login: str = ""
@@ -190,7 +201,12 @@ class Config:
     page_url: str = ""
     zellij_url: str = ""
     ntfy_url: str = ""
+    llm_url: str = "http://gpu1:8888/v1"    # llm's OpenAI-compatible API (triage)
+    llm_key: str = ""    # empty means triage off: every case pushes by the rules
+    llm_model: str = ""    # empty means the first id llm's /models lists
+    fix_buttons: str = "http"    # a push's fix button: "http" runs it on the tap, "view" opens the case instead
     digest_at: datetime.time = datetime.time(8, 0)
+    look_at: datetime.time = datetime.time(7, 30)    # the daily look, local time, before the digest
     timezone: str = "UTC"
     events_listen: object = ("127.0.0.1", 8446)    # tuple[str, int] | None
     tokens: dict = field(default_factory=dict)
@@ -207,6 +223,12 @@ class Config:
     def zone(self):
         """`timezone` as a tzinfo (see resolve_zone): what the engine, the notifier and the API reckon days in."""
         return resolve_zone(self.timezone)
+
+    def secrets(self):
+        """The values that must never leave in a push or a log: llm's key and every event token, the non-empty
+        ones. Push text is scrubbed of them (scrub.redact's `known`). The ntfy topic is not one: whoever reads
+        the push has it already."""
+        return tuple(dict.fromkeys(v for v in (self.llm_key, *self.tokens.values()) if v))
 
 
 def load_config(path=None):
@@ -238,11 +260,16 @@ def load_config(path=None):
         return Path(v)
 
     c = Config(timezone=_system_timezone())
-    for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
-        get(key, text, lambda v, key=key: setattr(c, key, v))
+    for key in ("user_login", "page_url", "zellij_url", "ntfy_url", "llm_url", "llm_model"):
+        get(key, text, lambda v, key=key: setattr(c, key, v.strip() if key.startswith("llm") else v))
+    # a key copied with its trailing newline would make every request fail as unreachable
+    get("llm_key", text, lambda v: setattr(c, "llm_key", v.strip()))
+    c.llm_url = c.llm_url or Config.llm_url
+    get("fix_buttons", _fix_buttons, lambda v: setattr(c, "fix_buttons", v))
     get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
     get("timezone", _zone, lambda v: setattr(c, "timezone", v or c.timezone))
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
+    get("look_at", _time, lambda v: setattr(c, "look_at", v))
     get("events_listen", _listen, lambda v: setattr(c, "events_listen", v))
     tokens = data.get("tokens", {})
     if not isinstance(tokens, dict):

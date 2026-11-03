@@ -18,9 +18,11 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside bin/, installed or in the repo
 
-from hkcore import web    # noqa: E402
+from hkcore import triage, web    # noqa: E402
+from hkcore.cases import CaseBook    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
-from hkcore.engine import Engine    # noqa: E402
+from hkcore.engine import Engine, tree_bytes    # noqa: E402
+from hkcore.llm import LLM    # noqa: E402
 from hkcore.notify import Notifier    # noqa: E402
 from hkcore.store import Store    # noqa: E402
 from hkcore.toolspec import load_tools    # noqa: E402
@@ -28,6 +30,7 @@ from hkcore.toolspec import load_tools    # noqa: E402
 DEFAULT_CONFIG = "/etc/housekeepd/housekeepd.toml"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 OUT_KEEP_S = 7 * 86400
+OUT_MAX_BYTES = 1 << 30    # the whole out folder: a host sending images every run cannot fill the disk
 TERM_GRACE_S = 3    # running tools get this long after SIGTERM, then SIGKILL
 
 
@@ -50,20 +53,33 @@ def write_token(path):
     os.replace(tmp, path)
 
 
-def clean_out(out_dir, store, now):
-    """Removes run output folders older than OUT_KEEP_S, except those a card's latest output names."""
+def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):
+    """Removes run output folders older than OUT_KEEP_S, then the oldest ones (by mtime) until the out folder
+    holds at most max_bytes, never one that a card's latest output names."""
     keep = {str(r["run_id"]) for r in store.all_latest() if r["run_id"] is not None}
     try:
         entries = list(os.scandir(out_dir))
     except FileNotFoundError:
         return
+    folders, total = [], 0
     for e in entries:
         try:
-            old = e.is_dir(follow_symlinks=False) and e.stat(follow_symlinks=False).st_mtime < now - OUT_KEEP_S
+            is_dir = e.is_dir(follow_symlinks=False)
+            mtime = e.stat(follow_symlinks=False).st_mtime
+            size = tree_bytes(e.path) if is_dir else e.stat(follow_symlinks=False).st_size
         except OSError:
             continue
-        if old and e.name not in keep:
+        if is_dir and e.name not in keep and mtime < now - OUT_KEEP_S:
             shutil.rmtree(e.path, ignore_errors=True)
+            continue
+        total += size
+        if is_dir and e.name not in keep:
+            folders.append((mtime, e.path, size))
+    for _, path, size in sorted(folders):
+        if total <= max_bytes:
+            break
+        shutil.rmtree(path, ignore_errors=True)
+        total -= size
 
 
 def every(name, period, fn, stop):
@@ -172,7 +188,8 @@ def main(argv=None):
 
     try:
         loaded(config.cli_token, lambda: write_token(config.cli_token))
-        tools = loaded(config.tools_dir, lambda: load_tools(config.tools_dir, [h.name for h in hosts]))
+        here = next((h.name for h in hosts if h.local), None)
+        tools = loaded(config.tools_dir, lambda: load_tools(config.tools_dir, [h.name for h in hosts], local=here))
         loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
         loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
         store = loaded(config.db, lambda: Store(config.db))
@@ -183,9 +200,14 @@ def main(argv=None):
         if t.error:
             log("tool %s is broken: %s" % (t.name, t.error))
     notifier = Notifier(store, config)
-    engine = Engine(store, config, hosts, tools, notifier=notifier,
+    cases = CaseBook(store, config, hosts, notifier=notifier)    # requeues a triage a restart stopped
+    engine = Engine(store, config, hosts, tools, notifier=notifier, cases=cases,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
                          "PATH": PATH})
+    # llm off (no key): every case pushes by the rules after the wait, without a why
+    llm = LLM(config.llm_url, config.llm_key, config.llm_model, timeout=triage.REQUEST_TIMEOUT_S) \
+        if config.llm_key else None
+    triager = triage.Triage(cases, engine, llm)
     try:
         servers = web.make_servers(engine, config)
     except (OSError, ValueError) as e:
@@ -196,13 +218,20 @@ def main(argv=None):
         threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
 
     ticker = every("tick", 1, engine.tick, stop)
-    loops = [every("pump", 15, notifier.pump, stop),
-             every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now)), stop),
+    # a running llm request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
+    triage_thread = threading.Thread(target=triager.loop, args=(stop,), name="hk-triage", daemon=True)
+    triage_thread.start()
+    loops = [every("cases", 5, cases.tick, stop),
+             every("pump", 15, notifier.pump, stop),
+             every("look", 60, cases.maybe_look, stop),
+             every("digest", 60, lambda now: notifier.maybe_digest(
+                 now, engine.status(now), cases.digest_parts(store.last_created("digest") or now - 86400, now)), stop),
              every("thin", 3600, store.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
-    log("started: %d tools (%d broken), %d hosts, socket %s%s" % (
+    log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
-        ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else ""))
+        ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else "",
+        "on llm at %s" % config.llm_url if llm else "off (no llm_key)"))
 
     while not stop.wait(1):
         pass
@@ -214,9 +243,9 @@ def main(argv=None):
     finished = stop_tools(engine)
     for s in servers:
         s.server_close()
-    for t in loops:
+    for t in loops + [triage_thread]:
         t.join(2)
-    if not finished or any(t.is_alive() for t in loops):
+    if not finished or any(t.is_alive() for t in loops + [triage_thread]):
         log("stopped (some threads did not finish)")
         sys.stderr.flush()
         os._exit(0)    # the interpreter would wait for them at exit

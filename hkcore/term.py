@@ -480,13 +480,45 @@ def _finding_text(f):
     return "● " + (f["host"] + ": " if f.get("host") else "") + f["text"]
 
 
+def _case_tag(f):
+    """` [case <id>]` for a finding that has a case (`hk case <id>`), else ""."""
+    cid = f.get("case")
+    return " [case %d]" % cid if isinstance(cid, int) and not isinstance(cid, bool) else ""
+
+
+def _tagged(f, width, compact):
+    """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard)."""
+    tag = _case_tag(f)
+    text = safe(_finding_text(f))
+    if compact and tag and vwidth(text) + len(tag) > width:
+        return clip(text, max(1, width - len(tag))) + tag
+    return text + tag
+
+
+def own_cases(status, host):
+    """The open cases that wait on the user but have no finding of their own: the ones the daemon flags
+    `needs_you` (cases.needs_you), which its verdict counts too."""
+    return [c for c in status.get("open_cases") or []
+            if isinstance(c, dict) and c.get("needs_you") is True and (host is None or c.get("host") == host)]
+
+
+def _case_style(c):
+    """The case's colour from the daemon's `level` (cases.level_of), as the page colours it."""
+    level = c.get("level") or ("fail" if c.get("kind") == "security" else "warn")
+    return "red" if level == "fail" else "yellow"
+
+
+def _case_line(c):
+    return "case %s %s: %s" % (c.get("id"), c.get("host") or "?", c.get("title") or "")
+
+
 def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them; one too long for a line is
     clipped), each line led by a blue dot and dim, as (text, style)."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
     for f in notes:
-        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
+        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"]) + _case_tag(f)
         joined = cur + " · " + item if cur else item
         if cur and vwidth(joined) + 2 > width:
             lines.append(cur)
@@ -504,30 +536,40 @@ def _head(status, host, width, compact=False):
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
+    cases = own_cases(status, host)
     if host is None and isinstance(status.get("verdict"), dict) and status["verdict"].get("text"):
         verdict = status["verdict"]["text"]
     else:
-        verdict = verdict_text(len(need), len(notes))
-    top = "red" if any(f["level"] == "fail" for f in need) else "yellow" if need else "blue" if notes else "green"
+        verdict = verdict_text(len(need) + len(cases), len(notes))
+    top = ("red" if any(f["level"] == "fail" for f in need) or any(c.get("level") == "fail" for c in cases)
+           else "yellow" if need or cases else "blue" if notes else "green")
     lines = []
     _emit(lines, verdict, "bold " + top, width)
     if compact:
         for f in need[:NEED_SHOWN]:
-            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, "clip")
+            _emit(lines, _tagged(f, width, True), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width, "clip")
         if len(need) > NEED_SHOWN:
             _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
         lines.extend(_note_lines(notes, width))
+        for c in cases[:NEED_SHOWN]:
+            _emit(lines, _case_line(c), _case_style(c), width, "clip")
+        if len(cases) > NEED_SHOWN:
+            _emit(lines, "+%d more cases (hk cases --open)" % (len(cases) - NEED_SHOWN), "dim", width, "clip")
         return lines
     for group in (need, notes):
         if group:
             lines.append(("", None))
         for f in group:
-            _emit(lines, _finding_text(f), LEVEL_STYLE[f["level"]], width, indent="  ")
+            _emit(lines, _tagged(f, width, False), LEVEL_STYLE[f["level"]], width, indent="  ", ready=True)
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
                       indent="    ")
+    if cases:
+        lines.append(("", None))
+    for c in cases:
+        _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
     return lines
 
 

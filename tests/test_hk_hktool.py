@@ -1,3 +1,4 @@
+import base64
 import io
 import os
 import signal
@@ -10,7 +11,7 @@ import pytest
 from hkcore.blocks import Action, parse, segments, strip_spans
 import hktool
 from hk_testlib import HK
-from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, run_cmd
+from hktool import Report, cell, fence_for, fmt_age, fmt_bytes, mask_cmdline, run_cmd
 
 
 def emit(r):
@@ -305,3 +306,148 @@ def test_status_lines_never_carry_spans():
     out = emit(r)
     assert "warn [cpu] CPU at 97% for 5 min" in out and "{{" not in out
     assert [f.text for f in parse(out).findings] == ["CPU at 97% for 5 min"]
+
+
+def test_report_groups_status_blocks_by_kind(capsys):
+    r = Report()
+    r.status("warn", "new listener", key="listen:tcp/9090", kind="security", known="warn")
+    r.status("note", "cc1plus busy", key="cpu:cc1plus", kind="hog", hold="30m")
+    r.status("ok", "fine")
+    r.status("warn", "another", key="listen:tcp/22", kind="SEC", known="Warning")
+    r.status("note", "rss", key="mem:x", kind="hog", hold=1800)
+    r.emit()
+    text = capsys.readouterr().out
+    assert [s.info for s in segments(text)] == ["status", "status security known=warn", "status hog hold=1800s"]
+    p = parse(text)
+    assert [(f.key, f.kind, f.hold, f.known) for f in p.findings] == [
+        (None, "", None, "hide"), ("listen:tcp/9090", "security", None, "warn"), ("listen:tcp/22", "security", None, "warn"),
+        ("cpu:cc1plus", "hog", 1800.0, "hide"), ("mem:x", "hog", 1800.0, "hide")]
+    assert p.bad_lines == []
+
+
+def test_report_status_without_attributes_prints_as_before():
+    r = Report()
+    r.status("warn", "x", key="k")
+    assert emit(r) == "```status\nwarn [k] x\n```\n"
+
+
+def test_report_status_rejects_bad_attributes():
+    r = Report()
+    for kw in ({"kind": "nope"}, {"hold": "soon"}, {"hold": -1}, {"known": "purple"}):
+        with pytest.raises(ValueError):
+            r.status("warn", "x", **kw)
+    r.status("warn", "x", kind="detector", hold="1.5s", known="hide")
+    assert segments(emit(r))[0].info == "status detector hold=1.5s known=hide"
+
+
+def test_mask_cmdline_hides_secret_values():
+    assert mask_cmdline(["mysqld", "--password", "hunter22", "--user=x"]) == "mysqld --password *** --user=x"
+    assert mask_cmdline(["curl", "-H", "Authorization: Bearer abcdef123456", "https://u:pw@h/"]) == "curl -H Authorization: Bearer *** https://u:***@h/"
+    assert mask_cmdline(["app", "API_KEY=sk123", "--api-key=zz", "--port", "8080"]) == "app API_KEY=*** --api-key=*** --port 8080"
+
+
+def test_mask_cmdline_more_forms():
+    assert mask_cmdline(["curl", "-H", "Authorization:", "Bearer", "tok", "x"]) == "curl -H Authorization: Bearer *** x"
+    assert mask_cmdline(["curl", "-H", "authorization: rawtok", "x"]) == "curl -H authorization: *** x"
+    assert mask_cmdline(["x", "--auth_token", "t", "--db-passwd=p", "db_pwd=q", "--monkey", "m"]) == \
+        "x --auth_token *** --db-passwd=*** db_pwd=*** --monkey ***"
+    assert mask_cmdline(["x", "basic", "abc", "--secret"]) == "x basic *** --secret"
+    assert mask_cmdline(["git", "clone", "ssh://git@h/r", "https://h/a:b@c"]) == "git clone ssh://git@h/r https://h/a:b@c"
+
+
+def test_mask_cmdline_any_flag_naming_a_secret():
+    assert mask_cmdline(["jupyter-lab", "--ServerApp.token=T", "--port=8888"]) == "jupyter-lab --ServerApp.token=*** --port=8888"
+    assert mask_cmdline(["app", "--authToken", "T", "--clientSecret", "T"]) == "app --authToken *** --clientSecret ***"
+    assert mask_cmdline(["x", "--authkey=T", "--privatekey", "T", "--requirepass", "T"]) == \
+        "x --authkey=*** --privatekey *** --requirepass ***"
+    assert mask_cmdline(["x", "--api-keys", "T", "--key-file", "/etc/k"]) == "x --api-keys *** --key-file ***"
+    assert mask_cmdline(["java", "-Djavax.net.ssl.keyStorePassword=T", "-jar", "a.jar"]) == \
+        "java -Djavax.net.ssl.keyStorePassword=*** -jar a.jar"
+
+
+def test_mask_cmdline_inside_a_shell_script():
+    assert mask_cmdline(["sh", "-c", "app --api-key=K && TOKEN=t run"]) == "sh -c app --api-key=*** && TOKEN=*** run"
+    assert mask_cmdline(["sh", "-c", "curl -H 'Authorization: Bearer abc' u"]) == "sh -c curl -H 'Authorization: Bearer ***' u"
+
+
+def test_mask_cmdline_never_masks_the_next_flag():
+    assert mask_cmdline(["app", "--no-auth", "--port", "80"]) == "app --no-auth --port 80"
+    assert mask_cmdline(["chrome", "--password-store=basic", "--foo"]) == "chrome --password-store=*** --foo"
+    assert mask_cmdline(["x", "Bearer", "--v"]) == "x Bearer --v"
+    assert mask_cmdline(["x", "Authorization:Bearer", "t", "Authorization:raw"]) == "x Authorization:Bearer *** Authorization:***"
+
+
+def test_mask_cmdline_user_password_and_nested_assignments():
+    assert mask_cmdline(["curl", "-u", "admin:pw", "u"]) == "curl -u admin:*** u"
+    assert mask_cmdline(["curl", "--user=admin:pw", "-u", "admin", "--user", "a:b:c"]) == "curl --user=admin:*** -u admin --user a:***"
+    assert mask_cmdline(["docker", "run", "--env=API_KEY=sk-1", "--build-arg=TOKEN=x", "--name=web"]) == \
+        "docker run --env=API_KEY=*** --build-arg=TOKEN=*** --name=web"
+    assert mask_cmdline(["curl", "--data=password=pw", "-e", "SECRET=s"]) == "curl --data=password=*** -e SECRET=***"
+    assert mask_cmdline(["app", "--password", "--api-key", "sk-1"]) == "app --password --api-key ***"
+    assert mask_cmdline(["curl", "https://u:p@ss@h/x", "ftp://a:b@c"]) == "curl https://u:***@h/x ftp://a:***@c"
+
+
+def test_mask_cmdline_sees_through_quotes_and_keeps_them():
+    assert mask_cmdline(["sh", "-c", "app '--token=x'"]) == "sh -c app '--token=***'"
+    assert mask_cmdline(["sh", "-c", 'app "--api-key" "K" --port 1']) == 'sh -c app "--api-key" "***" --port 1'
+    assert mask_cmdline(["curl", '--data="password=pw"', "--token=\"t\""]) == 'curl --data="password=***" --token="***"'
+    assert mask_cmdline(["sh", "-c", "TOKEN='x' curl -u 'a:b' 'https://u:p@h/' \"Bearer\" 'zz'"]) == \
+        "sh -c TOKEN='***' curl -u 'a:***' 'https://u:***@h/' \"Bearer\" '***'"
+    assert mask_cmdline(["sh", "-c", "echo '' \"\" x"]) == "sh -c echo '' \"\" x"
+
+
+def test_mask_cmdline_masks_a_whole_pending_argument():
+    assert mask_cmdline(["x", "--auth-header", "Bearer T"]) == "x --auth-header Bearer ***"
+    assert mask_cmdline(["x", "--authorization", "Bearer T"]) == "x --authorization Bearer ***"
+    assert mask_cmdline(["curl", '-H"Authorization: Bearer T"', "u"]) == 'curl -H"Authorization: Bearer ***" u'
+    assert mask_cmdline(["curl", "-HAuthorization: Bearer T", "u"]) == "curl -HAuthorization: Bearer *** u"
+    assert mask_cmdline(["mysql", "--password", "two words", "db"]) == "mysql --password *** db"
+    assert mask_cmdline(["curl", "-H", "Proxy-Authorization: raw", "u"]) == "curl -H Proxy-Authorization: *** u"
+    assert mask_cmdline(["x", "--token", "Bearer", "T", "y"]) == "x --token Bearer *** y"
+    assert mask_cmdline(["x", "--password", " ", "--port", "1"]) == "x --password --port 1"
+
+
+def test_mask_cmdline_masks_a_whole_attached_value():
+    assert mask_cmdline(["x", "--password=two words", "y"]) == "x --password=*** y"
+    assert mask_cmdline(["x", "--passphrase=a b c"]) == "x --passphrase=***"
+    assert mask_cmdline(["x", "--authorization=Bearer T"]) == "x --authorization=Bearer ***"
+    assert mask_cmdline(["x", "--token=Bearer T", "--port", "1"]) == "x --token=Bearer *** --port 1"
+    assert mask_cmdline(["sh", "-c", "--foo bar --token=t z"]) == "sh -c --foo bar --token=*** z"
+
+
+def test_mask_cmdline_is_one_cell_and_cut():
+    s = mask_cmdline(["sh", "-c", "a\nb | c {{warn:x}}"])
+    assert s == "sh -c a b \\| c { {warn:x} }"
+    long = mask_cmdline(["x" * 200])
+    assert len(long) == 120 and long.endswith("…")
+    assert len(mask_cmdline(["x" * 200], limit=40)) == 40
+
+
+def test_report_image_block_is_base64_lines(capsys):
+    data = bytes(range(256)) * 2
+    r = Report()
+    r.md("# Chart")
+    r.image(data, "power day.png", alt="Power `today`")
+    r.emit()
+    segs = segments(capsys.readouterr().out)
+    assert [s.kind for s in segs] == ["markdown", "code"]
+    assert segs[1].info == "image power_day.png Power 'today'"
+    lines = segs[1].body.split("\n")
+    assert all(len(line) == 76 for line in lines[:-1]) and 0 < len(lines[-1]) <= 76
+    assert base64.b64decode("".join(lines)) == data
+
+
+def test_unit_name_is_strict():
+    assert hktool.unit_name(" smbd.service ") == "smbd.service" and hktool.unit_name("getty@tty1") == "getty@tty1"
+    for bad in ("", "-k", "--now", "a b", "a/b", "a*", "$(x)", "a\nb", "a" * 257, "a;b"):
+        assert hktool.unit_name(bad) is None, bad
+
+
+def test_read_cmdline_from_a_root(tmp_path):
+    (tmp_path / "proc/7").mkdir(parents=True)
+    (tmp_path / "proc/7/cmdline").write_bytes(b"python3\0-c\0\0x y\0")
+    (tmp_path / "proc/8").mkdir()
+    (tmp_path / "proc/8/cmdline").write_bytes(b"")
+    assert hktool.read_cmdline(7, tmp_path) == ["python3", "-c", "x y"]
+    assert hktool.read_cmdline(8, tmp_path) is None and hktool.read_cmdline(9, tmp_path) is None
+    assert hktool.read_cmdline("../x", tmp_path) is None

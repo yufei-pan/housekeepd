@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Recent journal lines (housekeepd evidence tool `journal`; Python 3.9; read-only). llm calls it, so every
+parameter is untrusted and checked before journalctl sees it: the unit as unit-restart checks it (never a leading
+dash), `since` becomes an @epoch the tool computes itself, `grep` is matched here as plain text and never reaches
+journalctl, and `lines` is at most 400. The lines go in one log block; the tool prints no status block."""
+import datetime
+import re
+import sys
+import time
+
+import hktool
+from hktool import Report, run_cmd
+
+MAX_LINES = 400
+GREP_READ = 20000      # lines journalctl gives when `grep` filters them here
+GREP_MAX = 200         # characters
+SINCE_MAX_S = 7 * 86400
+LINE_MAX = 1000        # characters per line shown
+TIMEOUT_S = 25         # inside the tool's 30 s
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:[+-][0-9:]+|Z)?(?=\s)")    # a short-iso line's time
+
+
+class BadParam(ValueError):
+    pass
+
+
+def since_epoch(text, now):
+    """The start time as an epoch: now minus a duration (30m, 2h, 1h30m, 1w; 7 days at most), or today's or
+    yesterday's local midnight. journalctl's own relative forms work too: -2h, 2h ago, 2 hours ago."""
+    word = str(text).strip().lower()
+    if word.endswith("ago"):
+        word = word[:-3].strip()
+    if word.startswith("-"):
+        word = word[1:].strip()
+    if word in ("today", "yesterday"):
+        midnight = datetime.datetime.combine(datetime.datetime.fromtimestamp(now).date(), datetime.time())
+        if word == "yesterday":
+            midnight -= datetime.timedelta(days=1)
+        return int(midnight.timestamp())
+    try:
+        span = hktool.seconds(word)
+    except ValueError:
+        raise BadParam("since: use a duration such as 30m, 2h or 3d (at most 7 days), today or yesterday")
+    if not 0 < span <= SINCE_MAX_S:
+        raise BadParam("since: %r is not between 1 s and 7 days" % text)
+    return int(now - span)
+
+
+def parse(argv, now):
+    """(unit or None for all, since epoch, grep text, lines) from key=value arguments; BadParam when one is wrong."""
+    p = hktool.args(argv)
+    raw_unit = p.get("unit", "").strip()
+    unit = None
+    if raw_unit and raw_unit.lower() != "all":
+        unit = hktool.unit_name(raw_unit)
+        if unit is None:
+            raise BadParam("unit: only letters, digits and @ . _ : - (not starting with -), or all")
+    since = since_epoch(p.get("since", "").strip() or "1h", now)
+    grep = p.get("grep", "")
+    if len(grep) > GREP_MAX or any(ord(c) < 32 or ord(c) == 127 for c in grep):
+        raise BadParam("grep: at most %d characters on one line" % GREP_MAX)
+    try:
+        lines = int(str(p.get("lines", "")).strip() or MAX_LINES)
+    except ValueError:
+        raise BadParam("lines: a whole number from 1 to %d" % MAX_LINES)
+    if lines < 1:
+        raise BadParam("lines: a whole number from 1 to %d" % MAX_LINES)
+    return unit, since, grep.strip(), min(lines, MAX_LINES)
+
+
+def clip(line):
+    return line if len(line) <= LINE_MAX else line[:LINE_MAX - 1] + "…"
+
+
+def main(argv=None, run=run_cmd, out=None, now=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    now = time.time() if now is None else now
+    try:
+        unit, since, grep, lines = parse(argv, now)
+    except BadParam as e:
+        sys.stderr.write("journal: %s\n" % e)
+        return 2
+    cmd = ["journalctl", "--no-pager", "-o", "short-iso", "--since", "@%d" % since]
+    if unit:
+        cmd += ["-u", unit]
+    cmd += ["-n", str(GREP_READ if grep else lines)]
+    rc, text, err = run(cmd, timeout=TIMEOUT_S)
+    if rc != 0:
+        why = "timed out after %d s" % TIMEOUT_S if rc == 124 else (err.strip() or "exited %d" % rc)
+        sys.stderr.write("journal: journalctl %s\n" % why)
+        return 1
+    kept = [l for l in text.splitlines() if l != "-- No entries --"]
+    stamps = [m.group(0) for m in (STAMP.match(l) for l in kept) if m]
+    asked = GREP_READ if grep else lines
+    cut = len(stamps) >= asked    # journalctl gave all it was asked for: older lines may be there too
+    if grep:
+        needle = grep.casefold()
+        kept = [l for l in kept if needle in l.casefold()]
+    kept = [clip(l) for l in kept[-lines:]]
+    report = Report()
+    when = datetime.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M")
+    head = "%d lines from %s since %s" % (len(kept), "`%s`" % unit if unit else "all units", when)
+    if cut:    # a read cut by the cap says so, so "0 lines" never reads as "none since then"
+        head += ("; searched only the last %d lines, back to %s; name a unit or a shorter since to reach further"
+                 % (asked, stamps[0]))
+    report.md(head)
+    report.log(kept or ["(no lines)"], ("%s, containing %s" % (unit or "journal", grep)) if grep else (unit or "journal"))
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

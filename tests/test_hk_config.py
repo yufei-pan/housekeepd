@@ -219,3 +219,44 @@ def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypa
     assert load_config(tmp_path / "none.toml").zone is datetime.timezone.utc
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     assert str(load_config(tmp_path / "none.toml").zone) == "Asia/Tokyo"
+
+
+def test_llm_keys_default_and_strip(tmp_path):    # T7
+    c = load_config(tmp_path / "none.toml")
+    assert (c.llm_url, c.llm_key, c.llm_model) == ("http://gpu1:8888/v1", "", "")
+    f = tmp_path / "hk.toml"
+    f.write_text('llm_url = " http://h:1/v1 "\nllm_key = "k-123456\\n"\nllm_model = "m"\n')
+    c = load_config(f)
+    assert (c.llm_url, c.llm_key, c.llm_model) == ("http://h:1/v1", "k-123456", "m")    # a newline would be fatal
+    f.write_text('llm_url = ""\n')
+    assert load_config(f).llm_url == "http://gpu1:8888/v1"
+
+
+def test_secrets_are_the_key_the_topic_and_the_tokens():
+    from hkcore.config import Config
+    c = Config(llm_key="gk-1234567", ntfy_url="https://ntfy.sh/firewatcher-abc123", tokens={"a": "t-1", "b": "t-2"})
+    assert c.secrets() == ("gk-1234567", "t-1", "t-2")    # not the topic: the push's reader has it
+    assert Config().secrets() == ()
+
+
+@pytest.mark.parametrize("value, want", [("http", "http"), (" HTTP ", "http"), ("post", "http"), ("view", "view"),
+                                         ("Open", "view")])
+def test_fix_buttons_default_and_tolerant(tmp_path, value, want):    # T11
+    assert load_config(tmp_path / "none.toml").fix_buttons == "http"
+    f = tmp_path / "hk.toml"
+    f.write_text('fix_buttons = "%s"\n' % value)
+    assert load_config(f).fix_buttons == want
+
+
+def test_bad_fix_buttons_names_file_and_key(tmp_path):
+    f = tmp_path / "hk.toml"
+    f.write_text('fix_buttons = "sms"\n')
+    with pytest.raises(ValueError, match=r"hk.toml: fix_buttons: expected \"http\" or \"view\""):
+        load_config(f)
+
+
+def test_look_at_defaults_to_0730_and_takes_the_digest_spellings(tmp_path):    # Task 12
+    assert load_config(None).look_at == time(7, 30)
+    assert load_config(write(tmp_path, "hk.toml", 'look_at = "6:45"\n')).look_at == time(6, 45)
+    with pytest.raises(ValueError, match="look_at"):
+        load_config(write(tmp_path, "bad.toml", 'look_at = "7.30am"\n'))

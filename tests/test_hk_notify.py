@@ -10,7 +10,7 @@ import pytest
 from hk_testlib import FakeNtfy
 from hkcore import engine, notify
 from hkcore.config import Config
-from hkcore.notify import (BODY_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
+from hkcore.notify import (BODY_MAX, LABEL_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
                            digest_text, send_ntfy)
 from hkcore.store import Store
 
@@ -303,7 +303,8 @@ def test_unreachable_ntfy_retries(ntfy, store):
 
 
 def test_priorities_live_in_one_place():
-    assert engine.PRIORITY is PRIORITY and PRIORITY == {"fail": 4, "event": 4, "resolved": 3, "digest": 3}
+    assert engine.PRIORITY is PRIORITY
+    assert {k: PRIORITY[k] for k in ("fail", "resolved", "digest")} == {"fail": 4, "resolved": 3, "digest": 3}
     assert DAILY_CAP == 100 and engine.DAILY_CAP == 100
 
 
@@ -481,3 +482,273 @@ def test_pushes_and_the_digest_show_colour_spans_as_plain_text():
     title, body = digest_text(status, {}, 0, "")
     assert "pack at 9.5 V over the cutoff" in body and "{{" not in body
     assert notify._oneline("{{fail:down}} since {{dim:2 min}}") == "down since 2 min"
+
+
+# -- click links, buttons, the security-first summary (Task 5) -------------------------------------------
+
+CASE_KINDS = ("fail", "security", "hog", "capture", "note", "fixresult", "resolved", "digest")    # P9
+
+
+def test_every_push_kind_has_a_priority():
+    for kind in CASE_KINDS:
+        assert PRIORITY[kind] in (1, 2, 3, 4, 5), kind
+    assert PRIORITY["security"] == PRIORITY["capture"] == PRIORITY["note"] == PRIORITY["hog"] == 4
+    assert PRIORITY["fixresult"] == 3
+
+
+def test_push_click_is_its_case_link(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    n.queue("rule", "vps: frps failed", "b", 4, click=PAGE + "#case/7", case_id=7)
+    n.queue("fail", "vps: other", "b", 4)
+    n.pump(T)
+    assert [p[1]["Click"] for p in ntfy.posts] == [PAGE + "#case/7", PAGE]
+    assert "Actions" not in ntfy.posts[0][1]
+    assert store._dicts("SELECT case_id FROM pushes ORDER BY id") == [{"case_id": 7}, {"case_id": None}]
+
+
+def test_actions_header_simple_format_and_label_cleaned(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    label = "Run: unit-restart a,b;c=d " + "x" * 60
+    n.queue("rule", "vps: frps failed", "b", 4, click=PAGE + "#case/3",
+            actions=[{"label": label, "url": PAGE + "api/fix/abc123", "method": "POST"}])
+    assert store._dicts("SELECT actions FROM pushes")[0]["actions"].startswith("[{")    # stored as JSON
+    n.pump(T)
+    header = ntfy.posts[0][1]["Actions"]
+    kind, shown, url, *rest = [x.strip() for x in header.split(",")]
+    assert kind == "http" and url == PAGE + "api/fix/abc123"
+    assert shown == ("Run: unit-restart a b c d " + "x" * 60)[:LABEL_MAX] and len(shown) == LABEL_MAX
+    assert rest == ["method=POST", "headers.Content-Type=application/json", "body={}", "clear=true"]
+    assert ";" not in header
+
+
+def test_view_actions_for_fix_buttons_view(ntfy):
+    send_ntfy(ntfy.url, "t", "b", 4, PAGE, actions=[
+        {"label": "Open case", "url": PAGE + "#case/4", "method": "view"},
+        {"label": "Fix", "url": PAGE + "api/fix/abc", "method": "POST"}])
+    header = ntfy.posts[0][1]["Actions"]
+    first, second = header.split("; ")
+    assert first == "view, Open case, %s#case/4, clear=true" % PAGE
+    assert second.startswith("http, Fix, %sapi/fix/abc, method=POST" % PAGE)
+
+
+def test_non_ascii_label_is_rfc2047_encoded(ntfy):
+    send_ntfy(ntfy.url, "t", "b", 4, PAGE, actions=[{"label": "Neustart · sshd", "url": PAGE, "method": "VIEW"}])
+    header = ntfy.posts[0][1]["Actions"]
+    assert header.startswith("=?UTF-8?B?") and decoded(header) == "view, Neustart · sshd, %s, clear=true" % PAGE
+
+
+def test_broken_actions_column_still_pushes(ntfy, store):
+    store.queue_push("rule", "vps: x", "b", 4, T, actions="{not json")
+    make(store, ntfy).pump(T)
+    assert len(ntfy.posts) == 1 and "Actions" not in ntfy.posts[0][1]
+
+
+def test_title_and_body_go_through_the_scrub(ntfy, store, monkeypatch):    # P29: Task 6 plugs scrub.py in here
+    monkeypatch.setattr(notify, "scrub_push", lambda text, known=(): text.replace("hunter2", "[REDACTED]"))
+    n = make(store, ntfy, clock=lambda: T)
+    n.queue("rule", "vps: pw hunter2", "body hunter2", 4)
+    n.pump(T)
+    _, headers, body = ntfy.posts[0]
+    assert headers["Title"] == "vps: pw [REDACTED]" and body == "body [REDACTED]"
+
+
+def test_summary_lists_every_security_title_first(ntfy, store):
+    n = make(store, ntfy, clock=lambda: T)
+    sec = ["hub: new listener %02d " % i + "s" * 128 for i in range(20)]
+    plain = ["vps: plain thing %02d " % i + "p" * 131 for i in range(10)]
+    assert all(len(t) == 150 for t in sec + plain)
+    for i in range(10):    # interleaved, so the first WINDOW_MAX out on their own are a mix
+        n.queue("security", sec[2 * i], "b", 4, click=PAGE + "#case/%d" % i, security=True,
+                actions=[{"label": "Expected", "url": PAGE + "api/fix/x", "method": "POST"}])
+        n.queue("rule", plain[i], "b", 4)
+        n.queue("security", sec[2 * i + 1], "b", 4, security=True)
+    n.pump(T)
+    assert len(ntfy.posts) == WINDOW_MAX
+    n.pump(T + WINDOW_S + 1)
+    assert len(ntfy.posts) == WINDOW_MAX + 1
+    _, headers, body = ntfy.posts[-1]
+    assert headers["Title"] == "housekeepd: %d more alerts" % (30 - WINDOW_MAX)
+    assert "Actions" not in headers and headers["Click"] == PAGE
+    assert len(body.encode()) < 4000
+    alone = [decoded(p[1]["Title"]) for p in ntfy.posts[:WINDOW_MAX]]
+    lines = body.splitlines()
+    for t in sec:
+        assert t in alone or t in lines
+    first_plain = min(i for i, line in enumerate(lines) if line.startswith("vps: "))
+    assert all(line.startswith("hub: ") for line in lines[:first_plain])
+    assert all(line.startswith("vps: ") for line in lines[first_plain:])
+
+
+def test_summary_drops_plain_lines_before_security_lines(ntfy):
+    sec = [{"title": "hub: security %03d " % i + "s" * 200, "security": 1} for i in range(10)]
+    plain = [{"title": "vps: plain %03d " % i + "p" * 200, "security": 0} for i in range(30)]
+    body = notify.summary_text(plain + sec)
+    lines = body.splitlines()
+    assert len(body.encode()) <= BODY_MAX
+    assert all(len(line) <= notify.LINE_MAX for line in lines)
+    assert lines[:10] == [s["title"][:notify.LINE_MAX] for s in sec]
+    kept = len(lines) - 11
+    assert 0 < kept < 30 and lines[-1] == "… %d more on the page" % (30 - kept)
+
+    many = [{"title": "hub: security %03d " % i + "s" * 200, "security": True} for i in range(40)]
+    body = notify.summary_text(plain + many)
+    lines = body.splitlines()
+    assert len(body.encode()) <= BODY_MAX
+    assert not any(line.startswith("vps: ") for line in lines)
+    kept = sum(line.startswith("hub: ") for line in lines)
+    assert lines[-2:] == ["… 30 more on the page", "… %d more security alerts on the page" % (40 - kept)]
+
+
+TOKEN = "ghp_" + "A" * 36    # a fake GitHub token shape
+
+
+def fake_scrub(text, known=()):
+    import re
+    return re.sub(r"ghp_[A-Za-z0-9]{30,}", "[redacted]", text)
+
+
+def test_summary_and_digest_lines_are_scrubbed_before_they_are_cut(monkeypatch):    # fix round 1
+    monkeypatch.setattr(notify, "scrub_push", fake_scrub)
+    title = "hub: " + "x" * 140 + " " + TOKEN    # the token spans character 160
+    assert title.index(TOKEN) < notify.LINE_MAX < title.index(TOKEN) + len(TOKEN)
+    body = notify.summary_text([{"title": title, "security": 1}, {"title": "vps: " + TOKEN, "security": 0}])
+    assert "ghp_" not in body and body.splitlines()[1] == "vps: [redacted]"
+    status = {"verdict": {"text": "1", "need_you": 1, "notes": 0},
+              "findings": [{"tool": "t", "host": "vps", "key": "k", "level": "warn", "text": "x" * 280 + TOKEN}]}
+    _, digest = digest_text(status, {}, 0, PAGE)
+    assert "ghp_" not in digest and "[redacted]" in digest
+
+
+def test_a_waiting_summary_is_never_folded_into_another(ntfy, store):    # fix round 1
+    n = make(store, ntfy, clock=lambda: T)
+    for i in range(7):
+        n.queue("security", "hub: listener %d" % i, "b", 4, security=True)
+    n.pump(T)    # four go alone, three wait
+    ntfy.statuses = [500]
+    t1 = T + WINDOW_S + 1
+    n.pump(t1)    # the summary fails once; its retry is due at t1 + 60
+    for i in range(4):    # these fill the next window before the retry
+        store.queue_push("rule", "vps: plain %d" % i, "b", 4, t1 + 30)
+    n.pump(t1 + 30)
+    for i in range(2):
+        store.queue_push("security", "hub: late %d" % i, "b", 4, t1 + 40, security=True)
+    n.pump(t1 + 61)    # the window is full: the summary and the late two wait, rate limited
+    assert store._dicts("SELECT error FROM pushes WHERE kind='summary'") == [{"error": notify.RATE_LIMITED}]
+    n.pump(t1 + 30 + WINDOW_S + 1)
+    summaries = store._dicts("SELECT status, body FROM pushes WHERE kind='summary' ORDER BY id")
+    assert [r["status"] for r in summaries] == ["sent", "sent"]    # the first went out on its own, not merged
+    assert summaries[1]["body"].splitlines() == ["hub: late 0", "hub: late 1"]
+    bodies = [decoded(p[1]["Title"]) + "\n" + p[2] for p in ntfy.posts]
+    for name in ["listener %d" % i for i in range(7)] + ["late 0", "late 1"]:
+        assert any(name in b for b in bodies), name
+
+
+def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):    # P29
+    n = make(store, ntfy, clock=lambda: T)
+    n.queue("rule", "hub: {{fail:" + TOKEN[:8] + "}}" + TOKEN[8:], "line one\n{{warn:token=" + TOKEN + "}}", 4)
+    n.pump(T)
+    (_, headers, body), = ntfy.posts
+    assert "ghp_" not in decoded(headers["Title"]) and "[redacted]" in decoded(headers["Title"])
+    assert body == "line one\ntoken=[redacted]"
+
+
+def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    # T7: Config.secrets() as known
+    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", llm_key="gk-1234567",
+                               tokens={"vps-firewatcher": "tok-vps-98765"}), clock=lambda: T)
+    n.queue("rule", "vps: key gk-1234567 topic hk-topic", "tok-vps-98765 and gk-1234567", 4)
+    n.pump(T)
+    _, headers, body = ntfy.posts[0]
+    assert headers["Title"] == "vps: key [redacted] topic hk-topic" and body == "[redacted] and [redacted]"
+
+
+def test_a_button_label_is_scrubbed_of_secrets(ntfy, store):    # final review
+    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", llm_key="gk-1234567"),
+                 clock=lambda: T)
+    n.queue("rule", "vps: x", "b", 4, actions=[{"label": "Run: tool gk-1234567", "url": PAGE + "api/fix/abc",
+                                               "method": "POST"}])
+    n.pump(T)
+    header = ntfy.posts[0][1]["Actions"]
+    assert "gk-1234567" not in header and "Run: tool [redacted]" in header
+
+
+# -- Task 12: the digest's new sections and its wait for the daily look ---------------------------------------
+
+from hkcore.notify import LOOK_WAIT_S    # noqa: E402
+
+EXTRAS = {"look_lines": [], "inbox_lines": [], "needs_claude": 0, "quiet": {"capture": 0, "hog": 0},
+          "look_pending": False}
+
+
+def test_digest_waits_for_the_look_at_most_15_min(ntfy, store):
+    assert LOOK_WAIT_S == 900
+    n = make(store, ntfy, tz="America/Los_Angeles")
+    pending = dict(EXTRAS, look_pending=True)
+    for day, off in (("2026-11-01", "-08:00"), ("2026-03-08", "-07:00")):    # DST days: local 08:00 + 15 min
+        assert n.maybe_digest(ts(day + "T08:00:00" + off), GOOD, pending) is False
+        assert n.maybe_digest(ts(day + "T08:14:59" + off), GOOD, pending) is False
+        assert n.maybe_digest(ts(day + "T08:15:00" + off), GOOD, pending) is True    # it goes without the rest
+        assert n.maybe_digest(ts(day + "T08:16:00" + off), GOOD, EXTRAS) is False    # once a day
+    assert len(ntfy.posts) == 2
+    assert n.maybe_digest(ts("2026-11-02T08:03:00-08:00"), GOOD, pending) is False
+    assert n.maybe_digest(ts("2026-11-02T08:04:00-08:00"), GOOD, EXTRAS) is True    # the look finished at 08:04
+    assert n.maybe_digest(ts("2026-11-03T08:00:00-08:00"), GOOD) is True    # no extras: no wait
+
+
+def test_digest_sections_order_and_8_line_cap(ntfy):
+    extras = dict(EXTRAS, look_lines=["%s: line %d" % (h, i) for h in ("hub", "vps", "web1", "gpu1")
+                                      for i in range(3)][:11],
+                  inbox_lines=["confirm the prune: both repos were pruned on Sunday"], needs_claude=2,
+                  quiet={"capture": 4, "hog": 1})
+    _, body = digest_text(STATUS, {}, 0, PAGE, extras=extras)
+    lines = body.splitlines()
+    look = lines.index("Daily look:")
+    assert lines[:look] == ["warn gpu1: daily update failed at agent-runner (ops)",
+                            "note hub: reboot pending (kernel 7.0)", "note vps: something else"]
+    assert lines[look + 1:look + 9] == extras["look_lines"][:8] and lines[look + 9] == "… 3 more on the page"
+    assert lines[look + 10:look + 15] == ["Inbox:", "confirm the prune: both repos were pruned on Sunday",
+                                          "Needs Claude Code: 2 notes",
+                                          "llm kept 4 captures and 1 hog alert quiet: https://page/#cases",
+                                          "Pushed in the last 24 h: 0 (0 resolved), held 0, failed 0"]
+    _, body = digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, needs_claude=1))
+    assert "Needs Claude Code: 1 note" in body.splitlines() and "Daily look:" not in body and "Inbox:" not in body
+
+
+def test_digest_trims_cleared_then_look_then_inbox_then_findings(ntfy):
+    many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}
+                                  for i in range(8)])
+    cleared = [{"level": "warn", "host": "h", "text": "c" * 190, "first_seen": T - 600, "closed": T}
+               for _ in range(20)]
+    extras = dict(EXTRAS, look_lines=["vps: " + "l" * 290] * 8, inbox_lines=["note: " + "i" * 190] * 4)
+    _, body = digest_text(many, {}, 0, PAGE, cleared=cleared, extras=extras)
+    assert len(body.encode()) <= BODY_MAX
+    lines = body.splitlines()
+    assert sum(l.startswith("warn h: f") for l in lines) == 8 and sum(l.startswith("note: ") for l in lines) == 4
+    assert not any(l.startswith("warn h: c") for l in lines)    # the cleared lines went first
+    shown = sum(l.startswith("vps: ") for l in lines)
+    assert 0 < shown < 8 and "… %d more on the page" % (8 - shown) in lines
+
+
+def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):
+    for quiet, want in (({"capture": 4, "hog": 1}, "llm kept 4 captures and 1 hog alert quiet: https://page/#cases"),
+                        ({"capture": 1, "hog": 0}, "llm kept 1 capture quiet: https://page/#cases"),
+                        ({"capture": 0, "hog": 3}, "llm kept 3 hog alerts quiet: https://page/#cases")):
+        assert want in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, quiet=quiet))[1].splitlines()
+    assert "llm kept" not in digest_text(GOOD, {}, 0, PAGE, extras=EXTRAS)[1]
+    n = make(store, ntfy)
+    assert n.maybe_digest(T, GOOD, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
+    assert "llm kept 2 captures quiet: https://page/#cases" in ntfy.posts[-1][2]
+
+
+def test_daily_cap_never_holds_a_security_push(ntfy, store, monkeypatch):
+    monkeypatch.setattr(notify, "DAILY_CAP", 3)
+    n = make(store, ntfy)
+    for i in range(3):
+        store.queue_push("fail", "h%d" % i, "b", 4, T + i * 700)
+        n.pump(T + i * 700)
+    assert len(ntfy.posts) == 3
+    store.queue_push("security", "new port", "b", 4, T + 3000, security=True)
+    store.queue_push("fail", "plain", "b", 4, T + 3000)
+    n.pump(T + 3000)
+    assert [p[1]["Title"] for p in ntfy.posts][3:] == ["new port"]
+    assert statuses_of(store)[3:] == ["sent", "held"]
+    assert store.sent_since(T) == 4    # the security push still counts toward the day's total
