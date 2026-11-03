@@ -2,22 +2,19 @@
 """The housekeepd card (housekeepd tool `housekeepd`; Python 3.9): the daemon watching itself, from its own /api/self.
 
 The runner starts local tools with HK_SOCKET and HK_TOKEN_FILE set from the daemon's config (the defaults are
-/run/housekeepd/web.sock and /run/housekeepd/cli.token, as `hk` uses them). The request is HTTP/1.1 over that unix
+/run/housekeepd/web.sock and /run/housekeepd/cli.token, as `hk` uses them); hktool.api_get asks over that unix
 socket with the CLI token as bearer. The daemon serves it from a thread of its own that never waits for a run, so a
 run of this tool asking the daemon that runs it cannot block. `judge_self` takes the parsed answer, so the tests feed
 it fixtures."""
-import http.client
-import json
 import os
-import socket
 import sys
 from collections import namedtuple
 
 import hktool
 from hktool import Report, cell, color
 
-DEFAULT_SOCKET = "/run/housekeepd/web.sock"
-DEFAULT_TOKEN = "/run/housekeepd/cli.token"
+DEFAULT_SOCKET = hktool.DEFAULT_SOCKET
+DEFAULT_TOKEN = hktool.DEFAULT_TOKEN
 FAILING_RUNS = 3              # failed or timed-out runs in the last hour (unreachable runs have the host's finding)
 SLOW_FRACTION = 0.5           # mean wall time against the tool's timeout
 HEAVY_RSS_KB = 262144         # 256 MiB
@@ -32,39 +29,13 @@ Finding = namedtuple("Finding", "level key text")
 
 # -- the API ---------------------------------------------------------------------------------------------------
 
-class _UnixConnection(http.client.HTTPConnection):
-    def __init__(self, path, timeout):
-        super().__init__("localhost", timeout=timeout)
-        self.unix_path = path
-
-    def connect(self):
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(self.timeout)
-        try:
-            s.connect(self.unix_path)
-        except OSError:
-            s.close()
-            raise
-        self.sock = s
-
-
 def fetch_self(environ=None, timeout=API_TIMEOUT_S):
-    """GET /api/self as a dict; raises OSError / ValueError with a plain message when it cannot."""
-    environ = os.environ if environ is None else environ
-    sock = environ.get("HK_SOCKET") or DEFAULT_SOCKET
-    token_file = environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
-    with open(token_file, encoding="utf-8") as f:
-        token = f.read().strip()
-    conn = _UnixConnection(sock, timeout)
-    try:
-        conn.request("GET", "/api/self", headers={"Authorization": "Bearer " + token})
-        r = conn.getresponse()
-        body = r.read()
-    finally:
-        conn.close()
-    if r.status != 200:
-        raise ValueError("/api/self answered %d" % r.status)
-    data = json.loads(body.decode("utf-8", "replace"))
+    """GET /api/self as a dict (through hktool.api_get); raises ValueError with a plain message when it cannot."""
+    status, data = hktool.api_get("/api/self", timeout, environ)
+    if status == 0:
+        raise ValueError("no answer from %s" % ((environ or os.environ).get("HK_SOCKET") or DEFAULT_SOCKET))
+    if status != 200:
+        raise ValueError("/api/self answered %d" % status)
     if not isinstance(data, dict):
         raise ValueError("/api/self did not answer with an object")
     return data

@@ -126,6 +126,25 @@ def test_detail_table_lists_every_tool_and_escapes(monkeypatch):
     assert m["runs_1h"] == 120 and m["pushes_24h"] == 3 and round(m["rss_mb"], 1) == 79.3 and m["db_mb"] == 312 and m["cpu_s"] == 512.3
 
 
+def test_housekeepd_tool_still_reads_self_through_api_get(monkeypatch):
+    import hktool
+    asked = []
+
+    def fake(path, timeout=10, environ=None):
+        asked.append(path)
+        return answers.pop(0)
+    monkeypatch.setattr(hktool, "api_get", fake)
+    answers = [(200, self_with([tool("failing", "hub", failures_1h=5)]))]
+    out = io.StringIO()
+    assert hd.main([], out=out) == 0 and asked == ["/api/self"]
+    assert [f.key for f in blocks.parse(out.getvalue()).findings] == ["tool:failing@hub"]
+    for answer, why in (((0, None), "no answer from"), ((403, {"error": "no"}), "/api/self answered 403"),
+                        ((200, ["not", "an", "object"]), "did not answer with an object")):
+        answers.append(answer)
+        with pytest.raises(ValueError, match=why):
+            hd.fetch_self()
+
+
 # -- against a real API --------------------------------------------------------------------------------------------
 
 @pytest.fixture

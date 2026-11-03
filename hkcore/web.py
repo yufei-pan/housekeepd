@@ -356,6 +356,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             self._method(method, "GET")
             return self._json(200, self._history(query))
+        if path == "/api/metrics":
+            self._method(method, "GET")
+            return self._json(200, self._metrics(query))
         if path == "/api/run":
             self._method(method, "POST")
             return self._run(who)
@@ -423,6 +426,18 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, "since: %s" % e)
         points = self.server.engine.history(metric, host, since, until)
         return {"metric": metric, "host": host, "points": [list(p) for p in points]}
+
+    def _metrics(self, query):
+        """{"host", "metrics"}: the host's metric names starting with `prefix` (taken literally). Both are required;
+        a host is matched to a configured one in any case."""
+        q = parse_qs(query, keep_blank_values=True)
+        host, prefix = ((q.get(name) or [""])[0].strip() for name in ("host", "prefix"))
+        for name, value in (("host", host), ("prefix", prefix)):
+            if not value:
+                raise _Reply(400, "%s: required" % name)
+        names = [h.name for h in getattr(self.server.engine, "hosts", None) or []]
+        host = next((h for h in names if h.lower() == host.lower()), host)
+        return {"host": host, "metrics": self.server.engine.metric_names(host, prefix)}
 
     def _when(self, text, name):
         """A timestamp, or an ISO date/time (local time unless it names a zone)."""

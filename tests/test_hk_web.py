@@ -386,6 +386,25 @@ def test_history_query(srv):
     assert e.calls[-1][3:] == (1793520000.0, 1793523600.0)
 
 
+def test_api_metrics_needs_host_and_prefix(srv):
+    from hkcore.config import Host
+    e = srv.engine
+    e.hosts = [Host("hub", True, "hub", [], False, []), Host("vps", False, "vps", [], False, [])]
+    e.metric_names_result = {"vps": ["host.disk_pct.root", "host.disk_pct.srv", "host.cpu_pct"]}
+    get = lambda q: unix_request(srv.sock, "GET", "/api/metrics?" + q, headers=user(srv))
+    code, _, body = get("host=VPS&prefix=host.disk_pct.")
+    assert code == 200 and json.loads(body) == {"host": "vps", "metrics": ["host.disk_pct.root", "host.disk_pct.srv"]}
+    assert e.calls[-1] == ("metric_names", "vps", "host.disk_pct.")
+    code, _, body = get("prefix=host.")
+    assert code == 400 and json.loads(body)["error"] == "host: required"
+    code, _, body = get("host=vps&prefix=")
+    assert code == 400 and json.loads(body)["error"] == "prefix: required"
+    assert get("")[0] == 400
+    assert json.loads(get("host=nohost&prefix=host.")[2]) == {"host": "nohost", "metrics": []}
+    assert unix_request(srv.sock, "POST", "/api/metrics?host=vps&prefix=h", headers={**user(srv), **JSON}, body=b"{}")[0] == 405
+    assert status_of(srv, "GET", "/api/metrics?host=vps&prefix=h") in (401, 403)
+
+
 def test_static_files_and_traversal(srv):
     code, headers, body = unix_request(srv.sock, "GET", "/", headers=user(srv))
     assert code == 200 and body.startswith(b"<!doctype html>") and headers["content-type"].startswith("text/html")

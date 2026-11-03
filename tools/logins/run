@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""ssh logins (housekeepd detector `logins`; Python 3.9; read-only).
+
+It reads the last 24 h of sshd's journal lines and keeps the `Accepted <method> for <user> from <addr> port <n>` ones.
+Each (user, address) is a security finding; housekeepd's baseline makes the pairs of the first complete run known
+(hidden: known=hide) and pushes a pair it has not seen before. The text names the newest login of the pair.
+
+Exit 3 (incomplete) when journalctl times out; any other journalctl failure fails the run."""
+import datetime
+import re
+import sys
+import time
+
+import hktool
+from hktool import Report, cell, run_cmd
+
+WINDOW_S = 24 * 3600
+TIMEOUT_S = 50    # inside the tool's 60 s
+# a short-unix line: "<epoch> <host> sshd[<pid>]: Accepted ..."; the message must start with Accepted
+ACCEPTED = re.compile(r"^(\d+(?:\.\d+)?) \S+ sshd(?:-session)?\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port (\d+)\b")
+
+
+def local(ts):
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def logins(text):
+    """{(user, addr): {"method", "last", "first", "count"}} from journalctl's short-unix lines."""
+    out = {}
+    for line in text.splitlines():
+        m = ACCEPTED.match(line)
+        if not m:
+            continue
+        ts, method, user, addr = float(m.group(1)), m.group(2), m.group(3), m.group(4)
+        seen = out.get((user, addr))
+        if seen is None:
+            out[(user, addr)] = {"method": method, "last": ts, "first": ts, "count": 1}
+            continue
+        seen["count"] += 1
+        seen["first"] = min(seen["first"], ts)
+        if ts >= seen["last"]:
+            seen["last"], seen["method"] = ts, method
+    return out
+
+
+def main(argv=None, run=run_cmd, out=None, now=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    now = time.time() if now is None else now
+    cmd = ["journalctl", "--no-pager", "-o", "short-unix", "--since", "@%d" % int(now - WINDOW_S),
+           "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session"]
+    rc, text, err = run(cmd, timeout=TIMEOUT_S)
+    timed_out = rc == 124
+    if rc not in (0, 124):
+        sys.stderr.write("logins: journalctl %s\n" % (cell(err.strip(), 200) or "exited %d" % rc))
+        return 1
+    seen = logins(text)
+    pairs = sorted(seen.items(), key=lambda kv: -kv[1]["last"])
+    report = Report()
+    head = "%d ssh logins in the last 24 h, from %d user and address pairs" % (
+        sum(v["count"] for v in seen.values()), len(seen))
+    if timed_out:
+        head += "; journalctl timed out after %d s, so this list is partial" % TIMEOUT_S
+    report.md(head)
+    if hktool.detail(argv):
+        rows = ["| User | From | Method | Logins | First | Last |", "|---|---|---|--:|---|---|"]
+        for (user, addr), v in pairs:
+            rows.append("| %s | %s | %s | %d | %s | %s |" % (cell(user, 40), cell(addr, 60), cell(v["method"], 40),
+                                                          v["count"], local(v["first"]), local(v["last"])))
+        report.md("\n".join(rows))
+    for (user, addr), v in pairs:
+        u, a = cell(user, 40), cell(addr, 60)
+        report.status("warn", "%s logged in from %s (%s, %s)" % (u, a, cell(v["method"], 40), local(v["last"])),
+                      "login:%s@%s" % (u, a), kind="security", known="hide")
+    report.metric("logins_24h", sum(v["count"] for v in seen.values()))
+    report.emit(out)
+    return hktool.INCOMPLETE if timed_out else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

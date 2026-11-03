@@ -1,0 +1,7 @@
+title = "Logins"
+description = "ssh logins (sshd Accepted lines) in the last 24 h, one item per user and address; a new one is a security finding."
+card = false
+every = "5m"
+timeout = "60s"
+host = "all"
+user = "root"

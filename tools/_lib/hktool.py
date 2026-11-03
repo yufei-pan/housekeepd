@@ -21,10 +21,12 @@ through cell() first (cell() breaks up "{{" and "}}", so a process name can neve
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
 color() prints exactly what it printed before."""
 import base64
+import http.client
 import json
 import os
 import re
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -218,15 +220,16 @@ class Report:
             out.flush()
 
 
-def run_cmd(argv, timeout=10):
+def run_cmd(argv, timeout=10, errors="replace"):
     """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout; never raises.
+    errors: how bytes that are not UTF-8 are decoded ("surrogateescape" keeps them apart, for file names).
     On timeout the child and the descendants still linked to it are killed; one that detached (its parent
     exited first) is not found here, and the runner's kill of the tool's process group after the run sweeps
     it up. The child stays in the tool's own process group so that kill reaches it. Returns within about
     4 s of the timeout even if a detached process holds the pipes (the output read so far is returned)."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, errors="replace")
+                                text=True, errors=errors)
     except FileNotFoundError:
         return 127, "", "%s: not found" % argv[0]
     except (OSError, ValueError) as e:
@@ -245,7 +248,7 @@ def run_cmd(argv, timeout=10):
     try:
         out, err = proc.communicate(timeout=2)
     except subprocess.TimeoutExpired as e:    # something that escaped still holds the pipes
-        out, err = _decode(e.output), _decode(e.stderr)
+        out, err = _decode(e.output, errors), _decode(e.stderr, errors)
         for pipe in (proc.stdout, proc.stderr):
             try:
                 pipe.close()
@@ -254,9 +257,9 @@ def run_cmd(argv, timeout=10):
     return 124, out or "", err or ""
 
 
-def _decode(data):
+def _decode(data, errors="replace"):
     if isinstance(data, bytes):
-        return data.decode("utf-8", "replace")
+        return data.decode("utf-8", errors)
     return data or ""
 
 
@@ -460,6 +463,52 @@ def read_cmdline(pid, root="/"):
         return None
     argv = [a.decode("utf-8", "replace") for a in data.split(b"\0") if a]
     return argv or None
+
+
+DEFAULT_SOCKET = "/run/housekeepd/web.sock"    # as `hk` uses them
+DEFAULT_TOKEN = "/run/housekeepd/cli.token"
+
+
+class _UnixConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.unix_path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        try:
+            s.connect(self.unix_path)
+        except OSError:
+            s.close()
+            raise
+        self.sock = s
+
+
+def api_get(path, timeout=10, environ=None):
+    """GET `path` (/api/history?metric=...) from the daemon's API: (HTTP status, the parsed JSON or None).
+    It goes over the unix socket HK_SOCKET with the bearer from HK_TOKEN_FILE (the runner sets both for local
+    tools; the defaults are hk's paths). (0, None) when there is no answer: no socket, no token, refused, timed
+    out. A body that is not JSON gives (status, None). Never raises."""
+    environ = os.environ if environ is None else environ
+    sock = environ.get("HK_SOCKET") or DEFAULT_SOCKET
+    token_file = environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
+    try:
+        with open(token_file, encoding="utf-8") as f:
+            token = f.read().strip()
+        conn = _UnixConnection(sock, timeout)
+        try:
+            conn.request("GET", path, headers={"Authorization": "Bearer " + token})
+            r = conn.getresponse()
+            status, body = r.status, r.read()
+        finally:
+            conn.close()
+    except (OSError, http.client.HTTPException, ValueError):
+        return 0, None
+    try:
+        return status, json.loads(body.decode("utf-8", "replace"))
+    except ValueError:
+        return status, None
 
 
 def fmt_bytes(n):

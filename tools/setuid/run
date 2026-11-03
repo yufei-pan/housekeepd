@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""Setuid and setgid files on the host's root filesystem (housekeepd detector `setuid`; Python 3.9; read-only).
+
+One `find -xdev` over the root filesystem lists every file with the setuid or setgid bit. Each file is a security
+finding keyed by its path; housekeepd's baseline makes the files of the first complete scan known (hidden: known=hide)
+and pushes a file that appears later.
+
+Never touched: /srv/pool* and /srv/parity (the backup pool and the parity disks). `find / -xdev` with a
+-prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / and of /mnt
+that is on the root filesystem. /mnt is listed by name only (readdir, no stat), the off-limits names are dropped
+before anything stats them, and the prune stays in the expression as well.
+
+Exit 3 (incomplete) only when find times out: what it listed so far is still printed. A path that vanishes or
+cannot be read during the scan (container overlays, sqlite journals, caches) makes find exit 1 with stderr noise;
+that scan is still whole, so a busy host takes its baseline. find failing with nothing listed fails the run."""
+import datetime
+import fnmatch
+import os
+import stat
+import sys
+from collections import namedtuple
+
+import hktool
+from hktool import Report, cell, fmt_bytes, run_cmd
+
+TIMEOUT_S = 280    # inside the tool's 300 s
+OFF_LIMITS = ("pool*", "parity")    # names under /mnt
+PRUNE = ["(", "-path", "/srv/pool", "-o", "-path", "/srv/pool*", "-o", "-path", "/srv/parity", ")",
+         "-prune", "-o"]
+MATCH = ["-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
+
+File = namedtuple("File", "mode user group size mtime path")
+
+
+def off_limits(name):
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in OFF_LIMITS)
+
+
+def start_points(listdir=os.listdir, lstat=os.lstat):
+    """The paths find starts at: each entry of / and of /mnt on the root filesystem, never an off-limits /mnt entry
+    (it is dropped by name, before any stat)."""
+    root_dev = lstat("/").st_dev
+    out = []
+    for name in sorted(listdir("/")):
+        path = "/" + name
+        try:
+            st = lstat(path)
+        except OSError:
+            continue
+        if st.st_dev != root_dev:
+            continue
+        if name != "mnt" or not stat.S_ISDIR(st.st_mode):
+            out.append(path)
+            continue
+        for child in sorted(listdir(path)):
+            if off_limits(child):
+                continue
+            sub = path + "/" + child
+            try:
+                if lstat(sub).st_dev == root_dev:
+                    out.append(sub)
+            except OSError:
+                pass
+    return out
+
+
+def find_argv(starts):
+    return ["find"] + list(starts) + ["-xdev"] + PRUNE + MATCH
+
+
+def parse(text):
+    """Files from find's NUL-ended records; a cut last record (a timeout) is dropped."""
+    records = text.split("\0")
+    records.pop()    # what follows the last NUL: "" when the output is whole
+    files = []
+    for rec in records:
+        parts = rec.split("\t", 5)
+        if len(parts) != 6:
+            continue
+        mode, user, group, size, mtime, path = parts
+        try:
+            files.append(File(mode, user, group, int(size), float(mtime), path))
+        except ValueError:
+            continue
+    return files
+
+
+def key_text(path):
+    """The path as one key word: bytes that are not UTF-8, control and other unprintable characters, backslash, "]"
+    and a space a status line would fold (a run, or at either end) written \\xNN (\\uNNNN above 0xff), so two paths
+    never share a key."""
+    out = []
+    last = len(path) - 1
+    for i, c in enumerate(path):
+        o = ord(c)
+        if 0xdc80 <= o <= 0xdcff:    # a byte that is not UTF-8 (surrogateescape)
+            out.append("\\x%02x" % (o - 0xdc00))
+        elif (c in "\\]" or not c.isprintable()
+              or (c == " " and (i == 0 or i == last or path[i - 1] == " " or path[i + 1] == " "))):
+            out.append("\\x%02x" % o if o < 0x100 else "\\u%04x" % o if o < 0x10000 else "\\U%08x" % o)
+        else:
+            out.append(c)
+    return "".join(out)
+
+
+def shown(text, limit=200):
+    """Untrusted text for the card: bytes that are not UTF-8 as U+FFFD, then cell()."""
+    return cell(text.encode("utf-8", "surrogateescape").decode("utf-8", "replace"), limit)
+
+
+def changed(ts):
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def main(argv=None, run=run_cmd, out=None, starts=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        starts = start_points() if starts is None else starts
+    except OSError as e:
+        sys.stderr.write("setuid: cannot list the root filesystem: %s\n" % e)
+        return 1
+    rc, text, err = run(find_argv(starts), timeout=TIMEOUT_S, errors="surrogateescape")
+    files = parse(text)
+    timed_out = rc == 124
+    if rc not in (0, 124) and not files:
+        sys.stderr.write("setuid: find %s\n" % ("exited %d" % rc if rc != 127 else "is missing"))
+        tail = err.strip().splitlines()[-3:]
+        if tail:
+            sys.stderr.write("\n".join(shown(l) for l in tail) + "\n")
+        return 1
+    report = Report()
+    head = "%d setuid or setgid files on the root filesystem" % len(files)
+    if timed_out:
+        head += "; the scan timed out after %d s, so this list is partial" % TIMEOUT_S
+    report.md(head)
+    if hktool.detail(argv):
+        rows = ["| Mode | Owner | Size | Changed | Path |", "|---|---|--:|---|---|"]
+        for f in sorted(files, key=lambda f: f.path):
+            rows.append("| %s | %s:%s | %s | %s | %s |" % (shown(f.mode, 8), shown(f.user, 32), shown(f.group, 32),
+                                                          fmt_bytes(f.size), changed(f.mtime), shown(f.path)))
+        report.md("\n".join(rows))
+    for f in sorted(files, key=lambda f: f.path):
+        report.status("warn", "new setuid file %s (owner %s:%s, mode %s, %s, changed %s)"
+                      % (shown(f.path), shown(f.user, 32), shown(f.group, 32), shown(f.mode, 8), fmt_bytes(f.size),
+                         changed(f.mtime)),
+                      "setuid:" + key_text(f.path), kind="security", known="hide")
+    report.metric("files", len(files))
+    report.emit(out)
+    return hktool.INCOMPLETE if timed_out else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

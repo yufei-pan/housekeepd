@@ -726,6 +726,10 @@ class Engine:
     def history(self, metric, host, since, until):
         return self.store.history(metric, host, since, until)
 
+    def metric_names(self, host, prefix):
+        """The names of `host`'s metrics that start with `prefix` (literally)."""
+        return self.store.metric_names(host, prefix)
+
     def metric_hosts(self, metric):
         """The hosts that have history for `metric` (the API's host is optional when there is one)."""
         return self.store.metric_hosts(metric)
