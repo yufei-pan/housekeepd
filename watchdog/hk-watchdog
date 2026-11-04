@@ -4,7 +4,7 @@ pushes to the phone through ntfy when it stops answering, and again when it is b
 
 Settings come from two conf files, read in order with the later one winning key by key: the site conf (the
 watched host's name and addresses, tracked with the site layer) and the hand-kept /etc/hk-watchdog.conf (the
-ntfy topic). A missing file is skipped. A missing required key, or a file that cannot be read or parsed, exits 2
+ntfy topic, which may stand alone with no section header). A missing file is skipped. A missing required key, or a file that cannot be read or parsed, exits 2
 so the unit fails where it can be seen; anything else exits 0 (the timer keeps going)."""
 import argparse
 import base64
@@ -20,10 +20,9 @@ import urllib.parse
 import urllib.request
 
 CONFIGS = ("/etc/hk-watchdog.site.conf", "/etc/hk-watchdog.conf")
-REQUIRED = ("health_url", "host", "internet", "name")
+REQUIRED = ("health_url", "host", "internet", "name", "ntfy_url")
 ALIASES = {"internet": "home"}    # key: its old name, still read
 DEFAULTS = {
-    "ntfy_url": "",
     "page_url": "",
     "state": "/var/lib/hk-watchdog/state.json",
     "fail_after": "3",
@@ -41,16 +40,42 @@ def log(text):
     sys.stderr.flush()
 
 
+PARSE_ERRORS = {"MissingSectionHeaderError": "a line before any [section]",
+                "ParsingError": "a line that is not key = value",
+                "DuplicateSectionError": "a section given twice",
+                "DuplicateOptionError": "a key given twice"}
+
+
+def _parse_error(path, e, shift):
+    """The file, line and kind of a configparser error; never the line itself, which may hold the topic."""
+    lineno = getattr(e, "lineno", None)
+    if lineno is None and getattr(e, "errors", None):
+        lineno = e.errors[0][0]
+    where = " line %d" % (lineno - shift) if isinstance(lineno, int) else ""
+    return "cannot use %s:%s %s" % (path, where, PARSE_ERRORS.get(type(e).__name__, "not a conf file"))
+
+
 def _read_one(path):
-    """The [watchdog] keys of one conf file (any case of the section name), or None when the file is absent."""
-    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
+    """The [watchdog] keys of one conf file (any case of the section name), or None when the file is absent.
+    A file whose first setting comes before any section header is read as [watchdog]."""
     try:
-        with open(path) as f:
-            parser.read_file(f)
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError, configparser.Error) as e:
-        raise ConfigError("cannot use %s: %s" % (path, " ".join(str(e).split())))
+    except OSError as e:
+        raise ConfigError("cannot use %s: %s" % (path, e.strerror or type(e).__name__))
+    except UnicodeDecodeError:
+        raise ConfigError("cannot use %s: not UTF-8 text" % path)
+    first = next((l.strip() for l in text.splitlines() if l.strip() and l.strip()[0] not in "#;"), "")
+    shift = 0 if first.startswith("[") or not first else 1
+    if shift:
+        text = "[watchdog]\n" + text
+    parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
+    try:
+        parser.read_string(text, source=str(path))
+    except configparser.Error as e:
+        raise ConfigError(_parse_error(path, e, shift))
     values = {}
     for section in parser.sections():
         if section.strip().lower() == "watchdog":
@@ -178,11 +203,10 @@ def ntfy_address(url):
 
 
 def offline_here(cfg, internet_ok):
-    """True when this host itself has no network: it reaches neither the internet check nor ntfy's host (the
-    internet check alone when there is no ntfy_url)."""
+    """True when this host itself has no network: it reaches neither the internet check nor ntfy's host."""
     if internet_ok:
         return False
-    address = ntfy_address(cfg["ntfy_url"]) if cfg["ntfy_url"] else None
+    address = ntfy_address(cfg["ntfy_url"])
     return address is None or not tcp_ok(address, cfg["timeout"])
 
 
@@ -219,10 +243,10 @@ def push(cfg, pending):
 
 
 def flush(cfg, state):
-    """Send the pending push if there is one (and a topic); a failed one stays in the state with its try count.
+    """Send the pending push if there is one; a failed one stays in the state with its try count.
     Returns None when nothing was attempted, else True (sent) or False (failed)."""
     pending = state["pending"]
-    if not pending or not cfg["ntfy_url"]:
+    if not pending:
         return None
     tries = (pending.get("tries") or 0) + 1
     error = push(cfg, pending)
@@ -277,7 +301,7 @@ def run(cfg, now):
                     state["pending"] = {"title": "%s: %s" % (cfg["name"], why), "priority": 5,
                                         "body": "%s. %d checks in a row failed (one a minute)."
                                                 % (why, state["fails"])}
-                    log("down: " + why + ("" if cfg["ntfy_url"] else " (ntfy_url empty: not pushed)"))
+                    log("down: " + why)
     if not (first_result is False and state["pending"] is first):    # not twice for the same failed push
         flush(cfg, state)
     save_state(cfg["state"], state)

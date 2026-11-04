@@ -230,12 +230,18 @@ def test_down_push_that_never_got_out_is_dropped_on_recovery(env):
     assert env.saved() == FRESH
 
 
-def test_empty_ntfy_url_logs_only(env):
-    env.write_conf(ntfy_url="")
+@pytest.mark.parametrize("topic", ["", None, "mistyped"])
+def test_no_usable_topic_fails_the_unit(env, topic):
+    if topic == "mistyped":    # "ntfy_url https://…" parses as a key named "ntfy_url https"
+        env.conf.write_text(env.conf.read_text().replace("ntfy_url = ", "ntfy_url "))
+    elif topic is None:
+        env.conf.unlink()    # the hand-kept file is gone
+    else:
+        env.write_conf(ntfy_url="")
     env.health.mode = "broken"
-    env.run_n(3)
-    assert env.ntfy.posts == []
-    assert "down: housekeepd is not answering" in env.stderr
+    r = env.run(code=2)
+    assert "ntfy_url" in r.stderr and "/hk-topic" not in r.stderr
+    assert not env.state.exists() and env.ntfy.posts == []
 
 
 def test_unreadable_state_starts_fresh_and_logs_once(env):
@@ -290,9 +296,9 @@ def test_network_offline_while_ntfy_answers_is_pushed(env):
     assert env.titles() == [OFFLINE % gone]
 
 
-def test_this_host_offline_with_no_ntfy_url_uses_internet_alone(env):
+def test_unparsable_topic_url_with_no_internet_counts_as_offline(env):
     env.health.mode = "broken"
-    env.write_conf(site={"internet": closed_address()}, ntfy_url="")
+    env.write_conf(site={"internet": closed_address()}, ntfy_url="not a url")
     env.run_n(4)
     assert env.stderr.count("this host is offline") == 4
     assert env.saved()["fails"] == 0
@@ -378,7 +384,7 @@ def test_example_config_has_every_key():
     cfg = module.load_config([str(EXAMPLE)])
     assert set(cfg) == set(module.REQUIRED) | set(module.DEFAULTS)
     assert all(cfg[k] for k in module.REQUIRED)
-    assert cfg["ntfy_url"] == "" and cfg["fail_after"] == 3 and cfg["timeout"] == 10
+    assert cfg["ntfy_url"] == "https://ntfy.example.net/your-topic" and cfg["fail_after"] == 3 and cfg["timeout"] == 10
     assert cfg["state"] == module.DEFAULTS["state"]
     assert cfg["host"] == "100.64.0.1:22" and cfg["internet"] == "router.example.net:443" and cfg["name"] == "hub"
     assert cfg["health_url"] == "https://hub.example.ts.net:8443/api/health"
@@ -386,9 +392,9 @@ def test_example_config_has_every_key():
 
 def test_no_site_defaults_in_the_code():
     module = load_module()
-    assert set(module.DEFAULTS) == {"ntfy_url", "page_url", "state", "fail_after", "timeout"}
-    assert module.DEFAULTS["ntfy_url"] == "" and module.DEFAULTS["page_url"] == ""
-    assert module.REQUIRED == ("health_url", "host", "internet", "name")
+    assert set(module.DEFAULTS) == {"page_url", "state", "fail_after", "timeout"}
+    assert module.DEFAULTS["page_url"] == ""
+    assert module.REQUIRED == ("health_url", "host", "internet", "name", "ntfy_url")
     assert module.ALIASES == {"internet": "home"}
     assert module.CONFIGS == ("/etc/hk-watchdog.site.conf", "/etc/hk-watchdog.conf")
 
@@ -423,9 +429,13 @@ def test_home_is_read_as_internet(env):
     assert module.load_config([str(env.site), str(env.conf)])["internet"] == gone
 
 
-@pytest.mark.parametrize("key", ["health_url", "host", "internet", "name"])
+@pytest.mark.parametrize("key", ["health_url", "host", "internet", "name", "ntfy_url"])
 def test_missing_required_key_is_a_start_error_naming_it(env, capsys, key):
-    env.write_conf(site={key: None})
+    if key == "ntfy_url":
+        env.write_conf(ntfy_url="")
+        env.conf.write_text(env.conf.read_text().replace("ntfy_url = \n", ""))
+    else:
+        env.write_conf(site={key: None})
     assert load_module().main(env.argv()) == 2
     err = capsys.readouterr().err
     assert key in err and str(env.site) in err and str(env.conf) in err    # it names the files it read
@@ -459,13 +469,28 @@ def test_unreadable_or_bad_conf_is_a_start_error_naming_the_file(env, capsys):
     assert module.main(env.argv()) == 2
     assert str(env.conf) in capsys.readouterr().err
     env.conf.rmdir()
-    for bad in ("ntfy_url = no section header\n", "[watchdog]\nthis line has no equals sign\n"):
+    for bad, where in (("[watchdog]\nntfy_url = https://secret.example/t0p\nsecret-t0p line with no equals\n",
+                         "line 3"),
+                        ("ntfy_url = https://secret.example/t0p\nsecret-t0p line with no equals\n", "line 2"),
+                        ("[watchdog]\nntfy_url = https://secret.example/t0p\nntfy_url = https://secret.example/t0p\n",
+                         "line 3")):
         env.conf.write_text(bad)
         assert module.main(env.argv()) == 2
-        assert str(env.conf) in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert str(env.conf) in err and where in err, err
+        assert "t0p" not in err and "secret" not in err, err    # the file's content never reaches the log
     assert not env.state.exists() and env.ntfy.posts == []
     with pytest.raises(module.ConfigError):
         module.load_config([str(env.site), str(env.conf)])
+
+
+def test_topic_only_file_needs_no_section_header(env):
+    env.conf.write_text("# the topic\nntfy_url = %s\nstate = %s\ntimeout = 2\n" % (env.ntfy.url, env.state))
+    cfg = load_module().load_config([str(env.site), str(env.conf)])
+    assert cfg["ntfy_url"] == env.ntfy.url and cfg["timeout"] == 2
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert env.titles() == [HK_DOWN]
 
 
 def test_titles_use_the_configured_name(env):
