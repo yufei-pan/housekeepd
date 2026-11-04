@@ -825,3 +825,123 @@ def test_hk_expected_and_undo(srv):
     assert code == 0 and all(w in out for w in ("listen:tcp/9090:cockpit.socket", "setuid:/usr/bin/sudo", "login:root@"))
     code, out, _ = run_hk(["--help"], srv)
     assert all(w in out for w in ("dismiss", "should-push", "hk expected HOST TOOL KEY [--undo]"))
+
+
+# -- hk safe --------------------------------------------------------------------------------------------------
+
+from test_hk_web import safe_srv  # noqa: E402,F401  (the fixture: a real engine with unit-restart auto)
+
+
+def hk_safe(srv, argv):
+    return run_hk(argv, sock=str(srv.sock), token_file=str(srv.config.cli_token))
+
+
+def _offer(srv):
+    """A worked card fix on vps: its offer as the page sees it (with the code)."""
+    from test_hk_web import offered
+    return offered(srv)
+
+
+def _entry(srv):
+    """An approved entry (by the offer's id, as hk does): its id."""
+    o = _offer(srv)
+    return srv.engine.safe.approve(offer_id=o["id"], via="hk", device="", now=time.time())["id"]
+
+
+def test_hk_safe_lists_entries_then_offers(safe_srv):
+    code, out, err = hk_safe(safe_srv, ["safe"])
+    assert (code, out, err) == (0, "no safe-list entries\n", "")
+    eid = _entry(safe_srv)
+    store, now = safe_srv.store, time.time()
+    store.add_safe_run(entry_id=eid, host="vps", key="unit:app.service", started=now - 7200, ended=now - 7190,
+                       result="worked", reason="")
+    store.update_entry(eid, state="paused", paused_at=now - 3600, pause_reason="paused with hk")
+    from test_hk_safelist import clear, new_case, tap
+    clear(safe_srv.engine)
+    new_case(safe_srv.engine, unit="b.service")
+    tap(safe_srv.engine, safe_srv.store.case_fix_code(
+        [c for c in store.cases(open_only=True, limit=10) if c["kind"] == "rule"][0]["id"], now)["code"])
+    [o] = safe_srv.engine.safe.offers(time.time())
+    code, out, err = hk_safe(safe_srv, ["safe"])
+    assert code == 0 and err == ""
+    lines = out.splitlines()
+    assert len(lines) == 3 and lines[1] == "offers:"
+    assert re.fullmatch(r"#%d paused vps host unit:app\.service: Restart app\.service · approved "
+                        r"\d{4}-\d\d-\d\d \d\d:\d\d via hk · last worked 2h ago · 1 run · paused since "
+                        r"\d{4}-\d\d-\d\d \d\d:\d\d: paused with hk" % eid, lines[0]), lines[0]
+    assert re.fullmatch(r"#%d vps: From now on, on vps: .*Restart b\.service, at most once a day\. "
+                        r"\(expires in (23h|1d)\)" % o["id"], lines[2]), lines[2]
+
+
+def test_hk_safe_says_why_an_entry_cant_run_and_when_it_never_ran(safe_srv):
+    eid = _entry(safe_srv)
+    safe_srv.engine.tools.pop("unit-restart")
+    code, out, _ = hk_safe(safe_srv, ["safe"])
+    assert code == 0
+    assert out.startswith("#%d active vps host unit:app.service: Restart app.service · approved " % eid)
+    assert out.rstrip("\n").endswith(" via hk · never run · can't run: the tool unit-restart is not installed")
+
+
+def test_hk_safe_json_is_the_api_answer(safe_srv):
+    eid = _entry(safe_srv)
+    code, out, _ = hk_safe(safe_srv, ["safe", "--json"])
+    answer = json.loads(out)
+    assert code == 0 and [e["id"] for e in answer["entries"]] == [eid] and answer["offers"] == []
+    assert answer["entries"][0] == safe_srv.engine.safe.entries(time.time())[0] | {"cant_run": None}
+    code, out, _ = hk_safe(safe_srv, ["safe", "PAUSE", "#%d" % eid, "--json"])
+    assert code == 0 and json.loads(out)["entry"]["state"] == "paused"
+    code, out, _ = hk_safe(safe_srv, ["safe", "rm", str(eid), "--json=yes"])
+    assert code == 0 and json.loads(out) == {"removed": eid}
+
+
+def test_hk_safe_verbs_take_either_order_and_synonyms(safe_srv):
+    eid = _entry(safe_srv)
+    code, out, err = hk_safe(safe_srv, ["safe", "pause", "entry", str(eid)])
+    assert code == 0 and err == "" and out.startswith("#%d paused vps " % eid)
+    assert "paused since" in out and safe_srv.store.entry(eid)["pause_reason"] == "paused with hk"
+    code, out, _ = hk_safe(safe_srv, ["safe", str(eid), "UNPAUSE"])
+    assert code == 0 and out.startswith("#%d active vps " % eid)
+    assert safe_srv.store.entry(eid)["resumed_via"] == "hk"
+    code, out, _ = hk_safe(safe_srv, ["safe", "#%d" % eid, "Resume"])
+    assert code == 0 and out.startswith("#%d active " % eid)
+    code, out, err = hk_safe(safe_srv, ["safe-list", "rm", "#%d" % eid])
+    assert (code, out, err) == (0, "#%d removed\n" % eid, "")
+    code, out, err = hk_safe(safe_srv, ["safe", "delete", "entry/%d" % eid])
+    assert code == 2 and out == "" and err == "hk: no safe-list entry %d\n" % eid
+    before = len(safe_srv.store.entries())
+    for argv in (["safe", "frobnicate", "3"], ["safe", "3"], ["safe", "pause"], ["safe", "pause", "1", "2"],
+                 ["safe", "pause", "resume", "1"], ["safe", "-"], ["safe", "pause", "x1"]):
+        code, out, err = hk_safe(safe_srv, argv)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk safe"), argv
+    assert len(safe_srv.store.entries()) == before
+
+
+def test_hk_safe_approve_takes_an_offer_id(safe_srv):
+    o = _offer(safe_srv)
+    code, out, err = hk_safe(safe_srv, ["safe", "offer", "#%d" % o["id"], "Approve"])
+    assert code == 0 and err == "" and out.startswith("#1 active vps host unit:app.service: Restart app.service")
+    assert " via hk " in out and safe_srv.store.entry(1)["approved_via"] == "hk"
+    code, out, err = hk_safe(safe_srv, ["safe", "approve", str(o["id"])])    # the second time: used
+    assert (code, out, err) == (2, "", "hk: this offer was already used or has expired\n")
+
+
+def test_hk_safe_approve_unknown_offer_exits_2(safe_srv):
+    code, out, err = hk_safe(safe_srv, ["safe", "approve", "999"])
+    assert (code, out, err) == (2, "", "hk: no such offer\n")
+    assert safe_srv.store.entries() == []
+
+
+def test_hk_safe_never_prints_a_code(safe_srv):
+    o = _offer(safe_srv)
+    for argv in (["safe"], ["safe", "--json"]):
+        code, out, _ = hk_safe(safe_srv, argv)
+        assert code == 0 and o["code"] not in out and str(o["id"]) in out
+    code, out, _ = hk_safe(safe_srv, ["safe", "approve", str(o["id"]), "--json"])
+    assert code == 0 and o["code"] not in out
+
+
+def test_hk_safe_help(safe_srv):
+    code, out, _ = hk_safe(safe_srv, ["safe", "-h"])
+    assert code == 0 and out.startswith("Usage: hk safe") and "approve" in out and "unpause" in out
+    code, out, _ = hk_safe(safe_srv, ["--help"])
+    assert code == 0 and "hk safe pause|resume|remove ENTRY" in out

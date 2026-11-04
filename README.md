@@ -152,8 +152,9 @@ on vps: when the host card finds `app.service failed`, Restart app.service, at m
 the same offer, and so does the home page after you run a finding's button there. One tap approves it, from a
 `page_devices` device, once, within 24 hours. A model's fix never gets an offer. `GET /api/safe` lists the entries
 and the open offers; an entry can be paused, resumed or removed (`/api/safe/entry/<id>/pause`), and `hk` (as root)
-can approve an open offer by its id (`/api/safe/offer/<id>/approve`). A paused entry's rule gets **Resume auto-fix**
-instead. There is no way to write an entry by hand.
+can approve an open offer by its id (`/api/safe/offer/<id>/approve`): `hk safe` lists them, `hk safe pause 3`,
+`hk safe resume 3` and `hk safe remove 3` change entry 3, and `hk safe approve 5` approves offer 5. A paused entry's
+rule gets **Resume auto-fix** instead. There is no way to write an entry by hand.
 
 **Auto-fixes.** An active entry runs its fix by itself, at once, without waiting for triage, when the same problem
 comes back: a new finding with that host, card and key, seen in two card runs in a row (a `warn` waits for that too),
@@ -219,6 +220,9 @@ A note is at most 4 KB. One the model can't settle stays under "Needs you".
     hk expected HOST TOOL KEY [--undo]   Expected (or its Undo) by item
     hk tell ...              a note for the model (see Triage)
     hk notes [HOST] [--set TEXT | --append TEXT]   the hosts' notes for the model
+    hk safe                  the safe list's entries, then its open offers
+    hk safe pause|resume|remove ENTRY   pause, resume or forget an entry
+    hk safe approve OFFER    approve an offer (the page and the push do too)
     hk -h                    the rest
 
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. `hk` talks to

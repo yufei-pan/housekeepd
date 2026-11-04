@@ -7,6 +7,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
+    hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
@@ -43,6 +44,8 @@ CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] 
 CASE_USAGE = "Usage: hk case <id> [--detail] [--json]   |   hk case <id> dismiss|noise|should-push|expected [--json]"
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
+SAFE_USAGE = ("Usage: hk safe [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
+              "hk safe approve OFFER [--json]")
 NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
@@ -72,6 +75,10 @@ Commands:
                 hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
   notes       the hosts' notes for the triage model; set or add to one host's (also: note):
                 hk notes [HOST] [--set TEXT | --append TEXT]      (TEXT - reads stdin)
+  safe        the safe list: the fixes housekeepd runs by itself, then the open offers (also: safe-list):
+                hk safe [--json]
+                hk safe pause|resume|remove ENTRY   (also: unpause; rm, delete)
+                hk safe approve OFFER               (the verb and the id in either order; #12 works)
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
                            --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
@@ -708,6 +715,18 @@ lines). With no HOST, every host's notes. With HOST, that host's notes as they a
 A host's notes are at most 8192 bytes. --json prints housekeepd's answer (notes and Expected items).
 Exit: 0 done, 2 unknown host, over the limit or a wrong option, 3 housekeepd not answering."""
 
+SAFE_HELP = """%s
+
+The safe list: each entry is a fix housekeepd runs by itself, at most once a day, when its card finds that problem
+again; an offer is a fix that worked once, waiting for your approval. With no action, one line per entry (its state,
+host, card, key and fix, when and how it was approved, its last run, and why it is paused or can't run), then the
+open offers (approve one with its id; the page and the push approve them too).
+  pause ENTRY      stop running it until resumed          resume ENTRY   run it again (also: unpause)
+  remove ENTRY     forget it (also: rm, delete)            approve OFFER  make the offer an entry, or resume its entry
+The action and the id may come in either order; `12`, `#12` and `entry 12` all name 12. --json prints housekeepd's
+answer as it is. Exit: 0 done, 2 no such entry or offer, an offer already used or expired, or a wrong command line,
+3 housekeepd not answering."""
+
 
 def _stdin_text():
     return sys.stdin.read().rstrip("\n")
@@ -955,6 +974,87 @@ def cmd_notes(client, argv):
     return 0
 
 
+SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
+              "delete": "remove", "approve": "approve"}
+_SAFE_ID = re.compile(r"(?:#|entry[/#:]?|offer[/#:]?)?(\d{1,12})", re.I)
+
+
+def _safe_action(positional):
+    """(verb, id) from `pause 12`, `12 UNPAUSE`, `rm #12`, `approve offer 3`: one verb and one id in either order,
+    the words `entry` and `offer` before an id ignored. UsageError otherwise."""
+    words = [w.strip() for w in positional if w.strip().lower() not in ("entry", "offer")]
+    ids = [int(m.group(1)) for w in words if (m := _SAFE_ID.fullmatch(w))]
+    verbs = [SAFE_VERBS[w.lower()] for w in words if w.lower() in SAFE_VERBS]
+    if len(ids) + len(verbs) != len(words):
+        bad = next(w for w in words if not _SAFE_ID.fullmatch(w) and w.lower() not in SAFE_VERBS)
+        raise UsageError("unknown action: %s (pause, resume, remove or approve)" % bad, SAFE_USAGE)
+    if len(ids) != 1 or len(verbs) != 1:
+        raise UsageError("one action and one id are needed", SAFE_USAGE)
+    return verbs[0], ids[0]
+
+
+def _left(ts):
+    """`5h` for a time 5 hours from now."""
+    return term._age(ts - time.time()).removesuffix(" ago") if isinstance(ts, (int, float)) else "?"
+
+
+def _safe_entry_line(e):
+    line = "#%s %s %s %s %s: %s · approved %s via %s" % (
+        e.get("id"), e.get("state"), e.get("host"), e.get("tool"), e.get("key"), e.get("label"),
+        _stamp((e.get("approved") or {}).get("at")), (e.get("approved") or {}).get("via"))
+    last = e.get("last_run")
+    if isinstance(last, dict):
+        runs = e.get("runs") or 0
+        line += " · last %s %s · %d run%s" % (last.get("result"), _age_of(last.get("started")), runs,
+                                              "" if runs == 1 else "s")
+    else:
+        line += " · never run"
+    if e.get("state") == "paused":
+        line += " · paused since %s: %s" % (_stamp(e.get("paused_at")), e.get("pause_reason") or "")
+    if e.get("cant_run"):
+        line += " · can't run: %s" % e["cant_run"]
+    return term.safe(line) + "\n"
+
+
+def _safe_offer_line(o):
+    when = "expires in %s" % _left(o.get("expires"))
+    if o.get("resume"):
+        when = "resumes entry #%s; %s" % (o.get("entry"), when)
+    return term.safe("#%s %s: %s (%s)" % (o.get("id"), o.get("host"), o.get("words"), when)) + "\n"
+
+
+def cmd_safe(client, argv):
+    """hk safe: the entries and open offers, or one action on an entry or an offer."""
+    found, positional = split_options(argv, SAFE_USAGE, flags=("--json",))
+    if found.get("--help"):
+        say(SAFE_HELP % SAFE_USAGE + "\n")
+        return 0
+    if positional:
+        verb, num = _safe_action(positional)
+        if verb == "approve":
+            answer = client.post_json("/api/safe/offer/%d/approve" % num, {})
+        else:
+            answer = client.post_json("/api/safe/entry/%d/%s" % (num, verb), {})
+        if "--json" in found:
+            say(json.dumps(answer) + "\n")
+        elif isinstance(answer.get("entry"), dict):
+            say(_safe_entry_line(answer["entry"]))
+        else:
+            say("#%d removed\n" % num)
+        return 0
+    data = client.get_json("/api/safe")
+    if "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    entries = [e for e in data.get("entries") or [] if isinstance(e, dict)]
+    offers = [o for o in data.get("offers") or [] if isinstance(o, dict)]
+    out = [_safe_entry_line(e) for e in entries]
+    if offers:
+        out += ["offers:\n"] + [_safe_offer_line(o) for o in offers]
+    say("".join(out) or "no safe-list entries\n")
+    return 0
+
+
 # -- entry ------------------------------------------------------------------------------------------
 
 def take_globals(argv):
@@ -986,7 +1086,8 @@ def take_globals(argv):
 
 COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "run": "run",
             "history": "history", "hist": "history", "cases": "cases", "case": "cases", "tell": "tell",
-            "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected"}
+            "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
+            "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe"}
 
 
 def main(argv, prog="hk"):
@@ -1010,7 +1111,8 @@ def main(argv, prog="hk"):
         if command is None:    # no command: the dashboard, with whatever options and host were typed
             return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
-                "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected}[command](client, argv[1:])
+                "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
+                "safe": cmd_safe}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)
