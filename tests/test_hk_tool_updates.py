@@ -266,16 +266,16 @@ def test_timer_stands_in_when_the_unit_forgot_its_last_run(monkeypatch):
 
 def test_kvm_uses_boot_time(tmp_path, monkeypatch):
     monkeypatch.setenv("HK_HOST", "kvm")
-    kvm, up = tmp_path / "kvm-update", tmp_path / "uptime"
+    kvm, up = tmp_path / "appliance-update", tmp_path / "uptime"
     kvm.write_text("#!/bin/sh\n")
     kvm.chmod(0o755)
     up.write_text("7200.00 12345.00\n")
     units = {"update.service": {"Result": "success", "ExecMainExitTimestamp": ""}, "update.timer": {"LastTriggerUSec": "n/a"}}
     now = time.mktime((2026, 11, 1, 10, 30, 0, 0, 0, -1))
-    rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", kvm_update=str(kvm), uptime=str(up))
+    rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", reboot_updater=str(kvm), uptime=str(up))
     assert rows[0].when.endswith(time.strftime("%Z", time.localtime(now))) and mod.when_text(rows[0].when, short=True) == "Sun 08:30 " + time.strftime("%Z", time.localtime(now))
     assert rows[0].age == 7200
-    rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", kvm_update=str(tmp_path / "nope"), uptime=str(up))
+    rows = mod.collect(Systemd(units), has_only("pacman"), now, "x", reboot_updater=str(tmp_path / "nope"), uptime=str(up))
     assert rows[0].when == ""    # not a kvm: never ran
 
 

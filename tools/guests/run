@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The hub guests card (housekeepd tool `guests`; Python 3.9): the Proxmox VMs and containers on this host with
+"""The guests card (housekeepd tool `guests`; Python 3.9): the Proxmox VMs and containers on this host with
 their CPU, memory and uptime, read the way hwstat reads them: the configs in /etc/pve, the QEMU pid files in
 /run/qemu-server and the lxc cgroups. Never `qm` or `pct`: a Perl start costs far more than reading a pid file.
 

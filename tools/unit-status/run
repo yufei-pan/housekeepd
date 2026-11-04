@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""systemctl status of one unit (housekeepd evidence tool `unit-status`; Python 3.9; read-only). llm calls it, so
+"""systemctl status of one unit (housekeepd evidence tool `unit-status`; Python 3.9; read-only). The triage model calls it, so
 the unit is checked as unit-restart checks it (never a leading dash) and `--` ends the options. The output goes in
 one log block, at most 200 lines of at most 1000 characters; the tool prints no status block."""
 import sys

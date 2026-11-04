@@ -92,7 +92,7 @@ def _listen_who(text):
 
 # Item key prefixes whose keys gained a `:<who>` tail, each with the reader of the who in an old item's text:
 # security's `listen:tcp/9090` became `listen:tcp/9090:cockpit.socket` (2026-11-03), with an interpreter's script
-# (`listen:tcp/11079:python3+http.server`). An old item carries over only to the same who (carry_who).
+# (`listen:tcp/47123:python3+http.server`). An old item carries over only to the same who (carry_who).
 REKEYED = {"listen:": _listen_who}
 
 

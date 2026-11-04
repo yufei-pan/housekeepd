@@ -1,9 +1,9 @@
-"""Secret patterns out of text that leaves home: every push (P29) and the triage model's why.
+"""Secret patterns out of text that leaves this machine: every push, and the triage model's why.
 
-The rules below are copied from claude-scrub, /srv/work/claude-scrub/claude_scrub.py at commit
+The rules below are copied from claude-scrub (its claude_scrub.py) at commit
 de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
-VALUE_RULES and the names, helpers and checks they use. test_hk_scrub.py checks they still match the source
-when it is present; when claude-scrub's patterns change, copy them again with the new commit here."""
+VALUE_RULES and the names, helpers and checks they use. When claude-scrub's patterns change, copy them again
+with the new commit here."""
 import re
 
 from hkcore.blocks import one_line, strip_spans

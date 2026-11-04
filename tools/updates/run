@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""The Updates card (housekeepd tool `updates`; Python 3.9, it runs on vps): when the host's daily update last
-ran, whether it worked, which step failed, and whether a reboot is pending.
+"""The Updates card (housekeepd tool `updates`; Python 3.9, so it runs on older hosts too): when the host's daily
+update last ran, whether it worked, which step failed, and whether a reboot is pending.
 
-Ported from the PROBE in update-status/update-status: the same unit choice, last-run time and reboot detection.
 The readers and judges take their inputs as values (Row, journal text), so the tests feed them fixtures; main()
 wires the real commands. Journal lines are untrusted: the failed-step names go into the one-line warn text
 through clean_step(), and --detail shows the journal in a log block."""
@@ -17,6 +16,12 @@ import hktool
 from hktool import Report, color, run_cmd
 
 STALE = 36 * 3600    # a daily job that has not run for this long counts as failed
+# An appliance OS that keeps its journal and unit state in tmpfs, and whose update ends with a reboot, ships this
+# updater (the KVM-over-IP one). Where it is installed, the boot time stands in for the update's last run.
+REBOOT_UPDATER = "/usr/bin/pikvm-update"
+# A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
+# (1.2.3.tag1-1 becomes 1.2.3-tag1-1)
+PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")
 Finding = namedtuple("Finding", "level key text")
 # label: "" for the package update, "apps" for update.service beside apt or dnf; unit: the systemd unit; result: its
 # Result; when: the last-run time as systemd prints it ("Sun 2026-11-01 04:01:34 PST"), "" when it never ran; age:
@@ -55,7 +60,7 @@ def failed_steps(journal):
 
 def when_text(when, short=False):
     """`Sun 2026-11-01 04:01 PST` (`Sun 04:01 PST` when short) from systemd's `Sun 2026-11-01 04:01:34 PST`; the zone
-    stays because the hosts differ (kvm runs UTC) and is left out when systemd printed none. Any other shape is
+    stays because the hosts differ (an appliance may run UTC) and is left out when systemd printed none. Any other shape is
     shown as it is."""
     m = WHEN.match(when or "")
     if not m:
@@ -101,7 +106,7 @@ def pick_unit(has):
     if has("pacman"):
         return "update.service"
     if has("apt-get"):
-        # unattended-upgrades does apt where it is installed (web1); elsewhere update.sh does (hub)
+        # unattended-upgrades does apt where it is installed; elsewhere a site's own update.service does
         return "apt-daily-upgrade.service" if has("unattended-upgrade") else "update.service"
     if has("dnf"):
         return "dnf-automatic.service"
@@ -109,11 +114,11 @@ def pick_unit(has):
 
 
 def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
-    """Why a reboot is pending ("" when none), exactly as the PROBE decided."""
+    """Why a reboot is pending ("" when none)."""
     if has("pacman"):
         rc, out, _ = run(["pacman", "-Q", "linux"], 10)
         fields = out.split()
-        k = fields[1].replace(".arch", "-arch", 1) if rc == 0 and len(fields) > 1 else ""
+        k = PACMAN_KERNEL.sub(r"\1-", fields[1], count=1) if rc == 0 and len(fields) > 1 else ""
         if k and k != release and k + "-rpi" != release:
             return "kernel %s -> %s" % (release, k)
         return ""
@@ -143,18 +148,19 @@ def pending_reboot(has, run, release, boot_dir="/boot", flag_dir="/var/run"):
     return ""
 
 
-def last_run(run, unit, kvm_boot=None):
+def last_run(run, unit, boot_stamp=None):
     """When the unit last ran, as systemd prints it: its own ExecMainExitTimestamp, else the timer's
-    LastTriggerUSec (a unit only remembers its last run since boot, the timer across boots), else, on a kvm
-    (tmpfs journal and unit state, erased by the reboot its update ends with), the boot time. "" = never ran."""
+    LastTriggerUSec (a unit only remembers its last run since boot, the timer across boots), else `boot_stamp`:
+    the boot time on a host with REBOOT_UPDATER (tmpfs journal and unit state, erased by the reboot its update
+    ends with). "" = never ran."""
     when = show(run, unit, "ExecMainExitTimestamp").get("ExecMainExitTimestamp", "")
     if not when:
         timer = unit[:-len(".service")] + ".timer" if unit.endswith(".service") else unit + ".timer"
         when = show(run, timer, "LastTriggerUSec").get("LastTriggerUSec", "")
         if when == "n/a":
             when = ""
-    if not when and kvm_boot:
-        when = kvm_boot
+    if not when and boot_stamp:
+        when = boot_stamp
     return when
 
 
@@ -219,26 +225,26 @@ def card_lines(rows):
 
 # -- main ------------------------------------------------------------------------------------------------
 
-def collect(run, has, now, release, kvm_update="/usr/bin/pikvm-update", uptime="/proc/uptime", boot_dir="/boot",
+def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc/uptime", boot_dir="/boot",
             flag_dir="/var/run"):
-    """The rows for this host, in the PROBE's order: the package update, then update.service beside apt or dnf."""
+    """The rows for this host: the package update, then update.service beside apt or dnf."""
     unit = pick_unit(has)
     if unit is None:
         return []
-    kvm_boot = None
-    if os.access(kvm_update, os.X_OK):
+    boot_stamp = None
+    if os.access(reboot_updater, os.X_OK):
         try:
             with open(uptime) as f:
-                kvm_boot = boot_time_text(now, float(f.read().split()[0]))
+                boot_stamp = boot_time_text(now, float(f.read().split()[0]))
         except (OSError, ValueError, IndexError):
-            kvm_boot = None
+            boot_stamp = None
     units = [("", unit, pending_reboot(has, run, release, boot_dir, flag_dir))]
     if unit != "update.service" and show(run, "update.service", "LoadState").get("LoadState") == "loaded":
         units.append(("apps", "update.service", ""))
     rows = []
     for label, u, reboot in units:
         result = show(run, u, "Result").get("Result", "")
-        when = last_run(run, u, kvm_boot)
+        when = last_run(run, u, boot_stamp)
         t = parse_when(when)
         rows.append(Row(label, u, result or "unknown", when, now - t if t is not None else None, reboot))
     return rows

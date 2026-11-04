@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """One card per server (housekeepd tool `host`): CPU, memory, disks, NVMe/SSD health, network, top
-processes, failed units, core services and tailscaled. Python 3.9 (it runs on vps).
+processes, failed units, core services and tailscaled. Python 3.9, so it runs on older hosts too.
 
 Ported from the old hwstat script's readers. Every reader takes its inputs as text or a root Path and
 main() wires the real paths and commands, so the tests feed it fixtures. Process names, mount points,
@@ -29,8 +29,8 @@ SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95
 WEAR_WARN = 90
-# The vitals have no finding, so they are amber at most (the user, 2026-11-01: red means a fail finding exists), from
-# hwstat's yellow limits (hwstat/hwstat: graded() of CPU %, Tctl, load per thread, memory, swap, DIMM temperature).
+# The vitals have no finding, so they are amber at most (red means a fail finding exists), from the old hwstat
+# script's yellow limits (its graded() of CPU %, Tctl, load per thread, memory, swap, DIMM temperature).
 # The disks follow their findings' levels (WARN_PCT, FAIL_PCT, the NVMe and SMART judges).
 CPU_PCT = 85
 CPU_TEMP_C = 75
@@ -39,8 +39,8 @@ MEM_PCT = 85
 SWAP_PCT = 50
 DIMM_TEMP_C = 50
 TOP_N = 30    # processes per detail table
-# Hogs (design 5, the plan's fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of
-# the memory held 10 min. housekeepd keeps them hidden until the hold has passed and llm decides whether they push.
+# Hogs (fixed values): one process at 90 % or more of a core held 30 min, or using 30 % or more of the memory held
+# 10 min. housekeepd keeps them hidden until the hold has passed, and the triage model decides whether they push.
 HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
 HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
@@ -540,7 +540,7 @@ def slug(mount):
 
 def collect_nvme(root, run):
     """[{"ctrl", "model", "temp", "smart", "timed_out"}] for each controller; smart is {} when it cannot be read, and
-    timed_out says the read timed out (an answer that may still come: the run is incomplete, R62)."""
+    timed_out says the read timed out (an answer that may still come: the run is incomplete)."""
     devs = []
     for ctrl in sorted(glob.glob(str(root / "sys/class/nvme/nvme*"))):
         name = os.path.basename(ctrl)
@@ -586,7 +586,7 @@ def list_sd_disks(root):
 
 
 def ssd_health(run, dev):
-    """"ok", "fail", "standby", "timeout" (the read timed out: the run is incomplete, R62) or None (cannot tell: no
+    """"ok", "fail", "standby", "timeout" (the read timed out: the run is incomplete) or None (cannot tell: no
     smartctl, no SMART). Only for non-rotational disks."""
     rc, out, err = run(["smartctl", "-n", "standby", "-H", "-j", "/dev/" + dev], timeout=8)
     if rc == 127:
@@ -740,7 +740,7 @@ def judge_units(host_name, failed, states, core, containers=None):
     core = set(core)
     core_ids = core | {states[u].id for u in core if u in states and states[u].id}    # ssh.service for sshd.service
     ts = states.get("tailscaled.service")
-    # tailscaled is watched where it is enabled (router and vm1 may have it installed but off)
+    # tailscaled is watched where it is enabled (a host may have it installed but off)
     ts_bad = bool(ts and ts.load == "loaded" and ts.active not in ("active", "activating", "reloading")
                   and ts.enabled in ("enabled", "enabled-runtime"))
     for unit in failed:
@@ -1058,7 +1058,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "docker_silent": sorted(n for n, v in cont.items() if v is None),
     }
     # a source that did not answer: the findings it would give are unknown, not gone (exit 3); a SMART read that
-    # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not (R62)
+    # timed out counts (a dying disk is the one most likely to), a missing tool or a disk without SMART does not
     silent = (failed is None or states is None or bool(d["docker_silent"])
               or any(dev.get("timed_out") for dev in nvme_devs) or "timeout" in ssd.values())
 

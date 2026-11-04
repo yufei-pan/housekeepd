@@ -11,7 +11,7 @@ SITE_TOOLS = {"site-a", "site-b"}    # site tools, which leave this tree with th
 
 def test_every_public_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
-    # gpus still names the site's hosts in its tool.toml until the site layer takes those values over (T9)
+    # gpus still names the site's hosts in its tool.toml until the site layer takes those values over
     assert [n for n, t in tools.items() if t.error and n not in SITE_TOOLS | {"gpus"}] == []
     assert {"host", "updates", "security", "guests", "gpus", "housekeepd", "unit-restart", "journal", "unit-status",
             "setuid", "logins", "disk-trend"} <= set(tools)
@@ -35,6 +35,8 @@ def test_example_config_loads():
     assert "never paste it anywhere else" in text
     assert "tailscale ip -4 on each phone or laptop you browse from" in text
     assert "Never list a server; list only your phone and laptop" in text
+    for token in ("vps-firewatcher", "hub-firewatcher"):    # the event clients' token names, as examples
+        assert "# %s = " % token in text, token
 
 
 def test_example_config_has_the_triage_keys_and_loads():
@@ -68,7 +70,7 @@ def test_unit_file_keys():
     assert s["Restart"] == "always" and s["RestartSec"] == "5"
     assert s["RuntimeDirectory"] == "housekeepd" and s["RuntimeDirectoryMode"] == "0700"
     assert s["StateDirectory"] == "housekeepd"
-    assert s["StateDirectoryMode"] == "0700"    # the history database and run outputs are root's alone (R51)
+    assert s["StateDirectoryMode"] == "0700"    # the history database and run outputs are root's alone
     assert s["Environment"] == "HOME=/root" and s["Nice"] == "5"
     assert cp["Install"]["WantedBy"] == "multi-user.target"
     assert cp["Unit"]["After"] == "network-online.target tailscaled.service"

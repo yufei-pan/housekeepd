@@ -14,7 +14,7 @@ of them together; a filesystem mounted at the top of / later is scanned from the
 Never touched: the paths in off-limits.txt (globs; housekeepd writes the host's list next to the run). `find / -xdev`
 with a -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / that
 is on the root filesystem. An entry that matches an off-limits glob is dropped by name, before anything stats it; an
-entry above one (/mnt for /srv/x*) is listed by name (readdir) and its own entries are taken the same way. No start
+entry above one (/srv for /srv/pool*) is listed by name (readdir) and its own entries are taken the same way. No start
 point is at or above an off-limits path, so find never reaches one. Without off-limits.txt the run fails.
 
 Exit 3 (incomplete) only when find times out or is killed by a signal: what it listed so far is still printed. A path that vanishes or

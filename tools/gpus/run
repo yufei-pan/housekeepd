@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The GPUs and models card (housekeepd tool `gpus`; Python 3.9): amdgpu hwmon readings, the card's memory, and the
-local llama-server / llm model servers, read on vm1 and gpu1 themselves.
+local llama-server / gufo model servers, read on each GPU host itself.
 
 This file is hwstat's GUEST_PY (the probe hwstat shipped over ssh) and its GPU/LLM rendering. The runner already ships
 the tool folder to the host, so there is no loader: the probe runs where the files and the localhost endpoints are.

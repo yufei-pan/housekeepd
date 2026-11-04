@@ -25,7 +25,7 @@ DRAIN_S = 2            # how long the readers may take once the wrapper has exit
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
-# Python 3.9 (vps). argv: timeout host tool detail(1|0) out_dir|- k=v ...; stdin: the tar.
+# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) out_dir|- k=v ...; stdin: the tar.
 WRAPPER = r'''
 import io, json, os, resource, shutil, signal, subprocess, sys, tarfile, tempfile, time
 

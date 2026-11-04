@@ -30,7 +30,7 @@ API_TIMEOUT_S = 10
 
 
 def mount_of(slug):
-    """The filesystem's name: / for root, else the host card's slug as it is (srv_store_data_d1). The slug
+    """The filesystem's name: / for root, else the host card's slug as it is (srv_pool_data). The slug
     cannot be turned back into a path, so none is guessed."""
     return "/" if slug == "root" else slug
 
