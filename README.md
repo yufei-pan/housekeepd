@@ -135,8 +135,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
 
-**The fix button.** When a case has a fix, its push carries one button, such as `Run: unit-restart unit=smbd`. The
-fix is the card's own button for that finding, or one the model proposed and housekeepd checked. Your tap is the
+**The fix button.** When a case has a fix, its push carries one button, labelled with the tool and the argument
+values only, such as `Run: unit-restart smbd`. The button needs `page_url`: without it, pushes carry no button and
+no link to the case. The fix is the card's own button for that finding, or one the model proposed and housekeepd checked. Your tap is the
 approval. The button's code works once, from a `page_devices` device, until its case closes or 24 hours pass. A
 second push says whether the fix worked. With `fix_buttons = "view"` the button opens the case instead, where the
 fix runs after one confirm.

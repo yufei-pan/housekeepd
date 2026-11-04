@@ -737,6 +737,8 @@ def test_a_second_server_does_not_take_a_live_socket(srv):
 
 
 def test_a_socket_folder_that_is_not_private_is_refused():
+    if os.geteuid() != 0:
+        pytest.skip("needs root: it hands a folder to another user, and only a folder root does not own is refused")
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     try:
         (base / "open").mkdir()

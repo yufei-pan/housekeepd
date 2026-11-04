@@ -51,7 +51,7 @@ def test_example_config_has_the_triage_keys_and_loads():
         assert lines[i - 1].startswith("# "), "%s has no comment" % key
     i = lines.index(want["triage_key"])
     comment = " ".join(ln.lstrip("# ") for ln in lines[i - 3:i])
-    assert "Its API key; copied in at deploy time; never print or paste it" in comment and "llm_key" in comment
+    assert "Its API key; never print or paste it" in comment and "gufo_key" in comment
     for alias in ("gufo_url", "gufo_model"):    # each alias is named next to its key
         assert alias in text, alias
     c = load_config(HK / "housekeepd.toml.example")

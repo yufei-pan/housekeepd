@@ -390,7 +390,8 @@ def test_not_answering_is_exit_3(tmp_path):
 
 def test_permission_error_is_run_as_root(srv, tmp_path):
     if os.geteuid() == 0:
-        pytest.skip("root can read everything")
+        pytest.skip("root can read everything, so an unreadable token file needs a non-root run")
+    os.chmod(srv.token_file, 0)    # as the real token file is to anyone but root
     code, out, err = run_hk(["status"], srv)
     assert code == 3 and err == "hk: run as root\n"
 

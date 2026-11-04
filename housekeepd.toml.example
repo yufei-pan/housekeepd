@@ -14,7 +14,7 @@ page_devices = []
 # The page's address, as the phone opens it (e.g. "https://hub.example.ts.net:8443/"); every push links here.
 page_url = ""
 
-# The URL you open a terminal with (zellij web); leave empty to hide the link. Filled in at deploy time.
+# The URL you open a terminal with (zellij web); leave empty to hide the link.
 zellij_url = ""
 
 # The ntfy topic URL pushes go to (e.g. firewatcher's [notify] ntfy_url, if you run it); never paste it anywhere else.
@@ -34,8 +34,8 @@ events_listen = "127.0.0.1:8446"
 # Triage is on only when both triage_url and triage_key are set. Also read under its old name, gufo_url.
 triage_url = ""
 
-# Its API key; copied in at deploy time; never print or paste it. Empty means triage off: pushes follow the
-# rules alone, without a why (README, "What pushes"). Also read under its old name, llm_key.
+# Its API key; never print or paste it. Empty means triage off: pushes follow the
+# rules alone, without a why (README, "Cases and what pushes"). Also read under its old name, gufo_key.
 triage_key = ""
 
 # The model to ask; empty means the first id its /v1/models lists. Also read under its old name, gufo_model.
