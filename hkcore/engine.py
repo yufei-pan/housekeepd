@@ -738,6 +738,10 @@ class Engine:
                              confirm=True)
             ok, output = r.ok, r.output
             reason = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
+            if ok:    # a fix tool can exit 0 and still say it failed, with a fail status line (a note is not one)
+                fails = [one_line(f.text) for f in parse(output).findings if f.level == "fail"]
+                if fails:
+                    ok, reason = False, "; ".join(fails)[:200]
         except Exception as e:    # the tool went away, its args no longer pass, ...
             ok, output, reason = False, "", one_line(e)[:200] or type(e).__name__
         now = self.clock()

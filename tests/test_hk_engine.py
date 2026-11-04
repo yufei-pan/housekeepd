@@ -1647,6 +1647,28 @@ def test_a_failed_fix_says_why(engine):
     assert engine.store.lines(cid)[-1]["detail"] == "no such unit\n"
 
 
+def test_a_fix_whose_output_has_a_fail_line_failed_though_it_exited_0(engine):
+    cid, code = fix_case(engine)
+    out = "```status\nfail [restart] frps.service is failed after restart\n```\n"
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, out)
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    want = "Run: unit-restart frps.service failed: frps.service is failed after restart"
+    assert fix_lines(engine, cid)[-1] == want
+    assert calls(engine)[-1][1] == "vps: " + want
+    assert engine.store.lines(cid)[-1]["detail"] == out
+
+
+def test_a_fix_with_only_ok_and_note_lines_worked(engine):
+    cid, code = fix_case(engine)
+    out = "```status\nnote [restart] frps.service is still restarting\nok [x] fine\nwarn [y] odd\n```\n"
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, out)
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_lines(engine, cid)[-1] == "Run: unit-restart frps.service worked"
+    assert calls(engine)[-1][1] == "vps: Run: unit-restart frps.service worked"
+
+
 def test_an_expired_fix_code_runs_nothing(engine):
     from hkcore.cases import FIX_TTL_S
     cid, code = fix_case(engine)
