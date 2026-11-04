@@ -135,11 +135,13 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
 
-**The fix button.** When a case has a fix, its push carries one button, labelled with the tool and the argument
-values only, such as `Run: unit-restart smbd`. The button needs `page_url`: without it, pushes carry no button and
+**The fix button.** When a case has a fix, its push carries one button, labelled from the fix tool's `label` and the
+argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button needs `page_url`: without it, pushes carry no button and
 no link to the case. The fix is the card's own button for that finding, or one the model proposed and housekeepd checked. Your tap is the
-approval. The button's code works once, from a `page_devices` device, until its case closes or 24 hours pass. A
-second push says whether the fix worked. With `fix_buttons = "view"` the button opens the case instead, where the
+approval. The button's code works once, from a `page_devices` device, until its case closes or 24 hours pass. An
+open case follows its card's current button: when the button changes, an older push's button answers "this fix has
+changed" and the case page has the new one. A second push says whether the fix worked, failed, or is not confirmed
+(it exited 0 but said `note` or `warn`, such as "still restarting"). With `fix_buttons = "view"` the button opens the case instead, where the
 fix runs after one confirm.
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one

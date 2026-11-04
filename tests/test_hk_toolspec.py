@@ -469,6 +469,13 @@ def test_fix_label_fills_checked_args_and_cuts_long_values(tmp_path):
     assert fix_label(t, "unit-restart", {"unit": "{mode}"}) == "{literal} {mode} now"    # a value is never re-read
 
 
+def test_fix_label_reads_a_blank_argument_as_not_given(tmp_path):
+    t = _restart_tool(tmp_path)    # as resolve_args does: a blank field takes the param's default, else ""
+    t.label = "[{unit}] [{mode}]"
+    assert fix_label(t, "unit-restart", {"unit": "  ", "mode": " \t"}) == "[] [now]"
+    assert fix_label(None, "unit-restart", {"unit": "demo", "mode": "  "}) == "Run: unit-restart demo"
+
+
 def test_fix_label_without_template_is_the_run_form(tmp_path):
     assert fix_label(None, "unit-restart", {"unit": "demo"}) == "Run: unit-restart demo"
     t = _restart_tool(tmp_path)

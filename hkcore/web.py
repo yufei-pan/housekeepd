@@ -40,7 +40,7 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hkcore.cases import FIX_GONE, TooLong, parse_after, teach_verb
+from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.toolspec import parse_duration
 
@@ -392,8 +392,8 @@ class _Handler(BaseHTTPRequestHandler):
                 cid = srv.engine.run_fix(unquote(m.group(1)), now)
             except LookupError:
                 raise _Reply(404, "no such fix")
-            except PermissionError:
-                raise _Reply(410, FIX_GONE)
+            except PermissionError as e:    # used or expired (FIX_GONE), or the case's fix changed (FIX_CHANGED)
+                raise _Reply(410, str(e))
             self._json(202, {"case": cid})
             return True
         if path == "/api/cases":

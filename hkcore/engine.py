@@ -23,7 +23,7 @@ import traceback
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
-from hkcore.cases import EXCERPT_MAX, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
+from hkcore.cases import EXCERPT_MAX, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
@@ -119,6 +119,28 @@ def _core_ident(ident):
     return ident.startswith("hk:") or ident.startswith("event:")
 
 
+FIX_REASON_MAX = 200    # characters of the reason in a fix result
+
+
+def fix_result(r):
+    """("worked" | "failed" | "not confirmed", reason) for a fix's run (docs/design.md, One-tap fixes):
+    - worked: exit 0, not timed out, and every status line `ok` (no status lines at all also counts);
+    - failed: the run did not end ok (a non-zero exit, timed out, unreachable) or any status line is `fail`;
+    - not confirmed: exit 0 with a `note` or `warn` line ("still restarting").
+    The reason is the first fail line's text (one line, at most FIX_REASON_MAX characters), else, for a run that did
+    not end ok, its own reason or "exit N", else the first other non-ok line's text; "" for worked."""
+    lines = [f for f in parse(r.output).findings if f.level != "ok"]
+    fails = [f for f in lines if f.level == "fail"]
+    if fails:
+        return "failed", one_line(fails[0].text)[:FIX_REASON_MAX]
+    if not r.ok:
+        why = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
+        return "failed", one_line(why)[:FIX_REASON_MAX]
+    if lines:
+        return "not confirmed", one_line(lines[0].text)[:FIX_REASON_MAX]
+    return "worked", ""
+
+
 def _color(rank, grey):
     if rank >= LEVEL_ORDER["warn"]:
         return "red" if rank == LEVEL_ORDER["fail"] else "amber"
@@ -163,7 +185,8 @@ class Engine:
         self._last_ok = {}    # host -> time of its latest run that reached it; startup counts
         self._lock = threading.RLock()
         # the cases: a fail opens one instead of pushing; the CaseBook takes this engine's lock before its own
-        self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock)
+        self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock,
+                                                              tools=tools)
         self.cases.outer = self._lock
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
@@ -570,6 +593,9 @@ class Engine:
         since = prev["first_seen"] if prev else now
         if prev and prev["case_id"] is not None:
             self.cases.finding_changed(fid, level, now)    # a rule case closes when its finding leaves fail
+            # its open case takes the card's current buttons for it, from this run's output (refresh_actions)
+            latest = {(tool, host): self.store.latest(tool, host) or {}}
+            self.cases.refresh_actions(prev["case_id"], self._actions(self.store.finding(fid), latest, {}), now)
         passed = seen >= DEBOUNCE_RUNS or not debounce
         case_kind = None
         if kind == "hog":
@@ -719,13 +745,15 @@ class Engine:
     def run_fix(self, code, now):
         """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
         thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
-        for an unknown code, PermissionError for one used or expired (nothing runs)."""
+        for an unknown code (an offer's code is not a fix code), PermissionError for one used or expired (FIX_GONE)
+        or whose case's fix has changed since (FIX_CHANGED); nothing runs."""
         code = str(code)
         row = self.store.use_fix_code(code, now)
         if row is None:
-            if self.store.fix_code(code) is None:
+            known = self.store.fix_code(code)
+            if known is None or known["kind"] != "fix":
                 raise LookupError("no such fix")
-            raise PermissionError(FIX_GONE)
+            raise PermissionError(FIX_CHANGED if known["void"] == "changed" else FIX_GONE)
         self.store.add_line(row["case_id"], now, "fix", "fix started: %s" % row["label"])
         threading.Thread(target=self._fix_work, args=(row,), name="hk-fix", daemon=True).start()
         return row["case_id"]
@@ -736,16 +764,12 @@ class Engine:
             args = json.loads(row["args"] or "{}")
             r = self.run_now(row["tool"], row["host"], args if isinstance(args, dict) else {}, False, None,
                              confirm=True)
-            ok, output = r.ok, r.output
-            reason = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
-            if ok:    # a fix tool can exit 0 and still say it failed, with a fail status line (a note is not one)
-                fails = [one_line(f.text) for f in parse(output).findings if f.level == "fail"]
-                if fails:
-                    ok, reason = False, "; ".join(fails)[:200]
+            output = r.output
+            state, reason = fix_result(r)
         except Exception as e:    # the tool went away, its args no longer pass, ...
-            ok, output, reason = False, "", one_line(e)[:200] or type(e).__name__
+            output, state, reason = "", "failed", one_line(e)[:FIX_REASON_MAX] or type(e).__name__
         now = self.clock()
-        text = "%s worked" % label if ok else "%s failed: %s" % (label, reason)
+        text = "%s worked" % label if state == "worked" else "%s %s: %s" % (label, state, reason)
         try:
             self.store.add_line(cid, now, "fix", text, detail=cut_bytes(output, EXCERPT_MAX) if output else None)
             if self.notifier is not None:    # the tap was the approval: this push counts toward the rate limit

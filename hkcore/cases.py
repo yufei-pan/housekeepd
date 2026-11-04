@@ -21,7 +21,7 @@ from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import PRIORITY, cut_bytes
 from hkcore.store import MODEL
-from hkcore.toolspec import overlay_file
+from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -33,6 +33,7 @@ EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
+FIX_CHANGED = "this fix has changed: open the case for the current one"
 TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",
          "should-have-pushed": "should-push"}
 TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
@@ -156,15 +157,21 @@ def _json_of(text, default):
     return value if isinstance(value, type(default)) else default
 
 
+def _fix_key(tool, host, args):
+    return tool, host, canonical_args(args)
+
+
 def _as_dict(verdict):
     """A Verdict as a dict; a stored verdict (already a dict, _verdict_of) or None as it is."""
     return dataclasses.asdict(verdict) if dataclasses.is_dataclass(verdict) else verdict
 
 
 class CaseBook:
-    def __init__(self, store, config, hosts, *, notifier=None, clock=time.time):
-        """`hosts` is the engine's own list (the daily look's hosts, in order); `clock` stamps the restart lines."""
+    def __init__(self, store, config, hosts, *, notifier=None, clock=time.time, tools=None):
+        """`hosts` is the engine's own list (the daily look's hosts, in order); `clock` stamps the restart lines;
+        `tools` (name -> Tool) gives the fix buttons their labels."""
         self.store, self.config, self.notifier, self.hosts = store, config, notifier, list(hosts)
+        self.tools = tools if tools is not None else {}
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self._lock = threading.RLock()
@@ -481,20 +488,29 @@ class CaseBook:
 
     @staticmethod
     def fix_of(case, verdict):
-        """(tool, host, args) the case's fix button runs, or None: the card's own action for the finding comes
-        first (planted text cannot steer it), then the triage model's checked fix."""
+        """(tool, host, args, source) the case's fix button runs, or None: the card's own action for the finding comes
+        first (source `card`; planted text cannot steer it), then the triage model's checked fix (source `model`)."""
         for a in _json_of(case.get("actions"), []):
             if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
-                return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {})
+                return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {}), "card"
         v = _as_dict(verdict)
         fx = v.get("fix") if v else None
         if isinstance(fx, dict) and isinstance(fx.get("tool"), str) and fx["tool"].strip():
-            return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {})
+            return fx["tool"].strip(), fx.get("host") or case["host"], dict(fx.get("args") or {}), "model"
         return None
+
+    @staticmethod
+    def _same_fix(code, fix):
+        """The stored code runs `fix` (tool, host, args, source): the same source (a code from before sources were
+        kept has none, and matches either), tool, host and canonical arguments."""
+        return fix is not None and code["source"] in ("", fix[3]) and \
+            _fix_key(code["tool"], code["host"], _json_of(code["args"], {})) == _fix_key(*fix[:3])
 
     def _ensure_fix(self, case, verdict, now):
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
-        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes or FIX_TTL_S."""
+        it has no fix or is closed. A code runs exactly that one fix, once, until the case closes, its card's button
+        changes (refresh_actions) or FIX_TTL_S. The code keeps where the fix came from and, for a card's button on a
+        finding's case, which finding it fixes."""
         if case.get("closed") is not None:
             return None
         have = self.store.case_fix_code(case["id"], now)
@@ -503,13 +519,45 @@ class CaseBook:
         fix = self.fix_of(case, verdict)
         if fix is None:
             return None
-        tool, host, args = fix
+        tool, host, args, source = fix
         args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else str(v) for k, v in args.items()}
-        label = " ".join(["Run:", tool] + [str(v) for v in args.values() if v not in (None, "")])
+        label = fix_label(self.tools.get(tool), tool, args)
+        finding = {}
+        if source == "card" and case.get("source") == "finding":
+            finding_tool, _, finding_key = (case.get("ident") or "").partition("/")
+            finding = {"finding_tool": finding_tool, "finding_key": finding_key, "finding_text": case["title"],
+                       "card": case.get("card")}
         code = secrets.token_urlsafe(16)
-        self.store.add_fix_code(code, case["id"], tool, host, args, label, now, now + FIX_TTL_S)
+        self.store.add_fix_code(code, case["id"], tool, host, args, label, now, now + FIX_TTL_S, source=source,
+                                **finding)
         self.store.add_line(case["id"], now, "fix", "fix offered: %s" % label)
         return {"code": code, "label": label}
+
+    def refresh_actions(self, case_id, actions, now):
+        """The finding's card ran again: its open case takes the card's current buttons. When the fix that follows
+        from them (fix_of) is no longer the one its valid code runs, that code is void (`changed`, so a tap on a
+        push that already went out says so), and a decided case gets a code for the new fix at once. A decided case
+        whose code was used gets a new one only when the card's first button changed."""
+        with self._locked():
+            case = self.store.case(case_id)
+            if case is None or case["closed"] is not None or case["source"] != "finding":
+                return
+            before = self.fix_of(case, None)
+            self.store.update_case(case_id, actions=json.dumps(actions) if actions else None)
+            case = self.store.case(case_id)
+            want = self.fix_of(case, _verdict_of(case))
+            have = self.store.case_fix_code(case_id, now)
+            if have is not None:
+                if self._same_fix(have, want):
+                    return
+                self.store.void_fix_code(have["code"], "changed", now)
+                self.store.add_line(case_id, now, "fix", "fix changed: %s no longer matches the card's button"
+                                    % have["label"])
+            elif want is None or want[3] != "card" or (before is not None
+                                                        and _fix_key(*before[:3]) == _fix_key(*want[:3])):
+                return
+            if case["decided"] is not None:
+                self._ensure_fix(case, _verdict_of(case), now)
 
     def _apply(self, case, verdict, now, no_verdict=None):
         """Decides an undecided case and acts on it: the push, the note's suffix, the timeline lines (first the

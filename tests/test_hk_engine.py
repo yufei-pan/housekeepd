@@ -1659,14 +1659,130 @@ def test_a_fix_whose_output_has_a_fail_line_failed_though_it_exited_0(engine):
     assert engine.store.lines(cid)[-1]["detail"] == out
 
 
-def test_a_fix_with_only_ok_and_note_lines_worked(engine):
-    cid, code = fix_case(engine)
-    out = "```status\nnote [restart] frps.service is still restarting\nok [x] fine\nwarn [y] odd\n```\n"
-    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, out)
-    engine.run_fix(code, engine.clock.t)
-    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
-    assert fix_lines(engine, cid)[-1] == "Run: unit-restart frps.service worked"
-    assert calls(engine)[-1][1] == "vps: Run: unit-restart frps.service worked"
+LABELLED_RESTART = ('title = "Restart a unit"\nchanges = true\nauto = true\nhost = "any"\nlabel = "Restart {unit}"\n'
+                    '[params]\nunit = { type = "text" }\n')
+APP = "fail [unit:app.service] app.service failed"
+
+
+@pytest.fixture
+def labelled(tmp_path):
+    """The engine with unit-restart labelled "Restart {unit}", as the real tool is."""
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    yield e
+    e.close()
+    e.store.close()
+
+
+def button(unit, key="unit:app.service"):
+    return ('```action\n{"label": "Restart it", "tool": "unit-restart", "args": {"unit": "%s"}, "for": "%s"}\n```\n'
+            % (unit, key))
+
+
+def app_case(engine, unit="app.service", fix=None):
+    """A pushed rule case on vps for app.service; the card's button restarts `unit` (none when None), and the
+    verdict proposes `fix`. Returns (case id, its code or None)."""
+    from hkcore.triage import Verdict
+    extra = button(unit) if unit else ""
+    feed(engine, "host", "vps", [APP], extra=extra)
+    feed(engine, "host", "vps", [APP], extra=extra)
+    [case] = engine.store.cases(limit=10)
+    engine.cases.verdict(case["id"], Verdict(["app is stuck"], fix=fix), None, engine.clock.t)
+    code = engine.store.case_fix_code(case["id"], engine.clock.t)
+    return case["id"], code and code["code"]
+
+
+@pytest.mark.parametrize("line", ["note [restart] app.service is still restarting",
+                                  "warn [restart] app.service is still restarting"])
+def test_a_fix_with_a_note_or_warn_line_is_not_confirmed(labelled, line):
+    # replaces 8737aae's test_a_fix_with_only_ok_and_note_lines_worked: spec 7.1 and the user's three-way answer
+    cid, code = app_case(labelled)
+    out = "```status\nok [x] fine\n%s\nnote [y] later\n```\n" % line
+    labelled.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", labelled.clock.t, out)
+    labelled.run_fix(code, labelled.clock.t)
+    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    want = "Restart app.service not confirmed: app.service is still restarting"
+    assert fix_lines(labelled, cid)[-1] == want
+    assert calls(labelled)[-1][:2] == ("fixresult", "vps: " + want)
+
+
+def test_a_timed_out_fix_failed(labelled):
+    cid, code = app_case(labelled)
+    labelled.runner.script[("unit-restart", "vps")] = result(
+        "unit-restart", "vps", labelled.clock.t, "```status\nnote [r] app.service is still restarting\n```\n",
+        exit=None, timed_out=True, reason="timed out after 40 s")
+    labelled.run_fix(code, labelled.clock.t)
+    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    assert fix_lines(labelled, cid)[-1] == "Restart app.service failed: timed out after 40 s"
+
+
+@pytest.mark.parametrize("output, exit, timed_out, reason, want", [
+    ("", 0, False, None, ("worked", "")),
+    ("```status\nok [a] up\n```\n", 0, False, None, ("worked", "")),
+    ("```status\nok [a] up\nnote [b] still restarting\nwarn [c] odd\n```\n", 0, False, None,
+     ("not confirmed", "still restarting")),
+    ("```status\nnote [b] slow\nfail [c] is failed after restart\n```\n", 0, False, None,
+     ("failed", "is failed after restart")),
+    ("no such unit\n", 1, False, "exit 1: no such unit", ("failed", "exit 1: no such unit")),
+    ("```status\nfail [c] broke\n```\n", 1, False, "exit 1", ("failed", "broke")),
+    ("", 2, False, None, ("failed", "exit 2")),
+    ("```status\nok [a] up\n```\n", None, True, "timed out after 40 s", ("failed", "timed out after 40 s")),
+    ("```status\nfail [c] %s\n```\n" % ("x" * 300), 0, False, None, ("failed", "x" * 200)),
+])
+def test_fix_result_is_worked_failed_or_not_confirmed(output, exit, timed_out, reason, want):
+    from hkcore.engine import fix_result
+    assert fix_result(result("unit-restart", "vps", NOW, output, exit=exit, timed_out=timed_out,
+                             reason=reason)) == want
+
+
+def test_fix_label_comes_from_the_tool_label(labelled):
+    cid, code = app_case(labelled)
+    [b] = labelled.notifier.extras[0]["actions"]
+    assert b["label"] == "Restart app.service" and labelled.store.fix_code(code)["label"] == "Restart app.service"
+    labelled.run_fix(code, labelled.clock.t)
+    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    assert fix_lines(labelled, cid) == ["fix offered: Restart app.service", "fix started: Restart app.service",
+                                        "Restart app.service worked"]
+
+
+def test_open_case_takes_its_cards_current_button(labelled):
+    from hkcore.cases import FIX_CHANGED
+    cid, code = app_case(labelled, unit="a.service")
+    assert labelled.notifier.extras[0]["actions"][0]["label"] == "Restart a.service"
+    feed(labelled, "host", "vps", [APP], extra=button("b.service"))    # the card's next run: another button
+    assert labelled.store.fix_code(code)["void"] == "changed"
+    fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
+    assert (fix["args"], fix["label"]) == ({"unit": "b.service"}, "Restart b.service") and fix["code"] != code
+    assert labelled.store.fix_code(fix["code"])["source"] == "card"
+    with pytest.raises(PermissionError) as e:
+        labelled.run_fix(code, labelled.clock.t)
+    assert str(e.value) == FIX_CHANGED == "this fix has changed: open the case for the current one"
+    feed(labelled, "host", "vps", [APP], extra=button("b.service"))    # the same button again changes nothing
+    assert labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]["code"] == fix["code"]
+    assert not [c for c in labelled.runner.calls if c[0] == "unit-restart"]
+
+
+def test_tapping_a_changed_fix_code_is_refused_saying_it_changed(labelled):
+    from hkcore.cases import FIX_CHANGED, FIX_GONE
+    cid, code = app_case(labelled, unit="a.service")
+    feed(labelled, "host", "vps", [APP])    # the button went: no fix now (the verdict proposed none)
+    assert labelled.cases.detail(cid, labelled.clock.t)["fix"] is None
+    with pytest.raises(PermissionError, match=FIX_CHANGED):
+        labelled.run_fix(code, labelled.clock.t)
+    labelled.clock.t += 2 * 86400    # changed stays changed, also once it would have expired anyway
+    with pytest.raises(PermissionError, match=FIX_CHANGED):
+        labelled.run_fix(code, labelled.clock.t)
+    assert FIX_GONE != FIX_CHANGED
+
+
+def test_model_fix_is_kept_when_the_card_has_no_button(labelled):
+    cid, code = app_case(labelled, unit=None, fix={"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}})
+    assert labelled.store.fix_code(code)["source"] == "model"
+    feed(labelled, "host", "vps", [APP])
+    assert labelled.store.case_fix_code(cid, labelled.clock.t)["code"] == code
+    assert labelled.store.fix_code(code)["void"] is None
 
 
 def test_an_expired_fix_code_runs_nothing(engine):

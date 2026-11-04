@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
 CREATE TABLE IF NOT EXISTS host_notes (host TEXT PRIMARY KEY, text TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, changed REAL, PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL);
+CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL, id INTEGER, kind TEXT DEFAULT 'fix', source TEXT DEFAULT '', finding_tool TEXT, finding_key TEXT, finding_text TEXT, card TEXT, run_id INTEGER, entry_id INTEGER, void TEXT);
 """
 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
@@ -49,7 +49,11 @@ ADDED_COLUMNS = {
     "cases": (("card", "TEXT"), ("actions", "TEXT")),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"),),
+    "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
+                  ("finding_tool", "TEXT"), ("finding_key", "TEXT"), ("finding_text", "TEXT"), ("card", "TEXT"),
+                  ("run_id", "INTEGER"), ("entry_id", "INTEGER"), ("void", "TEXT")),
 }
+FIX_CODE_SEQ = "fix_code_seq"    # meta key: the last fix code id given out, so an id is never reused
 
 MODEL = "{model}"    # stands for the triage model's name in stored text; CaseBook.detail() puts in triage_name
 
@@ -508,33 +512,51 @@ class Store:
     # -- one-tap fix codes -----------------------------------------------------------------------
 
     def add_fix_code(self, code: str, case_id: int, tool: str, host: str, args: dict, label: str, now: float,
-                     expires: float) -> None:
-        self._write("INSERT INTO fix_codes (code, case_id, tool, host, args, label, created, expires) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (code, case_id, tool, host, json.dumps(args), label, now,
-                                                        expires))
+                     expires: float, *, kind="fix", source="", finding_tool=None, finding_key=None, finding_text=None,
+                     card=None, run_id=None, entry_id=None) -> int:
+        """Stores a one-time code: `kind` fix (a case's fix button) or offer (a safe-list offer); `source` is where
+        the fix came from (card or model). Returns its id, which is not secret and never reused."""
+        with self._lock, self._db:
+            row = self._db.execute("SELECT value FROM meta WHERE key=?", (FIX_CODE_SEQ,)).fetchone()
+            new_id = (int(row[0]) if row else 0) + 1
+            self._db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (FIX_CODE_SEQ, str(new_id)))
+            self._db.execute(
+                "INSERT INTO fix_codes (code, case_id, tool, host, args, label, created, expires, id, kind, source, "
+                "finding_tool, finding_key, finding_text, card, run_id, entry_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (code, case_id, tool, host, json.dumps(args), label, now, expires, new_id, kind, source, finding_tool,
+                 finding_key, finding_text, card, run_id, entry_id))
+            return new_id
 
     def fix_code(self, code: str):
+        """The code's row, of any kind, used, expired or void; None when there is none."""
         rows = self._dicts("SELECT * FROM fix_codes WHERE code=?", (code,))
         return rows[0] if rows else None
 
-    def use_fix_code(self, code: str, now: float):
-        """Marks the code used if it is unused and unexpired; the row when this call used it, else None."""
+    def use_fix_code(self, code: str, now: float, kind="fix"):
+        """Marks the code used if it is of `kind`, unused, not void and unexpired; the row when this call used it,
+        else None."""
         with self._lock, self._db:
-            if self._db.execute("UPDATE fix_codes SET used=? WHERE code=? AND used IS NULL AND expires > ?",
-                                (now, code, now)).rowcount != 1:
+            if self._db.execute("UPDATE fix_codes SET used=? WHERE code=? AND kind=? AND used IS NULL AND void IS NULL "
+                                "AND expires > ?", (now, code, kind, now)).rowcount != 1:
                 return None
             return dict(self._db.execute("SELECT * FROM fix_codes WHERE code=?", (code,)).fetchone())
 
     def case_fix_code(self, case_id: int, now: float):
-        """The case's newest code that is unused and unexpired, or None."""
-        rows = self._dicts("SELECT * FROM fix_codes WHERE case_id=? AND used IS NULL AND expires > ? "
-                           "ORDER BY created DESC, rowid DESC LIMIT 1", (case_id, now))
+        """The case's newest fix code (never an offer) that is unused, not void and unexpired, or None."""
+        rows = self._dicts("SELECT * FROM fix_codes WHERE case_id=? AND kind='fix' AND used IS NULL AND void IS NULL "
+                           "AND expires > ? ORDER BY created DESC, rowid DESC LIMIT 1", (case_id, now))
         return rows[0] if rows else None
 
     def expire_fix_codes(self, case_id: int, now: float) -> None:
-        """The case's unused codes stop working now (its case closed)."""
-        self._write("UPDATE fix_codes SET expires=? WHERE case_id=? AND used IS NULL AND expires > ?",
+        """The case's unused fix codes stop working now (its case closed); its offers keep their own expiry."""
+        self._write("UPDATE fix_codes SET expires=? WHERE case_id=? AND kind='fix' AND used IS NULL AND expires > ?",
                     (now, case_id, now))
+
+    def void_fix_code(self, code: str, reason: str, now: float) -> None:
+        """An unused code stops working now, early, for `reason` (`changed`: its fix is no longer the case's)."""
+        self._write("UPDATE fix_codes SET void=?, expires=min(expires, ?) WHERE code=? AND used IS NULL "
+                    "AND void IS NULL", (reason, now, code))
 
     # -- meta and size -----------------------------------------------------------------------------
 

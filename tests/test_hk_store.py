@@ -602,6 +602,83 @@ def test_case_fix_code_is_the_newest_live_one(store):
     assert store.case_fix_code(1, NOW + 60) is None
 
 
+def test_fix_code_ids_are_never_reused(tmp_path):
+    db = tmp_path / "h.sqlite"
+    s = Store(db)
+    first = s.add_fix_code("a", 1, "unit-restart", "hub", {}, "x", NOW - 40 * 86400, NOW - 31 * 86400)
+    second = s.add_fix_code("b", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    assert second > first and s.fix_code("a")["id"] == first and s.fix_code("b")["id"] == second
+    s.thin(NOW)    # the old row goes
+    assert s.fix_code("a") is None
+    s.close()
+    s = Store(db)    # and a restart remembers the last id
+    third = s.add_fix_code("c", 2, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    assert third > second
+    s._write("DELETE FROM fix_codes")
+    assert s.add_fix_code("d", 2, "unit-restart", "hub", {}, "x", NOW, NOW + 60) > third
+    s.close()
+
+
+def test_fix_code_keeps_its_source_and_finding(store):
+    store.add_fix_code("c", 7, "unit-restart", "hub", {"unit": "app.service"}, "Restart app.service", NOW, NOW + 60,
+                       source="card", finding_tool="host", finding_key="unit:app.service",
+                       finding_text="app.service failed", card="hub")
+    row = store.fix_code("c")
+    assert (row["kind"], row["source"], row["finding_tool"], row["finding_key"], row["finding_text"], row["card"],
+            row["run_id"], row["entry_id"], row["void"]) == ("fix", "card", "host", "unit:app.service",
+                                                            "app.service failed", "hub", None, None, None)
+
+
+def test_offer_codes_are_not_fix_codes(store):
+    store.add_fix_code("offer", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60, kind="offer", run_id=3)
+    assert store.case_fix_code(1, NOW) is None
+    assert store.use_fix_code("offer", NOW) is None
+    store.expire_fix_codes(1, NOW + 1)
+    assert store.fix_code("offer")["expires"] == NOW + 60 and store.fix_code("offer")["kind"] == "offer"
+    assert store.use_fix_code("offer", NOW + 2, kind="offer")["code"] == "offer"
+    store.add_fix_code("fix", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    assert store.use_fix_code("fix", NOW, kind="offer") is None and store.use_fix_code("fix", NOW)["code"] == "fix"
+
+
+def test_void_fix_code_stops_an_unused_code_and_says_why(store):
+    store.add_fix_code("a", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.add_fix_code("used", 1, "unit-restart", "hub", {}, "x", NOW, NOW + 60)
+    store.use_fix_code("used", NOW + 1)
+    store.void_fix_code("a", "changed", NOW + 5)
+    store.void_fix_code("used", "changed", NOW + 5)
+    assert store.use_fix_code("a", NOW + 6) is None and store.case_fix_code(1, NOW + 6) is None
+    assert (store.fix_code("a")["void"], store.fix_code("a")["expires"]) == ("changed", NOW + 5)
+    assert store.fix_code("used")["void"] is None    # a used code keeps its story
+
+
+OLD_FIX_CODES = ("CREATE TABLE fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, "
+                 "label TEXT, created REAL, expires REAL, used REAL)")
+
+
+def test_old_fix_codes_table_gains_columns(tmp_path):
+    db = tmp_path / "h.sqlite"
+    old = sqlite3.connect(str(db))
+    old.execute(OLD_FIX_CODES)
+    old.execute("INSERT INTO fix_codes VALUES ('old', 1, 'unit-restart', 'hub', '{}', 'Run: unit-restart', ?, ?, NULL)",
+                (NOW, NOW + 60))
+    old.commit()
+    old.close()
+    s = Store(db)
+    row = s.fix_code("old")
+    assert (row["kind"], row["source"], row["void"]) == ("fix", "", None)
+    assert s.use_fix_code("old", NOW + 1)["code"] == "old"
+    s.close()
+    fresh = tmp_path / "new.sqlite"
+    Store(fresh).close()
+
+    def columns(path):
+        c = sqlite3.connect(str(path))
+        out = [r[1:] for r in c.execute("PRAGMA table_info(fix_codes)")]
+        c.close()
+        return out
+    assert columns(db) == columns(fresh)
+
+
 # -- the stored-text migration (_neutral_text): rows as the old code wrote them, by raw SQL ---------------------
 
 def old_db(path, rows):

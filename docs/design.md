@@ -34,7 +34,9 @@ A tool is a folder: `tool.toml`, an executable `run`, and any data files. `tools
 folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its error, so the page can show it.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on` and `[params]`.
+`host`, `user`, `run_on`, `auto`, `label` and `[params]`.
+- `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
+  words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
 
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
@@ -138,8 +140,11 @@ keeps the deadline and puts a running triage back in the queue.
 
 **One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
 installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
-dropped. Each fix gets a one-time code, kept in `fix_codes`. `POST /api/fix/<code>` from a page device runs it once.
-The code dies when its case closes or after 24 hours. The result is a second push.
+dropped. Each fix gets a one-time code, kept in `fix_codes` with where it came from (`card` or `model`). `POST
+/api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
+follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
+changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
+`fail` line), or not confirmed (a `note` or `warn` line).
 
 **Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text

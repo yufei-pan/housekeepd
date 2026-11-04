@@ -429,11 +429,12 @@ def _label_value(value):
 
 def fix_label(tool: Tool | None, tool_name: str, args: dict) -> str:
     """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and cut to
-    80 characters; a missing argument gives the param's default, else ""), or "Run: <tool> <values>" when there is
-    no tool or it has no label. Values are put in as text, never formatted, so a value can't steer the words."""
+    80 characters; a missing or blank argument gives the param's default, else "", as resolve_args reads it), or
+    "Run: <tool> <values>" when there is no tool or it has no label. Values are put in as text, never formatted, so a
+    value can't steer the words."""
     if tool is None or not tool.label:
-        return " ".join(["Run:", tool_name] + [str(v) for v in args.values() if v not in (None, "")])
-    given = {str(k).strip().lower(): v for k, v in args.items()}
+        return " ".join(["Run:", tool_name] + [str(v) for v in args.values() if v is not None and str(v).strip()])
+    given = {str(k).strip().lower(): v for k, v in args.items() if v is not None and str(v).strip()}
 
     def fill(m):
         if m.group(1) is None:

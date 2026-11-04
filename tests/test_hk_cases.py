@@ -491,6 +491,86 @@ def test_a_late_fix_lands_on_the_case_page(store, book, notifier):
     assert "code" not in book.detail(cid, NOW + 301)["fix"]    # hk gets the label, never the code
 
 
+APP_RESTART = [{"label": "Restart", "tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}]
+
+
+def test_fix_of_says_where_the_fix_came_from():
+    case = {"host": "vps", "actions": json.dumps(APP_RESTART)}
+    assert CaseBook.fix_of(case, {"fix": MODEL_FIX}) == ("unit-restart", "vps", {"unit": "app.service"}, "card")
+    assert CaseBook.fix_of({"host": "vps", "actions": None}, {"fix": MODEL_FIX}) == (
+        "unit-restart", "vps", {"unit": "coturn.service"}, "model")
+    assert CaseBook.fix_of({"host": "vps", "actions": None}, None) is None
+
+
+def labelled_tools(tmp_path):
+    from hk_testlib import make_tool
+    from hkcore.toolspec import load_tools
+    make_tool(tmp_path / "tools", "unit-restart", 'title = "Restart a unit"\nchanges = true\nauto = true\n'
+              'host = "any"\nlabel = "Restart {unit}"\n[params]\nunit = { type = "text" }\n', "#!/bin/sh\n")
+    return load_tools(tmp_path / "tools", [h.name for h in HOSTS])
+
+
+def test_fix_code_records_source_and_finding(tmp_path, store, notifier):
+    book = CaseBook(store, config(), HOSTS, notifier=notifier, clock=lambda: NOW, tools=labelled_tools(tmp_path))
+    row = finding(store, text="app.service failed", ident="unit:app.service")
+    cid = book.open_for_finding(row, "rule", NOW, card="vps", actions=APP_RESTART)
+    book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    code = store.fix_code(code_of(store, cid))
+    assert (code["label"], code["kind"], code["source"], code["finding_tool"], code["finding_key"],
+            code["finding_text"], code["card"]) == ("Restart app.service", "fix", "card", "host", "unit:app.service",
+                                                    "app.service failed", "vps")
+    assert notifier.extras[0]["actions"][0]["label"] == "Restart app.service"
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "fix"] == ["fix offered: Restart app.service"]
+    other, _ = open_fail(store, book, text="coturn failed", ident="unit:coturn.service")
+    book.verdict(other, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    code = store.fix_code(code_of(store, other))    # the model's fix: no finding, so it never earns an offer
+    assert (code["label"], code["source"], code["finding_tool"], code["finding_key"]) == (
+        "Restart coturn.service", "model", None, None)
+
+
+def test_refresh_actions_follows_the_cards_button(store, book, notifier):
+    row = finding(store, text="app.service failed", ident="unit:app.service")
+    cid = book.open_for_finding(row, "rule", NOW, card="vps", actions=APP_RESTART)
+    other = [{**APP_RESTART[0], "args": {"unit": "other.service"}}]
+    book.refresh_actions(cid, other, NOW + 10)    # undecided: no code yet, the push takes the new button
+    assert json.loads(store.case(cid)["actions"]) == other and code_of(store, cid) is None
+    book.tick(NOW + WAIT_S)
+    first = code_of(store, cid)
+    assert json.loads(store.fix_code(first)["args"]) == {"unit": "other.service"}
+    book.refresh_actions(cid, [{**other[0], "args": {"Unit": " other.service "}}], NOW + WAIT_S + 1)
+    assert code_of(store, cid) == first    # the same fix, written another way: the code stays
+    book.refresh_actions(cid, APP_RESTART, NOW + WAIT_S + 2)
+    assert store.fix_code(first)["void"] == "changed"
+    now_code = store.fix_code(code_of(store, cid))
+    assert json.loads(now_code["args"]) == {"unit": "app.service"} and now_code["source"] == "card"
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "fix"] == [
+        "fix offered: Run: unit-restart other.service",
+        "fix changed: Run: unit-restart other.service no longer matches the card's button",
+        "fix offered: Run: unit-restart app.service"]
+
+
+def test_refresh_actions_keeps_a_model_fix_while_the_card_has_no_button(store, book, notifier):
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["x"], fix=MODEL_FIX), None, NOW + 1)
+    code = code_of(store, cid)
+    book.refresh_actions(cid, [], NOW + 2)
+    assert code_of(store, cid) == code
+    book.refresh_actions(cid, APP_RESTART, NOW + 3)    # the card's own button comes first, as fix_of says
+    assert store.fix_code(code)["void"] == "changed"
+    assert store.fix_code(code_of(store, cid))["source"] == "card"
+
+
+def test_refresh_actions_after_a_used_fix_offers_a_new_button_only(store, book, notifier):
+    row = finding(store, text="app.service failed", ident="unit:app.service")
+    cid = book.open_for_finding(row, "rule", NOW, card="vps", actions=APP_RESTART)
+    book.tick(NOW + WAIT_S)
+    store.use_fix_code(code_of(store, cid), NOW + WAIT_S + 1)
+    book.refresh_actions(cid, APP_RESTART, NOW + WAIT_S + 2)
+    assert code_of(store, cid) is None    # the same button again: the tap already used it
+    book.refresh_actions(cid, [{**APP_RESTART[0], "args": {"unit": "b.service"}}], NOW + WAIT_S + 3)
+    assert json.loads(store.fix_code(code_of(store, cid))["args"]) == {"unit": "b.service"}
+
+
 def hog(store, book, title="sd-cli at 100% CPU"):
     row = finding(store, level="note", text=title, ident="hog:cpu:sd-cli")
     return book.open_for_finding(row, "hog", NOW, card="vps")

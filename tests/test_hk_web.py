@@ -935,6 +935,15 @@ def test_fix_code_runs_once_second_tap_and_fake_message_fail(tool_srv):
     assert [c[0] for c in tool_srv.engine.notifier.calls] == ["fail", "fixresult"]
 
 
+def test_a_fix_code_whose_button_changed_is_410_saying_so(tool_srv):
+    from test_hk_engine import APP, app_case, button, feed
+    cid, code = app_case(tool_srv.engine, unit="a.service")
+    feed(tool_srv.engine, "host", "vps", [APP], extra=button("b.service"))
+    assert post(tool_srv, "/api/fix/" + code, code=False) == (
+        410, {"error": "this fix has changed: open the case for the current one"})
+    assert not [c for c in tool_srv.engine.runner.calls if c[0] == "unit-restart"]
+
+
 def test_case_api_lists_and_shows_cases(tool_srv):
     cid = make_fix_case(tool_srv)
     status, body = get(tool_srv, "/api/cases?open=1")

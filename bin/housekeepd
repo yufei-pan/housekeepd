@@ -230,7 +230,7 @@ def main(argv=None):
         if t.error:
             log("tool %s is broken: %s" % (t.name, t.error))
     notifier = Notifier(store, config)
-    cases = CaseBook(store, config, hosts, notifier=notifier)    # requeues a triage a restart stopped
+    cases = CaseBook(store, config, hosts, notifier=notifier, tools=tools)    # requeues a triage a restart stopped
     engine = Engine(store, config, hosts, tools, notifier=notifier, cases=cases,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
                          "PATH": PATH})
