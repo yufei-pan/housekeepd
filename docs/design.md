@@ -262,9 +262,11 @@ The first look also reviews each host's security baseline once.
   to ntfy's limits.
 - The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the model kept quiet. From the safe list
-  (`SafeList.digest_parts`): "Fixed automatically", one line per run that worked whose finding closed since the
-  last digest (that finding is left out of the cleared lines), and "Auto-fix paused", one line per paused entry in
-  every digest. Over the size limit, cleared lines go first, then the look's, the fixed ones, the inbox's, then the
+  (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the
+  last digest (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged
+  when the tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed
+  line is shown in that digest. A fix still pending at a digest shows as cleared there, and as fixed in the next.
+  "Auto-fix paused" is one line per paused entry in every digest. Over the size limit, cleared lines go first, then the look's, the fixed ones, the inbox's, then the
   open findings; a paused line is never cut.
 
 ## The page and the API

@@ -432,7 +432,7 @@ class SafeList:
         window = max([check_window(getattr(self.tools.get(f["tool"]), "every", None))
                       for f in self.store.open_findings() if (f["host"], f["ident"]) == (run["host"], run["key"])],
                      default=0)
-        self.store.update_safe_run(run["id"], result="worked", deadline=now + window)
+        self.store.update_safe_run(run["id"], result="worked", deadline=now + window, judged=now)
 
     def tick(self, now):
         """Runs past their deadline are judged by their finding: closed, it worked; still open, it failed (a push,
@@ -482,13 +482,13 @@ class SafeList:
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`, beside CaseBook.digest_parts):
         - `autofix_lines`: `<host>: <label> at <HH:MM> (<finding text> at <HH:MM>)`, one per run that worked (its
-          start, then the finding's first sighting) whose verdict time, `max(finding closed, run ended)`, is within
-          [since, now], in host order then time;
+          start, then the finding's first sighting) judged worked (`judged`, the verdict time) within [since, now],
+          in host order then time;
         - `paused_lines`: `<host>: <label>: paused since <Mon DD HH:MM> (<why>)`, one per paused entry, in every
           digest until it is resumed or removed;
-        - `autofixed_findings`: the finding ids of `autofix_lines`, in the same order, then those of the runs still
-          running or being checked (their verdict is not in yet: the digest never shows them as "Cleared"; a
-          failed verdict pushes). The digest drops a finding from "Cleared" only while its fixed line is shown."""
+        - `autofixed_findings`: the finding ids of `autofix_lines`, in the same order. The digest drops a finding
+          from "Cleared" only while its fixed line is shown in that digest. A finding whose run is still pending
+          shows as "Cleared" as usual; judged worked later, the next digest lists it as fixed too."""
         zone = self.config.zone
         order = {name: i for i, name in enumerate(self.cases._host_names())}
 
@@ -511,7 +511,7 @@ class SafeList:
                                                           one_line(e["pause_reason"] or "")))
                         for e in self.store.entries() if e["state"] == "paused")
         return {"autofix_lines": [line for _, line, _ in fixed], "paused_lines": [p[-1] for p in paused],
-                "autofixed_findings": [fid for _, _, fid in fixed] + self.store.safe_pending_findings()}
+                "autofixed_findings": [fid for _, _, fid in fixed]}
 
     def _card(self, entry):
         tool = self.tools.get(entry["tool"])

@@ -1284,9 +1284,21 @@ def test_came_back_with_no_buttons_in_the_run_still_pushes_and_pauses(engine):
     assert len(restarts(engine)) == 1
 
 
-def test_finding_closing_while_the_tool_runs_is_fixed_automatically_in_the_digest_of_its_verdict(engine):
-    """A long tool: the finding clears while it still runs. A digest in between does not call it "Cleared" (the
-    verdict is pending); the run is judged worked as the tool ends, and that digest lists it, once."""
+def digest_body(e, since, now):
+    """The digest text as the daemon builds it for [since, now]: the cleared findings and the safe list's parts."""
+    from hkcore.notify import digest_text
+    from test_hk_notify import EXTRAS, PAGE, STATUS
+    parts = e.safe.digest_parts(since, now)
+    return digest_text(dict(STATUS, findings=[]), {}, 0, PAGE, cleared=e.store.closed_findings(since),
+                       extras=dict(EXTRAS, **parts))[1]
+
+
+FIXED_LINE = "vps: Restart app.service at 08:02 (app.service failed at 08:01)"
+
+
+def test_finding_closing_while_the_tool_runs_is_fixed_in_the_digest_of_its_verdict(engine):
+    """A long tool: the finding clears while it still runs. A digest in between lists it as cleared (the verdict is
+    not in); the run is judged worked as the tool ends, and the next digest lists it as fixed, once."""
     add_entry(engine)
     gate = gated(engine)
     before = engine.clock.t
@@ -1295,29 +1307,87 @@ def test_finding_closing_while_the_tool_runs_is_fixed_automatically_in_the_diges
     gone(engine)    # the card stops seeing it: the finding closes while the run is 'running'
     run = runs(engine)[0]
     assert engine.store.finding(run["finding_id"])["closed"] is not None and run["result"] == "running"
-    mid = engine.safe.digest_parts(before, engine.clock.t)
-    assert mid["autofix_lines"] == [] and mid["autofixed_findings"] == [run["finding_id"]]    # pending, not "Cleared"
+    d1 = engine.clock.t
+    body = digest_body(engine, before, d1)
+    assert "Fixed automatically:" not in body and "Cleared since the last digest:" in body
+    engine.clock.t += 30
     gate.set()
     settled(engine)
     run = runs(engine)[0]
     assert run["result"] == "worked" and run["ended"] is not None    # at once: no wait for the check deadline
-    parts = engine.safe.digest_parts(before, engine.clock.t)
-    assert parts["autofix_lines"] == ["vps: Restart app.service at 08:02 (app.service failed at 08:01)"]
-    assert parts["autofixed_findings"] == [run["finding_id"]]
-    t = engine.clock.t + 60
+    assert run["judged"] == engine.clock.t
+    body = digest_body(engine, d1 + 1, engine.clock.t + 86400)    # the next digest
+    assert FIXED_LINE in body.splitlines() and "Cleared since the last digest:" not in body
+    t = engine.clock.t + 86401
     assert engine.safe.digest_parts(t, t + 86400)["autofix_lines"] == []    # listed once
     ticks(engine, CHECK_MAX_S + 60)
     assert runs(engine)[0]["result"] == "worked" and len(fail_pushes(engine)) == 0
 
 
-def test_a_run_picked_for_the_digest_by_its_verdict_time(engine):
-    """The verdict is the later of the finding's close and the run's end; a run that worked before `since`, or
-    after `now`, is not in the window."""
+def test_restart_while_the_fix_runs_after_its_finding_closed_is_fixed_in_a_later_digest(tmp_path):
+    """The finding closes while the tool runs; housekeepd stops before the tool reports (the run becomes `checking`
+    with no end); a digest goes out; the run is judged worked at its deadline. The digest lists the finding as
+    cleared, the next one as fixed."""
+    from hkcore.engine import Engine
+    from test_hk_engine import Clock, FakeNotifier, FakeRunner
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    first = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    prev = first.clock.t - 3600
+    add_entry(first)
+    gate = gated(first)
+    sight(first)
+    assert wait_for(lambda: len(restarts(first)) == 1)
+    gone(first)
+    assert runs(first)[0]["result"] == "running"
+    first.begin_stop()
+    gate.set()
+    assert wait_for(lambda: not [t for t in threading.enumerate() if t.name == "hk-autofix"])
+    clock = Clock(first.clock.t + 60)
+    second = Engine(first.store, first.config, HOSTS, load_tools(folder, [h.name for h in HOSTS]),
+                    runner=FakeRunner(clock), notifier=FakeNotifier(), clock=clock)
+    try:
+        assert runs(second)[0]["result"] == "checking" and runs(second)[0]["ended"] is None
+        clock.t += 600
+        d1 = clock.t
+        body = digest_body(second, prev, d1)
+        assert "Fixed automatically:" not in body and "Cleared since the last digest:" in body
+        ticks(second, CHECK_MAX_S)
+        assert runs(second)[0]["result"] == "worked"
+        body = digest_body(second, d1, clock.t + 86400)
+        assert FIXED_LINE in body.splitlines()
+    finally:
+        second.close()
+        first.close()
+        first.store.close()
+
+
+def test_host_down_after_the_finding_closed_leaves_it_cleared_and_not_fixed(engine):
+    """The finding clears while the tool runs, then the tool reports the host unreachable: no run, no fixed line;
+    the finding is in the digest's cleared lines."""
+    add_entry(engine)
+    gate = gated(engine)
+    before = engine.clock.t
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    gone(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, exit=None,
+                                                           unreachable=True, reason="unreachable: no route")
+    gate.set()
+    settled(engine)
+    assert [r["result"] for r in runs(engine)] == ["host down"]
+    body = digest_body(engine, before, engine.clock.t + 60)
+    assert "Fixed automatically:" not in body and "Cleared since the last digest:" in body
+    assert any(l.startswith("fail vps: app.service failed") or l.startswith("warn vps: app.service failed") for l in body.splitlines())
+
+
+def test_a_run_is_fixed_in_the_digest_window_of_its_verdict_time(engine):
+    """A worked run is listed by `judged`, the time its verdict was made, within [since, now]."""
     first_run(engine)
-    run = runs(engine)[0]
-    closed = engine.store.finding(run["finding_id"])["closed"]
-    verdict = max(closed, run["ended"] or closed)
-    for since, now, listed in ((verdict, verdict, 1), (verdict + 1, verdict + 100, 0), (0, verdict - 1, 0)):
+    judged = runs(engine)[0]["judged"]
+    assert judged is not None
+    for since, now, listed in ((judged, judged, 1), (judged + 1, judged + 100, 0), (0, judged - 1, 0)):
         assert len(engine.safe.digest_parts(since, now)["autofix_lines"]) == listed
 
 

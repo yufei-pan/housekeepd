@@ -813,23 +813,19 @@ def test_paused_lines_survive_the_size_cut():
 
 def test_a_cut_fixed_line_leaves_its_finding_in_cleared():
     """The size cut empties "Fixed automatically" (cleared goes first, then look, then fixed): a finding whose fixed line
-    is gone stays counted in "Cleared", and one whose line is shown does not; a finding awaiting its verdict is
-    never cleared."""
+    is gone stays counted in "Cleared", and one whose line is shown does not."""
     fixed = ["vps: Restart u%d.service at 07:14 (%s)" % (i, "x" * 250) for i in range(16)]
     rows = [{"id": 100 + i, "level": "warn", "host": "vps", "text": "u%d down" % i, "first_seen": T - 600,
              "closed": T} for i in range(16)]
-    pending = {"id": 999, "level": "warn", "host": "vps", "text": "still being checked", "first_seen": T - 600,
-               "closed": T}
-    ids = [100 + i for i in range(16)] + [999]
+    ids = [100 + i for i in range(16)]
     extras = dict(EXTRAS, autofix_lines=fixed, autofixed_findings=ids)
-    _, body = digest_text(GOOD, {}, 0, PAGE, cleared=rows + [pending], extras=extras)
+    _, body = digest_text(GOOD, {}, 0, PAGE, cleared=rows, extras=extras)
     lines = body.splitlines()
     assert len(body.encode()) <= BODY_MAX
     shown = sum(l.startswith("vps: Restart u") for l in lines)
     assert 0 < shown < 16 and "… %d more on the page" % (16 - shown) in lines    # some fixed lines were cut
     cleared = lines[lines.index("Cleared since the last digest:") + 1:]
-    assert cleared[0] == "… %d more" % (16 - shown)    # exactly the cut ones, none of the shown, not the pending
-    assert not any("still being checked" in l for l in lines)
+    assert cleared[0] == "… %d more" % (16 - shown)    # exactly the cut ones, none of the shown
     # nothing is cut: every fixed line is shown, so no finding is also cleared
     _, body = digest_text(GOOD, {}, 0, PAGE, cleared=rows[:2], extras=dict(
         extras, autofix_lines=fixed[:2], autofixed_findings=[100, 101]))

@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, fi
 CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL, id INTEGER, kind TEXT DEFAULT 'fix', source TEXT DEFAULT '', finding_tool TEXT, finding_key TEXT, finding_text TEXT, card TEXT, run_id INTEGER, entry_id INTEGER, void TEXT);
 CREATE TABLE IF NOT EXISTS safe_entries (id INTEGER PRIMARY KEY, host TEXT, tool TEXT, key TEXT, fix_tool TEXT, fix_args TEXT, card TEXT, finding_text TEXT, label TEXT, proposed_case INTEGER, proposed_run INTEGER, proposed_at REAL, approved_at REAL, approved_via TEXT, approved_device TEXT, state TEXT, paused_at REAL, pause_reason TEXT, resumed_at REAL, resumed_via TEXT, resumed_device TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS safe_entries_rule ON safe_entries (host, tool, key, fix_tool, fix_args);
-CREATE TABLE IF NOT EXISTS safe_runs (id INTEGER PRIMARY KEY, entry_id INTEGER, host TEXT, key TEXT, finding_id INTEGER, finding_first_seen REAL, case_id INTEGER, run_id INTEGER, started REAL, ended REAL, deadline REAL, result TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS safe_runs (id INTEGER PRIMARY KEY, entry_id INTEGER, host TEXT, key TEXT, finding_id INTEGER, finding_first_seen REAL, case_id INTEGER, run_id INTEGER, started REAL, ended REAL, deadline REAL, result TEXT, reason TEXT, judged REAL);
 CREATE INDEX IF NOT EXISTS safe_runs_by_entry ON safe_runs (entry_id);
 CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
 """
@@ -54,6 +54,7 @@ ADDED_COLUMNS = {
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
     "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT")),
     "timeline": (("run_id", "INTEGER"),),
+    "safe_runs": (("judged", "REAL"),),
     "items": (("changed", "REAL"),),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
                   ("finding_tool", "TEXT"), ("finding_key", "TEXT"), ("finding_text", "TEXT"), ("card", "TEXT"),
@@ -93,7 +94,7 @@ ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card",
                           "approved_device", "state", "paused_at", "pause_reason", "resumed_at", "resumed_via",
                           "resumed_device"))
 SAFE_RUN_FIELDS = frozenset(("entry_id", "host", "key", "finding_id", "finding_first_seen", "case_id", "run_id",
-                             "started", "ended", "deadline", "result", "reason"))
+                             "started", "ended", "deadline", "result", "reason", "judged"))
 HOLDING = ("running", "checking")    # safe-run results still open: judged by the tool's run, then by the finding
 HOLDS = HOLDING + ("worked",)    # results that hold their host and key's fail case (safe_hold): a worked one until
                                  # its grace deadline, so a slower card's finding gets its next run to clear
@@ -663,17 +664,9 @@ class Store:
         return self._dicts(sql + " ORDER BY started, id", tuple(args))
 
     def safe_fixed(self, since: float, now: float) -> list:
-        """The runs that worked whose verdict time, `max(finding closed, run ended)` (the close alone when the run
-        has no end: judged after a restart), is within [since, now]; each with its finding's `finding_closed`."""
-        return self._dicts(
-            "SELECT r.*, f.closed AS finding_closed FROM safe_runs r JOIN findings f ON f.id = r.finding_id "
-            "WHERE r.result = 'worked' AND f.closed IS NOT NULL "
-            "AND max(f.closed, coalesce(r.ended, f.closed)) BETWEEN ? AND ? ORDER BY r.started, r.id", (since, now))
-
-    def safe_pending_findings(self) -> list:
-        """The finding ids of the runs still running or being checked (their verdict is not in yet)."""
-        return [r[0] for r in self._query("SELECT DISTINCT finding_id FROM safe_runs WHERE result IN (%s)"
-                                          % ",".join("?" * len(HOLDING)), HOLDING)]
+        """The runs that worked and were judged (`judged`, the time the verdict was made) within [since, now]."""
+        return self._dicts("SELECT * FROM safe_runs WHERE result = 'worked' AND judged BETWEEN ? AND ? "
+                           "ORDER BY started, id", (since, now))
 
     def safe_hold(self, host: str, key: str, now: float):
         """The latest deadline among the host and key's runs still running, being checked, or worked and within their
