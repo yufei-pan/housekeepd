@@ -7,8 +7,8 @@
 // The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
 // renderMarkdown or renderChart, which escape every piece of tool text. Fix buttons exist only where those
 // renderers or this file made them, and each one confirms with the tool, host and arguments it will run (or, for a
-// tool with a `label`, that label filled in from those arguments and the tool's description).
-import { confirmText, fillLabel, renderMarkdown, safeHref, Settler } from "./md.js";
+// tool with a `label`, the server's filled-in label, the host and the tool's description).
+import { confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
 import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
 
 const POLL_MS = 15000;
@@ -114,6 +114,7 @@ function syncChildren(parent, els) {
 // A fix button. On a finding's line it names that finding (`of`), so the run can lead to a safe-list offer.
 function actionButton(a, of) {
   const action = { label: a.label, tool: a.tool, host: a.host || null, args: a.args || {} };
+  if (typeof a.fix_label === "string" && a.fix_label) action.fix_label = a.fix_label;    // the server's words
   if (of) action.for = { tool: String(of.tool ?? ""), host: String(of.host ?? ""), key: String(of.key ?? "") };
   return el("button", { class: "action", type: "button", "data-action": JSON.stringify(action) }, a.label);
 }
@@ -609,12 +610,13 @@ function openDetail(card, hosts) {
   }
 }
 
-// What a fix's confirm says: the tool's label and description when /api/tools gives it a label (`label`, when
-// given, is the server's own filled-in label, a case's fix), else the tool, host and arguments.
+// What a fix's confirm says: the server's filled-in label (a finding button's `fix_label`, or `label` when the
+// tool has one in /api/tools: a case's fix), the host and the tool's description; else the tool, host and
+// arguments. The page never builds the words itself.
 function confirmFor(a, label) {
   const t = toolInfo.get(a.tool);
-  if (!t || typeof t.label !== "string" || !t.label) return confirmText(a);
-  return confirmText(a, label || fillLabel(t.label, a.args, t.params), t.description);
+  const words = (typeof a.fix_label === "string" && a.fix_label) || (t && t.label ? label : "");
+  return words ? confirmText(a, words, t && t.description) : confirmText(a);
 }
 
 async function runAction(a) {

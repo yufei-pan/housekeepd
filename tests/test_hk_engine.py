@@ -986,9 +986,10 @@ def test_actions_attach_to_their_finding(engine):
                "```\n")
     feed(engine, "host", "hub", ["warn [unit:smbd.service] smbd.service failed"], extra=actions)
     f = findings(engine)[0]
-    assert f["actions"] == [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"}},
+    assert f["actions"] == [{"label": "Restart smbd", "tool": "unit-restart", "host": "hub", "args": {"unit": "smbd"},
+                             "fix_label": None},
                             {"label": "Restart nmbd on router", "tool": "unit-restart", "host": "router",
-                             "args": {"unit": "nmbd"}}]
+                             "args": {"unit": "nmbd"}, "fix_label": None}]    # this unit-restart has no label
     feed(engine, "host", "hub", [], exit=1, reason="exit 1")    # the last ok output still holds the actions
     assert len(findings(engine)[0]["actions"]) == 2
 
@@ -1745,6 +1746,16 @@ def test_fix_label_comes_from_the_tool_label(labelled):
     assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
     assert fix_lines(labelled, cid) == ["fix offered: Restart app.service", "fix started: Restart app.service",
                                         "Restart app.service worked"]
+
+
+def test_status_ships_the_tools_filled_label_with_each_finding_button(labelled):
+    # The page's confirm reads it, so the words are built once, here (RULES principle 10).
+    extra = button("app.service") + ('```action\n{"label": "Card text", "tool": "no-such-tool", "args": {}, '
+                                     '"for": "unit:app.service"}\n```\n')
+    feed(labelled, "host", "vps", [APP], extra=extra)
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    assert [(a["label"], a["fix_label"]) for a in f["actions"]] == [("Restart it", "Restart app.service"),
+                                                                    ("Card text", None)]
 
 
 def test_open_case_takes_its_cards_current_button(labelled):

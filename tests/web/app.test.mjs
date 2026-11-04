@@ -700,16 +700,11 @@ test("finding button run sends for and shows the offer from done", async () => {
 });
 
 test("confirm text uses the tool label and description", async () => {
-  const { confirmText, fillLabel } = await import("../../web/md.js");
+  const { confirmText } = await import("../../web/md.js");
   assert.equal(confirmText({ tool: "t", host: "vps", args: { a: "1" } }, "Restart a", "Restarts it.\nThen checks."),
-    "Restart a?\nRestarts it. Then checks.");
-  assert.equal(confirmText({ tool: "t", host: "vps", args: { a: "1" } }, "Restart a"), "Restart a?");
+    "Restart a on vps?\nRestarts it. Then checks.");
+  assert.equal(confirmText({ tool: "t", args: { a: "1" } }, "Restart a"), "Restart a?");
   assert.equal(confirmText({ tool: "t", host: "vps", args: { a: "1" } }, ""), "Run t on vps with a=1?");
-  const params = { unit: { default: null }, tree: { default: "srv/" } };
-  assert.equal(fillLabel("Restart {unit}", { unit: "  app\n.service " }, params), "Restart app .service");
-  assert.equal(fillLabel("Ignore {tree} {{x}} on {Unit}", { UNIT: "a" }, params), "Ignore srv/ {x} on a");
-  assert.equal(fillLabel("Run {unit}", {}, params), "Run ");
-  assert.equal(fillLabel("{unit}", { unit: "x".repeat(90) }, params), "x".repeat(79) + "\u2026");
 
   statuses.length = 0;
   gets["/api/tools"] = [
@@ -717,7 +712,8 @@ test("confirm text uses the tool label and description", async () => {
       label: "Restart {unit}", changes: true, auto: true, hosts: ["hub"], params: { unit: { type: "text", default: null } } },
     { name: "plain", title: "Plain", description: "Does a thing.", label: "", changes: true, hosts: ["hub"], params: {} },
   ];
-  const two = { ...status(T, [SMBD, { ...SMBD, key: "k2", text: "other", actions: [{ label: "Card says anything",
+  const labelled = { ...SMBD, actions: [{ ...SMBD.actions[0], fix_label: "Restart smbd" }] };    // the server's words
+  const two = { ...status(T, [labelled, { ...SMBD, key: "k2", text: "other", actions: [{ label: "Card says anything",
     tool: "plain", host: "hub", args: { x: "1" } }] }]), run_code: "code-5" };
   statuses.push(two);
   document.visibilityState = "visible";
@@ -732,12 +728,14 @@ test("confirm text uses the tool label and description", async () => {
   const fix2 = button(document.getElementById("need").children[1]);
   listeners.click({ target: { closest: (sel) => (sel === "button.action" ? fix2 : null) }, preventDefault() {} });
   await settle();
-  assert.deepEqual(confirms, ["Restart smbd?\nRestarts a unit, then checks it is active.", "Run plain on hub with x=1?"]);
+  assert.deepEqual(confirms, ["Restart smbd on hub?\nRestarts a unit, then checks it is active.",
+    "Run plain on hub with x=1?"]);
+  assert.equal(posts.at(-2).fix_label, undefined);    // the words are for the confirm only, never sent
 
   await showCase({ ...CASE, id: 86, fix: { ...CASE.fix, label: "Restart the unit" } });    // the server's own label
   confirms.length = 0;
   answers.push({ status: 202, body: { case: 86 } });
   named(panelBody(), "Restart the unit").click();
   await settle();
-  assert.deepEqual(confirms, ["Restart the unit?\nRestarts a unit, then checks it is active."]);
+  assert.deepEqual(confirms, ["Restart the unit on hub?\nRestarts a unit, then checks it is active."]);
 });

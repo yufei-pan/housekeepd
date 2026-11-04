@@ -217,7 +217,8 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   "reported ok".
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
-  once there for the page, `hk` and hwstat.
+  once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
+  filled in by `toolspec.fix_label`, or null when the tool has none; the page's confirm reads it.
 
 **Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text
@@ -300,8 +301,8 @@ Pause or Resume and Remove (Remove asks once), then the open offers with Approve
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
 output with its button (`via: "home"`). The case page shows its `offer` under the fix's timeline line (`via:
 "case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's confirm
-reads a tool's `label` (filled in from the arguments as `toolspec.fix_label` does) and its description when the tool
-has a label, else the tool, host and arguments.
+reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
+a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.
 
 ## hk and hwstat
 

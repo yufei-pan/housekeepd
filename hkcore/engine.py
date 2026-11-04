@@ -1050,6 +1050,9 @@ class Engine:
                      "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
                      "kind": r["kind"] or "", "quiet": self._quiet(r)} for r in rows]
         for f in findings:    # the one place the suffixes are built: the page, hk and hwstat show them as sent
+            for a in f["actions"]:    # the confirm's words: the fix tool's own label filled in, None without one
+                tool = self.tools.get(a["tool"])
+                a["fix_label"] = toolspec.fix_label(tool, a["tool"], a["args"]) if tool and tool.label else None
             f["autofix"] = self.safe.coverage(f["host"], f["tool"], f["key"], f["actions"]) if f["actions"] else ""
             if f["quiet"]:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name

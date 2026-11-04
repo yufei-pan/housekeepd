@@ -474,40 +474,16 @@ export function renderMarkdown(text, ctx = {}) {
   return out.filter(Boolean).join("\n");
 }
 
-// What a fix button's confirm says. A tool with a `label` in /api/tools: that label filled in (`fillLabel`, or the
-// server's own words for a case's fix), then the tool's description on its own line. Otherwise the tool, the host
-// and every argument, on one line.
+// What a fix button's confirm says. With `label` (the server's words for a tool that has a `label`: a finding
+// button's `fix_label`, a case fix's label): that label and the host, then the tool's description on its own line.
+// Otherwise the tool, the host and every argument, on one line.
 export function confirmText(a, label, description) {
   const flat = (s) => String(s).replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
   if (label && flat(label)) {
     const d = description ? flat(description) : "";
-    return `${flat(label)}?` + (d ? `\n${d}` : "");
+    return flat(label) + (a.host ? ` on ${flat(a.host)}` : "") + "?" + (d ? `\n${d}` : "");
   }
   const args = Object.entries(a.args || {}).map(([k, v]) => `${flat(k)}=${flat(v)}`);
   return `Run ${flat(a.tool)}` + (a.host ? ` on ${flat(a.host)}` : "") + (args.length ? ` with ${args.join(", ")}` : "") +
     "?";
-}
-
-const LABEL_PART = /\{\{|\}\}|\{(\w+)\}/g;
-const LABEL_VALUE_MAX = 80;
-
-// A tool's `label` template filled with `args`, as hkcore/toolspec.py fix_label does it: each `{name}` takes the
-// argument (names in any case), else the param's default, else ""; each value is one-lined and cut to 80
-// characters with "…"; `{{` and `}}` are literal braces. Values go in as text, so a value can't steer the words.
-export function fillLabel(template, args, params) {
-  const given = {};
-  for (const [k, v] of Object.entries(args || {})) {
-    if (v !== null && v !== undefined && String(v).trim()) given[String(k).trim().toLowerCase()] = v;
-  }
-  return String(template).replace(LABEL_PART, (m, name) => {
-    if (name === undefined) return m[0];
-    const n = name.toLowerCase();
-    let v = given[n];
-    if (v === undefined) {
-      const p = params && params[n];
-      v = p && p.default !== null && p.default !== undefined ? p.default : "";
-    }
-    const chars = [...String(v).split(/\s+/).filter(Boolean).join(" ")];
-    return chars.length <= LABEL_VALUE_MAX ? chars.join("") : chars.slice(0, LABEL_VALUE_MAX - 1).join("") + "\u2026";
-  });
 }
