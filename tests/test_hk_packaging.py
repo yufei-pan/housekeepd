@@ -1,5 +1,6 @@
 """The packaging of housekeepd: manifest lines, tool folders, the unit, the example config."""
 import configparser
+import os
 from pathlib import Path
 
 from hkcore.config import load_config, load_hosts
@@ -8,6 +9,20 @@ from hk_testlib import HK
 
 REPO = HK.parent
 HOST_NAMES = [h.name for h in load_hosts(HK / "hosts.toml")]
+
+
+def core_checkout():
+    """The core checkout, found as deploy/install.sh finds it: $HOUSEKEEPD_CORE, else the site's checkout file."""
+    if os.environ.get("HOUSEKEEPD_CORE"):
+        return Path(os.environ["HOUSEKEEPD_CORE"])
+    return REPO / (REPO / "deploy" / "core-checkout").read_text().splitlines()[0].strip()    # relative to the repo
+
+
+def source(src):
+    """A manifest source as a path: `core:<path>` is <path> in the core checkout, anything else is in this repo."""
+    if src.startswith("core:"):
+        return core_checkout() / src[len("core:"):].lstrip("/")
+    return REPO / src
 
 
 def manifest_rows():
@@ -35,26 +50,29 @@ def test_manifest_lists_every_housekeepd_entry_point():
     for dest, (host, mode, src, restart) in expected.items():
         assert dest in rows, dest
         assert (rows[dest][0], rows[dest][1], rows[dest][2], rows[dest][4]) == (host, mode, src, restart)
-        path = REPO / src
+        path = source(src)
         assert path.is_dir() if mode == "dir" else path.is_file(), src
     # no manifest source is missing, and no destination is listed twice for one host
     for r in manifest_rows():
         assert len(r) == 5, r
-        path = REPO / r[2]
-        assert path.is_dir() if r[1] == "dir" else path.is_file(), r
+        path = source(r[2])
+        assert path.is_dir() if r[1] in ("dir", "commit") else path.is_file(), r
     keys = [(r[0], r[3]) for r in manifest_rows()]
     assert len(keys) == len(set(keys))
     # the swap (2026-11-01): `hwstat` is hk's terminal view, and the old helper is gone
     assert rows["/usr/local/bin/hwstat"][2] == "housekeepd/bin/hk"
     assert "/usr/local/bin/hwstat_extra.py" not in rows
+    # the deployed core commit is recorded beside the core (a commit line's source is the core folder)
+    assert rows["/usr/local/lib/housekeepd/VERSION"] == ("hub", "commit", "core:", "/usr/local/lib/housekeepd/VERSION", "-")
+    assert source("core:") == core_checkout() and core_checkout().is_dir()
 
 
 def test_directory_installs_ship_no_tests_or_symlinks_out_of_tree():
     for r in manifest_rows():
         if r[1] != "dir":
             continue
-        root = (REPO / r[2]).resolve()
-        for p in (REPO / r[2]).rglob("*"):
+        root = source(r[2]).resolve()
+        for p in source(r[2]).rglob("*"):
             if p.is_symlink():
                 assert root in p.resolve().parents, "%s points outside %s" % (p, r[2])
     ai = HK / "tools" / "site-a" / "extra.py"
