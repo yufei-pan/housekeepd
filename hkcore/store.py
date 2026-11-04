@@ -94,7 +94,9 @@ ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card",
                           "resumed_device"))
 SAFE_RUN_FIELDS = frozenset(("entry_id", "host", "key", "finding_id", "finding_first_seen", "case_id", "run_id",
                              "started", "ended", "deadline", "result", "reason"))
-HOLDING = ("running", "checking")    # safe-run results that hold their host and key's fail case (safe_hold)
+HOLDING = ("running", "checking")    # safe-run results still open: judged by the tool's run, then by the finding
+HOLDS = HOLDING + ("worked",)    # results that hold their host and key's fail case (safe_hold): a worked one until
+                                 # its grace deadline, so a slower card's finding gets its next run to clear
 
 
 class Store:
@@ -661,10 +663,10 @@ class Store:
         return self._dicts(sql + " ORDER BY started, id", tuple(args))
 
     def safe_hold(self, host: str, key: str, now: float):
-        """The latest deadline among the host and key's runs still running or being checked whose deadline is after
-        `now`, or None: a fail case for that host and key waits until then."""
+        """The latest deadline among the host and key's runs still running, being checked, or worked and within their
+        grace, whose deadline is after `now`, or None: a fail case for that host and key waits until then."""
         return self._query("SELECT max(deadline) FROM safe_runs WHERE host=? AND key=? AND result IN (%s) "
-                           "AND deadline > ?" % ",".join("?" * len(HOLDING)), (host, key, *HOLDING, now))[0][0]
+                           "AND deadline > ?" % ",".join("?" * len(HOLDS)), (host, key, *HOLDS, now))[0][0]
 
     # -- meta and size -----------------------------------------------------------------------------
 

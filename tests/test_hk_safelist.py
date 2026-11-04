@@ -419,8 +419,8 @@ def test_store_entries_and_runs(tmp_path):
     s.add_safe_run(entry_id=eid, host="vps", key="unit:a", started=11.0, deadline=40.0, result="checking")
     s.add_safe_run(entry_id=eid, host="vps", key="unit:b", started=12.0, deadline=90.0, result="running")
     assert s.safe_hold("vps", "unit:a", 20.0) == 50.0 and s.safe_hold("vps", "unit:a", 60.0) is None
-    s.update_safe_run(run, result="worked", ended=30.0)
-    assert s.safe_hold("vps", "unit:a", 20.0) == 40.0
+    s.update_safe_run(run, result="worked", ended=30.0, deadline=45.0)    # a worked run holds until its grace deadline
+    assert s.safe_hold("vps", "unit:a", 20.0) == 45.0 and s.safe_hold("vps", "unit:a", 46.0) is None
     assert [r["id"] for r in s.safe_runs(open_only=True)] == [2, 3]
     assert [r["id"] for r in s.safe_runs(entry_id=eid, since=11.0)] == [2, 3]
     s.delete_entry(eid)
@@ -807,6 +807,8 @@ def test_restart_mid_autofix_judges_by_the_finding_and_releases_the_hold(tmp_pat
         ticks(second)
         [(i, push)] = fail_pushes(second)    # the finding stayed: failed, and the held case pushes once
         assert second.notifier.extras[i]["case_id"] == cid
+        assert push[2].splitlines()[0] == ("auto-fix failed: Restart app.service ran, but app.service failed is still "
+                                           "there. Auto-fix paused.")    # the tool never reported: not "reported ok"
         assert runs(second)[0]["result"] == "failed"
         assert second.store.safe_hold("vps", KEY, clock.t) is None
     finally:
@@ -881,3 +883,150 @@ def test_tap_fix_marks_the_problem_fixing_so_no_autorun_starts(engine):
     assert ("vps", KEY) in engine._fixing
     gate.set()
     assert wait_for(lambda: not engine._fixing)
+
+
+# -- fix round 1 (Task 4 review) ----------------------------------------------------------------------------
+
+OTHER = "fail [unit:app.service] app.service failed (the updates card)"
+
+
+def test_cases_tick_judges_the_auto_fix_first_so_a_check_deadline_pushes_once(engine):
+    """The 5 s cases loop and the 1 s engine loop race at the check deadline: the verdict still comes first."""
+    add_entry(engine)
+    sight(engine)
+    settled(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "checking"
+    sight(engine, times=2)    # still there
+    engine.instances = lambda: []
+    engine.clock.t = run["deadline"] + 0.2
+    engine.cases.tick(engine.clock.t)    # the cases loop first ...
+    engine.tick(engine.clock.t + 0.5)    # ... the engine loop a moment later
+    engine.clock.t += WAIT_S + 1
+    engine.tick(engine.clock.t)
+    engine.cases.tick(engine.clock.t)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0].startswith("auto-fix failed: Restart app.service reported ok")
+    assert not [c for c in engine.store.cases(limit=100) if c["kind"] == "autofix"]
+
+
+def test_worked_fix_keeps_holding_until_the_slower_card_has_had_its_runs(engine):
+    """The host card clears first and its run is judged worked; the updates card (every 2 m) still shows the finding
+    and clears with its next run: its case closes quietly, with no push, even if the cases loop ticks between."""
+    add_entry(engine)
+    sight(engine, WARN, times=1)
+    sight(engine, OTHER, tool="updates", times=1)
+    sight(engine, WARN, times=1)
+    sight(engine, OTHER, tool="updates", times=1)
+    settled(engine)
+    cid = rule_case(engine, "updates")["id"]
+    ticks(engine, WAIT_S + 60)
+    assert fail_pushes(engine) == []
+    gone(engine)    # the host card's finding clears: the run worked
+    [run] = runs(engine)
+    every = engine.tools["updates"].every
+    assert run["result"] == "worked" and run["deadline"] == engine.clock.t + min(
+        CHECK_MAX_S, max(CHECK_MIN_S, 3 * every))    # the slower card's window, from the verdict
+    assert engine.store.safe_hold("vps", KEY, engine.clock.t) == run["deadline"]
+    engine.cases.tick(engine.clock.t)    # the 5 s cases loop runs before the updates card's next two runs
+    assert fail_pushes(engine) == [] and engine.store.case(cid)["decided"] is None
+    gone(engine, tool="updates")
+    ticks(engine, WAIT_S)
+    assert fail_pushes(engine) == [] and engine.store.case(cid)["closed"] is not None
+    assert engine.store.case(cid)["decided"] == "none"
+
+
+def test_worked_fix_with_no_other_card_showing_it_holds_nothing(engine):
+    add_entry(engine)
+    sight(engine)
+    settled(engine)
+    gone(engine)
+    [run] = runs(engine)
+    assert run["result"] == "worked" and engine.store.safe_hold("vps", KEY, engine.clock.t) is None
+
+
+def test_slower_card_still_open_after_the_grace_decides_normally(engine):
+    add_entry(engine)
+    sight(engine, WARN, times=1)
+    sight(engine, OTHER, tool="updates", times=1)
+    sight(engine, WARN, times=1)
+    sight(engine, OTHER, tool="updates", times=1)
+    settled(engine)
+    cid = rule_case(engine, "updates")["id"]
+    gone(engine)
+    [run] = runs(engine)
+    ticks(engine)
+    assert fail_pushes(engine) == []    # within the grace
+    engine.clock.t = run["deadline"] + 1
+    ticks(engine)
+    [(i, push)] = fail_pushes(engine)    # the grace passed with the finding still open: the case decides as usual
+    assert engine.notifier.extras[i]["case_id"] == cid
+
+
+def test_second_entry_for_the_same_problem_does_not_run_after_the_first_failed(engine):
+    add_entry(engine)
+    add_entry(engine, tool="updates")
+    restart_script(engine, STILL)    # the restart does not cure it
+    sight(engine, WARN, times=2)    # the host card's entry runs, fails and pauses
+    settled(engine)
+    assert len(restarts(engine)) == 1
+    sight(engine, OTHER, tool="updates", times=2)    # the updates card first sees it after that run started
+    settled(engine)
+    assert len(restarts(engine)) == 1 and [r["result"] for r in runs(engine)] == ["failed"]
+    ticks(engine, WAIT_S)
+    assert len(fail_pushes(engine)) == 2    # the failure's push, and the updates card's case on the normal path
+
+
+def test_second_entry_for_the_same_problem_does_not_run_while_the_first_is_checked(engine):
+    add_entry(engine)
+    add_entry(engine, tool="updates")
+    sight(engine, WARN, times=2)
+    settled(engine)
+    assert runs(engine)[0]["result"] == "checking"
+    sight(engine, OTHER, tool="updates", times=2)
+    settled(engine)
+    assert len(restarts(engine)) == 1 and len(runs(engine)) == 1
+    assert fail_pushes(engine) == []    # the check hold keeps the updates card's case from pushing meanwhile
+
+
+def test_failed_warn_fix_still_pushes_when_the_finding_clears_before_the_push(engine):
+    """The unit's own Restart= brings the warn back to ok at once: the auto-fix still failed, so it pushes once."""
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine, WARN)
+    settled(engine)
+    [case] = [c for c in engine.store.cases(open_only=True, limit=100) if c["kind"] == "autofix"]
+    gone(engine)    # the finding closes before the cases loop ticks
+    assert engine.store.case(case["id"])["closed"] is None and engine.store.case(case["id"])["decided"] is None
+    ticks(engine, WAIT_S)
+    [(i, push)] = fail_pushes(engine)
+    assert push[1].endswith("Auto-fix paused.") and engine.notifier.extras[i]["case_id"] == case["id"]
+    assert engine.store.entry(eid)["state"] == "paused"
+    assert engine.store.case(case["id"])["closed"] is not None    # pushed, and its problem is gone: it closes
+
+
+def test_autofix_case_fix_earns_a_resume_offer_when_it_works(engine):
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine, WARN)
+    settled(engine)
+    [case] = [c for c in engine.store.cases(open_only=True, limit=100) if c["kind"] == "autofix"]
+    ticks(engine, WAIT_S)
+    code = engine.store.case_fix_code(case["id"], engine.clock.t)["code"]
+    row = engine.store.fix_code(code)
+    assert (row["source"], row["finding_tool"], row["finding_key"], row["card"]) == ("card", "host", KEY, case["card"])
+    restart_script(engine, "")    # the tap works this time
+    tap(engine, code)
+    [o] = offers(engine)
+    assert o["resume"] is True and o["entry"] == eid and o["button"] == "Resume auto-fix"
+
+
+def test_sighting_while_a_tapped_fix_runs_starts_no_autorun(engine):
+    add_entry(engine)
+    engine._fixing.add(("vps", KEY))    # what run_fix marks while a tapped fix for the problem runs
+    sight(engine, WARN, times=3)
+    assert restarts(engine) == [] and runs(engine) == []
+    engine._fixing.clear()
+    sight(engine, WARN, times=1)
+    settled(engine)
+    assert len(restarts(engine)) == 1 and len(runs(engine)) == 1

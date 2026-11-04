@@ -190,15 +190,24 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   run into `checking` with a fresh 30-minute deadline (`judged by the finding after a restart`), so the finding
   decides it.
 - **The held push.** A `running` or `checking` run holds its host and key until its deadline (`Store.safe_hold`; a
-  `running` run's deadline is its start plus the tool's timeout plus 30 minutes). An undecided `rule` case for them,
-  on any card, waits: `CaseBook.tick` skips it, and a triage verdict is stored but decides nothing. When the fix
-  works, the finding closes and the case with it, with no push and no "Resolved". On a failure,
-  `CaseBook.autofix_alert` puts the failure in the finding's own undecided `rule` case (or another card's for the same
-  host and key) as `cases.autofix`, the first line of its push body, and its deadline moves to now, so the next tick
-  pushes it once. A `warn`, which has no case, gets a case of kind `autofix` (source `safe`, ident
-  `safe:<entry>:<finding>`, pushed as `fail` after the wait, closed with its finding). A tap on the problem's fix
-  button meanwhile is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads
-  `autofix_running`.
+  `running` run's deadline is its start plus the tool's timeout plus 30 minutes). A run that **worked** keeps holding
+  them until a grace deadline: the verdict time plus the largest check window (`min(30 min, max(5 min, 3 × every))`)
+  among the cards that still have an open finding for that host and key (none: no hold). The slower card's next
+  run then clears its case quietly; one still open after the grace decides as it always did. An undecided `rule` case
+  for them, on any card, waits: `CaseBook.tick` skips it, and a triage verdict is stored but decides nothing.
+  `CaseBook.tick` runs `SafeList.tick` first, inside its own locked block, so a verdict always comes before a held
+  case is decided (the 5 s and 1 s loops can't push twice at the check deadline). While the hold lasts, `consider`
+  starts nothing for the host and key; it also starts nothing when any entry's run that started its tool began within
+  `AGAIN_S`: that problem had its fix for the day, and its case takes the normal path. When the fix works, the finding
+  closes and the case with it, with no push and no "Resolved". On a failure, `CaseBook.autofix_alert` puts the failure
+  in the finding's own undecided `rule` case (or another card's for the same host and key) as `cases.autofix`, the
+  first line of its push body, and its deadline moves to now, so the next tick pushes it once. A `warn`, which has no
+  case, gets a case of kind `autofix` (source `safe`, ident `safe:<entry>:<finding>`, pushed as `fail` after the wait).
+  It pushes even when its finding closes first (the auto-fix failed whatever became of the finding), and closes with
+  the finding once pushed. Its fix button earns the same "Resume auto-fix" offer when it works. A tap on the problem's
+  fix button meanwhile is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page
+  reads `autofix_running`. A run the tool never reported on (found past its deadline after a restart) is worded "…
+  ran, but … is still there", not "reported ok".
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
   once there for the page, `hk` and hwstat.

@@ -572,6 +572,11 @@ class CaseBook:
             finding_tool, _, finding_key = (case.get("ident") or "").partition("/")
             finding = {"finding_tool": finding_tool, "finding_key": finding_key, "finding_text": case["title"],
                        "card": case.get("card")}
+        elif source == "card" and case.get("source") == "safe":    # an auto-fix case: its finding's card and key
+            f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+            if f is not None:
+                finding = {"finding_tool": f["tool"], "finding_key": f["ident"], "finding_text": f["text"],
+                           "card": case.get("card")}
         code = secrets.token_urlsafe(16)
         self.store.add_fix_code(code, case["id"], tool, host, args, label, now, now + FIX_TTL_S, source=source,
                                 **finding)
@@ -655,6 +660,10 @@ class CaseBook:
             self._close(case, KEPT_QUIET, now)
         elif case["kind"] == "security" and self._gone(case) is not None:
             self._close(case, "pushed; the item was gone again", now)
+        elif case["kind"] == "autofix":
+            f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+            if f is None or f["closed"] is not None:
+                self._close(case, "pushed; the problem cleared", now)
 
     def _no_verdict_reason(self, case):
         triage = case["triage"]
@@ -675,6 +684,11 @@ class CaseBook:
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
         already, or a security case whose item is gone again (its push could not be queued then), is due at once."""
         with self._locked():
+            if self.safe is not None:    # an auto-fix past its check deadline is judged first: the held case then
+                try:                     # pushes with its failure, or closes, and never pushes twice
+                    self.safe.tick(now)
+                except Exception as e:
+                    self._log("judging auto-fixes", e)
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
                 if case["decided"] is not None or _waits_for_triage(case) or self.held(case, now):
                     continue
@@ -827,10 +841,9 @@ class CaseBook:
         queued it stays open and the next tick pushes it."""
         with self._locked():
             for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
-                if other["source"] == "safe" and other["finding_id"] == finding_id:
-                    if other["decided"] is None:
-                        self.store.update_case(other["id"], decided="none", decided_at=now)
-                    self._close(self.store.case(other["id"]), "resolved", now)
+                if other["source"] == "safe" and other["finding_id"] == finding_id and other["decided"] is not None:
+                    self._close(self.store.case(other["id"]), "resolved", now)    # a failure still unpushed stays:
+                    # the auto-fix failed whatever became of the finding, so it pushes (and settles, see _settle)
             case, _ = self._case_of_finding(finding_id)
             if case is None:
                 return

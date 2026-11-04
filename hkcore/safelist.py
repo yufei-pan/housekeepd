@@ -14,7 +14,9 @@ shows with buttons. An active entry whose rule matches one of them runs, once pe
 once a day, through the engine (`run_done` brings the result back); its verdict is reached by the tool's run, then by
 the finding (`finding_closed`, `tick`). A failure, a problem that came back, or a run that could not start pushes
 once (CaseBook.autofix_alert) and pauses the entry. While a run is running or being checked, its host and key are
-held (Store.safe_hold): a `fail` case for them waits for the verdict."""
+held (Store.safe_hold): a `fail` case for them waits for the verdict. A run that worked keeps holding them until
+the slowest card that still shows the problem has had its check window, so that card's own next run clears its case
+quietly; after that the case decides as it always did."""
 import datetime
 import json
 import secrets
@@ -63,9 +65,15 @@ def _rule_of(row):
     return (row["host"], row["finding_tool"], row["finding_key"], row["tool"], toolspec.canonical_args(_args_of(row)))
 
 
+def check_window(every):
+    """How long after a fix a card that runs every `every` s gets to show the finding gone: CHECK_RUNS of its runs,
+    clamped to CHECK_MIN_S..CHECK_MAX_S."""
+    return min(CHECK_MAX_S, max(CHECK_MIN_S, CHECK_RUNS * (every or 0)))
+
+
 def check_deadline(ended, every):
     """When the finding must have closed for a run that ended at `ended`, with a card that runs every `every` s."""
-    return ended + min(CHECK_MAX_S, max(CHECK_MIN_S, CHECK_RUNS * (every or 0)))
+    return ended + check_window(every)
 
 
 class SafeList:
@@ -326,6 +334,8 @@ class SafeList:
         if row is None:
             return None
         key = row["ident"]
+        if self.store.safe_hold(host.name, key, now) is not None:    # a fix for it runs, is checked or just worked
+            return None
         entries = [e for e in self.store.entries()
                    if (e["host"], e["tool"], e["key"]) == (host.name, tool.name, key) and e["state"] == "active"]
         with self._lock():
@@ -337,6 +347,8 @@ class SafeList:
                 if ran and row["first_seen"] - ran[-1]["started"] < AGAIN_S:
                     self._came_back(entry, row, ran[-1], actions, now)
                     return None
+                if any(r["result"] in RAN for r in self.store.safe_runs(host=host.name, key=key, since=now - AGAIN_S)):
+                    return None    # some entry's fix for this problem already ran today: its case takes the normal path
                 why = self._cant_start(entry, host.name, button["args"], now)
                 if why:
                     self._alert(entry, row, "could not run",
@@ -400,8 +412,17 @@ class SafeList:
         with self._lock():
             for run in self.store.safe_runs(host=row["host"], key=row["ident"], open_only=True):
                 if run["finding_id"] == row["id"] and run["result"] == "checking":
-                    self.store.update_safe_run(run["id"], result="worked")
+                    self._worked(run, now)
                     self._note(run["case_id"], now, "auto-fix worked: the finding cleared")
+
+    def _worked(self, run, now):
+        """The run worked. Its host and key stay held until the verdict time plus the largest check window among
+        the cards that still show a finding for them (none: no hold), so a slower card's next run clears its own
+        case quietly instead of it pushing a problem the fix already cured."""
+        window = max([check_window(getattr(self.tools.get(f["tool"]), "every", None))
+                      for f in self.store.open_findings() if (f["host"], f["ident"]) == (run["host"], run["key"])],
+                     default=0)
+        self.store.update_safe_run(run["id"], result="worked", deadline=now + window)
 
     def tick(self, now):
         """Runs past their deadline are judged by their finding: closed, it worked; still open, it failed (a push,
@@ -413,10 +434,14 @@ class SafeList:
                 entry = self.store.entry(run["entry_id"])
                 finding = self.store.finding(run["finding_id"])
                 if finding["closed"] is not None:
-                    self.store.update_safe_run(run["id"], result="worked")
+                    self._worked(run, now)
                     continue
-                self._alert(entry, finding, "failed", "auto-fix failed: %s reported ok, but %s is still there" % (
-                    entry["label"], one_line(finding["text"] or "")), self._buttons_now(entry), now, run=run)
+                text = one_line(finding["text"] or "")
+                if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)
+                    why = "auto-fix failed: %s ran, but %s is still there" % (entry["label"], text)
+                else:
+                    why = "auto-fix failed: %s reported ok, but %s is still there" % (entry["label"], text)
+                self._alert(entry, finding, "failed", why, self._buttons_now(entry), now, run=run)
 
     def _buttons_now(self, entry):
         """The entry's card's current buttons for its finding (its latest output)."""
