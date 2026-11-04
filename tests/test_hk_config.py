@@ -125,6 +125,12 @@ def test_hosts_off_limits_key_spellings_and_comma_strings_never_drop_the_list(tm
     a, b, c = load_hosts(f)
     assert a.off_limits == ["/srv/pool*"] and b.off_limits == ["/srv/pool*", "/srv/parity"]
     assert c.off_limits == ["/srv/x", "/srv/y"]
+    d = write(tmp_path, "d.toml", '[a]\noff_limit = ["/srv/x", "/srv/y", "/srv/x"]\n[b]\noff_limits = "/srv/z, /srv/z"\n')
+    a, b = load_hosts(d)
+    assert a.off_limits == ["/srv/x", "/srv/y"] and b.off_limits == ["/srv/z"]    # singular key; each glob once
+    for top in ('off_limits = ["/srv/x"]\n[a]\n', 'Off-Limit = "/srv/x"\n[a]\n'):
+        with pytest.raises(ValueError, match=r"top\.toml: .*off_limits belongs under a \[host\] table"):
+            load_hosts(write(tmp_path, "top.toml", top))
     for bad in ('"off-limits" = 5', 'OFFLIMITS = true', 'off_limits = ["/a", 3]', 'off_limits = {a = "/b"}'):
         with pytest.raises(ValueError, match=r"h\.toml: \[a\] .*(?i:off.?limits)"):
             load_hosts(write(tmp_path, "h.toml", "[a]\n%s\n" % bad))

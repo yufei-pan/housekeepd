@@ -62,13 +62,20 @@ def _off_limits_of(t, where):
     a misspelt key never drops the list."""
     globs = []
     for key in t:
-        if re.sub(r"[-_\s]", "", str(key)).lower() == "offlimits":
+        if _is_off_limits_key(key):
             try:
                 found = _off_limits(t[key])
             except ValueError as e:
                 raise ValueError("%s %s: %s" % (where, key, e))
-            globs += [g for g in found if g not in globs]
+            for g in found:
+                if g not in globs:
+                    globs.append(g)
     return globs
+
+
+def _is_off_limits_key(key):
+    """off_limits in any case, with -, _, spaces or nothing between the words, singular too (off_limit)."""
+    return re.fullmatch(r"offlimits?", re.sub(r"[-_\s]", "", str(key)).lower()) is not None
 
 
 def load_hosts(path):
@@ -81,6 +88,8 @@ def load_hosts(path):
     hosts = []
     for name, t in data.items():
         if not isinstance(t, dict):
+            if _is_off_limits_key(name):
+                raise ValueError("%s: %s: off_limits belongs under a [host] table" % (path, name))
             continue
 
         def field_of(key, convert, default):
