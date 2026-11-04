@@ -662,6 +662,19 @@ class Store:
         sql = "SELECT * FROM safe_runs" + (" WHERE " + " AND ".join(where) if where else "")
         return self._dicts(sql + " ORDER BY started, id", tuple(args))
 
+    def safe_fixed(self, since: float, now: float) -> list:
+        """The runs that worked whose verdict time, `max(finding closed, run ended)` (the close alone when the run
+        has no end: judged after a restart), is within [since, now]; each with its finding's `finding_closed`."""
+        return self._dicts(
+            "SELECT r.*, f.closed AS finding_closed FROM safe_runs r JOIN findings f ON f.id = r.finding_id "
+            "WHERE r.result = 'worked' AND f.closed IS NOT NULL "
+            "AND max(f.closed, coalesce(r.ended, f.closed)) BETWEEN ? AND ? ORDER BY r.started, r.id", (since, now))
+
+    def safe_pending_findings(self) -> list:
+        """The finding ids of the runs still running or being checked (their verdict is not in yet)."""
+        return [r[0] for r in self._query("SELECT DISTINCT finding_id FROM safe_runs WHERE result IN (%s)"
+                                          % ",".join("?" * len(HOLDING)), HOLDING)]
+
     def safe_hold(self, host: str, key: str, now: float):
         """The latest deadline among the host and key's runs still running, being checked, or worked and within their
         grace, whose deadline is after `now`, or None: a fail case for that host and key waits until then."""

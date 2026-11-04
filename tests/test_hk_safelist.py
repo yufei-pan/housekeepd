@@ -1282,3 +1282,58 @@ def test_came_back_with_no_buttons_in_the_run_still_pushes_and_pauses(engine):
                                        "Auto-fix paused.")
     assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[-1]["result"] == "came back"
     assert len(restarts(engine)) == 1
+
+
+def test_finding_closing_while_the_tool_runs_is_fixed_automatically_in_the_digest_of_its_verdict(engine):
+    """A long tool: the finding clears while it still runs. A digest in between does not call it "Cleared" (the
+    verdict is pending); the run is judged worked as the tool ends, and that digest lists it, once."""
+    add_entry(engine)
+    gate = gated(engine)
+    before = engine.clock.t
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    gone(engine)    # the card stops seeing it: the finding closes while the run is 'running'
+    run = runs(engine)[0]
+    assert engine.store.finding(run["finding_id"])["closed"] is not None and run["result"] == "running"
+    mid = engine.safe.digest_parts(before, engine.clock.t)
+    assert mid["autofix_lines"] == [] and mid["autofixed_findings"] == [run["finding_id"]]    # pending, not "Cleared"
+    gate.set()
+    settled(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "worked" and run["ended"] is not None    # at once: no wait for the check deadline
+    parts = engine.safe.digest_parts(before, engine.clock.t)
+    assert parts["autofix_lines"] == ["vps: Restart app.service at 08:02 (app.service failed at 08:01)"]
+    assert parts["autofixed_findings"] == [run["finding_id"]]
+    t = engine.clock.t + 60
+    assert engine.safe.digest_parts(t, t + 86400)["autofix_lines"] == []    # listed once
+    ticks(engine, CHECK_MAX_S + 60)
+    assert runs(engine)[0]["result"] == "worked" and len(fail_pushes(engine)) == 0
+
+
+def test_a_run_picked_for_the_digest_by_its_verdict_time(engine):
+    """The verdict is the later of the finding's close and the run's end; a run that worked before `since`, or
+    after `now`, is not in the window."""
+    first_run(engine)
+    run = runs(engine)[0]
+    closed = engine.store.finding(run["finding_id"])["closed"]
+    verdict = max(closed, run["ended"] or closed)
+    for since, now, listed in ((verdict, verdict, 1), (verdict + 1, verdict + 100, 0), (0, verdict - 1, 0)):
+        assert len(engine.safe.digest_parts(since, now)["autofix_lines"]) == listed
+
+
+def test_start_worker_never_shows_close_an_unstarted_thread(engine, monkeypatch):
+    """_start_worker starts the thread under the set's lock: close() can't join a thread that was never started
+    (RuntimeError), and a thread that finished can't be left in the set."""
+    seen = []
+    start = threading.Thread.start
+
+    def checked(self):
+        if self.name == "hk-probe":
+            seen.append(self in engine._workers or not engine._workers_lock.locked())    # visible and unlocked: bad
+        start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", checked)
+    done = threading.Event()
+    engine._start_worker(done.set, (), "hk-probe")
+    engine.close()    # waits for it, never joins it unstarted
+    assert done.is_set() and seen == [False] and not engine._workers

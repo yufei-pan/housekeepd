@@ -233,9 +233,9 @@ class Engine:
                 with self._workers_lock:
                     self._workers.discard(threading.current_thread())
         t = threading.Thread(target=work, name=name, daemon=True)
-        with self._workers_lock:
+        with self._workers_lock:    # started under the lock: close() never sees an unstarted thread, and the
+            t.start()    # thread (which discards itself under the same lock) is in the set before it can leave it
             self._workers.add(t)
-        t.start()
 
     # -- hosts and tools -------------------------------------------------------------------------
 

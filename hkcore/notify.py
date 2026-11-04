@@ -174,7 +174,9 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     triage kept quiet; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
     text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
     first, then the look lines, then the fixed ones, then the inbox lines, then open ones; a paused line never goes
-    (a pause is never forgotten)."""
+    (a pause is never forgotten). A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order, then
+    the ids still awaiting a verdict) is not also listed as cleared while its fixed line is shown; one whose line
+    was cut stays in the cleared lines."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
     extras = extras or {}
@@ -190,9 +192,13 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")
     if quiet:
         tail.append(quiet)
-    gone = [scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200] + " (first seen %s, lasted %s)" % (
-        datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
-        _lasted(c["closed"] - c["first_seen"])) for c in cleared]
+    # `autofixed_findings`: the ids of `autofix_lines` in order, then those whose verdict is still pending. A pending
+    # finding is never "Cleared"; one with a fixed line leaves "Cleared" only while that line is shown.
+    ids = list(extras.get("autofixed_findings") or ())
+    pending = set(ids[len(fixed):])
+    gone = [(c.get("id"), scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200]
+             + " (first seen %s, lasted %s)" % (datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
+                                                _lasted(c["closed"] - c["first_seen"]))) for c in cleared]
     footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
         pushes_24h.get("sent", 0), pushes_24h.get("resolved", 0), pushes_24h.get("held", 0),
         pushes_24h.get("failed", 0)), "Events in the last 24 h: %d" % events_24h]
@@ -206,8 +212,10 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
 
     def build(n, lk, ik, fk, k):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
-        part = (["Cleared since the last digest:"] + gone[:k] + (["… %d more" % (len(gone) - k)] if k < len(gone) else [])
-                if gone else [])
+        hidden = pending | set(ids[:fk])
+        shown = [text for cid, text in gone if cid is None or cid not in hidden]
+        part = (["Cleared since the last digest:"] + shown[:k] + (["… %d more" % (len(shown) - k)]
+                                                                  if k < len(shown) else []) if shown else [])
         return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
                          + section("Fixed automatically:", fixed, fk) + tail + part + footer)
 
@@ -319,7 +327,7 @@ class Notifier:
     def maybe_digest(self, now, status, extras=None):
         """Sends today's digest when it is past `digest_at` local time and none went out today. True when
         one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts() merged with
-        SafeList.digest_parts() (a finding in its `autofixed_findings` is not also listed as cleared): while its
+        SafeList.digest_parts() (digest_text leaves a finding in its `autofixed_findings` out of the cleared lines): while its
         `look_pending` says the daily look is still running, the digest waits, at most LOOK_WAIT_S past
         `digest_at`, then goes without the rest."""
         with self._lock:
@@ -333,9 +341,7 @@ class Notifier:
             counts = self.store.push_counts(now - 86400)
             kinds = self.store.push_kinds(now - 86400)
             previous = self.store.last_created("digest")
-            fixed = set((extras or {}).get("autofixed_findings") or ())    # listed as fixed: not counted twice
-            cleared = [c for c in self.store.closed_findings(now - 86400 if previous is None else previous)
-                       if c["id"] not in fixed]
+            cleared = self.store.closed_findings(now - 86400 if previous is None else previous)
             title, body = digest_text(    # yesterday's digest is not one of the "pushed" numbers
                 status, {"sent": sum(v for k, v in kinds.items() if k != "digest"),
                          "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),

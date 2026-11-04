@@ -382,7 +382,8 @@ class SafeList:
         """The engine's auto-run ended: `r` is its RunResult (None when it could not start) and `outcome` the
         engine's word on it, ("worked" | "not confirmed" | "failed" | "host down" | "could not run", reason).
         Host down is no run: nothing pauses, and the next sighting tries again. A failure pushes and pauses; a run
-        that worked (or is not confirmed) is checked by its finding. A run already judged (after a restart) is left
+        that worked (or is not confirmed) is checked by its finding, or judged worked at once when that has already
+        closed. A run already judged (after a restart) is left
         as it is. Called under the engine's lock."""
         with self._lock():
             run = self.store.safe_run(run_id)
@@ -401,6 +402,12 @@ class SafeList:
                 self._alert(entry, self.store.finding(run["finding_id"]), state,
                             "%s: %s (%s)" % (word, entry["label"], reason), self._buttons_now(entry), now,
                             run=run, output=output)
+                return
+            finding = self.store.finding(run["finding_id"])
+            if finding is not None and finding["closed"] is not None:    # it cleared while the tool still ran
+                self.store.update_safe_run(run_id, ended=now, reason=reason, run_id=run_ref)
+                self._worked(run, now)    # the verdict is in: no wait for the check deadline
+                self._note(run["case_id"], now, "auto-fix worked: the finding cleared", output)
                 return
             card = self.tools.get(entry["tool"])
             deadline = check_deadline(now, card.every if card is not None else None)
@@ -475,12 +482,13 @@ class SafeList:
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`, beside CaseBook.digest_parts):
         - `autofix_lines`: `<host>: <label> at <HH:MM> (<finding text> at <HH:MM>)`, one per run that worked (its
-          start, then the finding's first sighting) whose finding closed since `since`, in host order then time;
+          start, then the finding's first sighting) whose verdict time, `max(finding closed, run ended)`, is within
+          [since, now], in host order then time;
         - `paused_lines`: `<host>: <label>: paused since <Mon DD HH:MM> (<why>)`, one per paused entry, in every
           digest until it is resumed or removed;
-        - `autofixed_findings`: the ids of the findings in `autofix_lines`, which the digest leaves out of its
-          "Cleared" lines. A worked run is picked by its finding's close (its verdict), not the tool's end: a run
-          judged after a restart has no end, and one that ended just before a digest may clear just after it."""
+        - `autofixed_findings`: the finding ids of `autofix_lines`, in the same order, then those of the runs still
+          running or being checked (their verdict is not in yet: the digest never shows them as "Cleared"; a
+          failed verdict pushes). The digest drops a finding from "Cleared" only while its fixed line is shown."""
         zone = self.config.zone
         order = {name: i for i, name in enumerate(self.cases._host_names())}
 
@@ -488,11 +496,9 @@ class SafeList:
             return datetime.datetime.fromtimestamp(t, zone).strftime(form)
 
         fixed = []
-        for run in self.store.safe_runs():
-            if run["result"] != "worked":
-                continue
+        for run in self.store.safe_fixed(since, now):
             entry, finding = self.store.entry(run["entry_id"]), self.store.finding(run["finding_id"])
-            if entry is None or finding is None or finding["closed"] is None or not since <= finding["closed"] <= now:
+            if entry is None or finding is None:
                 continue
             fixed.append(((order.get(run["host"], len(order)), run["host"], run["started"], run["id"]),
                           "%s: %s at %s (%s at %s)" % (run["host"], entry["label"], at(run["started"]),
@@ -505,7 +511,7 @@ class SafeList:
                                                           one_line(e["pause_reason"] or "")))
                         for e in self.store.entries() if e["state"] == "paused")
         return {"autofix_lines": [line for _, line, _ in fixed], "paused_lines": [p[-1] for p in paused],
-                "autofixed_findings": [fid for _, _, fid in fixed]}
+                "autofixed_findings": [fid for _, _, fid in fixed] + self.store.safe_pending_findings()}
 
     def _card(self, entry):
         tool = self.tools.get(entry["tool"])
