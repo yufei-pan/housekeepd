@@ -7,14 +7,23 @@ label and the case or run it came from. Nothing about the rule is ever taken fro
 once; a used or expired one is refused (OFFER_GONE) and an unknown one is a LookupError, and neither stores anything.
 
 The engine owns one SafeList. Every method that changes something takes the engine's lock (`cases.outer`), so the
-lock order stays engine, CaseBook, store. The words every client shows (the rule, the button) are built here once."""
+lock order stays engine, CaseBook, store. The words every client shows (the rule, the button) are built here once.
+
+Runs (docs/design.md, The safe list): the engine calls `consider` for each open warn or fail finding its card's run
+shows with buttons. An active entry whose rule matches one of them runs, once per episode of the finding and at most
+once a day, through the engine (`run_done` brings the result back); its verdict is reached by the tool's run, then by
+the finding (`finding_closed`, `tick`). A failure, a problem that came back, or a run that could not start pushes
+once (CaseBook.autofix_alert) and pauses the entry. While a run is running or being checked, its host and key are
+held (Store.safe_hold): a `fail` case for them waits for the verdict."""
+import datetime
 import json
 import secrets
-import sqlite3
 import time
 
 from hkcore import toolspec
-from hkcore.blocks import one_line
+from hkcore.blocks import buttons_for, one_line, parse
+from hkcore.cases import EXCERPT_MAX
+from hkcore.notify import cut_bytes
 from hkcore.store import SAFE_RUNS_KEEP_S  # noqa: F401 (the safe list's constant; the store thins by it)
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
@@ -23,6 +32,14 @@ OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
 FINDING_TEXT_MAX = 120    # characters of the finding's text in the rule's words
 VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
+
+DAY_S = 86400    # an entry runs at most once in any DAY_S, from its last run's start
+AGAIN_S = DAY_S + 7200    # a finding first seen within this of the entry's last run start "came back"
+NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the next night"
+CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
+RAN = ("running", "checking", "worked", "failed")    # results of a run whose tool started: they count for came back
+AFTER_RESTART = "judged by the finding after a restart"
+PAUSED = ". Auto-fix paused."
 
 
 def rule_words(host, card_label, finding_text, label):
@@ -46,9 +63,23 @@ def _rule_of(row):
     return (row["host"], row["finding_tool"], row["finding_key"], row["tool"], toolspec.canonical_args(_args_of(row)))
 
 
+def check_deadline(ended, every):
+    """When the finding must have closed for a run that ended at `ended`, with a card that runs every `every` s."""
+    return ended + min(CHECK_MAX_S, max(CHECK_MIN_S, CHECK_RUNS * (every or 0)))
+
+
 class SafeList:
-    def __init__(self, store, config, cases, tools, *, clock=time.time):
+    def __init__(self, store, config, cases, tools, *, clock=time.time, debounce=2, fixing=None):
+        """`debounce` is the engine's sightings rule (a finding runs only once seen this many times in a row);
+        `fixing` is the engine's set of (host, key) a tapped fix is running for. A run that was running when
+        housekeepd stopped is judged by its finding from now on (it never reports back)."""
         self.store, self.config, self.cases, self.tools, self.clock = store, config, cases, tools, clock
+        self.debounce = debounce
+        self.fixing = fixing if fixing is not None else set()
+        now = clock()
+        for run in store.safe_runs(open_only=True):
+            if run["result"] == "running":
+                store.update_safe_run(run["id"], result="checking", deadline=now + CHECK_MAX_S, reason=AFTER_RESTART)
 
     def _lock(self):
         return self.cases.outer    # the engine's lock, once an Engine owns the CaseBook
@@ -142,13 +173,10 @@ class SafeList:
             entry = entry or self.store.entry_for(*rule)
             if entry is None:
                 fields = dict(zip(("host", "tool", "key", "fix_tool", "fix_args"), rule))
-                try:
-                    eid = self.store.add_entry(
-                        **fields, card=row["card"], finding_text=row["finding_text"], label=row["label"],
-                        proposed_case=row["case_id"], proposed_run=row["run_id"], proposed_at=row["created"],
-                        approved_at=now, approved_via=via, approved_device=device, state="active")
-                except sqlite3.IntegrityError:    # another process made it in between: that entry stands
-                    eid = self.store.entry_for(*rule)["id"]
+                eid = self.store.add_entry(
+                    **fields, card=row["card"], finding_text=row["finding_text"], label=row["label"],
+                    proposed_case=row["case_id"], proposed_run=row["run_id"], proposed_at=row["created"],
+                    approved_at=now, approved_via=via, approved_device=device, state="active")
             else:
                 eid = entry["id"]
                 if entry["state"] != "active":
@@ -207,8 +235,10 @@ class SafeList:
             return self.entry_json(self.store.entry(row["id"]), now)
 
     def _set_active(self, entry_id, via, device, now):
+        """Active again, with who and when; its open "Resume auto-fix" offers have nothing left to do."""
         self.store.update_entry(entry_id, state="active", paused_at=None, pause_reason=None, resumed_at=now,
                                 resumed_via=via if via in VIAS else "push", resumed_device=str(device or ""))
+        self.store.void_entry_offers(entry_id, "resumed", now)
 
     def resume(self, entry_id, via, device, now):
         """Resumes a paused entry, recording who and when (an active one is left as it is)."""
@@ -229,7 +259,14 @@ class SafeList:
 
     def entry_of_case(self, case, now=None):
         """The entry (any state; an active one first, then the newest) for the case's finding (its host, card tool
-        and key), as entry_json, or None."""
+        and key), or the one an auto-fix case is about (`safe:<entry>:<finding>`), as entry_json, or None."""
+        now = self.clock() if now is None else now
+        if case.get("source") == "safe":
+            try:
+                row = self.store.entry(int((case.get("ident") or "").split(":")[1]))
+            except (IndexError, ValueError):
+                row = None
+            return None if row is None else self.entry_json(row, now)
         if case.get("source") != "finding":
             return None
         tool, _, key = (case.get("ident") or "").partition("/")
@@ -237,4 +274,178 @@ class SafeList:
         if not rows:
             return None
         row = max(rows, key=lambda r: (r["state"] == "active", r["id"]))
-        return self.entry_json(row, self.clock() if now is None else now)
+        return self.entry_json(row, now)
+
+    # -- runs ------------------------------------------------------------------------------------------
+
+    @staticmethod
+    def _button(entry, actions):
+        """The button among `actions` that is exactly the entry's fix (tool, host, canonical arguments), or None."""
+        for a in actions:
+            if (a["tool"], a["host"], toolspec.canonical_args(a["args"])) == (entry["fix_tool"], entry["host"],
+                                                                               entry["fix_args"]):
+                return a
+        return None
+
+    def coverage(self, host, tool, key, actions):
+        """"on" when an active entry covers the finding (its host, card tool and key, and one of its current
+        buttons), "paused" when only a paused one does, else ""."""
+        states = {e["state"] for e in self.store.entries()
+                  if (e["host"], e["tool"], e["key"]) == (host, tool, key) and self._button(e, actions)}
+        return "on" if "active" in states else "paused" if "paused" in states else ""
+
+    def _episode(self, entry, row):
+        """The finding is a new episode for the entry (P14): first seen after the approval (or the resume), seen
+        `debounce` times in a row, and no run for its host and key (from any entry; a host-down one aside) started
+        since it was first seen."""
+        since = max(entry["approved_at"] or 0, entry["resumed_at"] or 0)
+        if row["first_seen"] <= since or row["seen_streak"] < self.debounce:
+            return False
+        return not any(r["result"] != "host down"
+                       for r in self.store.safe_runs(host=row["host"], key=row["ident"], since=row["first_seen"]))
+
+    def _cant_start(self, entry, host, args, now):
+        """Why the entry's fix can't run on `host` with `args` now, or None."""
+        why = self.cant_run(entry)
+        if why:
+            return why
+        tool = self.tools[entry["fix_tool"]]
+        if tool.hosts != "any" and host not in tool.hosts:
+            return "the tool %s does not run on %s" % (tool.name, host)
+        try:
+            toolspec.resolve_args(tool, args, datetime.datetime.fromtimestamp(now, self.config.zone).date())
+        except ValueError as e:
+            return "its arguments no longer pass: %s" % one_line(e)
+        return None
+
+    def consider(self, tool, host, row, actions, now):
+        """A run of card `tool` on `host` shows the open finding `row` with these buttons (its own, from this run):
+        the start of an auto-run, {"run", "entry", "tool", "host", "args"}, for the engine to run and report with
+        run_done; or None. A problem that came back, or a fix that can't run, pushes and pauses here, with no run.
+        Called under the engine's lock."""
+        if row is None:
+            return None
+        key = row["ident"]
+        entries = [e for e in self.store.entries()
+                   if (e["host"], e["tool"], e["key"]) == (host.name, tool.name, key) and e["state"] == "active"]
+        with self._lock():
+            for entry in entries:
+                button = self._button(entry, actions)
+                if button is None or not self._episode(entry, row):
+                    continue
+                ran = [r for r in self.store.safe_runs(entry_id=entry["id"]) if r["result"] in RAN]
+                if ran and row["first_seen"] - ran[-1]["started"] < AGAIN_S:
+                    self._came_back(entry, row, ran[-1], actions, now)
+                    return None
+                why = self._cant_start(entry, host.name, button["args"], now)
+                if why:
+                    self._alert(entry, row, "could not run",
+                                "auto-fix can't run: %s (%s)" % (entry["label"], why), actions, now, started=now)
+                    return None
+                if (host.name, key) in self.fixing:    # a tapped fix for it is running: its result decides
+                    return None
+                fix = self.tools[entry["fix_tool"]]
+                rid = self.store.add_safe_run(entry_id=entry["id"], host=host.name, key=key, finding_id=row["id"],
+                                              finding_first_seen=row["first_seen"], case_id=row["case_id"],
+                                              started=now, deadline=now + fix.timeout + CHECK_MAX_S,
+                                              result="running")
+                self._note(row["case_id"], now, "auto-fix started: %s" % entry["label"])
+                return {"run": rid, "entry": entry["id"], "tool": fix.name, "host": host.name,
+                        "args": dict(button["args"])}
+        return None
+
+    def _came_back(self, entry, row, last, actions, now):
+        text = one_line(row["text"] or "")
+        after = row["first_seen"] - last["started"]
+        if after >= NEXT_NIGHT_S:
+            why = "%s again the next night, after %s ran automatically" % (text, entry["label"])
+        else:
+            why = "%s again, %d h after %s ran automatically" % (text, max(1, int(after // 3600)), entry["label"])
+        self._alert(entry, row, "came back", why, actions, now, started=now)
+
+    def run_done(self, run_id, r, outcome, now):
+        """The engine's auto-run ended: `r` is its RunResult (None when it could not start) and `outcome` the
+        engine's word on it, ("worked" | "not confirmed" | "failed" | "host down" | "could not run", reason).
+        Host down is no run: nothing pauses, and the next sighting tries again. A failure pushes and pauses; a run
+        that worked (or is not confirmed) is checked by its finding. A run already judged (after a restart) is left
+        as it is. Called under the engine's lock."""
+        with self._lock():
+            run = self.store.safe_run(run_id)
+            if run is None or run["result"] != "running":
+                return
+            entry = self.store.entry(run["entry_id"])
+            state, reason = outcome
+            run_ref = r.run_id if r is not None else None
+            output = r.output if r is not None else None
+            if state == "host down":
+                self.store.update_safe_run(run_id, result="host down", ended=now, reason=reason, run_id=run_ref)
+                return
+            if state in ("failed", "could not run"):
+                self.store.update_safe_run(run_id, ended=now, run_id=run_ref)
+                word = "auto-fix failed" if state == "failed" else "auto-fix can't run"
+                self._alert(entry, self.store.finding(run["finding_id"]), state,
+                            "%s: %s (%s)" % (word, entry["label"], reason), self._buttons_now(entry), now,
+                            run=run, output=output)
+                return
+            card = self.tools.get(entry["tool"])
+            deadline = check_deadline(now, card.every if card is not None else None)
+            self.store.update_safe_run(run_id, result="checking", ended=now, deadline=deadline, reason=reason,
+                                       run_id=run_ref)
+            self._note(run["case_id"], now, "auto-fix ran: %s%s; the finding decides" % (
+                entry["label"], " (not confirmed: %s)" % reason if state == "not confirmed" else ""), output)
+
+    def finding_closed(self, row, now):
+        """The finding closed: a run being checked for it worked (its digest line). Called under the engine's
+        lock, before its case closes."""
+        with self._lock():
+            for run in self.store.safe_runs(host=row["host"], key=row["ident"], open_only=True):
+                if run["finding_id"] == row["id"] and run["result"] == "checking":
+                    self.store.update_safe_run(run["id"], result="worked")
+                    self._note(run["case_id"], now, "auto-fix worked: the finding cleared")
+
+    def tick(self, now):
+        """Runs past their deadline are judged by their finding: closed, it worked; still open, it failed (a push,
+        and the entry pauses). Called under the engine's lock."""
+        with self._lock():
+            for run in self.store.safe_runs(open_only=True):
+                if run["deadline"] is None or run["deadline"] > now:
+                    continue
+                entry = self.store.entry(run["entry_id"])
+                finding = self.store.finding(run["finding_id"])
+                if finding["closed"] is not None:
+                    self.store.update_safe_run(run["id"], result="worked")
+                    continue
+                self._alert(entry, finding, "failed", "auto-fix failed: %s reported ok, but %s is still there" % (
+                    entry["label"], one_line(finding["text"] or "")), self._buttons_now(entry), now, run=run)
+
+    def _buttons_now(self, entry):
+        """The entry's card's current buttons for its finding (its latest output)."""
+        latest = self.store.latest(entry["tool"], entry["host"]) or {}
+        output = latest.get("output")
+        return buttons_for(parse(output).actions, entry["host"], entry["key"]) if output else []
+
+    def _alert(self, entry, finding, result, why, actions, now, *, run=None, started=None, output=None):
+        """One push and one case for the entry's failure (CaseBook.autofix_alert), the run's result, and the pause.
+        `run` is the run row it judges; without one (came back, could not run) a row is added, started now."""
+        text = why + PAUSED
+        cid = self.cases.autofix_alert(finding, text, now, card=self._card(entry), actions=actions,
+                                       entry_id=entry["id"], output=output)
+        if run is None:
+            self.store.add_safe_run(entry_id=entry["id"], host=entry["host"], key=entry["key"],
+                                    finding_id=finding["id"], finding_first_seen=finding["first_seen"], case_id=cid,
+                                    started=started, ended=started, result=result, reason=why)
+        else:
+            self.store.update_safe_run(run["id"], result=result, reason=why, case_id=cid)
+        if entry["state"] == "active":
+            self.store.update_entry(entry["id"], state="paused", paused_at=now, pause_reason=why)
+
+    def _card(self, entry):
+        tool = self.tools.get(entry["tool"])
+        return toolspec.card_title(tool, entry["host"]) if tool is not None else entry["card"]
+
+    def _note(self, case_id, now, text, output=None):
+        """A timeline line on the finding's case, while it is open."""
+        case = self.store.case(case_id) if case_id is not None else None
+        if case is not None and case["closed"] is None:
+            self.store.add_line(case_id, now, "auto-fix", text,
+                                detail=cut_bytes(output, EXCERPT_MAX) if output else None)

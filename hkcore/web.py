@@ -413,6 +413,8 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(404, "no such fix")
             except PermissionError as e:    # used or expired (FIX_GONE), or the case's fix changed (FIX_CHANGED)
                 raise _Reply(410, str(e))
+            except RuntimeError as e:    # an auto-fix is running for its problem (BUSY): the code is kept
+                raise _Reply(409, str(e))
             self._json(202, {"case": cid})
             return True
         if path == "/api/cases":
@@ -519,10 +521,12 @@ class _Handler(BaseHTTPRequestHandler):
             return self._approve(offer_id=parts[0], via="list" if page else "hk", device=device, now=now)
         if m := _SAFE_CODE.fullmatch(path):
             self._method(method, "POST")
+            raw = self._body()    # a body too big or badly framed answers as everywhere, and closes
             try:    # the ntfy app's button sends `{}` or nothing; a page sends where it was tapped
-                req = self._object()
-            except _Reply:
+                req = _clean(json.loads(raw)) if raw.strip() else {}
+            except (ValueError, RecursionError):
                 req = {}
+            req = req if isinstance(req, dict) else {}
             via = str(req.get("via") or "").strip().lower()
             via = (via if via in PAGE_VIAS else "push") if page else "hk"
             return self._approve(code=unquote(m.group(1)), via=via, device=device, now=now)
@@ -749,7 +753,8 @@ class _Handler(BaseHTTPRequestHandler):
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
-                                                                   flags["detail"], out, finding)
+                                                                   flags["detail"], out, finding,
+                                                                   confirm=flags["confirm"])
                 if offer is not None and who != "page":
                     offer = {k: v for k, v in offer.items() if k != "code"}
                 items.put(("done", (r, offer)))

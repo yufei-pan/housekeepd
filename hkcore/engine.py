@@ -23,7 +23,7 @@ import traceback
 import urllib.parse
 
 from hkcore import toolspec
-from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
+from hkcore.blocks import LEVEL_ORDER, buttons_for, one_line, parse, verdict_text
 from hkcore.cases import EXCERPT_MAX, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
@@ -122,6 +122,7 @@ def _core_ident(ident):
 
 
 FIX_REASON_MAX = 200    # characters of the reason in a fix result
+BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
 CUT_OFF = "its output was cut off"
 
 
@@ -129,8 +130,8 @@ def fix_result(r):
     """("worked" | "failed" | "not confirmed", reason) for a fix's run (docs/design.md, One-tap fixes):
     - worked: exit 0, not timed out, and every status line `ok` (no status lines at all also counts);
     - failed: the run did not end ok (a non-zero exit, timed out, unreachable) or any status line is `fail`;
-    - not confirmed: exit 0 with a `note` or `warn` line ("still restarting"), or output cut off at the runner's cap
-      (its final status lines may be among what was dropped).
+    - not confirmed: exit 0 with a `note` or `warn` line ("still restarting"), or its output was cut off at the
+      runner's cap (its final status lines may be among what was dropped).
     The reason is the first fail line's text (one line, at most FIX_REASON_MAX characters), else, for a run that did
     not end ok, its own reason or "exit N", else the first other non-ok line's text; "" for worked."""
     lines = [f for f in parse(r.output).findings if f.level != "ok"]
@@ -194,7 +195,9 @@ class Engine:
         self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock,
                                                               tools=tools)
         self.cases.outer = self._lock
-        self.safe = SafeList(store, config, self.cases, self.tools, clock=clock)    # offers and approved entries
+        self._fixing = set()    # (host, key) of the findings a tapped fix is running for: no auto-fix starts then
+        self.safe = SafeList(store, config, self.cases, self.tools, clock=clock, debounce=DEBOUNCE_RUNS,
+                             fixing=self._fixing)    # offers, approved entries and their auto-runs
         self.cases.safe = self.safe
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
@@ -247,11 +250,7 @@ class Engine:
 
     def _card_title(self, tool_name, host):
         tool = self.tools.get(tool_name)
-        if tool is None:
-            return tool_name
-        if tool.card != "per-host":
-            return tool.title
-        return tool.title.replace("{host}", host) if "{host}" in tool.title else "%s · %s" % (tool.title, host)
+        return tool_name if tool is None else toolspec.card_title(tool, host)
 
     @staticmethod
     def _label(tool):
@@ -271,8 +270,9 @@ class Engine:
         try:
             with self._lock:
                 self._expire(now)
+                self.safe.tick(now)    # auto-fixes past their check deadline are judged by their finding
         except Exception as e:
-            self._log("expiring findings", e)
+            self._log("expiring findings and judging auto-fixes", e)
         futures = []
         for tool, host in self.instances():
             key = (tool.name, host.name)
@@ -485,6 +485,39 @@ class Engine:
                 self._close(row, now)
             else:
                 self.store.update_finding(row["id"], missing_streak=missing, seen_streak=0)
+        self._auto_fixes(tool, host, parsed, current, now)
+
+    def _auto_fixes(self, tool, host, parsed, current, now):
+        """The safe list looks at each warn or fail this run shows with its buttons (its own, never older ones),
+        and each auto-run it starts goes on a thread of its own: it never waits for triage."""
+        for ident, f in current.items():
+            buttons = buttons_for(parsed.actions, host.name, ident) if f.level in ("warn", "fail") else []
+            if not buttons:
+                continue
+            try:
+                start = self.safe.consider(tool, host, self.store.open_finding(tool.name, host.name, ident), buttons,
+                                           now)
+            except Exception as e:    # the card's run stands whatever becomes of the safe list
+                self._log("the safe list on %s %s" % (host.name, ident), e)
+                continue
+            if start is not None:
+                threading.Thread(target=self._auto_work, args=(start,), name="hk-autofix", daemon=True).start()
+
+    def _auto_work(self, start):
+        """An approved fix runs by itself, confirmed; its result goes back to the safe list. While housekeepd stops,
+        the run is left as it is: the next start judges it by its finding."""
+        try:
+            r = self.run_now(start["tool"], start["host"], start["args"], False, None, confirm=True)
+            outcome = ("host down", r.reason or "unreachable") if r.unreachable else fix_result(r)
+        except Exception as e:    # the tool went away, its args no longer pass, ...
+            r, outcome = None, ("could not run", one_line(e)[:FIX_REASON_MAX] or type(e).__name__)
+        if self.stopping:
+            return
+        try:
+            with self._lock:
+                self.safe.run_done(start["run"], r, outcome, self.clock())
+        except Exception as e:
+            self._log("the auto-fix result of safe run %d" % start["run"], e)
 
     def _baseline(self, tool, host, current, rows, incomplete, now):
         """The security baseline (docs/design.md) for this run's `security` findings, which it rewrites in `current`:
@@ -754,19 +787,31 @@ class Engine:
         """The tap on a fix button: uses the code (once) and runs exactly the fix it was issued for, confirmed, on a
         thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
         for an unknown code (an offer's code is not a fix code), PermissionError for one used or expired (FIX_GONE)
-        or whose case's fix has changed since (FIX_CHANGED); nothing runs."""
+        or whose case's fix has changed since (FIX_CHANGED), RuntimeError(BUSY) while an auto-fix runs or is being
+        checked for the case's problem (the code is kept); nothing runs."""
         code = str(code)
-        row = self.store.use_fix_code(code, now)
-        if row is None:
+        with self._lock:    # against an auto-fix starting in between: one problem, one fix
             known = self.store.fix_code(code)
-            if known is None or known["kind"] != "fix":
-                raise LookupError("no such fix")
-            raise PermissionError(FIX_CHANGED if known["void"] == "changed" else FIX_GONE)
+            problem = self._problem(self.store.case(known["case_id"])) if known and known["kind"] == "fix" else None
+            if problem is not None and self.store.safe_hold(*problem, now) is not None:
+                raise RuntimeError(BUSY)    # the code stays unused: it works once the auto-fix is judged
+            row = self.store.use_fix_code(code, now)
+            if row is None:
+                if known is None or known["kind"] != "fix":
+                    raise LookupError("no such fix")
+                raise PermissionError(FIX_CHANGED if known["void"] == "changed" else FIX_GONE)
+            if problem is not None:
+                self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         self.store.add_line(row["case_id"], now, "fix", "fix started: %s" % row["label"])
-        threading.Thread(target=self._fix_work, args=(row,), name="hk-fix", daemon=True).start()
+        threading.Thread(target=self._fix_work, args=(row, problem), name="hk-fix", daemon=True).start()
         return row["case_id"]
 
-    def _fix_work(self, row):
+    def _problem(self, case):
+        """(host, key) of the finding a case is about, or None."""
+        f = self.store.finding(case["finding_id"]) if case and case.get("finding_id") is not None else None
+        return (f["host"], f["ident"]) if f is not None else None
+
+    def _fix_work(self, row, problem=None):
         cid, label = row["case_id"], row["label"]
         try:
             args = json.loads(row["args"] or "{}")
@@ -776,6 +821,10 @@ class Engine:
             state, reason = fix_result(r)
         except Exception as e:    # the tool went away, its args no longer pass, ...
             output, state, reason = "", "failed", one_line(e)[:FIX_REASON_MAX] or type(e).__name__
+        finally:
+            if problem is not None:
+                with self._lock:
+                    self._fixing.discard(problem)
         now = self.clock()
         text = "%s worked" % label if state == "worked" else "%s %s: %s" % (label, state, reason)
         try:
@@ -816,13 +865,13 @@ class Engine:
         return [{"label": offer["button"], "url": urllib.parse.urljoin(page, "api/safe/" + offer["code"]),
                  "method": "POST"}]
 
-    def run_from_finding(self, tool_name, host_name, raw_args, detail, on_output, finding):
+    def run_from_finding(self, tool_name, host_name, raw_args, detail, on_output, finding, *, confirm=False):
         """A run from a finding's button on the home page (`/api/run` with `for`): (its result, an offer or None).
-        The run goes ahead, confirmed, in any case. It can lead to an offer only when the finding ({tool, host, key})
-        is open, one of its card's current buttons is this very fix (tool, host and canonical arguments), and the
-        fix worked; SafeList.offer_for_fix decides the rest."""
+        The run goes ahead as run_now's would (a `changes` tool needs `confirm`: `for` never implies it). It can lead
+        to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
+        fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest."""
         fix = self._button_fix(tool_name, host_name, raw_args, finding)
-        r = self.run_now(tool_name, host_name, raw_args, detail, on_output, confirm=True)
+        r = self.run_now(tool_name, host_name, raw_args, detail, on_output, confirm=confirm)
         if fix is None or fix_result(r)[0] != "worked":
             return r, None
         try:
@@ -871,6 +920,10 @@ class Engine:
                                                            row["first_seen"]):
             return False
         self.store.close_finding(row["id"], now)
+        try:
+            self.safe.finding_closed(row, now)    # an auto-fix being checked for it worked: before its case closes
+        except Exception as e:
+            self._log("the safe list on closing finding %d" % row["id"], e)
         try:
             self.cases.finding_closed(row["id"], now, gone=resolve)    # a cleared security item still pushes
         except Exception as e:    # the finding is closed whatever becomes of its case
@@ -972,9 +1025,12 @@ class Engine:
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
                      "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
                      "kind": r["kind"] or "", "quiet": self._quiet(r)} for r in rows]
-        for f in findings:    # the one place the suffix is built: the page, hk and hwstat show it as sent
+        for f in findings:    # the one place the suffixes are built: the page, hk and hwstat show them as sent
+            f["autofix"] = self.safe.coverage(f["host"], f["tool"], f["key"], f["actions"]) if f["actions"] else ""
             if f["quiet"]:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name
+            if f["autofix"]:
+                f["text"] += " (auto-fix %s)" % f["autofix"]
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])
@@ -1028,8 +1084,7 @@ class Engine:
         if k not in cache:
             output = (latest.get(k) or {}).get("output")
             cache[k] = parse(output).actions if output else []
-        return [{"label": a.label, "tool": a.tool, "host": a.host or row["host"], "args": dict(a.args)}
-                for a in cache[k] if a.for_key == row["ident"]]
+        return buttons_for(cache[k], row["host"], row["ident"])
 
     # -- delegates -----------------------------------------------------------------------------------
 

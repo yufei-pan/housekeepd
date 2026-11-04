@@ -183,6 +183,13 @@ class Action:
     for_key: object    # str | None
 
 
+def buttons_for(actions, host, key):
+    """The fix buttons among `actions` (a parse's) whose `for` names the finding `key` on `host`, as
+    {label, tool, host, args}: one without a host of its own is for the finding's host."""
+    return [{"label": a.label, "tool": a.tool, "host": a.host or host, "args": dict(a.args)}
+            for a in actions if a.for_key == key]
+
+
 @dataclass
 class Parsed:
     findings: list = field(default_factory=list)

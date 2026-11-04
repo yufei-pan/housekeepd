@@ -1171,3 +1171,51 @@ def test_a_case_takes_its_findings_colour(store, book):
     assert book.detail(cid, NOW)["level"] == "warn"
     store.update_case(cid, decided="quiet")
     assert book.detail(cid, NOW)["level"] == "note"
+
+
+# -- the safe list's alerts (autofix_alert) and the hold ------------------------------------------------------
+
+AUTOFIX = "auto-fix failed: Restart app.service (exit 1). Auto-fix paused."
+APP = dict(text="app.service failed", ident="unit:app.service")
+
+
+def test_autofix_alert_on_a_fail_puts_the_text_first_on_its_own_case(store, book, notifier):
+    cid, row = open_fail(store, book, **APP)
+    assert book.autofix_alert(store.finding(row["id"]), AUTOFIX, NOW + 10, card="vps", actions=[], entry_id=1) == cid
+    case = store.case(cid)
+    assert case["autofix"] == AUTOFIX and case["deadline"] == NOW + 10 and "auto-fix" in kinds_of(store, cid)
+    book.tick(NOW + 10)
+    [(kind, title, body, priority)] = notifier.calls
+    assert (kind, title, body.splitlines()[0]) == ("fail", "vps: app.service failed", AUTOFIX)
+
+
+def test_autofix_alert_on_a_warn_opens_an_autofix_case_that_always_pushes(store, book, notifier):
+    from hkcore.cases import priority_of
+    row = finding(store, level="warn", **APP)
+    actions = [{"label": "Restart it", "tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}]
+    cid = book.autofix_alert(row, AUTOFIX, NOW, card="vps", actions=actions, entry_id=7)
+    case = store.case(cid)
+    assert (case["kind"], case["source"], case["ident"], case["finding_id"], case["title"], case["deadline"]) == (
+        "autofix", "safe", "safe:7:%d" % row["id"], row["id"], AUTOFIX, NOW + WAIT_S)
+    assert store.finding(row["id"])["case_id"] is None and priority_of("autofix") == P_ALERT
+    assert book.decide(case, Verdict(["noise"], push=False), NOW) == "push"
+    book.tick(NOW + WAIT_S)
+    [(kind, title, body, priority)] = notifier.calls
+    assert (kind, title, priority) == ("fail", "vps: " + AUTOFIX, 4)
+    assert notifier.extras[0]["actions"][0]["label"] == "Run: unit-restart app.service"
+    book.finding_closed(row["id"], NOW + 400)
+    assert store.case(cid)["close_reason"] == "resolved"
+
+
+def test_a_held_rule_case_waits_and_decides_once_the_hold_lifts(store, book, notifier):
+    cid, row = open_fail(store, book, **APP)
+    store.add_safe_run(entry_id=1, host="vps", key="unit:app.service", started=NOW, deadline=NOW + 900,
+                       result="running")
+    assert book.held(store.case(cid), NOW + 200) is True
+    book.tick(NOW + WAIT_S + 1)
+    assert notifier.calls == [] and store.case(cid)["decided"] is None
+    book.verdict(cid, Verdict(["it is stuck"]), None, NOW + 300)
+    assert notifier.calls == [] and store.case(cid)["decided"] is None
+    assert book.detail(cid, NOW + 300)["autofix_running"] is True
+    book.tick(NOW + 900)    # the hold ran out: the case decides as usual, with its stored why
+    assert [c[0] for c in notifier.calls] == ["fail"] and "it is stuck" in notifier.calls[0][2]

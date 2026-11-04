@@ -39,7 +39,7 @@ TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "miss
 TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
 
 FINDING_KINDS = ("rule", "security", "hog", "detector")
-PUSH_KIND = {"rule": "fail"}    # the notifier kind a case pushes with; every other kind pushes as itself
+PUSH_KIND = {"rule": "fail", "autofix": "fail"}    # the notifier kind a case pushes with; others push as themselves
 SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
 OFF = "triage off: no triage_url or triage_key"
 KEPT_QUIET = "kept quiet by " + MODEL
@@ -55,7 +55,7 @@ AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
 
 def priority_of(kind, urgent=False):
-    if kind in ("rule", "security"):
+    if kind in ("rule", "security", "autofix"):
         return P_ALERT
     if kind == "note":
         return P_URGENT if urgent else P_LOOK
@@ -175,6 +175,7 @@ class CaseBook:
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self.safe = None    # the engine's SafeList (it sets this): detail() shows a case's offer and entry
+        self.clock = clock
         self._lock = threading.RLock()
         self.triage_on = bool(getattr(config, "triage_on", False))
         self.triage_name = getattr(config, "triage_name", "") or "the model"
@@ -402,6 +403,46 @@ class CaseBook:
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
                                         and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}
 
+    # -- the safe list's auto-fixes ---------------------------------------------------------------------
+
+    def held(self, case, now=None):
+        """An auto-fix for this rule case's host and key is running or being checked (Store.safe_hold): the case
+        waits for its verdict instead of its own deadline. A restart keeps the hold, as it lives in the store."""
+        if case.get("kind") != "rule" or case.get("source") != "finding" or case.get("closed") is not None:
+            return False
+        key = (case.get("ident") or "").partition("/")[2]
+        now = self.clock() if now is None else now
+        return self.store.safe_hold(case["host"], key, now) is not None
+
+    def autofix_alert(self, finding, text, now, *, card, actions, entry_id, output=None):
+        """An auto-fix failed, came back or could not run: one case pushes `text`, once. The finding's own open
+        `rule` case, still undecided, carries it as its push's first line and pushes at once (its hold lifts with
+        the verdict); failing that, another card's such case for the same host and key; otherwise a new `autofix`
+        case, which always pushes after the wait. The run's output, when there is one, goes on the case. Returns
+        the case's id."""
+        with self._locked():
+            detail = cut_bytes(output, EXCERPT_MAX) if output else None
+            mine = self.store.case(finding["case_id"]) if finding.get("case_id") is not None else None
+            cases = [mine] + [self.store.case(f["case_id"]) for f in self.store.open_findings()
+                              if (f["host"], f["ident"]) == (finding["host"], finding["ident"])
+                              and f["id"] != finding["id"] and f["case_id"] is not None]
+            for case in cases:
+                if case and case["kind"] == "rule" and case["closed"] is None and case["decided"] is None:
+                    self.store.update_case(case["id"], autofix=text, deadline=min(case["deadline"] or now, now))
+                    self.store.add_line(case["id"], now, "auto-fix", text, detail=detail)
+                    return case["id"]
+            cid = self.store.add_case(
+                host=finding["host"], source="safe", kind="autofix", title=text,
+                ident="safe:%d:%d" % (entry_id, finding["id"]), finding_id=finding["id"],
+                evidence="%s\n%s %s: %s" % (text, finding["level"], card or finding["tool"], finding["text"]),
+                opened=now, priority=priority_of("autofix"), deadline=now + WAIT_S,
+                triage="queued" if self.triage_on else "off", card=card,
+                actions=json.dumps(actions) if actions else None)
+            self.store.add_line(cid, now, "opened", text)
+            if detail:
+                self.store.add_line(cid, now, "auto-fix", "the fix's output", detail=detail)
+            return cid
+
     # -- the push rule ----------------------------------------------------------------------------------
 
     def _finding_open(self, case):
@@ -426,6 +467,8 @@ class CaseBook:
         if kind == "rule":
             f = self._finding_open(case)
             return "push" if f is not None and f["level"] == "fail" else "none"
+        if kind == "autofix":    # the safe list's failure on a finding with no fail case of its own
+            return "push"
         if kind == "security":
             if case.get("source") == "finding":    # one that appeared and went during the wait still pushes
                 found = self._finding_open(case) is not None or self._gone(case) is not None
@@ -450,13 +493,13 @@ class CaseBook:
         (logged; the next tick tries again)."""
         if self.notifier is None:
             return True, None
-        lines = []
+        lines = [case["autofix"]] if case.get("autofix") else []    # an auto-fix's failure comes first
         v = _as_dict(verdict)
         if v and v.get("why"):
             lines.append(scrub.push_why(v["why"], self.config.secrets()))
-        if case["source"] == "finding":
+        if case["source"] in ("finding", "safe"):
             f = self.store.finding(case["finding_id"])
-            text = f["text"] if f else case["title"]
+            text = f["text"] if f and case["source"] == "finding" else case["title"]
             if case["kind"] == "security" and self._gone(case) is not None:
                 text += ", gone again after %d min" % max(1, round((f["closed"] - f["first_seen"]) / 60.0))
             since = datetime.datetime.fromtimestamp(f["first_seen"] if f else case["opened"],
@@ -505,7 +548,8 @@ class CaseBook:
         """The stored code runs `fix` (tool, host, args, source): the same tool, host and canonical arguments. The
         source doesn't count: a model's fix that the card now gives as its own button is still the same fix, and its
         code keeps working (it keeps its source, so it still earns no safe-list offer)."""
-        return fix is not None and _fix_key(code["tool"], code["host"], _json_of(code["args"], {})) == _fix_key(*fix[:3])
+        return fix is not None and (_fix_key(code["tool"], code["host"], _json_of(code["args"], {}))
+                                    == _fix_key(*fix[:3]))
 
     def _ensure_fix(self, case, verdict, now):
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
@@ -632,7 +676,7 @@ class CaseBook:
         already, or a security case whose item is gone again (its push could not be queued then), is due at once."""
         with self._locked():
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
-                if case["decided"] is not None or _waits_for_triage(case):
+                if case["decided"] is not None or _waits_for_triage(case) or self.held(case, now):
                     continue
                 v = _verdict_of(case)
                 gone = case["kind"] == "security" and self._gone(case) is not None    # its push failed when it went
@@ -661,6 +705,8 @@ class CaseBook:
             case = self.store.case(case_id)
             if case["closed"] is not None:
                 return
+            if case["decided"] is None and self.held(case, now):
+                return    # an auto-fix decides first: the hold lifts at its verdict, and the next tick decides it
             if case["decided"] is None:
                 self._apply(case, v, now)
             elif case["decided"] == "digest" and case["kind"] in ("capture", "hog") and v:
@@ -780,6 +826,11 @@ class CaseBook:
         that departed or expired) pushes now instead, once, saying it is gone again; when its push cannot be
         queued it stays open and the next tick pushes it."""
         with self._locked():
+            for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
+                if other["source"] == "safe" and other["finding_id"] == finding_id:
+                    if other["decided"] is None:
+                        self.store.update_case(other["id"], decided="none", decided_at=now)
+                    self._close(self.store.case(other["id"]), "resolved", now)
             case, _ = self._case_of_finding(finding_id)
             if case is None:
                 return
@@ -919,8 +970,9 @@ class CaseBook:
     def detail(self, case_id, now, with_code=False):
         """The case with its evidence, verdict, timeline and fix ({"label", "tool", "host", "args", "code"} while a
         code is valid; the code only `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
-        only `with_code`) and the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}). `no_verdict` says why there is no why yet (None when
-        there is one). LookupError for no such case."""
+        only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
+        whether an auto-fix holds it (`autofix_running`: the page hides the fix button then). `no_verdict` says why
+        there is no why yet (None when there is one). LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
         fix = None
@@ -939,7 +991,8 @@ class CaseBook:
                                            "pause_reason": entry["pause_reason"], "words": entry["words"]}
         return {**case, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
-                "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe}
+                "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
+                "autofix_running": self.held(case, now)}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):

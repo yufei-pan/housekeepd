@@ -79,7 +79,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
-| `unit-restart` | restarts one unit: the only tool that changes something, and only on your tap |
+| `unit-restart` | restarts one unit: the only tool that changes anything, on your tap or by a rule you approved |
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
@@ -153,6 +153,20 @@ the same offer, and so does the home page after you run a finding's button there
 and the open offers; an entry can be paused, resumed or removed (`/api/safe/entry/<id>/pause`), and `hk` (as root)
 can approve an open offer by its id (`/api/safe/offer/<id>/approve`). A paused entry's rule gets **Resume auto-fix**
 instead. There is no way to write an entry by hand.
+
+**Auto-fixes.** An active entry runs its fix by itself, at once, without waiting for triage, when the same problem
+comes back: a new finding with that host, card and key, seen in two card runs in a row (a `warn` waits for that too),
+whose card's latest run shows exactly that button. One already open when you approved doesn't count. It runs at most
+once a day, and only one fix runs or is checked per host and key at a time. Its verdict comes from the finding: it
+worked when the finding clears by the check deadline, three card runs after the fix, but at least 5 and at most 30
+minutes after it. A fix that worked sends no push. A fix that fails, a finding still there at that time, a problem that comes back
+within 26 hours of the last run ("again the next night" for a daily job), or a fix that can't run (its tool is gone,
+broken or no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A
+host that is down when the fix should run is no run: it is tried at the next card run that still shows the problem.
+While a fix runs or is checked, the `fail` push of that problem is held until the verdict, so it never pushes when
+the fix works, and pushes once, with the failure as its first line, when it doesn't; a `warn` gets a case of its own
+(`autofix`) for that push. A tap on the problem's fix button meanwhile is refused (409, "an auto-fix is running for
+this problem"). The home page marks a covered finding "(auto-fix on)" or "(auto-fix paused)".
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with

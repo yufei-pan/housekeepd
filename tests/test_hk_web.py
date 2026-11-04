@@ -1236,6 +1236,10 @@ def test_run_with_for_streams_the_offer_in_done(safe_srv):
     run = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"},
            "for": {"tool": "host", "host": "vps", "key": "unit:app.service"}}
     body = {**run, "code": safe_srv.servers[0].run_code}
+    # R7: `for` never implies confirm: without it, a changes tool is 409 as it is without `for`
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
+    assert (status, json.loads(answer)) == (409, {"error": "confirm required"})
+    run["confirm"] = body["confirm"] = True
     status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
     assert status == 200
     done = read_stream_bytes(answer)[-1]["done"]
@@ -1252,3 +1256,36 @@ def test_run_with_for_streams_the_offer_in_done(safe_srv):
 
 def read_stream_bytes(data):
     return [json.loads(line) for line in data.splitlines()]
+
+
+@pytest.mark.parametrize("framing", ["big", "chunked"])
+def test_safe_code_route_with_a_bad_body_answers_it_and_closes(safe_srv, framing):    # m1
+    o = offered(safe_srv)
+    if framing == "big":
+        body = b"{" + b" " * (65 * 1024) + b"}"
+        head = b"Content-Length: %d\r\n" % len(body)
+    else:
+        body, head = b"zz\r\n" + SMUGGLED, b"Transfer-Encoding: chunked\r\n"
+    request = (b"POST /api/safe/%s HTTP/1.1\r\nHost: x\r\nTailscale-User-Login: %s\r\nX-Forwarded-For: 100.64.0.9\r\n"
+               b"Content-Type: application/json\r\n%s\r\n%s" % (o["code"].encode(), OWNER.encode(), head, body))
+    got, closed = raw_exchange(safe_srv.sock, request)
+    assert closed and got.count(b"HTTP/1.1 ") == 1
+    assert got.startswith(b"HTTP/1.1 413" if framing == "big" else b"HTTP/1.1 400")
+    assert safe_srv.engine.safe.entries(safe_srv.engine.clock.t) == []    # nothing approved on a bad body
+
+
+def test_safe_code_route_takes_a_body_that_is_not_json(safe_srv):    # the ntfy app's button: whatever it sends
+    o = offered(safe_srv)
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/safe/" + o["code"], b"not json", NTFY_LIKE)
+    assert status == 201 and json.loads(answer)["entry"]["approved"]["via"] == "push"
+
+
+def test_fix_tap_during_an_auto_fix_is_409(safe_srv):
+    from hkcore.engine import BUSY
+    from test_hk_safelist import new_case
+    engine = safe_srv.engine
+    cid, code = new_case(engine)
+    engine.store.add_safe_run(entry_id=1, host="vps", key="unit:app.service", started=engine.clock.t,
+                              deadline=engine.clock.t + 600, result="checking")
+    assert post(safe_srv, "/api/fix/" + code, code=False) == (409, {"error": BUSY})
+    assert engine.store.fix_code(code)["used"] is None

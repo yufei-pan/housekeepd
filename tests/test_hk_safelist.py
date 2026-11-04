@@ -1,9 +1,12 @@
 """hkcore.safelist: offers after a fix works, one-tap approval, and entries (the engine's SafeList)."""
 import dataclasses
+import threading
 
 import pytest
 
 from hk_testlib import make_tool
+from hkcore.cases import WAIT_S
+from hkcore.safelist import AGAIN_S, CHECK_MAX_S, CHECK_MIN_S, DAY_S
 from hkcore.store import SAFE_RUNS_KEEP_S, Store
 from hkcore.toolspec import load_tools
 from test_hk_engine import (APP, HOSTS, LABELLED_RESTART, PAGE, RUN, button, feed, make_engine, make_tools, result,
@@ -183,11 +186,9 @@ def test_no_offer_while_an_active_entry_has_the_rule(engine):
     cid, code = new_case(engine)
     tap(engine, code)
     engine.safe.approve(code=offers(engine)[0]["code"], via="push", device="", now=engine.clock.t)
-    clear(engine)
-    cid2, code2 = new_case(engine)
-    actions, _ = tap(engine, code2)
-    assert actions is None and offers(engine) == []
-    safe = engine.cases.detail(cid2, engine.clock.t)["safe"]
+    fix = engine._fix_of_code(engine.store.fix_code(code), engine.store.case(cid))    # the same fix, working again
+    assert engine.safe.offer_for_fix(fix, engine.clock.t) is None and offers(engine) == []
+    safe = engine.cases.detail(cid, engine.clock.t)["safe"]
     assert safe == {"entry": 1, "state": "active", "pause_reason": None, "words": WORDS}
 
 
@@ -326,7 +327,7 @@ FOR = {"tool": "host", "host": "vps", "key": "unit:app.service"}
 
 def test_home_run_with_for_matching_the_button_offers(engine):
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
-    r, o = engine.run_from_finding("unit-restart", "VPS", {"unit": "app.service"}, False, None, FOR)
+    r, o = engine.run_from_finding("unit-restart", "VPS", {"unit": "app.service"}, False, None, FOR, confirm=True)
     assert r.exit == 0 and o is not None
     assert (o["run"], o["case"], o["words"]) == (r.run_id, None, WORDS)
     assert "code" in o
@@ -336,19 +337,43 @@ def test_home_run_with_for_matching_the_button_offers(engine):
 
 def test_home_run_with_for_not_matching_the_button_gets_no_offer(engine):
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
-    r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "b.service"}, False, None, FOR)
+    r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "b.service"}, False, None, FOR, confirm=True)
     assert r.exit == 0 and o is None    # the run happens all the same
     r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None,
-                                   {**FOR, "key": "unit:other.service"})
+                                   {**FOR, "key": "unit:other.service"}, confirm=True)
     assert o is None
     assert len([c for c in engine.runner.calls if c[0] == "unit-restart"]) == 2
     assert offers(engine) == []
 
 
+def test_home_run_for_a_finding_still_needs_confirm(engine):    # R7: `for` never implies confirm
+    feed(engine, "host", "vps", [WARN], extra=button("app.service"))
+    with pytest.raises(PermissionError):
+        engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR)
+    assert restarts(engine) == [] and offers(engine) == []
+
+
+def test_resume_voids_the_entrys_open_resume_offers(engine):
+    cid, code = new_case(engine)
+    tap(engine, code)
+    e = engine.safe.approve(code=offers(engine)[0]["code"], via="push", device="", now=engine.clock.t)
+    engine.safe.pause(e["id"], "paused on the page", engine.clock.t)
+    clear(engine)
+    cid2, code2 = new_case(engine)
+    tap(engine, code2)
+    [o] = offers(engine)
+    assert o["resume"] is True
+    engine.safe.resume(e["id"], "list", "", engine.clock.t)
+    assert offers(engine) == []
+    from hkcore.safelist import OFFER_GONE
+    with pytest.raises(PermissionError, match=OFFER_GONE):
+        engine.safe.approve(code=o["code"], via="push", device="", now=engine.clock.t)
+
+
 def test_home_run_that_did_not_work_gets_no_offer(engine):
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
     restart_script(engine, "```status\nfail [r] app.service is failed after restart\n```\n")
-    r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR)
+    r, o = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR, confirm=True)
     assert o is None
 
 
@@ -361,9 +386,10 @@ def test_tool_gaining_an_optional_param_keeps_entries_matching(engine, tmp_path)
     engine.tools["unit-restart"] = load_tools(folder, [h.name for h in HOSTS])["unit-restart"]
     assert "mode" in engine.tools["unit-restart"].params
     clear(engine)
-    cid2, code2 = new_case(engine)
-    actions, _ = tap(engine, code2)
-    assert actions is None and offers(engine) == []    # the active entry still has the rule
+    engine.clock.t += DAY_S
+    sight(engine)    # the card's button still matches the entry: it runs by itself
+    settled(engine)
+    assert len(restarts(engine)) == 2 and [r["entry_id"] for r in runs(engine)] == [e["id"]]
     assert engine.safe.entries(engine.clock.t)[0]["fix_args"] == e["fix_args"] == '{"unit":"app.service"}'
 
 
@@ -400,3 +426,458 @@ def test_store_entries_and_runs(tmp_path):
     s.delete_entry(eid)
     assert s.entry(eid) is None and s.safe_runs() == [] and s.entries() == []
     s.close()
+
+
+# -- auto-runs (Task 4) ---------------------------------------------------------------------------------------
+
+KEY = "unit:app.service"
+WARN_BUTTON = button("app.service")
+STILL = "```status\nfail [r] app.service is failed after restart\n```\n"
+
+
+def add_entry(e, *, host="vps", tool="host", key=KEY, args=None, at=None, state="active"):
+    """An approved entry, written straight to the store (the approval itself is tested above)."""
+    from hkcore.toolspec import canonical_args
+    args = {"unit": "app.service"} if args is None else args
+    return e.store.add_entry(host=host, tool=tool, key=key, fix_tool="unit-restart", fix_args=canonical_args(args),
+                             card="host", finding_text="app.service failed", label="Restart app.service",
+                             approved_at=e.clock.t if at is None else at, approved_via="push", approved_device="",
+                             state=state)
+
+
+def restarts(e):
+    return [c for c in e.runner.calls if c[0] == "unit-restart"]
+
+
+def settled(e):
+    """Waits until no auto-run is still running (its thread called run_done)."""
+    assert wait_for(lambda: all(r["result"] != "running" for r in e.store.safe_runs()))
+
+
+def runs(e):
+    return e.store.safe_runs()
+
+
+def sight(e, line=APP, host="vps", tool="host", extra=WARN_BUTTON, times=2, step=60):
+    for _ in range(times):
+        feed(e, tool, host, [line] if line else [], extra=extra if line else "", step=step)
+
+
+def gone(e, host="vps", tool="host"):
+    feed(e, tool, host, [])
+    feed(e, tool, host, [])
+
+
+def fail_pushes(e):
+    return [(i, c) for i, c in enumerate(e.notifier.calls) if c[0] == "fail"]
+
+
+def ticks(e, seconds=0):
+    """The daemon's tick (no tool is due: the fake fleet runs nothing by itself), then the cases'."""
+    e.instances = lambda: []
+    e.clock.t += seconds
+    e.tick(e.clock.t)
+    e.cases.tick(e.clock.t)
+
+
+def rule_case(e, tool="host"):
+    return next(c for c in e.store.cases(open_only=True, limit=100)
+                if c["kind"] == "rule" and c["ident"] == "%s/%s" % (tool, KEY))
+
+
+def test_approved_rule_runs_once_after_two_sightings_and_digest_counts_it(engine):
+    cid, code = new_case(engine)
+    tap(engine, code)
+    entry = engine.safe.approve(code=offers(engine)[0]["code"], via="push", device="", now=engine.clock.t)
+    clear(engine)
+    pushes = len(engine.notifier.calls)
+    engine.clock.t += 86400
+    sight(engine, times=1)
+    assert len(restarts(engine)) == 1    # only the tap so far
+    sight(engine, times=1)
+    settled(engine)
+    assert len(restarts(engine)) == 2 and restarts(engine)[-1][2] == {"unit": "app.service"}
+    [run] = runs(engine)
+    assert (run["entry_id"], run["result"], run["host"], run["key"]) == (entry["id"], "checking", "vps", KEY)
+    assert run["deadline"] == run["ended"] + CHECK_MIN_S    # the host card has no `every`: never sooner than 5 min
+    sight(engine, times=1)    # seen again before it clears: no second run
+    assert len(restarts(engine)) == 2
+    gone(engine)
+    ticks(engine, WAIT_S)
+    [run] = runs(engine)
+    assert run["result"] == "worked"
+    assert engine.notifier.calls[pushes:] == []    # no fail push and no Resolved
+    e = engine.safe.entries(engine.clock.t)[0]
+    assert (e["state"], e["runs"], e["last_run"]["result"]) == ("active", 1, "worked")
+
+
+def test_finding_open_at_approval_never_autoruns(engine):
+    sight(engine, WARN, times=1)
+    add_entry(engine)
+    sight(engine, WARN, times=3)
+    assert restarts(engine) == [] and runs(engine) == []
+
+
+def test_warn_waits_for_a_second_sighting(engine):
+    add_entry(engine)
+    sight(engine, WARN, times=1)
+    assert restarts(engine) == []
+    sight(engine, WARN, times=1)
+    settled(engine)
+    assert len(restarts(engine)) == 1
+
+
+def test_same_unit_on_another_host_does_not_autorun(engine):
+    add_entry(engine)
+    sight(engine, WARN, host="web1")
+    assert restarts(engine) == [] and runs(engine) == []
+
+
+def first_run(e, line=APP):
+    """An entry, then its finding twice: the auto-run happens and works (the finding clears)."""
+    eid = add_entry(e)
+    sight(e, line)
+    settled(e)
+    gone(e)
+    assert [r["result"] for r in runs(e)] == ["worked"]
+    return eid
+
+
+def test_came_back_within_a_day_pushes_and_pauses_without_running(engine):
+    eid = first_run(engine)
+    started = runs(engine)[0]["started"]
+    engine.clock.t = started + 3 * 3600 - 60
+    sight(engine)    # first seen 3 h after the run started
+    engine.cases.tick(engine.clock.t)
+    assert len(restarts(engine)) == 1
+    text = "app.service failed again, 3 h after Restart app.service ran automatically. Auto-fix paused."
+    [(i, push)] = fail_pushes(engine)
+    assert push[1] == "vps: app.service failed" and push[2].splitlines()[0] == text
+    entry = engine.store.entry(eid)
+    assert entry["state"] == "paused" and entry["pause_reason"]
+    assert runs(engine)[-1]["result"] == "came back"
+    assert engine.safe.resume(eid, "case", "", engine.clock.t)["state"] == "active"
+
+
+def test_daily_failure_on_the_next_night_pauses_even_when_later(engine):
+    eid = first_run(engine)
+    started = runs(engine)[0]["started"]
+    engine.clock.t = started + 25 * 3600 - 60    # night 2's failure is seen an hour later in the day
+    sight(engine)
+    engine.cases.tick(engine.clock.t)
+    assert len(restarts(engine)) == 1 and engine.store.entry(eid)["state"] == "paused"
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("app.service failed again the next night, after Restart app.service ran "
+                                       "automatically. Auto-fix paused.")
+
+
+def test_after_AGAIN_S_it_runs_again(engine):
+    eid = first_run(engine)
+    started = runs(engine)[0]["started"]
+    engine.clock.t = started + AGAIN_S
+    sight(engine)
+    settled(engine)
+    assert len(restarts(engine)) == 2 and engine.store.entry(eid)["state"] == "active"
+    assert AGAIN_S == DAY_S + 7200
+
+
+def test_tool_failure_pushes_once_and_pauses_with_the_cards_button_on_the_case(engine):
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine)
+    settled(engine)
+    cid = rule_case(engine)["id"]
+    ticks(engine)
+    text = ("auto-fix failed: Restart app.service (app.service is failed after restart). Auto-fix paused.")
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == text and engine.notifier.extras[i]["case_id"] == cid
+    assert engine.notifier.extras[i]["actions"][0]["label"] == "Restart app.service"
+    d = engine.cases.detail(cid, engine.clock.t)
+    assert d["fix"]["tool"] == "unit-restart" and d["safe"]["state"] == "paused"
+    assert d["autofix"] == text and d["autofix_running"] is False
+    assert any(ln["kind"] == "auto-fix" and ln["detail"] and "failed after restart" in ln["detail"]
+               for ln in d["lines"])    # the case has the tool's output
+    assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[0]["result"] == "failed"
+    ticks(engine, WAIT_S)
+    sight(engine, times=1)
+    assert len(fail_pushes(engine)) == 1 and len(restarts(engine)) == 1
+
+
+def test_tool_ok_but_finding_stays_fails_at_the_check_deadline(engine):
+    eid = add_entry(engine)
+    sight(engine)
+    settled(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "checking"
+    sight(engine, times=2)    # still there
+    ticks(engine)
+    assert fail_pushes(engine) == []    # held until the check deadline
+    engine.clock.t = run["deadline"]
+    ticks(engine)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("auto-fix failed: Restart app.service reported ok, but app.service failed is "
+                                       "still there. Auto-fix paused.")
+    assert runs(engine)[0]["result"] == "failed" and engine.store.entry(eid)["state"] == "paused"
+
+
+def gated(e):
+    e.runner.ungated = set()
+    e.runner.gate = threading.Event()
+    return e.runner.gate
+
+
+def test_fail_finding_held_while_fixing_closes_quietly_when_it_works(engine):
+    add_entry(engine)
+    gate = gated(engine)
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    cid = rule_case(engine)["id"]
+    ticks(engine, WAIT_S + 60)    # past the case's own deadline: held, no push
+    assert fail_pushes(engine) == [] and engine.store.case(cid)["decided"] is None
+    assert engine.cases.detail(cid, engine.clock.t)["autofix_running"] is True
+    gate.set()
+    settled(engine)
+    ticks(engine)
+    assert fail_pushes(engine) == []
+    gone(engine)
+    ticks(engine, WAIT_S)
+    case = engine.store.case(cid)
+    assert case["closed"] is not None and case["decided"] == "none"
+    assert [c[0] for c in engine.notifier.calls] == []    # no fail, no Resolved
+    assert runs(engine)[0]["result"] == "worked"
+
+
+def test_fail_finding_held_pushes_once_from_its_own_case_when_it_fails(engine):
+    add_entry(engine)
+    gate = gated(engine)
+    restart_script(engine, STILL)
+    sight(engine)
+    cid = rule_case(engine)["id"]
+    ticks(engine, WAIT_S + 60)
+    assert fail_pushes(engine) == []
+    gate.set()
+    settled(engine)
+    ticks(engine)
+    [(i, push)] = fail_pushes(engine)
+    assert engine.notifier.extras[i]["case_id"] == cid
+    assert push[2].splitlines()[0].startswith("auto-fix failed: Restart app.service (")
+    ticks(engine, WAIT_S)
+    assert len(fail_pushes(engine)) == 1
+
+
+def test_triage_verdict_during_the_hold_does_not_push(engine):
+    from hkcore.triage import Verdict
+    add_entry(engine)
+    gate = gated(engine)
+    sight(engine)
+    cid = rule_case(engine)["id"]
+    engine.cases.verdict(cid, Verdict(["app is stuck"]), None, engine.clock.t)
+    case = engine.store.case(cid)
+    assert case["decided"] is None and "app is stuck" in case["verdict"] and fail_pushes(engine) == []
+    gate.set()
+    settled(engine)
+    gone(engine)
+    ticks(engine, WAIT_S)
+    assert engine.notifier.calls == []
+
+
+@pytest.mark.parametrize("works", [True, False])
+def test_two_cards_one_problem_one_fix_and_the_other_case_is_held(engine, works):
+    host_entry = add_entry(engine)
+    add_entry(engine, tool="updates")    # the same host and key on another card, with the same button
+    other = "fail [unit:app.service] app.service failed (the updates card)"
+    if not works:
+        restart_script(engine, STILL)
+    sight(engine, WARN, times=1)
+    sight(engine, other, tool="updates", times=1)
+    sight(engine, WARN, times=1)    # the host card's second sighting: its entry runs
+    sight(engine, other, tool="updates", times=1)    # the updates case opens; its entry waits for the result
+    settled(engine)
+    assert len(restarts(engine)) == 1 and [r["entry_id"] for r in runs(engine)] == [host_entry]
+    cid = rule_case(engine, "updates")["id"]
+    ticks(engine, WAIT_S + 60)
+    if works:
+        assert fail_pushes(engine) == [] and engine.store.case(cid)["decided"] is None
+        gone(engine)
+        gone(engine, tool="updates")
+        ticks(engine, WAIT_S)
+        assert engine.notifier.calls == [] and engine.store.case(cid)["closed"] is not None
+    else:
+        [(i, push)] = fail_pushes(engine)    # one push, from the other card's case, with the failure in its body
+        assert engine.notifier.extras[i]["case_id"] == cid
+        assert push[2].splitlines()[0].startswith("auto-fix failed: Restart app.service")
+        assert not [c for c in engine.store.cases(limit=100) if c["kind"] == "autofix"]
+        ticks(engine, WAIT_S)
+        sight(engine, other, tool="updates", times=1)
+        assert len(fail_pushes(engine)) == 1 and len(restarts(engine)) == 1
+
+
+def test_warn_failure_opens_an_autofix_case_that_pushes(engine):
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine, WARN)
+    settled(engine)
+    [case] = [c for c in engine.store.cases(open_only=True, limit=100) if c["kind"] == "autofix"]
+    finding = engine.store.open_finding("host", "vps", KEY)
+    assert (case["source"], case["ident"], case["finding_id"]) == ("safe", "safe:%d:%d" % (eid, finding["id"]),
+                                                                   finding["id"])
+    assert finding["case_id"] is None    # the finding's own case link is left alone
+    text = "auto-fix failed: Restart app.service (app.service is failed after restart). Auto-fix paused."
+    assert case["title"] == text
+    ticks(engine, WAIT_S)
+    [(i, push)] = fail_pushes(engine)
+    assert push[1] == "vps: " + text and engine.notifier.extras[i]["case_id"] == case["id"]
+    assert engine.notifier.extras[i]["actions"][0]["label"] == "Restart app.service"
+    d = engine.cases.detail(case["id"], engine.clock.t)
+    assert d["safe"]["entry"] == eid and d["safe"]["state"] == "paused"
+    gone(engine)
+    assert engine.store.case(case["id"])["close_reason"] == "resolved"
+
+
+def test_host_down_is_not_a_run(engine):
+    eid = add_entry(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, exit=None,
+                                                           unreachable=True, reason="unreachable: no route")
+    sight(engine, WARN)
+    settled(engine)
+    assert [r["result"] for r in runs(engine)] == ["host down"]
+    assert engine.store.entry(eid)["state"] == "active" and engine.notifier.calls == []
+    restart_script(engine, "")
+    sight(engine, WARN, times=1)    # the host is back and the finding is still there
+    settled(engine)
+    assert len(restarts(engine)) == 2 and [r["result"] for r in runs(engine)] == ["host down", "checking"]
+
+
+@pytest.mark.parametrize("change, why", [("auto", "no longer has auto = true"), ("error", "is broken: bad toml"),
+                                          ("gone", "is not installed")])
+def test_tool_losing_auto_pushes_cant_run_and_pauses(engine, change, why):
+    eid = add_entry(engine)
+    tool = engine.tools["unit-restart"]
+    if change == "gone":
+        del engine.tools["unit-restart"]
+    else:
+        engine.tools["unit-restart"] = dataclasses.replace(tool, **({"auto": False} if change == "auto"
+                                                                    else {"error": "bad toml"}))
+    sight(engine, WARN)
+    assert restarts(engine) == []
+    assert engine.store.entry(eid)["state"] == "paused"
+    assert runs(engine)[0]["result"] == "could not run"
+    ticks(engine, WAIT_S)
+    [(i, push)] = fail_pushes(engine)
+    assert push[1].startswith("vps: auto-fix can't run: Restart app.service (the tool unit-restart ")
+    assert why in push[1]
+    assert push[1].endswith("). Auto-fix paused.")
+
+
+def test_removed_entry_never_runs(engine):
+    eid = add_entry(engine)
+    engine.safe.remove(eid, engine.clock.t)
+    sight(engine, WARN)
+    assert restarts(engine) == [] and runs(engine) == []
+
+
+def test_restart_mid_autofix_judges_by_the_finding_and_releases_the_hold(tmp_path):
+    from hkcore.engine import Engine
+    from test_hk_engine import Clock, FakeNotifier, FakeRunner
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    first = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    add_entry(first)
+    gate = gated(first)
+    sight(first)
+    assert wait_for(lambda: len(restarts(first)) == 1)
+    cid = rule_case(first)["id"]
+    assert runs(first)[0]["result"] == "running"
+    # housekeepd restarts while the fix runs: a new engine on the same store
+    clock = Clock(first.clock.t + 30)
+    second = Engine(first.store, first.config, HOSTS, load_tools(folder, [h.name for h in HOSTS]),
+                    runner=FakeRunner(clock), notifier=FakeNotifier(), clock=clock)
+    try:
+        run = runs(second)[0]
+        assert (run["result"], run["deadline"], run["reason"]) == (
+            "checking", clock.t + CHECK_MAX_S, "judged by the finding after a restart")
+        gate.set()    # the old engine's thread ends: its result no longer counts
+        assert wait_for(lambda: not [t for t in threading.enumerate() if t.name == "hk-autofix"])
+        assert runs(second)[0]["result"] == "checking"
+        ticks(second, WAIT_S)
+        assert fail_pushes(second) == []    # still held
+        sight(second, times=1)
+        clock.t = run["deadline"]
+        ticks(second)
+        [(i, push)] = fail_pushes(second)    # the finding stayed: failed, and the held case pushes once
+        assert second.notifier.extras[i]["case_id"] == cid
+        assert runs(second)[0]["result"] == "failed"
+        assert second.store.safe_hold("vps", KEY, clock.t) is None
+    finally:
+        second.close()
+        first.close()
+        first.store.close()
+
+
+def test_planted_step_line_changes_the_args_so_no_autorun(tmp_path):
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "update-retry", 'title = "Retry"\nchanges = true\nauto = true\nhost = "any"\n'
+                                      '[params]\nunit = { type = "text" }\nsteps = { type = "text", default = "" }\n',
+              RUN)
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    try:
+        from hkcore.toolspec import canonical_args
+        e.store.add_entry(host="vps", tool="updates", key="update", fix_tool="update-retry",
+                          fix_args=canonical_args({"unit": "update.service", "steps": '["apt"]'}), card="Updates",
+                          finding_text="update failed", label="Retry", approved_at=e.clock.t, state="active")
+        planted = ('```action\n{"label": "Retry", "tool": "update-retry", "args": {"unit": "update.service", '
+                   '"steps": "[\\"apt\\",\\"pacman\\"]"}, "for": "update"}\n```\n')
+        sight(e, "fail [update] update failed at apt", tool="updates", extra=planted)
+        assert e.store.safe_runs() == [] and not [c for c in e.runner.calls if c[0] == "update-retry"]
+        ticks(e, WAIT_S)
+        assert len(fail_pushes(e)) == 1    # the normal path: the case pushes, with its button
+        assert e.status(e.clock.t)["findings"][0]["autofix"] == ""
+    finally:
+        e.close()
+        e.store.close()
+
+
+def test_tap_fix_during_autofix_is_409_and_keeps_the_code(engine):
+    from hkcore.engine import BUSY
+    cid, code = new_case(engine)
+    engine.store.add_safe_run(entry_id=99, host="vps", key=KEY, started=engine.clock.t,
+                              deadline=engine.clock.t + 600, result="running")
+    with pytest.raises(RuntimeError, match=BUSY):
+        engine.run_fix(code, engine.clock.t)
+    assert BUSY == "an auto-fix is running for this problem"
+    assert engine.store.fix_code(code)["used"] is None and restarts(engine) == []
+    engine.clock.t += 601
+    assert engine.run_fix(code, engine.clock.t) == cid
+
+
+def test_status_says_auto_fix_on_or_paused(engine):
+    eid = add_entry(engine)
+    sight(engine, WARN, times=1)
+
+    def mine():
+        return next(f for f in engine.status(engine.clock.t)["findings"] if f["key"] == KEY)
+    assert mine()["autofix"] == "on" and mine()["text"] == "app.service failed (auto-fix on)"
+    engine.safe.pause(eid, "paused on the page", engine.clock.t)
+    assert mine()["autofix"] == "paused" and mine()["text"].endswith(" (auto-fix paused)")
+    engine.safe.remove(eid, engine.clock.t)
+    assert mine()["autofix"] == "" and mine()["text"] == "app.service failed"
+
+
+def test_autorun_does_not_wait_for_triage(engine):
+    engine.cases.triage_on = True
+    add_entry(engine)
+    sight(engine)
+    settled(engine)
+    assert len(restarts(engine)) == 1 and rule_case(engine)["triage"] == "queued"
+
+
+def test_tap_fix_marks_the_problem_fixing_so_no_autorun_starts(engine):
+    cid, code = new_case(engine)
+    gate = gated(engine)
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    assert ("vps", KEY) in engine._fixing
+    gate.set()
+    assert wait_for(lambda: not engine._fixing)

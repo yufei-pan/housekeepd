@@ -33,7 +33,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) 
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT);
+CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT);
 CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
 CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
@@ -52,7 +52,7 @@ CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
 ADDED_COLUMNS = {
     "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER")),
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
-    "cases": (("card", "TEXT"), ("actions", "TEXT")),
+    "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT")),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"),),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
@@ -87,7 +87,7 @@ FINDING_FIELDS = frozenset(("level", "text", "last_seen", "seen_streak", "missin
 CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id", "event_id", "evidence", "opened",
                          "closed", "close_reason", "priority", "deadline", "triage", "tries", "verdict", "decided",
                          "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
-                         "needs_claude", "card", "actions"))
+                         "needs_claude", "card", "actions", "autofix"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
                           "proposed_case", "proposed_run", "proposed_at", "approved_at", "approved_via",
                           "approved_device", "state", "paused_at", "pause_reason", "resumed_at", "resumed_via",
@@ -585,8 +585,8 @@ class Store:
 
     def offers(self, now: float) -> list:
         """The offers still open (unused, not void, unexpired), oldest first."""
-        return self._dicts("SELECT * FROM fix_codes WHERE kind='offer' AND used IS NULL AND void IS NULL AND expires > ? "
-                           "ORDER BY created, id", (now,))
+        return self._dicts("SELECT * FROM fix_codes WHERE kind='offer' AND used IS NULL AND void IS NULL "
+                           "AND expires > ? ORDER BY created, id", (now,))
 
     def void_entry_offers(self, entry_id: int, reason: str, now: float) -> None:
         """The open offers that would resume this entry stop working now (it was removed)."""
@@ -599,8 +599,8 @@ class Store:
         """A new entry; sqlite3.IntegrityError when one with the same rule (host, tool, key, fix_tool, fix_args)
         exists."""
         _check_fields("add_entry", fields, ENTRY_FIELDS)
-        return self._write("INSERT INTO safe_entries (%s) VALUES (%s)" % (", ".join(fields), ", ".join("?" * len(fields))),
-                           tuple(fields.values()))
+        return self._write("INSERT INTO safe_entries (%s) VALUES (%s)"
+                           % (", ".join(fields), ", ".join("?" * len(fields))), tuple(fields.values()))
 
     def entry(self, entry_id):
         rows = self._dicts("SELECT * FROM safe_entries WHERE id=?", (entry_id,))
@@ -611,8 +611,8 @@ class Store:
 
     def entry_for(self, host, tool, key, fix_tool, fix_args):
         """The entry with exactly this rule, in any state, or None."""
-        rows = self._dicts("SELECT * FROM safe_entries WHERE host=? AND tool=? AND key=? AND fix_tool=? AND fix_args=?",
-                           (host, tool, key, fix_tool, fix_args))
+        rows = self._dicts("SELECT * FROM safe_entries WHERE host=? AND tool=? AND key=? AND fix_tool=? "
+                           "AND fix_args=?", (host, tool, key, fix_tool, fix_args))
         return rows[0] if rows else None
 
     def update_entry(self, entry_id: int, **fields) -> None:
@@ -629,21 +629,28 @@ class Store:
 
     def add_safe_run(self, **fields) -> int:
         _check_fields("add_safe_run", fields, SAFE_RUN_FIELDS)
-        return self._write("INSERT INTO safe_runs (%s) VALUES (%s)" % (", ".join(fields), ", ".join("?" * len(fields))),
-                           tuple(fields.values()))
+        return self._write("INSERT INTO safe_runs (%s) VALUES (%s)"
+                           % (", ".join(fields), ", ".join("?" * len(fields))), tuple(fields.values()))
 
-    def update_safe_run(self, run_id: int, **fields) -> None:
+    def safe_run(self, safe_run_id):
+        rows = self._dicts("SELECT * FROM safe_runs WHERE id=?", (safe_run_id,))
+        return rows[0] if rows else None
+
+    def update_safe_run(self, safe_run_id: int, **fields) -> None:
+        """Changes the safe run's fields (`run_id` among them is the tool run's row in `runs`)."""
         _check_fields("update_safe_run", fields, SAFE_RUN_FIELDS)
         if fields:
             sets = ", ".join("%s=?" % name for name in fields)
-            self._write("UPDATE safe_runs SET %s WHERE id=?" % sets, (*fields.values(), run_id))
+            self._write("UPDATE safe_runs SET %s WHERE id=?" % sets, (*fields.values(), safe_run_id))
 
-    def safe_runs(self, entry_id=None, open_only=False, since=None) -> list:
-        """Oldest first. `open_only`: still running or being checked; `since`: started at or after it."""
+    def safe_runs(self, entry_id=None, open_only=False, since=None, host=None, key=None) -> list:
+        """Oldest first. `open_only`: still running or being checked; `since`: started at or after it; `host` and
+        `key`: the runs for that problem, from any entry."""
         where, args = [], []
-        if entry_id is not None:
-            where.append("entry_id=?")
-            args.append(entry_id)
+        for name, value in (("entry_id", entry_id), ("host", host), ("key", key)):
+            if value is not None:
+                where.append("%s=?" % name)
+                args.append(value)
         if open_only:
             where.append("result IN (%s)" % ",".join("?" * len(HOLDING)))
             args += HOLDING

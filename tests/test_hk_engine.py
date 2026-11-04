@@ -936,7 +936,7 @@ def test_status_shape_verdict_and_order(engine):
     f = s["findings"][0]
     assert f == {"tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
                  "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": "",
-                 "quiet": False}
+                 "quiet": False, "autofix": ""}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")

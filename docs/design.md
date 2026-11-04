@@ -143,7 +143,7 @@ dropped. Each fix gets a one-time code, kept in `fix_codes` with where it came f
 /api/fix/<code>` from a page device runs it once. The code dies when its case closes or after 24 hours. An open case
 follows its card's current button: when the button changes, the old code is void and a tap on it is 410 "this fix has
 changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
-`fail` line), or not confirmed (a `note` or `warn` line).
+`fail` line), or not confirmed (a `note` or `warn` line, or its output was cut off).
 
 **The safe list** (`hkcore/safelist.py`). A fix that worked can become a rule housekeepd applies by itself:
 - **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
@@ -168,7 +168,40 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   may say `{"via": "case" | "home" | "list"}`). `GET /api/safe` lists the entries and the open offers (codes only to
   page callers). `POST /api/safe/entry/<id>/<verb>` pauses, resumes (`unpause`) or removes (`rm`, `delete`) an
   entry, and `POST /api/safe/offer/<id>/approve` approves an offer by id; both take the run code from a page
-  caller, and record the channel `list` for the page and `hk` for the CLI token.
+  caller, and record the channel `list` for the page and `hk` for the CLI token. `/api/run`'s `for` never implies
+  `confirm`: a `changes` tool needs it either way.
+- **Runs.** After each card run, the engine hands the safe list every open `warn` or `fail` that run shows with its
+  own buttons (`SafeList.consider`, under the engine lock). An active entry runs when one of those buttons is exactly
+  its fix and the finding is a new episode: first seen after the approval (or the resume), seen twice in a row, and
+  no run for its host and key (from any entry, a `host down` one aside) started since it was first seen. That one
+  rule gives once per finding, one problem one fix, and the others wait for its result. Before it runs:
+  - when the entry's last run that started its tool did so within `AGAIN_S` (26 h) of the finding's first sighting,
+    the problem **came back**: it pushes "… again, N h after … ran automatically" (or "again the next night" from
+    18 h), pauses the entry and runs nothing;
+  - when its tool is missing, broken, no longer `auto`, not on that host, or its arguments no longer pass, it
+    **could not run**: it pushes "auto-fix can't run: …" and pauses;
+  - while a tapped fix for the same host and key is running, it waits.
+  The run (`safe_runs`, result `running`) goes on a thread of its own (`hk-autofix`) as a confirmed `run_now`; it
+  never waits for triage. Its tool's result (`engine.fix_result`) decides the first step: `failed` pushes "auto-fix
+  failed: <label> (<reason>)" at once and pauses; `worked` or `not confirmed` becomes `checking` until the check
+  deadline, the tool's end plus three card runs, clamped to 5–30 minutes. The finding closing by then makes it
+  `worked` (no push); still open then, it is `failed` ("… reported ok, but … is still there"), pushed and paused. An
+  unreachable host is `host down`: no run, no pause, and the next sighting tries again. A restart turns a `running`
+  run into `checking` with a fresh 30-minute deadline (`judged by the finding after a restart`), so the finding
+  decides it.
+- **The held push.** A `running` or `checking` run holds its host and key until its deadline (`Store.safe_hold`; a
+  `running` run's deadline is its start plus the tool's timeout plus 30 minutes). An undecided `rule` case for them,
+  on any card, waits: `CaseBook.tick` skips it, and a triage verdict is stored but decides nothing. When the fix
+  works, the finding closes and the case with it, with no push and no "Resolved". On a failure,
+  `CaseBook.autofix_alert` puts the failure in the finding's own undecided `rule` case (or another card's for the same
+  host and key) as `cases.autofix`, the first line of its push body, and its deadline moves to now, so the next tick
+  pushes it once. A `warn`, which has no case, gets a case of kind `autofix` (source `safe`, ident
+  `safe:<entry>:<finding>`, pushed as `fail` after the wait, closed with its finding). A tap on the problem's fix
+  button meanwhile is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads
+  `autofix_running`.
+- **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
+  one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
+  once there for the page, `hk` and hwstat.
 
 **Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text
@@ -232,8 +265,8 @@ names its address.
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
 `Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that changes
 something must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
-callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once, and an offer's
-`/api/safe/<code>` approves exactly one offer, once.
+callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
+holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own.

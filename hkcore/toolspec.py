@@ -418,6 +418,14 @@ def label(tool):
     return tool.title.replace("{host}", "").strip(" ·:-") or tool.name
 
 
+def card_title(tool, host):
+    """The title of the tool's card for `host`: a per-host card puts the host in its `{host}` placeholder, or after a
+    " · " when it has none."""
+    if tool.card != "per-host":
+        return tool.title
+    return tool.title.replace("{host}", host) if "{host}" in tool.title else "%s · %s" % (tool.title, host)
+
+
 LABEL_VALUE_MAX = 80
 _LABEL_PART = re.compile(r"\{\{|\}\}|\{(\w+)\}")
 
