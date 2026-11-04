@@ -1076,3 +1076,80 @@ def test_rule_case_marked_by_a_failed_autofix_still_pushes_when_its_finding_drop
     ticks(engine, WAIT_S)
     [(i, push)] = fail_pushes(engine)
     assert engine.notifier.extras[i]["case_id"] == cid and engine.store.case(cid)["decided"] == "push"
+
+
+# -- fix round 2 (Task 4 re-review) -------------------------------------------------------------------------
+
+def test_verdict_landing_just_after_the_check_deadline_judges_the_auto_fix_first(engine):
+    """The triage thread's verdict arrives 0.2 s after the check deadline, before either loop judged the run."""
+    from hkcore.triage import Verdict
+    add_entry(engine)
+    sight(engine)
+    settled(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "checking"
+    sight(engine, times=2)    # still there
+    cid = rule_case(engine)["id"]
+    engine.store.update_case(cid, triage="running")    # its triage is late
+    engine.instances = lambda: []
+    engine.clock.t = run["deadline"] + 0.2
+    engine.cases.verdict(cid, Verdict(["app is stuck"]), None, engine.clock.t)
+    engine.tick(engine.clock.t + 0.5)
+    engine.clock.t += WAIT_S + 1
+    engine.tick(engine.clock.t)
+    engine.cases.tick(engine.clock.t)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0].startswith("auto-fix failed: Restart app.service reported ok")
+
+
+def test_came_back_inside_the_worked_grace_pushes_once(engine):
+    """Two cards show it; the fix works (grace = the updates card's window); the problem comes back on the host
+    card inside the grace: one push, with the came-back text, and no second run."""
+    add_entry(engine)
+    sight(engine, APP, times=1)
+    sight(engine, OTHER, tool="updates", times=1)
+    sight(engine, APP, times=1)
+    sight(engine, OTHER, tool="updates", times=1)
+    settled(engine)
+    gone(engine)    # worked; the grace runs from now
+    gone(engine, tool="updates")
+    [run] = runs(engine)
+    assert run["result"] == "worked" and run["deadline"] > engine.clock.t + 600
+    ticks(engine, 600)
+    sight(engine, APP, times=2)    # back, 10 min after the fix, inside the grace
+    ticks(engine, WAIT_S + 1)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+                                       "Auto-fix paused.")
+    ticks(engine, run["deadline"] - engine.clock.t + 1)
+    sight(engine, APP, times=1)
+    ticks(engine, WAIT_S + 1)
+    assert len(fail_pushes(engine)) == 1 and len(restarts(engine)) == 1
+
+
+def test_marked_case_dropped_to_warn_closes_after_its_push_so_a_later_fail_pushes(engine):
+    add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine)
+    settled(engine)
+    cid = rule_case(engine)["id"]
+    sight(engine, WARN, times=1)    # drops to warn before the cases loop ticks
+    ticks(engine, WAIT_S)
+    assert len(fail_pushes(engine)) == 1 and engine.store.case(cid)["closed"] is not None
+    sight(engine, APP, times=3)    # fail again, long after
+    ticks(engine, WAIT_S)
+    ticks(engine, WAIT_S)
+    assert len(fail_pushes(engine)) == 2
+
+
+def test_push_for_a_failure_whose_problem_already_cleared_carries_no_fix_button(engine):
+    add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine)
+    settled(engine)
+    cid = rule_case(engine)["id"]
+    gone(engine)
+    ticks(engine, WAIT_S)
+    [(i, push)] = fail_pushes(engine)
+    assert not engine.notifier.extras[i].get("actions")
+    assert engine.store.case_fix_code(cid, engine.clock.t) is None

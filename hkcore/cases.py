@@ -515,7 +515,7 @@ class CaseBook:
             lines.append((event or {}).get("body") or "")
         kind = PUSH_KIND.get(case["kind"], case["kind"])
         page = self.config.page_url
-        fix = self._ensure_fix(case, verdict, now)
+        fix = None if self._spent(case) else self._ensure_fix(case, verdict, now)    # no button that dies at once
         actions = None
         if fix is not None and page:
             if getattr(self.config, "fix_buttons", "http") == "view":
@@ -665,10 +665,21 @@ class CaseBook:
             self._close(case, KEPT_QUIET, now)
         elif case["kind"] == "security" and self._gone(case) is not None:
             self._close(case, "pushed; the item was gone again", now)
-        elif case["kind"] == "autofix" or (case["kind"] == "rule" and case.get("autofix")):
+        elif self._spent(case):
+            self._close(case, "pushed; the problem cleared", now)
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
-            if f is None or f["closed"] is not None:
-                self._close(case, "pushed; the problem cleared", now)
+            if f is not None and f["closed"] is None and f["case_id"] == case["id"]:
+                self.store.set_finding_case(f["id"], None)    # a later fail opens a case of its own and pushes
+
+    def _spent(self, case):
+        """The case is an auto-fix failure's push whose problem is already gone (its finding closed, or a rule
+        case's no longer `fail`): _settle closes it right after the push, so it carries no fix button."""
+        if not (case["kind"] == "autofix" or (case["kind"] == "rule" and case.get("autofix"))):
+            return False
+        f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+        if f is None or f["closed"] is not None:
+            return True
+        return case["kind"] == "rule" and f["level"] != "fail"
 
     def _no_verdict_reason(self, case):
         triage = case["triage"]
@@ -685,15 +696,20 @@ class CaseBook:
                      if ln["kind"] == "triage" and ln["text"].startswith("triage failed: ")), "")
         return MODEL + " " + (last[len("triage failed: "):] if last else "unreachable")
 
+    def _judge_auto_fixes(self, now):
+        """An auto-fix past its check deadline is judged before any held case is decided: the case then pushes with
+        its failure, or closes, and never pushes twice. Called under the lock, by tick and verdict."""
+        if self.safe is not None:
+            try:
+                self.safe.tick(now)
+            except Exception as e:
+                self._log("judging auto-fixes", e)
+
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
         already, or a security case whose item is gone again (its push could not be queued then), is due at once."""
         with self._locked():
-            if self.safe is not None:    # an auto-fix past its check deadline is judged first: the held case then
-                try:                     # pushes with its failure, or closes, and never pushes twice
-                    self.safe.tick(now)
-                except Exception as e:
-                    self._log("judging auto-fixes", e)
+            self._judge_auto_fixes(now)
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
                 if case["decided"] is not None or _waits_for_triage(case) or self.held(case, now):
                     continue
@@ -713,6 +729,7 @@ class CaseBook:
             case = self.store.case(case_id)
             if case is None:
                 return
+            self._judge_auto_fixes(now)
             v = _as_dict(verdict)
             self.store.update_case(case_id, triage="done", verdict=json.dumps(v) if v else case["verdict"])
             if v:

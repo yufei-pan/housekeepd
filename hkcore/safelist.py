@@ -334,8 +334,8 @@ class SafeList:
         if row is None:
             return None
         key = row["ident"]
-        if self.store.safe_hold(host.name, key, now) is not None:    # a fix for it runs, is checked or just worked
-            return None
+        if self.store.safe_busy(host.name, key, now) is not None:    # a fix for it runs or is being checked
+            return None    # (a worked one only holds the cases: a problem that comes back meanwhile is judged below)
         entries = [e for e in self.store.entries()
                    if (e["host"], e["tool"], e["key"]) == (host.name, tool.name, key) and e["state"] == "active"]
         with self._lock():
@@ -453,6 +453,9 @@ class SafeList:
         """One push and one case for the entry's failure (CaseBook.autofix_alert), the run's result, and the pause.
         `run` is the run row it judges; without one (came back, could not run) a row is added, started now."""
         text = why + PAUSED
+        for held in self.store.safe_runs(host=entry["host"], key=entry["key"]):    # the alert is the verdict now: a
+            if held["result"] == "worked" and (held["deadline"] or 0) > now:       # worked run's grace ends, so the
+                self.store.update_safe_run(held["id"], deadline=now)               # marked case pushes at once
         cid = self.cases.autofix_alert(finding, text, now, card=self._card(entry), actions=actions,
                                        entry_id=entry["id"], output=output)
         if run is None:
