@@ -1,10 +1,14 @@
-# /etc/hk-watchdog.conf
+# hk-watchdog reads two files, the later one winning key by key:
+#   /etc/hk-watchdog.site.conf   the watched host's name and addresses (tracked with the site layer)
+#   /etc/hk-watchdog.conf        hand-kept: the ntfy topic, and any local override
+# Every key is shown here. The first four are required: without them the unit fails (exit 2) and names the key.
 [watchdog]
-health_url = https://hub.example.ts.net:8443/api/health
-hub = 100.64.0.12:22          ; hub's tailnet address, to tell "hub down" from "housekeepd down"
-home = router.example.net:443          ; router's public address (frps), to tell "home offline"
-ntfy_url =                       ; firewatcher's topic; empty = log only
-page_url = https://hub.example.ts.net:8443/
+health_url = https://hub.example.ts.net:8443/api/health   ; housekeepd's health page
+host = 100.64.0.1:22             ; the watched host's address:port, to tell "host down" from "housekeepd down"
+internet = router.example.net:443   ; an address:port that answers only while the watched host's internet works
+name = hub                       ; the watched host's name, in every push title
+ntfy_url =                       ; the ntfy topic URL (keep it in /etc/hk-watchdog.conf); empty = log only
+page_url = https://hub.example.ts.net:8443/   ; opened when the push is tapped; empty = none
 state = /var/lib/hk-watchdog/state.json
 fail_after = 3                   ; consecutive failed checks (one a minute) before the push
 timeout = 10

@@ -43,6 +43,7 @@ def test_manifest_lists_every_housekeepd_entry_point():
         "/usr/local/lib/housekeepd/bin/housekeepd": ("hub", "0755", "housekeepd/bin/housekeepd", "housekeepd.service"),
         "/usr/local/bin/hk": ("hub", "0755", "housekeepd/bin/hk", "-"),
         "/etc/systemd/system/housekeepd.service": ("hub", "0644", "housekeepd/systemd/housekeepd.service", "housekeepd.service"),
+        "/etc/hk-watchdog.site.conf": ("vps", "0644", "housekeepd-site/watchdog/hk-watchdog.site.conf", "-"),
         "/usr/local/sbin/hk-watchdog": ("vps", "0755", "housekeepd/watchdog/hk-watchdog", "-"),
         "/etc/systemd/system/hk-watchdog.service": ("vps", "0644", "housekeepd/watchdog/hk-watchdog.service", "-"),
         "/etc/systemd/system/hk-watchdog.timer": ("vps", "0644", "housekeepd/watchdog/hk-watchdog.timer", "hk-watchdog.timer"),
@@ -57,6 +58,9 @@ def test_manifest_lists_every_housekeepd_entry_point():
         assert len(r) == 5, r
         path = source(r[2])
         assert path.is_dir() if r[1] in ("dir", "commit") else path.is_file(), r
+    # the watchdog's site conf lands before the binary that needs its required keys
+    dests = [r[3] for r in manifest_rows()]
+    assert dests.index("/etc/hk-watchdog.site.conf") < dests.index("/usr/local/sbin/hk-watchdog")
     keys = [(r[0], r[3]) for r in manifest_rows()]
     assert len(keys) == len(set(keys))
     # the swap (2026-11-01): `hwstat` is hk's terminal view, and the old helper is gone

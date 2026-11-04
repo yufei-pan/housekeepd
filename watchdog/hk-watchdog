@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
-"""hk-watchdog: runs on vps, once a minute (hk-watchdog.timer). Checks that housekeepd on hub answers and
+"""hk-watchdog: runs on another host, once a minute (hk-watchdog.timer). Checks that housekeepd answers and
 pushes to the phone through ntfy when it stops answering, and again when it is back. Python 3.9, stdlib only.
-Always exits 0 (the timer keeps going)."""
+
+Settings come from two conf files, read in order with the later one winning key by key: the site conf (the
+watched host's name and addresses, tracked with the site layer) and the hand-kept /etc/hk-watchdog.conf (the
+ntfy topic). A missing file is skipped. A missing required key, or a file that cannot be read or parsed, exits 2
+so the unit fails where it can be seen; anything else exits 0 (the timer keeps going)."""
 import argparse
 import base64
 import configparser
@@ -15,12 +19,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+CONFIGS = ("/etc/hk-watchdog.site.conf", "/etc/hk-watchdog.conf")
+REQUIRED = ("health_url", "host", "internet", "name")
+ALIASES = {"internet": "home"}    # key: its old name, still read
 DEFAULTS = {
-    "health_url": "https://hub.example.ts.net:8443/api/health",
-    "hub": "100.64.0.12:22",
-    "home": "router.example.net:443",
     "ntfy_url": "",
-    "page_url": "https://hub.example.ts.net:8443/",
+    "page_url": "",
     "state": "/var/lib/hk-watchdog/state.json",
     "fail_after": "3",
     "timeout": "10",
@@ -28,24 +32,51 @@ DEFAULTS = {
 FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
 
 
+class ConfigError(Exception):
+    pass
+
+
 def log(text):
     sys.stderr.write("hk-watchdog: %s\n" % text)
     sys.stderr.flush()
 
 
-def load_config(path):
+def _read_one(path):
+    """The [watchdog] keys of one conf file (any case of the section name), or None when the file is absent."""
     parser = configparser.ConfigParser(inline_comment_prefixes=(";", "#"), interpolation=None)
     try:
         with open(path) as f:
             parser.read_file(f)
-    except (OSError, configparser.Error) as e:
-        log("config %s not used (%s); using defaults" % (path, e))
-    cfg = dict(DEFAULTS)
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, configparser.Error) as e:
+        raise ConfigError("cannot use %s: %s" % (path, " ".join(str(e).split())))
+    values = {}
     for section in parser.sections():
         if section.strip().lower() == "watchdog":
-            for key in DEFAULTS:
+            for key in REQUIRED + tuple(DEFAULTS):
                 if parser.has_option(section, key):
-                    cfg[key] = parser.get(section, key).strip()
+                    values[key] = parser.get(section, key).strip()
+                elif key in ALIASES and parser.has_option(section, ALIASES[key]):
+                    values[key] = parser.get(section, ALIASES[key]).strip()
+    return values
+
+
+def load_config(paths):
+    """Merge the conf files in `paths`, later files winning key by key. Raises ConfigError naming what is wrong."""
+    cfg, used = dict(DEFAULTS), []
+    for path in paths:
+        try:
+            values = _read_one(path)
+        except ConfigError as e:
+            raise ConfigError("%s (files read: %s)" % (e, ", ".join(used) or "none"))
+        if values is not None:
+            used.append(str(path))
+            cfg.update(values)
+    missing = [k for k in REQUIRED if not cfg.get(k)]
+    if missing:
+        raise ConfigError("missing required key%s %s in [watchdog] (files read: %s)"
+                          % ("s" if len(missing) > 1 else "", ", ".join(missing), ", ".join(used) or "none"))
     for key in ("fail_after", "timeout"):
         try:
             cfg[key] = max(1, int(float(cfg[key])))
@@ -146,23 +177,24 @@ def ntfy_address(url):
         return None
 
 
-def vps_is_offline(cfg, home_ok):
-    """True when vps itself has no network: it reaches neither home nor ntfy's host (home alone when there is
-    no ntfy_url)."""
-    if home_ok:
+def offline_here(cfg, internet_ok):
+    """True when this host itself has no network: it reaches neither the internet check nor ntfy's host (the
+    internet check alone when there is no ntfy_url)."""
+    if internet_ok:
         return False
     address = ntfy_address(cfg["ntfy_url"]) if cfg["ntfy_url"] else None
     return address is None or not tcp_ok(address, cfg["timeout"])
 
 
-def reason(cfg, kind, home_ok):
+def reason(cfg, kind, internet_ok):
+    name = cfg["name"]
     if kind == "stuck":
-        return "housekeepd is stuck (its checks stopped; hub is up)"
-    if not home_ok:
-        return "home is offline (router's public address does not answer)"
-    if not tcp_ok(cfg["hub"], cfg["timeout"]):
-        return "hub is down or vps cannot reach it over the tailnet (no answer at %s)" % cfg["hub"]
-    return "housekeepd is not answering (hub is up)"
+        return "housekeepd is stuck (its checks stopped; %s is up)" % name
+    if not internet_ok:
+        return "%s's network is offline (%s does not answer)" % (name, cfg["internet"])
+    if not tcp_ok(cfg["host"], cfg["timeout"]):
+        return "%s is down or the watchdog cannot reach it (no answer at %s)" % (name, cfg["host"])
+    return "housekeepd is not answering (%s is up)" % name
 
 
 def _header(text):
@@ -219,30 +251,30 @@ def run(cfg, now):
         if state["fails"] or state["down_since"] is not None:
             took = duration(now - state["down_since"]) if state["down_since"] is not None else duration(0)
             if state["pushed"] and state["pending"] is None:
-                state["pending"] = {"title": "hub: housekeepd is back (down %s)" % took,
+                state["pending"] = {"title": "%s: housekeepd is back (down %s)" % (cfg["name"], took),
                                     "body": "housekeepd answers again after %s." % took, "priority": 3}
             log("housekeepd is back (down %s)" % took)
             state.update(fails=0, down_since=None, pushed=False)
             if state["pending"] and state["pending"]["priority"] != 3:
                 state["pending"] = None    # the down push never got out; nobody needs to hear both
     else:
-        home_ok = tcp_ok(cfg["home"], cfg["timeout"])
-        if vps_is_offline(cfg, home_ok):
-            log("vps itself is offline; not counted")
+        internet_ok = tcp_ok(cfg["internet"], cfg["timeout"])
+        if offline_here(cfg, internet_ok):
+            log("this host is offline; not counted")
         else:
             if state["fails"] == 0:
                 state["down_since"] = now
                 log("housekeepd does not answer")
             state["fails"] += 1
             if state["fails"] >= cfg["fail_after"] and not state["pushed"]:
-                why = reason(cfg, kind, home_ok)
+                why = reason(cfg, kind, internet_ok)
                 state["pushed"] = True
                 if state["pending"] and state["pending"]["priority"] == 3:
                     # a back push is still waiting: the last message the phone got says "down" already
                     state["pending"] = None
                     log("down again before the back push got out: " + why)
                 else:
-                    state["pending"] = {"title": "hub: " + why, "priority": 5,
+                    state["pending"] = {"title": "%s: %s" % (cfg["name"], why), "priority": 5,
                                         "body": "%s. %d checks in a row failed (one a minute)."
                                                 % (why, state["fails"])}
                     log("down: " + why + ("" if cfg["ntfy_url"] else " (ntfy_url empty: not pushed)"))
@@ -252,11 +284,17 @@ def run(cfg, now):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Watch housekeepd on hub and push through ntfy when it is down.")
-    ap.add_argument("--config", default="/etc/hk-watchdog.conf")
+    ap = argparse.ArgumentParser(description="Check that housekeepd answers and push through ntfy when it does not.")
+    ap.add_argument("--config", action="append", metavar="PATH",
+                    help="a conf file; may repeat, later files win key by key (default: %s)" % ", ".join(CONFIGS))
     args = ap.parse_args(argv)
     try:
-        run(load_config(args.config), time.time())
+        cfg = load_config(args.config or CONFIGS)
+    except ConfigError as e:
+        log(str(e))
+        return 2
+    try:
+        run(cfg, time.time())
     except Exception as e:    # fail working: the next tick tries again
         log("run failed: %r" % (e,))
     return 0

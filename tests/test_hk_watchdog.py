@@ -12,10 +12,12 @@ import pytest
 from hk_testlib import HK, FakeNtfy, py39
 
 SCRIPT = HK / "watchdog" / "hk-watchdog"
-HOME_OFFLINE = "hub: home is offline (router's public address does not answer)"
-HUB_DOWN = "hub: hub is down or vps cannot reach it over the tailnet (no answer at %s)"
+EXAMPLE = HK / "watchdog" / "hk-watchdog.conf.example"
+OFFLINE = "hub: hub's network is offline (%s does not answer)"
+HOST_DOWN = "hub: hub is down or the watchdog cannot reach it (no answer at %s)"
 STUCK = "hub: housekeepd is stuck (its checks stopped; hub is up)"
 HK_DOWN = "hub: housekeepd is not answering (hub is up)"
+FRESH = {"fails": 0, "down_since": None, "pushed": False, "pending": None}
 
 
 class Health(ThreadingHTTPServer):
@@ -64,31 +66,39 @@ def address(s):
 
 
 class Env:
+    """A site conf (the tracked values) and an /etc conf (the topic and the local settings), as on the watcher."""
+
     def __init__(self, tmp_path):
         self.py = py39()
         if self.py is None:
             pytest.skip("no Python 3.9 (uv python find 3.9)")
         self.health = Health()
         self.ntfy = FakeNtfy().start()
-        self.home = listener()
-        self.hub = listener()
+        self.internet = listener()
+        self.host = listener()
         self.state = tmp_path / "state" / "state.json"
+        self.site = tmp_path / "hk-watchdog.site.conf"
         self.conf = tmp_path / "hk-watchdog.conf"
         self.stderr = ""
         self.write_conf()
 
-    def write_conf(self, ntfy_url=None, **extra):
-        values = {"health_url": self.health.url, "hub": address(self.hub), "home": address(self.home),
-                  "ntfy_url": self.ntfy.url if ntfy_url is None else ntfy_url,
-                  "page_url": "https://hub.example/", "state": str(self.state), "fail_after": "3",
-                  "timeout": "2"}
-        values.update(extra)
-        self.conf.write_text("[watchdog]\n" + "".join("%s = %s\n" % kv for kv in values.items()))
+    def write_conf(self, ntfy_url=None, site=None, **etc):
+        """Site keys go in `site` (None drops a key); every other keyword goes in the /etc conf."""
+        site_values = {"health_url": self.health.url, "host": address(self.host),
+                       "internet": address(self.internet), "name": "hub", "page_url": "https://hub.example/"}
+        site_values.update(site or {})
+        etc_values = {"ntfy_url": self.ntfy.url if ntfy_url is None else ntfy_url, "state": str(self.state),
+                      "fail_after": "3", "timeout": "2"}
+        etc_values.update(etc)
+        for path, values in ((self.site, site_values), (self.conf, etc_values)):
+            path.write_text("[watchdog]\n" + "".join("%s = %s\n" % kv for kv in values.items() if kv[1] is not None))
 
-    def run(self):
-        r = subprocess.run([self.py, str(SCRIPT), "--config", str(self.conf)], capture_output=True, text=True,
-                           timeout=60)
-        assert r.returncode == 0, r.stderr
+    def argv(self):
+        return ["--config", str(self.site), "--config", str(self.conf)]
+
+    def run(self, code=0):
+        r = subprocess.run([self.py, str(SCRIPT)] + self.argv(), capture_output=True, text=True, timeout=60)
+        assert r.returncode == code, r.stderr
         self.stderr += r.stderr
         return r
 
@@ -106,8 +116,8 @@ class Env:
         self.health.shutdown()
         self.health.server_close()
         self.ntfy.stop()
-        self.home.close()
-        self.hub.close()
+        self.internet.close()
+        self.host.close()
 
 
 @pytest.fixture
@@ -120,7 +130,7 @@ def env(tmp_path):
 def test_up_does_nothing(env):
     env.run_n(3)
     assert env.ntfy.posts == []
-    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    assert env.saved() == FRESH
 
 
 def test_push_once_after_three_failures_with_reason(env):
@@ -156,17 +166,18 @@ def test_ok_false_with_200_is_stuck_too(env):
     assert env.titles() == [STUCK]
 
 
-def test_hub_down_and_home_offline_reasons(env):
+def test_network_offline_and_host_down_wording(env):
     env.health.mode = "broken"
     gone = closed_address()
-    env.write_conf(hub=gone)
+    env.write_conf(site={"host": gone})
     env.run_n(3)
-    assert env.titles() == [HUB_DOWN % gone]
+    assert env.titles() == [HOST_DOWN % gone]
     env.ntfy.posts.clear()
     env.state.unlink()
-    env.write_conf(hub=closed_address(), home=closed_address())    # home wins when both are unreachable
+    offline = closed_address()
+    env.write_conf(site={"host": closed_address(), "internet": offline})    # the network wins when both fail
     env.run_n(3)
-    assert env.titles() == [HOME_OFFLINE]
+    assert env.titles() == [OFFLINE % offline]
 
 
 def test_back_push_after_a_down_push(env):
@@ -181,7 +192,7 @@ def test_back_push_after_a_down_push(env):
     path, headers, body = env.ntfy.posts[1]
     assert headers["Priority"] == "3"
     assert headers["Click"] == "https://hub.example/"
-    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    assert env.saved() == FRESH
     env.run()
     assert len(env.ntfy.posts) == 2
 
@@ -206,7 +217,7 @@ def test_no_back_push_when_never_pushed(env):
     env.health.mode = "ok"
     env.run()
     assert env.ntfy.posts == []
-    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    assert env.saved() == FRESH
 
 
 def test_down_push_that_never_got_out_is_dropped_on_recovery(env):
@@ -216,7 +227,7 @@ def test_down_push_that_never_got_out_is_dropped_on_recovery(env):
     env.health.mode = "ok"
     env.ntfy.statuses = [500]
     env.run()    # retry of the down push fails again, then it is back: nobody heard of the outage
-    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    assert env.saved() == FRESH
 
 
 def test_empty_ntfy_url_logs_only(env):
@@ -246,49 +257,44 @@ def load_module():
     return module
 
 
-def test_missing_config_gives_the_defaults(tmp_path, capsys):
-    # in-process on purpose: running the script on defaults would touch the real state path and live hosts
-    cfg = load_module().load_config(str(tmp_path / "nope.conf"))
-    assert cfg["state"] == "/var/lib/hk-watchdog/state.json" and cfg["fail_after"] == 3
-    assert "using defaults" in capsys.readouterr().err
-
-
 def test_config_tolerance(tmp_path, capsys):
     conf = tmp_path / "c.conf"
-    conf.write_text("[Watchdog]\nntfy_url = https://ntfy.example/topic   # firewatcher's topic\nhub = 203.0.113.4:22 ; tailnet\n"
+    conf.write_text("[Watchdog]\nntfy_url = https://ntfy.example/topic   # the topic\nHOST = 192.0.2.4:22 ; tailnet\n"
+                    "health_url = http://x/\ninternet = 198.51.100.1:443\nname = hub\n"
                     "fail_after = inf\ntimeout = nan\n")
-    cfg = load_module().load_config(str(conf))
-    assert cfg["ntfy_url"] == "https://ntfy.example/topic" and cfg["hub"] == "203.0.113.4:22"
+    cfg = load_module().load_config([str(conf)])
+    assert cfg["ntfy_url"] == "https://ntfy.example/topic" and cfg["host"] == "192.0.2.4:22"
     assert cfg["fail_after"] == 3 and cfg["timeout"] == 10
     assert capsys.readouterr().err.count("is not a number") == 2
 
 
-def test_vps_offline_is_not_counted_and_never_pushes(env):
+def test_this_host_offline_is_not_counted_and_never_pushes(env):
     dead = closed_address()
     env.health.mode = "broken"
-    env.write_conf(home=dead, ntfy_url="http://%s/t" % closed_address())
+    env.write_conf(site={"internet": dead}, ntfy_url="http://%s/t" % closed_address())
     env.run_n(5)
-    assert env.stderr.count("vps itself is offline; not counted") == 5
-    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    assert env.stderr.count("this host is offline; not counted") == 5
+    assert env.saved() == FRESH
     env.health.mode = "ok"
     env.write_conf()
     env.run()
     assert env.ntfy.posts == []
-    assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+    assert env.saved() == FRESH
 
 
-def test_home_offline_while_ntfy_answers_is_pushed(env):
+def test_network_offline_while_ntfy_answers_is_pushed(env):
     env.health.mode = "broken"
-    env.write_conf(home=closed_address())
+    gone = closed_address()
+    env.write_conf(site={"internet": gone})
     env.run_n(3)
-    assert env.titles() == [HOME_OFFLINE]
+    assert env.titles() == [OFFLINE % gone]
 
 
-def test_vps_offline_with_no_ntfy_url_uses_home_alone(env):
+def test_this_host_offline_with_no_ntfy_url_uses_internet_alone(env):
     env.health.mode = "broken"
-    env.write_conf(home=closed_address(), ntfy_url="")
+    env.write_conf(site={"internet": closed_address()}, ntfy_url="")
     env.run_n(4)
-    assert env.stderr.count("vps itself is offline") == 4
+    assert env.stderr.count("this host is offline") == 4
     assert env.saved()["fails"] == 0
 
 
@@ -320,7 +326,7 @@ def test_state_shape_is_checked_whole(env):
         before = env.stderr
         env.run()
         assert env.stderr[len(before):].count("starting fresh") == 1, bad
-        assert env.saved() == {"fails": 0, "down_since": None, "pushed": False, "pending": None}
+        assert env.saved() == FRESH
 
 
 def test_push_failure_logging_and_tries(env):
@@ -352,6 +358,7 @@ def test_units_parse(tmp_path):
         return {s: dict(p[s]) for s in p.sections()}
 
     s = keys(service)
+    assert s["Unit"]["Description"] == "Check that housekeepd answers and push through ntfy when it does not"
     assert s["Service"]["Type"] == "oneshot"
     assert s["Service"]["ExecStart"] == "/usr/local/sbin/hk-watchdog"
     assert s["Service"]["StateDirectory"] == "hk-watchdog"
@@ -366,8 +373,112 @@ def test_units_parse(tmp_path):
         assert not problems, problems
 
 
-def test_example_config_parses_to_the_defaults():
+def test_example_config_has_every_key():
     module = load_module()
-    cfg = module.load_config(str(HK / "watchdog" / "hk-watchdog.conf.example"))
-    assert cfg == {**module.DEFAULTS, "fail_after": 3, "timeout": 10}
-    assert cfg["ntfy_url"] == "" and cfg["hub"] == "100.64.0.12:22"
+    cfg = module.load_config([str(EXAMPLE)])
+    assert set(cfg) == set(module.REQUIRED) | set(module.DEFAULTS)
+    assert all(cfg[k] for k in module.REQUIRED)
+    assert cfg["ntfy_url"] == "" and cfg["fail_after"] == 3 and cfg["timeout"] == 10
+    assert cfg["state"] == module.DEFAULTS["state"]
+    assert cfg["host"] == "100.64.0.1:22" and cfg["internet"] == "router.example.net:443" and cfg["name"] == "hub"
+    assert cfg["health_url"] == "https://hub.example.ts.net:8443/api/health"
+
+
+def test_no_site_defaults_in_the_code():
+    module = load_module()
+    assert set(module.DEFAULTS) == {"ntfy_url", "page_url", "state", "fail_after", "timeout"}
+    assert module.DEFAULTS["ntfy_url"] == "" and module.DEFAULTS["page_url"] == ""
+    assert module.REQUIRED == ("health_url", "host", "internet", "name")
+    assert module.ALIASES == {"internet": "home"}
+    assert module.CONFIGS == ("/etc/hk-watchdog.site.conf", "/etc/hk-watchdog.conf")
+
+
+def test_two_conf_files_later_wins(env):
+    env.write_conf(page_url="https://later.example/")    # the /etc conf also sets page_url
+    cfg = load_module().load_config([str(env.site), str(env.conf)])
+    assert cfg["page_url"] == "https://later.example/" and cfg["ntfy_url"] == env.ntfy.url
+    assert cfg["name"] == "hub" and cfg["host"] == address(env.host)
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert env.titles() == [HK_DOWN] and env.ntfy.posts[0][1]["Click"] == "https://later.example/"
+
+
+def test_a_missing_conf_file_is_skipped(env, tmp_path):
+    cfg = load_module().load_config([str(tmp_path / "nope.conf"), str(env.site), str(env.conf)])
+    assert cfg["name"] == "hub"
+
+
+def test_home_is_read_as_internet(env):
+    gone = closed_address()
+    env.write_conf(site={"internet": None, "home": gone})
+    module = load_module()
+    assert module.load_config([str(env.site), str(env.conf)])["internet"] == gone
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert env.titles() == [OFFLINE % gone]
+    # internet wins over home in the same file; a later file's home wins over an earlier file's internet
+    env.write_conf(site={"home": closed_address()})
+    assert module.load_config([str(env.site), str(env.conf)])["internet"] == address(env.internet)
+    env.write_conf(home=gone)
+    assert module.load_config([str(env.site), str(env.conf)])["internet"] == gone
+
+
+@pytest.mark.parametrize("key", ["health_url", "host", "internet", "name"])
+def test_missing_required_key_is_a_start_error_naming_it(env, capsys, key):
+    env.write_conf(site={key: None})
+    assert load_module().main(env.argv()) == 2
+    err = capsys.readouterr().err
+    assert key in err and str(env.site) in err and str(env.conf) in err    # it names the files it read
+    assert not env.state.exists() and env.ntfy.posts == []
+
+
+def test_empty_required_key_is_a_start_error(env, capsys):
+    env.write_conf(site={"name": ""})
+    assert load_module().main(env.argv()) == 2
+    assert "name" in capsys.readouterr().err
+
+
+def test_missing_required_key_fails_the_unit(env):
+    env.write_conf(site={"host": None})
+    r = env.run(code=2)
+    assert "host" in r.stderr
+    assert not env.state.exists() and env.ntfy.posts == []
+
+
+def test_no_conf_files_at_all_is_a_start_error(tmp_path, capsys):
+    module = load_module()
+    assert module.main(["--config", str(tmp_path / "a.conf"), "--config", str(tmp_path / "b.conf")]) == 2
+    err = capsys.readouterr().err
+    assert all(k in err for k in module.REQUIRED) and "files read: none" in err
+
+
+def test_unreadable_or_bad_conf_is_a_start_error_naming_the_file(env, capsys):
+    module = load_module()
+    env.conf.unlink()
+    env.conf.mkdir()    # unreadable: a directory where the file should be (tests run as root, so no chmod 000)
+    assert module.main(env.argv()) == 2
+    assert str(env.conf) in capsys.readouterr().err
+    env.conf.rmdir()
+    for bad in ("ntfy_url = no section header\n", "[watchdog]\nthis line has no equals sign\n"):
+        env.conf.write_text(bad)
+        assert module.main(env.argv()) == 2
+        assert str(env.conf) in capsys.readouterr().err
+    assert not env.state.exists() and env.ntfy.posts == []
+    with pytest.raises(module.ConfigError):
+        module.load_config([str(env.site), str(env.conf)])
+
+
+def test_titles_use_the_configured_name(env):
+    env.health.mode = "broken"
+    env.run_n(3)
+    state = env.saved()
+    state["down_since"] = time.time() - 180
+    env.state.write_text(json.dumps(state))
+    env.health.mode = "ok"
+    env.run()
+    assert env.titles() == ["hub: housekeepd is not answering (hub is up)", "hub: housekeepd is back (down 3 min)"]
+    env.ntfy.posts.clear()
+    env.write_conf(site={"name": "web1"})
+    env.health.mode = "stuck"
+    env.run_n(3)
+    assert env.titles() == ["web1: housekeepd is stuck (its checks stopped; web1 is up)"]
