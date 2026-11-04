@@ -68,6 +68,7 @@ class FakeRunner:
     def __call__(self, tool, host, args, detail, *, lib_dirs, out_dir, env, on_output=None):
         with self._lock:
             self.calls.append((tool.name, host.name, dict(args), detail, out_dir))
+            self.lib_dirs = lib_dirs
             self.envs.append((host.name, dict(env)))
         if out_dir is not None:
             assert out_dir.is_dir()
@@ -484,6 +485,18 @@ def unreachable_minutes(engine, host, minutes, check=None):
         engine.cases.tick(engine.clock.t)    # the daemon ticks the cases every 5 s
         if check:
             check(minute + 1)
+
+
+def test_engine_pins_the_lib_folders_that_exist_at_start(tmp_path):
+    pub, site = tmp_path / "pub", tmp_path / "site"
+    (pub / "_lib").mkdir(parents=True)
+    site.mkdir()    # a site folder without _lib
+    e = make_engine(tmp_path)
+    config = dataclasses.replace(e.config, tools_dirs=(pub, site))
+    e = Engine(e.store, config, HOSTS, e.tools, runner=FakeRunner(e.clock), notifier=FakeNotifier(), clock=e.clock)
+    (site / "_lib").mkdir()    # one that appears later is not walked; one pinned and gone fails the run (runner)
+    assert e.run_now("power", None, {}, False, None).ok
+    assert e.lib_dirs == e.runner.lib_dirs == (pub / "_lib",)
 
 
 def test_unreachable_text_names_the_local_host_or_housekeepd(tmp_path):

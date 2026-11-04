@@ -228,17 +228,14 @@ def _walk(folder, rel, out):
             out[rel + e.name] = Path(e.path)
 
 
-def overlay_files(folders: Sequence[Path], *, missing_ok=True) -> dict[str, Path]:
+def overlay_files(folders: Sequence[Path]) -> dict[str, Path]:
     """posix relative path -> the winning file: the one in the last folder that holds it. `__pycache__` and
-    names starting with "." are left out at every level. A folder that does not exist is skipped (a tool or a
-    `_lib` a layer does not have), unless missing_ok is false; any other error reading a folder raises."""
+    names starting with "." are left out at every level. Every folder must be there: callers pass only the
+    folders that exist (a tool's layers, the `_lib` folders pinned at start), so one that has gone away since,
+    such as a site folder mid-install, raises naming it instead of being skipped."""
     out = {}
     for folder in folders:
-        try:
-            _walk(folder, "", out)
-        except FileNotFoundError as e:
-            if not missing_ok or e.filename != os.fspath(folder):
-                raise
+        _walk(folder, "", out)
     return dict(sorted(out.items()))
 
 
@@ -256,9 +253,15 @@ def overlay_file(folders: Sequence[Path], rel: str) -> Path | None:
 def tool_files(tool) -> dict[str, Path]:
     """The files a tool ships: its layers overlaid, without the top-level tool.toml (it is merged, not read at run
     time). A layer that was there at load time and is gone now raises."""
-    files = overlay_files(tool.layers or (tool.path,), missing_ok=False)
+    files = overlay_files(tool.layers or (tool.path,))
     files.pop("tool.toml", None)
     return files
+
+
+def present_dirs(folders: Sequence[Path]) -> tuple[Path, ...]:
+    """The folders that exist now, in order: how the `_lib` folders are pinned at start (a tools folder may have
+    none). Runs then walk exactly these, so one that goes away later fails the run, never drops out quietly."""
+    return tuple(Path(f) for f in folders if Path(f).is_dir())
 
 
 def _subfolders(tools_dir):

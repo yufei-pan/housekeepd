@@ -156,6 +156,7 @@ class Engine:
         self._mono = time.monotonic
         self.zone = config.zone
         self.here = next((h.name for h in self.hosts if h.local), None)    # None: no host is local
+        self.lib_dirs = toolspec.present_dirs(config.lib_dirs)    # pinned: a `_lib` gone at run time fails the run
         self.next_due = {}    # (tool, host) -> when it is due; missing means due now
         self._running = set()
         self._rerun = set()    # running instances to start again as soon as they finish
@@ -318,7 +319,7 @@ class Engine:
         try:
             if host.local:    # a remote run's folder is made by its first image (ImageFilter)
                 out_dir.mkdir(parents=True, exist_ok=True)
-            r = self.runner(tool, host, args, detail, lib_dirs=self.config.lib_dirs,
+            r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
                             out_dir=out_dir if host.local else None, env=self._tool_env(host), on_output=sink)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)

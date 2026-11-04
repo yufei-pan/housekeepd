@@ -5,7 +5,7 @@ import pytest
 
 from hk_testlib import make_tool
 from hkcore.toolspec import (ArgError, NO_HOST, inventory, load_tools as _load_tools, overlay_file, overlay_files,
-                             overlay_summary, parse_duration, resolve_args, tool_files)
+                             overlay_summary, parse_duration, present_dirs, resolve_args, tool_files)
 
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
 RUN = "#!/bin/sh\necho hi\n"
@@ -220,7 +220,14 @@ def test_overlay_skips_pycache_and_dot_names(tmp_path):
         (a / rel).write_text("x")
     (a / "link").symlink_to("run")
     assert sorted(overlay_files([a])) == ["link", "run", "sub/ok"]
-    assert overlay_files([tmp_path / "none", a]) == overlay_files([a])
+    with pytest.raises(FileNotFoundError, match=re.escape(str(tmp_path / "none"))):    # strict: never skipped
+        overlay_files([tmp_path / "none", a])
+
+
+def test_present_dirs_pins_the_folders_that_exist(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "f").write_text("x")
+    assert present_dirs([tmp_path / "none", tmp_path / "a", tmp_path / "f"]) == (tmp_path / "a",)
 
 
 def test_tool_without_host_runs_on_the_local_host(tmp_path):

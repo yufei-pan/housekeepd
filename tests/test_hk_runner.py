@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import shutil
 import signal
 import tarfile
@@ -387,11 +388,32 @@ def test_overlaid_tool_runs_the_site_run_with_the_site_lib_file(tmp_path):
 def test_tools_folder_gone_at_run_time_fails_the_run(tmp_path):
     pub, site, t = two_layers(tmp_path)
     (site / "_lib" / "off-limits.txt").unlink()
-    (site / "_lib").rmdir()    # a tools folder without _lib is fine
-    assert run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib")).ok
-    gone = tmp_path / "gone"
-    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", gone / "_lib"))
-    assert not r.ok and r.exit is None and r.reason == "cannot start: %s: No such file or directory" % gone
+    (site / "_lib").rmdir()    # a _lib pinned at start and gone now fails the run
+    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
+    assert not r.ok and r.exit is None and r.reason == "cannot start: %s: No such file or directory" % (site / "_lib")
+    assert run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib",)).ok    # one that was never there is not pinned
+    shutil.rmtree(site)
+    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib",))
+    assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "sec")
+
+
+def test_site_folder_swapped_away_mid_run_fails_the_run(tmp_path, monkeypatch):
+    """An install's swap (mv dest dest.old-install; mv new dest) whose gap opens after the tool's own files were
+    walked and before the _lib walk: the site _lib must not drop out of the tar silently."""
+    pub, site, t = two_layers(tmp_path)
+    real = runner.tool_files
+
+    def swapped(tool):
+        files = real(tool)
+        os.rename(site, tmp_path / "site.old-install")
+        return files
+
+    monkeypatch.setattr(runner, "tool_files", swapped)
+    with pytest.raises(FileNotFoundError, match=re.escape(str(site / "_lib"))):
+        runner._tool_tar(t, (pub / "_lib", site / "_lib"))
+    os.rename(tmp_path / "site.old-install", site)
+    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
+    assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "_lib")
 
 
 def test_tool_layer_gone_at_run_time_fails_the_run(tmp_path):

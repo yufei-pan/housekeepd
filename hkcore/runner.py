@@ -143,11 +143,9 @@ def bundle(files: dict[str, Path], lib_files: dict[str, Path]) -> bytes:
 
 
 def _tool_tar(tool: Tool, lib_dirs) -> bytes:
-    """bundle() for a run. Every configured tools folder (each `_lib`'s parent) must still be there: a site layer
-    that has gone away fails the run, never quietly runs the public files alone. A tools folder without a `_lib`
-    is fine."""
-    for folder in (Path(d).parent for d in lib_dirs):
-        os.scandir(folder).close()    # raises, naming the folder, when it is missing or unreadable
+    """bundle() for a run. `lib_dirs` are the `_lib` folders pinned at start (toolspec.present_dirs); they and the
+    tool's layers are walked strictly, so a site folder that has gone away (an install's swap, a half-installed
+    copy) fails the run, never quietly runs the public files alone."""
     return bundle(tool_files(tool), overlay_files(lib_dirs))
 
 
