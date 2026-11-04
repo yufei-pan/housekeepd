@@ -600,3 +600,131 @@ def test_case_fix_code_is_the_newest_live_one(store):
     store.use_fix_code("newer", NOW + 6)
     assert store.case_fix_code(1, NOW + 7)["code"] == "older"
     assert store.case_fix_code(1, NOW + 60) is None
+
+
+# -- the stored-text migration (_neutral_text): rows as the old code wrote them, by raw SQL ---------------------
+
+def old_db(path, rows):
+    """A store file holding `rows` [(table, {column: value})], written by raw SQL after the schema exists."""
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    for table, fields in rows:
+        db.execute("INSERT INTO %s (%s) VALUES (%s)" % (table, ", ".join(fields), ", ".join("?" * len(fields))),
+                   tuple(fields.values()))
+    db.commit()
+    db.close()
+
+
+def dump(path):
+    db = sqlite3.connect(str(path))
+    try:
+        return {t: db.execute("SELECT * FROM %s ORDER BY 1" % t).fetchall()
+                for t in ("findings", "cases", "timeline", "events", "host_notes", "pushes")}
+    finally:
+        db.close()
+
+
+def case(cid, **kw):
+    return ("cases", {"id": cid, "host": "vps", "opened": 1.0, **kw})
+
+
+def line(case_id, kind, text, **kw):
+    return ("timeline", {"case_id": case_id, "ts": 2.0, "kind": kind, "text": text, **kw})
+
+
+OLD = [
+    case(1, source="event", kind="capture", title="coturn crashed", decided="quiet", finding_id=10,
+         close_reason="settled", triage="done"),
+    ("findings", {"id": 10, "tool": "firewatcher", "host": "vps", "ident": "event:1", "level": "note",
+                  "text": "coturn crashed (kept quiet by gufo)", "case_id": 1}),
+    line(1, "kept quiet", "kept quiet by gufo"),
+    case(2, source="finding", kind="hog", title="sd-cli at 100% CPU", decided="quiet",
+         close_reason="kept quiet by gufo", triage="done"),
+    line(2, "closed", "kept quiet by gufo"),
+    case(3, source="inbox", kind="note", title="check the prune", decided="digest", close_reason="settled by gufo",
+         triage="done"),
+    line(3, "closed", "settled by gufo"),
+    line(3, "needs Claude Code", "gufo could not settle it: it waits for Claude Code"),
+    case(4, source="look", kind="look", title="Daily look: vps", close_reason="llm off", triage="off"),
+    line(4, "closed", "gufo off"),
+    line(4, "triage", "gufo answers again: triage requeued"),
+    line(4, "no verdict", "gufo off: no gufo_key"),
+    line(4, "no verdict", "gufo off"),
+    line(4, "no verdict", "gufo unreachable"),
+    line(4, "no verdict", "gufo http 503"),
+]
+NEW = {
+    10: "coturn crashed",
+    "close": {1: "settled", 2: "kept quiet by {model}", 3: "settled by {model}", 4: "triage off"},
+    "lines": ["kept quiet by {model}", "kept quiet by {model}", "settled by {model}",
+              "{model} could not settle it: it waits for Claude Code", "triage off",
+              "{model} answers again: triage requeued", "triage off: no triage_url or triage_key", "triage off",
+              "{model} unreachable", "{model} http 503"],
+}
+
+
+def test_neutral_text_rewrites_the_code_written_strings(tmp_path):
+    path = tmp_path / "old.sqlite"
+    old_db(path, OLD)
+    s = Store(path)
+    try:
+        assert s.finding(10)["text"] == NEW[10]
+        assert {cid: s.case(cid)["close_reason"] for cid in (1, 2, 3, 4)} == NEW["close"]
+        assert [r[0] for r in s._query("SELECT text FROM timeline ORDER BY id")] == NEW["lines"]
+    finally:
+        s.close()
+
+
+OUTSIDE = [
+    ("events", {"id": 1, "ts": 1.0, "client": "vps-firewatcher", "source": "firewatcher", "host": "gpu1",
+                "title": "gufo.service failed", "body": "gufo off; kept quiet by gufo"}),
+    case(20, source="event", kind="capture", title="gufo.service failed", decided="push", finding_id=21,
+         evidence="gufo.service failed\ngufo off", verdict='{"why": ["gufo restarted"]}', triage="done",
+         close_reason="settled"),
+    ("findings", {"id": 21, "tool": "firewatcher", "host": "gpu1", "ident": "event:1", "level": "note",
+                  "text": "gufo.service failed (kept quiet by gufo)", "case_id": 20}),    # decided push, not quiet
+    ("findings", {"id": 22, "tool": "gpus", "host": "gpu1", "ident": "llm", "level": "note",
+                  "text": "gufo on gpu1: 3 slots busy"}),
+    case(23, source="finding", kind="hog", title="x", decided="quiet", finding_id=24, triage="done",
+         close_reason="kept quiet by gufo"),
+    ("findings", {"id": 24, "tool": "host", "host": "gpu1", "ident": "hog:cpu:x", "level": "note",
+                  "text": "x (kept quiet by gufo)", "case_id": 23}),    # a hog: source finding, not event
+    line(23, "tool", "kept quiet by gufo"),
+    line(23, "verdict", "gufo off"),
+    line(23, "opened", "gufo unreachable"),
+    line(20, "verdict", "gufo restarted"),
+    case(25, source="finding", kind="rule", title="gufo off", decided="push", close_reason="kept quiet by gufo",
+         triage="done"),    # not decided quiet: not the code's close reason
+    line(25, "closed", "kept quiet by gufo"),
+    case(26, source="inbox", kind="note", title="n", decided="digest", close_reason="gufo off", triage="done"),
+    line(26, "closed", "gufo off"),
+    line(26, "no verdict", "Gufo unreachable"),    # not the code's case
+    line(26, "no verdict", "gufoish"),
+    ("host_notes", {"host": "gpu1", "text": "gufo off at night; kept quiet by gufo is fine", "updated": 1.0}),
+    ("pushes", {"id": 1, "created": 1.0, "kind": "digest", "title": "t", "body": "gufo kept 2 captures quiet",
+                "status": "sent"}),    # sent pushes stay as sent
+]
+
+
+def test_neutral_text_leaves_outside_gufo_text_alone(tmp_path):
+    path = tmp_path / "outside.sqlite"
+    old_db(path, OUTSIDE)
+    before = dump(path)
+    Store(path).close()
+    Store(path).close()
+    after = dump(path)
+    changed = {t: [r for r in after[t] if r not in before[t]] for t in before}
+    # only the hog's close reason (decided quiet) is the code's; its `closed` line was never written, so none moves
+    assert changed == {"findings": [], "cases": [tuple(r) for r in after["cases"] if r[0] == 23], "timeline": [],
+                       "events": [], "host_notes": [], "pushes": []}
+    assert after["findings"] == before["findings"]
+    assert dict((r[0], r[11]) for r in after["cases"])[23] == "kept quiet by {model}"
+
+
+def test_neutral_text_is_idempotent(tmp_path):
+    path = tmp_path / "both.sqlite"
+    old_db(path, OLD + OUTSIDE)
+    Store(path).close()
+    once = dump(path)
+    Store(path).close()
+    assert dump(path) == once

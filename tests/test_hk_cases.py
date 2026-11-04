@@ -17,7 +17,7 @@ PAGE = "https://page/"
 
 
 def config(key="gk-test-key-1"):
-    return Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="UTC", llm_key=key,
+    return Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="UTC", triage_url="http://m:1/v1", triage_key=key,
                   tokens={"vps-firewatcher": "tok-vps-123456"})
 
 
@@ -99,7 +99,8 @@ def test_no_verdict_line_says_why(store, notifier):
     on.triage_failed(d, "unreachable", NOW + 10)
     on.tick(NOW + WAIT_S)
     reason = {cid: next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") for cid in (a, b, c, d)}
-    assert reason == {a: "llm off: no llm_key", b: "still triaging", c: "queued behind 1", d: "llm unreachable"}
+    assert reason == {a: "triage off: no triage_url or triage_key", b: "still triaging", c: "queued behind 1",
+                      d: "{model} unreachable"}    # MODEL: detail() puts in the name
     assert len(notifier.calls) == 4
 
 
@@ -145,9 +146,9 @@ def capture(store, book, always=False, title="coturn crashed"):
 
 
 @pytest.mark.parametrize("push, always, decided, suffix", [
-    (True, False, "push", " (pushed)"), (False, False, "quiet", " (kept quiet by llm)"),
+    (True, False, "push", " (pushed)"), (False, False, "quiet", ""),
     (False, True, "push", " (pushed)"), (None, False, "digest", " (no verdict)"), (None, True, "push", " (pushed)")])
-def test_capture_push_follows_llm_and_always_notify(store, book, notifier, push, always, decided, suffix):
+def test_capture_push_follows_the_verdict_and_always_notify(store, book, notifier, push, always, decided, suffix):
     cid, fid = capture(store, book, always)
     if push is None:
         book.tick(NOW + WAIT_S)
@@ -376,7 +377,7 @@ def test_a_late_no_push_verdict_stays_quiet_and_fixes_the_note(store, book, noti
     case = store.case(cid)
     assert notifier.calls == [] and case["decided"] == "quiet" and case["closed"] == NOW + 400
     assert "kept quiet" in [ln["kind"] for ln in store.lines(cid)]
-    assert store.finding(fid)["text"] == "coturn crashed (kept quiet by llm)"
+    assert store.finding(fid)["text"] == "coturn crashed"    # Engine.status adds the quiet suffix
     assert book.digest_parts(NOW, NOW)["quiet"]["capture"] == 1    # the digest's count agrees with the page
     assert book.detail(cid, NOW + 400)["quiet"] is True
 
@@ -514,7 +515,7 @@ def test_noise_and_should_push_add_host_note_lines_only_on_llm_cases(store, book
     deferred = store.add_case(host="vps", source="inbox", kind="note", title="d", opened=NOW)
     before = store.host_note("vps")
     for cid_ in (rule, sec_note, deferred):
-        with pytest.raises(ValueError, match="llm decides"):
+        with pytest.raises(ValueError, match="triage decides"):
             book.teach(cid_, "noise", NOW)
     with pytest.raises(ValueError, match="unknown tap"):
         book.teach(cid, "loud", NOW)
@@ -579,7 +580,7 @@ def test_briefs_and_detail(store, book):
     book.verdict(cid, Verdict(["stale lock", "second line"]), None, NOW + 5)
     [b] = book.briefs(open_only=True)
     assert b == {"id": cid, "host": "vps", "kind": "rule", "source": "finding", "title": "frps.service failed",
-                 "opened": NOW, "closed": None, "decided": "push", "quiet": False, "needs_claude": False,
+                 "opened": NOW, "closed": None, "decided": "push", "quiet": False, "quiet_text": "", "needs_claude": False,
                  "why": "stale lock", "triage": "done", "level": "fail"}
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
@@ -597,8 +598,64 @@ def test_detail_says_why_there_is_no_why_yet(store, book):    # Task 14: "No ver
     store.update_case(cid, triage="waiting", after="2026-11-09")
     assert book.detail(cid, NOW)["no_verdict"] == "waits for the daily look on or after 2026-11-09"
     store.update_case(cid, triage="done")
-    store.add_line(cid, NOW, "no verdict", "llm answered with no JSON")
-    assert book.detail(cid, NOW)["no_verdict"] == "llm answered with no JSON"
+    store.add_line(cid, NOW, "no verdict", "{model} answered with no JSON")
+    assert book.detail(cid, NOW)["no_verdict"] == "the model answered with no JSON"
+
+
+def named(store, notifier, name="llm"):
+    return CaseBook(store, dataclasses.replace(config(), triage_name=name), HOSTS, notifier=notifier,
+                    clock=lambda: NOW)
+
+
+def test_detail_puts_the_triage_name_into_stored_text(store, notifier):
+    book = named(store, notifier)
+    cid, fid = capture(store, book)
+    book.verdict(cid, Verdict(["a loop test"], push=False), None, NOW + 30)
+    hog = store.add_case(host="vps", source="finding", kind="hog", title="sd-cli at 100% CPU", opened=NOW,
+                         triage="done")
+    book.verdict(hog, Verdict(["a render"], push=False), None, NOW + 31)
+    d = book.detail(hog, NOW + 40)
+    assert d["close_reason"] == "kept quiet by llm" and d["triage_name"] == "llm"
+    assert [ln["text"] for ln in d["lines"] if ln["kind"] in ("kept quiet", "closed")] == ["kept quiet by llm"] * 2
+    store.update_case(cid, triage="done", verdict=None, closed=None)
+    store.add_line(cid, NOW, "no verdict", "{model} unreachable")
+    store.add_line(cid, NOW, "tool", "journal: {model} said kept quiet by {model}")    # outside text: as stored
+    d = book.detail(cid, NOW + 40)
+    assert d["no_verdict"] == "llm unreachable"
+    assert [ln["text"] for ln in d["lines"] if ln["kind"] == "tool"] == ["journal: {model} said kept quiet by {model}"]
+    assert book.shown("settled by {model}") == "settled by llm" and book.shown(None) is None
+
+
+def test_new_cases_store_the_token_never_the_name(store, notifier):
+    book = named(store, notifier)
+    cid, fid = capture(store, book)
+    book.verdict(cid, Verdict(["a loop test"], push=False), None, NOW + 30)
+    note = book.open_note("check the prune", urgent=True, host="vps", now=NOW)
+    book.verdict(note, Verdict(["pruned"], settled=True), None, NOW + 40)
+    unsettled = book.open_note("check the logs", urgent=True, host="vps", now=NOW)
+    book.verdict(unsettled, Verdict(["no answer"], settled=False), None, NOW + 41)
+    a, _ = open_fail(store, book, ident="unit:a.service", text="a failed")
+    book.triage_failed(a, "unreachable", NOW + 10)
+    book.retry_ready(NOW + 11)
+    book.triage_failed(a, "unreachable", NOW + 12)
+    book.tick(NOW + WAIT_S)
+    db = store._db
+    texts = [r[0] for r in db.execute("SELECT text FROM timeline")] + \
+        [r[0] for r in db.execute("SELECT close_reason FROM cases WHERE close_reason IS NOT NULL")] + \
+        [r[0] for r in db.execute("SELECT text FROM findings")]
+    assert not [t for t in texts if "llm" in t]
+    assert {"kept quiet by {model}", "settled by {model}", "{model} could not settle it: it waits for Claude Code",
+            "{model} answers again: triage requeued"} <= set(texts)
+    assert store.finding(fid)["text"] == "coturn crashed"
+
+
+def test_brief_quiet_text_uses_the_name(store, notifier):
+    cid, _ = capture(store, named(store, notifier))
+    named(store, notifier).verdict(cid, Verdict(["a loop test"], push=False), None, NOW + 30)
+    assert named(store, notifier).brief(store.case(cid))["quiet_text"] == "kept quiet by llm"
+    assert book_for(store, notifier).brief(store.case(cid))["quiet_text"] == "kept quiet by the model"
+    other, _ = open_fail(store, book_for(store, notifier))
+    assert book_for(store, notifier).brief(store.case(other))["quiet_text"] == ""
 
 
 # -- Task 12: the inbox and the daily look --------------------------------------------------------------------
@@ -617,7 +674,7 @@ def local(text):
 
 
 def vps_book(store, notifier, tmp_path=None, key="gk-test-key-1", tools_dirs=None):
-    c = Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="America/Los_Angeles", llm_key=key)
+    c = Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="America/Los_Angeles", triage_url="http://m:1/v1", triage_key=key)
     if tmp_path is not None:
         c.tools_dirs = tools_dirs or (tmp_path / "tools",)
     return CaseBook(store, c, HOSTS, notifier=notifier, clock=lambda: NOW)
@@ -638,7 +695,7 @@ def test_urgent_note_is_triaged_next_and_pushes_if_llm_says_so(store, book, noti
     quiet = book.open_note("vps is a bit slow", urgent=True, host="VPS", now=NOW)
     book.verdict(quiet, Verdict(["normal for an update night"], push=False, settled=True), None, NOW + 40)
     assert len(notifier.calls) == 1 and store.case(quiet)["decided"] == "quiet"
-    assert store.case(quiet)["host"] == "vps" and store.case(quiet)["close_reason"] == "settled by llm"
+    assert store.case(quiet)["host"] == "vps" and store.case(quiet)["close_reason"] == "settled by {model}"
     assert book.next_triage()["id"] == cap
     # llm off (ruling 4): pushed untriaged after 3 minutes
     off = book_for(store, notifier, key="")
@@ -726,7 +783,7 @@ def test_settled_note_closes_unsettled_needs_claude(store, book, notifier):
     book.verdict(b, Verdict(["nothing in the logs"], settled=False), None, NOW + 86400 + 20)
     book.verdict(c, Verdict(["no answer either way"]), None, NOW + 86400 + 30)
     assert (store.case(a)["closed"], store.case(a)["close_reason"], store.case(a)["needs_claude"]) == \
-        (NOW + 86400 + 10, "settled by llm", 0)
+        (NOW + 86400 + 10, "settled by {model}", 0)
     for cid in (b, c):
         assert store.case(cid)["closed"] is None and store.case(cid)["needs_claude"] == 1
         assert store.case(cid)["decided"] == "digest"

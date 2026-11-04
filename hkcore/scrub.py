@@ -1,4 +1,4 @@
-"""Secret patterns out of text that leaves home: every push (P29) and llm's why.
+"""Secret patterns out of text that leaves home: every push (P29) and the triage model's why.
 
 The rules below are copied from claude-scrub, /srv/work/claude-scrub/claude_scrub.py at commit
 de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
@@ -119,7 +119,7 @@ def _plain(line):
 
 
 def push_why(lines, known=()):
-    """llm's why as a push carries it: plain (spans and control characters out first, so a secret split by
+    """The triage model's why as a push carries it: plain (spans and control characters out first, so a secret split by
     them is whole again), redacted, at most WHY_LINES lines and WHY_CHARS characters, a cut marked with `…`."""
     if isinstance(lines, str):
         lines = [lines]

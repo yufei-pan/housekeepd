@@ -11,7 +11,7 @@ from hk_testlib import FakeNtfy
 from hkcore import engine, notify
 from hkcore.config import Config
 from hkcore.notify import (BODY_MAX, LABEL_MAX, DAILY_CAP, PRIORITY, RETRY_DELAYS, WINDOW_MAX, WINDOW_S, Notifier, PushError,
-                           digest_text, send_ntfy)
+                           digest_text, quiet_line, send_ntfy)
 from hkcore.store import Store
 
 T = 1793520000.0    # 2026-11-01 08:00 UTC
@@ -653,7 +653,7 @@ def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):    # P29
 
 
 def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    # T7: Config.secrets() as known
-    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", llm_key="gk-1234567",
+    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", triage_url="http://m:1/v1", triage_key="gk-1234567",
                                tokens={"vps-firewatcher": "tok-vps-98765"}), clock=lambda: T)
     n.queue("rule", "vps: key gk-1234567 topic hk-topic", "tok-vps-98765 and gk-1234567", 4)
     n.pump(T)
@@ -662,7 +662,7 @@ def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    #
 
 
 def test_a_button_label_is_scrubbed_of_secrets(ntfy, store):    # final review
-    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", llm_key="gk-1234567"),
+    n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", triage_url="http://m:1/v1", triage_key="gk-1234567"),
                  clock=lambda: T)
     n.queue("rule", "vps: x", "b", 4, actions=[{"label": "Run: tool gk-1234567", "url": PAGE + "api/fix/abc",
                                                "method": "POST"}])
@@ -707,7 +707,7 @@ def test_digest_sections_order_and_8_line_cap(ntfy):
     assert lines[look + 1:look + 9] == extras["look_lines"][:8] and lines[look + 9] == "… 3 more on the page"
     assert lines[look + 10:look + 15] == ["Inbox:", "confirm the prune: both repos were pruned on Sunday",
                                           "Needs Claude Code: 2 notes",
-                                          "llm kept 4 captures and 1 hog alert quiet: https://page/#cases",
+                                          "the model kept 4 captures and 1 hog alert quiet: https://page/#cases",
                                           "Pushed in the last 24 h: 0 (0 resolved), held 0, failed 0"]
     _, body = digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, needs_claude=1))
     assert "Needs Claude Code: 1 note" in body.splitlines() and "Daily look:" not in body and "Inbox:" not in body
@@ -729,14 +729,22 @@ def test_digest_trims_cleared_then_look_then_inbox_then_findings(ntfy):
 
 
 def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):
+    LLM = dict(GOOD, triage_name="llm")    # the name as written, never capitalised
     for quiet, want in (({"capture": 4, "hog": 1}, "llm kept 4 captures and 1 hog alert quiet: https://page/#cases"),
                         ({"capture": 1, "hog": 0}, "llm kept 1 capture quiet: https://page/#cases"),
                         ({"capture": 0, "hog": 3}, "llm kept 3 hog alerts quiet: https://page/#cases")):
-        assert want in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, quiet=quiet))[1].splitlines()
-    assert "llm kept" not in digest_text(GOOD, {}, 0, PAGE, extras=EXTRAS)[1]
+        assert want in digest_text(LLM, {}, 0, PAGE, extras=dict(EXTRAS, quiet=quiet))[1].splitlines()
+    assert "llm kept" not in digest_text(LLM, {}, 0, PAGE, extras=EXTRAS)[1]
     n = make(store, ntfy)
-    assert n.maybe_digest(T, GOOD, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
+    assert n.maybe_digest(T, LLM, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
     assert "llm kept 2 captures quiet: https://page/#cases" in ntfy.posts[-1][2]
+
+
+def test_digest_quiet_line_uses_the_triage_name():
+    assert quiet_line({"capture": 2}, PAGE, "the model") == "the model kept 2 captures quiet: https://page/#cases"
+    assert quiet_line({"hog": 1}, "", "llm") == "llm kept 1 hog alert quiet"
+    assert quiet_line({}, PAGE, "llm") is None
+    assert "the model kept 2 captures quiet" in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, quiet={"capture": 2}))[1]
 
 
 def test_daily_cap_never_holds_a_security_push(ntfy, store, monkeypatch):

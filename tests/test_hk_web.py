@@ -1040,7 +1040,7 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
     from hkcore.cases import CaseBook
     store = Store(srv.base / "cases.sqlite")
     try:
-        srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, llm_key="gk-test-key-1"),
+        srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
                                     load_hosts(HK / "hosts.toml"))
         cli = {**user(srv), **JSON}
         today = datetime.datetime.now(srv.config.zone).date()
@@ -1069,9 +1069,10 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
                          ({"text": "x", "from": 5}, "from")):
             status, body = post(srv, "/api/tell", bad, headers=cli, code=False)
             assert status == 400 and why in body["error"], bad
-        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))    # no llm key: llm off
-        assert post(srv, "/api/tell", {"text": "off", "urgent": True}, headers=cli, code=False)[1]["llm"] == "off"
-        srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, llm_key="gk-test-key-1"),
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))    # no triage key: triage off
+        answer = post(srv, "/api/tell", {"text": "off", "urgent": True}, headers=cli, code=False)[1]
+        assert answer["triage"] == answer["gufo"] == "off"    # test_tell_json_with_triage_off_has_triage_and_its_gufo_alias
+        srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
                                     load_hosts(HK / "hosts.toml"))
         # a page caller sends the run code (Task 11's rule); without it nothing is told
         before = len(store.cases(limit=100))

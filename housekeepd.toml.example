@@ -1,5 +1,5 @@
 # housekeepd's settings. Install as /etc/housekeepd/housekeepd.toml, mode 0600 (it holds the event
-# tokens and llm's key). Every key is shown with its default; a missing key means that default.
+# tokens and the triage key). Every key is shown with its default; a missing key means that default.
 
 # Your Tailscale login (e.g. "you@example.com"): the only identity the page lets in over `tailscale serve`.
 user_login = ""
@@ -29,22 +29,26 @@ timezone = ""
 # Where firewatcher on this machine posts events ("host:port"; "" or false turns the listener off).
 events_listen = "127.0.0.1:8446"
 
-# llm's OpenAI-compatible API on gpu1, which triages every case (the why in a push, push or quiet for captures,
-# hogs and urgent notes, the daily look). Nothing is sent anywhere else.
-llm_url = "http://gpu1:8888/v1"
+# The triage model's OpenAI-compatible API (e.g. "http://127.0.0.1:8080/v1"). It triages every case: the why in
+# a push, push or quiet for captures, hogs and urgent notes, the daily look. Nothing is sent anywhere else.
+# Triage is on only when both triage_url and triage_key are set. Also read under its old name, gufo_url.
+triage_url = ""
 
-# llm's API key; copied in at deploy time; never print or paste it. Empty means triage off: pushes follow the
-# rules alone, without a why (README "housekeepd", "What pushes").
-llm_key = ""
+# Its API key; copied in at deploy time; never print or paste it. Empty means triage off: pushes follow the
+# rules alone, without a why (README "housekeepd", "What pushes"). Also read under its old name, llm_key.
+triage_key = ""
 
-# The model to ask; empty means the first id llm's /v1/models lists.
-llm_model = ""
+# The model to ask; empty means the first id its /v1/models lists. Also read under its old name, gufo_model.
+triage_model = ""
+
+# What the page, hk and the digest call the triage model, as written ("kept quiet by <name>").
+triage_name = "the model"
 
 # What a push's fix button does: "http" runs the fix on the tap (once), "view" opens the case page instead,
 # where the fix runs after one confirm. Use "view" if the phone's ntfy app cannot send HTTP actions.
 fix_buttons = "http"
 
-# When llm's daily look starts, in the time zone above. The digest waits up to 15 minutes past digest_at for it.
+# When the triage model's daily look starts, in the time zone above. The digest waits up to 15 minutes past digest_at for it.
 look_at = "07:30"
 
 # One token per client allowed to post events (firewatcher on vps through serve, firewatcher on hub here).

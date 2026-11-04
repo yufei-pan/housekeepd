@@ -155,7 +155,8 @@ class FakeEngine:
         self.calls = []    # (method name, *arguments)
         self.events = []    # (client, payload, now)
         self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
-                              "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""}}
+                              "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""},
+                              "triage_name": "the model"}
         self.inventory_result = []
         self.self_result = {"pid": 1}
         self.metric_hosts_result = {}
@@ -274,7 +275,7 @@ class FakeEngine:
 
 
 class FakeLLM(ThreadingHTTPServer):
-    """A local stand-in for llm's OpenAI-compatible API at `url` (http://127.0.0.1:<port>/v1).
+    """A local stand-in for the triage model's OpenAI-compatible API at `url` (http://127.0.0.1:<port>/v1).
     POST /v1/chat/completions answers the next of `replies`: a string (the message content), ("status", code),
     ("hang", seconds) (holds the request, then 200 with "{}" content) or ("redirect", url) (a 302). With no reply
     left it answers 500. GET /v1/models answers `models` (a list of ids) or one of those tuples.
@@ -283,7 +284,7 @@ class FakeLLM(ThreadingHTTPServer):
     def __init__(self, port=0):
         super().__init__(("127.0.0.1", port), _LLMHandler)
         self.replies = []
-        self.models = ["llm-test"]
+        self.models = ["model-test"]
         self.requests = []
         self._released = threading.Event()
         self._thread = None

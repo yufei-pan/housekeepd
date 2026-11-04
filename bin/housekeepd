@@ -234,9 +234,9 @@ def main(argv=None):
     engine = Engine(store, config, hosts, tools, notifier=notifier, cases=cases,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
                          "PATH": PATH})
-    # llm off (no key): every case pushes by the rules after the wait, without a why
-    llm = LLM(config.llm_url, config.llm_key, config.llm_model, timeout=triage.REQUEST_TIMEOUT_S) \
-        if config.llm_key else None
+    # triage off (no url or no key): every case pushes by the rules after the wait, without a why
+    llm = LLM(config.triage_url, config.triage_key, config.triage_model, timeout=triage.REQUEST_TIMEOUT_S) \
+        if config.triage_on else None
     triager = triage.Triage(cases, engine, llm)
     try:
         servers = web.make_servers(engine, config)
@@ -248,7 +248,7 @@ def main(argv=None):
         threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
 
     ticker = every("tick", 1, engine.tick, stop)
-    # a running llm request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
+    # a running model request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
     triage_thread = threading.Thread(target=triager.loop, args=(stop,), name="hk-triage", daemon=True)
     triage_thread.start()
     loops = [every("cases", 5, cases.tick, stop),
@@ -264,7 +264,7 @@ def main(argv=None):
     log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
         ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else "",
-        "on llm at %s" % config.llm_url if llm else "off (no llm_key)"))
+        triage_line(config)))
 
     while not stop.wait(1):
         pass
@@ -285,6 +285,14 @@ def main(argv=None):
     store.close()
     log("stopped")
     return 0
+
+
+def triage_line(config):
+    """What the start log says of triage: `on at <url> (<name>)`, or `off (no …)` naming what is missing."""
+    if config.triage_on:
+        return "on at %s (%s)" % (config.triage_url, config.triage_name)
+    missing = [k for k in ("triage_url", "triage_key") if not getattr(config, k)]
+    return "off (no %s)" % " or ".join(missing)
 
 
 if __name__ == "__main__":

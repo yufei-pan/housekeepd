@@ -155,7 +155,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .ftext { grid-column: 2; grid-row: 1; min-width: 0; overflow-wrap: anywhere; }
 .fhost { font-weight: 600; margin-right: 6px; }
 .fmeta { grid-column: 3; grid-row: 1; color: var(--muted); font-size: 13px; white-space: nowrap; }
-/* Rows under the text (llm's why, then the fix buttons) take the next free rows in this order. */
+/* Rows under the text (the triage model's why, then the fix buttons) take the next free rows in this order. */
 .finding > .actions { grid-column: 2 / -1; margin: 0 0 2px; }
 .finding button.action { min-height: 30px; padding: 3px 12px; }
 
@@ -313,7 +313,7 @@ dialog.panel::backdrop { background: rgba(0, 0, 0, 0.45); }
 a.caselink { color: inherit; text-decoration: underline; text-decoration-color: var(--muted);
   text-underline-offset: 2px; }
 a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
-/* Quiet (llm kept it quiet): the dot and the edge are dimmed, the text stays at the muted colour (4.5:1). */
+/* Quiet (the triage model kept it quiet): the dot and the edge are dimmed, the text stays at the muted colour (4.5:1). */
 .finding.quiet { border-left-color: var(--line); }
 .dot.quiet { background: var(--line); box-shadow: inset 0 0 0 1px var(--grey); }
 .finding.quiet .ftext, .finding.quiet a.caselink { color: var(--muted); }
@@ -324,7 +324,7 @@ a.caselink:hover { color: var(--blue); text-decoration-color: currentColor; }
 .flist .empty { padding: 2px 4px; }
 
 /* The case view in the panel ("Short verdict on top"): the dot, host · title and age on the head line, then the
-   evidence (security), llm's why, the fix button, the timeline and the taps. */
+   evidence (security), the triage model's why, the fix button, the timeline and the taps. */
 .panel-head h2 { display: flex; align-items: baseline; gap: 8px; }
 .panel-head h2 .dot { align-self: center; }
 .case-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
@@ -446,7 +446,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   button, .finding button.action, button.tap.small, button.fix-run, .shell { min-height: 44px; padding: 0 14px; }
   .shell { display: inline-flex; align-items: center; }
   /* The top-level toggles (a timeline line's fold, Evidence) are full taps; a tool's header inside the open
-     "llm ran N tools" fold stays compact. */
+     "<model> ran N tools" fold stays compact. */
   .timeline > li > details.tl-fold > summary, .ev-fold > summary, .log details > summary {
     display: block; padding: 12px 0; min-height: 44px; }
   .tl-tools details.tl-fold > summary { display: block; padding: 4px 0; }

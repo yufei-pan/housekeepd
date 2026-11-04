@@ -171,7 +171,7 @@ const settle = () => new Promise((r) => setTimeout(r, 5));
 const T = 1_800_000_000;
 
 function status(generated, findings) {
-  return { verdict: { text: "1 thing needs you" }, generated, findings, cards: [], links: {} };
+  return { verdict: { text: "1 thing needs you" }, generated, findings, cards: [], links: {}, triage_name: "llm" };
 }
 
 const SMBD = { tool: "host", host: "hub", key: "unit:smbd.service", level: "fail", text: "smbd.service failed",
@@ -291,7 +291,7 @@ const CASE = {
   closed: null, decided: "push", quiet: false, needs_claude: false, why: "restic could not lock the repo:",
   triage: "done", urgent: 0, security: 0, level: "fail", evidence: "fail hub restic: backup failed (exit 1)",
   verdict: { why: ["restic could not lock the repo:", "a stale lock from the 03:00 run that was killed by the OOM at 03:41."] },
-  no_verdict: null,
+  no_verdict: null, triage_name: "llm",
   fix: { label: "Run: unit-restart restic", tool: "unit-restart", host: "hub", args: { unit: "restic" }, code: "fix-1" },
   lines: [
     { ts: T - 720, kind: "opened", text: "fail restic 3 h old", detail: null, run_id: null },
@@ -359,7 +359,7 @@ test("case view orders evidence, why, fix, timeline", async () => {
   assert.ok(kinds.indexOf("timeline") < kinds.indexOf("tl-fold ev-fold"));
 });
 
-test("noise and should-push only on llm kinds; expected only on security", async () => {
+test("noise and should-push only on the kinds triage decides; expected only on security", async () => {
   // Which taps a case takes is the server's (CaseBook.taps, tested in test_hk_cases): the page shows exactly those.
   const labels = () => buttons(panelBody()).map((b) => b.textContent);
   const shown = async (c) => {
@@ -446,12 +446,12 @@ test("notes save posts the text", async () => {
 });
 
 test("quiet findings are dim", async () => {
-  const hog = { tool: "host", host: "gpu1", key: "hog:cpu:sd-cli", level: "note", text: "sd-cli at 100% CPU for 30 min",
-    since: T - 2000, kind: "hog", case: 50, quiet: true };
+  const hog = { tool: "host", host: "gpu1", key: "hog:cpu:sd-cli", level: "note",
+    text: "sd-cli at 100% CPU for 30 min (kept quiet by llm)", since: T - 2000, kind: "hog", case: 50, quiet: true };
   const cap = { tool: "firewatcher", host: "vps", key: "event:3", level: "note", since: T - 100, kind: "", case: 51,
     quiet: true, text: "backup loop test (kept quiet by llm)" };
   const quietCase = { ...CASE, id: 52, kind: "capture", source: "event", decided: "quiet", quiet: true,
-    closed: T - 50, needs_you: false, level: "note" };
+    quiet_text: "kept quiet by llm", closed: T - 50, needs_you: false, level: "note" };
   statuses.push({ ...status(T, []), run_code: "code-4", open_cases: [{ ...quietCase, closed: null }] });
   poll();
   await settle();
@@ -472,6 +472,32 @@ test("quiet findings are dim", async () => {
   assert.ok(notes.every((li) => li.className.includes("quiet")));
   assert.match(notes[0].textContent, /sd-cli at 100% CPU for 30 min \(kept quiet by llm\)/);
   assert.equal(notes[1].textContent.match(/kept quiet by llm/g).length, 1);    // not said twice
+});
+
+test("a quiet finding shows the text as the status sends it", async () => {
+  const f = { tool: "host", host: "gpu1", key: "hog:cpu:x", level: "note", text: "x", since: T - 20, kind: "hog",
+    case: 70, quiet: true };
+  statuses.push({ ...status(T, [f]), run_code: "code-4", open_cases: [] });
+  poll();
+  await settle();
+  const li = document.getElementById("notes").children[0];
+  assert.match(li.className, /quiet/);    // still dim
+  assert.ok(!li.textContent.includes("kept quiet"), li.textContent);    // no suffix of the page's own
+});
+
+test("model labels come from status.triage_name", async () => {
+  await showCase({ ...CASE, id: 71, triage_name: "the model", verdict: null, no_verdict: null,
+    lines: [{ ts: T - 10, kind: "verdict", text: "x", detail: null, run_id: null }] });
+  assert.equal(byClass(panelBody(), "why")[0].textContent, "No verdict yet: no why from the model");
+  assert.match(byClass(panelBody(), "timeline")[0].textContent, /the model triaged/);
+  await showCase({ ...CASE, id: 72 });
+  assert.match(byClass(panelBody(), "why")[0].textContent, /^Why \(llm\): /);
+  const quiet = { ...CASE, id: 73, decided: "quiet", quiet: true, quiet_text: "kept quiet by llm", why: "",
+    needs_you: true, level: "note" };
+  statuses.push({ ...status(T, []), run_code: "code-4", open_cases: [quiet] });
+  poll();
+  await settle();
+  assert.ok(document.getElementById("need").textContent.includes("kept quiet by llm"));
 });
 
 test("untrusted case text is never HTML", async () => {

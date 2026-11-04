@@ -1,7 +1,7 @@
-"""A small client for llm, the local LLM on gpu1, over its OpenAI-compatible API (design section 3).
+"""A small client for the triage model, any OpenAI-compatible chat API (design section 3).
 
 The opener ignores proxy settings and refuses redirects, so the key goes to `url` and nowhere else. The key never
-appears in an error: every failure is a LLMError whose text is only its reason."""
+appears in an error: every failure is an LLMError whose text is only its reason."""
 import http.client
 import json
 import socket

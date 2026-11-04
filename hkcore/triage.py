@@ -1,7 +1,7 @@
-"""Triage on llm (design section 3): the fixed JSON protocol, the verdict check and tool output capping.
+"""Triage on the triage model (design section 3): the fixed JSON protocol, the verdict check and tool output capping.
 
-llm answers with exactly one JSON object: `{"run": {...}}` asks for one read-only tool, anything with a `why`
-(or a `verdict` holding one) is the verdict. Everything llm sees from logs, tools and captures may be written by
+The model answers with exactly one JSON object: `{"run": {...}}` asks for one read-only tool, anything with a `why`
+(or a `verdict` holding one) is the verdict. Everything it sees from logs, tools and captures may be written by
 an attacker, so it is quoted between random markers, and the verdict is checked strictly: a fix must name an
 installed `changes = true` tool on the case's own host with arguments its params accept, or it is dropped."""
 from dataclasses import dataclass, field
@@ -19,7 +19,7 @@ from hkcore.llm import LLMError
 from hkcore.toolspec import ArgError, resolve_args
 
 TRIAGE_MAX_S = 360
-REQUEST_TIMEOUT_S = 150    # per llm request; passed into LLM(timeout=...)
+REQUEST_TIMEOUT_S = 150    # per model request; passed into LLM(timeout=...)
 MAX_CALLS = 8
 TOOL_OUTPUT_CAP = 16384    # bytes per tool output
 PROBE_EVERY_S = 120
@@ -28,8 +28,8 @@ WHY_LINES, WHY_CHARS = 3, 200
 DIGEST_LINES = 3
 ATTENTION_MAX, ATTENTION_TITLE = 3, 80
 SUGGESTIONS_MAX, SUGGESTION_CHARS = 40, 200
-BELT_EXTRA = ("journal", "unit-status")    # with the card tools, the tools llm may run (P15)
-PUSH_KINDS = ("capture", "hog")    # with urgent non-security notes: where llm decides a push (design 4.2)
+BELT_EXTRA = ("journal", "unit-status")    # with the card tools, the tools the model may run (P15)
+PUSH_KINDS = ("capture", "hog")    # with urgent non-security notes: where the model decides a push (design 4.2)
 
 
 @dataclass
@@ -179,7 +179,7 @@ def _is_case_host(want, host, hosts):
 
 def _check_fix(fix, case, tools, hosts, today):
     """(fix, None) when the fix passes, else (None, why it was dropped). A `host`, at the top or among a tool's
-    args that has no such parameter, may name the case's own host (llm adds it unasked); any other host drops
+    args that has no such parameter, may name the case's own host (the model adds it unasked); any other host drops
     the fix."""
     host = case.get("host")
     if not isinstance(fix, dict) or not isinstance(fix.get("tool"), str):
@@ -223,7 +223,7 @@ def _unit_ok(unit):
     return not unit.startswith("-") and _UNIT_NAME.fullmatch(unit) is not None
 
 
-# Units whose restart stops, reboots, suspends or isolates the host: llm never proposes them as a fix. `hk run`
+# Units whose restart stops, reboots, suspends or isolates the host: the model never proposes them as a fix. `hk run`
 # and the page still run them, on the user's own word.
 HOST_STOPPING_UNITS = frozenset((
     "poweroff", "reboot", "halt", "kexec", "shutdown", "ctrl-alt-del", "soft-reboot", "rescue", "emergency",
@@ -247,15 +247,15 @@ def _list(v, key):
     return value if isinstance(value, list) else []
 
 
-def llm_pushes(case):
-    """llm decides whether this case pushes: captures, hogs and urgent notes that are not --security."""
+def decides_push(case):
+    """The triage model decides whether this case pushes: captures, hogs and urgent notes that are not --security."""
     kind = case.get("kind")
     return kind in PUSH_KINDS or (kind == "note" and bool(case.get("urgent")) and not case.get("security"))
 
 
 def check_verdict(obj, case, tools, hosts, today):
-    """(Verdict, note) from llm's answer, or (None, why there is none). Each field is kept only for the case
-    kinds it belongs to and only in its right shape; `note` says why a fix was dropped (llm is never asked again)."""
+    """(Verdict, note) from the model's answer, or (None, why there is none). Each field is kept only for the case
+    kinds it belongs to and only in its right shape; `note` says why a fix was dropped (the model is never asked again)."""
     if not isinstance(obj, dict):
         return None, "no verdict"
     v = obj.get("verdict") if isinstance(obj.get("verdict"), dict) else obj
@@ -265,7 +265,7 @@ def check_verdict(obj, case, tools, hosts, today):
     kind = case.get("kind")
     deferred_note = kind == "note" and not case.get("urgent")
     verdict = Verdict(why=why)
-    if llm_pushes(case):
+    if decides_push(case):
         verdict.push = _bool(v.get("push"))
     if kind == "note":
         verdict.settled = _bool(v.get("settled"))
@@ -295,7 +295,7 @@ def check_verdict(obj, case, tools, hosts, today):
 
 
 def request_of(obj):
-    """llm's tool request `{"tool", "host", "args"}` (host None when not given), or None."""
+    """The model's tool request `{"tool", "host", "args"}` (host None when not given), or None."""
     run = obj.get("run") if isinstance(obj, dict) else None
     if not isinstance(run, dict) or not isinstance(run.get("tool"), str) or not run["tool"].strip():
         return None
@@ -309,7 +309,7 @@ def request_of(obj):
             "args": {k: "" if v is None else str(v) for k, v in args.items()}}
 
 
-# -- what llm is told ----------------------------------------------------------------------------------------
+# -- what the model is told -------------------------------------------------------------------------------------
 
 def _describe(tool):
     return {"name": tool.name, "description": tool.description, "hosts": tool.hosts,
@@ -318,14 +318,14 @@ def _describe(tool):
 
 
 def belt(tools):
-    """The tools llm may run, always with --detail: the card tools plus journal and unit-status, read-only and
+    """The tools the model may run, always with --detail: the card tools plus journal and unit-status, read-only and
     loaded without error."""
     return [_describe(t) for _, t in sorted(tools.items())
             if not t.changes and not t.error and (t.card or t.name in BELT_EXTRA)]
 
 
 def fix_tools(tools, host, hosts):
-    """The fix tools llm may propose for a case on `host`."""
+    """The fix tools the model may propose for a case on `host`."""
     return [_describe(t) for _, t in sorted(tools.items())
             if t.changes and not t.error and runs_on(t, host, hosts)]
 
@@ -354,7 +354,7 @@ def _fields_for(case):
     if kind == "note":
         if not case.get("urgent"):
             return ("why", "settled", "security", "fix")
-        return ("why", "push", "settled", "fix") if llm_pushes(case) else ("why", "push_no", "settled", "fix")
+        return ("why", "push", "settled", "fix") if decides_push(case) else ("why", "push_no", "settled", "fix")
     return _KIND_FIELDS.get(kind, ("why", "push_no", "fix"))
 
 
@@ -400,7 +400,7 @@ def _local(ts, zone):
 def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=None, zone=None):
     """The system and user messages that open a triage. Only the case header and the user's host notes stand
     outside the markers; the title, the evidence and every tool output are quoted. The header says the time
-    now and when the case opened (a note: when it was told), in `zone` (config.zone), so llm can place ages."""
+    now and when the case opened (a note: when it was told), in `zone` (config.zone), so the model can place ages."""
     fields = "\n".join("- " + _FIELDS[f] for f in _fields_for(case) if f != "fix" or fix_tools)
     host = case.get("host") or "?"
     system = SYSTEM % {"max_calls": MAX_CALLS, "kind": case.get("kind") or "?", "fields": fields, "host": host,
@@ -438,8 +438,8 @@ LAST_CALL = "no more tool runs: give your verdict now"
 
 class Triage:
     """Runs one triage at a time (design section 3), on its own thread (`loop`). It reads cases from the CaseBook,
-    runs llm's tool requests through `engine.run_now` (read-only belt tools only, never confirmed) and hands
-    the verdict, or the failure, back to the CaseBook. With `llm` None it does nothing: every case is llm off."""
+    runs the model's tool requests through `engine.run_now` (read-only belt tools only, never confirmed) and hands
+    the verdict, or the failure, back to the CaseBook. With `llm` None it does nothing: every case is triage off."""
 
     def __init__(self, cases, engine, llm, clock=time.time):
         self.cases, self.engine, self.llm, self.clock = cases, engine, llm, clock
@@ -465,7 +465,7 @@ class Triage:
         return "\n".join(parts)
 
     def _run_tool(self, request, case, belt_names):
-        """(text for llm, output for the timeline, run id). Errors are text too, and count as a call."""
+        """(text for the model, output for the timeline, run id). Errors are text too, and count as a call."""
         tools = self.engine.tools
         tool = find_tool(tools, request["tool"])
         host = request["host"] or case["host"]
@@ -549,7 +549,7 @@ class Triage:
 
     def loop(self, stop):
         """Triages queued cases one at a time until `stop`. When none is queued and some wait for a retry, it asks
-        llm whether it answers again every PROBE_EVERY_S. Never raises."""
+        the model whether it answers again every PROBE_EVERY_S. Never raises."""
         if self.llm is None:
             return
         self._stop = stop

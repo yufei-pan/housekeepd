@@ -1,4 +1,4 @@
-"""hkcore.llm against FakeLLM: never the real llm."""
+"""hkcore.llm against FakeLLM: never a real model."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import socket

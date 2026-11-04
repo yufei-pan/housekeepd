@@ -117,25 +117,29 @@ function sinceText(since, now) {
   return ` · ${ago(now - since).replace(" ago", "")}`;
 }
 
-// One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
-// tool and how long it has been open, muted at the right.
-const QUIET = "kept quiet by llm";
+// What the page calls the triage model: `triage_name` from the server (the status, or a case's detail).
+function modelName(from) {
+  const name = from && typeof from.triage_name === "string" ? from.triage_name : "";
+  return name || (lastStatus && lastStatus.triage_name) || "the model";
+}
 
 function caseId(v) {
   return Number.isInteger(v) && v > 0 ? v : null;
 }
 
-// The dot of a finding or case: its level's colour, hollow and grey when llm kept it quiet. One function, so a
+// The dot of a finding or case: its level's colour, hollow and grey when it was kept quiet. One function, so a
 // quiet case looks the same on the home page and in its own view.
 function dotEl(level, quiet) {
   return el("span", { class: `dot c-${TONE[level] || "grey"}${quiet ? " quiet" : ""}` });
 }
 
-// `f.why` (set by renderSummary from the finding's open case) is llm's first why line, shown under the text.
+// One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
+// tool and how long it has been open, muted at the right. The text is shown as the status sends it: a quiet one
+// already says so. `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
 function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
-  const text = f.quiet && !String(f.text).includes(QUIET) ? `${f.text} (${QUIET})` : f.text;
+  const text = f.text;
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
@@ -195,7 +199,7 @@ function caseLevel(c) {
   return c.level;
 }
 
-// llm's first why line for a one-line summary: a line that ends in a colon goes on, so it ends in "…" instead.
+// The first why line for a one-line summary: a line that ends in a colon goes on, so it ends in "…" instead.
 function shortWhy(text) {
   const t = String(text || "").trim();
   return t.endsWith(":") ? t.slice(0, -1).trimEnd() + "…" : t;
@@ -213,11 +217,11 @@ function caseMeta(c) {
 }
 
 // One case as a line: the dot, the host and the title (a link to the case), its kind and age at the right, and
-// llm's first why line under it (dim). `where` is "need" (the home page's Needs you) or "row" (the cases list).
+// the first why line under it (dim), or for a quiet case its `quiet_text`. `where` is "need" (the home page's Needs you) or "row" (the cases list).
 function caseRowEl(c, now, where) {
   const quiet = c.quiet ? " quiet" : "";
   const when = c.closed ? c.closed : c.opened;
-  const why = where === "row" && c.why ? shortWhy(c.why) : c.quiet ? QUIET : "";
+  const why = where === "row" && c.why ? shortWhy(c.why) : c.quiet ? String(c.quiet_text || "") : "";
   return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
     dotEl(caseLevel(c), c.quiet),
     el("span", { class: "ftext" }, c.host ? el("span", { class: "fhost" }, c.host) : null,
@@ -238,7 +242,7 @@ function cachedCase(where, c, now, seen) {
   return e;
 }
 
-// The cases section below the cards: the open cases not already listed above (a note still with llm, say),
+// The cases section below the cards: the open cases not already listed above (a note still in triage, say),
 // then the ones closed in the last 24 h.
 function renderCases(rows, now, seen) {
   syncChildren($("cases-open"), rows.map((c) => cachedCase("row", c, now, seen)));
@@ -671,8 +675,8 @@ function hhmm(ts, now) {
 
 const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped"]);
 
-function lineText(ln) {
-  if (ln.kind === "verdict") return "llm triaged";
+function lineText(ln, name) {
+  if (ln.kind === "verdict") return `${name} triaged`;
   const text = String(ln.text ?? "");
   return LINE_PREFIX.has(ln.kind) ? `${ln.kind}: ${text}` : text;
 }
@@ -691,22 +695,22 @@ function foldEl(summary, ln) {
   return d;
 }
 
-function timelineEls(lines, now) {
+function timelineEls(lines, now, name) {
   const out = [];
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
-    if (ln.kind === "tool") {    // llm's tool runs, one fold for the lot
+    if (ln.kind === "tool") {    // the model's tool runs, one fold for the lot
       const group = [];
       while (i < lines.length && lines[i].kind === "tool") group.push(lines[i++]);
       i--;
       const fold = el("details", { class: "tl-fold" },
-        el("summary", {}, `llm ran ${group.length} tool${group.length === 1 ? "" : "s"}`),
+        el("summary", {}, `${name} ran ${group.length} tool${group.length === 1 ? "" : "s"}`),
         el("div", { class: "tl-tools" }, group.map((g) => foldEl(String(g.text ?? ""), g))));
       out.push(el("li", { class: "tl" }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), fold));
       continue;
     }
-    const text = lineText(ln);
+    const text = lineText(ln, name);
     out.push(el("li", { class: `tl${tone}` }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)),
       ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text))));
   }
@@ -759,10 +763,10 @@ function caseEls(c, now, message) {
   }
   const why = c.verdict && Array.isArray(c.verdict.why) ? c.verdict.why.map(String).filter(Boolean) : [];
   if (why.length) {
-    out.push(el("div", { class: "why" }, el("span", { class: "why-h" }, "Why (llm): "),
+    out.push(el("div", { class: "why" }, el("span", { class: "why-h" }, `Why (${modelName(c)}): `),
       why.map((w) => el("span", { class: "why-l" }, withDates(w)))));
   } else {
-    out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict || "no why from llm"}`)));
+    out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict || `no why from ${modelName(c)}`}`)));
   }
   const say = el("p", { class: "tap-say", role: "status" }, message || "");
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
@@ -782,7 +786,7 @@ function caseEls(c, now, message) {
     out.push(el("div", { class: "actions fix-row" }, fix));
   }
   out.push(el("h3", { class: "case-h" }, "Timeline"),
-    el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now)));
+    el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now, modelName(c))));
   if (!security && c.evidence) {
     out.push(el("details", { class: "tl-fold ev-fold" }, el("summary", {}, "Evidence"), evidence));
   }
@@ -844,7 +848,7 @@ async function drawHostNotes(box, host, signal, draft) {
   }
   if (signal && signal.aborted) return;
   const say = el("p", { class: "tap-say", role: "status" });
-  const area = el("textarea", { class: "notes-text", rows: "5", "aria-label": `Notes for llm about ${host}`,
+  const area = el("textarea", { class: "notes-text", rows: "5", "aria-label": `Notes for ${modelName()} about ${host}`,
     spellcheck: "false" });
   area.value = typeof draft === "string" ? draft
     : (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
@@ -870,8 +874,8 @@ async function drawHostNotes(box, host, signal, draft) {
   const known = (data.known && Array.isArray(data.known[host])) ? data.known[host] : [];
   const expected = (data.expected && Array.isArray(data.expected[host])) ? data.expected[host] : [];
   box.replaceChildren(
-    el("h3", { class: "case-h" }, "Notes for llm"),
-    el("p", { class: "dim hint" }, "llm reads these in every triage and in the daily look."),
+    el("h3", { class: "case-h" }, `Notes for ${modelName()}`),
+    el("p", { class: "dim hint" }, `${modelName()} reads these in every triage and in the daily look.`),
     area, el("div", { class: "actions" }, save),
     known.length ? el("h3", { class: "case-h" }, "Known here, not reviewed") : null,
     known.length ? el("ul", { class: "items" }, known.map((i) => item(i, "Expected", true,

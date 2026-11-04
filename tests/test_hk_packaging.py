@@ -130,18 +130,22 @@ def test_manifest_installs_the_inbox_skill():
 def test_example_config_has_the_triage_keys_and_loads():
     text = (HK / "housekeepd.toml.example").read_text()
     lines = text.splitlines()
-    want = {"llm_url": 'llm_url = "http://gpu1:8888/v1"', "llm_key": 'llm_key = ""', "llm_model": 'llm_model = ""',
-            "fix_buttons": 'fix_buttons = "http"', "look_at": 'look_at = "07:30"'}
+    want = {"triage_url": 'triage_url = ""', "triage_key": 'triage_key = ""', "triage_model": 'triage_model = ""',
+            "triage_name": 'triage_name = "the model"', "fix_buttons": 'fix_buttons = "http"',
+            "look_at": 'look_at = "07:30"'}
     for key, line in want.items():
         assert line in lines, key
         i = lines.index(line)
         assert lines[i - 1].startswith("# "), "%s has no comment" % key
-    i = lines.index(want["llm_key"])
-    assert "llm's API key; copied in at deploy time; never print or paste it" in " ".join(
-        ln.lstrip("# ") for ln in lines[i - 3:i])
+    i = lines.index(want["triage_key"])
+    comment = " ".join(ln.lstrip("# ") for ln in lines[i - 3:i])
+    assert "Its API key; copied in at deploy time; never print or paste it" in comment and "llm_key" in comment
+    for alias in ("gufo_url", "gufo_model"):    # each alias is named next to its key
+        assert alias in text, alias
     c = load_config(HK / "housekeepd.toml.example")
     assert c == load_config(None)
-    assert (c.llm_url, c.llm_key, c.llm_model, c.fix_buttons) == ("http://gpu1:8888/v1", "", "", "http")
+    assert (c.triage_url, c.triage_key, c.triage_model, c.triage_name, c.fix_buttons) == ("", "", "", "the model",
+                                                                                          "http")
     assert c.look_at.strftime("%H:%M") == "07:30"
 
 

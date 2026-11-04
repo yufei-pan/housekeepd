@@ -157,19 +157,20 @@ def _plural(n, one, many=None):
     return "%d %s" % (n, one if n == 1 else (many or one + "s"))
 
 
-def quiet_line(quiet, page_url):
-    """`llm kept 4 captures and 1 hog alert quiet: <page>#cases`, or None when llm kept nothing quiet."""
+def quiet_line(quiet, page_url, name):
+    """`<name> kept 4 captures and 1 hog alert quiet: <page>#cases` (`name` is triage_name, as written), or None when
+    the triage model kept nothing quiet."""
     parts = [_plural(n, word) for n, word in ((quiet.get("capture", 0), "capture"),
                                               (quiet.get("hog", 0), "hog alert")) if n]
     if not parts:
         return None
-    return "llm kept %s quiet%s" % (" and ".join(parts), ": %s#cases" % page_url if page_url else "")
+    return "%s kept %s quiet%s" % (name, " and ".join(parts), ": %s#cases" % page_url if page_url else "")
 
 
 def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
     """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
     `extras` (CaseBook.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the Inbox answers, the
-    notes needing Claude Code and what llm kept quiet; then the warn and fail findings `cleared` since the last
+    notes needing Claude Code and what triage kept quiet; then the warn and fail findings `cleared` since the last
     digest (closed store rows: host, text, first seen, how long it lasted), the 24 h numbers and the page link.
     Over BODY_MAX bytes, cleared lines go first, then the look lines, then the inbox lines, then open ones."""
     rank = {"fail": 0, "warn": 1, "note": 2}
@@ -182,7 +183,7 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     tail = []
     if extras.get("needs_claude"):
         tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
-    quiet = quiet_line(extras.get("quiet") or {}, page_url)
+    quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")
     if quiet:
         tail.append(quiet)
     gone = [scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200] + " (first seen %s, lasted %s)" % (

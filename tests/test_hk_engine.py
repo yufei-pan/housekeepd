@@ -244,7 +244,7 @@ def test_fail_opens_a_case_after_two_runs_and_pushes_after_the_wait(engine):
     assert (case["kind"], case["source"], case["ident"], case["host"], case["card"], case["finding_id"]) == \
         ("rule", "finding", "host/unit:frps.service", "vps", "vps", row["id"])
     assert case["deadline"] == engine.clock.t + WAIT_S and row["case_id"] == case["id"]
-    assert case["triage"] == "off" and calls(engine) == []    # no llm_key: llm off
+    assert case["triage"] == "off" and calls(engine) == []    # no triage_url or triage_key: triage off
     feed(engine, "host", "vps", [FRPS])
     assert len(engine.store.cases()) == 1    # one case per finding
     wait(engine)
@@ -822,7 +822,7 @@ def test_event_opens_a_capture_case_and_answers_without_pushing(engine):
     f = next(f for f in findings(engine) if f["key"] == f"event:{eid}")
     case = engine.store.case(f["case"])
     assert (case["kind"], case["source"], case["event_id"], case["always_notify"], case["triage"]) == \
-        ("capture", "event", eid, 1, "off")    # no llm_key: llm off
+        ("capture", "event", eid, 1, "off")    # no triage_url or triage_key: triage off
     assert (f["tool"], f["text"]) == ("firewatcher", "coturn crashed")
     ev = engine.store.events(0)[0]
     assert (ev["client"], ev["source"], ev["host"], ev["push"]) == ("vps-firewatcher", "firewatcher", "vps", 1)
@@ -924,12 +924,13 @@ def test_status_shape_verdict_and_order(engine):
     feed(engine, "updates", "gpu1", ["warn [update] daily update failed at agent-runner (ops)"])
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
-    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases"}
+    assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases",
+                     "triage_name"}
     assert s["generated"] == NOW + 1000
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
-                                       "quiet", "needs_claude", "why", "triage", "needs_you", "level"}
+                                       "quiet", "quiet_text", "needs_claude", "why", "triage", "needs_you", "level"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
@@ -1793,6 +1794,29 @@ def test_a_capture_kept_quiet_is_quiet_in_status(engine):
     engine.store.update_case(case["id"], decided="quiet")
     [f] = findings(engine)
     assert f["quiet"] is True and f["case"] == case["id"]
+
+
+def test_quiet_finding_text_carries_the_suffix_from_the_source(engine):
+    from hkcore.triage import Verdict
+    engine.cases.triage_name = "llm"
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "x", "push": False}, engine.clock.t)
+    [event] = engine.store.cases(limit=10)
+    engine.cases.verdict(event["id"], Verdict(["a loop test"], push=False), None, engine.clock.t)
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    hog = next(c for c in engine.store.cases(limit=10) if c["kind"] == "hog")
+    engine.cases.verdict(hog["id"], Verdict(["a render"], push=False), None, engine.clock.t)
+    stored = {f["ident"]: f["text"] for f in engine.store.open_findings()}
+    shown = {f["key"]: f["text"] for f in findings(engine)}
+    assert stored["event:1"] == "x" and shown["event:1"] == "x (kept quiet by llm)"
+    key = next(k for k in shown if k.startswith("hog:"))
+    assert shown[key] == stored[key] + " (kept quiet by llm)" and "kept quiet" not in stored[key]
+
+
+def test_status_carries_the_triage_name(engine):
+    assert engine.status(NOW)["triage_name"] == "the model"
+    engine.cases.triage_name = "llm"
+    assert engine.status(NOW)["triage_name"] == "llm"
 
 
 def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):    # Task 14 fix round 2

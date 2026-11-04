@@ -1,5 +1,5 @@
-"""The CaseBook (design sections 2 and 4): every alert becomes a case, which waits up to WAIT_S for llm's why and
-then pushes once, by the push rules of design 4.2.
+"""The CaseBook (design sections 2 and 4): every alert becomes a case, which waits up to WAIT_S for the triage
+model's why and then pushes once, by the push rules of design 4.2.
 
 A case's state lives in the store, so a restart keeps its deadline (it still pushes once, at the old time) and
 puts a triage that was running back in the queue. The CaseBook has one lock of its own and also takes the
@@ -20,8 +20,9 @@ from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import PRIORITY, cut_bytes
+from hkcore.store import MODEL
 from hkcore.toolspec import overlay_file
-from hkcore.triage import cap_output, llm_pushes
+from hkcore.triage import cap_output, decides_push
 
 WAIT_S = 180    # from the case opening to its push, at the latest
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
@@ -29,7 +30,7 @@ P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, th
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day (Task 8)
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long (Task 11)
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
-HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for llm
+HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
 TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",
@@ -38,8 +39,10 @@ TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
 
 FINDING_KINDS = ("rule", "security", "hog", "detector")
 PUSH_KIND = {"rule": "fail"}    # the notifier kind a case pushes with; every other kind pushes as itself
-SUFFIX = {"push": " (pushed)", "quiet": " (kept quiet by llm)", "digest": " (no verdict)"}
-OFF = "llm off: no llm_key"
+SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
+OFF = "triage off: no triage_url or triage_key"
+KEPT_QUIET = "kept quiet by " + MODEL
+SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
@@ -107,15 +110,15 @@ def _attention(case):
     return case.get("source") == "look" and (case.get("ident") or "").startswith("attention:")
 
 
-IN_QUEUE = ("queued", "running")    # triage states of a case llm is on or about to be on
-PENDING_TRIAGE = ("waiting",) + IN_QUEUE + ("retry",)    # still with llm, or waiting for its date
+IN_QUEUE = ("queued", "running")    # triage states of a case being triaged or about to be
+PENDING_TRIAGE = ("waiting",) + IN_QUEUE + ("retry",)    # still in triage, or waiting for its date
 NEEDS_YOU_KINDS = ("review", "look", "security")
 
 
 def needs_you(brief, linked):
     """True for an open case that waits on the user and has no shown finding of its own (`linked`: the case ids of
     the findings in status): a note for Claude Code, a Security review, what a daily look raised, and a security
-    case with no finding. A case still with llm is not the user's yet. Counted in the verdict (Engine.status),
+    case with no finding. A case still in triage is not the user's yet. Counted in the verdict (Engine.status),
     listed by the page and `hk` (term.own_cases), so the three always agree."""
     return (brief.get("closed") is None and brief.get("id") not in linked
             and brief.get("triage") not in PENDING_TRIAGE
@@ -165,14 +168,15 @@ class CaseBook:
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self._lock = threading.RLock()
-        self.llm_on = bool(getattr(config, "llm_key", ""))
+        self.triage_on = bool(getattr(config, "triage_on", False))
+        self.triage_name = getattr(config, "triage_name", "") or "the model"
         now = clock()
         with self._lock:
             for c in self.store.triage_rows(("running", "queued", "retry")):
-                if not self.llm_on:    # the key was taken out: these cases are llm off now
+                if not self.triage_on:    # the url or key was taken out: these cases are triage off now
                     self.store.update_case(c["id"], triage="off")
-                    if c["kind"] in LOOK_KINDS:    # it can only come from llm: the next look queues it again
-                        self._close(self.store.case(c["id"]), "llm off", now)
+                    if c["kind"] in LOOK_KINDS:    # only triage settles it: the next look queues it again
+                        self._close(self.store.case(c["id"]), "triage off", now)
                     elif c["kind"] == "note":
                         self._needs_claude(c["id"], now)
                 elif c["triage"] == "running":    # a restart stopped its triage: it runs again
@@ -206,7 +210,7 @@ class CaseBook:
                 finding_id=finding["id"], evidence="%s %s: %s" % (finding["level"], card or finding["tool"],
                                                                 finding["text"]),
                 opened=now, priority=priority_of(kind), deadline=now + WAIT_S,
-                triage="queued" if self.llm_on else "off", security=int(kind == "security"), card=card,
+                triage="queued" if self.triage_on else "off", security=int(kind == "security"), card=card,
                 actions=json.dumps(actions) if actions else None)
             self.store.set_finding_case(finding["id"], cid)
             self.store.add_line(cid, now, "opened", "%s %s" % (finding["level"], finding["text"]))
@@ -219,7 +223,7 @@ class CaseBook:
             cid = self.store.add_case(
                 host=host, source="event", kind="capture", title=title, ident="event:%d" % event_id,
                 event_id=event_id, finding_id=finding_id, evidence="%s\n%s" % (title, body or ""), opened=now,
-                priority=P_JUDGE, deadline=now + WAIT_S, triage="queued" if self.llm_on else "off",
+                priority=P_JUDGE, deadline=now + WAIT_S, triage="queued" if self.triage_on else "off",
                 always_notify=int(bool(always_notify)))
             if finding_id is not None:
                 self.store.set_finding_case(finding_id, cid)
@@ -261,7 +265,7 @@ class CaseBook:
         title = one_line(body.splitlines()[0])[:NOTE_TITLE]
         sender = one_line(str(sender or ""))[:60]
         if urgent:
-            fields = {"priority": P_URGENT, "deadline": now + WAIT_S, "triage": "queued" if self.llm_on else "off"}
+            fields = {"priority": P_URGENT, "deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"}
             when = "security, urgent" if security else "urgent"
         else:
             day = after or self._day(now)
@@ -279,7 +283,7 @@ class CaseBook:
         - `Daily look: <host>` for each host without an open hk:unreachable finding;
         - every waiting note whose `after` is today or earlier;
         - `Security review: <host>` for each host with known baseline items not reviewed yet (meta `review:<host>`).
-        With llm off only the due notes move: to the digest, needing Claude Code. True when it queued something."""
+        With triage off only the due notes move: to the digest, needing Claude Code. True when it queued something."""
         local = datetime.datetime.fromtimestamp(now, self.zone)
         today = local.date().isoformat()
         at = datetime.datetime.combine(local.date(), self.config.look_at, tzinfo=self.zone).timestamp()
@@ -292,14 +296,14 @@ class CaseBook:
             for c in self.store.triage_rows(("waiting",)):
                 if (c["after"] or "") > today:
                     continue
-                if self.llm_on:
+                if self.triage_on:
                     self.store.update_case(c["id"], triage="queued", deadline=now + WAIT_S)
                     self.store.add_line(c["id"], now, "triage", "due: queued with the daily look")
                 else:
                     self.store.update_case(c["id"], triage="off", deadline=now)
                     self._needs_claude(c["id"], now)
                 queued += 1
-            if not self.llm_on:
+            if not self.triage_on:
                 return bool(queued)
             for host in self._host_names():
                 if host not in down and self.store.open_case_for("look", host, "daily") is None:
@@ -358,7 +362,7 @@ class CaseBook:
         - `look_lines`: the daily looks' digest lines, `<host>: <line>`, in host order;
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
-        - `quiet`: {"capture": n, "hog": m} llm kept quiet;
+        - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
         - `look_pending`: a daily look, review or due note is still queued or triaging."""
         with self._lock:
             rows = {c["id"]: c for c in self.store.cases(since=since, limit=1000000)}
@@ -406,8 +410,8 @@ class CaseBook:
         return f
 
     def decide(self, case, verdict, now):
-        """push, quiet, digest or none for `case` (design 4.2); `verdict` is llm's (a Verdict or its dict) or
-        None. It changes nothing."""
+        """push, quiet, digest or none for `case` (design 4.2); `verdict` is the triage model's (a Verdict or its
+        dict) or None. It changes nothing."""
         v = _as_dict(verdict)
         say = v.get("push") if v else None
         kind = case["kind"]
@@ -429,7 +433,7 @@ class CaseBook:
             if case.get("security"):
                 return "push"
             if case.get("urgent"):
-                return "quiet" if say is False else "push"    # llm off: an urgent note still pushes (ruling 4)
+                return "quiet" if say is False else "push"    # triage off: an urgent note still pushes (ruling 4)
             return "digest"
         return "digest"    # detector, look and review cases never push (P8)
 
@@ -478,7 +482,7 @@ class CaseBook:
     @staticmethod
     def fix_of(case, verdict):
         """(tool, host, args) the case's fix button runs, or None: the card's own action for the finding comes
-        first (planted text cannot steer it), then llm's checked fix."""
+        first (planted text cannot steer it), then the triage model's checked fix."""
         for a in _json_of(case.get("actions"), []):
             if isinstance(a, dict) and isinstance(a.get("tool"), str) and a["tool"].strip():
                 return a["tool"].strip(), a.get("host") or case["host"], dict(a.get("args") or {})
@@ -526,11 +530,11 @@ class CaseBook:
         self.store.update_case(case["id"], decided=decision, decided_at=now, push_id=push_id)
         line = {"push": "pushed", "quiet": "kept quiet", "digest": "to the digest"}.get(decision)
         if line:
-            self.store.add_line(case["id"], now, line, {"push": "pushed", "quiet": "kept quiet by llm",
+            self.store.add_line(case["id"], now, line, {"push": "pushed", "quiet": KEPT_QUIET,
                                                         "digest": "to the digest"}[decision])
         self._suffix(case, decision)
         if case["kind"] == "note" and not verdict and case["triage"] in ("off", "gave-up"):
-            self._needs_claude(case["id"], now)    # no llm will settle it
+            self._needs_claude(case["id"], now)    # no triage will settle it
         case = self.store.case(case["id"])
         if decision == "none":
             self._close(case, "nothing to push: the finding cleared", now)
@@ -540,7 +544,8 @@ class CaseBook:
         return True
 
     def _suffix(self, case, decision):
-        """The event's note says what became of its push."""
+        """The event's note says what became of its push. A quiet one keeps the plain title: the suffix that names
+        the model is added where the text is shown (Engine.status)."""
         if case["source"] == "event" and decision in SUFFIX and case.get("finding_id") is not None:
             f = self.store.finding(case["finding_id"])
             if f is not None and f["closed"] is None:
@@ -548,20 +553,20 @@ class CaseBook:
 
     def _settle(self, case, now):
         """Closes what is done: a capture with its decision and its verdict (or with none coming: triage off or
-        given up), and a hog llm kept quiet (its finding stays, as a note)."""
+        given up), and a hog the triage model kept quiet (its finding stays, as a note)."""
         if case["closed"] is not None or case["decided"] is None:
             return
         if case["kind"] == "capture" and (case["verdict"] or case["triage"] not in ("queued", "running", "retry")):
             self._close(case, "settled" if case["verdict"] else "no verdict coming", now)
         elif case["kind"] == "hog" and case["decided"] == "quiet":
-            self._close(case, "kept quiet by llm", now)
+            self._close(case, KEPT_QUIET, now)
         elif case["kind"] == "security" and self._gone(case) is not None:
             self._close(case, "pushed; the item was gone again", now)
 
     def _no_verdict_reason(self, case):
         triage = case["triage"]
         if triage == "off":
-            return OFF if not self.llm_on else "llm off"
+            return OFF if not self.triage_on else "triage off"
         if triage == "running":
             return "still triaging"
         if triage == "queued":
@@ -571,7 +576,7 @@ class CaseBook:
             return "queued behind %d" % len(ahead) if ahead else "still queued"
         last = next((ln["text"] for ln in reversed(self.store.lines(case["id"]))
                      if ln["kind"] == "triage" and ln["text"].startswith("triage failed: ")), "")
-        return "llm " + last[len("triage failed: "):] if last else "llm unreachable"
+        return MODEL + " " + (last[len("triage failed: "):] if last else "unreachable")
 
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
@@ -590,8 +595,8 @@ class CaseBook:
                     self._log("deciding case %d" % case["id"], e)
 
     def verdict(self, case_id, verdict, dropped, now):
-        """llm's verdict (or None, `dropped` saying why there is none) for the case. An undecided case is
-        decided now; one already decided only gains the why."""
+        """The triage model's verdict (or None, `dropped` saying why there is none) for the case. An undecided case
+        is decided now; one already decided only gains the why."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None:
@@ -612,13 +617,13 @@ class CaseBook:
             elif case["decided"] == "digest" and case["kind"] in ("capture", "hog") and v:
                 # it went to the digest only because no verdict came in time (a verdict or always_notify
                 # decides push or quiet): a late push still pushes, once, within LATE_PUSH_S of the case opening
-                # (after that the why only lands on the case); a late no-push is as if llm had kept it quiet
+                # (after that the why only lands on the case); a late no-push is as if it had been kept quiet
                 if v.get("push") is True and now - case["opened"] <= LATE_PUSH_S:
                     self.store.update_case(case_id, decided=None, decided_at=None)
                     self._apply(self.store.case(case_id), v, now)    # a failed queue: the next tick retries
                 elif v.get("push") is False:
                     self.store.update_case(case_id, decided="quiet", decided_at=now)
-                    self.store.add_line(case_id, now, "kept quiet", "kept quiet by llm")
+                    self.store.add_line(case_id, now, "kept quiet", KEPT_QUIET)
                     self._suffix(case, "quiet")
                     self._settle(self.store.case(case_id), now)
                 else:    # a why without a push or no-push, or a push too late: it stays in the digest
@@ -639,7 +644,7 @@ class CaseBook:
             if v.get("security") and not case.get("urgent"):
                 self._open_from(case, "inbox", "security", case["title"], "note:%d" % cid, v.get("why") or [], now)
             if v.get("settled") is True:
-                self._close(case, "settled by llm", now)
+                self._close(case, "settled by " + MODEL, now)
             else:
                 self._needs_claude(cid, now)
         elif kind == "look" and case["ident"] == "daily":
@@ -698,7 +703,8 @@ class CaseBook:
         case = self.store.case(case_id)
         if case is not None and not case["needs_claude"]:
             self.store.update_case(case_id, needs_claude=1)
-            self.store.add_line(case_id, now, "needs Claude Code", "llm could not settle it: it waits for Claude Code")
+            self.store.add_line(case_id, now, "needs Claude Code",
+                                MODEL + " could not settle it: it waits for Claude Code")
 
     # -- closing --------------------------------------------------------------------------------------
 
@@ -800,16 +806,16 @@ class CaseBook:
             self._close(self.store.case(case_id), "dismissed", now)
 
     def teach(self, case_id, verb, now):
-        """Noise or Should have pushed (design 4.4, P24): one line in the host's notes for llm, on a case llm
-        decides (a capture, a hog, an urgent note), open or closed. Returns the line."""
+        """Noise or Should have pushed (design 4.4, P24): one line in the host's notes for the triage model, on a
+        case it decides (a capture, a hog, an urgent note), open or closed. Returns the line."""
         which = teach_verb(verb)
         if which is None:
             raise ValueError("unknown tap %r: use noise or should-push" % (str(verb)[:40],))
         with self._locked():
             case = self._case(case_id)
-            if not llm_pushes(case):
-                raise ValueError("noise and should-push are only for cases llm decides (captures, hogs and urgent "
-                                 "notes), not this %s case" % case["kind"])
+            if not decides_push(case):
+                raise ValueError("noise and should-push are only for cases triage decides (captures, hogs and "
+                                 "urgent notes), not this %s case" % case["kind"])
             day = datetime.datetime.fromtimestamp(now, self.zone).date().isoformat()
             line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or ""), day)
             notes = self.store.host_note(case["host"])
@@ -832,7 +838,7 @@ class CaseBook:
     def level_of(self, case):
         """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
-        any other `warn`; a case llm kept quiet is `note`, a closed one `ok`."""
+        any other `warn`; a case kept quiet is `note`, a closed one `ok`."""
         if case["decided"] == "quiet":
             return "note"
         if case["closed"] is not None:
@@ -842,11 +848,18 @@ class CaseBook:
             return f["level"]
         return "fail" if case["kind"] == "security" or case.get("security") else "warn"
 
+    def shown(self, text):
+        """Stored text as it is shown: MODEL becomes triage_name (plain replace, never format). Only for the fields
+        that may hold MODEL: close_reason, no_verdict and the SHOWN_KINDS timeline lines."""
+        return text.replace(MODEL, self.triage_name) if isinstance(text, str) else text
+
     def brief(self, case):
         why = (_verdict_of(case) or {}).get("why") or []
+        quiet = case["decided"] == "quiet"
         return {"id": case["id"], "host": case["host"], "kind": case["kind"], "source": case["source"],
                 "title": case["title"], "opened": case["opened"], "closed": case["closed"],
-                "decided": case["decided"], "quiet": case["decided"] == "quiet",
+                "decided": case["decided"], "quiet": quiet,
+                "quiet_text": "kept quiet by %s" % self.triage_name if quiet else "",
                 "needs_claude": bool(case.get("needs_claude")),
                 "why": str(why[0]) if isinstance(why, list) and why else "", "triage": case["triage"],
                 "level": self.level_of(case)}
@@ -866,9 +879,11 @@ class CaseBook:
                    "args": _json_of(code["args"], {}), **({"code": code["code"]} if with_code else {})}
         verdict = _verdict_of(case)
         lines = self.store.lines(case_id)
-        no_verdict = None if verdict and verdict.get("why") else self._why_missing(case, lines)
-        return {**case, **self.brief(case), "verdict": verdict, "actions": _json_of(case.get("actions"), []),
-                "lines": lines, "fix": fix, "no_verdict": no_verdict, "taps": self.taps(case)}
+        no_verdict = None if verdict and verdict.get("why") else self.shown(self._why_missing(case, lines))
+        lines = [{**ln, "text": self.shown(ln["text"])} if ln["kind"] in SHOWN_KINDS else ln for ln in lines]
+        return {**case, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
+                "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
+                "taps": self.taps(case), "triage_name": self.triage_name}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):
@@ -881,10 +896,10 @@ class CaseBook:
         return item if item is not None and item["state"] != "expected" else None
 
     def taps(self, case):
-        """The taps this case takes now, in the order the page shows them: noise and should-push where llm
+        """The taps this case takes now, in the order the page shows them: noise and should-push where triage
         decides (P24), expected where expectable_item() finds an item, dismiss where dismiss() allows it.
         The page and hk show exactly these, so neither repeats the rules."""
-        out = ["noise", "should-push"] if llm_pushes(case) else []
+        out = ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_item(case) is not None:
             out.append("expected")
         if _dismiss_refused(case) is None:
@@ -892,12 +907,12 @@ class CaseBook:
         return out
 
     def _why_missing(self, case, lines):
-        """Why the case has no why from llm, in a few words, for the case page."""
+        """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
         if case["triage"] == "waiting":
             return "waits for the daily look on or after %s" % case["after"] if case.get("after") else "waiting"
         if case["triage"] in ("done", None):
             last = next((ln["text"] for ln in reversed(lines) if ln["kind"] == "no verdict"), "")
-            return last or "llm gave no why"
+            return last or MODEL + " gave no why"
         with self._lock:
             return self._no_verdict_reason(case)
 
@@ -920,7 +935,7 @@ class CaseBook:
             self.store.update_case(case_id, triage="running")
 
     def triage_failed(self, case_id, reason, now):
-        """The first failure waits for a retry once llm answers again; the second gives up."""
+        """The first failure waits for a retry once the triage model answers again; the second gives up."""
         with self._locked():
             case = self.store.case(case_id)
             if case is None:
@@ -941,11 +956,11 @@ class CaseBook:
             self._settle(self.store.case(case_id), now)
 
     def retry_ready(self, now):
-        """llm answers again: every case waiting for its retry goes back in the queue."""
+        """The triage model answers again: every case waiting for its retry goes back in the queue."""
         with self._lock:
             for c in self.store.triage_rows(("retry",)):
                 self.store.update_case(c["id"], triage="queued")
-                self.store.add_line(c["id"], now, "triage", "llm answers again: triage requeued")
+                self.store.add_line(c["id"], now, "triage", MODEL + " answers again: triage requeued")
 
     # -- what triage reads ------------------------------------------------------------------------------
 
@@ -953,15 +968,15 @@ class CaseBook:
         return self.store.host_note(host)
 
     def evidence_for(self, case, now):
-        """The evidence llm gets: a daily look's is read now (the host's open findings and its cases of the last
-        24 h, titles and first why lines); every other case's is what it opened with."""
+        """The evidence the triage model gets: a daily look's is read now (the host's open findings and its cases of
+        the last 24 h, titles and first why lines); every other case's is what it opened with."""
         if case.get("kind") != "look" or case.get("ident") != "daily":
             return case.get("evidence") or ""
         host = case["host"]
         with self._locked():
             findings = [f for f in self.store.open_findings() if f["host"] == host]
             rows = {c["id"]: c for c in self.store.cases(since=now - 86400, limit=1000000)}
-            for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: llm sees it
+            for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: it is seen too
                 rows.setdefault(c["id"], c)
             recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
@@ -972,7 +987,7 @@ class CaseBook:
             why = (_verdict_of(c) or {}).get("why") or []
             lines.append("- %s, %s: %s%s" % (c["kind"], "open" if c["closed"] is None else "closed",
                                               one_line(c["title"] or ""),
-                                              " (llm: %s)" % one_line(str(why[0])) if why else ""))
+                                              " (triage: %s)" % one_line(str(why[0])) if why else ""))
         if not recent:
             lines.append("(none)")
         return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX)

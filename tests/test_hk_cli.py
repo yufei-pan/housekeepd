@@ -555,7 +555,8 @@ def book(srv):
     from hkcore.store import Store
     store = Store(srv.base / "cases.sqlite")
     try:
-        config = dataclasses.replace(srv.config, llm_key="gk-test-key-1")    # llm on; the off case builds its own
+        config = dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1",
+                                     triage_name="llm")    # triage on; the off case builds its own
         srv.engine.cases = CaseBook(store, config, load_hosts(HK / "hosts.toml"))
         yield store
     finally:
@@ -588,23 +589,32 @@ def test_hk_tell_posts_and_prints_when(srv, book):
     assert code == 0 and set(json.loads(out)) == {"case", "when"}
 
 
-def test_hk_tell_says_what_happens_with_llm_off(srv):    # final review
+def test_hk_tell_says_what_happens_with_triage_off(srv):    # final review
     from hkcore.cases import CaseBook
     from hkcore.config import load_hosts
     from hkcore.store import Store
     store = Store(srv.base / "cases.sqlite")
     try:
-        assert not srv.config.llm_key
+        assert not srv.config.triage_on
         srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))
         for flag in ("--urgent", "--security"):
             code, out, _ = run_hk(["tell", flag, "smbd", "is", "down"], srv)
-            assert code == 0 and re.fullmatch(r"case \d+: pushes in 3 min without a why \(llm off\)\n", out), out
+            assert code == 0 and re.fullmatch(r"case \d+: pushes in 3 min without a why \(triage off\)\n", out), out
         code, out, _ = run_hk(["tell", "look", "at", "it", "later"], srv)
-        assert code == 0 and re.fullmatch(r"case \d+: waits for Claude Code \(llm off\)\n", out), out
+        assert code == 0 and re.fullmatch(r"case \d+: waits for Claude Code \(triage off\)\n", out), out
         code, out, _ = run_hk(["tell", "--urgent", "x", "--json"], srv)
-        assert json.loads(out)["llm"] == "off"
+        answer = json.loads(out)
+        assert answer["triage"] == answer["gufo"] == "off"
     finally:
         store.close()
+
+
+@pytest.mark.parametrize("answer", [{"case": 7, "when": "now", "triage": "off"},
+                                    {"case": 7, "when": "now", "gufo": "off"}])
+def test_hk_tell_reads_triage_or_gufo(answer, capsys):    # "gufo": what an older daemon answers
+    client = SimpleNamespace(post_json=lambda path, body: answer)
+    assert cli.cmd_tell(client, ["--urgent", "x"]) == 0
+    assert capsys.readouterr().out == "case 7: pushes in 3 min without a why (triage off)\n"
 
 
 def test_hk_tell_reads_stdin_dash(srv, book):
@@ -731,10 +741,37 @@ def test_hk_help_lists_the_case_commands(srv):
     code, out, err = run_hk(["tell", "--help"], srv)
     assert code == 0 and err == ""
     for text in ("Usage: hk tell", "--urgent", "--security", "--after", "today", "tomorrow", "YYYY-MM-DD", "--host",
-                 "--from", "stdin", "4 KB", "triaged now", "waits for the daily look", "llm off", "Exit:"):
+                 "--from", "stdin", "4 KB", "triaged now", "waits for the daily look", "triage off", "Exit:"):
         assert text in out, text
     assert run_hk(["notes", "-h"], srv)[0] == 0 and run_hk(["cases", "-h"], srv)[0] == 0
     assert srv.engine.calls == []    # help asks nothing of the daemon
+
+
+def test_help_texts_name_no_model(srv):    # static help is printed without the daemon: it says "the triage model"
+    texts = [cli.HELP, cli.DASH_HELP, cli.TELL_HELP, cli.CASES_HELP, cli.NOTES_HELP]
+    for argv in (["--help"], ["tell", "--help"], ["cases", "-h"], ["notes", "-h"], ["expected", "-h"],
+                 ["dashboard", "-h"]):
+        code, out, _ = run_hk(argv, srv)
+        assert code == 0, argv
+        texts.append(out)
+    assert not [t for t in texts if "gufo" in t.lower()]
+
+
+def test_hk_case_labels_the_why_with_the_triage_name(srv, book):
+    cid = _rule_case(book)
+    assert "\nWhy (llm):\n" in run_hk(["case", str(cid)], srv)[1]
+    srv.engine.cases.triage_name = "the model"
+    assert "\nWhy (the model):\n" in run_hk(["case", str(cid)], srv)[1]
+
+
+def test_hk_cases_falls_back_to_the_quiet_text(srv, book):
+    cid = _rule_case(book, kind="hog", verdict=None, decided="quiet", closed=time.time() - 5,
+                     close_reason="kept quiet by {model}")
+    book.add_line(cid, time.time() - 5, "closed", "kept quiet by {model}")
+    assert "%d closed hub hog 12m ago restic backup failed — kept quiet by llm" % cid in \
+        run_hk(["cases"], srv)[1].splitlines()
+    out = run_hk(["case", str(cid)], srv)[1]
+    assert ": kept quiet by llm\n" in out and "closed: kept quiet by llm\n" in out and "{model}" not in out
 
 
 def test_hk_case_taps(srv, book):

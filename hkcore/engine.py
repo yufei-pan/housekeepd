@@ -286,7 +286,7 @@ class Engine:
         returned output both carry the filtered text, never the base64. Only a local tool learns the folder. A
         `run_on = "local"` tool runs here for every host, as that host (HK_HOST); a tool with an `expected` param
         gets the host's Expected item keys in it."""
-        if tool.run_on == "local" and not host.local:    # P23: every run of it, scheduled, manual or llm's
+        if tool.run_on == "local" and not host.local:    # P23: every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
             host = dataclasses.replace(here, name=host.name) if here else dataclasses.replace(host, local=True)
         if EXPECTED_PARAM in tool.params:    # never what the caller gave: only housekeepd's taps say expected
@@ -562,7 +562,7 @@ class Engine:
         - detector: a detector case (never pushed), or a rule case at `fail`;
         - hog: always a note, hidden until `hold` has passed; then a hog case, at most one a day (HOG_AGAIN_S)."""
         if kind == "hog":
-            level = "note"    # llm decides whether a hog pushes (design 4.2): never a warn or fail of its own
+            level = "note"    # triage decides whether a hog pushes (design 4.2): never a warn or fail of its own
         seen = prev["seen_streak"] + 1 if prev and prev["level"] == level else 1
         fid = self.store.upsert_finding(tool, host, ident, key=key, level=level, text=text, now=now,
                                         seen_streak=seen, missing_streak=0, expires=expires, kind=kind, hold=hold)
@@ -808,7 +808,7 @@ class Engine:
 
     def on_event(self, client, payload, now):
         """An event (a firewatcher capture): stored, shown as a note for EVENT_KEEP_S, and a capture case opened,
-        which llm judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
+        which triage judges and which pushes within WAIT_S by the rules (cases.py); nothing is pushed here. When it
         cannot be stored this raises, so the sender is told and pushes it itself. `always_notify` (older senders:
         `push`) says the capture always pushes; `excerpt` is the capture's text, cut at EXCERPT_MAX bytes."""
         if not isinstance(payload, dict):
@@ -870,6 +870,9 @@ class Engine:
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
                      "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
                      "kind": r["kind"] or "", "quiet": self._quiet(r)} for r in rows]
+        for f in findings:    # the one place the suffix is built: the page, hk and hwstat show it as sent
+            if f["quiet"]:
+                f["text"] += " (kept quiet by %s)" % self.cases.triage_name
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])
@@ -894,10 +897,11 @@ class Engine:
                 "generated": now, "findings": findings, "cards": cards,
                 "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
-                "links": {"page": self.config.page_url, "zellij": self.config.zellij_url}}
+                "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
+                "triage_name": self.cases.triage_name}
 
     def _quiet(self, row):
-        """True for a finding whose case llm kept quiet: a hog (it stays a note) or a capture's event note."""
+        """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""
         if row["case_id"] is None or row["level"] != "note":
             return False
         case = self.store.case(row["case_id"])

@@ -265,20 +265,40 @@ def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypa
     assert str(load_config(tmp_path / "none.toml").zone) == "Asia/Tokyo"
 
 
-def test_llm_keys_default_and_strip(tmp_path):    # T7
-    c = load_config(tmp_path / "none.toml")
-    assert (c.llm_url, c.llm_key, c.llm_model) == ("http://gpu1:8888/v1", "", "")
+def test_triage_keys_strip(tmp_path):    # T7
     f = tmp_path / "hk.toml"
-    f.write_text('llm_url = " http://h:1/v1 "\nllm_key = "k-123456\\n"\nllm_model = "m"\n')
+    f.write_text('triage_url = " http://h:1/v1 "\ntriage_key = "k-123456\\n"\ntriage_model = "m"\n'
+                 'triage_name = " llm "\n')
     c = load_config(f)
-    assert (c.llm_url, c.llm_key, c.llm_model) == ("http://h:1/v1", "k-123456", "m")    # a newline would be fatal
-    f.write_text('llm_url = ""\n')
-    assert load_config(f).llm_url == "http://gpu1:8888/v1"
+    assert (c.triage_url, c.triage_key, c.triage_model) == ("http://h:1/v1", "k-123456", "m")    # a newline is fatal
+    assert c.triage_name == "llm" and c.triage_on
+
+
+def test_gufo_aliases_turn_triage_on(tmp_path):
+    c = load_config(write(tmp_path, "hk.toml", 'gufo_url = "http://m:1/v1"\ngufo_key = "k"\ngufo_model = "x"\n'))
+    assert (c.triage_url, c.triage_key, c.triage_model, c.triage_on) == ("http://m:1/v1", "k", "x", True)
+    assert "k" in c.secrets()
+
+
+def test_triage_key_wins_over_its_alias(tmp_path):
+    c = load_config(write(tmp_path, "hk.toml", 'triage_key = "new"\ngufo_key = "old"\ngufo_url = "http://a/v1"\n'
+                                    'triage_url = "http://b/v1"\ntriage_model = ""\ngufo_model = "m"\n'))
+    assert (c.triage_url, c.triage_key) == ("http://b/v1", "new")
+    assert c.triage_model == "m"    # an empty triage_* key never hides a set alias
+    assert c.secrets() == ("new",)
+
+
+def test_triage_off_without_url_or_key(tmp_path):
+    c = load_config(None)
+    assert c.triage_url == "" and not c.triage_on and c.triage_name == "the model"
+    assert not load_config(write(tmp_path, "hk.toml", 'gufo_key = "k"\n')).triage_on
+    assert not load_config(write(tmp_path, "hk.toml", 'triage_url = "http://m/v1"\n')).triage_on
+    assert load_config(write(tmp_path, "hk.toml", 'triage_name = ""\n')).triage_name == "the model"
 
 
 def test_secrets_are_the_key_the_topic_and_the_tokens():
     from hkcore.config import Config
-    c = Config(llm_key="gk-1234567", ntfy_url="https://ntfy.sh/firewatcher-abc123", tokens={"a": "t-1", "b": "t-2"})
+    c = Config(triage_key="gk-1234567", ntfy_url="https://ntfy.sh/firewatcher-abc123", tokens={"a": "t-1", "b": "t-2"})
     assert c.secrets() == ("gk-1234567", "t-1", "t-2")    # not the topic: the push's reader has it
     assert Config().secrets() == ()
 

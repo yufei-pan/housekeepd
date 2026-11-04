@@ -51,6 +51,27 @@ ADDED_COLUMNS = {
     "items": (("changed", "REAL"),),
 }
 
+MODEL = "{model}"    # stands for the triage model's name in stored text; CaseBook.detail() puts in triage_name
+
+# The strings older code wrote with the model's name in them, and what each is now (_neutral_text). Each is found
+# by where the code wrote it, never by the words alone: the name is also a program's, and outside text (captures,
+# evidence, verdicts, tool output, host notes) may mention it.
+OLD_QUIET_SUFFIX = " (kept quiet by gufo)"
+OLD_CLOSE = (    # (the case's close_reason, its new form, the condition on the case it was written for)
+    ("kept quiet by gufo", "kept quiet by " + MODEL, "decided = 'quiet'"),
+    ("settled by gufo", "settled by " + MODEL, "kind = 'note'"),
+    ("gufo off", "triage off", "triage = 'off'"),
+)
+OLD_LINES = (    # (timeline kind, exact old text, new text); the exact "gufo off…" rows before the prefix rule
+    ("kept quiet", "kept quiet by gufo", "kept quiet by " + MODEL),
+    ("needs Claude Code", "gufo could not settle it: it waits for Claude Code",
+     MODEL + " could not settle it: it waits for Claude Code"),
+    ("triage", "gufo answers again: triage requeued", MODEL + " answers again: triage requeued"),
+    ("no verdict", "gufo off: no gufo_key", "triage off: no triage_url or triage_key"),
+    ("no verdict", "gufo off", "triage off"),
+)
+OLD_PREFIX = ("no verdict", "gufo ", MODEL + " ")    # `gufo <reason>`, as in "gufo unreachable"
+
 PUSH_FIELDS = frozenset(("kind", "title", "body", "priority", "status", "attempts", "next_try", "sent", "error"))
 FINDING_FIELDS = frozenset(("level", "text", "last_seen", "seen_streak", "missing_streak", "expires", "pushed"))
 CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id", "event_id", "evidence", "opened",
@@ -69,6 +90,7 @@ class Store:
         self._db.execute("PRAGMA synchronous=NORMAL")
         self._db.executescript(SCHEMA)
         self._migrate()
+        self._neutral_text()
 
     def close(self):
         with self._lock:
@@ -85,6 +107,36 @@ class Store:
                 for name, decl in columns:
                     if name not in have:
                         db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, name, decl))
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+
+    def _neutral_text(self):
+        """Rewrites the text older code stored with the model's name in it to today's (MODEL where the name goes),
+        in one transaction, at every open. It matches only the exact strings that code wrote, in the fields and
+        timeline kinds it wrote them to, so it leaves outside text alone, and a second run changes nothing:
+        - an event's note finding, on a case decided quiet: its title plus OLD_QUIET_SUFFIX is the title alone (the
+          suffix is added where the text is shown, Engine.status);
+        - a case's close_reason in OLD_CLOSE, on a case it was written for, and the `closed` line saying the same;
+        - the timeline lines in OLD_LINES, then a `no verdict` line starting with OLD_PREFIX."""
+        db = self._db
+        db.execute("BEGIN IMMEDIATE")
+        try:
+            db.execute(
+                "UPDATE findings SET text = substr(text, 1, length(text) - ?) WHERE EXISTS (SELECT 1 FROM cases c "
+                "WHERE (c.finding_id = findings.id OR c.id = findings.case_id) AND c.source = 'event' "
+                "AND c.decided = 'quiet' AND findings.text = c.title || ?)",
+                (len(OLD_QUIET_SUFFIX), OLD_QUIET_SUFFIX))
+            for old, new, where in OLD_CLOSE:
+                db.execute("UPDATE cases SET close_reason = ? WHERE close_reason = ? AND %s" % where, (new, old))
+                db.execute("UPDATE timeline SET text = ? WHERE kind = 'closed' AND text = ? AND case_id IN "
+                           "(SELECT id FROM cases WHERE close_reason = ? AND %s)" % where, (new, old, new))
+            for kind, old, new in OLD_LINES:
+                db.execute("UPDATE timeline SET text = ? WHERE kind = ? AND text = ?", (new, kind, old))
+            kind, old, new = OLD_PREFIX
+            db.execute("UPDATE timeline SET text = ? || substr(text, ?) WHERE kind = ? AND substr(text, 1, ?) = ?",
+                       (new, len(old) + 1, kind, len(old), old))
             db.commit()
         except BaseException:
             db.rollback()

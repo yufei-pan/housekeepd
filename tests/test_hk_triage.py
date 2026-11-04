@@ -260,7 +260,7 @@ class _Notifier:
 def world(tmp_path, fake_llm):
     store = Store(tmp_path / "h.sqlite")
     notifier = _Notifier()
-    cfg = Config(page_url="https://page/", timezone="UTC", llm_key="gk-1")
+    cfg = Config(page_url="https://page/", timezone="UTC", triage_url="http://m:1/v1", triage_key="gk-1")
     book = CaseBook(store, cfg, W_HOSTS, notifier=notifier, clock=lambda: NOW)
     engine = FakeEngine()
     engine.tools, engine.hosts, engine.cases = TOOLS, W_HOSTS, book
@@ -396,7 +396,7 @@ def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
     assert (case["triage"], case["tries"]) == ("gave-up", 2)
     assert len(llm.bodies()) == 2    # one try, one retry, then never again
     book.tick(NOW + WAIT_S)
-    assert next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") == "llm http 503"
+    assert next(ln["text"] for ln in store.lines(cid) if ln["kind"] == "no verdict") == "{model} http 503"
     assert len(notifier.calls) == 1
 
 
@@ -469,7 +469,7 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):    # Tas
     user = body["messages"][1]["content"]
     assert body["reasoning_effort"] == "medium"
     assert "This is the daily look at vps" in user and "Open findings on vps:" in user
-    assert "- fail host: frps failed" in user and "rule, open: frps failed (llm: frps lost its config)" in user
+    assert "- fail host: frps failed" in user and "rule, open: frps failed (triage: frps lost its config)" in user
     assert "check vps's prune" in user    # the host's notes-and-cases view includes the note's case
     case = store.case(vps["id"])
     assert case["close_reason"] == "looked" and _json.loads(case["verdict"])["digest"] == ["frps restarted at 03:00"]

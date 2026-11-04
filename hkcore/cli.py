@@ -57,20 +57,20 @@ Commands:
               255 host unreachable, 2 a refused argument.
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
-  cases       one line per case: id, state, host, kind, age, title — llm's why (also: case).
+  cases       one line per case: id, state, host, kind, age, title — the triage model's why (also: case).
                 hk cases [--open] [--json]
   case <id>   one case: header, evidence, why, fix, then the timeline, tool outputs folded:
                 hk case <id> [--detail] [--json]      (--detail unfolds them; also: cases <id>)
               and the page's taps on it, a reason printed and exit 2 when the case cannot take one:
                 hk case <id> dismiss          close it, no push
-                hk case <id> noise            llm should have kept it quiet (also: quiet); a line in its notes
-                hk case <id> should-push      llm should have pushed it (also: missed, should-have-pushed)
+                hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
+                hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
   expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
                 hk expected HOST TOOL KEY [--undo] [--json]
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
                 hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
-  notes       the hosts' notes for llm; set or add to one host's (also: note):
+  notes       the hosts' notes for the triage model; set or add to one host's (also: note):
                 hk notes [HOST] [--set TEXT | --append TEXT]      (TEXT - reads stdin)
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
@@ -649,11 +649,11 @@ def cmd_history(client, argv):
 
 TELL_HELP = """%s
 
-Leaves a note for housekeepd's agent (llm, on gpu1). The note opens a case (source inbox). llm checks
-it with its read-only tools and answers in the 08:00 digest ("Inbox:") or as a case. A note it cannot
+Leaves a note for housekeepd's agent (the triage model). The note opens a case (source inbox). It checks
+the note with its read-only tools and answers in the 08:00 digest ("Inbox:") or as a case. A note it cannot
 settle that way stays open under Needs you, marked for Claude Code. Use it for a follow-up check the
 user agreed to, something to look at later, or something urgent found outside your own task.
-With llm off, an urgent note pushes untriaged after 3 minutes, and a deferred one waits for
+With triage off, an urgent note pushes untriaged after 3 minutes, and a deferred one waits for
 Claude Code under Needs you.
 
 TEXT            The note: the remaining words, joined by spaces. `-` alone reads the whole note from
@@ -667,19 +667,20 @@ TEXT            The note: the remaining words, joined by spaces. `-` alone reads
 --security      A security matter: looked at now and always pushed (implies --urgent).
 --host H        The host the note is about (name, address or alias; default: the daemon's own host).
 --from NAME     Who is telling: an agent, project or session name, shown on the case (also --sender).
---json          Print housekeepd's answer as JSON ({"case", "when", "llm"?, "note"?};
-                "llm": "off" says no llm key is set, so nothing triages the note).
+--json          Print housekeepd's answer as JSON ({"case", "when", "triage"?, "note"?};
+                "triage": "off" says triage_url or triage_key is not set, so nothing triages
+                the note).
 
 Options may come before or after the words, in any case; --urgent=no and the like are read as booleans.
 
 Prints one line:
   case <id>: triaged now
   case <id>: waits for the daily look on or after YYYY-MM-DD
-and with llm off (no llm_key):
-  case <id>: pushes in 3 min without a why (llm off)        (urgent or security)
-  case <id>: waits for Claude Code (llm off)                (deferred)
+and with triage off (no triage_url or triage_key):
+  case <id>: pushes in 3 min without a why (triage off)      (urgent or security)
+  case <id>: waits for Claude Code (triage off)              (deferred)
 and on a second line any note from housekeepd (--after ignored for an urgent note).
-`hk case <id>` shows the case and llm's answer later; `hk cases --open` lists what is still open.
+`hk case <id>` shows the case and the answer later; `hk cases --open` lists what is still open.
 
 Exit: 0 told, 1 housekeepd failed (a server error; the reason is on stderr), 2 refused with the
 reason on stderr (empty or over 4 KB, a bad date, an unknown host, a wrong option; nothing is
@@ -687,21 +688,21 @@ told), 3 housekeepd not answering or not run as root (it needs root's CLI token)
 
 Examples:
   hk tell --after 2026-11-09 --from nightly-backup "confirm both restic repos were pruned on 2026-11-08"
-  hk tell --urgent --host gpu1 --from my-agent "llm stopped answering after the 14:00 update"
+  hk tell --urgent --host gpu1 --from my-agent "the model server stopped answering after the 14:00 update"
   printf '%%s\\n' "line one" "line two" | hk tell --from my-agent -"""
 
 CASES_HELP = """%s
 
 hk cases lists the cases, newest first (housekeepd keeps the last 200), one line each:
-  <id> <state> <host> <kind> <age> <title> — <the first line of llm's why>
-state is open, needs-claude (a note llm could not settle) or closed. --open lists the open ones only.
-hk case <id> shows one case: its header, evidence, llm's why and suggestions, the fix on offer (tap it
+  <id> <state> <host> <kind> <age> <title> — <the first line of the why, or "kept quiet by …">
+state is open, needs-claude (a note triage could not settle) or closed. --open lists the open ones only.
+hk case <id> shows one case: its header, evidence, the triage model's why and suggestions, the fix on offer (tap it
 on the page or the push), then the timeline with tool outputs folded; --detail unfolds them.
 --json prints housekeepd's answer as it is. Exit: 0 shown, 2 no such case, 3 housekeepd not answering."""
 
 NOTES_HELP = """%s
 
-The notes llm reads for each host (the page edits them too; "Noise" and "Should have pushed" taps add
+The notes the triage model reads for each host (the page edits them too; "Noise" and "Should have pushed" taps add
 lines). With no HOST, every host's notes. With HOST, that host's notes as they are.
 --set TEXT replaces that host's notes; --append TEXT adds TEXT as a new line. TEXT `-` reads stdin.
 A host's notes are at most 8192 bytes. --json prints housekeepd's answer (notes and Expected items).
@@ -752,8 +753,8 @@ def cmd_cases(client, argv):
     for c in data.get("cases") or []:
         line = "%s %s %s %s %s %s" % (c.get("id"), _case_state(c), c.get("host"), c.get("kind"),
                                       _age_of(c.get("opened")), c.get("title") or "")
-        if c.get("why"):
-            line += " — " + str(c["why"])
+        if c.get("why") or c.get("quiet_text"):
+            line += " — " + str(c.get("why") or c["quiet_text"])
         out.append(term.safe(line) + "\n")
     say("".join(out))
     return 0
@@ -835,7 +836,8 @@ def _show_case(client, cid, as_json, detail):
     if c.get("evidence"):
         out += ["\nEvidence:\n", _indented(c["evidence"])]
     v = c.get("verdict") if isinstance(c.get("verdict"), dict) else {}
-    for name, key, bullet in (("Why (llm)", "why", ""), ("Suggestions", "suggestions", "- "),
+    why = "Why (%s)" % (c.get("triage_name") or "the model")
+    for name, key, bullet in ((why, "why", ""), ("Suggestions", "suggestions", "- "),
                               ("Digest lines", "digest", "- ")):
         items = v.get(key)
         if isinstance(items, list) and items:
@@ -890,8 +892,8 @@ def cmd_tell(client, argv):
         say(json.dumps(answer) + "\n")
         return 0
     when = str(answer.get("when") or "")
-    if answer.get("llm") == "off":    # no triage: an urgent note pushes untriaged, a deferred one waits for Claude Code
-        what = "pushes in 3 min without a why (llm off)" if when == "now" else "waits for Claude Code (llm off)"
+    if (answer.get("triage") or answer.get("gufo")) == "off":    # no triage ("gufo": an older daemon's name for it)
+        what = "pushes in 3 min without a why (triage off)" if when == "now" else "waits for Claude Code (triage off)"
     else:
         what = "triaged now" if when == "now" else "waits for " + when
     line = "case %s: %s" % (answer.get("case"), what)

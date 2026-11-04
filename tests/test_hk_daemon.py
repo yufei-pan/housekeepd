@@ -171,7 +171,7 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
                                    if f["key"] == "event:1" and f["case"]), None), 10, 0.2)
     assert event and event["text"] == "disk stall" and event["host"] == "vps", daemon.get("/api/status")
     assert daemon.ntfy.posts == []    # nothing pushed at once; the warn is digest-only
-    assert "triage off (no llm_key)" in daemon.log.read_text()
+    assert "triage off (no triage_url or triage_key)" in daemon.log.read_text()
 
 
 def test_daemon_survives_a_broken_tool(daemon):
@@ -332,6 +332,26 @@ def test_off_limits_lines_skip_hosts_without_a_list():
     module = _daemon_module()
     hosts = [Host("a", True, "a", [], False, [], ["/srv/pool*"]), Host("b", False, "b", [], False, [])]
     assert module.off_limits_lines(hosts) == ["off-limits: a: /srv/pool*"]
+
+
+def test_triage_off_names_what_is_missing_in_the_log(daemon):
+    conf = daemon.base / "hk.toml"
+    conf.write_text('gufo_key = "k-only"\n' + conf.read_text())    # the old key name, and no url
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\n', CALM)
+    daemon.start()
+    log = daemon.log.read_text()
+    assert ", triage off (no triage_url)\n" in log and "k-only" not in log
+
+
+def test_triage_line_says_on_with_the_name_or_what_is_missing():
+    from hkcore.config import Config
+    module = _daemon_module()
+    assert module.triage_line(Config(triage_url="http://m:1/v1", triage_key="k", triage_name="llm")) \
+        == "on at http://m:1/v1 (llm)"
+    assert module.triage_line(Config(triage_url="http://m:1/v1", triage_key="k")) == "on at http://m:1/v1 (the model)"
+    assert module.triage_line(Config(triage_key="k")) == "off (no triage_url)"
+    assert module.triage_line(Config(triage_url="http://m:1/v1")) == "off (no triage_key)"
+    assert module.triage_line(Config()) == "off (no triage_url or triage_key)"
 
 
 def _daemon_module():
