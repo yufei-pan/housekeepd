@@ -37,7 +37,6 @@ The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`,
 `host`, `user`, `run_on`, `auto`, `label` and `[params]`.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
-
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
@@ -146,6 +145,31 @@ follows its card's current button: when the button changes, the old code is void
 changed". The result is a second push: worked (exit 0 and every status line `ok`), failed (a bad exit, a timeout or a
 `fail` line), or not confirmed (a `note` or `warn` line).
 
+**The safe list** (`hkcore/safelist.py`). A fix that worked can become a rule housekeepd applies by itself:
+- **What qualifies.** The fix was the card's own button for its finding (source `card`, never the model's), on the
+  finding's own host, with a tool that says `auto = true`, and its result was `worked` (not `not confirmed`). It came
+  from a case's fix button, or from the home page's run of a finding's button (`/api/run` with `for: {tool, host,
+  key}`, checked against the finding's current buttons; the run itself goes ahead either way).
+- **The rule** is five values compared exactly: the host, the card tool, the finding's key, the fix tool and the
+  button's own arguments in canonical form (`toolspec.canonical_args`, not `resolve_args`, so a tool that gains an
+  optional param keeps its entries matching). It is never a pattern, and there is no way to write one by hand.
+- **The offer** is a one-time code in `fix_codes` with kind `offer` (a fix code is 404 on `/api/safe/`, an offer
+  code 404 on `/api/fix/`). It carries the rule, the finding's text, the label and the case or run it came from, and
+  it outlives its case: it works once, for 24 hours (`OFFER_TTL_S`). The result push carries its button ("Do this
+  automatically next time", or "Resume auto-fix" for a paused entry's rule) and its words, built once in
+  `safelist.rule_words`: "From now on, on vps: when the host card finds `app.service failed`, Restart
+  app.service, at most once a day." The case page and the run's `done` line show the same offer. No offer is made
+  while an active entry has the rule, and an open one for the rule is shown again instead of a new one.
+- **Approving** makes an entry in `safe_entries` (its runs go in `safe_runs`, kept a year). It records the
+  rule, its words, who proposed it (the case or run, and when) and who approved it: the channel (`push`, `case`,
+  `home`, `list` or `hk`, a label only), the device's tailnet address and the time. An entry is active or paused;
+  a paused one records when and why, and a resume records who and when.
+- **The endpoints.** `POST /api/safe/<code>` approves (201 `{"entry"}`; 404 unknown, 410 used or expired; a page
+  may say `{"via": "case" | "home" | "list"}`). `GET /api/safe` lists the entries and the open offers (codes only to
+  page callers). `POST /api/safe/entry/<id>/<verb>` pauses, resumes (`unpause`) or removes (`rm`, `delete`) an
+  entry, and `POST /api/safe/offer/<id>/approve` approves an offer by id; both take the run code from a page
+  caller, and record the channel `list` for the page and `hk` for the CLI token.
+
 **Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text
 in every triage.
@@ -208,7 +232,8 @@ names its address.
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
 `Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that changes
 something must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
-callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once.
+callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once, and an offer's
+`/api/safe/<code>` approves exactly one offer, once.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own.

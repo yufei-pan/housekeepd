@@ -2227,3 +2227,23 @@ def test_carry_who_reads_interpreter_scripts_from_the_old_texts():
     assert carry_who("listen:tcp/1:python3", "python3 listens on * port 1/tcp, not on the expected list")    # no cmd
     assert carry_who("listen:tcp/61209:glances", "glances listens on 0.0.0.0 port 61209/tcp, not on the expected "
                      "list (/opt/uv/tools/glances/bin/python /usr/local/bin/glances -s)")
+
+
+def test_a_cut_off_fix_without_a_fail_line_is_not_confirmed():
+    from hkcore.engine import fix_result
+    cut = lambda out, **kw: dataclasses.replace(result("unit-restart", "vps", NOW, out, **kw), truncated=True)
+    assert fix_result(cut("x" * 100)) == ("not confirmed", "its output was cut off")
+    assert fix_result(cut("```status\nok [a] up\n```\n")) == ("not confirmed", "its output was cut off")
+    assert fix_result(cut("```status\nfail [a] broke\n```\n")) == ("failed", "broke")
+    assert fix_result(cut("x", exit=1, reason="exit 1")) == ("failed", "exit 1")
+
+
+def test_a_model_fix_the_card_now_gives_as_its_button_keeps_its_code(labelled):
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}
+    cid, code = app_case(labelled, unit=None, fix=fix)
+    feed(labelled, "host", "vps", [APP], extra=button("app.service"))    # the same fix, now the card's button
+    assert labelled.store.fix_code(code)["void"] is None
+    assert labelled.store.case_fix_code(cid, labelled.clock.t)["code"] == code
+    assert not [t for t in fix_lines(labelled, cid) if t.startswith("fix changed")]
+    labelled.run_fix(code, labelled.clock.t)
+    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)

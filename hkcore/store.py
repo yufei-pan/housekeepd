@@ -20,6 +20,7 @@ BUCKET_S = 300
 RUNS_KEEP_S = 7 * 86400
 KEEP_30D = 30 * 86400
 CASES_KEEP_S = 365 * 86400
+SAFE_RUNS_KEEP_S = 365 * 86400    # a safe-list entry's runs (safelist.py), kept a year like cases
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value REAL, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
@@ -39,6 +40,11 @@ CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
 CREATE TABLE IF NOT EXISTS host_notes (host TEXT PRIMARY KEY, text TEXT, updated REAL);
 CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, changed REAL, PRIMARY KEY (tool, host, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL, id INTEGER, kind TEXT DEFAULT 'fix', source TEXT DEFAULT '', finding_tool TEXT, finding_key TEXT, finding_text TEXT, card TEXT, run_id INTEGER, entry_id INTEGER, void TEXT);
+CREATE TABLE IF NOT EXISTS safe_entries (id INTEGER PRIMARY KEY, host TEXT, tool TEXT, key TEXT, fix_tool TEXT, fix_args TEXT, card TEXT, finding_text TEXT, label TEXT, proposed_case INTEGER, proposed_run INTEGER, proposed_at REAL, approved_at REAL, approved_via TEXT, approved_device TEXT, state TEXT, paused_at REAL, pause_reason TEXT, resumed_at REAL, resumed_via TEXT, resumed_device TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS safe_entries_rule ON safe_entries (host, tool, key, fix_tool, fix_args);
+CREATE TABLE IF NOT EXISTS safe_runs (id INTEGER PRIMARY KEY, entry_id INTEGER, host TEXT, key TEXT, finding_id INTEGER, finding_first_seen REAL, case_id INTEGER, run_id INTEGER, started REAL, ended REAL, deadline REAL, result TEXT, reason TEXT);
+CREATE INDEX IF NOT EXISTS safe_runs_by_entry ON safe_runs (entry_id);
+CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
 """
 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
@@ -82,6 +88,13 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
                          "closed", "close_reason", "priority", "deadline", "triage", "tries", "verdict", "decided",
                          "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
                          "needs_claude", "card", "actions"))
+ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
+                          "proposed_case", "proposed_run", "proposed_at", "approved_at", "approved_via",
+                          "approved_device", "state", "paused_at", "pause_reason", "resumed_at", "resumed_via",
+                          "resumed_device"))
+SAFE_RUN_FIELDS = frozenset(("entry_id", "host", "key", "finding_id", "finding_first_seen", "case_id", "run_id",
+                             "started", "ended", "deadline", "result", "reason"))
+HOLDING = ("running", "checking")    # safe-run results that hold their host and key's fail case (safe_hold)
 
 
 class Store:
@@ -231,6 +244,7 @@ class Store:
             db.execute("DELETE FROM timeline WHERE case_id IN (%s)" % old_cases, (gone,))
             db.execute("DELETE FROM cases WHERE id IN (%s)" % old_cases, (gone,))
             db.execute("DELETE FROM fix_codes WHERE expires < ?", (old,))
+            db.execute("DELETE FROM safe_runs WHERE started < ?", (now - SAFE_RUNS_KEEP_S,))
 
     # -- runs and latest output ----------------------------------------------------------------
 
@@ -295,6 +309,12 @@ class Store:
                 "missing_streak, expires, kind, hold) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (tool, host, ident, key, level, text, now, now, seen_streak, missing_streak, expires, kind,
                  hold)).lastrowid
+
+    def open_finding(self, tool: str, host: str, ident: str):
+        """The open finding (tool, host, ident), or None."""
+        rows = self._dicts("SELECT * FROM findings WHERE tool=? AND host=? AND ident=? AND closed IS NULL",
+                           (tool, host, ident))
+        return rows[0] if rows else None
 
     def finding(self, finding_id: int):
         rows = self._dicts("SELECT * FROM findings WHERE id=?", (finding_id,))
@@ -557,6 +577,87 @@ class Store:
         """An unused code stops working now, early, for `reason` (`changed`: its fix is no longer the case's)."""
         self._write("UPDATE fix_codes SET void=?, expires=min(expires, ?) WHERE code=? AND used IS NULL "
                     "AND void IS NULL", (reason, now, code))
+
+    def offer(self, offer_id):
+        """The offer (a `kind='offer'` fix code) with this id, used, expired or void; None when there is none."""
+        rows = self._dicts("SELECT * FROM fix_codes WHERE id=? AND kind='offer'", (offer_id,))
+        return rows[0] if rows else None
+
+    def offers(self, now: float) -> list:
+        """The offers still open (unused, not void, unexpired), oldest first."""
+        return self._dicts("SELECT * FROM fix_codes WHERE kind='offer' AND used IS NULL AND void IS NULL AND expires > ? "
+                           "ORDER BY created, id", (now,))
+
+    def void_entry_offers(self, entry_id: int, reason: str, now: float) -> None:
+        """The open offers that would resume this entry stop working now (it was removed)."""
+        self._write("UPDATE fix_codes SET void=?, expires=min(expires, ?) WHERE kind='offer' AND entry_id=? "
+                    "AND used IS NULL AND void IS NULL", (reason, now, entry_id))
+
+    # -- the safe list: entries and their runs ---------------------------------------------------
+
+    def add_entry(self, **fields) -> int:
+        """A new entry; sqlite3.IntegrityError when one with the same rule (host, tool, key, fix_tool, fix_args)
+        exists."""
+        _check_fields("add_entry", fields, ENTRY_FIELDS)
+        return self._write("INSERT INTO safe_entries (%s) VALUES (%s)" % (", ".join(fields), ", ".join("?" * len(fields))),
+                           tuple(fields.values()))
+
+    def entry(self, entry_id):
+        rows = self._dicts("SELECT * FROM safe_entries WHERE id=?", (entry_id,))
+        return rows[0] if rows else None
+
+    def entries(self) -> list:
+        return self._dicts("SELECT * FROM safe_entries ORDER BY id")
+
+    def entry_for(self, host, tool, key, fix_tool, fix_args):
+        """The entry with exactly this rule, in any state, or None."""
+        rows = self._dicts("SELECT * FROM safe_entries WHERE host=? AND tool=? AND key=? AND fix_tool=? AND fix_args=?",
+                           (host, tool, key, fix_tool, fix_args))
+        return rows[0] if rows else None
+
+    def update_entry(self, entry_id: int, **fields) -> None:
+        _check_fields("update_entry", fields, ENTRY_FIELDS)
+        if fields:
+            sets = ", ".join("%s=?" % name for name in fields)
+            self._write("UPDATE safe_entries SET %s WHERE id=?" % sets, (*fields.values(), entry_id))
+
+    def delete_entry(self, entry_id: int) -> bool:
+        """Deletes the entry and its runs; True when there was one."""
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM safe_runs WHERE entry_id=?", (entry_id,))
+            return self._db.execute("DELETE FROM safe_entries WHERE id=?", (entry_id,)).rowcount > 0
+
+    def add_safe_run(self, **fields) -> int:
+        _check_fields("add_safe_run", fields, SAFE_RUN_FIELDS)
+        return self._write("INSERT INTO safe_runs (%s) VALUES (%s)" % (", ".join(fields), ", ".join("?" * len(fields))),
+                           tuple(fields.values()))
+
+    def update_safe_run(self, run_id: int, **fields) -> None:
+        _check_fields("update_safe_run", fields, SAFE_RUN_FIELDS)
+        if fields:
+            sets = ", ".join("%s=?" % name for name in fields)
+            self._write("UPDATE safe_runs SET %s WHERE id=?" % sets, (*fields.values(), run_id))
+
+    def safe_runs(self, entry_id=None, open_only=False, since=None) -> list:
+        """Oldest first. `open_only`: still running or being checked; `since`: started at or after it."""
+        where, args = [], []
+        if entry_id is not None:
+            where.append("entry_id=?")
+            args.append(entry_id)
+        if open_only:
+            where.append("result IN (%s)" % ",".join("?" * len(HOLDING)))
+            args += HOLDING
+        if since is not None:
+            where.append("started >= ?")
+            args.append(since)
+        sql = "SELECT * FROM safe_runs" + (" WHERE " + " AND ".join(where) if where else "")
+        return self._dicts(sql + " ORDER BY started, id", tuple(args))
+
+    def safe_hold(self, host: str, key: str, now: float):
+        """The latest deadline among the host and key's runs still running or being checked whose deadline is after
+        `now`, or None: a fail case for that host and key waits until then."""
+        return self._query("SELECT max(deadline) FROM safe_runs WHERE host=? AND key=? AND result IN (%s) "
+                           "AND deadline > ?" % ",".join("?" * len(HOLDING)), (host, key, *HOLDING, now))[0][0]
 
     # -- meta and size -----------------------------------------------------------------------------
 

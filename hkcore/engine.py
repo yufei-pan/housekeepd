@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 
 from hkcore import toolspec
 from hkcore.blocks import LEVEL_ORDER, one_line, parse, verdict_text
@@ -28,6 +29,7 @@ from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
 from hkcore.runner import RunResult, run_tool
+from hkcore.safelist import SafeList
 
 GREY_WARN_S = 600
 DEBOUNCE_RUNS = 2
@@ -120,13 +122,15 @@ def _core_ident(ident):
 
 
 FIX_REASON_MAX = 200    # characters of the reason in a fix result
+CUT_OFF = "its output was cut off"
 
 
 def fix_result(r):
     """("worked" | "failed" | "not confirmed", reason) for a fix's run (docs/design.md, One-tap fixes):
     - worked: exit 0, not timed out, and every status line `ok` (no status lines at all also counts);
     - failed: the run did not end ok (a non-zero exit, timed out, unreachable) or any status line is `fail`;
-    - not confirmed: exit 0 with a `note` or `warn` line ("still restarting").
+    - not confirmed: exit 0 with a `note` or `warn` line ("still restarting"), or output cut off at the runner's cap
+      (its final status lines may be among what was dropped).
     The reason is the first fail line's text (one line, at most FIX_REASON_MAX characters), else, for a run that did
     not end ok, its own reason or "exit N", else the first other non-ok line's text; "" for worked."""
     lines = [f for f in parse(r.output).findings if f.level != "ok"]
@@ -136,6 +140,8 @@ def fix_result(r):
     if not r.ok:
         why = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
         return "failed", one_line(why)[:FIX_REASON_MAX]
+    if r.truncated:
+        return "not confirmed", CUT_OFF
     if lines:
         return "not confirmed", one_line(lines[0].text)[:FIX_REASON_MAX]
     return "worked", ""
@@ -188,6 +194,8 @@ class Engine:
         self.cases = cases if cases is not None else CaseBook(store, config, hosts, notifier=notifier, clock=clock,
                                                               tools=tools)
         self.cases.outer = self._lock
+        self.safe = SafeList(store, config, self.cases, self.tools, clock=clock)    # offers and approved entries
+        self.cases.safe = self.safe
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self.started = clock()
         self.last_tick = self.started
@@ -772,14 +780,80 @@ class Engine:
         text = "%s worked" % label if state == "worked" else "%s %s: %s" % (label, state, reason)
         try:
             self.store.add_line(cid, now, "fix", text, detail=cut_bytes(output, EXCERPT_MAX) if output else None)
+            case = self.store.case(cid) or {}
+            offer = None
+            if state == "worked":    # only a fix that worked earns a safe-list offer (not "not confirmed")
+                try:
+                    offer = self.safe.offer_for_fix(self._fix_of_code(row, case), now)
+                except Exception as e:    # the result push goes out whatever became of the offer
+                    self._log("offering the fix of case %d for the safe list" % cid, e)
             if self.notifier is not None:    # the tap was the approval: this push counts toward the rate limit
-                case = self.store.case(cid) or {}
                 page = self.config.page_url
-                self.notifier.queue("fixresult", "%s: %s" % (row["host"], text), case.get("title") or label,
+                body = [case.get("title") or label] + ([offer["words"]] if offer else [])
+                self.notifier.queue("fixresult", "%s: %s" % (row["host"], text), "\n".join(body),
                                     PRIORITY["fixresult"], click=page + "#case/%d" % cid if page else None,
-                                    case_id=cid)
+                                    actions=self._offer_actions(offer, cid), case_id=cid)
         except Exception as e:
             self._log("recording the fix of case %d" % cid, e)
+
+    @staticmethod
+    def _fix_of_code(row, case):
+        """The safe list's view of a fix code that ran (SafeList.offer_for_fix)."""
+        args = json.loads(row["args"] or "{}")
+        return {"host": case.get("host"), "finding_tool": row["finding_tool"], "finding_key": row["finding_key"],
+                "finding_text": row["finding_text"], "card": row["card"], "fix_tool": row["tool"],
+                "fix_host": row["host"], "args": args if isinstance(args, dict) else {}, "label": row["label"],
+                "source": row["source"], "case_id": row["case_id"], "run_id": None}
+
+    def _offer_actions(self, offer, cid):
+        """The result push's button for an offer: it approves (fix_buttons "http"), or opens the case, whose page
+        approves ("view"). None without an offer or a page_url."""
+        page = self.config.page_url
+        if offer is None or not page:
+            return None
+        if getattr(self.config, "fix_buttons", "http") == "view":
+            return [{"label": offer["button"], "url": page + "#case/%d" % cid, "method": "VIEW"}]
+        return [{"label": offer["button"], "url": urllib.parse.urljoin(page, "api/safe/" + offer["code"]),
+                 "method": "POST"}]
+
+    def run_from_finding(self, tool_name, host_name, raw_args, detail, on_output, finding):
+        """A run from a finding's button on the home page (`/api/run` with `for`): (its result, an offer or None).
+        The run goes ahead, confirmed, in any case. It can lead to an offer only when the finding ({tool, host, key})
+        is open, one of its card's current buttons is this very fix (tool, host and canonical arguments), and the
+        fix worked; SafeList.offer_for_fix decides the rest."""
+        fix = self._button_fix(tool_name, host_name, raw_args, finding)
+        r = self.run_now(tool_name, host_name, raw_args, detail, on_output, confirm=True)
+        if fix is None or fix_result(r)[0] != "worked":
+            return r, None
+        try:
+            return r, self.safe.offer_for_fix({**fix, "run_id": r.run_id}, self.clock())
+        except Exception as e:    # the run's result stands whatever became of the offer
+            self._log("offering a run of %s for the safe list" % tool_name, e)
+            return r, None
+
+    def _button_fix(self, tool_name, host_name, raw_args, finding):
+        """The safe list's view of the run when it is one of the open finding's current buttons, else None."""
+        tool = self._tool_named(tool_name)
+        f_host = find_host(self.hosts, str(finding.get("host") or ""))
+        if tool is None or f_host is None or not isinstance(raw_args, dict):
+            return None
+        hosts = self._hosts_of(tool)
+        run_host = find_host(self.hosts, host_name) if host_name else (hosts[0] if len(hosts) == 1 else None)
+        f_tool = self._tool_named(finding.get("tool"))
+        row = self.store.open_finding(f_tool.name if f_tool else str(finding.get("tool")), f_host.name,
+                                      str(finding.get("key")))
+        if row is None or run_host is None:
+            return None
+        latest = {(row["tool"], row["host"]): self.store.latest(row["tool"], row["host"]) or {}}
+        want = (tool.name, run_host.name, toolspec.canonical_args(raw_args))
+        for a in self._actions(row, latest, {}):
+            if (a["tool"], a["host"], toolspec.canonical_args(a["args"])) == want:
+                return {"host": row["host"], "finding_tool": row["tool"], "finding_key": row["ident"],
+                        "finding_text": row["text"], "card": self._card_title(row["tool"], row["host"]),
+                        "fix_tool": tool.name, "fix_host": run_host.name, "args": a["args"],
+                        "label": toolspec.fix_label(tool, tool.name, a["args"]), "source": "card",
+                        "case_id": row["case_id"]}
+        return None
 
     def _run_soon(self, tool_name, host_name):
         """The (tool, host) instance is due now; a running one starts again once it ends (as _mark_due)."""

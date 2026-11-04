@@ -174,6 +174,7 @@ class CaseBook:
         self.tools = tools if tools is not None else {}
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
+        self.safe = None    # the engine's SafeList (it sets this): detail() shows a case's offer and entry
         self._lock = threading.RLock()
         self.triage_on = bool(getattr(config, "triage_on", False))
         self.triage_name = getattr(config, "triage_name", "") or "the model"
@@ -501,10 +502,10 @@ class CaseBook:
 
     @staticmethod
     def _same_fix(code, fix):
-        """The stored code runs `fix` (tool, host, args, source): the same source (a code from before sources were
-        kept has none, and matches either), tool, host and canonical arguments."""
-        return fix is not None and code["source"] in ("", fix[3]) and \
-            _fix_key(code["tool"], code["host"], _json_of(code["args"], {})) == _fix_key(*fix[:3])
+        """The stored code runs `fix` (tool, host, args, source): the same tool, host and canonical arguments. The
+        source doesn't count: a model's fix that the card now gives as its own button is still the same fix, and its
+        code keeps working (it keeps its source, so it still earns no safe-list offer)."""
+        return fix is not None and _fix_key(code["tool"], code["host"], _json_of(code["args"], {})) == _fix_key(*fix[:3])
 
     def _ensure_fix(self, case, verdict, now):
         """The case's valid fix code ({"code", "label"}), issued now when it has a fix and none is valid; None when
@@ -917,7 +918,8 @@ class CaseBook:
 
     def detail(self, case_id, now, with_code=False):
         """The case with its evidence, verdict, timeline and fix ({"label", "tool", "host", "args", "code"} while a
-        code is valid; the code only `with_code`, for the page). `no_verdict` says why there is no why yet (None when
+        code is valid; the code only `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
+        only `with_code`) and the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}). `no_verdict` says why there is no why yet (None when
         there is one). LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
@@ -929,9 +931,15 @@ class CaseBook:
         lines = self.store.lines(case_id)
         no_verdict = None if verdict and verdict.get("why") else self.shown(self._why_missing(case, lines))
         lines = [{**ln, "text": self.shown(ln["text"])} if ln["kind"] in SHOWN_KINDS else ln for ln in lines]
+        offer = entry = None
+        if self.safe is not None:
+            offer = self.safe.case_offer(case_id, now, with_code)
+            entry = self.safe.entry_of_case(case, now)
+        safe = None if entry is None else {"entry": entry["id"], "state": entry["state"],
+                                           "pause_reason": entry["pause_reason"], "words": entry["words"]}
         return {**case, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
-                "taps": self.taps(case), "triage_name": self.triage_name}
+                "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):

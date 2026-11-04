@@ -42,6 +42,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
+from hkcore.safelist import OFFER_GONE
 from hkcore.toolspec import parse_duration
 
 BODY_MAX = 64 * 1024
@@ -63,6 +64,12 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 _FIX = re.compile(r"/api/fix/([^/]+)")
 _CASE = re.compile(r"/api/cases/(\d+)(?:/([^/]+))?")
 _NOTES = re.compile(r"/api/notes/([^/]+)")
+_SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
+_SAFE_ENTRY = re.compile(r"/api/safe/entry/([^/]+)/([^/]+)")    # the id and the verb, in either order
+_SAFE_OFFER = re.compile(r"/api/safe/offer/([^/]+)/([^/]+)")
+SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
+              "delete": "remove"}
+PAGE_VIAS = ("case", "home", "list")    # what a page caller may say it approved from; anything else is "push"
 _LINE_DEFECTS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.FirstHeaderLineIsContinuationDefect,
                  email.errors.InvalidHeaderDefect)    # not the MIME-body ones a multipart Content-Type gives
 
@@ -103,9 +110,19 @@ def _origin(url):
     return scheme, u.hostname.lower(), port or _DEFAULT_PORTS[scheme]
 
 
-def _done(r):
+def _done(r, offer=None):
+    """A run's `done` line; `offer` is the safe-list offer a run for a finding earned (null when none)."""
     return {"exit": r.exit, "timed_out": r.timed_out, "unreachable": r.unreachable, "reason": r.reason,
-            "wall_s": round(r.wall_s, 3), "run_id": r.run_id}
+            "wall_s": round(r.wall_s, 3), "run_id": r.run_id, "offer": offer}
+
+
+def _id_and_word(a, b):
+    """(id, word) from two path parts in either order (the id is the one of digits), or None."""
+    a, b = unquote(a).strip(), unquote(b).strip()
+    for num, word in ((a, b), (b, a)):
+        if num.isascii() and num.isdigit() and 0 < len(num) <= 12:
+            return int(num), word.lower()
+    return None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -368,6 +385,8 @@ class _Handler(BaseHTTPRequestHandler):
             self._method(method, "POST")
             return self._run(who)
         routed = self._case_routes(method, path, query, who)
+        if routed is None:
+            routed = self._safe_routes(method, path, who)
         if routed is not None:
             return routed
         self._method(method, "GET")
@@ -454,6 +473,70 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(201, self._tell(req, now))
             return True
         return None
+
+    def _safe_routes(self, method, path, who):
+        """The safe list: its entries and open offers, approving an offer, and an entry's pause, resume and remove;
+        None when `path` is none of them."""
+        if path != "/api/safe" and not path.startswith("/api/safe/"):
+            return None
+        srv, now = self.server, self.server.clock()
+        safe = srv.engine.safe
+        page = who == "page"
+        device = (self._device()[0] or "") if page else ""
+        if path == "/api/safe":
+            self._method(method, "GET")
+            self._json(200, {"entries": safe.entries(now), "offers": safe.offers(now, with_code=page)})
+            return True
+        if m := _SAFE_ENTRY.fullmatch(path):
+            self._method(method, "POST")
+            self._run_code(who, self._object())
+            parts = _id_and_word(m.group(1), m.group(2))
+            verb = SAFE_VERBS.get(parts[1]) if parts else None
+            if verb is None:
+                raise _Reply(400, "unknown action: use pause, resume or remove with an entry's id")
+            via = "list" if page else "hk"
+            try:
+                if verb == "pause":
+                    entry = safe.pause(parts[0], "paused on the page" if page else "paused with hk", now)
+                elif verb == "resume":
+                    entry = safe.resume(parts[0], via, device, now)
+                else:
+                    safe.remove(parts[0], now)
+                    self._json(200, {"removed": parts[0]})
+                    return True
+            except LookupError as e:
+                raise _Reply(404, str(e))
+            self._json(200, {"entry": entry})
+            return True
+        if m := _SAFE_OFFER.fullmatch(path):
+            self._method(method, "POST")
+            self._run_code(who, self._object())
+            parts = _id_and_word(m.group(1), m.group(2))
+            if parts is None:
+                raise _Reply(404, "no such offer")
+            if parts[1] != "approve":
+                raise _Reply(400, "unknown action: use approve with an offer's id")
+            return self._approve(offer_id=parts[0], via="list" if page else "hk", device=device, now=now)
+        if m := _SAFE_CODE.fullmatch(path):
+            self._method(method, "POST")
+            try:    # the ntfy app's button sends `{}` or nothing; a page sends where it was tapped
+                req = self._object()
+            except _Reply:
+                req = {}
+            via = str(req.get("via") or "").strip().lower()
+            via = (via if via in PAGE_VIAS else "push") if page else "hk"
+            return self._approve(code=unquote(m.group(1)), via=via, device=device, now=now)
+        return None
+
+    def _approve(self, *, code=None, offer_id=None, via, device, now):
+        try:
+            entry = self.server.engine.safe.approve(code=code, offer_id=offer_id, via=via, device=device, now=now)
+        except LookupError:
+            raise _Reply(404, "no such offer")
+        except PermissionError:
+            raise _Reply(410, OFFER_GONE)
+        self._json(201, {"entry": entry})
+        return True
 
     def _tell(self, req, now):
         """{"text", "urgent"?, "security"?, "after"?, "host"?, "from"?}: an inbox note (`hk tell`)."""
@@ -649,6 +732,9 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, "%s: %s" % (name, e))
         if self.server.engine.tool_changes(tool.strip()):
             self._run_code(who, req)
+        finding = req.get("for")    # the finding whose button this is: only then may the run earn an offer
+        if not (isinstance(finding, dict) and all(isinstance(finding.get(k), str) for k in ("tool", "host", "key"))):
+            finding = None
 
         # The run goes on a thread of its own and its lines come through a queue, so a slow client never
         # holds up the tool's output. Errors come before the first line: the status is known by then.
@@ -656,9 +742,17 @@ class _Handler(BaseHTTPRequestHandler):
 
         def work():
             try:
-                r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
-                                               lambda text: items.put(("out", text)), confirm=flags["confirm"])
-                items.put(("done", r))
+                out = lambda text: items.put(("out", text))
+                if finding is None:
+                    r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
+                                                   out, confirm=flags["confirm"])
+                    offer = None
+                else:
+                    r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
+                                                                   flags["detail"], out, finding)
+                if offer is not None and who != "page":
+                    offer = {k: v for k, v in offer.items() if k != "code"}
+                items.put(("done", (r, offer)))
             except Exception as e:
                 items.put(("error", e))
 
@@ -686,7 +780,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if kind == "out":
                     lines.append({"out": value})
                 else:
-                    lines.append({"done": _done(value)})
+                    lines.append({"done": _done(*value)})
                     last = True
                     break
                 try:

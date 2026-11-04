@@ -136,13 +136,23 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
 
 **The fix button.** When a case has a fix, its push carries one button, labelled from the fix tool's `label` and the
-argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button needs `page_url`: without it, pushes carry no button and
-no link to the case. The fix is the card's own button for that finding, or one the model proposed and housekeepd checked. Your tap is the
-approval. The button's code works once, from a `page_devices` device, until its case closes or 24 hours pass. An
-open case follows its card's current button: when the button changes, an older push's button answers "this fix has
-changed" and the case page has the new one. A second push says whether the fix worked, failed, or is not confirmed
-(it exited 0 but said `note` or `warn`, such as "still restarting"). With `fix_buttons = "view"` the button opens the case instead, where the
-fix runs after one confirm.
+argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button
+needs `page_url`: without it, pushes carry no button and no link to the case. The fix is the card's own button for
+that finding, or one the model proposed and housekeepd checked. Your tap is the approval. The button's code works
+once, from a `page_devices` device, until its case closes or 24 hours pass. An open case follows its card's current
+button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
+new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or
+`warn`, such as "still restarting", or its output was cut off). With `fix_buttons = "view"` the button opens the
+case instead, where the fix runs after one confirm.
+
+**The safe list.** When a card's own fix button worked, with a tool that says `auto = true`, the result push offers
+that exact rule with one more button, **Do this automatically next time**, and says it in one line: "From now on,
+on vps: when the host card finds `app.service failed`, Restart app.service, at most once a day." The case page shows
+the same offer, and so does the home page after you run a finding's button there. One tap approves it, from a
+`page_devices` device, once, within 24 hours. A model's fix never gets an offer. `GET /api/safe` lists the entries
+and the open offers; an entry can be paused, resumed or removed (`/api/safe/entry/<id>/pause`), and `hk` (as root)
+can approve an open offer by its id (`/api/safe/offer/<id>/approve`). A paused entry's rule gets **Resume auto-fix**
+instead. There is no way to write an entry by hand.
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with

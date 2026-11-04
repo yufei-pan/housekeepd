@@ -240,7 +240,7 @@ def test_run_streams_ndjson_lines_then_done(srv):
         lines = read_stream(r)
         assert lines[:2] == [{"out": "line 2\n"}, {"out": "ünï\n"}]
         assert lines[-1] == {"done": {"exit": 0, "timed_out": False, "unreachable": False, "reason": None,
-                                      "wall_s": ANY, "run_id": 1}}
+                                      "wall_s": ANY, "run_id": 1, "offer": None}}
         conn.request("GET", "/api/health")    # the same connection still works after the chunked stream
         assert conn.getresponse().read() == b'{"ok": true}'
     finally:
@@ -253,7 +253,7 @@ def test_run_failed_result_is_a_done_line(srv):
     code, headers, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "broke"}, headers=user(srv))
     assert code == 200 and [json.loads(x) for x in body.splitlines()] == [
         {"done": {"exit": None, "timed_out": False, "unreachable": False, "reason": "housekeepd error: boom",
-                  "wall_s": ANY, "run_id": 1}}]
+                  "wall_s": ANY, "run_id": 1, "offer": None}}]
 
 
 def test_run_errors_map_to_status_codes(srv):
@@ -1094,3 +1094,161 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
         assert status_of(srv, "GET", "/api/tell", PHONE) == 405
     finally:
         store.close()
+
+
+# -- the safe list ----------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def safe_srv(tmp_path):
+    """tool_srv with unit-restart as the real tool is (auto = true, labelled "Restart {unit}")."""
+    from hk_testlib import make_tool
+    from hkcore.toolspec import load_tools
+    from test_hk_engine import HOSTS, LABELLED_RESTART, RUN, make_engine, make_tools
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "unit-restart", LABELLED_RESTART, RUN)
+    engine = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    engine.clock.t = time.time()
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
+    try:
+        ns, stop = serve(engine, base)
+        ns.store = engine.store
+        try:
+            yield ns
+        finally:
+            stop()
+    finally:
+        engine.close()
+        engine.store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def offered(srv):
+    """A worked card fix on vps: its offer (with the code)."""
+    from test_hk_safelist import new_case, tap
+    cid, code = new_case(srv.engine)
+    tap(srv.engine, code)
+    [o] = srv.engine.safe.offers(srv.engine.clock.t, with_code=True)
+    return o
+
+
+def test_safe_code_route_approves_once(safe_srv):
+    o = offered(safe_srv)
+    status, body = post(safe_srv, "/api/safe/" + o["code"], code=False)    # the push button: no via
+    assert status == 201 and body["entry"]["approved"]["via"] == "push"
+    assert body["entry"]["approved"]["device"] == "100.64.0.9" and body["entry"]["state"] == "active"
+    assert post(safe_srv, "/api/safe/" + o["code"], code=False) == (
+        410, {"error": "this offer was already used or has expired"})
+    assert post(safe_srv, "/api/safe/forged", code=False) == (404, {"error": "no such offer"})
+    assert len(safe_srv.engine.safe.entries(time.time())) == 1
+
+
+def test_safe_code_route_reads_via_from_the_page_only(safe_srv):
+    o = offered(safe_srv)
+    assert post(safe_srv, "/api/safe/" + o["code"], {"via": "Case"}, code=False)[1]["entry"]["approved"]["via"] == "case"
+    safe_srv.engine.safe.remove(1, time.time())
+    from test_hk_safelist import clear, new_case, tap
+    clear(safe_srv.engine)
+    cid, code = new_case(safe_srv.engine)
+    tap(safe_srv.engine, code)
+    [o] = safe_srv.engine.safe.offers(time.time(), with_code=True)
+    status, body = post(safe_srv, "/api/safe/" + o["code"], {"via": "case"}, headers={**user(safe_srv), **JSON},
+                        code=False)
+    assert status == 201 and body["entry"]["approved"] == {"via": "hk", "device": "", "at": ANY}
+
+
+def test_offer_code_and_fix_code_are_not_interchangeable(safe_srv):
+    from test_hk_safelist import clear, new_case
+    o = offered(safe_srv)
+    assert post(safe_srv, "/api/fix/" + o["code"], code=False) == (404, {"error": "no such fix"})
+    clear(safe_srv.engine)
+    cid, code = new_case(safe_srv.engine)    # a fresh fix code
+    assert post(safe_srv, "/api/safe/" + code, code=False) == (404, {"error": "no such offer"})
+    assert safe_srv.store.fix_code(code)["used"] is None and safe_srv.store.fix_code(o["code"])["used"] is None
+    assert post(safe_srv, "/api/fix/" + code, code=False)[0] == 202
+    assert post(safe_srv, "/api/safe/" + o["code"], code=False)[0] == 201
+
+
+def test_safe_code_from_unlisted_device_is_403(safe_srv):
+    o = offered(safe_srv)
+    stranger = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.77", **JSON}
+    status, body = post(safe_srv, "/api/safe/" + o["code"], headers=stranger, code=False)
+    assert status == 403 and "100.64.0.77" in body["error"]
+    assert safe_srv.store.fix_code(o["code"])["used"] is None and safe_srv.engine.safe.entries(time.time()) == []
+
+
+def test_get_safe_hides_codes_from_cli_callers(safe_srv):
+    o = offered(safe_srv)
+    status, page = get(safe_srv, "/api/safe")
+    assert status == 200 and page["entries"] == [] and page["offers"][0]["code"] == o["code"]
+    status, cli = get(safe_srv, "/api/safe", user(safe_srv))
+    assert status == 200 and "code" not in cli["offers"][0] and cli["offers"][0]["id"] == o["id"]
+    assert o["code"] not in json.dumps(cli)
+    assert status_of(safe_srv, "POST", "/api/safe", {**PHONE, **JSON}, b"{}") == 405
+
+
+def test_entry_verbs_need_the_run_code_from_the_page(safe_srv):
+    o = offered(safe_srv)
+    eid = post(safe_srv, "/api/safe/" + o["code"], code=False)[1]["entry"]["id"]
+    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    assert post(safe_srv, "/api/safe/entry/%d/pause" % eid, code=False) == (403, refused)
+    status, body = post(safe_srv, "/api/safe/entry/%d/Pause" % eid)
+    assert status == 200 and body["entry"]["state"] == "paused"
+    status, body = post(safe_srv, "/api/safe/entry/UNPAUSE/%d" % eid)    # the verb and the id in either order
+    assert status == 200 and body["entry"]["state"] == "active" and body["entry"]["resumed"]["via"] == "list"
+    assert post(safe_srv, "/api/safe/entry/%d/frobnicate" % eid)[0] == 400
+    assert post(safe_srv, "/api/safe/entry/999/pause")[0] == 404
+    cli = {**user(safe_srv), **JSON}
+    status, body = post(safe_srv, "/api/safe/entry/%d/pause" % eid, headers=cli, code=False)
+    assert status == 200 and body["entry"]["pause_reason"] == "paused with hk"
+    assert post(safe_srv, "/api/safe/entry/%d/rm" % eid) == (200, {"removed": eid})
+    assert post(safe_srv, "/api/safe/entry/%d/delete" % eid)[0] == 404
+    assert get(safe_srv, "/api/safe")[1]["entries"] == []
+
+
+def test_offer_approve_by_id_records_hk_for_cli(safe_srv):
+    o = offered(safe_srv)
+    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    assert post(safe_srv, "/api/safe/offer/%d/approve" % o["id"], code=False) == (403, refused)
+    cli = {**user(safe_srv), **JSON}
+    status, body = post(safe_srv, "/api/safe/offer/%d/approve" % o["id"], headers=cli, code=False)
+    assert status == 201 and body["entry"]["approved"] == {"via": "hk", "device": "", "at": ANY}
+    assert post(safe_srv, "/api/safe/offer/approve/%d" % o["id"], headers=cli, code=False)[0] == 410
+    assert post(safe_srv, "/api/safe/offer/999/approve", headers=cli, code=False)[0] == 404
+    assert post(safe_srv, "/api/safe/offer/x/approve", headers=cli, code=False)[0] == 404
+    assert post(safe_srv, "/api/safe/offer/%d/frob" % o["id"], headers=cli, code=False)[0] == 400
+
+
+def test_offer_approve_by_id_from_the_page_is_list(safe_srv):
+    o = offered(safe_srv)
+    status, body = post(safe_srv, "/api/safe/offer/%d/approve" % o["id"])
+    assert status == 201 and body["entry"]["approved"]["via"] == "list"
+
+
+def test_a_page_cannot_say_it_approved_with_hk(safe_srv):
+    o = offered(safe_srv)
+    assert post(safe_srv, "/api/safe/" + o["code"], {"via": "hk"}, code=False)[1]["entry"]["approved"]["via"] == "push"
+
+
+def test_run_with_for_streams_the_offer_in_done(safe_srv):
+    from test_hk_engine import button, feed
+    feed(safe_srv.engine, "host", "vps", ["warn [unit:app.service] app.service failed"], extra=button("app.service"))
+    run = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"},
+           "for": {"tool": "host", "host": "vps", "key": "unit:app.service"}}
+    body = {**run, "code": safe_srv.servers[0].run_code}
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
+    assert status == 200
+    done = read_stream_bytes(answer)[-1]["done"]
+    assert done["offer"]["code"] and done["offer"]["words"].startswith("From now on, on vps: when the host card")
+    assert done["offer"]["run"] == done["run_id"] and done["offer"]["resume"] is False
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(run).encode(),
+                                     {**user(safe_srv), **JSON})
+    cli = read_stream_bytes(answer)[-1]["done"]["offer"]
+    assert "code" not in cli and cli["id"] == done["offer"]["id"]
+    plain = {**{k: v for k, v in body.items() if k != "for"}, "confirm": True}
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(plain).encode(), NTFY_LIKE)
+    assert read_stream_bytes(answer)[-1]["done"]["offer"] is None
+
+
+def read_stream_bytes(data):
+    return [json.loads(line) for line in data.splitlines()]
