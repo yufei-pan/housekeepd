@@ -383,3 +383,22 @@ def test_clean_out_keeps_the_out_folder_under_its_cap_oldest_first_sparing_lates
     assert sorted(p.name for p in out.iterdir()) == ["1", "5", "6"]    # 600 bytes: 2, 3, 4 go
     d.clean_out(out, store, now, max_bytes=50)
     assert sorted(p.name for p in out.iterdir()) == ["1"]
+
+
+def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
+    module = _daemon_module()
+    asked = []
+
+    class Part:
+        def __init__(self, parts):
+            self.parts = parts
+
+        def digest_parts(self, since, now):
+            asked.append((since, now))
+            return self.parts
+
+    cases = Part({"look_lines": ["hub: ok"], "inbox_lines": [], "needs_claude": 1, "quiet": {}, "look_pending": False})
+    safe = Part({"autofix_lines": ["vps: Restart app.service at 08:02 (app.service failed at 08:01)"],
+                 "paused_lines": [], "autofixed_findings": [7]})
+    extras = module.digest_extras(cases, safe, 100.0, 200.0)
+    assert extras == {**cases.parts, **safe.parts} and asked == [(100.0, 200.0), (100.0, 200.0)]

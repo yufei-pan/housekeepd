@@ -169,10 +169,12 @@ def quiet_line(quiet, page_url, name):
 
 def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
     """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
-    `extras` (CaseBook.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the Inbox answers, the
-    notes needing Claude Code and what triage kept quiet; then the warn and fail findings `cleared` since the last
-    digest (closed store rows: host, text, first seen, how long it lasted), the 24 h numbers and the page link.
-    Over BODY_MAX bytes, cleared lines go first, then the look lines, then the inbox lines, then open ones."""
+    `extras` (CaseBook.digest_parts and SafeList.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the
+    Inbox answers, what was Fixed automatically, every Auto-fix paused, the notes needing Claude Code and what
+    triage kept quiet; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
+    text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
+    first, then the look lines, then the fixed ones, then the inbox lines, then open ones; a paused line never goes
+    (a pause is never forgotten)."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
     extras = extras or {}
@@ -180,7 +182,9 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known)[:300] for f in rows]
     looks = [scrub_push(_oneline(x), known)[:300] for x in extras.get("look_lines") or ()]
     inbox = [scrub_push(_oneline(x), known)[:300] for x in extras.get("inbox_lines") or ()]
-    tail = []
+    fixed = [scrub_push(_oneline(x), known)[:300] for x in extras.get("autofix_lines") or ()]
+    paused = [scrub_push(_oneline(x), known)[:300] for x in extras.get("paused_lines") or ()]
+    tail = ["Auto-fix paused:"] + paused if paused else []
     if extras.get("needs_claude"):
         tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
     quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")
@@ -200,15 +204,15 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
             return []
         return [head] + items[:n] + (["… %d more on the page" % (len(items) - n)] if n < len(items) else [])
 
-    def build(n, lk, ik, k):
+    def build(n, lk, ik, fk, k):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
         part = (["Cleared since the last digest:"] + gone[:k] + (["… %d more" % (len(gone) - k)] if k < len(gone) else [])
                 if gone else [])
-        return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik) + tail
-                         + part + footer)
+        return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
+                         + section("Fixed automatically:", fixed, fk) + tail + part + footer)
 
-    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), min(len(gone), CLEARED_MAX)]
-    for i in (3, 1, 2, 0):    # what goes first: cleared, look, inbox, then the open findings
+    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed), min(len(gone), CLEARED_MAX)]
+    for i in (4, 1, 3, 2, 0):    # what goes first: cleared, look, fixed, inbox, then the open findings
         while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
             counts[i] -= 1
     return "housekeepd: " + status["verdict"]["text"], build(*counts)
@@ -314,7 +318,8 @@ class Notifier:
 
     def maybe_digest(self, now, status, extras=None):
         """Sends today's digest when it is past `digest_at` local time and none went out today. True when
-        one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts(): while its
+        one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts() merged with
+        SafeList.digest_parts() (a finding in its `autofixed_findings` is not also listed as cleared): while its
         `look_pending` says the daily look is still running, the digest waits, at most LOOK_WAIT_S past
         `digest_at`, then goes without the rest."""
         with self._lock:
@@ -328,7 +333,9 @@ class Notifier:
             counts = self.store.push_counts(now - 86400)
             kinds = self.store.push_kinds(now - 86400)
             previous = self.store.last_created("digest")
-            cleared = self.store.closed_findings(now - 86400 if previous is None else previous)
+            fixed = set((extras or {}).get("autofixed_findings") or ())    # listed as fixed: not counted twice
+            cleared = [c for c in self.store.closed_findings(now - 86400 if previous is None else previous)
+                       if c["id"] not in fixed]
             title, body = digest_text(    # yesterday's digest is not one of the "pushed" numbers
                 status, {"sent": sum(v for k, v in kinds.items() if k != "digest"),
                          "resolved": kinds.get("resolved", 0), "held": counts.get("held", 0),

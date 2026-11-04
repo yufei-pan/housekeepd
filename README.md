@@ -128,8 +128,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
   pushes only with `always_notify`. A hog goes to the digest.
 - The **digest** goes out every day at `digest_at`. It lists the open warnings, what cleared since the last one, the
-  daily look, inbox answers, and how many events and hogs the model kept quiet. Nothing kept quiet is hidden: it
-  stays on its case and on the page.
+  daily look, inbox answers, what was fixed automatically (not also listed as cleared), every paused auto-fix (in
+  each digest until it is resumed or removed), and how many events and hogs the model kept quiet. Nothing kept quiet
+  is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest. A security alert is never held back.
 

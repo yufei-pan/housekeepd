@@ -254,8 +254,8 @@ def main(argv=None):
     loops = [every("cases", 5, cases.tick, stop),
              every("pump", 15, notifier.pump, stop),
              every("look", 60, cases.maybe_look, stop),
-             every("digest", 60, lambda now: notifier.maybe_digest(
-                 now, engine.status(now), cases.digest_parts(store.last_created("digest") or now - 86400, now)), stop),
+             every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(
+                 cases, engine.safe, store.last_created("digest") or now - 86400, now)), stop),
              every("thin", 3600, store.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
     log(site_layer_line(config.tools_dirs, overrides, added))
@@ -285,6 +285,11 @@ def main(argv=None):
     store.close()
     log("stopped")
     return 0
+
+
+def digest_extras(cases, safe, since, now):
+    """The digest's extras: the CaseBook's parts and the safe list's, for the same window since the last digest."""
+    return {**cases.digest_parts(since, now), **safe.digest_parts(since, now)}
 
 
 def triage_line(config):

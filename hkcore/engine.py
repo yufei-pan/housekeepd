@@ -200,6 +200,8 @@ class Engine:
                              fixing=self._fixing)    # offers, approved entries and their auto-runs
         self.cases.safe = self.safe
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
+        self._workers = set()    # the fix and auto-fix threads: close() waits for them
+        self._workers_lock = threading.Lock()
         self.started = clock()
         self.last_tick = self.started
         self.stopping = False
@@ -211,8 +213,29 @@ class Engine:
         self.stopping = True
 
     def close(self):
-        """Waits for running tools and stops the pool."""
+        """Waits for running tools and stops the pool, then waits for the fix and auto-fix threads, so nothing
+        writes to the store once it returns (each such thread runs its tool itself, outside the pool)."""
         self._pool.shutdown(wait=True, cancel_futures=True)
+        while True:
+            with self._workers_lock:
+                workers = list(self._workers)
+            if not workers:
+                return
+            for t in workers:
+                t.join()
+
+    def _start_worker(self, target, args, name):
+        """A fix or auto-fix thread that close() waits for."""
+        def work():
+            try:
+                target(*args)
+            finally:
+                with self._workers_lock:
+                    self._workers.discard(threading.current_thread())
+        t = threading.Thread(target=work, name=name, daemon=True)
+        with self._workers_lock:
+            self._workers.add(t)
+        t.start()
 
     # -- hosts and tools -------------------------------------------------------------------------
 
@@ -501,7 +524,7 @@ class Engine:
                 self._log("the safe list on %s %s" % (host.name, ident), e)
                 continue
             if start is not None:
-                threading.Thread(target=self._auto_work, args=(start,), name="hk-autofix", daemon=True).start()
+                self._start_worker(self._auto_work, (start,), "hk-autofix")
 
     def _auto_work(self, start):
         """An approved fix runs by itself, confirmed; its result goes back to the safe list. While housekeepd stops,
@@ -803,7 +826,7 @@ class Engine:
             if problem is not None:
                 self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         self.store.add_line(row["case_id"], now, "fix", "fix started: %s" % row["label"])
-        threading.Thread(target=self._fix_work, args=(row, problem), name="hk-fix", daemon=True).start()
+        self._start_worker(self._fix_work, (row, problem), "hk-fix")
         return row["case_id"]
 
     def _problem(self, case):

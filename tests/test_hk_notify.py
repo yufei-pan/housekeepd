@@ -760,3 +760,52 @@ def test_daily_cap_never_holds_a_security_push(ntfy, store, monkeypatch):
     assert [p[1]["Title"] for p in ntfy.posts][3:] == ["new port"]
     assert statuses_of(store)[3:] == ["sent", "held"]
     assert store.sent_since(T) == 4    # the security push still counts toward the day's total
+
+
+# -- the safe list's sections ----------------------------------------------------------------------------------
+
+FIXED = "vps: Restart app.service at 07:14 (app.service failed at 07:12)"
+PAUSED = "web1: Restart demo.service: paused since Oct 31 03:10 (auto-fix failed: Restart demo.service (exit 1))"
+
+
+def test_digest_lists_fixed_automatically_and_leaves_them_out_of_cleared(ntfy, store):
+    n = make(store, ntfy)
+    fixed = cleared_row(store, "vps", "app.service failed", T - 2880, T - 2400)
+    cleared_row(store, "hub", "disk at 91%", T - 7200, T - 3600)
+    extras = dict(EXTRAS, inbox_lines=["confirm the prune: done"], needs_claude=1, autofix_lines=[FIXED],
+                  paused_lines=[PAUSED], autofixed_findings=[fixed])
+    assert n.maybe_digest(T, STATUS, extras) is True
+    lines = ntfy.posts[-1][2].splitlines()
+    inbox = lines.index("Inbox:")
+    assert lines[inbox:inbox + 7] == ["Inbox:", "confirm the prune: done", "Fixed automatically:", FIXED,
+                                      "Auto-fix paused:", PAUSED, "Needs Claude Code: 1 note"]
+    at = lines.index("Cleared since the last digest:")
+    assert lines[at + 1].startswith("warn hub: disk at 91%") and lines[at + 2].startswith("Pushed in the last 24 h")
+    assert not any(l.startswith("warn vps: app.service failed") for l in lines)    # not counted twice
+    _, body = digest_text(GOOD, {}, 0, PAGE, extras=EXTRAS)
+    assert "Fixed automatically:" not in body and "Auto-fix paused:" not in body
+
+
+def test_paused_lines_survive_the_size_cut():
+    many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}
+                                  for i in range(12)])
+    cleared = [{"level": "warn", "host": "h", "text": "c" * 190, "first_seen": T - 600, "closed": T}
+               for _ in range(20)]
+    paused = ["web1: Restart u%d.service: paused since Oct 31 03:10 (%s)" % (i, "p" * 150) for i in range(5)]
+    extras = dict(EXTRAS, look_lines=["vps: " + "l" * 290] * 8, inbox_lines=["note: " + "i" * 190] * 4,
+                  autofix_lines=["vps: " + "x" * 250] * 6, paused_lines=paused)
+    _, body = digest_text(many, {}, 0, PAGE, cleared=cleared, extras=extras)
+    assert len(body.encode()) <= BODY_MAX
+    lines = body.splitlines()
+    at = lines.index("Auto-fix paused:")
+    assert lines[at + 1:at + 6] == paused    # never cut
+    # the order things go: cleared, look, fixed, inbox, then the open findings
+    assert not any(l.startswith("warn h: c") for l in lines) and not any(l.startswith("vps: l") for l in lines)
+    assert not any(l.startswith("vps: x") for l in lines)
+    assert sum(l.startswith("note: ") for l in lines) <= 4
+    assert sum(l.startswith("warn h: f") for l in lines) > 0
+    lighter = dict(extras, inbox_lines=["note: i"], look_lines=[])
+    _, body = digest_text(STATUS, {}, 0, PAGE, cleared=cleared, extras=lighter)
+    lines = body.splitlines()
+    shown = sum(l.startswith("vps: x") for l in lines)
+    assert shown == 6 and "note: i" in lines    # the fixed lines go only after the cleared and look lines

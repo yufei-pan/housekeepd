@@ -261,7 +261,11 @@ The first look also reviews each host's security baseline once.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
   to ntfy's limits.
 - The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
-  inbox answers, the notes waiting for a person, and the counts of what the model kept quiet.
+  inbox answers, the notes waiting for a person, and the counts of what the model kept quiet. From the safe list
+  (`SafeList.digest_parts`): "Fixed automatically", one line per run that worked whose finding closed since the
+  last digest (that finding is left out of the cleared lines), and "Auto-fix paused", one line per paused entry in
+  every digest. Over the size limit, cleared lines go first, then the look's, the fixed ones, the inbox's, then the
+  open findings; a paused line is never cut.
 
 ## The page and the API
 

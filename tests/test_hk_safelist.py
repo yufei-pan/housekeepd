@@ -1,5 +1,6 @@
 """hkcore.safelist: offers after a fix works, one-tap approval, and entries (the engine's SafeList)."""
 import dataclasses
+import datetime
 import threading
 
 import pytest
@@ -1179,3 +1180,89 @@ def test_came_back_is_checked_for_every_entry_before_the_ran_today_skip(engine):
                                        "Auto-fix paused.")
     assert engine.store.entry(a)["state"] == "paused" and engine.store.entry(b)["state"] == "active"
     assert len(restarts(engine)) == 1    # B did not run either
+
+
+# -- Task 5: the digest, R16, and closing ---------------------------------------------------------------------
+
+def test_safe_digest_parts_only_counts_runs_since_the_last_digest(engine):
+    before = engine.clock.t    # 08:00 UTC
+    first_run(engine)    # vps: first seen 08:01, the run starts 08:02, then it clears
+    add_entry(engine, host="web1")
+    sight(engine, host="web1")    # web1: first seen 08:05, the run starts 08:06
+    settled(engine)
+    gone(engine, host="web1")
+    vps, web1 = runs(engine)
+    assert (vps["result"], web1["result"]) == ("worked", "worked")
+    parts = engine.safe.digest_parts(before, engine.clock.t)
+    assert parts == {"autofix_lines": ["web1: Restart app.service at 08:06 (app.service failed at 08:05)",
+                                       "vps: Restart app.service at 08:02 (app.service failed at 08:01)"],
+                     "paused_lines": [], "autofixed_findings": [web1["finding_id"], vps["finding_id"]]}
+    later = engine.safe.digest_parts(engine.clock.t + 60, engine.clock.t + 86400)    # the next digest: listed once
+    assert later == {"autofix_lines": [], "paused_lines": [], "autofixed_findings": []}
+    restart_script(engine, STILL)    # a run that failed is never "fixed automatically"
+    ticks(engine, AGAIN_S)
+    since = engine.clock.t
+    sight(engine)
+    settled(engine)
+    ticks(engine)
+    assert runs(engine)[-1]["result"] == "failed"
+    assert engine.safe.digest_parts(since, engine.clock.t)["autofix_lines"] == []
+
+
+def test_digest_lists_every_paused_entry_until_resumed(engine):
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine)    # the run starts 08:02 and fails
+    settled(engine)
+    ticks(engine)
+    assert engine.store.entry(eid)["state"] == "paused"
+    line = ("vps: Restart app.service: paused since Nov 01 08:02 (auto-fix failed: Restart app.service "
+            "(app.service is failed after restart))")
+    for day in (0, 1, 7):    # every digest, however long ago it paused
+        t = engine.clock.t + day * 86400
+        assert engine.safe.digest_parts(t - 86400, t)["paused_lines"] == [line]
+    engine.safe.resume(eid, "case", "", engine.clock.t)
+    assert engine.safe.digest_parts(engine.clock.t - 86400, engine.clock.t)["paused_lines"] == []
+    engine.safe.pause(eid, "paused from the list", engine.clock.t)
+    at = datetime.datetime.fromtimestamp(engine.clock.t, datetime.timezone.utc).strftime("%b %d %H:%M")
+    assert engine.safe.digest_parts(engine.clock.t - 86400, engine.clock.t)["paused_lines"] == [
+        "vps: Restart app.service: paused since %s (paused from the list)" % at]
+    engine.safe.remove(eid, engine.clock.t)
+    assert engine.safe.digest_parts(engine.clock.t - 86400, engine.clock.t)["paused_lines"] == []
+
+
+def test_came_back_is_checked_for_an_entry_whose_button_is_not_in_the_run(engine):
+    """R16: A ran and worked; the problem comes back within the day, and that run shows only B's button. A's
+    came-back check still runs: one push with the came-back text, A pauses, and B never runs on the episode."""
+    only_b = button("app2.service")
+    b = add_entry(engine, args={"unit": "app2.service"}, state="paused")
+    a = add_entry(engine)
+    sight(engine)    # only A's button
+    settled(engine)
+    gone(engine)
+    assert [r["result"] for r in runs(engine)] == ["worked"]
+    engine.store.update_entry(b, state="active", resumed_at=engine.clock.t)
+    ticks(engine, 600)
+    sight(engine, APP, extra=only_b, times=2)    # back 10 min later, only B's button
+    ticks(engine, WAIT_S + 1)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+                                       "Auto-fix paused.")
+    assert engine.store.entry(a)["state"] == "paused" and engine.store.entry(b)["state"] == "active"
+    for _ in range(4):    # the finding stays open past AGAIN_S: still the same episode
+        ticks(engine, AGAIN_S // 3)
+        sight(engine, APP, extra=only_b, times=2)
+        ticks(engine, 1)
+    assert len(restarts(engine)) == 1 and len(fail_pushes(engine)) == 1
+
+
+def test_close_waits_for_the_auto_fix_threads(engine):
+    """Engine.close() returns only once each auto-fix thread has reported, so the store can close after it."""
+    add_entry(engine)
+    gate = gated(engine)
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    threading.Timer(0.05, gate.set).start()
+    engine.close()
+    assert runs(engine)[0]["result"] == "checking"
+    assert not [t for t in threading.enumerate() if t.name in ("hk-autofix", "hk-fix")]

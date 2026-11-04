@@ -339,13 +339,14 @@ class SafeList:
         entries = [e for e in self.store.entries()
                    if (e["host"], e["tool"], e["key"]) == (host.name, tool.name, key) and e["state"] == "active"]
         with self._lock():
-            ready = [(e, self._button(e, actions)) for e in entries]
-            ready = [(e, b) for e, b in ready if b is not None and self._episode(e, row)]
-            for entry, _ in ready:    # every entry's own came-back check first: the one that ran may not be the first
+            new = [e for e in entries if self._episode(e, row)]
+            for entry in new:    # each entry's came-back check first, its button in this run or not: any may have run
                 ran = [r for r in self.store.safe_runs(entry_id=entry["id"]) if r["result"] in RAN]
                 if ran and row["first_seen"] - ran[-1]["started"] < AGAIN_S:
                     self._came_back(entry, row, ran[-1], actions, now)
                     return None
+            ready = [(e, self._button(e, actions)) for e in new]
+            ready = [(e, b) for e, b in ready if b is not None]
             if ready and any(r["result"] in RAN for r in self.store.safe_runs(host=host.name, key=key,
                                                                               since=now - AGAIN_S)):
                 return None    # some entry's fix for this problem already ran today: its case takes the normal path
@@ -467,6 +468,43 @@ class SafeList:
             self.store.update_safe_run(run["id"], result=result, reason=why, case_id=cid)
         if entry["state"] == "active":
             self.store.update_entry(entry["id"], state="paused", paused_at=now, pause_reason=why)
+
+    # -- the digest ------------------------------------------------------------------------------------
+
+    def digest_parts(self, since, now):
+        """What the digest adds (Notifier.maybe_digest's `extras`, beside CaseBook.digest_parts):
+        - `autofix_lines`: `<host>: <label> at <HH:MM> (<finding text> at <HH:MM>)`, one per run that worked (its
+          start, then the finding's first sighting) whose finding closed since `since`, in host order then time;
+        - `paused_lines`: `<host>: <label>: paused since <Mon DD HH:MM> (<why>)`, one per paused entry, in every
+          digest until it is resumed or removed;
+        - `autofixed_findings`: the ids of the findings in `autofix_lines`, which the digest leaves out of its
+          "Cleared" lines. A worked run is picked by its finding's close (its verdict), not the tool's end: a run
+          judged after a restart has no end, and one that ended just before a digest may clear just after it."""
+        zone = self.config.zone
+        order = {name: i for i, name in enumerate(self.cases._host_names())}
+
+        def at(t, form="%H:%M"):
+            return datetime.datetime.fromtimestamp(t, zone).strftime(form)
+
+        fixed = []
+        for run in self.store.safe_runs():
+            if run["result"] != "worked":
+                continue
+            entry, finding = self.store.entry(run["entry_id"]), self.store.finding(run["finding_id"])
+            if entry is None or finding is None or finding["closed"] is None or not since <= finding["closed"] <= now:
+                continue
+            fixed.append(((order.get(run["host"], len(order)), run["host"], run["started"], run["id"]),
+                          "%s: %s at %s (%s at %s)" % (run["host"], entry["label"], at(run["started"]),
+                                                       one_line(finding["text"] or ""), at(finding["first_seen"])),
+                          finding["id"]))
+        fixed.sort()
+        paused = sorted((order.get(e["host"], len(order)), e["host"], e["paused_at"] or 0, e["id"],
+                         "%s: %s: paused since %s (%s)" % (e["host"], e["label"],
+                                                          at(e["paused_at"] or 0, "%b %d %H:%M"),
+                                                          one_line(e["pause_reason"] or "")))
+                        for e in self.store.entries() if e["state"] == "paused")
+        return {"autofix_lines": [line for _, line, _ in fixed], "paused_lines": [p[-1] for p in paused],
+                "autofixed_findings": [fid for _, _, fid in fixed]}
 
     def _card(self, entry):
         tool = self.tools.get(entry["tool"])
