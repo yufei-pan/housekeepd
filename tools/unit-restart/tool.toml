@@ -1,6 +1,8 @@
 title = "Restart a unit"
 description = "Restart one systemd unit on a host and show its status afterwards."
 changes = true
+auto = true
+label = "Restart {unit}"
 host = "any"
 timeout = "60s"
 

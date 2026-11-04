@@ -4,8 +4,11 @@ import re
 import pytest
 
 from hk_testlib import make_tool
-from hkcore.toolspec import (ArgError, NO_HOST, inventory, load_tools as _load_tools, overlay_file, overlay_files,
-                             overlay_summary, parse_duration, present_dirs, resolve_args, tool_files)
+from pathlib import Path
+
+from hkcore.toolspec import (ArgError, NO_HOST, canonical_args, fix_label, inventory, load_tools as _load_tools,
+                             overlay_file, overlay_files, overlay_summary, parse_duration, present_dirs, resolve_args,
+                             tool_files)
 
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
 RUN = "#!/bin/sh\necho hi\n"
@@ -377,7 +380,7 @@ def test_inventory_shape(tmp_path, power_day):
     inv = inventory(tools)
     assert [i["name"] for i in inv] == ["a-first", "power-day"]
     assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "hosts",
-                           "user", "params", "error"}
+                           "user", "params", "error", "auto", "label"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
 
 
@@ -412,3 +415,82 @@ def test_run_on_must_be_local(tmp_path):
     tools = load_tools(tmp_path, HOSTS, local="hub")
     assert "run_on" in tools["t"].error
     assert tools["u"].error is None and tools["u"].run_on == ""
+
+
+RESTART = ('title = "Restart"\nchanges = true\nhost = "any"\nauto = "yes"\nlabel = "Restart {unit}"\n'
+           '[params]\nunit = { type = "text" }\n')
+
+
+def test_auto_and_label_are_read(tmp_path):
+    make_tool(tmp_path, "r", RESTART, RUN)
+    make_tool(tmp_path, "plain", 'title = "P"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert (tools["r"].auto, tools["r"].label, tools["r"].error) == (True, "Restart {unit}", None)
+    assert (tools["plain"].auto, tools["plain"].label) == (False, "")
+
+
+def test_auto_without_changes_is_a_spec_error(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\nauto = true\n', RUN)
+    make_tool(tmp_path, "junk", 'title = "T"\nchanges = true\nauto = "maybe"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["t"].error == "auto needs changes = true"
+    assert "auto" in tools["junk"].error
+
+
+def test_label_naming_an_unknown_param_is_a_spec_error(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\nchanges = true\nlabel = "Restart {x}"\n[params]\nunit = {}\n', RUN)
+    make_tool(tmp_path, "pos", 'title = "T"\nlabel = "Restart {}"\n', RUN)
+    make_tool(tmp_path, "fmt", 'title = "T"\nlabel = "Restart {unit!r}"\n[params]\nunit = {}\n', RUN)
+    make_tool(tmp_path, "brace", 'title = "T"\nlabel = "Restart {unit"\n[params]\nunit = {}\n', RUN)
+    make_tool(tmp_path, "ok", 'title = "T"\nlabel = "Set {{x}} to {Unit}"\n[params]\nunit = {}\n', RUN)
+    tools = load_tools(tmp_path, HOSTS)
+    assert tools["t"].error == "label names {x}, which is not a param"
+    assert tools["pos"].error == "label names {}, which is not a param"
+    assert tools["fmt"].error == "label names {unit!r}, which is not a param"
+    assert tools["brace"].error.startswith("label: ")
+    assert tools["ok"].error is None
+
+
+def _restart_tool(tmp_path):
+    make_tool(tmp_path, "r", RESTART + 'mode = { type = "text", default = "now" }\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["r"]
+    assert t.error is None
+    return t
+
+
+def test_fix_label_fills_checked_args_and_cuts_long_values(tmp_path):
+    t = _restart_tool(tmp_path)
+    assert fix_label(t, "unit-restart", {"unit": "demo.service"}) == "Restart demo.service"
+    long = fix_label(t, "unit-restart", {"unit": "a" * 100})
+    assert long.endswith("\u2026") and len(long) <= len("Restart ") + 80
+    assert fix_label(t, "unit-restart", {"unit": "  two\n words  "}) == "Restart two words"
+    assert fix_label(t, "unit-restart", {}) == "Restart "
+    t.label = "{{literal}} {unit} {mode}"
+    assert fix_label(t, "unit-restart", {"unit": "{mode}"}) == "{literal} {mode} now"    # a value is never re-read
+
+
+def test_fix_label_without_template_is_the_run_form(tmp_path):
+    assert fix_label(None, "unit-restart", {"unit": "demo"}) == "Run: unit-restart demo"
+    t = _restart_tool(tmp_path)
+    t.label = ""
+    assert fix_label(t, "unit-restart", {"unit": "demo", "mode": ""}) == "Run: unit-restart demo"
+
+
+def test_canonical_args_ignores_key_case_spacing_and_order():
+    assert canonical_args({"Unit": " demo.service ", "b": 1}) == canonical_args({"b": "1", "unit": "demo.service"})
+    assert canonical_args({"unit": "Demo"}) != canonical_args({"unit": "demo"})
+    assert canonical_args({"u": "\u00e9"}) == '{"u":"\u00e9"}'
+
+
+def test_unit_restart_is_auto_with_a_label():
+    real = Path(__file__).resolve().parent.parent / "tools"
+    t = load_tools(real, HOSTS)["unit-restart"]
+    assert (t.error, t.changes, t.auto, t.label) == (None, True, True, "Restart {unit}")
+
+
+def test_inventory_lists_auto_and_label(tmp_path):
+    make_tool(tmp_path, "r", RESTART, RUN)
+    make_tool(tmp_path, "plain", 'title = "P"\n', RUN)
+    inv = {i["name"]: i for i in inventory(load_tools(tmp_path, HOSTS))}
+    assert (inv["r"]["auto"], inv["r"]["label"]) == (True, "Restart {unit}")
+    assert (inv["plain"]["auto"], inv["plain"]["label"]) == (False, "")

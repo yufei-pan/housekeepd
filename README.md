@@ -220,9 +220,14 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # order = 30          # the card's place on the page
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
+    # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
+    # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
 
     [params]
     day = { type = "date", default = "today", description = "the day to chart" }
+
+Without a `label`, a fix reads "Run: <tool> <values>". A `{name}` in it must name one of the tool's params; each
+value goes in on one line, cut to 80 characters, and a missing one gives the param's default.
 
 Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices = [...]`) and `host`.
 

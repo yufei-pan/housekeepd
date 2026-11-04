@@ -5,10 +5,12 @@ file by file, and its tool.toml merges key by key (top-level keys, so a later `[
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 import datetime
+import json
 import math
 import os
 from pathlib import Path
 import re
+import string
 import tomllib
 
 from hkcore.config import parse_bool, str_list
@@ -77,6 +79,8 @@ class Tool:
     error: object    # str | None
     run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
     layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
+    auto: bool = False    # the safe list may run it by itself (needs changes = true)
+    label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
 
 
 class ArgError(ValueError):
@@ -210,6 +214,26 @@ def _fill(tool, data, host_names, today, local=None):
         raise _SpecError(str(e))
     tool.params = _params(data.get("params", {}), host_names, today)
     tool.run_on = _run_on(data.get("run_on"), local)
+    tool.auto = _flag(data, "auto")
+    if tool.auto and not tool.changes:
+        raise _SpecError("auto needs changes = true")
+    tool.label = _label(data.get("label", ""), tool.params)
+
+
+def _label(value, params):
+    """`label`: text whose `{name}` placeholders each name a param (any case); `{{` and `}}` are literal braces."""
+    text = str(value)
+    try:
+        fields = list(string.Formatter().parse(text))
+    except ValueError as e:
+        raise _SpecError("label: %s" % e)
+    for _, name, spec, conv in fields:
+        if name is None:
+            continue
+        if spec or conv or name.lower() not in params or not re.fullmatch(r"\w+", name):
+            written = name + ("!" + conv if conv else "") + (":" + spec if spec else "")
+            raise _SpecError("label names {%s}, which is not a param" % written)
+    return text
 
 
 def _skipped(name):
@@ -394,6 +418,41 @@ def label(tool):
     return tool.title.replace("{host}", "").strip(" ·:-") or tool.name
 
 
+LABEL_VALUE_MAX = 80
+_LABEL_PART = re.compile(r"\{\{|\}\}|\{(\w+)\}")
+
+
+def _label_value(value):
+    v = " ".join(str(value).split())
+    return v if len(v) <= LABEL_VALUE_MAX else v[:LABEL_VALUE_MAX - 1] + "\u2026"
+
+
+def fix_label(tool: Tool | None, tool_name: str, args: dict) -> str:
+    """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and cut to
+    80 characters; a missing argument gives the param's default, else ""), or "Run: <tool> <values>" when there is
+    no tool or it has no label. Values are put in as text, never formatted, so a value can't steer the words."""
+    if tool is None or not tool.label:
+        return " ".join(["Run:", tool_name] + [str(v) for v in args.values() if v not in (None, "")])
+    given = {str(k).strip().lower(): v for k, v in args.items()}
+
+    def fill(m):
+        if m.group(1) is None:
+            return m.group(0)[0]
+        name = m.group(1).lower()
+        value = given.get(name)
+        if value is None:
+            p = tool.params.get(name)
+            value = p.default if p and p.default is not None else ""
+        return _label_value(value)
+    return _LABEL_PART.sub(fill, tool.label)
+
+
+def canonical_args(args: dict) -> str:
+    """Arguments as one comparable text: keys stripped and lower-cased, values as stripped text, keys sorted."""
+    return json.dumps({str(k).strip().lower(): str(v).strip() for k, v in args.items()}, sort_keys=True,
+                      separators=(",", ":"), ensure_ascii=False)
+
+
 def inventory(tools):
     """The tool list `hk list` and the page show: a title with `{host}` in it reads "<title> (each host)" there;
     the cards themselves still put the host in."""
@@ -403,5 +462,5 @@ def inventory(tools):
         "every": t.every, "timeout": t.timeout, "changes": t.changes, "hosts": t.hosts, "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
-        "error": t.error,
+        "error": t.error, "auto": t.auto, "label": t.label,
     } for _, t in sorted(tools.items())]
