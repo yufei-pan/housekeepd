@@ -1,0 +1,27 @@
+# The hosts housekeepd watches, one [table] per host, in the order the page shows them.
+# Install as /etc/housekeepd/hosts.toml (mode 0644: it holds no secrets). housekeepd reads it once, at start.
+#
+# Keys (all optional):
+#   local = true          the host housekeepd runs on: its tools run here, without ssh. Mark exactly one.
+#                         A tool with no `host` in its tool.toml runs on this host.
+#   address = "..."       what ssh connects to (default: the table's name)
+#   ssh_options = [...]   extra ssh arguments, a list or one string ("-o HostKeyAlias=nas")
+#   may_be_off = true     the host is often off (a laptop, a VM): unreachable is a warn, not a fail that pushes
+#   aliases = [...]       other names or addresses that mean this host (hk's [user@]host, notes, events)
+#   off_limits = [...]    absolute path globs no tool may stat or scan on this host, such as a pooled mount
+#                         that would wake every sleeping disk behind it. housekeepd ships the list with every
+#                         tool run; the host and setuid tools skip these paths and everything under them.
+#
+# Remote hosts are reached as `ssh -l <tool's user> <address>` with BatchMode, so root's key must already be
+# authorised there, and each remote host needs python3 (3.9 or later).
+
+[hub]
+local = true
+# off_limits = ["/srv/pool*", "/srv/parity"]
+
+[nas]
+address = "192.0.2.10"
+
+[laptop]
+may_be_off = true
+aliases = ["198.51.100.20"]
