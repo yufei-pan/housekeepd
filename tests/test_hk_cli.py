@@ -914,20 +914,21 @@ def test_hk_safe_verbs_take_either_order_and_synonyms(safe_srv):
     assert safe_srv.store.entry(eid)["resumed_via"] == "hk"
     code, out, _ = hk_safe(safe_srv, ["safe", "#%d" % eid, "Resume"])
     assert code == 0 and out.startswith("#%d active " % eid)
+    e = str(eid)    # the malformed lines name the live entry, so a line that slipped through would change it
+    for argv in (["safe", "frobnicate", e], ["safe", e], ["safe", "pause"], ["safe", "pause", e, e],
+                 ["safe", "pause", "resume", e], ["safe", "-"], ["safe", "pause", "x" + e],
+                 ["safe", "remove", "offer", e], ["safe", "pause", "offer#" + e], ["safe", "approve", "entry", e],
+                 ["safe", "accept", "entry/" + e], ["safe", "pause", "entry", "offer", e]):
+        code, out, err = hk_safe(safe_srv, argv)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk safe"), argv
+    assert [(x["id"], x["state"]) for x in safe_srv.store.entries()] == [(eid, "active")]
+    code, out, err = hk_safe(safe_srv, ["safe", "remove", "offer", e])
+    assert err.splitlines()[0] == ("hk: an offer is only approved (`approve N`); pause, resume and remove take an "
+                                   "entry's id")
     code, out, err = hk_safe(safe_srv, ["safe-list", "rm", "#%d" % eid])
     assert (code, out, err) == (0, "#%d removed\n" % eid, "")
     code, out, err = hk_safe(safe_srv, ["safe", "delete", "entry/%d" % eid])
     assert code == 2 and out == "" and err == "hk: no safe-list entry %d\n" % eid
-    before = len(safe_srv.store.entries())
-    for argv in (["safe", "frobnicate", "3"], ["safe", "3"], ["safe", "pause"], ["safe", "pause", "1", "2"],
-                 ["safe", "pause", "resume", "1"], ["safe", "-"], ["safe", "pause", "x1"],
-                 ["safe", "remove", "offer", "7"], ["safe", "pause", "offer#7"], ["safe", "approve", "entry", "3"],
-                 ["safe", "accept", "entry/3"], ["safe", "pause", "entry", "offer", "3"]):
-        code, out, err = hk_safe(safe_srv, argv)
-        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk safe"), argv
-    assert len(safe_srv.store.entries()) == before
-    code, out, err = hk_safe(safe_srv, ["safe", "remove", "offer", "7"])
-    assert err.splitlines()[0] == "hk: an offer can't be paused or removed; it expires by itself"
     code, out, err = hk_safe(safe_srv, ["safe", "approve", "entry", "3"])
     assert err.splitlines()[0] == "hk: approve takes an offer's id; `resume ENTRY` resumes an entry"
     code, out, err = hk_safe(safe_srv, ["safe", "pause"])    # what an unquoted `pause #12` becomes
@@ -939,7 +940,7 @@ def test_hk_safe_keeps_the_noun_so_an_offer_id_never_hits_an_entry(safe_srv):
     for argv in (["safe", "remove", "offer", str(eid)], ["safe", "pause", "offer/%d" % eid],
                  ["safe", "resume", "offer %d" % eid]):
         code, out, err = hk_safe(safe_srv, argv)
-        assert code == 2 and out == "" and "an offer can't be paused or removed" in err, argv
+        assert code == 2 and out == "" and "an offer is only approved" in err, argv
     assert safe_srv.store.entry(eid)["state"] == "active"
     o = _second_offer(safe_srv)
     code, out, err = hk_safe(safe_srv, ["safe", "approve", "entry", str(o["id"])])
@@ -1006,5 +1007,8 @@ def test_hk_safe_never_prints_a_code(safe_srv):
 def test_hk_safe_help(safe_srv):
     code, out, _ = hk_safe(safe_srv, ["safe", "-h"])
     assert code == 0 and out.startswith("Usage: hk safe") and "approve" in out and "unpause" in out
+    usage = out.splitlines()[0]
+    assert "list" in usage and "accept" in usage    # the synonyms the parser takes are named
+    assert "list ENTRY" not in usage and "ls" in out and "also: accept" in out
     code, out, _ = hk_safe(safe_srv, ["--help"])
     assert code == 0 and "hk safe pause|resume|remove ENTRY" in out

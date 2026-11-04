@@ -295,7 +295,13 @@ stored and opens a capture case. If it cannot be stored the sender gets an error
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
-`#case/<id>` opens a case and `#cases` lists them.
+`#case/<id>` opens a case and `#cases` lists them. `#safe` opens the safe list (`GET /api/safe`): each entry with
+Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
+button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
+output with its button (`via: "home"`). The case page shows its `offer` under the fix's timeline line (`via:
+"case"`), Resume and Remove for a paused `safe` entry, and no fix button while `autofix_running`. A fix's confirm
+reads a tool's `label` (filled in from the arguments as `toolspec.fix_label` does) and its description when the tool
+has a label, else the tool, host and arguments.
 
 ## hk and hwstat
 

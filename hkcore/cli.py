@@ -45,8 +45,8 @@ CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] 
 CASE_USAGE = "Usage: hk case <id> [--detail] [--json]   |   hk case <id> dismiss|noise|should-push|expected [--json]"
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
-SAFE_USAGE = ("Usage: hk safe [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
-              "hk safe approve OFFER [--json]")
+SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
+              "hk safe approve|accept OFFER [--json]")
 NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
@@ -719,11 +719,12 @@ Exit: 0 done, 2 unknown host, over the limit or a wrong option, 3 housekeepd not
 SAFE_HELP = """%s
 
 The safe list: each entry is a fix housekeepd runs by itself, at most once a day, when its card finds that problem
-again; an offer is a fix that worked once, waiting for your approval. With no action, one line per entry (its state,
-host, card, key and fix, when and how it was approved, its last run, and why it is paused or can't run), then the
-open offers (approve one with its id; the page and the push approve them too).
+again; an offer is a fix that worked once, waiting for your approval. With no action (or `list`, `ls`), one line per
+entry (its state, host, card, key and fix, when and how it was approved, its last run, and why it is paused or can't
+run), then the open offers (approve one with its id; the page and the push approve them too).
   pause ENTRY      stop running it until resumed          resume ENTRY   run it again (also: unpause)
-  remove ENTRY     forget it (also: rm, delete)            approve OFFER  make the offer an entry, or resume its entry
+  remove ENTRY     forget it (also: rm, delete)
+  approve OFFER    make the offer an entry, or resume its entry (also: accept)
 The action and the id may come in either order; `12`, `'#12'` (an unquoted #12 is a shell comment) and `entry 12`
 all name 12; `entry` goes with pause, resume and remove, `offer` with approve. --json prints housekeepd's
 answer as it is. Exit: 0 done, 2 no such entry or offer, an offer already used or expired, or a wrong command line,
@@ -1007,7 +1008,7 @@ def _safe_action(positional):
     if len(nouns) > 1:
         raise UsageError("an id names an entry or an offer, not both", SAFE_USAGE)
     if nouns == {"offer"} and verbs[0] != "approve":
-        raise UsageError("an offer can't be paused or removed; it expires by itself", SAFE_USAGE)
+        raise UsageError("an offer is only approved (`approve N`); pause, resume and remove take an entry's id", SAFE_USAGE)
     if nouns == {"entry"} and verbs[0] == "approve":
         raise UsageError("approve takes an offer's id; `resume ENTRY` resumes an entry", SAFE_USAGE)
     return verbs[0], ids[0]

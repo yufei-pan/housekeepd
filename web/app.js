@@ -1,12 +1,14 @@
 // The page: the verdict, the findings with their fix buttons, the notes, one card per watched thing, the cases,
 // the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
-// verdict on top; `#cases` goes to the cases list. Data comes from the same-origin JSON API
+// verdict on top; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
+// and the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
 // renderMarkdown or renderChart, which escape every piece of tool text. Fix buttons exist only where those
-// renderers or this file made them, and each one confirms with the tool, host and arguments it will run.
-import { confirmText, renderMarkdown, safeHref, Settler } from "./md.js";
+// renderers or this file made them, and each one confirms with the tool, host and arguments it will run (or, for a
+// tool with a `label`, that label filled in from those arguments and the tool's description).
+import { confirmText, fillLabel, renderMarkdown, safeHref, Settler } from "./md.js";
 import { chartMetrics, makeLimiter, renderChart } from "./chart.js";
 
 const POLL_MS = 15000;
@@ -22,6 +24,7 @@ let lastAt = 0;
 let runCode = "";    // from every /api/status: a page run that changes something must carry it (hkcore/web.py)
 let toolsAt = 0;    // when /api/tools last answered (local ms)
 const toolCache = new Map();    // tool name -> {sig, el}: an unchanged tool keeps its form and what was typed
+const toolInfo = new Map();    // tool name -> its /api/tools entry (a fix's confirm reads its label and description)
 const toolsRunning = new Set();    // names of tools whose form has a run streaming: never rebuilt under it
 const toolsStale = new Set();    // of those, the ones whose inventory changed meanwhile (rebuilt when it ends)
 const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
@@ -108,8 +111,10 @@ function syncChildren(parent, els) {
 
 // -- the verdict and the findings ------------------------------------------------------------------------------
 
-function actionButton(a) {
+// A fix button. On a finding's line it names that finding (`of`), so the run can lead to a safe-list offer.
+function actionButton(a, of) {
   const action = { label: a.label, tool: a.tool, host: a.host || null, args: a.args || {} };
+  if (of) action.for = { tool: String(of.tool ?? ""), host: String(of.host ?? ""), key: String(of.key ?? "") };
   return el("button", { class: "action", type: "button", "data-action": JSON.stringify(action) }, a.label);
 }
 
@@ -145,7 +150,7 @@ function findingEl(f, now) {
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
       cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
-    actions.length ? el("span", { class: "actions" }, actions.map(actionButton)) : null,
+    actions.length ? el("span", { class: "actions" }, actions.map((a) => actionButton(a, f))) : null,
     el("span", { class: "fmeta" }, f.tool,
       f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null));
 }
@@ -604,14 +609,27 @@ function openDetail(card, hosts) {
   }
 }
 
+// What a fix's confirm says: the tool's label and description when /api/tools gives it a label (`label`, when
+// given, is the server's own filled-in label, a case's fix), else the tool, host and arguments.
+function confirmFor(a, label) {
+  const t = toolInfo.get(a.tool);
+  if (!t || typeof t.label !== "string" || !t.label) return confirmText(a);
+  return confirmText(a, label || fillLabel(t.label, a.args, t.params), t.description);
+}
+
 async function runAction(a) {
-  if (!window.confirm(confirmText(a))) return;
+  const ask = confirmFor(a);
+  if (!window.confirm(ask)) return;
   const { body, signal } = openPanel(a.label);
   const box = el("div", { class: "run" });
-  body.append(el("p", { class: "dim" }, confirmText(a).replace(/\?$/, "")), box);
-  const req = { tool: a.tool, args: a.args || {}, confirm: true };
+  body.append(el("p", { class: "dim" }, ask.split("\n")[0].replace(/\?$/, "")), box);
+  const req = { tool: a.tool, args: a.args || {}, confirm: true };    // `for` never stands in for the confirm
   if (a.host) req.host = a.host;
+  if (a.for && typeof a.for === "object") req.for = a.for;
   const done = await streamRun(box, req, signal);
+  if (done && done.offer && typeof done.offer === "object" && !signal.aborted) {
+    body.append(offerEl(done.offer, "home", () => poll()));    // under the output
+  }
   if (done) poll();    // the engine re-runs that host's cards after a fix
 }
 
@@ -664,6 +682,118 @@ function tapButton(label, cls, say, work, ask) {
   return b;
 }
 
+// -- the safe list ---------------------------------------------------------------------------------------------
+
+// An offer (O from hkcore/safelist.py): its words, built by the server, and its one button, which approves exactly
+// that rule with one tap (no second confirm: the fix before it had its one). `via` says where the tap was: "case",
+// "home" or "list"; `after` runs when it was approved. Without its code (never on a page) there is no button.
+function offerEl(o, via, after) {
+  const say = el("p", { class: "tap-say", role: "status" });
+  const words = String(o.words ?? "");
+  const button = typeof o.code === "string" && o.code
+    ? tapButton(String(o.button || (o.resume ? "Resume auto-fix" : "Do this automatically next time")), "tap offer-run",
+      say, async () => {
+        const r = await postJSON(`/api/safe/${encodeURIComponent(o.code)}`, { via });
+        if (r.ok) {
+          say.textContent = o.resume ? "Resumed: the auto-fix is on again."
+            : "Approved: housekeepd does this by itself from now on.";
+          if (after) after(say.textContent);
+        }
+        return r;
+      })
+    : null;
+  return el("div", { class: "safe-offer" }, el("p", { class: "offer-words" }, withDates(words)),
+    button ? el("div", { class: "actions" }, button) : null, say);
+}
+
+// Pause, Resume and Remove for one entry (`id`, its rule's `words`); Remove asks once, as a destructive tap does.
+// `after(text)` runs when the server took it.
+function entryTap(id, verb, words, say, after) {
+  const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", "Resumed: the auto-fix is on again."],
+    remove: ["Remove", "Removed."] }[verb];
+  const ask = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
+  return tapButton(label, "tap", say, async () => {
+    const r = await postJSON(`/api/safe/entry/${encodeURIComponent(id)}/${verb}`);
+    if (r.ok) {
+      say.textContent = done;
+      after(done);
+    }
+    return r;
+  }, verb === "remove" ? ask : null);
+}
+
+const VIA = { push: "from a push", case: "on the case page", home: "on the home page", list: "on the safe list",
+  hk: "with hk" };
+
+function whoWhen(verb, w, now) {
+  if (!w || typeof w !== "object") return "";
+  return `${verb} ${VIA[w.via] || "from a push"}` + (typeof w.at === "number" ? ` ${ago(now - w.at)}` : "");
+}
+
+// One entry (E from hkcore/safelist.py): the host and the rule's words, then its state, who approved it and
+// when, its last run and how many runs; why it can't run, when it can't; its taps.
+function safeEntryEl(e, now, say, after) {
+  const paused = e.state === "paused";
+  const state = paused ? `paused${typeof e.paused_at === "number" ? " " + ago(now - e.paused_at) : ""}` +
+    (e.pause_reason ? `: ${e.pause_reason}` : "") : String(e.state || "");
+  const last = e.last_run && typeof e.last_run === "object"
+    ? `last run ${typeof e.last_run.started === "number" ? ago(now - e.last_run.started) : ""}: ` +
+      `${e.last_run.result || "?"}${e.last_run.reason ? ` (${e.last_run.reason})` : ""}`
+    : "not run yet";
+  const runs = Number.isInteger(e.runs) ? `${e.runs} run${e.runs === 1 ? "" : "s"}` : "";
+  const meta = [state, whoWhen("approved", e.approved, now), e.resumed ? whoWhen("resumed", e.resumed, now) : "",
+    last, runs].filter(Boolean).join(" · ");
+  const words = String(e.words ?? "");
+  return el("li", { class: `safe-entry${paused ? " paused" : ""}`, "data-entry": e.id },
+    el("span", { class: "ftext" }, e.host ? el("span", { class: "fhost" }, e.host) : null, withDates(words)),
+    el("span", { class: "safe-meta dim" }, withDates(meta)),
+    e.cant_run ? el("span", { class: "safe-cant error" }, `can't run: ${e.cant_run}`) : null,
+    el("span", { class: "actions" }, entryTap(e.id, paused ? "resume" : "pause", words, say, after),
+      entryTap(e.id, "remove", words, say, after)));
+}
+
+let safeShown = false;    // the panel shows the safe list
+
+export async function openSafe() {
+  const { body, signal } = openPanel("Safe list");
+  caseShown = null;
+  safeShown = true;
+  body.append(el("p", { class: "dim" }, "Loading…"));
+  await drawSafe(signal);
+}
+
+async function drawSafe(signal, message = "") {
+  let data;
+  try {
+    const res = await fetch("/api/safe", { credentials: "same-origin", cache: "no-store", signal });
+    if (!res.ok) throw new Error(await errorText(res));
+    data = await res.json();
+  } catch (e) {
+    if (signal && signal.aborted) return;
+    $("panel-body").replaceChildren(el("p", { class: "error" }, `Could not load the safe list: ${e.message}`));
+    return;
+  }
+  if ((signal && signal.aborted) || !safeShown) return;
+  const now = serverNow();
+  const entries = Array.isArray(data && data.entries) ? data.entries.filter((e) => e && typeof e === "object") : [];
+  const offers = Array.isArray(data && data.offers) ? data.offers.filter((o) => o && typeof o === "object") : [];
+  const say = el("p", { class: "tap-say", role: "status" }, message);
+  const redraw = (text) => {
+    if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, text);
+    poll();    // the findings' "(auto-fix on)" changes with it
+  };
+  $("panel-body").replaceChildren(
+    el("p", { class: "dim hint" }, "Fixes housekeepd runs by itself, at most once a day, when the problem they fixed " +
+      "comes back. A failure pushes and pauses the fix."),
+    entries.length ? el("ul", { class: "safe-list" }, entries.map((e) => safeEntryEl(e, now, say, redraw)))
+      : el("p", { class: "dim" }, "No auto-fixes yet. One is offered after a fix button works."),
+    el("h3", { class: "case-h" }, "Open offers"),
+    offers.length ? el("ul", { class: "safe-list" }, offers.map((o) => el("li", { class: "safe-offer-row" },
+      o.host ? el("span", { class: "fhost" }, o.host) : null,
+      offerEl({ ...o, button: "Approve" }, "list", redraw)))) : el("p", { class: "dim" }, "None."),
+    say);
+}
+
 // -- the case view --------------------------------------------------------------------------------------------
 
 function hhmm(ts, now) {
@@ -695,8 +825,10 @@ function foldEl(summary, ln) {
   return d;
 }
 
-function timelineEls(lines, now, name) {
+// The timeline's lines; `offer`, when given, goes right under the last fix line (at the end when there is none).
+function timelineEls(lines, now, name, offer = null) {
   const out = [];
+  let fixAt = -1;
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
     const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
@@ -713,7 +845,9 @@ function timelineEls(lines, now, name) {
     const text = lineText(ln, name);
     out.push(el("li", { class: `tl${tone}` }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)),
       ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text))));
+    if (ln.kind === "fix") fixAt = out.length;
   }
+  if (offer) out.splice(fixAt < 0 ? out.length : fixAt, 0, el("li", { class: "tl tl-offer" }, offer));
   return out;
 }
 
@@ -724,6 +858,7 @@ export async function openCase(id) {
   if (!Number.isInteger(cid) || cid <= 0) return;
   const { body, signal } = openPanel(`case ${cid}`);
   caseShown = cid;
+  safeShown = false;
   body.append(el("p", { class: "dim" }, "Loading…"));
   await drawCase(cid, signal);
 }
@@ -771,7 +906,9 @@ function caseEls(c, now, message) {
   const say = el("p", { class: "tap-say", role: "status" }, message || "");
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
-  if (c.fix && c.fix.code && !closed) {
+  if (c.autofix_running && !closed) {    // a tap now would start a second fix for the same problem
+    out.push(el("p", { class: "autofix-running" }, "An auto-fix is running for this problem."));
+  } else if (c.fix && c.fix.code && !closed) {
     const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {} };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {
@@ -782,11 +919,25 @@ function caseEls(c, now, message) {
           poll();
         }
         return r;
-      }, confirmText(a));
+      }, confirmFor(a, c.fix.label));
     out.push(el("div", { class: "actions fix-row" }, fix));
   }
+  const safe = c.safe && typeof c.safe === "object" ? c.safe : null;
+  if (safe && safe.state === "paused") {    // only a Resume tap (or Remove) ends a pause
+    const after = (text) => {
+      refreshCase(c.id, text);
+      poll();
+    };
+    out.push(el("div", { class: "safe-paused" },
+      el("p", {}, `Auto-fix paused${safe.pause_reason ? ": " + safe.pause_reason : ""}`),
+      safe.words ? el("p", { class: "dim" }, withDates(String(safe.words))) : null,
+      el("div", { class: "actions" }, entryTap(safe.entry, "resume", "", say, after),
+        entryTap(safe.entry, "remove", String(safe.words ?? ""), say, after))));
+  }
+  const offer = c.offer && typeof c.offer === "object"
+    ? offerEl(c.offer, "case", (text) => { refreshCase(c.id, text); poll(); }) : null;
   out.push(el("h3", { class: "case-h" }, "Timeline"),
-    el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now, modelName(c))));
+    el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now, modelName(c), offer)));
   if (!security && c.evidence) {
     out.push(el("details", { class: "tl-fold ev-fold" }, el("summary", {}, "Evidence"), evidence));
   }
@@ -893,6 +1044,8 @@ export function route() {
   const m = /^#case\/(\d{1,12})$/.exec(hash);
   if (m) {
     openCase(m[1]);
+  } else if (hash === "#safe") {
+    openSafe();
   } else if (hash === "#cases") {
     closePanel();
     $("cases").scrollIntoView?.({ block: "start" });
@@ -985,7 +1138,7 @@ function toolEl(t) {
     const host = hostSelect ? hostSelect.value : hosts[0];
     const req = { tool: t.name, host, args, detail: true };
     if (t.changes) {
-      if (!window.confirm(confirmText({ tool: t.name, host, args }))) return;
+      if (!window.confirm(confirmFor({ tool: t.name, host, args }))) return;
       req.confirm = true;
     }
     if (abort) abort.abort();
@@ -1017,6 +1170,8 @@ async function loadTools() {
     const list = (Array.isArray(tools) ? tools : []).slice().sort((a, b) => (a.order ?? 0) - (b.order ?? 0) ||
       String(a.name).localeCompare(String(b.name)));
     toolsAt = Date.now();
+    toolInfo.clear();
+    for (const t of list) if (t && typeof t.name === "string") toolInfo.set(t.name, t);
     const seen = new Set();
     const els = list.map((t) => {
       seen.add(t.name);
@@ -1133,7 +1288,8 @@ $("panel").addEventListener("close", () => {
   if (panelAbort) panelAbort.abort();
   panelAbort = null;
   caseShown = null;
-  if (/^#case\//.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
+  safeShown = false;
+  if (/^#(case\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again
   }
 });

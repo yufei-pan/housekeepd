@@ -238,7 +238,8 @@ test("a fix button sends the run code from the last poll", async () => {
   await settle();
   await settle();
   assert.equal(posts.length, 1);
-  assert.deepEqual(posts[0], { tool: "unit-restart", args: { unit: "smbd" }, confirm: true, host: "hub", code: "code-1" });
+  assert.deepEqual(posts[0], { tool: "unit-restart", args: { unit: "smbd" }, confirm: true, host: "hub", code: "code-1",
+    for: { tool: "host", host: "hub", key: "unit:smbd.service" } });
   assert.equal(document.getElementById("panel").open, true);
 });
 
@@ -521,4 +522,222 @@ test("an image whose file is gone becomes a dim line", () => {
   assert.equal(box.children.length, 1);
   assert.equal(box.children[0].className, "img-gone dim");
   assert.equal(box.children[0].textContent, "image not available: load");
+});
+
+// -- the safe list: its view, offers on the case page and after a home-page run, Resume and Remove ----------------
+
+const WORDS = "From now on, on hub: when the host card finds `smbd.service failed`, Restart smbd.service, at most once a day.";
+const ENTRY = { id: 3, host: "hub", tool: "host", card: "host", key: "unit:smbd.service", fix_tool: "unit-restart",
+  fix_args: { unit: "smbd.service" }, label: "Restart smbd.service", finding_text: "smbd.service failed", words: WORDS,
+  state: "active", paused_at: null, pause_reason: null, approved: { via: "case", device: "100.64.0.2", at: T - 7200 },
+  resumed: null, proposed: { case: 12, run: null, at: T - 7300 },
+  last_run: { started: T - 3600, ended: T - 3590, result: "worked", reason: null, case: 12 }, runs: 2, cant_run: null };
+const PAUSED = { ...ENTRY, id: 4, host: "vps", words: "From now on, on vps: when the host card finds `app.service failed`, " +
+  "Restart app.service, at most once a day.", label: "Restart app.service", state: "paused", paused_at: T - 600,
+  pause_reason: "auto-fix failed: Restart app.service (exit 1)", approved: { via: "hk", device: "", at: T - 90000 },
+  last_run: { started: T - 700, ended: T - 650, result: "failed", reason: "exit 1", case: 30 }, runs: 1,
+  cant_run: "the tool unit-restart is not installed" };
+const OFFER = { id: 9, host: "web1", words: "From now on, on web1: when the host card finds `demo.service failed`, " +
+  "Restart demo.service, at most once a day.", label: "Restart demo.service", button: "Do this automatically next time",
+  resume: false, entry: null, case: 5, run: null, expires: T + 80000, code: "offer-9" };
+const rowsOf = (cls) => byClass(panelBody(), cls);
+
+async function showSafe(data) {
+  gets["/api/safe"] = data;
+  document.getElementById("panel").open = false;
+  window.location.hash = "#safe";
+  winListeners.hashchange();
+  await settle();
+}
+
+test("safe view lists entries and offers and remove confirms once", async () => {
+  statuses.push({ ...status(T, []), run_code: "code-5" });
+  poll();
+  await settle();
+  await showSafe({ entries: [ENTRY, PAUSED], offers: [OFFER] });
+  assert.equal(document.getElementById("panel").open, true);
+  assert.equal(document.getElementById("panel-title").textContent, "Safe list");
+  const rows = rowsOf("safe-entry");
+  assert.equal(rows.length, 2);
+  assert.equal(byClass(rows[0], "fhost")[0].textContent, "hub");
+  assert.ok(rows[0].textContent.includes(WORDS));
+  assert.match(rows[0].textContent, /active · approved on the case page 2 h ago · last run 1 h ago: worked · 2 runs/);
+  assert.match(rows[1].textContent, /paused 10 min ago: auto-fix failed: Restart app.service \(exit 1\)/);
+  assert.match(rows[1].textContent, /approved with hk 1 d ago · last run 12 min ago: failed \(exit 1\) · 1 run(?!s)/);
+  assert.match(rows[1].textContent, /can't run: the tool unit-restart is not installed/);
+  assert.ok(!rows[0].textContent.includes("can't run"));
+  assert.deepEqual(buttons(rows[0]).map((b) => b.textContent), ["Pause", "Remove"]);
+  assert.deepEqual(buttons(rows[1]).map((b) => b.textContent), ["Resume", "Remove"]);
+  assert.ok(panelBody().textContent.includes("Open offers"));
+  const offer = rowsOf("safe-offer");
+  assert.equal(offer.length, 1);
+  assert.ok(offer[0].textContent.includes(OFFER.words));
+
+  confirms.length = 0;
+  sent.length = 0;
+  named(rows[0], "Pause").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/entry/3/pause", { code: "code-5" }]);
+  assert.equal(confirms.length, 0);    // pause and resume never ask
+
+  sent.length = 0;
+  gets["/api/safe"] = { entries: [ENTRY, PAUSED], offers: [OFFER] };
+  named(rowsOf("safe-entry")[1], "Resume").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { code: "code-5" }]);
+  assert.equal(confirms.length, 0);
+
+  sent.length = 0;
+  answers.push({ status: 200, body: { removed: 3 } });
+  named(rowsOf("safe-entry")[0], "Remove").click();
+  await settle();
+  assert.deepEqual(confirms, [`Remove this auto-fix? It will not run by itself again.\n${WORDS}`]);
+  assert.deepEqual(sent[0], ["/api/safe/entry/3/remove", { code: "code-5" }]);
+
+  sent.length = 0;
+  answers.push({ status: 201, body: { entry: { ...ENTRY, id: 5 } } });
+  named(rowsOf("safe-offer")[0], "Approve").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/offer-9", { via: "list", code: "code-5" }]);
+  assert.equal(confirms.length, 1);    // one tap approves: no second confirm
+
+  await showSafe({ entries: [], offers: [] });
+  assert.match(panelBody().textContent, /No auto-fixes yet/);
+});
+
+test("case page shows the offer and approves with via case", async () => {
+  const lines = [...CASE.lines,
+    { ts: T - 100, kind: "fix", text: "fix started: Run: unit-restart demo", detail: null, run_id: null },
+    { ts: T - 90, kind: "fix", text: "Run: unit-restart demo worked", detail: "ok demo is active", run_id: 9 },
+    { ts: T - 80, kind: "closed", text: "the problem cleared", detail: null, run_id: null }];
+  await showCase({ ...CASE, id: 80, closed: T - 80, fix: null, lines, offer: { ...OFFER, host: "hub", case: 80 },
+    safe: null, autofix_running: false });
+  const tl = byClass(panelBody(), "timeline")[0].children;
+  const at = tl.findIndex((li) => li.className.includes("tl-offer"));
+  assert.ok(at > 0, "the offer is in the timeline");
+  assert.match(tl[at - 1].textContent, /worked/);    // right under the fix's line
+  assert.match(tl[at + 1].textContent, /closed: the problem cleared/);
+  assert.ok(tl[at].textContent.includes(OFFER.words));
+  confirms.length = 0;
+  sent.length = 0;
+  answers.push({ status: 201, body: { entry: ENTRY } });
+  named(tl[at], "Do this automatically next time").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/offer-9", { via: "case", code: "code-5" }]);
+  assert.equal(confirms.length, 0);
+  assert.match(byClass(panelBody(), "tap-say").at(-1).textContent, /^Approved: housekeepd does this by itself/);
+
+  await showCase({ ...CASE, id: 81, offer: { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4 },
+    lines: CASE.lines });
+  const last = byClass(panelBody(), "timeline")[0].children.at(-1);    // no fix line: at the end
+  assert.ok(named(last, "Resume auto-fix"));
+});
+
+test("case page resumes and removes a paused auto-fix", async () => {
+  const safe = { entry: 4, state: "paused", pause_reason: "auto-fix failed: Restart app.service (exit 1)",
+    words: PAUSED.words };
+  await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
+  const box = byClass(panelBody(), "safe-paused")[0];
+  assert.match(box.textContent, /Auto-fix paused: auto-fix failed: Restart app.service \(exit 1\)/);
+  assert.deepEqual(buttons(box).map((b) => b.textContent), ["Resume", "Remove"]);
+  confirms.length = 0;
+  sent.length = 0;
+  named(box, "Resume").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { code: "code-5" }]);
+  assert.equal(confirms.length, 0);
+  await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
+  sent.length = 0;
+  named(byClass(panelBody(), "safe-paused")[0], "Remove").click();
+  await settle();
+  assert.equal(confirms.length, 1);
+  assert.equal(confirms[0], `Remove this auto-fix? It will not run by itself again.\n${PAUSED.words}`);
+  assert.deepEqual(sent[0], ["/api/safe/entry/4/remove", { code: "code-5" }]);
+  await showCase({ ...CASE, id: 83, safe: { ...safe, state: "active" } });
+  assert.equal(byClass(panelBody(), "safe-paused").length, 0);    // an active entry needs no tap here
+});
+
+test("case page hides the fix while an auto-fix runs", async () => {
+  await showCase({ ...CASE, id: 84, autofix_running: true });
+  assert.equal(named(panelBody(), CASE.fix.label), undefined);
+  assert.equal(byClass(panelBody(), "autofix-running")[0].textContent, "An auto-fix is running for this problem.");
+  await showCase({ ...CASE, id: 85, autofix_running: false });
+  assert.ok(named(panelBody(), CASE.fix.label));
+  assert.equal(byClass(panelBody(), "autofix-running").length, 0);
+});
+
+test("finding button run sends for and shows the offer from done", async () => {
+  const warn = { ...SMBD, level: "warn" };
+  statuses.push({ ...status(T, [warn]), run_code: "code-5" });
+  poll();
+  await settle();
+  posts.length = 0;
+  const offer = { ...OFFER, host: "hub", words: WORDS, code: "offer-10", run: 9, case: null };
+  runs.push({ lines: [{ out: "ok smbd.service is active\n" }, { done: { ...DONE.done, offer } }] });
+  statuses.push({ ...status(T + 5, [warn]), run_code: "code-5" });
+  tapFix();
+  await settle();
+  await settle();
+  assert.deepEqual(posts[0].for, { tool: "host", host: "hub", key: "unit:smbd.service" });
+  assert.equal(posts[0].confirm, true);    // `for` never stands in for the confirm
+  const box = byClass(panelBody(), "safe-offer")[0];
+  assert.ok(box, "the offer is under the run's output");
+  const kids = panelBody().children;
+  assert.ok(kids.indexOf(box) > kids.findIndex((e) => e.className === "run"));
+  assert.ok(box.textContent.includes(WORDS));
+  sent.length = 0;
+  answers.push({ status: 201, body: { entry: ENTRY } });
+  named(box, "Do this automatically next time").click();
+  await settle();
+  assert.deepEqual(sent[0], ["/api/safe/offer-10", { via: "home", code: "code-5" }]);
+
+  runs.push({ lines: [{ out: "x\n" }, { done: { ...DONE.done, offer: null } }] });
+  statuses.push({ ...status(T + 6, [warn]), run_code: "code-5" });
+  tapFix();
+  await settle();
+  await settle();
+  assert.equal(byClass(panelBody(), "safe-offer").length, 0);
+});
+
+test("confirm text uses the tool label and description", async () => {
+  const { confirmText, fillLabel } = await import("../../web/md.js");
+  assert.equal(confirmText({ tool: "t", host: "vps", args: { a: "1" } }, "Restart a", "Restarts it.\nThen checks."),
+    "Restart a?\nRestarts it. Then checks.");
+  assert.equal(confirmText({ tool: "t", host: "vps", args: { a: "1" } }, "Restart a"), "Restart a?");
+  assert.equal(confirmText({ tool: "t", host: "vps", args: { a: "1" } }, ""), "Run t on vps with a=1?");
+  const params = { unit: { default: null }, tree: { default: "srv/" } };
+  assert.equal(fillLabel("Restart {unit}", { unit: "  app\n.service " }, params), "Restart app .service");
+  assert.equal(fillLabel("Ignore {tree} {{x}} on {Unit}", { UNIT: "a" }, params), "Ignore srv/ {x} on a");
+  assert.equal(fillLabel("Run {unit}", {}, params), "Run ");
+  assert.equal(fillLabel("{unit}", { unit: "x".repeat(90) }, params), "x".repeat(79) + "\u2026");
+
+  statuses.length = 0;
+  gets["/api/tools"] = [
+    { name: "unit-restart", title: "Restart a unit", description: "Restarts a unit, then checks it is active.",
+      label: "Restart {unit}", changes: true, auto: true, hosts: ["hub"], params: { unit: { type: "text", default: null } } },
+    { name: "plain", title: "Plain", description: "Does a thing.", label: "", changes: true, hosts: ["hub"], params: {} },
+  ];
+  const two = { ...status(T, [SMBD, { ...SMBD, key: "k2", text: "other", actions: [{ label: "Card says anything",
+    tool: "plain", host: "hub", args: { x: "1" } }] }]), run_code: "code-5" };
+  statuses.push(two);
+  document.visibilityState = "visible";
+  listeners.visibilitychange();
+  await settle();
+  await settle();
+  confirms.length = 0;
+  runs.push({ lines: [DONE] }, { lines: [DONE] });
+  statuses.push(two, two);
+  tapFix();
+  await settle();
+  const fix2 = button(document.getElementById("need").children[1]);
+  listeners.click({ target: { closest: (sel) => (sel === "button.action" ? fix2 : null) }, preventDefault() {} });
+  await settle();
+  assert.deepEqual(confirms, ["Restart smbd?\nRestarts a unit, then checks it is active.", "Run plain on hub with x=1?"]);
+
+  await showCase({ ...CASE, id: 86, fix: { ...CASE.fix, label: "Restart the unit" } });    // the server's own label
+  confirms.length = 0;
+  answers.push({ status: 202, body: { case: 86 } });
+  named(panelBody(), "Restart the unit").click();
+  await settle();
+  assert.deepEqual(confirms, ["Restart the unit?\nRestarts a unit, then checks it is active."]);
 });

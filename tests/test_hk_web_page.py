@@ -70,7 +70,11 @@ def test_page_references_only_local_files():
         assert "http://" not in text and "https://" not in text, name
         assert "//cdn" not in text and "@import" not in text, name
     html = (WEB / "index.html").read_text()
-    for ref in re.findall(r"(?:src|href)=\"([^\"]+)\"", html):
+    refs = re.findall(r"(?:src|href)=\"([^\"]+)\"", html)
+    assert "#safe" in refs    # the home page links to the safe list
+    for ref in refs:
+        if re.fullmatch(r"#[a-z]+", ref):    # a view of this page, not a file
+            continue
         assert ref.startswith("/static/"), ref
         assert (WEB / ref[len("/static/"):]).is_file(), ref
 
