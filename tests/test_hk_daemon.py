@@ -309,6 +309,23 @@ def test_start_log_names_added_lib_and_security_files(daemon):
         == "site layer: 2 files override public ones (a/run, b/run); 1 added (_lib/off-limits.txt)"
 
 
+def test_start_log_names_each_hosts_off_limits_list(daemon):
+    (daemon.base / "hosts.toml").write_text('[hub]\nlocal = true\noff_limits = ["/srv/pool*", "/srv/parity"]\n'
+                                            '[other]\naddress = "192.0.2.9"\n')
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\n', CALM)
+    daemon.start()
+    log = daemon.log.read_text()
+    assert "housekeepd: off-limits: hub: 2 globs\n" in log and "off-limits: other" not in log
+    assert log.index("off-limits: ") < log.index("started: ")
+
+
+def test_off_limits_lines_skip_hosts_without_a_list():
+    from hkcore.config import Host
+    module = _daemon_module()
+    hosts = [Host("a", True, "a", [], False, [], ["/srv/pool*"]), Host("b", False, "b", [], False, [])]
+    assert module.off_limits_lines(hosts) == ["off-limits: a: 1 globs"]
+
+
 def _daemon_module():
     import importlib.machinery
     import importlib.util

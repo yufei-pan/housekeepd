@@ -1416,7 +1416,7 @@ def test_a_filesystem_mounted_after_the_baseline_is_scanned_and_its_setuid_file_
     def scan(devs, mounts, files):
         starts, added = setuid.start_points(lambda path: [p[1:] for p in devs if p != "/"] if path == "/" else [],
                                             lambda path: SimpleNamespace(st_dev=devs[path], st_mode=0o040755),
-                                            mounts=mounts)
+                                            mounts=mounts, globs=["/srv/pool*"])
         record = "".join("4755\troot\troot\t10\t%.1f\t%s\0" % (NOW, f) for f in files)
         out = io.StringIO()
         assert setuid.main([], run=lambda argv, timeout=10, errors="replace": (0, record, ""), out=out,

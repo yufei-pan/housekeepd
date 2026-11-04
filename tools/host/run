@@ -26,8 +26,6 @@ SKIP_FS = {"proc", "sysfs", "tmpfs", "devtmpfs", "overlay", "squashfs", "nfs", "
            "autofs", "cgroup", "cgroup2", "devpts", "mqueue", "securityfs", "pstore", "bpf", "tracefs", "debugfs",
            "configfs", "fusectl", "hugetlbfs", "binfmt_misc", "efivarfs", "rpc_pipefs", "nsfs", "ramfs", "fuse.lxcfs",
            "fuse.gvfsd-fuse", "fuse.portal", "9p", "selinuxfs"}
-# hwstat never stats these: statvfs on pool's mergerfs asks every disk behind it and wakes the sleeping HDDs.
-NEVER_STAT = ("/srv/pool", "/srv/pool_data", "/srv/pool_parity", "/srv/parity")
 UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")
 WARN_PCT, FAIL_PCT = 90, 95
 WEAR_WARN = 90
@@ -488,17 +486,19 @@ def read_mounts(text):
     return out
 
 
-def never_stat(target):
-    return any(target == p or target.startswith(p + "/") for p in NEVER_STAT)
+def never_stat(target, globs):
+    """True for a path in off-limits.txt or below one (statvfs on a pooled mount asks every disk behind it and
+    wakes the sleeping ones)."""
+    return hktool.is_off_limits(target, globs)
 
 
-def disk_targets(mounts):
+def disk_targets(mounts, globs):
     """The mount points to look at: real, writable filesystems, one per device (major:minor). A device mounted
     twice (a bind of a subdirectory, a btrfs subvolume, another mount of the same disk) is named by the mount
-    of its whole tree (root is /), then by the shortest path. Never anything of pool's."""
+    of its whole tree (root is /), then by the shortest path. Never a path in off-limits.txt, or below one."""
     chosen = {}
     for m in mounts:
-        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or never_stat(m.target):
+        if m.fstype in SKIP_FS or "ro" in m.opts.split(",") or never_stat(m.target, globs):
             continue
         key = m.dev    # btrfs subvolumes and binds share a device; separate fuse filesystems have their own 0:N
         rank = (m.root != "/", len(m.target), m.target)
@@ -507,13 +507,14 @@ def disk_targets(mounts):
     return sorted(t for _, t in chosen.values())
 
 
-def collect_disks(mounts, statvfs, sizes=None):
+def collect_disks(mounts, statvfs, globs, sizes=None):
     """{mount: (used, total)} the way df counts: total = used + what a non-root user can still use (blocks reserved
     for root are neither). statvfs(path) -> (used, avail[, filesystem size]) or None; it is never called on a path
-    of pool's. When `sizes` is a dict it receives each mount's filesystem size (df's Size column)."""
+    in off-limits.txt (`globs`) or below one. When `sizes` is a dict it receives each mount's filesystem size (df's
+    Size column)."""
     usage = {}
-    for target in disk_targets(mounts):
-        if never_stat(target):
+    for target in disk_targets(mounts, globs):
+        if never_stat(target, globs):
             continue
         try:
             r = statvfs(target)
@@ -984,9 +985,16 @@ def link_speed(root, name):
     return "%dGb/s" % (speed // 1000) if speed >= 1000 else "%dMb/s" % speed
 
 
-def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs=None, hosts_path=None):
+def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs=None, hosts_path=None, globs=None):
+    """globs: the off-limits globs; None reads off-limits.txt (hktool.off_limits), and the run fails without it."""
     argv = list(sys.argv[1:] if argv is None else argv)
     root = Path(root)
+    if globs is None:
+        try:
+            globs = hktool.off_limits()
+        except OSError as e:
+            sys.stderr.write("host: cannot read the off-limits list: %s\n" % e)
+            return 1
     detail = hktool.detail(argv)
     name = hktool.host()
     entry = load_hosts(hosts_path).get(name.lower(), {"purpose": "", "core": [], "container": []})
@@ -1015,7 +1023,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
         sizes = {}
-        f_disks = pool.submit(collect_disks, mounts, statvfs, sizes)
+        f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes)
         rc, sensors_text, _ = f_sensors.result()
         nvme_devs = f_nvme.result()
         ssd = f_ssd.result()

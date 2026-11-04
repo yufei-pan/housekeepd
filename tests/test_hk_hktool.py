@@ -451,3 +451,58 @@ def test_read_cmdline_from_a_root(tmp_path):
     assert hktool.read_cmdline(7, tmp_path) == ["python3", "-c", "x y"]
     assert hktool.read_cmdline(8, tmp_path) is None and hktool.read_cmdline(9, tmp_path) is None
     assert hktool.read_cmdline("../x", tmp_path) is None
+
+
+# -- the off-limits list ----------------------------------------------------------------------------
+
+def test_off_limits_reads_globs_comments_and_blank_lines(tmp_path):
+    f = tmp_path / "off-limits.txt"
+    f.write_text("# never stat these\n\n  /srv/pool*  \nsrv/parity/\n/srv/a//b*\n/srv/pool*\n\t\n")
+    assert hktool.off_limits(f) == ["/srv/pool*", "/srv/parity", "/srv/a/b*"]
+    assert hktool.is_off_limits("/srv/parity/p1", hktool.off_limits(f))    # the trailing / is normalised away
+
+
+def test_off_limits_empty_file_is_no_globs(tmp_path):
+    (tmp_path / "off-limits.txt").write_text("")
+    (tmp_path / "comments.txt").write_text("# nothing here\n\n")
+    assert hktool.off_limits(tmp_path / "off-limits.txt") == [] and hktool.off_limits(tmp_path / "comments.txt") == []
+
+
+def test_off_limits_missing_or_unreadable_file_fails(tmp_path):
+    """The core always writes off-limits.txt into the tar: without it a tool must not run as if nothing were off-limits."""
+    with pytest.raises(FileNotFoundError):
+        hktool.off_limits(tmp_path / "off-limits.txt")
+    (tmp_path / "dir.txt").mkdir()    # unreadable, as root sees it: a directory in the file's place
+    with pytest.raises(OSError):
+        hktool.off_limits(tmp_path / "dir.txt")
+
+
+def test_off_limits_default_is_the_file_beside_hktool(tmp_path):
+    """In a run's tar hktool.py and off-limits.txt sit side by side, next to run."""
+    import importlib.util
+    (tmp_path / "hktool.py").write_bytes((HK / "tools" / "_lib" / "hktool.py").read_bytes())
+    spec = importlib.util.spec_from_file_location("hktool_copy", tmp_path / "hktool.py")
+    copy = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(copy)
+    with pytest.raises(FileNotFoundError):
+        copy.off_limits()
+    (tmp_path / hktool.OFF_LIMITS_FILE).write_text("/srv/pool*\n")
+    assert hktool.OFF_LIMITS_FILE == "off-limits.txt" and copy.off_limits() == ["/srv/pool*"]
+
+
+def test_is_off_limits_matches_the_path_or_an_ancestor():
+    g = ["/srv/pool*", "/srv/parity"]
+    assert hktool.is_off_limits("/srv/pool", g) and hktool.is_off_limits("/srv/pool_a/x", g)
+    assert hktool.is_off_limits("/srv/parity/p1", g) and hktool.is_off_limits("/srv/parity/", g)
+    assert not hktool.is_off_limits("/srv", g) and not hktool.is_off_limits("/srv/other", g)
+    assert not hktool.is_off_limits("/srv/paritybit", g) and not hktool.is_off_limits("/", g)
+    assert not hktool.is_off_limits("/srv/Pool", g)    # case matters: paths are case-sensitive
+    assert not hktool.is_off_limits("/srv/pool", [])
+
+
+def test_leads_to_off_limits_is_true_above_a_longer_glob():
+    g = ["/srv/pool*", "/srv/a/b*"]
+    assert hktool.leads_to_off_limits("/", g) and hktool.leads_to_off_limits("/srv", g)
+    assert hktool.leads_to_off_limits("/srv/a", g)
+    assert not hktool.leads_to_off_limits("/srv/a/c", g) and not hktool.leads_to_off_limits("/srv/pool", g)
+    assert not hktool.leads_to_off_limits("/usr", g) and not hktool.leads_to_off_limits("/", [])

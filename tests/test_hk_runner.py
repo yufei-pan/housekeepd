@@ -336,8 +336,8 @@ def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "run.pyc").write_bytes(b"pyc")
     t = load_tools(tmp_path, ["hub"], local="hub")["t"]
-    members = tar_members(bundle(tool_files(t), overlay_files([LIB])))
-    assert set(members) == {"run", "data/x.txt", "hktool.py"}
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), []))
+    assert set(members) == {"run", "data/x.txt", "hktool.py", "off-limits.txt"}
     assert members["run"][0].mode & 0o111 and members["run"][0].uname == "root" and members["run"][0].uid == 0
     assert members["hktool.py"][0].size == (LIB / "hktool.py").stat().st_size
 
@@ -357,15 +357,15 @@ def two_layers(tmp_path):
     (site / "sec" / ".git").mkdir()
     (site / "sec" / ".git" / "HEAD").write_text("x")
     (site / "_lib").mkdir()
-    (site / "_lib" / "off-limits.txt").write_text("/srv/pool*\n")
+    (site / "_lib" / "site.txt").write_text("site lib\n")
     return pub, site, load_tools([pub, site], ["hub"], local="hub")["sec"]
 
 
 def test_bundle_carries_the_overlaid_files_and_the_lib_files(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"])))
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), []))
     names = set(members)
-    assert {"run", "expected/a.txt", "hktool.py", "off-limits.txt"} <= names and "tool.toml" not in names
+    assert {"run", "expected/a.txt", "hktool.py", "site.txt", "off-limits.txt"} <= names and "tool.toml" not in names
     assert not [n for n in names if "__pycache__" in n or n.startswith(".") or "/." in n]
     assert members["run"][1] == b"#!/bin/sh\necho site\n" and members["run"][0].mode & 0o111
 
@@ -373,21 +373,21 @@ def test_bundle_carries_the_overlaid_files_and_the_lib_files(tmp_path):
 def test_tool_file_wins_a_name_clash_with_a_lib_file(tmp_path):
     pub, site, t = two_layers(tmp_path)
     (site / "sec" / "hktool.py").write_text("# the tool's own\n")
-    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"])))
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]), []))
     assert members["hktool.py"][1] == b"# the tool's own\n"
     assert list(members).count("hktool.py") == 1
 
 
 def test_overlaid_tool_runs_the_site_run_with_the_site_lib_file(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    (site / "sec" / "run").write_text("#!/bin/sh\ncat off-limits.txt expected/a.txt\n")
+    (site / "sec" / "run").write_text("#!/bin/sh\ncat site.txt expected/a.txt\n")
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
-    assert r.ok and r.output == "/srv/pool*\na\n", r
+    assert r.ok and r.output == "site lib\na\n", r
 
 
 def test_tools_folder_gone_at_run_time_fails_the_run(tmp_path):
     pub, site, t = two_layers(tmp_path)
-    (site / "_lib" / "off-limits.txt").unlink()
+    (site / "_lib" / "site.txt").unlink()
     (site / "_lib").rmdir()    # a _lib pinned at start and gone now fails the run
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert not r.ok and r.exit is None and r.reason == "cannot start: %s: No such file or directory" % (site / "_lib")
@@ -410,7 +410,7 @@ def test_site_folder_swapped_away_mid_run_fails_the_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "tool_files", swapped)
     with pytest.raises(FileNotFoundError, match=re.escape(str(site / "_lib"))):
-        runner._tool_tar(t, (pub / "_lib", site / "_lib"))
+        runner._tool_tar(t, (pub / "_lib", site / "_lib"), [])
     os.rename(tmp_path / "site.old-install", site)
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "_lib")
@@ -421,6 +421,44 @@ def test_tool_layer_gone_at_run_time_fails_the_run(tmp_path):
     shutil.rmtree(site / "sec")
     r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
     assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "sec")
+
+
+OFF = Host("hub", True, "hub", [], False, [], off_limits=["/srv/pool*", "/srv/parity"])
+READ_OFF_LIMITS = """#!/usr/bin/env python3
+import hktool
+print(repr(hktool.off_limits()))
+"""
+
+
+def test_bundle_always_writes_the_hosts_off_limits_file(tmp_path):
+    t = tool_of(tmp_path, "#!/bin/sh\n")
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB]), ["/srv/pool*", "/srv/parity"]))
+    assert members["off-limits.txt"][1] == b"/srv/pool*\n/srv/parity\n"
+    assert members["off-limits.txt"][0].uid == 0 and members["off-limits.txt"][0].mode == 0o644
+    assert tar_members(bundle(tool_files(t), overlay_files([LIB]), []))["off-limits.txt"][1] == b""
+
+
+def test_no_lib_or_tool_file_can_replace_the_hosts_off_limits_file(tmp_path):
+    """The list comes from hosts.toml alone: a stray off-limits.txt in a _lib or a tool folder never ships."""
+    pub, site, t = two_layers(tmp_path)
+    (site / "_lib" / "off-limits.txt").write_text("")
+    (site / "sec" / "off-limits.txt").write_text("# nothing\n")
+    with tarfile.open(fileobj=io.BytesIO(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"]),
+                                                ["/srv/pool*"]))) as tar:
+        names = tar.getnames()
+        assert names.count("off-limits.txt") == 1
+        assert tar.extractfile("off-limits.txt").read() == b"/srv/pool*\n"
+
+
+@pytest.mark.parametrize("where", ["local", "remote"])
+def test_a_tool_reads_its_hosts_off_limits_list(tmp_path, where):
+    t = tool_of(tmp_path, READ_OFF_LIMITS)
+    h = OFF if where == "local" else Host("vps", False, "vps", [], False, [], off_limits=["/srv/pool*"])
+    r = run_on(h, t, tmp_path)
+    assert r.ok, r
+    assert r.output == ("['/srv/pool*', '/srv/parity']\n" if where == "local" else "['/srv/pool*']\n")
+    r = run_on(VPS, t, tmp_path)    # a host with no off_limits key: an empty list, and the tool runs
+    assert r.ok and r.output == "[]\n", r
 
 
 def test_wrapper_argv_shape():

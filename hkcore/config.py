@@ -45,10 +45,11 @@ class Host:
     ssh_options: list
     may_be_off: bool
     aliases: list
+    off_limits: list = field(default_factory=list)    # path globs its tools never stat (off-limits.txt in every tar)
 
 
 def load_hosts(path):
-    """The hosts in file order. address defaults to the name."""
+    """The hosts in file order. address defaults to the name; off_limits (path globs) to none."""
     path = Path(path)
     try:
         data = tomllib.loads(path.read_text())
@@ -73,7 +74,8 @@ def load_hosts(path):
         hosts.append(Host(name=name, local=field_of("local", parse_bool, False),
                           address=field_of("address", str, name), ssh_options=field_of("ssh_options", options, []),
                           may_be_off=field_of("may_be_off", parse_bool, False),
-                          aliases=field_of("aliases", str_list, [])))
+                          aliases=field_of("aliases", str_list, []),
+                          off_limits=field_of("off_limits", str_list, [])))
     return hosts
 
 

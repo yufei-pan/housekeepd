@@ -21,9 +21,12 @@ through cell() first (cell() breaks up "{{" and "}}", so a process name can neve
 cell(name)). Status lines never carry spans: status() drops the markers and keeps the text. A tool that never calls
 color() prints exactly what it printed before."""
 import base64
+import fnmatch
 import http.client
 import json
 import os
+from pathlib import Path
+import posixpath
 import re
 import signal
 import socket
@@ -114,6 +117,56 @@ def _unbrace(text):
 
 def host():
     return os.environ.get("HK_HOST") or os.uname().nodename
+
+
+OFF_LIMITS_FILE = "off-limits.txt"    # housekeepd writes the host's list (hosts.toml off_limits) into every tool's tar
+
+
+def off_limits(path=None):
+    """The off-limits path globs: paths a tool must never stat(), statvfs() or scan. housekeepd writes them, from the
+    host's off_limits in hosts.toml, to off-limits.txt next to the tool's run (beside this file in the tar); `path`
+    reads another file. One glob per line, '#' comments and blank lines ignored, each line stripped and normalised
+    (posixpath.normpath), with a leading / added to a line without one. An empty file means no globs. A file that is
+    missing or cannot be read raises OSError: the tool fails rather than run without the list."""
+    p = Path(path) if path is not None else Path(__file__).with_name(OFF_LIMITS_FILE)
+    with open(str(p), encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read()
+    globs = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        g = posixpath.normpath("/" + line.lstrip("/"))
+        if g not in globs:
+            globs.append(g)
+    return globs
+
+
+def _parts(path):
+    return [c for c in posixpath.normpath("/" + str(path).lstrip("/")).split("/") if c]
+
+
+def is_off_limits(path, globs):
+    """True when `path`, or one of its ancestors, matches one of `globs` component by component (fnmatchcase on
+    each component, the same number of components): with /srv/pool*, /srv/pool and /srv/pool_a/x are off-limits,
+    /srv is not."""
+    parts = _parts(path)
+    for g in globs:
+        gp = _parts(g)
+        if len(gp) <= len(parts) and all(fnmatch.fnmatchcase(c, pat) for c, pat in zip(parts, gp)):
+            return True
+    return False
+
+
+def leads_to_off_limits(path, globs):
+    """True when `path` matches the leading components of a glob that is longer than it: something below `path`
+    may be off-limits, so a scan lists `path` by name instead of starting at it."""
+    parts = _parts(path)
+    for g in globs:
+        gp = _parts(g)
+        if len(gp) > len(parts) and all(fnmatch.fnmatchcase(c, pat) for c, pat in zip(parts, gp)):
+            return True
+    return False
 
 
 def detail(argv):

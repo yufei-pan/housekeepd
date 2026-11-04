@@ -13,6 +13,13 @@ from hkcore.blocks import strip_spans
 
 host = load_run("host")
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
+GLOBS = ["/srv/pool*", "/srv/parity"]    # the test off-limits list
+
+
+@pytest.fixture(autouse=True)
+def test_off_limits(monkeypatch):
+    """main() reads off-limits.txt next to hktool, which only a run's tar has: the tests' list stands in."""
+    monkeypatch.setattr(host.hktool, "off_limits", lambda path=None: list(GLOBS))
 
 
 def keys(judged):
@@ -90,7 +97,9 @@ MOUNTS = mountinfo([
     ("/dev/sdb1", "/srv/pool_data/a1", "f2fs", "rw", "8:17", "/"),
     ("/dev/sdc1", "/srv/pool_parity/p1", "ext4", "rw", "8:33", "/"),
     ("/dev/sdd1", "/srv/parity/p1", "xfs", "rw", "8:49", "/"),
-    ("mergerfs", "/srv/storage", "fuse.mergerfs", "rw", "0:41", "/"),
+    ("/dev/sdd2", "/srv/parity", "xfs", "rw", "8:50", "/"),
+    ("mergerfs", "/srv/paritybit", "fuse.mergerfs", "rw", "0:41", "/"),    # near misses: not off-limits
+    ("/dev/sdg1", "/srv/po", "ext4", "rw", "8:97", "/"),
     ("/dev/sde1", "/srv/rodata", "ext4", "ro,relatime", "8:65", "/"),
     ("/dev/sda1", "/var/lib/bindmount", "ext4", "rw", "8:1", "/var/lib/x"),
     ("/dev/sdf1", "/srv/with space", "ext4", "rw", "8:81", "/"),
@@ -103,24 +112,42 @@ MOUNTS = mountinfo([
 ])
 
 
-def test_disk_targets_skip_virtual_readonly_and_pool():
-    targets = host.disk_targets(host.read_mounts(MOUNTS))
+DISKS = ["/", "/boot", "/etc/pve", "/srv/fast", "/srv/other-fuse", "/srv/with space", "/srv/paritybit", "/srv/po"]
+
+
+def test_disk_targets_skip_virtual_readonly_and_off_limits():
+    targets = host.disk_targets(host.read_mounts(MOUNTS), GLOBS)
     # fast is named by the mount of its whole tree, not /tmp; a bind of /var/lib/x is not a second disk;
     # two fuse filesystems are never merged
-    assert targets == ["/", "/boot", "/etc/pve", "/srv/storage", "/srv/fast", "/srv/other-fuse", "/srv/with space"]
+    assert targets == DISKS
+    with_none = host.disk_targets(host.read_mounts(MOUNTS), [])
+    assert {"/srv/pool", "/srv/parity", "/srv/parity/p1"} <= set(with_none)    # the list is all that keeps them out
 
 
-def test_pool_paths_are_never_statted():
+def test_off_limits_paths_are_never_statted():
     stat_calls = []
 
     def statvfs(path):
         stat_calls.append(path)
         return (50, 50)    # used, available
 
-    usage = host.collect_disks(host.read_mounts(MOUNTS), statvfs)
-    assert not [p for p in stat_calls if "pool" in p or "parity" in p]
-    assert set(usage) == {"/", "/boot", "/etc/pve", "/srv/storage", "/srv/fast", "/srv/other-fuse", "/srv/with space"}
+    usage = host.collect_disks(host.read_mounts(MOUNTS), statvfs, GLOBS)
+    assert stat_calls and not [p for p in stat_calls if host.hktool.is_off_limits(p, GLOBS)]
+    assert not [p for p in stat_calls if p.startswith(("/srv/pool", "/srv/parity/")) or p == "/srv/parity"]
+    assert set(usage) == set(DISKS)
     assert usage["/"] == (50, 100)    # used, total
+    assert host.never_stat("/srv/parity/", GLOBS) and not host.never_stat("/srv", GLOBS)
+
+
+def test_main_fails_without_the_off_limits_file(tmp_path, monkeypatch, capsys):
+    """A run whose tar has no off-limits.txt (or one that cannot be read) stops before it looks at a disk."""
+    root = build_root(tmp_path)
+    monkeypatch.setattr(host.hktool, "off_limits", lambda path=None: open(tmp_path / "off-limits.txt"))
+    statted = []
+    out = io.StringIO()
+    rc = host.main([], root=root, run=fake_run(RUN_TABLE), interval=0, out=out, statvfs=statted.append)
+    assert rc == 1 and statted == [] and out.getvalue() == ""
+    assert "host: cannot read the off-limits list: " in capsys.readouterr().err
 
 
 def test_disk_levels():
@@ -140,7 +167,7 @@ def test_btrfs_subvolumes_are_one_disk():
         ("/dev/sdc1", "/data", "btrfs", "rw", "0:31", "/@data"),
         ("/dev/fuse", "/srv/a", "fuse.x", "rw", "0:32", "/"),
         ("/dev/fuse", "/srv/b", "fuse.x", "rw", "0:33", "/")]))
-    assert host.disk_targets(mounts) == ["/", "/data", "/srv/a", "/srv/b"]
+    assert host.disk_targets(mounts, GLOBS) == ["/", "/data", "/srv/a", "/srv/b"]
 
 
 def test_detail_size_is_the_filesystem_size_not_the_df_total(tmp_path, monkeypatch):
@@ -153,7 +180,7 @@ def test_detail_size_is_the_filesystem_size_not_the_df_total(tmp_path, monkeypat
     assert "| / | ext4 | 1000 B | 900 B | 50 B | 94% |" in out.getvalue()
     sizes = {}
     usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
-                               lambda p: (900, 50, 1000), sizes)
+                               lambda p: (900, 50, 1000), GLOBS, sizes)
     assert usage == {"/": (900, 950)} and sizes == {"/": 1000}
 
 
@@ -166,13 +193,13 @@ def test_disk_percent_counts_like_df(monkeypatch):
 
     monkeypatch.setattr(host.os, "statvfs", lambda path: St)
     usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
-                               host.real_statvfs(host.Path("/")))
+                               host.real_statvfs(host.Path("/")), GLOBS)
     assert usage == {"/": (900, 950)}    # df: 900 / (900 + 50) = 94.7 %
     f = host.judge_disks(usage)
     assert [(x.level, x.text) for x in f.findings] == [("warn", "/ at 94% (50 B free)")]
     monkeypatch.setattr(host.os, "statvfs", lambda path: Over)
     usage = host.collect_disks(host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")])),
-                               host.real_statvfs(host.Path("/")))
+                               host.real_statvfs(host.Path("/")), GLOBS)
     assert usage == {"/": (940, 980)} and keys(host.judge_disks(usage)) == [("fail", "disk:/")]    # 95.9 %
 
 
@@ -584,7 +611,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
             continue    # the fixture has no hwmon temperature
         assert name in metrics, name
     assert float(metrics["load1"]) == 1.5 and float(metrics["dimm_temp_c"]) == 48.25
-    assert "mnt_pool" not in text
+    assert "srv_pool" not in text
     assert any(l.startswith("fail [unit:frps.service]") for l in blocks["status"][0].splitlines())
     action = json.loads(blocks["action"][0])
     assert action == {"label": "Restart frps.service", "tool": "unit-restart",
@@ -933,7 +960,7 @@ def test_whole_run_on_python_39(tmp_path):
                     return hit
             return 127, "", "not found"
         mod = load_run("host")
-        sys.exit(mod.main([], root=Path(%(root)r), run=run, interval=0))
+        sys.exit(mod.main([], root=Path(%(root)r), run=run, interval=0, globs=["/srv/pool*"]))
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "table": RUN_TABLE, "root": str(root)}
     import os
     env = dict(os.environ, HK_HOST="hub")

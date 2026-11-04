@@ -110,6 +110,14 @@ def test_hosts_booleans_and_lists_are_tolerant(tmp_path):
     assert b.local is True
 
 
+def test_hosts_off_limits_is_a_list_of_globs_and_defaults_to_none(tmp_path):
+    f = write(tmp_path, "hosts.toml", '[a]\noff_limits = ["/srv/pool*", "/srv/parity"]\n[b]\n[c]\noff_limits = "/srv/x"\n')
+    a, b, c = load_hosts(f)
+    assert (a.off_limits, b.off_limits, c.off_limits) == (["/srv/pool*", "/srv/parity"], [], ["/srv/x"])
+    with pytest.raises(ValueError, match=r"\[a\] off_limits"):
+        load_hosts(write(tmp_path, "h.toml", "[a]\noff_limits = 5\n"))
+
+
 def test_bad_hosts_value_names_file_and_key(tmp_path):
     f = write(tmp_path, "hosts.toml", '[a]\nlocal = "maybe"\n')
     with pytest.raises(ValueError, match=r"hosts\.toml.*\[a\].*local"):

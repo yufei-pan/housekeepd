@@ -11,16 +11,16 @@ is a local disk filesystem (LOCAL_FS) not mounted nosuid, read from /proc/self/m
 sits: their image layers hold every image's own setuid files. The first complete scan takes the baseline over all
 of them together; a filesystem mounted at the top of / later is scanned from then on, and its files push as new.
 
-Never touched: /srv/pool* and /srv/parity (the backup pool and the parity disks). `find / -xdev` with a
--prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / and of /mnt
-that is on the root filesystem. /mnt is listed by name only (readdir, no stat), the off-limits names are dropped
-before anything stats them. No start point is above them, so find never reaches them.
+Never touched: the paths in off-limits.txt (globs; housekeepd writes the host's list next to the run). `find / -xdev`
+with a -prune still lstat()s a pruned mount point, so the scan does not start at /: it starts at each entry of / that
+is on the root filesystem. An entry that matches an off-limits glob is dropped by name, before anything stats it; an
+entry above one (/mnt for /srv/x*) is listed by name (readdir) and its own entries are taken the same way. No start
+point is at or above an off-limits path, so find never reaches one. Without off-limits.txt the run fails.
 
 Exit 3 (incomplete) only when find times out or is killed by a signal: what it listed so far is still printed. A path that vanishes or
 cannot be read during the scan (container overlays, sqlite journals, caches) makes find exit 1 with stderr noise;
 that scan is still whole, so a busy host takes its baseline. find failing with nothing listed fails the run."""
 import datetime
-import fnmatch
 import os
 import re
 import stat
@@ -31,17 +31,12 @@ import hktool
 from hktool import Report, cell, fmt_bytes, run_cmd
 
 TIMEOUT_S = 280    # inside the tool's 300 s
-OFF_LIMITS = ("pool*", "parity")    # names under /mnt
 LOCAL_FS = ("ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs")
 NEVER = ("mnt", "media", "proc", "sys", "dev", "run")    # top-level names never added as a filesystem
 PRUNE = ("/var/lib/docker", "/var/lib/containers")
 MATCH = ["-type", "f", "-perm", "/6000", "-printf", "%m\\t%u\\t%g\\t%s\\t%T@\\t%p\\0"]
 
 File = namedtuple("File", "mode user group size mtime path")
-
-
-def off_limits(name):
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in OFF_LIMITS)
 
 
 def _unescape(field):
@@ -70,33 +65,33 @@ def separate_mounts(text):
     return sorted(p for p, ok in last.items() if ok)
 
 
-def start_points(listdir=os.listdir, lstat=os.lstat, mounts=None):
-    """(starts, added): the paths find starts at, and which of them are added filesystems. The starts are each entry
-    of / and of /mnt on the root filesystem, never an off-limits /mnt entry (it is dropped by name, before any stat),
-    then each of separate_mounts() not already among them."""
+def start_points(listdir=os.listdir, lstat=os.lstat, mounts=None, *, globs):
+    """(starts, added): the paths find starts at, and which of them are added filesystems. The starts are the entries
+    of / on the root filesystem, walked by name: an entry matching an off-limits glob is dropped before any stat; a
+    directory above one is not a start point, its entries are walked the same way. Then each of separate_mounts()
+    not off-limits and not already among them."""
     root_dev = lstat("/").st_dev
     out = []
-    for name in sorted(listdir("/")):
-        path = "/" + name
-        try:
-            st = lstat(path)
-        except OSError:
-            continue
-        if st.st_dev != root_dev:
-            continue
-        if name != "mnt" or not stat.S_ISDIR(st.st_mode):
-            out.append(path)
-            continue
-        for child in sorted(listdir(path)):
-            if off_limits(child):
+
+    def walk(parent):
+        for name in sorted(listdir(parent)):
+            path = parent.rstrip("/") + "/" + name
+            if hktool.is_off_limits(path, globs):
                 continue
-            sub = path + "/" + child
             try:
-                if lstat(sub).st_dev == root_dev:
-                    out.append(sub)
+                st = lstat(path)
             except OSError:
-                pass
-    added = [p for p in separate_mounts(read_mounts() if mounts is None else mounts) if p not in out]
+                continue
+            if st.st_dev != root_dev:
+                continue
+            if stat.S_ISDIR(st.st_mode) and hktool.leads_to_off_limits(path, globs):
+                walk(path)
+            else:
+                out.append(path)
+
+    walk("/")
+    added = [p for p in separate_mounts(read_mounts() if mounts is None else mounts)
+             if p not in out and not hktool.is_off_limits(p, globs)]
     return out + added, added
 
 
@@ -158,8 +153,14 @@ def changed(ts):
 
 def main(argv=None, run=run_cmd, out=None, starts=None, added=()):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if starts is None:
+        try:
+            globs = hktool.off_limits()
+        except OSError as e:
+            sys.stderr.write("setuid: cannot read the off-limits list: %s\n" % e)
+            return 1
     try:
-        starts, added = start_points() if starts is None else (starts, list(added))
+        starts, added = start_points(globs=globs) if starts is None else (starts, list(added))
     except OSError as e:
         sys.stderr.write("setuid: cannot list the root filesystem or its mounts: %s\n" % e)
         return 1

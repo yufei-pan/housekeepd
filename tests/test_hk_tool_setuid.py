@@ -91,35 +91,71 @@ def test_setuid_find_failing_with_nothing_listed_fails_the_run(capsys):
     assert go(Find(""))[0] == 0    # a clean scan that found nothing
 
 
-def fs(tree):
-    """listdir and lstat over {path: (dev, is_dir)}; lstat records what it was asked."""
+GLOBS = ["/srv/pool*", "/srv/parity", "/srv/a/b*"]    # the test off-limits list
+
+
+def fs(tree, globs=GLOBS):
+    """listdir and lstat over {path: (dev, is_dir)}; both record what they were asked, and fail the test when asked
+    about a path at or below one of `globs`."""
     asked = []
 
+    def guard(path):
+        asked.append(path)
+        if mod.hktool.is_off_limits(path, globs):
+            raise AssertionError("an off-limits path was touched: " + path)
+
     def listdir(path):
+        guard(path)
         prefix = path.rstrip("/") + "/"
         return [p[len(prefix):] for p in tree if p.startswith(prefix) and "/" not in p[len(prefix):] and p != path]
 
     def lstat(path):
-        asked.append(path)
-        if any(path.startswith(x) for x in ("/srv/pool", "/srv/parity")):
-            raise AssertionError("stat of an off-limits path: " + path)
+        guard(path)
         dev, is_dir = tree[path]
         return SimpleNamespace(st_dev=dev, st_mode=stat.S_IFDIR if is_dir else stat.S_IFREG)
     return listdir, lstat, asked
 
 
-def test_setuid_never_stats_pool_or_parity():
-    tree = {"/": (1, True), "/usr": (1, True), "/proc": (2, True), "/vmlinuz": (1, False), "/mnt": (1, True),
-            "/srv/pool": (3, True), "/srv/pool_b": (4, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
-            "/srv/empty": (1, True), "/srv/storage": (7, True)}
-    listdir, lstat, asked = fs(tree)
-    starts, added = mod.start_points(listdir, lstat, mounts="")
-    assert starts == ["/srv/empty", "/usr", "/vmlinuz"] and added == []
-    assert not any("pool" in a or "parity" in a for a in asked)
+TREE = {"/": (1, True), "/usr": (1, True), "/proc": (2, True), "/vmlinuz": (1, False), "/srv": (1, True),
+        "/srv/pool": (3, True), "/srv/pool_b": (4, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
+        "/srv/empty": (1, True), "/srv/paritybit": (1, True), "/srv/a": (1, True), "/srv/a/b1": (1, True),
+        "/srv/a/c": (1, True), "/srv/a/c/b2": (1, True), "/srv/x": (1, False), "/mnt": (1, True), "/srv/d": (7, True)}
+
+
+def test_setuid_never_stats_off_limits():
+    listdir, lstat, asked = fs(TREE)
+    starts, added = mod.start_points(listdir, lstat, mounts="", globs=GLOBS)
+    # /srv and /srv/a are listed by name (each is above a glob); /srv/a/c is below none, so it is a start point
+    assert starts == ["/mnt", "/srv/a/c", "/srv/empty", "/srv/paritybit", "/srv/x", "/usr", "/vmlinuz"] and added == []
+    assert not [a for a in asked if mod.hktool.is_off_limits(a, GLOBS)]
+    assert "/srv/a" in asked and "/srv/a/c/b2" not in asked    # find takes /srv/a/c whole; b2 is not off-limits
     argv = mod.find_argv(starts)
-    assert argv[:argv.index("-xdev") + 1] == ["find", "/srv/empty", "/usr", "/vmlinuz", "-xdev"]
-    assert "/" not in argv and "/mnt" not in argv    # never one start point above the off-limits mounts
-    assert not any("pool" in a or "parity" in a for a in argv)
+    assert argv[:argv.index("-xdev") + 1] == ["find"] + starts + ["-xdev"]
+    assert "/" not in argv and "/srv" not in argv and "/srv/a" not in argv    # never a start point above the globs
+    assert not [a for a in argv if mod.hktool.is_off_limits(a, GLOBS)]
+
+
+def test_setuid_with_no_off_limits_starts_at_the_root_entries():
+    listdir, lstat, asked = fs(TREE, globs=[])
+    starts, added = mod.start_points(listdir, lstat, mounts="", globs=[])
+    assert starts == ["/mnt", "/srv", "/usr", "/vmlinuz"] and added == []
+    assert [a for a in asked if a.count("/") > 1] == []    # nothing below the root entries is looked at
+
+
+def test_setuid_main_fails_without_the_off_limits_file(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(mod.hktool, "off_limits", lambda path=None: open(tmp_path / "off-limits.txt"))
+    fake = Find(rec("/usr/bin/su"))
+    assert mod.main([], run=fake, out=io.StringIO()) == 1 and fake.calls == []
+    assert "setuid: cannot read the off-limits list: " in capsys.readouterr().err
+
+
+def test_setuid_main_reads_the_off_limits_file_once(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mod.hktool, "off_limits", lambda path=None: calls.append(path) or ["/srv/pool*"])
+    seen = []
+    monkeypatch.setattr(mod, "start_points", lambda **kw: seen.append(kw) or (["/usr"], []))
+    assert mod.main([], run=Find(rec("/usr/bin/su")), out=io.StringIO()) == 0
+    assert calls == [None] and seen == [{"globs": ["/srv/pool*"]}]
 
 
 MOUNTS = r"""
@@ -151,17 +187,21 @@ def test_separate_mounts_takes_local_disk_filesystems_at_the_top_of_root():
 
 
 def test_start_points_add_a_separate_var_without_stat_and_never_mnt_or_media():
+    globs = ["/srv/pool*", "/srv/parity", "/srv/pool*"]
     tree = {"/": (1, True), "/usr": (1, True), "/var": (9, True), "/root": (8, True), "/tmp": (10, True),
             "/mnt": (11, True), "/srv/pool": (3, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
             "/media": (12, True), "/srv": (13, True), "/my dir": (14, True)}
-    listdir, lstat, asked = fs(tree)
-    starts, added = mod.start_points(listdir, lstat, mounts=MOUNTS)
+    listdir, lstat, asked = fs(tree, globs)
+    starts, added = mod.start_points(listdir, lstat, mounts=MOUNTS, globs=globs)
     assert starts == ["/usr", "/my dir", "/root", "/srv", "/var"] and added == ["/my dir", "/root", "/srv", "/var"]
     assert "/tmp" not in starts
     assert not any(s == p or s.startswith(p + "/") for s in starts for p in ("/mnt", "/media", "/proc", "/sys"))
     argv = mod.find_argv(starts)
-    assert not any("pool" in a or "parity" in a for a in argv) and not any("pool" in a for a in asked)
+    assert not [a for a in argv + asked if mod.hktool.is_off_limits(a, globs)]
     assert argv[:argv.index("-xdev")] == ["find", "/usr", "/my dir", "/root", "/srv", "/var"]
+    # an added filesystem that is itself off-limits is never a start point
+    starts, added = mod.start_points(listdir, lstat, mounts=MOUNTS, globs=globs + ["/srv"])
+    assert "/srv" not in starts and "/srv" not in added
 
 
 def test_docker_storage_is_pruned_below_any_start_point():

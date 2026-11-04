@@ -1,6 +1,6 @@
-"""Runs one tool on one host: the tool's overlaid files and the overlaid _lib go as a tar to WRAPPER (Python
-3.9), which runs on the host itself (locally, or over ssh), unpacks the tar in a temp dir, runs `run` with a
-timeout and reports the run's rusage on stderr."""
+"""Runs one tool on one host: the tool's overlaid files, the overlaid _lib and the host's off-limits.txt go as a
+tar to WRAPPER (Python 3.9), which runs on the host itself (locally, or over ssh), unpacks the tar in a temp dir,
+runs `run` with a timeout and reports the run's rusage on stderr."""
 import codecs
 from dataclasses import dataclass
 import io
@@ -126,10 +126,18 @@ class RunResult:
         return self.ended - self.started
 
 
-def bundle(files: dict[str, Path], lib_files: dict[str, Path]) -> bytes:
-    """An in-memory tar: the lib files at the top, then the tool's files (relative path -> source file, as
-    toolspec.overlay_files gives them). A tool file wins a name clash with a lib file. Modes are kept, the owner
-    is root."""
+OFF_LIMITS_FILE = "off-limits.txt"    # hktool.OFF_LIMITS_FILE
+
+
+def off_limits_text(globs) -> bytes:
+    """The host's off-limits globs as off-limits.txt: one per line (empty when it has none)."""
+    return "".join("%s\n" % g for g in globs).encode("utf-8")
+
+
+def bundle(files: dict[str, Path], lib_files: dict[str, Path], off_limits) -> bytes:
+    """An in-memory tar: off-limits.txt from `off_limits` (the host's globs, written even when there are none), the
+    lib files, then the tool's files (relative path -> source file, as toolspec.overlay_files gives them). A tool
+    file wins a name clash with a lib file; neither can replace off-limits.txt. Modes are kept, the owner is root."""
     def owner(info):
         info.uid = info.gid = 0
         info.uname = info.gname = "root"
@@ -137,16 +145,21 @@ def bundle(files: dict[str, Path], lib_files: dict[str, Path]) -> bytes:
 
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
+        data = off_limits_text(off_limits)
+        info = owner(tarfile.TarInfo(OFF_LIMITS_FILE))
+        info.size, info.mode, info.mtime = len(data), 0o644, int(time.time())
+        tar.addfile(info, io.BytesIO(data))
         for rel, path in [*((r, p) for r, p in lib_files.items() if r not in files), *files.items()]:
-            tar.add(path, arcname=rel, recursive=False, filter=owner)
+            if rel != OFF_LIMITS_FILE:
+                tar.add(path, arcname=rel, recursive=False, filter=owner)
     return buf.getvalue()
 
 
-def _tool_tar(tool: Tool, lib_dirs) -> bytes:
-    """bundle() for a run. `lib_dirs` are the `_lib` folders pinned at start (toolspec.present_dirs); they and the
-    tool's layers are walked strictly, so a site folder that has gone away (an install's swap, a half-installed
-    copy) fails the run, never quietly runs the public files alone."""
-    return bundle(tool_files(tool), overlay_files(lib_dirs))
+def _tool_tar(tool: Tool, lib_dirs, off_limits) -> bytes:
+    """bundle() for a run on a host with `off_limits` globs. `lib_dirs` are the `_lib` folders pinned at start
+    (toolspec.present_dirs); they and the tool's layers are walked strictly, so a site folder that has gone away
+    (an install's swap, a half-installed copy) fails the run, never quietly runs the public files alone."""
+    return bundle(tool_files(tool), overlay_files(lib_dirs), off_limits)
 
 
 def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool, out_dir: str | None,
@@ -274,7 +287,7 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     out, err = _Output(on_output), _Stderr()
     started = time.time()
     try:
-        data = _tool_tar(tool, lib_dirs)
+        data = _tool_tar(tool, lib_dirs, host.off_limits)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={**os.environ, **env})
     except OSError as e:
