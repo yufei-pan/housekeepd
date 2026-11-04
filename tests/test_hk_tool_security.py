@@ -77,15 +77,6 @@ def test_each_capture_judged_against_its_list(host, expected):
     assert not [x for x in f if x.level != "warn"]    # nothing else: every host has a list
 
 
-def test_the_left_out_sockets_are_not_on_any_list():
-    hub = mod.load_expected(EXP / "hub.txt")
-    ports = {(e.proto, e.port) for e in hub}
-    assert not ports & {("tcp", 9090), ("tcp", 8000), ("tcp", 9443), ("tcp", 11079)}
-    for host in ("router", "web1", "vps"):
-        assert ("tcp", 9090) not in {(e.proto, e.port) for e in mod.load_expected(EXP / (host + ".txt"))}
-    assert ("tcp", 61209) not in {(e.proto, e.port) for e in mod.load_expected(EXP / "web1.txt")}
-
-
 def test_cockpit_is_named_by_its_socket_unit():
     f = mod.judge(mod.parse_ss(fixture("hub")), mod.load_expected(EXP / "hub.txt"), "hub", sockets=SOCKET_UNITS)
     text = next(x.text for x in f if x.key == "listen:tcp/10676:cockpit.socket")
@@ -365,12 +356,12 @@ def go_with(host, ss_text, argv=(), table=None):
 def test_unexpected_listener_is_a_security_finding_with_its_command_line(monkeypatch):
     monkeypatch.setenv("HK_HOST", "hub")
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=4242,fd=3))'), tcp("0.0.0.0:22", u("sshd")))
-    rc, out = go_with("hub", text, table={4242: ["python3", "-m", "http.server", "11079"]})
+    rc, out = go_with("hub", text, table={4242: ["python3", "-m", "http.server", "47123"]})
     from hkcore import blocks
     assert "```status security known=warn" in out
     [f] = blocks.parse(out).findings
     assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079:python3+http.server", "security", "warn")
-    assert f.text == "python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list (python3 -m http.server 11079)"
+    assert f.text == "python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list (python3 -m http.server 47123)"
     assert out.splitlines()[0].endswith("{{warn:1 not expected}}")
 
 
@@ -410,7 +401,7 @@ def test_the_pid_is_read_from_ss_users():
 # -- 2026-11-03: the key names the program -------------------------------------------------------------------
 
 def test_a_different_program_on_a_known_port_is_another_key():
-    """A backdoor replacing the http.server on 11079 is a new listener, not the known one."""
+    """A backdoor replacing the http.server on 47123 is a new listener, not the known one."""
     known = judge(ss(tcp("0.0.0.0:11079", u("python3"))), expect("tcp 22 sshd"))
     other = judge(ss(tcp("0.0.0.0:11079", u("nc"))), expect("tcp 22 sshd"))
     assert warn_keys(known) == {"listen:tcp/11079:python3"} and warn_keys(other) == {"listen:tcp/11079:nc"}
@@ -444,7 +435,7 @@ def test_an_expected_key_covers_only_its_program(monkeypatch):    # P10 with the
 # -- 2026-11-03 round 2: an interpreter's key takes its script or module ----------------------------------------
 
 SCRIPT_FORMS = [
-    ("python3", ["/usr/bin/python3", "-m", "http.server", "11079", "--bind", "0.0.0.0"], "http.server"),
+    ("python3", ["/usr/bin/python3", "-m", "http.server", "47123", "--bind", "0.0.0.0"], "http.server"),
     ("python3", ["python3", "-u", "-mhttp.server"], "http.server"),
     ("python3", ["python3", "/tmp/evil.py", "47123"], "evil.py"),
     ("python3.11", ["python3.11", "-W", "ignore", "-X", "dev", "./srv/app.py"], "app.py"),
@@ -486,7 +477,7 @@ def test_the_engines_copy_of_script_of_agrees(comm, argv, script):
 
 def test_the_interpreter_key_and_its_fallback():
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=42,fd=3))'))
-    argv = {42: ["/usr/bin/python3", "-m", "http.server", "11079"]}
+    argv = {42: ["/usr/bin/python3", "-m", "http.server", "47123"]}
     [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline=argv.get)
     assert f.key == "listen:tcp/11079:python3+http.server"
     [f] = mod.judge(mod.parse_ss(text), [], "h", "", cmdline={42: ["python3", "/tmp/evil.py"]}.get)

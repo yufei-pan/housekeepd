@@ -290,7 +290,7 @@ def test_triage_fails_once_to_retry_then_gives_up(store, book):
 
 
 def test_p1_only_a_fail_finding_is_marked_pushed(store, book, notifier):
-    row = finding(store, level="warn", text="new listener 11079", tool="security", ident="port:tcp:11079")
+    row = finding(store, level="warn", text="new listener 47123", tool="security", ident="port:tcp:47123")
     book.open_for_finding(row, "security", NOW, card="Security")
     book.tick(NOW + WAIT_S)
     assert [c[0] for c in notifier.calls] == ["security"] and store.finding(row["id"])["pushed"] == 0
@@ -867,7 +867,7 @@ def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifi
     (tmp_path / "tools" / "security" / "expected").mkdir(parents=True)
     (tmp_path / "tools" / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)
     store.set_item("security", "hub", "listen:tcp/9090", "known", "systemd (cockpit) listens on *:9090", NOW)
-    store.set_item("security", "hub", "listen:tcp/11079", "known", "python3 (http.server) listens on *:11079", NOW)
+    store.set_item("security", "hub", "listen:tcp/47123", "known", "python3 (http.server) listens on *:47123", NOW)
     store.set_item("setuid", "hub", "/usr/bin/sudo", "known", "/usr/bin/sudo", NOW)
     store.set_item("security", "hub", "listen:tcp/4444", "seen", "nc listens on *:4444", NOW)
     store.set_item("logins", "vps", "addr:203.0.113.9", "known", "root from 203.0.113.9", NOW)
@@ -887,20 +887,20 @@ def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifi
             store.update_case(c["id"], triage="done")
     assert book.digest_parts(NOW, NOW)["look_pending"] is False    # a review never holds up the digest
     ev = reviews[0]["evidence"]
-    for want in ("security listen:tcp/9090: systemd (cockpit)", "security listen:tcp/11079", "setuid /usr/bin/sudo",
+    for want in ("security listen:tcp/9090: systemd (cockpit)", "security listen:tcp/47123", "setuid /usr/bin/sudo",
                  "- tcp 22 sshd  # seeded 2026-11-01, not reviewed", "- tcp 445 smbd"):
         assert want in ev, want
     assert "4444" not in ev and "8317" not in ev    # a seen item, and an entry the user added on purpose
     assert "seeded" not in reviews[1]["evidence"]    # vps's review is of logins only: no listener list
     verdict, _ = check_verdict({"why": "two of these face the internet", "suggestions": [
-        {"item": "listen:tcp/11079", "suggestion": "a forgotten http.server: stop it"},
+        {"item": "listen:tcp/47123", "suggestion": "a forgotten http.server: stop it"},
         {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}]}, reviews[0], {}, HOSTS, None)
     book.verdict(reviews[0]["id"], verdict, None, local("2026-11-03T07:40:00"))
     case = store.case(reviews[0]["id"])
     assert case["closed"] is None and notifier.calls == []    # it stays open for the user, and never pushes
     shown = book.detail(case["id"], NOW)["verdict"]["suggestions"]
-    assert shown[0] == {"item": "listen:tcp/11079", "suggestion": "a forgotten http.server: stop it",
-                        "expected": {"tool": "security", "host": "hub", "key": "listen:tcp/11079"}}
+    assert shown[0] == {"item": "listen:tcp/47123", "suggestion": "a forgotten http.server: stop it",
+                        "expected": {"tool": "security", "host": "hub", "key": "listen:tcp/47123"}}
     assert shown[1] == {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}    # a list entry: no item
     assert store.meta_get("review:security:hub") is not None and store.meta_get("review:setuid:hub") is not None
     assert store.meta_get("review:logins:vps") is None
