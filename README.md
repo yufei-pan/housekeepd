@@ -1,0 +1,295 @@
+# housekeepd
+
+housekeepd watches a handful of Linux servers for you. One daemon runs on one of them, the hub. It runs small
+**tools** on a schedule, on the hub itself or over ssh on the other hosts. It keeps their history, turns what
+they print into findings, and tells you about the ones that matter in three ways:
+
+- a status page on your phone or laptop, served through `tailscale serve`;
+- the `hk` command on the hub (and `hwstat`, its terminal dashboard);
+- pushes to your phone through [ntfy](https://ntfy.sh).
+
+Every alert becomes a **case**. If you give it an OpenAI-compatible model, housekeepd asks that model to look at
+each case with read-only tools and write a short "why" before it pushes. Without a model it still works: pushes
+follow fixed rules and carry no why.
+
+housekeepd is Python and the standard library only. There is nothing to `pip install`.
+
+## What you need
+
+- **The hub:** Linux with systemd, Python 3.13 (the version it is tested on), run as root.
+- **Each watched host:** `python3` 3.9 or later, and ssh from the hub's root with a key (housekeepd uses
+  `BatchMode`, so a password prompt counts as unreachable). A tool runs as root unless its `tool.toml` names
+  another `user`.
+- **Pushes:** an ntfy topic, on ntfy.sh or your own server.
+- **The page:** Tailscale on the hub and on the devices you browse from. The page trusts the identity headers
+  that `tailscale serve` adds, and nothing else. Without Tailscale you still have `hk` and pushes.
+- **Triage (optional):** a model behind an OpenAI-compatible API, with a key.
+
+## Install
+
+    git clone https://github.com/yufei-pan/housekeepd
+    cd housekeepd
+    make test           # optional: runs the tests
+    sudo make install
+
+`make install` does this:
+
+- copies `hkcore/`, `tools/`, `web/` and `bin/` to `/usr/local/lib/housekeepd`, replacing the old copy (files you
+  removed go away; `tests/` and `__pycache__/` are never copied);
+- writes `/usr/local/lib/housekeepd/VERSION`: the last commit, plus ` dirty` when the checkout has changes, or
+  `unknown` outside git;
+- installs `hk` and `hwstat` in `/usr/local/bin` and the unit as `/etc/systemd/system/housekeepd.service`;
+- copies `housekeepd.toml.example` to `/etc/housekeepd/housekeepd.toml` (mode 0600) and `hosts.toml.example` to
+  `/etc/housekeepd/hosts.toml` (0644), but **only when they are absent**, so your settings are never overwritten;
+- runs `systemctl daemon-reload` and restarts housekeepd if it is running.
+
+`DESTDIR=/some/dir` stages every file under that folder and skips systemctl. It is for packaging and the tests. It
+is not a prefix: the installed paths are fixed.
+
+Then, once:
+
+1. Edit `/etc/housekeepd/hosts.toml`: one table per host, the hub marked `local = true`. Each key is explained in
+   the file.
+2. Edit `/etc/housekeepd/housekeepd.toml`. Each key is shown with its default and a comment. The ones you set:
+   - `user_login`: your Tailscale login, the only identity the page lets in;
+   - `page_devices`: the Tailscale addresses (`tailscale ip -4`) of the phone and laptop you browse from. Never list
+     a server: serve stamps every untagged device with your login, so any process on a listed server could act
+     as you;
+   - `page_url`: the page's address as your phone opens it, such as `https://hub.example.ts.net:8443/`;
+   - `ntfy_url`: your ntfy topic URL. Keep it private;
+   - the `triage_*` keys, if you have a model (see Triage).
+3. `systemctl enable --now housekeepd`
+4. `tailscale serve --bg --https=8443 unix:/run/housekeepd/web.sock`
+
+Check it: `hk status` answers, the page loads on your phone, and a device you did not list gets a 403 that names
+its address. To add a device, add that address to `page_devices` and `systemctl restart housekeepd`. Settings are
+read only at start, and a restart is safe: nothing is pushed twice and nothing is falsely reported resolved.
+
+## The tools
+
+A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships these:
+
+| Tool | What it does |
+|---|---|
+| `host` | one card per host: CPU, memory, disks, NVMe and SSD health, network, top processes, failed units, core services |
+| `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot |
+| `security` | listening sockets reachable beyond loopback and the tailnet, checked against each host's expected list |
+| `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
+| `guests` | Proxmox VMs and containers on a host |
+| `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
+| `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast |
+| `journal`, `unit-status` | read-only evidence the triage model may ask for |
+| `unit-restart` | restarts one unit: the only tool that changes something, and only on your tap |
+
+Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
+`security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
+that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
+
+## The site layer
+
+Your own tools, and your data for the public ones, live in a folder of your own, outside this repo. List both
+folders in `housekeepd.toml`:
+
+    [paths]
+    tools = ["/usr/local/lib/housekeepd/tools", "/srv/site/tools"]
+
+- Later folders win **file by file**. A file in a same-named tool folder replaces the public file of that name,
+  and extra files are added. A site `security/expected/hub.txt` is added to the public `security` tool; a site
+  `run` replaces the public `run`.
+- `tool.toml` merges **key by key**, top-level keys only. A site `gpus/tool.toml` holding only `host = "gpu1"`
+  points the public tool at that host and keeps everything else.
+- The merge is shallow, so a site `[params]` table replaces the public tool's whole `[params]` table. Copy every
+  param you want to keep.
+- `_lib` overlays the same way. Every file of it goes to every tool run.
+- `__pycache__` and names that start with `.` are never shipped.
+- Every listed folder must exist. If one is missing or unreadable, housekeepd refuses to start and names it.
+- The start log says what the site layer changed: `site layer: 2 files override public ones (…); 9 added (…)`.
+
+**Off-limits paths.** Some paths must never be touched, such as a pooled mount whose `statvfs` would wake every
+sleeping disk behind it. List them per host in `hosts.toml`, as `off_limits = ["/srv/pool*", "/srv/parity"]`.
+housekeepd sends the host's list with every tool run, and the `host` and `setuid` tools never stat a listed path or
+anything under it. The start log names each list: `off-limits: hub: /srv/pool*, /srv/parity`.
+
+## Cases and what pushes
+
+Every alert becomes a case: a rule `fail`, a new security item, an event from another program, a CPU or memory hog,
+a detector's finding, or a note in the inbox. Plain `warn` and `note` findings don't open cases; they go to the
+daily digest.
+
+A push waits up to 3 minutes from the case opening, for the model's why. With no why by then it goes without one.
+
+- A **rule fail** (seen in two runs in a row: a disk full, a host down) always pushes. One that clears during the
+  wait is not pushed. "Resolved" comes once when it clears, if its push reached the phone.
+- A **security alert** always pushes, once per new item: a new listener (its port and its program), setuid file or
+  login address. What is there at the first run is the baseline and never pushes.
+- An **event** and a **hog** push when the model says so. An event sent with `always_notify` always pushes. With no
+  verdict in time they go to the digest, and a late "push" verdict still pushes them once.
+- An **urgent note** (`hk tell --urgent`) pushes unless the model says no. A `--security` note always pushes.
+- With **triage off**: rule fails, security alerts and urgent notes push after the wait, without a why. An event
+  pushes only with `always_notify`. A hog goes to the digest.
+- The **digest** goes out every day at `digest_at`. It lists the open warnings, what cleared since the last one, the
+  daily look, inbox answers, and how many events and hogs the model kept quiet. Nothing kept quiet is hidden: it
+  stays on its case and on the page.
+- At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
+  counted in the digest. A security alert is never held back.
+
+Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
+
+**The fix button.** When a case has a fix, its push carries one button, such as `Run: unit-restart unit=smbd`. The
+fix is the card's own button for that finding, or one the model proposed and housekeepd checked. Your tap is the
+approval. The button's code works once, from a `page_devices` device, until its case closes or 24 hours pass. A
+second push says whether the fix worked. With `fix_buttons = "view"` the button opens the case instead, where the
+fix runs after one confirm.
+
+**Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
+line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with
+`hk notes`.
+
+**Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on.
+
+## Triage
+
+    triage_url = "http://127.0.0.1:8080/v1"
+    triage_key = "…"
+    triage_model = ""          # empty: the first model its /v1/models lists
+    triage_name = "the model"  # what pushes, the page and hk call it ("kept quiet by <name>")
+
+Triage is on only when both `triage_url` and `triage_key` are set. The start line says `triage on at <url> (<name>)`,
+or `triage off (no triage_key)` naming what is missing.
+The keys were once called `gufo_url`, `gufo_key` and `gufo_model`; those old names are still read, and a `triage_*`
+key wins when both are set.
+
+The model gets one case at a time and may run only read-only tools: the cards with `--detail`, `journal` and
+`unit-status`. Everything it reads is quoted as untrusted, and its answer is checked strictly: a fix must name an
+installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
+anywhere but `triage_url`.
+
+**The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, the last day's
+findings and cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
+minutes for it. Anything that needs you opens a case.
+
+**The inbox.** `hk tell` leaves the model a note, for example from an agent or a cron job:
+
+    hk tell --after 2026-11-09 --from nightly-backup "confirm both restic repos were pruned"
+    hk tell --urgent --host nas "smbd stopped answering after the update"
+
+A note waits for the daily look on or after `--after`. `--urgent` is looked at now, and `--security` always pushes.
+A note is at most 4 KB. One the model can't settle stays under "Needs you".
+
+## hk and hwstat
+
+    hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
+    hk status                the open findings (exit 1 when something needs you)
+    hk list                  the tools and their arguments
+    hk run <tool> [k=v ...]  run a tool now and stream its output
+    hk history <metric>      a metric's history as a sparkline
+    hk cases [--open]        one line per case, with the model's why
+    hk case <id>             one case; hk case <id> dismiss|noise|should-push|expected taps it
+    hk expected HOST TOOL KEY [--undo]   Expected (or its Undo) by item
+    hk tell ...              a note for the model (see Triage)
+    hk notes [HOST] [--set TEXT | --append TEXT]   the hosts' notes for the model
+    hk -h                    the rest
+
+`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. `hk` talks to
+the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
+
+## Events from other programs
+
+Another program can open a case with an HTTP POST to `/api/events`: on the hub, at `events_listen`
+(`127.0.0.1:8446`), or from elsewhere through `tailscale serve`. It sends `Authorization: Bearer <token>`, where
+the token is one of `[tokens]` in `housekeepd.toml` and its key names the client, and
+`Content-Type: application/json`. The body:
+
+    {"title": "smbd crashed", "host": "nas", "body": "…", "excerpt": "…the log lines…", "always_notify": false}
+
+Only `title` is required. `host` defaults to the client's name, and `always_notify` to true. firewatcher (a
+journal watcher) speaks this.
+
+## Writing a tool
+
+A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy a small one, such as `logins`.
+
+    title = "Logins"
+    description = "ssh logins in the last 24 h, one item per user and address."
+    card = false          # true: one card; "per-host": a section per host; false: no card
+    every = "5m"          # how often it runs (cards default to 60s; other tools run on demand)
+    timeout = "60s"
+    host = "all"          # a name, a list of names, "all" or "any"; absent: the local host
+    user = "root"         # who it runs as on the host
+    # order = 30          # the card's place on the page
+    # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
+    # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
+
+    [params]
+    day = { type = "date", default = "today", description = "the day to chart" }
+
+Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices = [...]`) and `host`.
+
+`run` prints markdown: prose, plus fenced blocks housekeepd acts on (`status`, `metrics`, `chart`, `log`, `action`
+and `image`). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
+
+    import hktool
+    r = hktool.Report()
+    r.md("2 logins today")
+    r.status("warn", "disk 91 % full", key="disk:/srv")
+    r.metric("disk_pct", 91)
+    r.emit()
+
+- Exit 0 when the run is whole. Exit 3 (`hktool.INCOMPLETE`) when one of its sources did not answer: housekeepd
+  keeps the findings it printed but closes none for being missing, so a silent source never sends a false
+  "Resolved". Any other exit greys the card and keeps its last good output.
+- `hktool.color(level, text)` colours card text; untrusted text goes through `hktool.cell()` first.
+- A finding can be marked `kind="security"`, `"hog"` or `"detector"`, with `hold=` for a hog and `known=` for an
+  item in the first baseline.
+- A param named `expected` is reserved: housekeepd fills it with the host's Expected keys on every run.
+
+The tool's folder and the `_lib` files go to the host as a tar and run in a temporary folder there. Tools run as
+root from the installed copy, never from your working tree, so review a new tool before you install it. Its tests
+go in `tests/test_hk_tool_<name>.py`.
+
+## The watchdog
+
+housekeepd can't tell you it is down. `watchdog/hk-watchdog` runs on another host, once a minute from
+`hk-watchdog.timer`. It pushes when housekeepd stops answering, and again when it is back. It also tells "the host
+is down" from "its network is offline" from "housekeepd is stuck".
+
+It reads two files, the later one winning key by key:
+
+- `/etc/hk-watchdog.site.conf`: what to watch;
+- `/etc/hk-watchdog.conf`: your own, holding at least the topic. A file with only `ntfy_url = …` needs no section
+  line.
+
+The required keys are `health_url`, `host`, `internet`, `name` and `ntfy_url`. Without one the unit fails (exit 2)
+and names the key. `watchdog/hk-watchdog.conf.example` shows every key. To install it on the other host, copy
+`hk-watchdog` to `/usr/local/sbin/`, the two units to `/etc/systemd/system/`, and run
+`systemctl enable --now hk-watchdog.timer`. It needs Python 3.9 and nothing else.
+
+## Tests
+
+    make test
+
+This runs `python3 -m pytest -q tests`, and needs pytest. The page's renderer tests need `node`, and one check needs
+a Python 3.9 from `uv python find 3.9`; each is skipped when missing.
+
+## Known limits
+
+Each is explained in `docs/limitations.md`.
+
+- A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
+- A failing SATA SSD that goes to standby loses its fail.
+- Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
+  fix, once, on your tap from a `page_devices` device.
+- Expected taps live in housekeepd's database, not in your expected lists. Add an item to the list to keep it for
+  good.
+- `hk tell` works only on the hub, as root.
+- A listener that names itself, or its script, like a known program on that port doesn't push.
+- A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
+
+## More
+
+- `docs/design.md`: how housekeepd works inside.
+- `docs/limitations.md`: the known limits, with why and when to revisit them.
+
+## License
+
+GPL-3.0-or-later. See `LICENSE`.

@@ -1,4 +1,5 @@
-"""Triage on the triage model (docs/design.md, Triage): the fixed JSON protocol, the verdict check and tool output capping.
+"""Triage on the triage model (docs/design.md, Triage): the fixed JSON protocol, the verdict check and tool
+output capping.
 
 The model answers with exactly one JSON object: `{"run": {...}}` asks for one read-only tool, anything with a `why`
 (or a `verdict` holding one) is the verdict. Everything it sees from logs, tools and captures may be written by

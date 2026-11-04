@@ -1,5 +1,5 @@
-"""The HTTP API (docs/design.md, The page and the API): HTTP/1.1 on a root-only unix socket, which `tailscale serve` proxies to,
-plus an optional loopback TCP listener that serves only /api/health and /api/events.
+"""The HTTP API (docs/design.md, The page and the API): HTTP/1.1 on a root-only unix socket, which
+`tailscale serve` proxies to, plus an optional loopback TCP listener that serves only /api/health and /api/events.
 
 Who may act as the user: a request carrying the CLI token (a file only root can read), or one whose
 `Tailscale-User-Login` (set by tailscale serve) is the configured login AND whose last X-Forwarded-For entry

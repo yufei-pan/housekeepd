@@ -1,0 +1,239 @@
+# How housekeepd works
+
+This is the inside view, for someone changing the code. The README covers installing and using it.
+
+## The pieces
+
+    bin/housekeepd     the daemon: loads the config, the hosts and the tools, starts the threads below
+    hkcore/config.py   housekeepd.toml and hosts.toml
+    hkcore/toolspec.py tool folders, the overlay, tool.toml, params
+    hkcore/runner.py   runs one tool on one host (locally or over ssh)
+    hkcore/blocks.py   reads the markdown a tool prints
+    hkcore/engine.py   the schedule, findings, the security baseline, Expected, status JSON
+    hkcore/cases.py    the CaseBook: cases, push decisions, fixes, notes, the inbox and the daily look
+    hkcore/triage.py   the triage protocol and its worker; hkcore/llm.py is the HTTP client
+    hkcore/notify.py   ntfy pushes, the rate limit, the daily cap, the digest
+    hkcore/scrub.py    secret patterns out of anything that leaves the machine
+    hkcore/store.py    the SQLite history
+    hkcore/web.py      the HTTP API on a unix socket, and the page's files
+    hkcore/cli.py      hk and hwstat; hkcore/term.py draws for the terminal
+    web/               the page (plain JavaScript, no build step)
+    tools/             the public tools; tools/_lib/hktool.py is their helper
+    watchdog/          hk-watchdog, which runs on another host
+
+The core needs Python 3.13 and only the standard library. Everything that runs on a watched host (the tools,
+`hktool.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work.
+
+The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (15 s), the daily
+look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
+and a pool for tool runs.
+
+## Tools
+
+A tool is a folder: `tool.toml`, an executable `run`, and any data files. `toolspec.load_tools()` reads every
+folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its error, so the page can show it.
+
+The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
+`host`, `user`, `run_on` and `[params]`.
+
+- `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
+  `local = true`. With no local host that is an error on the tool.
+- A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
+- `run_on = "local"` runs every host's instance on the hub, for tools that read housekeepd's own history.
+- Durations are tolerant: `60s`, `5 min`, `1h30m`, `2 days`.
+- Params are typed (`date`, `int`, `number`, `text`, `bool`, `choice`, `host`). `toolspec.resolve_args()` checks
+  every argument before a run, from any caller. A param named `expected` is filled by the engine on every run.
+
+**Running a tool** (`runner.run_tool`). The core builds a tar in memory: `off-limits.txt` (the host's list from
+`hosts.toml`, written even when empty, and a tool fails closed without it), the `_lib` files, then the tool's own
+files. A tool file wins a name clash with a `_lib` file; neither can replace `off-limits.txt`. `tool.toml` itself is never in the tar. The tar goes on stdin to `runner.WRAPPER`, a small Python 3.9
+program passed with `python3 -c`, locally or through `ssh -o BatchMode=yes`. The wrapper unpacks it in a temp
+folder, runs `run` in its own session with the arguments as `key=value`, kills the whole process group at the
+timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
+
+Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
+none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
+
+## The markdown stream
+
+A tool prints markdown. Fenced blocks with these info words are data (`blocks.py`, `web/md.js`, `term.py`):
+
+- `status`: one finding per line, `<level> [<key>] <text>`. Levels are ok, note, warn and fail (and tolerant
+  synonyms). The info string may add a kind (`security`, `hog`, `detector`), `hold=` and `known=`.
+- `metrics`: `<name> <number>` lines, stored as history.
+- `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
+- `log`: lines shown as they are, in a box.
+- `action`: a button, `{"label", "tool", "args", "for"}`. `for` ties it to a finding's key, which makes it that
+  finding's fix.
+- `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
+  in its place, so the base64 never reaches the store or the API.
+
+Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
+on the page and in the terminal; pushes and the digest get the bare text.
+
+## The site layer
+
+`paths.tools` is a list of folders, public first. A tool is the same-named subfolder of each.
+
+- `toolspec.overlay_files()` maps each relative path to the last folder that has it. That is the file-by-file rule
+  for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
+- `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
+- Readers of a tool's data files (the host tool's `hosts.txt`, the case review's read of an expected list) go
+  through `overlay_file()`, so they see the same winning file the run gets.
+- At start every listed folder must be a readable directory, or the start fails naming it. The `_lib` folders that
+  exist at start are pinned, and a run walks them strictly: a folder that vanished fails the run rather than being
+  skipped. A site folder half-way through an install therefore fails loudly, never quietly falls back.
+- The start log has one `site layer:` line (overrides by name, additions counted) and one `off-limits:` line per
+  host with a list.
+
+## The engine
+
+`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A run's
+markdown goes through `blocks.parse()`, and its findings are matched against the open ones by (tool, host, key).
+
+- **The debounce.** A `fail` counts after two runs in a row. A security finding from a tool that runs an hour
+  apart or slower counts at once.
+- **Opening.** A counted `fail`, a new security item, a hog past its hold and a detector finding each open a case.
+  The engine never pushes these itself.
+- **Closing.** A finding missing from two whole runs in a row closes. An incomplete run (exit 3) closes nothing. A closing
+  `fail` gets "Resolved" only if its push reached the phone; a push still waiting is withdrawn instead.
+- **Unreachable hosts.** A host that has not answered for 3 minutes gets one host finding (a `fail`, or a `warn`
+  when `may_be_off`), and its cards' grey warnings go. A tool that fails while its host answers greys its card and
+  keeps the last good output; after 10 minutes it warns.
+- **Status.** `Engine.status()` builds the JSON that the page, `hk` and the digest share: the verdict, what needs
+  you, every card with its sections, findings and buttons. Display text is built here once (the "kept quiet by
+  <name>" suffix, for example), so the page and the CLI never disagree.
+
+Findings' state lives in the store: a restart never pushes an open fail again, and never reports something
+resolved because the daemon was away.
+
+**The security baseline.** The first complete run of each security tool on a host is its baseline. Its items are
+known: listeners stay amber, setuid files and login addresses are hidden (`known=` in the status block). Later
+items push. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`), so a different
+program on a known port is new.
+
+**Expected.** A tap on a security case stores its item as expected in the `items` table. The engine passes the
+host's expected keys to the tool in its `expected` param on every run, and the tool counts them like a line of its
+list. Undo removes the item.
+
+**Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
+as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.
+The model decides whether it pushes.
+
+## Cases
+
+`cases.CaseBook` holds every case in the store, with its deadline and a timeline. A case has a source (a finding,
+an event, a note, the daily look) and a kind (rule, security, capture, hog, detector, note, look, review).
+
+**The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
+keeps the deadline and puts a running triage back in the queue.
+
+**Push rules** (`CaseBook.decide`). Each case ends in one of push, quiet, digest or none:
+
+- rule fails and security items push, with or without a why; a rule fail that cleared during the wait does not;
+- captures, hogs and urgent notes push when the model says so; a capture with `always_notify` always pushes;
+- detector, look and review cases never push on their own; a security matter a look finds opens a security case;
+- with triage off, urgent notes push after the wait, captures push only with `always_notify`, hogs go to the digest;
+- a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
+
+**One-tap fixes.** A case's fix is its finding's own `action`, or one the model proposed. A model fix must name an
+installed `changes = true` tool, the case's own host, and arguments the tool's params accept; anything else is
+dropped. Each fix gets a one-time code, kept in `fix_codes`. `POST /api/fix/<code>` from a page device runs it once.
+The code dies when its case closes or after 24 hours. The result is a second push.
+
+**Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
+Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text
+in every triage.
+
+**The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
+now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
+
+## Triage
+
+`triage.Triage` runs one triage at a time on its own thread, rule fails and security first. Each triage is a short
+conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
+
+- The system message fixes the protocol: answer with exactly one JSON object. `{"run": {...}}` asks for one tool
+  run; an object with a `why` is the verdict.
+- The model may run the card tools with `--detail`, `journal` and `unit-status`. All are read-only. At most 8 calls
+  and 6 minutes per case; tool output is capped at 16 KB.
+- Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
+  markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
+- The verdict is checked strictly: the fields each case kind allows, a fix as above, and nothing that stops the
+  host. A reply that is not exactly one object is no answer.
+- `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
+  the key.
+
+Stored text never holds the model's name: the code writes the token `{model}` and `CaseBook.detail()` puts in
+`triage_name` when it shows the text. At every start, `store.py` rewrites text an older version stored with the
+model's old fixed name, matching on structure (the field, the timeline kind, the case's state), never on text alone.
+
+**The daily look.** At `look_at` each reachable host gets a look case: processes, services, the last day's findings
+and cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
+The first look also reviews each host's security baseline once.
+
+## Pushes and the digest
+
+`notify.Notifier.queue()` only writes a row; `pump()` sends on its own thread. Rows survive a restart.
+
+- At most 4 pushes per 10 minutes. The rest merge into one summary push, which names every security alert by
+  title and has no buttons.
+- At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held.
+- A failed send is retried after 1, 2, 4, 8 and 16 minutes. A 401 or 403 is never retried; a 429 is.
+- Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
+  to ntfy's limits.
+- The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
+  inbox answers, the notes waiting for a person, and the counts of what the model kept quiet.
+
+## The page and the API
+
+`web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). `tailscale serve`
+proxies to it. An optional loopback TCP listener serves only `/api/health` and `/api/events`.
+
+**Who may act as the user:**
+
+- a request with the CLI token, a file only root can read, which `hk` sends; or
+- one whose `Tailscale-User-Login` is `user_login` and whose last `X-Forwarded-For` entry (the device serve saw) is
+  in `page_devices`.
+
+serve stamps every untagged device with its owner's login, so on a tailnet of untagged servers any process on any
+of them would carry the user's login. The device list is what keeps them out. A refused device gets a 403 that
+names its address.
+
+**POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
+`Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that changes
+something must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
+callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once.
+
+**Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
+stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own.
+
+**The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
+cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
+`#case/<id>` opens a case and `#cases` lists them.
+
+## hk and hwstat
+
+`hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request.
+Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
+3 housekeepd not answering, and for `hk run` the tool's own exit. Started as `hwstat`, it is `hk dashboard` with
+that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
+drawing, so planted escape sequences never reach the terminal.
+
+## The store
+
+One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` (raw metrics, 14 days) and
+`rollup` (5-minute buckets, a year), `runs`, `latest` (each card's last output), `findings`, `events`, `pushes`,
+`cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes` and `meta`. A database from an
+older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
+store; the CaseBook never calls the engine.
+
+## The watchdog
+
+`watchdog/hk-watchdog` runs on another host from a one-minute timer. It reads `/etc/hk-watchdog.site.conf`, then
+`/etc/hk-watchdog.conf`, with configparser; a later file wins key by key. Each run it checks `health_url`. When that
+fails `fail_after` times in a row it probes `internet` and `host` to tell the cases apart, and pushes one of:
+housekeepd is stuck (it answers, but its checks stopped), the host's network is offline, the host is down, or
+housekeepd is not answering. When the watchdog's own host has no network, the check is not counted. It pushes
+again when housekeepd is back. A missing required key, or a file it cannot parse, exits 2 so the unit fails where
+it can be seen; errors never quote the file, which holds the topic. Its state is one JSON file.

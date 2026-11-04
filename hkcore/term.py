@@ -1,4 +1,5 @@
-"""The terminal side of housekeepd: the markdown stream and the dashboard drawn as boxes (docs/design.md, hk and hwstat).
+"""The terminal side of housekeepd: the markdown stream and the dashboard drawn as boxes (docs/design.md, hk
+and hwstat).
 
 Everything here is a pure function from text or the status JSON to text. Tool output is untrusted (journal
 lines, process names): control characters are replaced before anything is drawn, so planted escape sequences
