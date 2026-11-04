@@ -16,11 +16,11 @@ mod = load_run("security")
 EXP = HK / "tests" / "fixtures" / "expected"    # the test fleet's lists
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
 
-# `systemctl list-sockets --all --no-legend --plain`: cockpit holds *:9090 (dual stack, listed as [::]:9090), a backup relay holds 10091
+# `systemctl list-sockets --all --no-legend --plain`: cockpit holds *:10676 (dual stack, listed as [::]:10676), a backup relay holds 10091
 SOCKET_UNITS = """\
 0.0.0.0:111                                rpcbind.socket                          rpcbind.service
 [::]:111                                   rpcbind.socket                          rpcbind.service
-[::]:9090                                  cockpit.socket                          cockpit.service
+[::]:10676                                  cockpit.socket                          cockpit.service
 0.0.0.0:22                                 ssh.socket                              ssh.service
 [::]:22                                    ssh.socket                              ssh.service
 192.0.2.1:10091                             backup-relay.socket                     backup-relay.service
@@ -67,9 +67,9 @@ def judge(text, expected, host="h"):
 # -- the test fleet's lists against its captures ---------------------------------------------------------
 
 @pytest.mark.parametrize("host,expected", [
-    ("hub", {"tcp/9090:cockpit.socket", "tcp/11079:python3", "tcp/8000:docker-proxy", "tcp/9443:docker-proxy"}),
-    ("web1", {"tcp/9090:cockpit.socket", "tcp/61209:glances"}),
-    ("router", {"tcp/9090:cockpit.socket"}), ("vps", {"tcp/9090:cockpit.socket"}),
+    ("hub", {"tcp/10676:cockpit.socket", "tcp/11079:python3", "tcp/10403:docker-proxy", "tcp/10689:docker-proxy"}),
+    ("web1", {"tcp/10676:cockpit.socket", "tcp/11248:monitor"}),
+    ("router", {"tcp/10676:cockpit.socket"}), ("vps", {"tcp/10676:cockpit.socket"}),
     ("vm1", set()), ("gpu1", set()), ("kvm", set())])
 def test_each_capture_judged_against_its_list(host, expected):
     f = mod.judge(mod.parse_ss(fixture(host)), mod.load_expected(EXP / ("%s.txt" % host)), host, sockets=SOCKET_UNITS)
@@ -88,12 +88,12 @@ def test_the_left_out_sockets_are_not_on_any_list():
 
 def test_cockpit_is_named_by_its_socket_unit():
     f = mod.judge(mod.parse_ss(fixture("hub")), mod.load_expected(EXP / "hub.txt"), "hub", sockets=SOCKET_UNITS)
-    text = next(x.text for x in f if x.key == "listen:tcp/9090:cockpit.socket")
-    assert text == "cockpit.socket listens on * port 9090/tcp, not on the expected list"
+    text = next(x.text for x in f if x.key == "listen:tcp/10676:cockpit.socket")
+    assert text == "cockpit.socket listens on * port 10676/tcp, not on the expected list"
     # without the socket list the process is all there is
     f = mod.judge(mod.parse_ss(fixture("router")), mod.load_expected(EXP / "router.txt"), "router")
-    assert f[0].text == "systemd listens on * port 9090/tcp, not on the expected list"
-    assert f[0].key == "listen:tcp/9090:systemd"
+    assert f[0].text == "systemd listens on * port 10676/tcp, not on the expected list"
+    assert f[0].key == "listen:tcp/10676:systemd"
 
 
 def test_socket_relay_is_expected_by_its_process_or_its_socket_unit():
@@ -108,7 +108,7 @@ def test_socket_relay_is_expected_by_its_process_or_its_socket_unit():
 def test_loopback_and_tailnet_are_ignored():
     text = ss(tcp("127.0.0.1:10728", u("x")), tcp("127.9.9.9:1", u("x")), tcp("[::1]:2", u("x")), tcp("127.0.0.53%lo:53", u("x")),
               tcp("100.64.0.1:3", u("x")), tcp("100.127.255.254:4", u("x")), tcp("100.64.0.12%tailscale0:5", u("x")),
-              tcp("[fd7a:115c:a1e0::5]:6", u("x")), tcp("[fd7a:115c:a1e0::14]%tailscale0:7", u("x")),
+              tcp("[fd7a:115c:a1e0:ab12::1]:6", u("x")), tcp("[fd7a:115c:a1e0::14]%tailscale0:7", u("x")),
               tcp("[::ffff:127.0.0.1]:8", u("x")))
     assert judge(text, expect("tcp 22 sshd")) == []
     assert mod.classify(mod.parse_ss(text), []) == []
@@ -116,7 +116,7 @@ def test_loopback_and_tailnet_are_ignored():
 
 def test_link_local_and_lan_count_as_beyond():
     text = ss(udp("[fe80::21]%eth0:546", u("systemd-network")), tcp("192.0.2.2:53", u("dnsmasq")),
-              tcp("100.128.0.1:9", u("a")), tcp("[fd7b::1]:10", u("b")), tcp("198.51.100.5:11", u("c")), tcp("192.0.2.18:12", u("d")),
+              tcp("100.128.0.1:9", u("a")), tcp("[fd7b::1]:10", u("b")), tcp("10.0.0.5:11", u("c")), tcp("172.20.0.1:12", u("d")),
               udp("0.0.0.0%eth1:67", u("dnsmasq")), tcp("*:13", u("e")), tcp("[::]:14", u("f")), tcp("0.0.0.0:15", u("g")))
     assert {m.sock.port for m in mod.classify(mod.parse_ss(text), [])} == {546, 53, 9, 10, 11, 12, 67, 13, 14, 15}
     assert judge(text, expect("udp 546 systemd-network", "tcp 53 dnsmasq", "udp 67 dnsmasq")) != []    # the rest warn
@@ -159,11 +159,11 @@ def test_kernel_socket_without_process():
 
 
 def test_one_warn_per_proto_and_port_with_every_address():
-    text = ss(tcp("0.0.0.0:8000", u("docker-proxy")), tcp("[::]:8000", u("docker-proxy")), udp("0.0.0.0:8000", u("docker-proxy")))
+    text = ss(tcp("0.0.0.0:10403", u("docker-proxy")), tcp("[::]:10403", u("docker-proxy")), udp("0.0.0.0:10403", u("docker-proxy")))
     f = judge(text, expect("tcp 22 sshd"))
     assert [(x.key, x.text) for x in f] == [
-        ("listen:tcp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0, [::] port 8000/tcp, not on the expected list"),
-        ("listen:udp/8000:docker-proxy", "docker-proxy listens on 0.0.0.0 port 8000/udp, not on the expected list")]
+        ("listen:tcp/10403:docker-proxy", "docker-proxy listens on 0.0.0.0, [::] port 10403/tcp, not on the expected list"),
+        ("listen:udp/10403:docker-proxy", "docker-proxy listens on 0.0.0.0 port 10403/udp, not on the expected list")]
 
 
 def test_no_list_file_warns_everything_and_notes():
@@ -211,15 +211,15 @@ def test_pihole_ftl_random_port_sockets_are_expected(host):
 
 
 def test_card_counts_are_per_proto_and_port_like_the_warns():
-    text = ss(tcp("0.0.0.0:8000", u("a")), tcp("[::]:8000", u("a")), tcp("0.0.0.0:22", u("sshd")), tcp("[::]:22", u("sshd")))
+    text = ss(tcp("0.0.0.0:10403", u("a")), tcp("[::]:10403", u("a")), tcp("0.0.0.0:22", u("sshd")), tcp("[::]:22", u("sshd")))
     exp = expect("tcp 22 sshd")
     assert plain_line(mod.classify(mod.parse_ss(text), exp)) == "2 listening ports beyond loopback and the tailnet, 1 not expected"
     assert len(judge(text, exp)) == 1
 
 
 def test_the_same_socket_on_two_lines_is_one_listener():
-    text = ss(tcp("203.0.113.4:7878", u("turnserver")), tcp("203.0.113.4:7878", u("turnserver", "other")))
-    m = mod.classify(mod.parse_ss(text), expect("tcp 7878 turnserver"))
+    text = ss(tcp("203.0.113.4:10390", u("turnserver")), tcp("203.0.113.4:10390", u("turnserver", "other")))
+    m = mod.classify(mod.parse_ss(text), expect("tcp 10390 turnserver"))
     assert len(m) == 1 and m[0].sock.names == ["turnserver", "other"]
 
 
@@ -229,7 +229,7 @@ def test_card_line_all_expected_carries_the_unreviewed_mark():
     exp = mod.load_expected(EXP / "gpu1.txt")
     line = plain_line(mod.classify(mod.parse_ss(fixture("gpu1")), exp))
     assert line == "3 listening ports beyond loopback and the tailnet, all expected (seeded 2026-11-01, not reviewed)"
-    reviewed = mod.parse_expected("tcp 22 sshd # checked\ntcp 8888 .llm-wrapped\nudp 41641 tailscaled\n")
+    reviewed = mod.parse_expected("tcp 22 sshd # checked\ntcp 10624 .llm-wrapped\nudp 41641 tailscaled\n")
     assert plain_line(mod.classify(mod.parse_ss(fixture("gpu1")), reviewed)).endswith("3 listening ports beyond loopback and the tailnet, all expected")
 
 
@@ -245,9 +245,9 @@ def test_detail_lists_every_beyond_socket_with_its_entry():
     exp = mod.load_expected(EXP / "router.txt")
     lines = mod.detail_lines(mod.classify(mod.parse_ss(fixture("router")), exp, SOCKET_UNITS))
     assert len(lines) == 14
-    assert "tcp 192.0.2.2:53  dnsmasq  = tcp 53 dnsmasq  # 192.0.2.2, LAN DNS; seeded 2026-11-01, not reviewed" in lines
-    assert "tcp *:9090  systemd (cockpit.socket)  NOT EXPECTED" in lines
-    assert any(l.startswith("udp 0.0.0.0%eth1:67  dnsmasq  = udp 67 dnsmasq  # DHCP on eth1") for l in lines)
+    assert "tcp 192.0.2.2:53  dnsmasq  = tcp 53 dnsmasq  # seeded 2026-11-01, not reviewed" in lines
+    assert "tcp *:10676  systemd (cockpit.socket)  NOT EXPECTED" in lines
+    assert any(l.startswith("udp 0.0.0.0%eth1:67  dnsmasq  = udp 67 dnsmasq  # seeded") for l in lines)
 
 
 # -- whole runs -------------------------------------------------------------------------------------------------
@@ -276,8 +276,8 @@ def test_whole_run_hub_fixture(monkeypatch):
     assert text.splitlines()[0] == "44 listening ports beyond loopback and the tailnet, {{warn:4 not expected}}"
     from hkcore import blocks
     parsed = blocks.parse(text)
-    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/11079:python3", "listen:tcp/8000:docker-proxy", "listen:tcp/9090:cockpit.socket",
-                                                         "listen:tcp/9443:docker-proxy"]
+    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/10403:docker-proxy", "listen:tcp/10676:cockpit.socket", "listen:tcp/10689:docker-proxy",
+                                                         "listen:tcp/11079:python3"]
     assert all(f.level == "warn" for f in parsed.findings) and not parsed.actions and not parsed.bad_lines
     assert "```log" not in text
 
@@ -285,7 +285,7 @@ def test_whole_run_hub_fixture(monkeypatch):
 def test_whole_run_detail_and_no_list_host(monkeypatch, tmp_path):
     monkeypatch.setenv("HK_HOST", "gpu1")
     rc, text = go("gpu1", fixture("gpu1"), ["--detail"])
-    assert "```log listeners beyond loopback and the tailnet" in text and "tcp 0.0.0.0:8888  .llm-wrapped  = tcp 8888 .llm-wrapped" in text
+    assert "```log listeners beyond loopback and the tailnet" in text and "tcp 0.0.0.0:10624  .llm-wrapped  = tcp 10624 .llm-wrapped" in text
     monkeypatch.setenv("HK_HOST", "Newbox.example")
     rc, text = go("newbox", fixture("gpu1"), expected_dir=tmp_path)
     assert text.splitlines()[0].startswith("3 listening ports") and "note [no-list] no expected list for newbox" in text
@@ -327,13 +327,13 @@ def test_whole_tool_on_python_39(tmp_path):
         def run(argv, timeout=10):
             if argv[0] == "ss":
                 return 0, SS, ""
-            return 0, "[::]:9090  cockpit.socket  cockpit.service\\n", ""
+            return 0, "[::]:10676  cockpit.socket  cockpit.service\\n", ""
         sys.exit(mod.main(["--detail"], run=run, expected_dir=%(exp)r))
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "ss": str(HK / "tests" / "fixtures" / "sockets" / "hub.txt"),
            "exp": str(EXP)}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "warn [listen:tcp/9090:cockpit.socket] cockpit.socket listens on * port 9090/tcp, not on the expected list" in r.stdout
+    assert "warn [listen:tcp/10676:cockpit.socket] cockpit.socket listens on * port 10676/tcp, not on the expected list" in r.stdout
     assert r.stdout.startswith("44 listening ports")
 
 
@@ -424,8 +424,8 @@ def test_two_programs_on_one_port_warn_apart_and_count_apart():
 
 
 def test_the_program_part_has_no_spaces_or_odd_bytes():
-    [x] = judge(ss(tcp("0.0.0.0:7001", u("pveproxy worker"))), expect("tcp 22 sshd"))
-    assert x.key == "listen:tcp/7001:pveproxy_worker"
+    [x] = judge(ss(tcp("0.0.0.0:10273", u("pveproxy worker"))), expect("tcp 22 sshd"))
+    assert x.key == "listen:tcp/10273:pveproxy_worker"
     [x] = judge(ss(tcp("0.0.0.0:7002", u("a\\tb"))), expect("tcp 22 sshd"))
     assert x.key == "listen:tcp/7002:a_tb"    # the backslash goes
     [x] = judge(ss(tcp("0.0.0.0:7003", u("x]:y"))), expect("tcp 22 sshd"))
@@ -457,7 +457,7 @@ SCRIPT_FORMS = [
     ("perl", ["perl", "-w", "/usr/local/bin/listen.pl"], "listen.pl"),
     ("ruby", ["ruby", "-e", "x"], "inline"),
     ("ruby", ["ruby", "app.rb"], "app.rb"),
-    ("php", ["php", "-S", "0.0.0.0:8080"], "0.0.0.0:8080"),
+    ("php", ["php", "-S", "0.0.0.0:10468"], "0.0.0.0:10468"),
     ("php8.2", ["php8.2", "artisan", "serve"], "artisan"),
     ("bash", ["bash", "-c", "nc -lk 1 -e /bin/sh"], "inline"),
     ("bash", ["/bin/bash", "-lc", "x"], "inline"),

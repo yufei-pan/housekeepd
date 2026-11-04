@@ -2,13 +2,13 @@
 # proto port process; port * = any port, process - = any, kernel = a socket with no process.
 # An entry marked 'seeded <date>, not reviewed' was taken from what was listening and is not checked yet.
 tcp 22    sshd            # seeded 2026-11-01, not reviewed
-tcp 80    frps            # seeded 2026-11-01, not reviewed
-tcp 443   frps            # seeded 2026-11-01, not reviewed
-tcp 10260  frps            # seeded 2026-11-01, not reviewed
-tcp 53    dnsmasq         # 192.0.2.2, LAN DNS; seeded 2026-11-01, not reviewed
-udp 10260  frps            # seeded 2026-11-01, not reviewed
-udp 7001  frps            # seeded 2026-11-01, not reviewed
+tcp 80    relay           # seeded 2026-11-01, not reviewed
+tcp 443   relay           # seeded 2026-11-01, not reviewed
+tcp 10260 relay           # seeded 2026-11-01, not reviewed
+tcp 53    dnsmasq         # seeded 2026-11-01, not reviewed
+udp 10260 relay           # seeded 2026-11-01, not reviewed
+udp 10273 relay           # seeded 2026-11-01, not reviewed
 udp 53    dnsmasq         # seeded 2026-11-01, not reviewed
-udp 67    dnsmasq         # DHCP on eth1; seeded 2026-11-01, not reviewed
-udp 10195  systemd-resolve # mDNS; seeded 2026-11-01, not reviewed
-udp 546   systemd-network # DHCPv6 client, link-local; seeded 2026-11-01, not reviewed
+udp 67    dnsmasq         # seeded 2026-11-01, not reviewed
+udp 10195 systemd-resolve # seeded 2026-11-01, not reviewed
+udp 546   systemd-network # seeded 2026-11-01, not reviewed

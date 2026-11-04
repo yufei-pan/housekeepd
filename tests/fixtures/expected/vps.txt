@@ -2,19 +2,19 @@
 # proto port process; port * = any port, process - = any, kernel = a socket with no process.
 # An entry marked 'seeded <date>, not reviewed' was taken from what was listening and is not checked yet.
 tcp 22    sshd            # seeded 2026-11-01, not reviewed
-tcp 80    frps            # seeded 2026-11-01, not reviewed
-tcp 443   frps            # seeded 2026-11-01, not reviewed
-tcp 10260  frps            # seeded 2026-11-01, not reviewed
-tcp 10416  speedtest # seeded 2026-11-01, not reviewed
-tcp 10546  media-sync      # seeded 2026-11-01, not reviewed
+tcp 80    relay           # seeded 2026-11-01, not reviewed
+tcp 443   relay           # seeded 2026-11-01, not reviewed
+tcp 10260 relay           # seeded 2026-11-01, not reviewed
+tcp 10416 speedtest       # seeded 2026-11-01, not reviewed
+tcp 10546 sync            # seeded 2026-11-01, not reviewed
 tcp 53    pihole-FTL      # seeded 2026-11-01, not reviewed
-tcp 10455  pihole-FTL      # seeded 2026-11-01, not reviewed
-tcp 10520  pihole-FTL      # seeded 2026-11-01, not reviewed
-tcp 7878  turnserver      # coturn, public address; seeded 2026-11-01, not reviewed
-udp 10260  frps            # seeded 2026-11-01, not reviewed
-udp 7001  frps            # seeded 2026-11-01, not reviewed
+tcp 10455 pihole-FTL      # seeded 2026-11-01, not reviewed
+tcp 10520 pihole-FTL      # seeded 2026-11-01, not reviewed
+tcp 10390 turn            # seeded 2026-11-01, not reviewed
+udp 10260 relay           # seeded 2026-11-01, not reviewed
+udp 10273 relay           # seeded 2026-11-01, not reviewed
 udp 41641 tailscaled      # seeded 2026-11-01, not reviewed
-udp *     tailscaled      # random-port probes; seeded 2026-11-01, not reviewed
+udp *     tailscaled      # seeded 2026-11-01, not reviewed
 udp 53    pihole-FTL      # seeded 2026-11-01, not reviewed
-udp *     pihole-FTL      # random-port sockets for upstream queries; seeded 2026-11-01, not reviewed
-udp 7878  turnserver      # seeded 2026-11-01, not reviewed
+udp *     pihole-FTL      # seeded 2026-11-01, not reviewed
+udp 10390 turn            # seeded 2026-11-01, not reviewed

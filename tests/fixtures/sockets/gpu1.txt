@@ -1,5 +1,5 @@
 tcp   LISTEN  0   4096                                    0.0.0.0:22 0.0.0.0:*        users:(("sshd",pid=3110,fd=6))
-tcp   LISTEN  0   4096                                  0.0.0.0:8888 0.0.0.0:*        users:((".llm-wrapped",pid=3147,fd=3))
+tcp   LISTEN  0   4096                                 0.0.0.0:10624 0.0.0.0:*        users:((".llm-wrapped",pid=3147,fd=3))
 tcp   LISTEN  0   4096                  100.64.0.11%tailscale0:10988 0.0.0.0:*        users:(("tailscaled",pid=3184,fd=31))
 tcp   LISTEN  0   4096                    100.64.0.11%tailscale0:443 0.0.0.0:*        users:(("tailscaled",pid=3184,fd=30))
 tcp   LISTEN  0   4096                                       [::]:22 [::]:*           users:(("sshd",pid=3110,fd=7))
