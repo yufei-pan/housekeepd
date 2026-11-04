@@ -8,18 +8,26 @@ import textwrap
 
 import pytest
 
-from hk_testlib import HK, load_run, py39
+from hk_testlib import HK, HOSTS_TOML, load_run, py39
 from hkcore.blocks import strip_spans
 
 host = load_run("host")
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
 GLOBS = ["/srv/pool*", "/srv/parity"]    # the test off-limits list
+HOSTS_TXT = HK / "tests" / "fixtures" / "hosts.txt"    # the test fleet's purposes and core units
 
 
 @pytest.fixture(autouse=True)
 def test_off_limits(monkeypatch):
     """main() reads off-limits.txt next to hktool, which only a run's tar has: the tests' list stands in."""
     monkeypatch.setattr(host.hktool, "off_limits", lambda path=None: list(GLOBS))
+
+
+@pytest.fixture(autouse=True)
+def test_hosts_txt(monkeypatch):
+    """main() reads the hosts.txt a site layer ships beside the tool: the test fleet's stands in."""
+    load = host.load_hosts
+    monkeypatch.setattr(host, "load_hosts", lambda path=None: load(path or HOSTS_TXT))
 
 
 def keys(judged):
@@ -44,12 +52,12 @@ def fake_run(table=None, calls=None):
 # -- hosts.txt -----------------------------------------------------------------------------------
 
 def test_hosts_txt_parses_for_all_seven():
-    hosts = host.load_hosts()
+    hosts = host.load_hosts(HOSTS_TXT)
     assert sorted(hosts) == sorted(HOSTS)
     for name in HOSTS:
         assert hosts[name]["purpose"] and hosts[name]["core"]
-    assert hosts["hub"]["core"][0] == "pveproxy.service" and "earlyoom.service" in hosts["hub"]["core"]
-    assert hosts["web1"]["container"] == ["nextcloud-aio-nextcloud"]
+    assert hosts["hub"]["core"][0] == "pveproxy.service" and "smbd.service" in hosts["hub"]["core"]
+    assert hosts["web1"]["container"] == ["web-app"]
     assert hosts["gpu1"]["core"] == ["llm.service", "sshd.service"]
     assert hosts["vps"]["core"][-1] == "hk-watchdog.timer"    # vps watches hub
     assert hosts["router"]["purpose"].startswith("Router and firewall")
@@ -70,8 +78,8 @@ def test_host_without_hosts_txt_has_no_purpose_or_core_units(tmp_path):
 
 def test_hosts_in_hosts_toml_all_have_a_line():
     import tomllib
-    names = list(tomllib.loads((HK / "hosts.toml").read_text()))
-    assert sorted(names) == sorted(host.load_hosts())
+    names = list(tomllib.loads(HOSTS_TOML.read_text()))
+    assert sorted(names) == sorted(host.load_hosts(HOSTS_TXT))
 
 
 # -- disks -----------------------------------------------------------------------------------------
@@ -91,8 +99,8 @@ MOUNTS = mountinfo([
     ("proc", "/proc", "proc", "rw", "0:5", "/"),
     ("tmpfs", "/run", "tmpfs", "rw", "0:6", "/"),
     ("/dev/loop0", "/snap/core", "squashfs", "ro", "7:0", "/"),
-    ("srv:/x", "/srv/nfs", "nfs4", "rw", "0:30", "/"),
-    ("//nas/x", "/srv/smb", "cifs", "rw", "0:31", "/"),
+    ("srv:/x", "/media/nfs", "nfs4", "rw", "0:30", "/"),
+    ("//nas/x", "/media/smb", "cifs", "rw", "0:31", "/"),
     ("mergerfs", "/srv/pool", "fuse.mergerfs", "rw", "0:40", "/"),
     ("/dev/sdb1", "/srv/pool_data/a1", "f2fs", "rw", "8:17", "/"),
     ("/dev/sdc1", "/srv/pool_parity/p1", "ext4", "rw", "8:33", "/"),
@@ -100,19 +108,19 @@ MOUNTS = mountinfo([
     ("/dev/sdd2", "/srv/parity", "xfs", "rw", "8:50", "/"),
     ("mergerfs", "/srv/paritybit", "fuse.mergerfs", "rw", "0:41", "/"),    # near misses: not off-limits
     ("/dev/sdg1", "/srv/po", "ext4", "rw", "8:97", "/"),
-    ("/dev/sde1", "/srv/rodata", "ext4", "ro,relatime", "8:65", "/"),
+    ("/dev/sde1", "/media/rodata", "ext4", "ro,relatime", "8:65", "/"),
     ("/dev/sda1", "/var/lib/bindmount", "ext4", "rw", "8:1", "/var/lib/x"),
-    ("/dev/sdf1", "/srv/with space", "ext4", "rw", "8:81", "/"),
+    ("/dev/sdf1", "/media/with space", "ext4", "rw", "8:81", "/"),
     ("cgroup2", "/sys/fs/cgroup", "cgroup2", "rw", "0:27", "/"),
     ("/dev/nvme0n1p1", "/tmp", "ext4", "rw", "259:1", "/tmp"),
-    ("/dev/nvme0n1p1", "/srv/fast", "ext4", "rw", "259:1", "/"),
+    ("/dev/nvme0n1p1", "/media/fast", "ext4", "rw", "259:1", "/"),
     ("/dev/nvme0n1p1", "/root", "ext4", "rw", "259:1", "/root"),
     ("/dev/fuse", "/etc/pve", "fuse", "rw", "0:50", "/"),
-    ("/dev/fuse", "/srv/other-fuse", "fuse", "rw", "0:51", "/"),
+    ("/dev/fuse", "/media/other-fuse", "fuse", "rw", "0:51", "/"),
 ])
 
 
-DISKS = ["/", "/boot", "/etc/pve", "/srv/fast", "/srv/other-fuse", "/srv/with space", "/srv/paritybit", "/srv/po"]
+DISKS = ["/", "/boot", "/etc/pve", "/media/fast", "/media/other-fuse", "/media/with space", "/srv/paritybit", "/srv/po"]
 
 
 def test_disk_targets_skip_virtual_readonly_and_off_limits():
@@ -151,9 +159,9 @@ def test_main_fails_without_the_off_limits_file(tmp_path, monkeypatch, capsys):
 
 
 def test_disk_levels():
-    f = host.judge_disks({"/": (96, 100), "/boot": (91, 100), "/ok": (50, 100), "/srv/x": (95, 100), "/srv/y": (90, 100)})
+    f = host.judge_disks({"/": (96, 100), "/boot": (91, 100), "/ok": (50, 100), "/media/x": (95, 100), "/media/y": (90, 100)})
     assert ("fail", "disk:/") in keys(f) and ("warn", "disk:/boot") in keys(f)
-    assert ("fail", "disk:/srv/x") in keys(f) and ("warn", "disk:/srv/y") in keys(f)
+    assert ("fail", "disk:/media/x") in keys(f) and ("warn", "disk:/media/y") in keys(f)
     assert ("warn", "disk:/ok") not in keys(f) and ("fail", "disk:/ok") not in keys(f)
     text = {fi.key: fi.text for fi in f.findings}
     assert text["disk:/"] == "/ at 96% (4 B free)"
@@ -165,9 +173,9 @@ def test_btrfs_subvolumes_are_one_disk():
         ("/dev/sdb1", "/home", "btrfs", "rw", "0:30", "/@home"),
         ("/dev/sdb1", "/var/log", "btrfs", "rw", "0:30", "/@log"),
         ("/dev/sdc1", "/data", "btrfs", "rw", "0:31", "/@data"),
-        ("/dev/fuse", "/srv/a", "fuse.x", "rw", "0:32", "/"),
-        ("/dev/fuse", "/srv/b", "fuse.x", "rw", "0:33", "/")]))
-    assert host.disk_targets(mounts, GLOBS) == ["/", "/data", "/srv/a", "/srv/b"]
+        ("/dev/fuse", "/media/a", "fuse.x", "rw", "0:32", "/"),
+        ("/dev/fuse", "/media/b", "fuse.x", "rw", "0:33", "/")]))
+    assert host.disk_targets(mounts, GLOBS) == ["/", "/data", "/media/a", "/media/b"]
 
 
 def test_detail_size_is_the_filesystem_size_not_the_df_total(tmp_path, monkeypatch):
@@ -209,8 +217,8 @@ def test_disk_free_text():
 
 
 def test_slug():
-    assert host.slug("/") == "root" and host.slug("/srv/storage") == "mnt_storage"
-    assert host.slug("/srv/with space/x-y") == "mnt_with_space_x_y"
+    assert host.slug("/") == "root" and host.slug("/media/store") == "media_store"
+    assert host.slug("/media/with space/x-y") == "media_with_space_x_y"
 
 
 # -- nvme and ssd ----------------------------------------------------------------------------------
@@ -254,12 +262,12 @@ def test_read_nvme_json_via_run_cmd(tmp_path):
 
 def test_nvme_mounts_name_the_filesystem_each_controller_holds():
     mounts = host.read_mounts(mountinfo([
-        ("/dev/nvme1n1", "/srv/b", "f2fs", "rw", "259:1", "/"), ("/dev/nvme1n1", "/srv/a", "f2fs", "rw", "259:1", "/"),
-        ("/dev/nvme2n1p3", "/var", "ext4", "rw", "259:3", "/"), ("/dev/nvme3n1", "/srv/unmeasured", "xfs", "rw", "259:4", "/"),
-        ("/dev/nvme10n1", "/srv/ten", "f2fs", "rw", "259:5", "/"), ("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
-        ("/dev/nvme4n1-fake", "/srv/fake", "f2fs", "rw", "259:6", "/")]))
-    usage = {"/srv/a": (10, 100), "/srv/b": (20, 100), "/var": (5, 50), "/srv/ten": (1, 2), "/srv/fake": (1, 1), "/": (1, 1)}
-    assert host.nvme_mounts(mounts, usage) == {"nvme1": ("/srv/a", 10, 100), "nvme2": ("/var", 5, 50), "nvme10": ("/srv/ten", 1, 2)}
+        ("/dev/nvme1n1", "/media/b", "f2fs", "rw", "259:1", "/"), ("/dev/nvme1n1", "/media/a", "f2fs", "rw", "259:1", "/"),
+        ("/dev/nvme2n1p3", "/var", "ext4", "rw", "259:3", "/"), ("/dev/nvme3n1", "/media/unmeasured", "xfs", "rw", "259:4", "/"),
+        ("/dev/nvme10n1", "/media/ten", "f2fs", "rw", "259:5", "/"), ("/dev/sda1", "/", "ext4", "rw", "8:1", "/"),
+        ("/dev/nvme4n1-fake", "/media/fake", "f2fs", "rw", "259:6", "/")]))
+    usage = {"/media/a": (10, 100), "/media/b": (20, 100), "/var": (5, 50), "/media/ten": (1, 2), "/media/fake": (1, 1), "/": (1, 1)}
+    assert host.nvme_mounts(mounts, usage) == {"nvme1": ("/media/a", 10, 100), "nvme2": ("/var", 5, 50), "nvme10": ("/media/ten", 1, 2)}
 
 
 def test_nvme_detail_has_power_on_hours_and_the_mount(tmp_path, monkeypatch):
@@ -317,7 +325,7 @@ def test_ssd_health_states():
 # -- units -----------------------------------------------------------------------------------------
 
 def test_failed_core_unit_is_fail_other_is_warn_with_restart_action():
-    r = host.judge_units("vps", failed=["logrotate.service", "frps.service"], states={}, core=host.load_hosts()["vps"]["core"])
+    r = host.judge_units("vps", failed=["logrotate.service", "frps.service"], states={}, core=host.load_hosts(HOSTS_TXT)["vps"]["core"])
     assert ("warn", "unit:logrotate.service") in keys(r) and ("fail", "unit:frps.service") in keys(r)
     acts = {a.args["unit"]: a for a in r.actions}
     assert acts["logrotate.service"].args == {"host": "vps", "unit": "logrotate.service"}
@@ -601,7 +609,7 @@ def test_main_local_fixture(tmp_path, monkeypatch):
     card = strip_spans(text.split("```")[0]).strip().split("\n")
     assert len(card) == 3 and card[0].startswith("CPU ") and card[1].startswith("MEM ")
     assert card[2].startswith("disks ok (2) · NVMe ok (1) · SSD ok (1) · net ↓")
-    assert "Proxmox host:" not in text and "Top CPU" not in text and "Top mem" not in text    # in --detail
+    assert "Hypervisor:" not in text and "Top CPU" not in text and "Top mem" not in text    # in --detail
     assert "DIMM 48" in text and "54 °C" in text
     blocks = parse_output(text)
     metrics = dict(l.split() for l in blocks["metrics"][0].splitlines())
@@ -863,7 +871,7 @@ def test_docker_silence_is_said_in_the_detail_view(tmp_path, monkeypatch):
     out = io.StringIO()
     host.main(["--detail"], root=tmp_path, run=fake_run({("docker",): (1, "", "Cannot connect to the Docker daemon")}),
               interval=0, out=out)
-    assert "Docker did not answer for: nextcloud-aio-nextcloud" in out.getvalue()
+    assert "Docker did not answer for: web-app" in out.getvalue()
     assert "container:" not in out.getvalue()
 
 
@@ -916,7 +924,7 @@ def test_a_failing_ssd_whose_smartctl_exits_124_is_still_failing():    # smartct
 def test_show_not_answering_leaves_failed_units_unjudged(tmp_path, monkeypatch):    # the re-review's probe
     monkeypatch.setenv("HK_HOST", "vps")    # core sshd.service is ssh.service there
     failed = (0, "ssh.service loaded failed failed OpenSSH\n", "")
-    units = host.load_hosts()["vps"]["core"] + ["tailscaled.service", "update.service"]
+    units = host.load_hosts(HOSTS_TXT)["vps"]["core"] + ["tailscaled.service", "update.service"]
     show = (0, "\n\n".join("Id=%s\nLoadState=loaded\nActiveState=%s\nSubState=%s" % (
         ("ssh.service", "failed", "failed") if u == "sshd.service" else (u, "active", "running")) for u in units), "")
     out = io.StringIO()
@@ -960,8 +968,9 @@ def test_whole_run_on_python_39(tmp_path):
                     return hit
             return 127, "", "not found"
         mod = load_run("host")
-        sys.exit(mod.main([], root=Path(%(root)r), run=run, interval=0, globs=["/srv/pool*"]))
-    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "table": RUN_TABLE, "root": str(root)}
+        sys.exit(mod.main([], root=Path(%(root)r), run=run, interval=0, globs=["/srv/pool*"], hosts_path=%(hosts)r))
+    ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "table": RUN_TABLE, "root": str(root),
+           "hosts": str(HOSTS_TXT)}
     import os
     env = dict(os.environ, HK_HOST="hub")
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=env, timeout=60)

@@ -17,6 +17,7 @@ import threading
 import time
 
 HK = Path(__file__).resolve().parents[1]
+HOSTS_TOML = HK / "tests" / "hosts.toml"    # the made-up test fleet; public tests never read a site's hosts.toml
 
 _py39 = []
 
@@ -33,9 +34,9 @@ def py39():
     return _py39[0]
 
 
-def load_run(tool):
-    """Import housekeepd/tools/<tool>/run as a module (the file has no .py suffix)."""
-    path = str(HK / "tools" / tool / "run")
+def load_run(tool, root=None):
+    """Import <root>/<tool>/run as a module (the file has no .py suffix); root defaults to housekeepd/tools."""
+    path = str(Path(root or HK / "tools") / tool / "run")
     loader = importlib.machinery.SourceFileLoader("hk_tool_" + tool.replace("-", "_"), path)
     spec = importlib.util.spec_from_loader(loader.name, loader)
     module = importlib.util.module_from_spec(spec)

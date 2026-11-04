@@ -1,34 +1,9 @@
 """hkcore.scrub: claude-scrub's patterns, copied; push text redacted and cut."""
-import importlib.util
-import inspect
-from pathlib import Path
-import sys
-
-import pytest
-
 from hkcore import notify, scrub
 from hkcore.scrub import push_why, redact
 
-SOURCE = Path("/srv/work/claude-scrub/claude_scrub.py")
 ANT = "sk-ant-api03-" + "a" * 30
 GHP = "ghp_" + "B" * 36
-
-
-def test_rules_match_claude_scrub():
-    if not SOURCE.is_file():
-        pytest.skip("claude-scrub is not checked out here")
-    limit = sys.getrecursionlimit()    # claude_scrub raises it on import
-    try:
-        spec = importlib.util.spec_from_file_location("claude_scrub_source", SOURCE)
-        src = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(src)
-    finally:
-        sys.setrecursionlimit(limit)
-    assert scrub.TOKEN_RULES == src.TOKEN_RULES
-    assert [(n, p) for n, p, _ in scrub.VALUE_RULES] == [(n, p) for n, p, _ in src.VALUE_RULES]
-    for (_, _, mine), (_, _, theirs) in zip(scrub.VALUE_RULES, src.VALUE_RULES):
-        assert inspect.getsource(mine) == inspect.getsource(theirs)
-    assert scrub.PLACEHOLDERS == src.PLACEHOLDERS
 
 
 def test_push_why_redacts_and_cuts():

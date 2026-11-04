@@ -80,7 +80,7 @@ def test_setuid_find_killed_by_a_signal_is_incomplete():
 def test_setuid_vanished_paths_still_count_as_complete():
     """Task 8 review: a busy host's scan always meets vanishing files; it must still take its baseline."""
     err = "find: '/var/lib/docker/overlay2/abc/merged': No such file or directory\n" \
-          "find: '/home/ops/.cache/x.db-journal': No such file or directory\n"
+          "find: '/var/cache/x.db-journal': No such file or directory\n"
     rc, _, p = go(Find(rec("/usr/bin/su") + rec("/usr/bin/sudo"), rc=1, err=err))
     assert rc == 0 and len(p.findings) == 2
 
@@ -119,14 +119,14 @@ def fs(tree, globs=GLOBS):
 TREE = {"/": (1, True), "/usr": (1, True), "/proc": (2, True), "/vmlinuz": (1, False), "/srv": (1, True),
         "/srv/pool": (3, True), "/srv/pool_b": (4, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
         "/srv/empty": (1, True), "/srv/paritybit": (1, True), "/srv/a": (1, True), "/srv/a/b1": (1, True),
-        "/srv/a/c": (1, True), "/srv/a/c/b2": (1, True), "/srv/x": (1, False), "/mnt": (1, True), "/srv/d": (7, True)}
+        "/srv/a/c": (1, True), "/srv/a/c/b2": (1, True), "/srv/x": (1, False), "/opt": (1, True), "/opt/d": (7, True)}
 
 
 def test_setuid_never_stats_off_limits():
     listdir, lstat, asked = fs(TREE)
     starts, added = mod.start_points(listdir, lstat, mounts="", globs=GLOBS)
     # /srv and /srv/a are listed by name (each is above a glob); /srv/a/c is below none, so it is a start point
-    assert starts == ["/mnt", "/srv/a/c", "/srv/empty", "/srv/paritybit", "/srv/x", "/usr", "/vmlinuz"] and added == []
+    assert starts == ["/opt", "/srv/a/c", "/srv/empty", "/srv/paritybit", "/srv/x", "/usr", "/vmlinuz"] and added == []
     assert not [a for a in asked if mod.hktool.is_off_limits(a, GLOBS)]
     assert "/srv/a" in asked and "/srv/a/c/b2" not in asked    # find takes /srv/a/c whole; b2 is not off-limits
     argv = mod.find_argv(starts)
@@ -138,7 +138,7 @@ def test_setuid_never_stats_off_limits():
 def test_setuid_with_no_off_limits_starts_at_the_root_entries():
     listdir, lstat, asked = fs(TREE, globs=[])
     starts, added = mod.start_points(listdir, lstat, mounts="", globs=[])
-    assert starts == ["/mnt", "/srv", "/usr", "/vmlinuz"] and added == []
+    assert starts == ["/opt", "/srv", "/usr", "/vmlinuz"] and added == []
     assert [a for a in asked if a.count("/") > 1] == []    # nothing below the root entries is looked at
 
 
@@ -173,9 +173,9 @@ tmpfs /home tmpfs rw,nosuid 0 0
 rpool/data /srv zfs rw,xattr 0 0
 /dev/sdc1 /media ext4 rw,relatime 0 0
 /dev/sdd1 /mnt ext4 rw,relatime 0 0
-pool /srv/pool fuse.mergerfs rw 0 0
-/dev/sde1 /srv/parity ext4 rw 0 0
-/dev/sdf1 /srv/fast xfs rw 0 0
+pool /media/pool fuse.mergerfs rw 0 0
+/dev/sde1 /media/parity ext4 rw 0 0
+/dev/sdf1 /media/fast xfs rw 0 0
 /dev/sdg1 /proc2 nfs4 rw 0 0
 /dev/sdh1 /my\040dir ext4 rw 0 0
 """
@@ -187,9 +187,9 @@ def test_separate_mounts_takes_local_disk_filesystems_at_the_top_of_root():
 
 
 def test_start_points_add_a_separate_var_without_stat_and_never_mnt_or_media():
-    globs = ["/srv/pool*", "/srv/parity"]
+    globs = ["/media/pool*", "/media/parity"]
     tree = {"/": (1, True), "/usr": (1, True), "/var": (9, True), "/root": (8, True), "/tmp": (10, True),
-            "/mnt": (11, True), "/srv/pool": (3, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
+            "/mnt": (11, True), "/media/pool": (3, True), "/media/parity": (5, True), "/media/fast": (6, True),
             "/media": (12, True), "/srv": (13, True), "/my dir": (14, True)}
     listdir, lstat, asked = fs(tree, globs)
     starts, added = mod.start_points(listdir, lstat, mounts=MOUNTS, globs=globs)
@@ -230,11 +230,11 @@ def test_docker_storage_is_pruned_below_any_start_point():
 
 
 def test_added_filesystems_are_named_in_the_text():
-    fake = Find(rec("/usr/bin/su") + rec("/var/opt/x") + rec("/usr/local/bin/y"))
+    fake = Find(rec("/usr/bin/su") + rec("/var/opt/x") + rec("/opt/bin/y"))
     out = io.StringIO()
     assert mod.main([], run=fake, out=out, starts=["/usr", "/root", "/var"], added=["/root", "/var"]) == 0
     text = out.getvalue()
     assert text.startswith("3 setuid or setgid files on /, /root, /var\n")
     p = blocks.parse(text)
-    assert {f.key for f in p.findings} == {"setuid:/usr/bin/su", "setuid:/var/opt/x", "setuid:/usr/local/bin/y"}
+    assert {f.key for f in p.findings} == {"setuid:/usr/bin/su", "setuid:/var/opt/x", "setuid:/opt/bin/y"}
     assert {f.level for f in p.findings} == {"warn"} and "baseline=" not in text

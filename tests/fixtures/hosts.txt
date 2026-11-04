@@ -1,0 +1,16 @@
+# The test fleet's purposes and core units (the shape of a site's tools/host/hosts.txt).
+hub     purpose    Hypervisor: storage pools, backups, Docker apps, housekeepd
+hub     core       pveproxy.service pvedaemon.service docker.service smbd.service frps.service ssh.service
+router  purpose    Router and firewall: WAN, LAN DNS/DHCP
+router  core       dnsmasq.service sshd.service systemd-networkd.service
+vm1     purpose    VM on hub: GPU work, NFS
+vm1     core       nfs-server.service sshd.service
+gpu1    purpose    GPU box: the model server on :8888
+gpu1    core       llm.service sshd.service
+web1    purpose    VPS: web apps, DNS filter
+web1    core       docker.service pihole-FTL.service ssh.service
+web1    container  web-app
+vps     purpose    VPS outside home: relay, DNS filter, watchdog for hub
+vps     core       frps.service pihole-FTL.service sshd.service hk-watchdog.timer
+kvm     purpose    KVM over IP: remote console
+kvm     core       kvmd.service kvmd-nginx.service sshd.service

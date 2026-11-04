@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from hk_testlib import HK, make_tool
+from hk_testlib import HOSTS_TOML, make_tool
 from hkcore.cases import WAIT_S
 from hkcore.config import Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
@@ -14,7 +14,7 @@ from hkcore.store import Store
 from hkcore.toolspec import ArgError, load_tools
 
 NOW = 1793520000.0
-HOSTS = load_hosts(HK / "hosts.toml")
+HOSTS = load_hosts(HOSTS_TOML)
 RUN = "#!/bin/sh\necho never run in these tests\n"
 PAGE = "https://page/"
 NO_ROUTE = "unreachable: ssh: connect to host router port 22: No route to host"
@@ -218,7 +218,7 @@ def test_fail_pushes_only_after_two_runs(engine):
     feed(engine, "host", "vps", [FRPS])
     assert calls(engine) == []
     feed(engine, "host", "vps", [FRPS])
-    assert calls(engine) == []    # its case waits up to WAIT_S for llm's why
+    assert calls(engine) == []    # its case waits up to WAIT_S for the model's why
     wait(engine, WAIT_S - 1)
     assert calls(engine) == []
     wait(engine, 1)
@@ -847,7 +847,7 @@ def test_old_sender_push_true_counts_as_always_notify(engine):
     flags = {r["event_id"]: r["always_notify"] for r in engine.store.cases()}
     assert flags == {a: 1, b: 0, c: 1, d: 0}    # always_notify wins over push; neither means always (phase 1)
     engine.cases.tick(NOW + WAIT_S)
-    assert [x[1] for x in calls(engine)] == ["vps: coturn crashed", "vps: no flag"]    # llm off: the rest to the digest
+    assert [x[1] for x in calls(engine)] == ["vps: coturn crashed", "vps: no flag"]    # triage off: the rest to the digest
     texts = {f["text"] for f in findings(engine)}
     assert texts == {"coturn crashed (pushed)", "loop test (no verdict)", "no flag (pushed)", "both (no verdict)"}
 
@@ -881,11 +881,11 @@ def test_a_capture_push_that_cannot_be_queued_is_retried(engine, capsys):
 
 
 def test_event_title_loses_a_leading_host_name(engine):    # M3: the core adds "<host>: " itself
-    for title in ("vps: coturn crashed", "VPS:coturn crashed", "vps-vps: coturn crashed"):
-        engine.on_event("vps-firewatcher", {"host": "vps-vps" if "vps" in title else "vps", "title": title}, NOW)
+    for title in ("vps: coturn crashed", "VPS:coturn crashed", "edge-box: coturn crashed"):
+        engine.on_event("vps-firewatcher", {"host": "edge-box" if "edge" in title else "vps", "title": title}, NOW)
     engine.cases.tick(NOW + WAIT_S)
     assert [c[1] for c in calls(engine)][:2] == ["vps: coturn crashed", "vps: coturn crashed"]
-    assert calls(engine)[2][1] == "vps-vps: coturn crashed"    # an unknown host is kept as given, and stripped too
+    assert calls(engine)[2][1] == "edge-box: coturn crashed"    # an unknown host is kept as given, and stripped too
     texts = sorted(f["text"] for f in findings(engine))
     assert texts == ["coturn crashed (pushed)"] * 3
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "vps:", "push": False}, NOW)
@@ -1417,7 +1417,7 @@ def test_a_filesystem_mounted_after_the_baseline_is_scanned_and_its_setuid_file_
     def scan(devs, mounts, files):
         starts, added = setuid.start_points(lambda path: [p[1:] for p in devs if p != "/"] if path == "/" else [],
                                             lambda path: SimpleNamespace(st_dev=devs[path], st_mode=0o040755),
-                                            mounts=mounts, globs=["/srv/pool*"])
+                                            mounts=mounts, globs=["/media/pool*"])
         record = "".join("4755\troot\troot\t10\t%.1f\t%s\0" % (NOW, f) for f in files)
         out = io.StringIO()
         assert setuid.main([], run=lambda argv, timeout=10, errors="replace": (0, record, ""), out=out,
@@ -1747,9 +1747,9 @@ def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(e
     look = _own_case(engine, "look", "nginx restarts every hour")
     sec = _own_case(engine, "security", "a security problem in the daily look: x", security=1)
     note = _own_case(engine, "note", "confirm the restic prune", source="inbox", needs_claude=1)
-    _own_case(engine, "review", "Security review: gpu1", triage="queued")    # still with llm
+    _own_case(engine, "review", "Security review: gpu1", triage="queued")    # still with the model
     _own_case(engine, "note", "check later", source="inbox", triage="waiting")    # waits for its date
-    _own_case(engine, "capture", "coturn crashed", source="event")    # llm's: not the user's
+    _own_case(engine, "capture", "coturn crashed", source="event")    # the model's: not the user's
     s = engine.status(engine.clock.t)
     flagged = sorted(c["id"] for c in s["open_cases"] if c["needs_you"])
     assert flagged == sorted([review, look, sec, note])
@@ -1798,7 +1798,7 @@ def test_a_capture_kept_quiet_is_quiet_in_status(engine):
 
 def test_quiet_finding_text_carries_the_suffix_from_the_source(engine):
     from hkcore.triage import Verdict
-    engine.cases.triage_name = "llm"
+    engine.cases.triage_name = "owl"
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "x", "push": False}, engine.clock.t)
     [event] = engine.store.cases(limit=10)
     engine.cases.verdict(event["id"], Verdict(["a loop test"], push=False), None, engine.clock.t)
@@ -1808,15 +1808,15 @@ def test_quiet_finding_text_carries_the_suffix_from_the_source(engine):
     engine.cases.verdict(hog["id"], Verdict(["a render"], push=False), None, engine.clock.t)
     stored = {f["ident"]: f["text"] for f in engine.store.open_findings()}
     shown = {f["key"]: f["text"] for f in findings(engine)}
-    assert stored["event:1"] == "x" and shown["event:1"] == "x (kept quiet by llm)"
+    assert stored["event:1"] == "x" and shown["event:1"] == "x (kept quiet by owl)"
     key = next(k for k in shown if k.startswith("hog:"))
-    assert shown[key] == stored[key] + " (kept quiet by llm)" and "kept quiet" not in stored[key]
+    assert shown[key] == stored[key] + " (kept quiet by owl)" and "kept quiet" not in stored[key]
 
 
 def test_status_carries_the_triage_name(engine):
     assert engine.status(NOW)["triage_name"] == "the model"
-    engine.cases.triage_name = "llm"
-    assert engine.status(NOW)["triage_name"] == "llm"
+    engine.cases.triage_name = "owl"
+    assert engine.status(NOW)["triage_name"] == "owl"
 
 
 def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):    # Task 14 fix round 2
@@ -2088,4 +2088,4 @@ def test_carry_who_reads_interpreter_scripts_from_the_old_texts():
                      "node listens on * port 1/tcp, not on the expected list (node --require x /srv/server.js)")
     assert carry_who("listen:tcp/1:python3", "python3 listens on * port 1/tcp, not on the expected list")    # no cmd
     assert carry_who("listen:tcp/61209:glances", "glances listens on 0.0.0.0 port 61209/tcp, not on the expected "
-                     "list (/home/ops/.local/share/uv/tools/glances/bin/python /home/ops/.local/bin/glances -s)")
+                     "list (/opt/uv/tools/glances/bin/python /usr/local/bin/glances -s)")

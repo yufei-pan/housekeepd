@@ -16,7 +16,7 @@ from unittest.mock import ANY
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, FakeRun, UnixHTTPConnection, unix_request
+from hk_testlib import HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, unix_request
 from hkcore import web
 from hkcore.config import Config, load_hosts
 from hkcore.engine import Engine
@@ -177,7 +177,7 @@ def real_srv():
     """A real Engine (with a Store and no tools) behind make_servers."""
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     store = Store(base / "h.sqlite")
-    engine = Engine(store, Config(timezone="UTC"), load_hosts(HK / "hosts.toml"), {})
+    engine = Engine(store, Config(timezone="UTC"), load_hosts(HOSTS_TOML), {})
     try:
         ns, stop = serve(engine, base)
         ns.store = store
@@ -1041,7 +1041,7 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
     store = Store(srv.base / "cases.sqlite")
     try:
         srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
-                                    load_hosts(HK / "hosts.toml"))
+                                    load_hosts(HOSTS_TOML))
         cli = {**user(srv), **JSON}
         today = datetime.datetime.now(srv.config.zone).date()
         status, body = post(srv, "/api/tell", {"text": "check the prune", "after": "2026-11-09", "from": "nightly-backup",
@@ -1069,11 +1069,11 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
                          ({"text": "x", "from": 5}, "from")):
             status, body = post(srv, "/api/tell", bad, headers=cli, code=False)
             assert status == 400 and why in body["error"], bad
-        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))    # no triage key: triage off
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HOSTS_TOML))    # no triage key: triage off
         answer = post(srv, "/api/tell", {"text": "off", "urgent": True}, headers=cli, code=False)[1]
         assert answer["triage"] == answer["gufo"] == "off"    # test_tell_json_with_triage_off_has_triage_and_its_gufo_alias
         srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
-                                    load_hosts(HK / "hosts.toml"))
+                                    load_hosts(HOSTS_TOML))
         # a page caller sends the run code (Task 11's rule); without it nothing is told
         before = len(store.cases(limit=100))
         refused = (403, {"error": "this run changes something and needs the page's run code: reload the page"})

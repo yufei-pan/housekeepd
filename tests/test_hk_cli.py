@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, FakeRun
+from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun
 from hkcore import cli, web
 from hkcore.config import Config
 from hkcore.toolspec import ArgError
@@ -556,8 +556,8 @@ def book(srv):
     store = Store(srv.base / "cases.sqlite")
     try:
         config = dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1",
-                                     triage_name="llm")    # triage on; the off case builds its own
-        srv.engine.cases = CaseBook(store, config, load_hosts(HK / "hosts.toml"))
+                                     triage_name="owl")    # triage on; the off case builds its own
+        srv.engine.cases = CaseBook(store, config, load_hosts(HOSTS_TOML))
         yield store
     finally:
         store.close()
@@ -596,7 +596,7 @@ def test_hk_tell_says_what_happens_with_triage_off(srv):    # final review
     store = Store(srv.base / "cases.sqlite")
     try:
         assert not srv.config.triage_on
-        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HK / "hosts.toml"))
+        srv.engine.cases = CaseBook(store, srv.config, load_hosts(HOSTS_TOML))
         for flag in ("--urgent", "--security"):
             code, out, _ = run_hk(["tell", flag, "smbd", "is", "down"], srv)
             assert code == 0 and re.fullmatch(r"case \d+: pushes in 3 min without a why \(triage off\)\n", out), out
@@ -684,7 +684,7 @@ def test_hk_case_folds_tool_output(srv, book):
     assert code == 0 and err == ""
     assert out.splitlines()[0].startswith("case %d · hub · rule · open · opened " % cid)
     assert "restic backup failed" in out.splitlines()[1]
-    for text in ("fail Backups: restic backup failed", "Why (llm):", "  restic could not lock the repo:",
+    for text in ("fail Backups: restic backup failed", "Why (owl):", "  restic could not lock the repo:",
                  "  a stale lock from the 03:00 run", "  - unlock it", "Fix: Run: unit-restart restic",
                  "journal unit=restic.service", "▸ 3 lines of output folded (--detail shows them)"):
         assert text in out, text
@@ -759,7 +759,7 @@ def test_help_texts_name_no_model(srv):    # static help is printed without the 
 
 def test_hk_case_labels_the_why_with_the_triage_name(srv, book):
     cid = _rule_case(book)
-    assert "\nWhy (llm):\n" in run_hk(["case", str(cid)], srv)[1]
+    assert "\nWhy (owl):\n" in run_hk(["case", str(cid)], srv)[1]
     srv.engine.cases.triage_name = "the model"
     assert "\nWhy (the model):\n" in run_hk(["case", str(cid)], srv)[1]
 
@@ -768,10 +768,10 @@ def test_hk_cases_falls_back_to_the_quiet_text(srv, book):
     cid = _rule_case(book, kind="hog", verdict=None, decided="quiet", closed=time.time() - 5,
                      close_reason="kept quiet by {model}")
     book.add_line(cid, time.time() - 5, "closed", "kept quiet by {model}")
-    assert "%d closed hub hog 12m ago restic backup failed — kept quiet by llm" % cid in \
+    assert "%d closed hub hog 12m ago restic backup failed — kept quiet by owl" % cid in \
         run_hk(["cases"], srv)[1].splitlines()
     out = run_hk(["case", str(cid)], srv)[1]
-    assert ": kept quiet by llm\n" in out and "closed: kept quiet by llm\n" in out and "{model}" not in out
+    assert ": kept quiet by owl\n" in out and "closed: kept quiet by owl\n" in out and "{model}" not in out
 
 
 def test_hk_case_taps(srv, book):

@@ -36,7 +36,7 @@ def test_samples_roundtrip_with_host_column(store):
     store.add_samples("host", "router", {"cpu_pct": 5}, 1000)
     store.add_samples("host", "vps", {"cpu_pct": 9}, 1000)
     assert store.history("host.cpu_pct", "router", 0, 2000) == [(1000, 5, 5, 5)]
-    assert store.metric_hosts("host.cpu_pct") == ["vps", "router"]
+    assert store.metric_hosts("host.cpu_pct") == ["router", "vps"]
 
 
 def test_sample_ts_is_rounded_and_a_repeat_replaces(store):
@@ -463,11 +463,11 @@ def test_timeline_lines_oldest_first(store):
 
 def test_host_notes(store):
     assert store.host_note("hub") == "" and store.all_host_notes() == {}
-    store.set_host_note("hub", "pool sleeps at night", NOW)
+    store.set_host_note("hub", "the pool sleeps at night", NOW)
     store.set_host_note("vps", "busy sshd", NOW)
-    store.set_host_note("hub", "pool sleeps", NOW + 1)
-    assert store.host_note("hub") == "pool sleeps"
-    assert store.all_host_notes() == {"hub": "pool sleeps", "vps": "busy sshd"}
+    store.set_host_note("hub", "the pool sleeps", NOW + 1)
+    assert store.host_note("hub") == "the pool sleeps"
+    assert store.all_host_notes() == {"hub": "the pool sleeps", "vps": "busy sshd"}
 
 
 def test_use_fix_code_once_and_never_after_expiry(store):
@@ -645,7 +645,7 @@ OLD = [
          triage="done"),
     line(3, "closed", "settled by gufo"),
     line(3, "needs Claude Code", "gufo could not settle it: it waits for Claude Code"),
-    case(4, source="look", kind="look", title="Daily look: vps", close_reason="llm off", triage="off"),
+    case(4, source="look", kind="look", title="Daily look: vps", close_reason="gufo off", triage="off"),
     line(4, "closed", "gufo off"),
     line(4, "triage", "gufo answers again: triage requeued"),
     line(4, "no verdict", "gufo off: no gufo_key"),

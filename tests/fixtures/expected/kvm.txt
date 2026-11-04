@@ -1,0 +1,12 @@
+# kvm: listeners beyond loopback and the tailnet that are expected here (the test fleet's list).
+# proto port process; port * = any port, process - = any, kernel = a socket with no process.
+# An entry marked 'seeded <date>, not reviewed' was taken from what was listening and is not checked yet.
+tcp 22    sshd            # seeded 2026-11-01, not reviewed
+tcp 80    nginx           # console; seeded 2026-11-01, not reviewed
+tcp 443   nginx           # console; seeded 2026-11-01, not reviewed
+tcp 10208  systemd-resolve # seeded 2026-11-01, not reviewed
+udp 41641 tailscaled      # seeded 2026-11-01, not reviewed
+udp *     tailscaled      # random-port probes; seeded 2026-11-01, not reviewed
+udp 10195  systemd-resolve # seeded 2026-11-01, not reviewed
+udp 10208  systemd-resolve # seeded 2026-11-01, not reviewed
+udp 546   systemd-network # seeded 2026-11-01, not reviewed

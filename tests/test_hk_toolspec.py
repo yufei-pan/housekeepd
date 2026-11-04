@@ -232,7 +232,7 @@ def test_present_dirs_pins_the_folders_that_exist(tmp_path):
 
 def test_tool_without_host_runs_on_the_local_host(tmp_path):
     make_tool(tmp_path, "t", 'title = "T"\n', RUN)
-    assert load_tools(tmp_path, HOSTS + ["hub"], local="hub")["t"].hosts == ["hub"]
+    assert load_tools(tmp_path, HOSTS + ["base"], local="base")["t"].hosts == ["base"]
 
 
 def test_tool_without_host_and_no_local_host_is_broken(tmp_path):

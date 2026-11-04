@@ -41,7 +41,7 @@ def test_alive(fake_llm):
     assert not LLM(fake_llm.url, KEY, timeout=5).alive()
 
 
-def test_hung_llm_times_out_per_request(fake_llm):
+def test_hung_model_times_out_per_request(fake_llm):
     fake_llm.replies = [("hang", 5)]
     g = LLM(fake_llm.url, KEY, "m", timeout=0.5)
     started = time.monotonic()

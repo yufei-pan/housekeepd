@@ -63,7 +63,7 @@ def test_guests_from_pve_fixture(tmp_path):
     text, parsed = go(tmp_path)
     assert text.split("\n\n")[0].splitlines() == [
         "| VMID | Name | Kind | CPU | Memory | Uptime |", "|---|---|---|---|---|---|",
-        "| 100 | vm1 | VM | 0% | 12.0G/12.0G | 1d0h |",
+        "| 110 | vm1 | VM | 0% | 12.0G/12.0G | 1d0h |",
         "| 200 | web | CT | 0% | 300M/1.0G | n/a |"]
     assert "stopped: 120 desk1, 130 desk2, 201 old" in text
     assert [(f.level, f.key) for f in parsed.findings] == [("note", "stopped:201")]    # only a stopped onboot guest
@@ -82,7 +82,7 @@ def test_a_recycled_pid_is_not_a_running_guest(tmp_path):
     qemu(tmp_path, "110", "vm1", pid=4242)
     write(tmp_path / "proc/4242/cmdline", "/usr/bin/kvm\0-id\0999\0")    # another guest took the pid
     text, parsed = go(tmp_path)
-    assert "stopped: 100 vm1" in text and "| 110 |" not in text
+    assert "stopped: 110 vm1" in text and "| 110 |" not in text
 
 
 def test_cpu_percent_over_the_sampling_window(tmp_path):
@@ -124,7 +124,7 @@ def test_guests_on_python_39(tmp_path):
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "root": str(tmp_path), "now": NOW}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="hub"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "| 100 | vm1 | VM |" in r.stdout and "note [stopped:120]" in r.stdout
+    assert "| 110 | vm1 | VM |" in r.stdout and "note [stopped:120]" in r.stdout
 
 
 def test_uptime_under_a_minute_is_seconds():

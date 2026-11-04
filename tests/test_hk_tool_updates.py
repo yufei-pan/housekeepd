@@ -12,10 +12,10 @@ from hk_testlib import HK, load_run, py39
 from hkcore.blocks import strip_spans
 
 mod = load_run("updates")
-FIX = HK / "tests" / "fixtures" / "journals"
+FIX = HK / "tests" / "fixtures" / "journal"
 Row = mod.Row
 
-# gpu1's real last update run (journalctl _SYSTEMD_INVOCATION_ID=...), then `=== SHOW` and the unit's systemctl show values
+# gpu1's last update run, made up in the shape of a real one (journalctl _SYSTEMD_INVOCATION_ID=...), then `=== SHOW` and the unit's systemctl show values
 GPU1_JOURNAL, GPU1_SHOW = (FIX / "gpu1.invocation.txt").read_text().split("=== SHOW\n")
 VPS_JOURNAL, VPS_SHOW = (FIX / "vps.update.txt").read_text().split("=== SHOW\n")
 GPU1_WHEN = "Sun 2026-11-01 04:01:34 PST"
@@ -31,11 +31,11 @@ def tuples(findings):
 
 # -- the failed step -----------------------------------------------------------------------------------
 
-def test_gpu1_agent-runner_failure_is_a_warn():
+def test_gpu1_agent_cli_failure_is_a_warn():
     assert "Result=exit-code" in GPU1_SHOW and GPU1_WHEN in GPU1_SHOW
     f = mod.judge_updates([row(result="exit-code")], {"update.service": GPU1_JOURNAL})
     assert tuples(f) == [("warn", "update:update.service",
-                          "daily update failed at agent-runner (ops) (update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)")]
+                          "daily update failed at agent-cli (ops) (update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)")]
 
 
 def test_web1_and_vps_item_lines():
@@ -191,7 +191,7 @@ class Systemd:
         return 127, "", "not found"
 
 
-GPU1_UNITS = {"update.service": {"Result": "exit-code", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": "78e637ec5fb6486e9faa50d8ef56360b",
+GPU1_UNITS = {"update.service": {"Result": "exit-code", "ExecMainExitTimestamp": GPU1_WHEN, "InvocationID": "0123456789abcdef0123456789abcdef",
                                  "LoadState": "loaded"}}
 GPU1_NOW = time.mktime((2026, 11, 1, 9, 0, 0, 0, 0, -1))
 
@@ -212,14 +212,14 @@ def blocks(text):
 
 def test_whole_run_gpu1_reads_the_last_invocation_only(monkeypatch):
     monkeypatch.setenv("HK_HOST", "gpu1")
-    sd = Systemd(GPU1_UNITS, {"78e637ec5fb6486e9faa50d8ef56360b": GPU1_JOURNAL})
+    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL})
     rc, text = go([], sd)
     assert rc == 0
     assert strip_spans(text).startswith("update failed · Sun 04:01 PST\n")
-    assert blocks(text)["status"] == ["warn [update:update.service] daily update failed at agent-runner (ops) "
+    assert blocks(text)["status"] == ["warn [update:update.service] daily update failed at agent-cli (ops) "
                                       "(update.service ended 'exit-code', Sun 2026-11-01 04:01 PST)"]
     journal_calls = [c for c in sd.calls if c[0] == "journalctl"]
-    assert journal_calls == [["journalctl", "_SYSTEMD_INVOCATION_ID=78e637ec5fb6486e9faa50d8ef56360b", "-n", "2000", "-o", "cat", "--no-pager"]]
+    assert journal_calls == [["journalctl", "_SYSTEMD_INVOCATION_ID=0123456789abcdef0123456789abcdef", "-n", "2000", "-o", "cat", "--no-pager"]]
 
 
 def test_empty_invocation_id_falls_back_to_the_last_400_lines(monkeypatch):
@@ -227,14 +227,14 @@ def test_empty_invocation_id_falls_back_to_the_last_400_lines(monkeypatch):
     units = {"update.service": dict(GPU1_UNITS["update.service"], InvocationID="")}
     sd = Systemd(units, {"update.service": GPU1_JOURNAL})
     rc, text = go([], sd)
-    assert "at agent-runner (ops)" in text
+    assert "at agent-cli (ops)" in text
     assert ["journalctl", "-u", "update.service", "-n", "400", "-o", "cat", "--no-pager"] in sd.calls
 
 
 def test_detail_shows_the_last_40_journal_lines_in_a_log_block(monkeypatch):
     monkeypatch.setenv("HK_HOST", "gpu1")
     journal = GPU1_JOURNAL + "```evil\nfail [x] y\n"
-    sd = Systemd(GPU1_UNITS, {"78e637ec5fb6486e9faa50d8ef56360b": journal})
+    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": journal})
     rc, text = go(["--detail"], sd)
     from hkcore import blocks as hkblocks
     parsed = hkblocks.parse(text)
@@ -339,7 +339,7 @@ def test_whole_tool_on_python_39(tmp_path):
     ''') % {"lib": str(HK / "tools" / "_lib"), "tests": str(HK / "tests"), "journal": str(journal), "when": GPU1_WHEN}
     r = subprocess.run([py, "-c", shim], capture_output=True, text=True, env=dict(os.environ, HK_HOST="gpu1"), timeout=60)
     assert r.returncode == 0, r.stderr
-    assert "warn [update:update.service] daily update failed at agent-runner (ops)" in r.stdout
+    assert "warn [update:update.service] daily update failed at agent-cli (ops)" in r.stdout
     assert "note [reboot] reboot pending (kernel 7.2.11-arch1-1 -> 7.2.12-arch1-1)" in r.stdout
     assert "```log" in r.stdout
 

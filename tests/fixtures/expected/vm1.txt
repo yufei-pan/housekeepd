@@ -1,0 +1,24 @@
+# vm1: listeners beyond loopback and the tailnet that are expected here (the test fleet's list).
+# proto port process; port * = any port, process - = any, kernel = a socket with no process.
+# An entry marked 'seeded <date>, not reviewed' was taken from what was listening and is not checked yet.
+tcp 22    sshd            # seeded 2026-11-01, not reviewed
+tcp 111   rpcbind         # seeded 2026-11-01, not reviewed
+tcp 10078  kernel          # nfsd; seeded 2026-11-01, not reviewed
+tcp 10871 rpc.mountd      # seeded 2026-11-01, not reviewed
+tcp *     rpc.statd       # seeded 2026-11-01, not reviewed
+tcp *     kernel          # lockd, random port; seeded 2026-11-01, not reviewed
+tcp 10208  systemd-resolve # LLMNR; seeded 2026-11-01, not reviewed
+tcp 10377  python3         # renderer; seeded 2026-11-01, not reviewed
+tcp 8888  studio          # studio; seeded 2026-11-01, not reviewed
+tcp 11118 desktop        # seeded 2026-11-01, not reviewed
+tcp 11131 desktop        # seeded 2026-11-01, not reviewed
+tcp 11144 desktop        # seeded 2026-11-01, not reviewed
+tcp 11157 desktop        # seeded 2026-11-01, not reviewed
+udp 111   rpcbind         # seeded 2026-11-01, not reviewed
+udp *     rpcbind         # random port; seeded 2026-11-01, not reviewed
+udp 10871 rpc.mountd      # seeded 2026-11-01, not reviewed
+udp *     rpc.statd       # seeded 2026-11-01, not reviewed
+udp *     kernel          # lockd/nfs; seeded 2026-11-01, not reviewed
+udp 10195  avahi-daemon    # seeded 2026-11-01, not reviewed
+udp 10195  systemd-resolve # seeded 2026-11-01, not reviewed
+udp 10208  systemd-resolve # seeded 2026-11-01, not reviewed

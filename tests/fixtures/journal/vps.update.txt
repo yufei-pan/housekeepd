@@ -1,0 +1,83 @@
+Starting Daily Update Service...
+== disk: starting
+5120 MiB free on /
+== disk: ok
+== uv: starting
+info: Checking for updates...
+success: You're already on version v0.13.6 of uv (the latest version).
+All versions already on latest supported patch release
+Nothing to upgrade
+== uv: ok
+== certbot: starting
+certbot 3.1.0
+== certbot: ok
+== pihole: starting
+  [i] Checking for updates...
+  [i] Pi-hole Core:	up to date
+  [i] Web Interface:	up to date
+  [i] FTL:		up to date
+  [✓] Everything is up to date!
+Core version is v6.5 (Latest: v6.5)
+== pihole: ok
+== all ok
+update.service: Deactivated successfully.
+Finished Daily Update Service.
+update.service: Consumed 7.104s CPU time.
+Starting Daily Update Service...
+== disk: starting
+5118 MiB free on /
+== disk: ok
+== uv: starting
+info: Checking for updates...
+success: You're already on version v0.13.6 of uv (the latest version).
+All versions already on latest supported patch release
+Updated certbot v3.1.0 -> v3.2.0
+ - certbot==3.1.0
+ + certbot==3.2.0
+Installed 1 executable: certbot
+== uv: ok
+== certbot: starting
+certbot 3.2.0
+== certbot: ok
+== pihole: starting
+  [i] Checking for updates...
+  [i] Pi-hole Core:	up to date
+  [i] Web Interface:	up to date
+  [i] FTL:		up to date
+  [✓] Everything is up to date!
+Core version is v6.5 (Latest: v6.5)
+== pihole: ok
+== all ok
+update.service: Deactivated successfully.
+Finished Daily Update Service.
+update.service: Consumed 8.250s CPU time.
+Starting Daily Update Service...
+== disk: starting
+5112 MiB free on /
+== disk: ok
+== uv: starting
+info: Checking for updates...
+success: You're already on version v0.13.6 of uv (the latest version).
+All versions already on latest supported patch release
+Nothing to upgrade
+== uv: ok
+== certbot: starting
+certbot 3.2.0
+== certbot: ok
+== pihole: starting
+  [i] Checking for updates...
+  [i] Pi-hole Core:	up to date
+  [i] Web Interface:	up to date
+  [i] FTL:		up to date
+  [✓] Everything is up to date!
+Core version is v6.5 (Latest: v6.5)
+== pihole: ok
+== all ok
+update.service: Deactivated successfully.
+Finished Daily Update Service.
+update.service: Consumed 9.031s CPU time.
+=== SHOW
+Result=success
+ExecMainExitTimestamp=Sun 2026-11-01 04:00:12 PST
+ActiveState=inactive
+SubState=dead

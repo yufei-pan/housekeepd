@@ -1,0 +1,7 @@
+# gpu1: listeners beyond loopback and the tailnet that are expected here (the test fleet's list).
+# proto port process; port * = any port, process - = any, kernel = a socket with no process.
+# An entry marked 'seeded <date>, not reviewed' was taken from what was listening and is not checked yet.
+tcp 22    sshd            # seeded 2026-11-01, not reviewed
+tcp 8888  .llm-wrapped    # model server; seeded 2026-11-01, not reviewed
+udp 41641 tailscaled      # seeded 2026-11-01, not reviewed
+udp *     tailscaled      # random-port probes; seeded 2026-11-01, not reviewed

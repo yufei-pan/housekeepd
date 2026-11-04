@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, make_fake_ssh, make_tool
+from hk_testlib import HK, HOSTS_TOML, make_fake_ssh, make_tool
 from hkcore.config import Host, load_hosts
 from hkcore import runner
 from hkcore.runner import OUTPUT_CAP, bundle, run_tool, ssh_argv, wrapper_argv
@@ -468,7 +468,7 @@ def test_wrapper_argv_shape():
 
 
 def test_kvm_ssh_argv():
-    kvm = {h.name: h for h in load_hosts(HK / "hosts.toml")}["kvm"]
+    kvm = {h.name: h for h in load_hosts(HOSTS_TOML)}["kvm"]
     assert ssh_argv(kvm, "root", ["true"]) == [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "HostKeyAlias=kvm",
         "-o", "StrictHostKeyChecking=yes", "-l", "root", "100.64.0.7", "true"]

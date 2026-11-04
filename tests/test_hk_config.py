@@ -3,13 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from hk_testlib import HK
+from hk_testlib import HOSTS_TOML
 import hkcore.config as config_mod
 from hkcore.config import find_host, load_config, load_hosts
 
 
 def test_hosts_file_in_repo_has_the_seven_hosts_in_order():
-    hosts = load_hosts(HK / "hosts.toml")
+    hosts = load_hosts(HOSTS_TOML)
     assert [h.name for h in hosts] == ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
     by = {h.name: h for h in hosts}
     assert by["hub"].local and not by["router"].local
@@ -20,7 +20,7 @@ def test_hosts_file_in_repo_has_the_seven_hosts_in_order():
 
 
 def test_find_host_strips_user_and_matches_alias():
-    hosts = load_hosts(HK / "hosts.toml")
+    hosts = load_hosts(HOSTS_TOML)
     assert find_host(hosts, "ops@192.0.2.74").name == "vm1" and find_host(hosts, "OPS@GPU1").name == "gpu1"
     assert find_host(hosts, "100.64.0.7").name == "kvm"
     assert find_host(hosts, "nowhere") is None and find_host(hosts, "") is None
@@ -268,10 +268,10 @@ def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypa
 def test_triage_keys_strip(tmp_path):    # T7
     f = tmp_path / "hk.toml"
     f.write_text('triage_url = " http://h:1/v1 "\ntriage_key = "k-123456\\n"\ntriage_model = "m"\n'
-                 'triage_name = " llm "\n')
+                 'triage_name = " owl "\n')
     c = load_config(f)
     assert (c.triage_url, c.triage_key, c.triage_model) == ("http://h:1/v1", "k-123456", "m")    # a newline is fatal
-    assert c.triage_name == "llm" and c.triage_on
+    assert c.triage_name == "owl" and c.triage_on
 
 
 def test_gufo_aliases_turn_triage_on(tmp_path):

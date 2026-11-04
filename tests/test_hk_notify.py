@@ -554,8 +554,8 @@ def test_title_and_body_go_through_the_scrub(ntfy, store, monkeypatch):    # P29
 
 def test_summary_lists_every_security_title_first(ntfy, store):
     n = make(store, ntfy, clock=lambda: T)
-    sec = ["hub: new listener %02d " % i + "s" * 128 for i in range(20)]
-    plain = ["vps: plain thing %02d " % i + "p" * 131 for i in range(10)]
+    sec = ["hub: new listener %02d " % i + "s" * 129 for i in range(20)]
+    plain = ["vps: plain thing %02d " % i + "p" * 130 for i in range(10)]
     assert all(len(t) == 150 for t in sec + plain)
     for i in range(10):    # interleaved, so the first WINDOW_MAX out on their own are a mix
         n.queue("security", sec[2 * i], "b", 4, click=PAGE + "#case/%d" % i, security=True,
@@ -729,21 +729,21 @@ def test_digest_trims_cleared_then_look_then_inbox_then_findings(ntfy):
 
 
 def test_digest_counts_quiet_captures_and_hogs_with_link(ntfy, store):
-    LLM = dict(GOOD, triage_name="llm")    # the name as written, never capitalised
-    for quiet, want in (({"capture": 4, "hog": 1}, "llm kept 4 captures and 1 hog alert quiet: https://page/#cases"),
-                        ({"capture": 1, "hog": 0}, "llm kept 1 capture quiet: https://page/#cases"),
-                        ({"capture": 0, "hog": 3}, "llm kept 3 hog alerts quiet: https://page/#cases")):
-        assert want in digest_text(LLM, {}, 0, PAGE, extras=dict(EXTRAS, quiet=quiet))[1].splitlines()
-    assert "llm kept" not in digest_text(LLM, {}, 0, PAGE, extras=EXTRAS)[1]
+    OWL = dict(GOOD, triage_name="owl")    # the name as written, never capitalised
+    for quiet, want in (({"capture": 4, "hog": 1}, "owl kept 4 captures and 1 hog alert quiet: https://page/#cases"),
+                        ({"capture": 1, "hog": 0}, "owl kept 1 capture quiet: https://page/#cases"),
+                        ({"capture": 0, "hog": 3}, "owl kept 3 hog alerts quiet: https://page/#cases")):
+        assert want in digest_text(OWL, {}, 0, PAGE, extras=dict(EXTRAS, quiet=quiet))[1].splitlines()
+    assert "owl kept" not in digest_text(OWL, {}, 0, PAGE, extras=EXTRAS)[1]
     n = make(store, ntfy)
-    assert n.maybe_digest(T, LLM, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
-    assert "llm kept 2 captures quiet: https://page/#cases" in ntfy.posts[-1][2]
+    assert n.maybe_digest(T, OWL, dict(EXTRAS, quiet={"capture": 2, "hog": 0})) is True
+    assert "owl kept 2 captures quiet: https://page/#cases" in ntfy.posts[-1][2]
 
 
 def test_digest_quiet_line_uses_the_triage_name():
     assert quiet_line({"capture": 2}, PAGE, "the model") == "the model kept 2 captures quiet: https://page/#cases"
-    assert quiet_line({"hog": 1}, "", "llm") == "llm kept 1 hog alert quiet"
-    assert quiet_line({}, PAGE, "llm") is None
+    assert quiet_line({"hog": 1}, "", "owl") == "owl kept 1 hog alert quiet"
+    assert quiet_line({}, PAGE, "owl") is None
     assert "the model kept 2 captures quiet" in digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, quiet={"capture": 2}))[1]
 
 

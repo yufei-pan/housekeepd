@@ -57,20 +57,20 @@ def go(api, argv=()):
 
 def test_disk_trend_fail_under_3h_warn_under_24h_quiet_otherwise():
     api = Api({"host.disk_pct.root": series(80, 2.0),             # 92% now, +2/h: 4 h left -> warn
-               "host.disk_pct.mnt_fast": series(85, 2.0),       # 97%, 1.5 h -> fail
-               "host.disk_pct.mnt_bulk": series(70, 0.5),        # 73%: under 80, quiet
+               "host.disk_pct.srv_fast": series(85, 2.0),       # 97%, 1.5 h -> fail
+               "host.disk_pct.srv_bulk": series(70, 0.5),        # 73%: under 80, quiet
                "host.disk_pct.mnt_big": series(85, 0.2),          # 86.2%, 69 h: quiet
                "host.disk_pct.mnt_fall": series(95, -1.0)})       # shrinking: quiet
     rc, text, p = go(api, ["--detail"])
     assert rc == 0, text
     by_key = {f.key: f for f in p.findings}
-    assert set(by_key) == {"disk-fast:root", "disk-fast:mnt_fast"}
-    root, opt = by_key["disk-fast:root"], by_key["disk-fast:mnt_fast"]
+    assert set(by_key) == {"disk-fast:root", "disk-fast:srv_fast"}
+    root, opt = by_key["disk-fast:root"], by_key["disk-fast:srv_fast"]
     assert (root.level, root.kind) == ("warn", "detector")
     assert root.text == "/ fills in about 4.0 h (92% now, +2.0 points/h over 6 h)"
     assert (opt.level, opt.kind) == ("fail", "")
-    assert opt.text.startswith("mnt_fast fills in about 1.5 h (97% now, +2.0 points/h")
-    assert "```status detector" in text and "| mnt_bulk | 73% |" in text
+    assert opt.text.startswith("srv_fast fills in about 1.5 h (97% now, +2.0 points/h")
+    assert "```status detector" in text and "| srv_bulk | 73% |" in text
     assert text.startswith("5 filesystems, 2 filling fast")
     # the 3 h and 24 h edges: 3.0 h is a warn, 24 h is a warn, just over 24 h is quiet
     edge = lambda start, per_h: {f.key: f.level for f in go(Api({"host.disk_pct.root": series(start, per_h)}))[2].findings}

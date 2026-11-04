@@ -1,0 +1,45 @@
+# hub: listeners beyond loopback and the tailnet that are expected here (the test fleet's list).
+# proto port process; port * = any port, process - = any, kernel = a socket with no process.
+# An entry marked 'seeded <date>, not reviewed' was taken from what was listening and is not checked yet.
+tcp 22    sshd            # seeded 2026-11-01, not reviewed
+tcp 10000    master          # mail; seeded 2026-11-01, not reviewed
+tcp 80    frps            # seeded 2026-11-01, not reviewed
+tcp 443   frps            # seeded 2026-11-01, not reviewed
+tcp 10260  frps            # seeded 2026-11-01, not reviewed
+tcp 111   rpcbind         # seeded 2026-11-01, not reviewed
+tcp *     rpc.statd       # seeded 2026-11-01, not reviewed
+tcp 445   smbd            # seeded 2026-11-01, not reviewed
+tcp 10130  spiceproxy      # seeded 2026-11-01, not reviewed
+tcp 10429  pveproxy        # seeded 2026-11-01, not reviewed
+tcp 10416  speedtest # speed test; seeded 2026-11-01, not reviewed
+tcp 10533  llmRouter       # seeded 2026-11-01, not reviewed
+tcp 10169  metrics-log        # seeded 2026-11-01, not reviewed
+tcp 11040 metrics            # seeded 2026-11-01, not reviewed
+tcp 11053 metrics-proxy         # seeded 2026-11-01, not reviewed
+tcp 11066 metrics-proxy         # seeded 2026-11-01, not reviewed
+tcp 10351  paritydd       # seeded 2026-11-01, not reviewed
+tcp 10364  paritydd       # seeded 2026-11-01, not reviewed
+tcp 10481  zellij          # seeded 2026-11-01, not reviewed
+tcp 8317  systemd         # api-proxy.socket on 192.0.2.30 (the internal VM net), for vm1; added 2026-11-01 by hand
+tcp 53    docker-proxy    # pihole; seeded 2026-11-01, not reviewed
+tcp 10455  docker-proxy    # pihole UI; seeded 2026-11-01, not reviewed
+tcp 10520  docker-proxy    # pihole UI; seeded 2026-11-01, not reviewed
+tcp 10065  docker-proxy    # streaming; seeded 2026-11-01, not reviewed
+tcp 8080  docker-proxy    # streaming; seeded 2026-11-01, not reviewed
+tcp 10104  docker-proxy    # desktop; seeded 2026-11-01, not reviewed
+tcp 10117  docker-proxy    # desktop; seeded 2026-11-01, not reviewed
+tcp 10182  docker-proxy    # desktop; seeded 2026-11-01, not reviewed
+tcp 10221  docker-proxy    # desktop; seeded 2026-11-01, not reviewed
+tcp 10234  docker-proxy    # desktop; seeded 2026-11-01, not reviewed
+tcp 10494  docker-proxy    # db ui; seeded 2026-11-01, not reviewed
+tcp 8888  docker-proxy    # vpn; seeded 2026-11-01, not reviewed
+tcp 10702 docker-proxy    # db ui; seeded 2026-11-01, not reviewed
+tcp 10754 docker-proxy    # bot; seeded 2026-11-01, not reviewed
+tcp 10858 docker-proxy    # search; seeded 2026-11-01, not reviewed
+udp 10260  frps            # seeded 2026-11-01, not reviewed
+udp 7001  frps            # seeded 2026-11-01, not reviewed
+udp 111   rpcbind         # seeded 2026-11-01, not reviewed
+udp *     rpc.statd       # seeded 2026-11-01, not reviewed
+udp 41641 tailscaled      # seeded 2026-11-01, not reviewed
+udp *     tailscaled      # random-port probes; seeded 2026-11-01, not reviewed
+udp 53    docker-proxy    # pihole; seeded 2026-11-01, not reviewed

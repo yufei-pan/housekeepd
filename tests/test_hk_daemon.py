@@ -346,8 +346,8 @@ def test_triage_off_names_what_is_missing_in_the_log(daemon):
 def test_triage_line_says_on_with_the_name_or_what_is_missing():
     from hkcore.config import Config
     module = _daemon_module()
-    assert module.triage_line(Config(triage_url="http://m:1/v1", triage_key="k", triage_name="llm")) \
-        == "on at http://m:1/v1 (llm)"
+    assert module.triage_line(Config(triage_url="http://m:1/v1", triage_key="k", triage_name="owl")) \
+        == "on at http://m:1/v1 (owl)"
     assert module.triage_line(Config(triage_url="http://m:1/v1", triage_key="k")) == "on at http://m:1/v1 (the model)"
     assert module.triage_line(Config(triage_key="k")) == "off (no triage_url)"
     assert module.triage_line(Config(triage_url="http://m:1/v1")) == "off (no triage_key)"

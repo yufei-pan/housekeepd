@@ -55,7 +55,7 @@ def make_proc(tmp_path, *procs):
 
 
 GUFO = ("/bin/gufo", "serve", "--host", "0.0.0.0", "--port", "8888", "--sessions", "4", "--api-key", "k-1,k-2", "llm",
-        "--model", "/hub/Testmodel-9B-Uncensored-LLM-Q4Mix.gguf", "--context", "131072")
+        "--model", "/hub/Testmodel-9B-Uncensored-Test-Q4Mix.gguf", "--context", "131072")
 METRICS = """# HELP x
 llamacpp:prompt_tokens_total 80000
 llamacpp:prompt_seconds_total 100
@@ -104,7 +104,7 @@ def test_vm1_card_and_model_lines_from_a_guest_fixture(tmp_path):
     net = Net(props={"total_slots": 4, "default_generation_settings": {"n_ctx": 131072}}, slots=SLOTS, metrics=METRICS)
     text, parsed = run_main(tmp_path, sys_root, proc, net)
     assert "GPU R9600D · 54 °C · gfx 12% · 120 W · VRAM 21.3/32.0 GiB" in text
-    assert "LLM Testmodel-9B-LLM Q4Mix · llm · 1/4 slots busy · ctx 5.1k/131k · 25 t/s · pp 800 t/s · mtp 70%" in text
+    assert "LLM Testmodel-9B-Test Q4Mix · gufo · 1/4 slots busy · ctx 5.1k/131k · 25 t/s · pp 800 t/s · mtp 70%" in text
     assert finding_keys(text) == []
     m = dict(parsed.metrics)
     assert m["gpu_temp_c"] == 54 and m["gpu_power_w"] == 120 and m["gen_tps"] == 25 and m["prompt_tps"] == 800
@@ -121,7 +121,7 @@ def test_gpu1_prefers_gtt_over_the_carved_vram(tmp_path):
     assert "GPU 780M · 48 °C · gfx 12% · 40 W · GTT 54.2/96.0 GiB" in text
     m = dict(parsed.metrics)
     assert "vram_used_pct" not in m and round(m["gtt_used_pct"], 1) == 56.5
-    assert "LLM Testmodel-9B-LLM Q4Mix · llm · 0/4 slots busy · ctx 0/131k" in text    # slots from --sessions, ctx from --context
+    assert "LLM Testmodel-9B-Test Q4Mix · gufo · 0/4 slots busy · ctx 0/131k" in text    # slots from --sessions, ctx from --context
 
 
 def test_detail_view_has_the_sensors_hwstat_showed(tmp_path):

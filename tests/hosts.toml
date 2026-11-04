@@ -1,0 +1,16 @@
+# The test fleet: made-up hosts in the shape of a real hosts.toml, in display order. address defaults to the name.
+[hub]
+local = true
+# Never stat()ed or scanned by any tool: statvfs on the pooled mount wakes every sleeping disk behind it.
+off_limits = ["/srv/pool*", "/srv/parity"]
+[router]
+[vm1]
+may_be_off = true
+aliases = ["192.0.2.74"]
+[gpu1]
+may_be_off = true
+[web1]
+[vps]
+[kvm]
+address = "100.64.0.7"   # "kvm" resolves to another host through the search domain
+ssh_options = ["-o", "HostKeyAlias=kvm", "-o", "StrictHostKeyChecking=yes"]
