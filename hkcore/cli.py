@@ -30,6 +30,7 @@ from urllib.parse import quote, urlencode
 from hkcore import term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, teach_verb
 from hkcore.config import parse_bool
+from hkcore.safelist import SAFE_VERBS
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
@@ -76,9 +77,9 @@ Commands:
   notes       the hosts' notes for the triage model; set or add to one host's (also: note):
                 hk notes [HOST] [--set TEXT | --append TEXT]      (TEXT - reads stdin)
   safe        the safe list: the fixes housekeepd runs by itself, then the open offers (also: safe-list):
-                hk safe [--json]
+                hk safe [list|ls] [--json]
                 hk safe pause|resume|remove ENTRY   (also: unpause; rm, delete)
-                hk safe approve OFFER               (the verb and the id in either order; #12 works)
+                hk safe approve OFFER               (also: accept; the verb and the id in either order; 12 or '#12')
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
                            --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
@@ -723,7 +724,8 @@ host, card, key and fix, when and how it was approved, its last run, and why it 
 open offers (approve one with its id; the page and the push approve them too).
   pause ENTRY      stop running it until resumed          resume ENTRY   run it again (also: unpause)
   remove ENTRY     forget it (also: rm, delete)            approve OFFER  make the offer an entry, or resume its entry
-The action and the id may come in either order; `12`, `#12` and `entry 12` all name 12. --json prints housekeepd's
+The action and the id may come in either order; `12`, `'#12'` (an unquoted #12 is a shell comment) and `entry 12`
+all name 12; `entry` goes with pause, resume and remove, `offer` with approve. --json prints housekeepd's
 answer as it is. Exit: 0 done, 2 no such entry or offer, an offer already used or expired, or a wrong command line,
 3 housekeepd not answering."""
 
@@ -974,22 +976,40 @@ def cmd_notes(client, argv):
     return 0
 
 
-SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
-              "delete": "remove", "approve": "approve"}
-_SAFE_ID = re.compile(r"(?:#|entry[/#:]?|offer[/#:]?)?(\d{1,12})", re.I)
+_SAFE_VERBS = SAFE_VERBS | {"approve": "approve", "accept": "approve"}    # the routes' verbs, and the CLI's approve
+_SAFE_ID = re.compile(r"(entry|offer)?[/#:]?(\d{1,12})", re.I)
+_SHELL_HASH = " (an unquoted #12 is a shell comment: type 12)"
 
 
 def _safe_action(positional):
     """(verb, id) from `pause 12`, `12 UNPAUSE`, `rm #12`, `approve offer 3`: one verb and one id in either order,
-    the words `entry` and `offer` before an id ignored. UsageError otherwise."""
-    words = [w.strip() for w in positional if w.strip().lower() not in ("entry", "offer")]
-    ids = [int(m.group(1)) for w in words if (m := _SAFE_ID.fullmatch(w))]
-    verbs = [SAFE_VERBS[w.lower()] for w in words if w.lower() in SAFE_VERBS]
-    if len(ids) + len(verbs) != len(words):
-        bad = next(w for w in words if not _SAFE_ID.fullmatch(w) and w.lower() not in SAFE_VERBS)
-        raise UsageError("unknown action: %s (pause, resume, remove or approve)" % bad, SAFE_USAGE)
+    each argument split on whitespace; None for `list`/`ls` alone. The noun (`entry`, `offer`), when given, must
+    match the verb: approve takes an offer's id, the others an entry's. UsageError otherwise."""
+    words = [w for arg in positional for w in arg.split()]
+    if len(words) == 1 and words[0].lower() in ("list", "ls"):
+        return None
+    nouns, ids, verbs, bad = set(), [], [], []
+    for w in words:
+        if w.lower() in ("entry", "offer"):
+            nouns.add(w.lower())
+        elif m := _SAFE_ID.fullmatch(w):
+            ids.append(int(m.group(2)))
+            if m.group(1):
+                nouns.add(m.group(1).lower())
+        elif w.lower() in _SAFE_VERBS:
+            verbs.append(_SAFE_VERBS[w.lower()])
+        else:
+            bad.append(w)
+    if bad:
+        raise UsageError("unknown action: %s (pause, resume, remove or approve)" % bad[0], SAFE_USAGE)
     if len(ids) != 1 or len(verbs) != 1:
-        raise UsageError("one action and one id are needed", SAFE_USAGE)
+        raise UsageError("one action and one id are needed" + (_SHELL_HASH if verbs and not ids else ""), SAFE_USAGE)
+    if len(nouns) > 1:
+        raise UsageError("an id names an entry or an offer, not both", SAFE_USAGE)
+    if nouns == {"offer"} and verbs[0] != "approve":
+        raise UsageError("an offer can't be paused or removed; it expires by itself", SAFE_USAGE)
+    if nouns == {"entry"} and verbs[0] == "approve":
+        raise UsageError("approve takes an offer's id; `resume ENTRY` resumes an entry", SAFE_USAGE)
     return verbs[0], ids[0]
 
 
@@ -1029,8 +1049,9 @@ def cmd_safe(client, argv):
     if found.get("--help"):
         say(SAFE_HELP % SAFE_USAGE + "\n")
         return 0
-    if positional:
-        verb, num = _safe_action(positional)
+    action = _safe_action(positional) if positional else None
+    if action:
+        verb, num = action
         if verb == "approve":
             answer = client.post_json("/api/safe/offer/%d/approve" % num, {})
         else:
@@ -1046,8 +1067,7 @@ def cmd_safe(client, argv):
     if "--json" in found:
         say(json.dumps(data) + "\n")
         return 0
-    entries = [e for e in data.get("entries") or [] if isinstance(e, dict)]
-    offers = [o for o in data.get("offers") or [] if isinstance(o, dict)]
+    entries, offers = data.get("entries") or [], data.get("offers") or []
     out = [_safe_entry_line(e) for e in entries]
     if offers:
         out += ["offers:\n"] + [_safe_offer_line(o) for o in offers]

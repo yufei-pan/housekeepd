@@ -33,6 +33,8 @@ OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
 FINDING_TEXT_MAX = 120    # characters of the finding's text in the rule's words
+SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
+              "delete": "remove"}    # the words for an entry's action, in the page's routes and in `hk safe`
 VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
 
 DAY_S = 86400    # an entry runs at most once in any DAY_S, from its last run's start

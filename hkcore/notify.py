@@ -326,8 +326,8 @@ class Notifier:
         """Sends today's digest when it is past `digest_at` local time and none went out today. True when
         one was made (sent, or recorded as held/disabled). `extras` is CaseBook.digest_parts() merged with
         SafeList.digest_parts(); digest_text leaves a finding in its `autofixed_findings` out of the cleared lines
-        only while that finding's fixed line is shown in the digest. While its `look_pending` says the daily look is
-        still running, the digest waits, at most LOOK_WAIT_S past `digest_at`, then goes without the rest."""
+        only while that finding's fixed line is shown in the digest. While `extras`' `look_pending` says the daily
+        look is still running, the digest waits, at most LOOK_WAIT_S past `digest_at`, then goes without the rest."""
         with self._lock:
             local = datetime.datetime.fromtimestamp(now, self.zone)
             today = local.date().isoformat()

@@ -842,6 +842,16 @@ def _offer(srv):
     return offered(srv)
 
 
+def _second_offer(srv):
+    """An open offer for another unit while an entry exists: its row (with the code)."""
+    from test_hk_safelist import clear, new_case, tap
+    clear(srv.engine)
+    cid, code = new_case(srv.engine, unit="b.service")
+    tap(srv.engine, code)
+    [o] = srv.engine.safe.offers(time.time(), with_code=True)
+    return o
+
+
 def _entry(srv):
     """An approved entry (by the offer's id, as hk does): its id."""
     o = _offer(srv)
@@ -910,10 +920,63 @@ def test_hk_safe_verbs_take_either_order_and_synonyms(safe_srv):
     assert code == 2 and out == "" and err == "hk: no safe-list entry %d\n" % eid
     before = len(safe_srv.store.entries())
     for argv in (["safe", "frobnicate", "3"], ["safe", "3"], ["safe", "pause"], ["safe", "pause", "1", "2"],
-                 ["safe", "pause", "resume", "1"], ["safe", "-"], ["safe", "pause", "x1"]):
+                 ["safe", "pause", "resume", "1"], ["safe", "-"], ["safe", "pause", "x1"],
+                 ["safe", "remove", "offer", "7"], ["safe", "pause", "offer#7"], ["safe", "approve", "entry", "3"],
+                 ["safe", "accept", "entry/3"], ["safe", "pause", "entry", "offer", "3"]):
         code, out, err = hk_safe(safe_srv, argv)
         assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk safe"), argv
     assert len(safe_srv.store.entries()) == before
+    code, out, err = hk_safe(safe_srv, ["safe", "remove", "offer", "7"])
+    assert err.splitlines()[0] == "hk: an offer can't be paused or removed; it expires by itself"
+    code, out, err = hk_safe(safe_srv, ["safe", "approve", "entry", "3"])
+    assert err.splitlines()[0] == "hk: approve takes an offer's id; `resume ENTRY` resumes an entry"
+    code, out, err = hk_safe(safe_srv, ["safe", "pause"])    # what an unquoted `pause #12` becomes
+    assert "unquoted #12 is a shell comment" in err.splitlines()[0]
+
+
+def test_hk_safe_keeps_the_noun_so_an_offer_id_never_hits_an_entry(safe_srv):
+    eid = _entry(safe_srv)    # entry 1, and an offer with the same low number is easy to have
+    for argv in (["safe", "remove", "offer", str(eid)], ["safe", "pause", "offer/%d" % eid],
+                 ["safe", "resume", "offer %d" % eid]):
+        code, out, err = hk_safe(safe_srv, argv)
+        assert code == 2 and out == "" and "an offer can't be paused or removed" in err, argv
+    assert safe_srv.store.entry(eid)["state"] == "active"
+    o = _second_offer(safe_srv)
+    code, out, err = hk_safe(safe_srv, ["safe", "approve", "entry", str(o["id"])])
+    assert code == 2 and "approve takes an offer's id" in err
+    assert [x["id"] for x in safe_srv.engine.safe.offers(time.time())] == [o["id"]]    # still open
+    assert len(safe_srv.store.entries()) == 1
+
+
+def test_hk_safe_list_ls_accept_and_whitespace_arguments(safe_srv):
+    eid = _entry(safe_srv)
+    for argv in (["safe", "list"], ["safe", "ls"], ["safe", "LS", "--json"]):
+        code, out, err = hk_safe(safe_srv, argv)
+        assert code == 0 and err == "" and ("#%d active" % eid in out or '"entries"' in out), argv
+    code, out, _ = hk_safe(safe_srv, ["safe", "pause", "entry %d" % eid])
+    assert code == 0 and out.startswith("#%d paused " % eid)
+    code, out, _ = hk_safe(safe_srv, ["safe", " resume #%d " % eid])
+    assert code == 0 and out.startswith("#%d active " % eid)
+    o = _second_offer(safe_srv)
+    code, out, _ = hk_safe(safe_srv, ["safe", "accept", "offer", str(o["id"])])    # a synonym for approve
+    assert code == 0 and " via hk " in out
+
+
+def test_hk_safe_resume_offer_line_and_approving_it_resumes_the_entry(safe_srv):
+    from test_hk_safelist import clear, new_case, tap
+    eid = _entry(safe_srv)
+    safe_srv.engine.safe.pause(eid, "paused with hk", time.time())
+    clear(safe_srv.engine)
+    cid, code = new_case(safe_srv.engine)
+    tap(safe_srv.engine, code)
+    [o] = safe_srv.engine.safe.offers(time.time())
+    assert o["resume"] is True and o["entry"] == eid
+    code, out, _ = hk_safe(safe_srv, ["safe"])
+    assert code == 0
+    assert re.search(r"^#%d vps: .*\(resumes entry #%d; expires in (23h|1d)\)$" % (o["id"], eid), out, re.M), out
+    code, out, err = hk_safe(safe_srv, ["safe", "approve", str(o["id"])])
+    assert code == 0 and out.startswith("#%d active " % eid), (out, err)
+    assert safe_srv.store.entry(eid)["state"] == "active" and safe_srv.store.entry(eid)["resumed_via"] == "hk"
 
 
 def test_hk_safe_approve_takes_an_offer_id(safe_srv):

@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
-from hkcore.safelist import OFFER_GONE
+from hkcore.safelist import OFFER_GONE, SAFE_VERBS
 from hkcore.toolspec import parse_duration
 
 BODY_MAX = 64 * 1024
@@ -67,8 +67,6 @@ _NOTES = re.compile(r"/api/notes/([^/]+)")
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
 _SAFE_ENTRY = re.compile(r"/api/safe/entry/([^/]+)/([^/]+)")    # the id and the verb, in either order
 _SAFE_OFFER = re.compile(r"/api/safe/offer/([^/]+)/([^/]+)")
-SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove": "remove", "rm": "remove",
-              "delete": "remove"}
 PAGE_VIAS = ("case", "home", "list")    # what a page caller may say it approved from; anything else is "push"
 _LINE_DEFECTS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.FirstHeaderLineIsContinuationDefect,
                  email.errors.InvalidHeaderDefect)    # not the MIME-body ones a multipart Content-Type gives
