@@ -327,10 +327,11 @@ class SafeList:
         return None
 
     def consider(self, tool, host, row, actions, now):
-        """A run of card `tool` on `host` shows the open finding `row` with these buttons (its own, from this run):
-        the start of an auto-run, {"run", "entry", "tool", "host", "args"}, for the engine to run and report with
-        run_done; or None. A problem that came back, or a fix that can't run, pushes and pauses here, with no run.
-        Called under the engine's lock."""
+        """A run of card `tool` on `host` shows the open finding `row` with these buttons (its own, from this run;
+        maybe none): the start of an auto-run, {"run", "entry", "tool", "host", "args"}, for the engine to run and
+        report with run_done; or None. A problem that came back pushes and pauses here whatever the buttons are; a
+        run starts only for an entry whose button is among them, and one that can't run pushes and pauses. Called
+        under the engine's lock."""
         if row is None:
             return None
         key = row["ident"]

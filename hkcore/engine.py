@@ -511,12 +511,13 @@ class Engine:
         self._auto_fixes(tool, host, parsed, current, now)
 
     def _auto_fixes(self, tool, host, parsed, current, now):
-        """The safe list looks at each warn or fail this run shows with its buttons (its own, never older ones),
-        and each auto-run it starts goes on a thread of its own: it never waits for triage."""
+        """The safe list looks at each warn or fail this run shows, with this run's buttons for it (its own, never
+        older ones; none is still a look: a problem that came back pauses its entry whatever the buttons say), and
+        each auto-run it starts goes on a thread of its own: it never waits for triage."""
         for ident, f in current.items():
-            buttons = buttons_for(parsed.actions, host.name, ident) if f.level in ("warn", "fail") else []
-            if not buttons:
+            if f.level not in ("warn", "fail"):
                 continue
+            buttons = buttons_for(parsed.actions, host.name, ident)
             try:
                 start = self.safe.consider(tool, host, self.store.open_finding(tool.name, host.name, ident), buttons,
                                            now)

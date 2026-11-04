@@ -689,10 +689,12 @@ def test_two_cards_one_problem_one_fix_and_the_other_case_is_held(engine, works)
     other = "fail [unit:app.service] app.service failed (the updates card)"
     if not works:
         restart_script(engine, STILL)
+    gate = gated(engine)    # the fix ends only after the updates case opened (else the order is a race)
     sight(engine, WARN, times=1)
     sight(engine, other, tool="updates", times=1)
     sight(engine, WARN, times=1)    # the host card's second sighting: its entry runs
     sight(engine, other, tool="updates", times=1)    # the updates case opens; its entry waits for the result
+    gate.set()
     settled(engine)
     assert len(restarts(engine)) == 1 and [r["entry_id"] for r in runs(engine)] == [host_entry]
     cid = rule_case(engine, "updates")["id"]
@@ -1266,3 +1268,17 @@ def test_close_waits_for_the_auto_fix_threads(engine):
     engine.close()
     assert runs(engine)[0]["result"] == "checking"
     assert not [t for t in threading.enumerate() if t.name in ("hk-autofix", "hk-fix")]
+
+
+def test_came_back_with_no_buttons_in_the_run_still_pushes_and_pauses(engine):
+    """R17: the comeback's run shows no button at all; it is still a comeback: one came-back push, and the entry
+    pauses."""
+    eid = first_run(engine)
+    ticks(engine, 600)
+    sight(engine, APP, extra="", times=2)    # back 10 min later, no buttons
+    ticks(engine, WAIT_S + 1)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+                                       "Auto-fix paused.")
+    assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[-1]["result"] == "came back"
+    assert len(restarts(engine)) == 1
