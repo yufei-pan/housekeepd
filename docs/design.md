@@ -201,13 +201,15 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   `AGAIN_S`: that problem had its fix for the day, and its case takes the normal path. When the fix works, the finding
   closes and the case with it, with no push and no "Resolved". On a failure, `CaseBook.autofix_alert` puts the failure
   in the finding's own undecided `rule` case (or another card's for the same host and key) as `cases.autofix`, the
-  first line of its push body, and its deadline moves to now, so the next tick pushes it once. A `warn`, which has no
-  case, gets a case of kind `autofix` (source `safe`, ident `safe:<entry>:<finding>`, pushed as `fail` after the wait).
-  It pushes even when its finding closes first (the auto-fix failed whatever became of the finding), and closes with
-  the finding once pushed. Its fix button earns the same "Resume auto-fix" offer when it works. A tap on the problem's
-  fix button meanwhile is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page
-  reads `autofix_running`. A run the tool never reported on (found past its deadline after a restart) is worded "…
-  ran, but … is still there", not "reported ok".
+  first line of its push body, and its deadline moves to now, so the next tick pushes it once; that case pushes
+  even if its finding clears or drops to `warn` first, and closes after the push once the finding is gone. A `warn`,
+  which has no case, gets a case of kind `autofix` (source `safe`, ident `safe:<entry>:<finding>`, pushed as `fail`
+  after the wait). It pushes even when its finding closes first (the auto-fix failed whatever became of the finding),
+  and closes with the finding once pushed. Its fix button earns the same "Resume auto-fix" offer when it works. A
+  tap on the problem's fix button while a run is `running` or `checking` (`Store.safe_busy`; a worked run's grace
+  does not count) is 409 `an auto-fix is running for this problem`, and the code stays unused; the case page reads
+  `autofix_running` the same way. A run the tool never reported on (found past its deadline after a restart) is
+  worded "… ran, but … is still there", not "reported ok".
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
   once there for the page, `hk` and hwstat.

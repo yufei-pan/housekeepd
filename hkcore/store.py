@@ -668,6 +668,12 @@ class Store:
         return self._query("SELECT max(deadline) FROM safe_runs WHERE host=? AND key=? AND result IN (%s) "
                            "AND deadline > ?" % ",".join("?" * len(HOLDS)), (host, key, *HOLDS, now))[0][0]
 
+    def safe_busy(self, host: str, key: str, now: float):
+        """The latest deadline among the host and key's runs still running or being checked (a worked one's grace
+        does not count) whose deadline is after `now`, or None: an auto-fix is at work, so a tapped fix is refused."""
+        return self._query("SELECT max(deadline) FROM safe_runs WHERE host=? AND key=? AND result IN (%s) "
+                           "AND deadline > ?" % ",".join("?" * len(HOLDING)), (host, key, *HOLDING, now))[0][0]
+
     # -- meta and size -----------------------------------------------------------------------------
 
     def meta_get(self, key: str):

@@ -1030,3 +1030,49 @@ def test_sighting_while_a_tapped_fix_runs_starts_no_autorun(engine):
     sight(engine, WARN, times=1)
     settled(engine)
     assert len(restarts(engine)) == 1 and len(runs(engine)) == 1
+
+
+def test_tapped_fix_goes_ahead_during_the_worked_grace_window(engine):
+    """Only a fix still running or checked is "an auto-fix is running"; a worked one holds the case, not the tap."""
+    cid, code = new_case(engine)
+    now = engine.clock.t
+    engine.store.add_safe_run(entry_id=99, host="vps", key=KEY, started=now - 60, ended=now - 30, deadline=now + 600,
+                              result="worked")
+    assert engine.store.safe_hold("vps", KEY, now) == now + 600    # the case still waits ...
+    assert engine.store.safe_busy("vps", KEY, now) is None
+    assert engine.cases.detail(cid, now)["autofix_running"] is False    # ... but no auto-fix is at work
+    assert engine.run_fix(code, now) == cid    # not BUSY
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    assert wait_for(lambda: not engine._fixing)
+
+
+def test_rule_case_marked_by_a_failed_autofix_still_pushes_when_its_finding_clears(engine):
+    eid = add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine)
+    settled(engine)
+    cid = rule_case(engine)["id"]
+    assert engine.store.case(cid)["autofix"] and engine.store.case(cid)["decided"] is None
+    gone(engine)    # the finding clears before the cases loop ticks
+    assert engine.store.case(cid)["closed"] is None and engine.store.case(cid)["decided"] is None
+    ticks(engine, WAIT_S)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0].endswith("Auto-fix paused.") and engine.notifier.extras[i]["case_id"] == cid
+    case = engine.store.case(cid)
+    assert case["decided"] == "push" and case["closed"] is not None    # pushed, and its problem is gone: it closes
+    assert engine.store.entry(eid)["state"] == "paused"
+    ticks(engine, WAIT_S)
+    assert len(fail_pushes(engine)) == 1
+
+
+def test_rule_case_marked_by_a_failed_autofix_still_pushes_when_its_finding_drops_to_warn(engine):
+    add_entry(engine)
+    restart_script(engine, STILL)
+    sight(engine)
+    settled(engine)
+    cid = rule_case(engine)["id"]
+    sight(engine, WARN, times=1)    # the fail turns into a warn before the cases loop ticks
+    assert engine.store.case(cid)["closed"] is None
+    ticks(engine, WAIT_S)
+    [(i, push)] = fail_pushes(engine)
+    assert engine.notifier.extras[i]["case_id"] == cid and engine.store.case(cid)["decided"] == "push"

@@ -405,14 +405,16 @@ class CaseBook:
 
     # -- the safe list's auto-fixes ---------------------------------------------------------------------
 
-    def held(self, case, now=None):
-        """An auto-fix for this rule case's host and key is running or being checked (Store.safe_hold): the case
-        waits for its verdict instead of its own deadline. A restart keeps the hold, as it lives in the store."""
+    def held(self, case, now=None, running=False):
+        """An auto-fix for this rule case's host and key is running or being checked, or has just worked and its
+        slower cards are still being given their runs (Store.safe_hold): the case waits instead of deciding by its
+        own deadline. `running`: only a fix still at work counts (Store.safe_busy; what the page shows). A restart
+        keeps the hold, as it lives in the store."""
         if case.get("kind") != "rule" or case.get("source") != "finding" or case.get("closed") is not None:
             return False
         key = (case.get("ident") or "").partition("/")[2]
         now = self.clock() if now is None else now
-        return self.store.safe_hold(case["host"], key, now) is not None
+        return (self.store.safe_busy if running else self.store.safe_hold)(case["host"], key, now) is not None
 
     def autofix_alert(self, finding, text, now, *, card, actions, entry_id, output=None):
         """An auto-fix failed, came back or could not run: one case pushes `text`, once. The finding's own open
@@ -466,6 +468,8 @@ class CaseBook:
         kind = case["kind"]
         if kind == "rule":
             f = self._finding_open(case)
+            if case.get("autofix"):    # an auto-fix failed on it: that is pushed whatever became of the finding
+                return "push"
             return "push" if f is not None and f["level"] == "fail" else "none"
         if kind == "autofix":    # the safe list's failure on a finding with no fail case of its own
             return "push"
@@ -623,7 +627,8 @@ class CaseBook:
             self.store.add_line(case["id"], now, "no verdict", no_verdict)
         if decision == "push":
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
-            if case["source"] == "finding" and f is not None and f["level"] == "fail":    # Resolved follows a pushed fail
+            if (case["source"] == "finding" and f is not None and f["level"] == "fail"
+                    and f["closed"] is None):    # Resolved follows a pushed fail
                 self.store.set_pushed(f["id"], 1, push_id)
         self.store.update_case(case["id"], decided=decision, decided_at=now, push_id=push_id)
         line = {"push": "pushed", "quiet": "kept quiet", "digest": "to the digest"}.get(decision)
@@ -660,7 +665,7 @@ class CaseBook:
             self._close(case, KEPT_QUIET, now)
         elif case["kind"] == "security" and self._gone(case) is not None:
             self._close(case, "pushed; the item was gone again", now)
-        elif case["kind"] == "autofix":
+        elif case["kind"] == "autofix" or (case["kind"] == "rule" and case.get("autofix")):
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
             if f is None or f["closed"] is not None:
                 self._close(case, "pushed; the problem cleared", now)
@@ -851,6 +856,8 @@ class CaseBook:
                 v = _verdict_of(case)
                 self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
                 return
+            if case["decided"] is None and case.get("autofix"):
+                return    # an auto-fix failed on it: the push follows (decide), then _settle closes the case
             if case["decided"] is None:
                 self.store.update_case(case["id"], decided="none", decided_at=now)
                 reason = "cleared before the push"
@@ -869,6 +876,8 @@ class CaseBook:
             if case is None:
                 return
             if case["kind"] == "rule" and level != "fail":
+                if case["decided"] is None and case.get("autofix"):
+                    return    # an auto-fix failed on it: it still pushes
                 reason = "no longer fail"
             elif case["kind"] == "detector" and level == "fail":
                 reason = "now fail: a rule case follows"
@@ -1005,7 +1014,7 @@ class CaseBook:
         return {**case, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
-                "autofix_running": self.held(case, now)}
+                "autofix_running": self.held(case, now, running=True)}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):

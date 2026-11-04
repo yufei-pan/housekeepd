@@ -793,7 +793,7 @@ class Engine:
         with self._lock:    # against an auto-fix starting in between: one problem, one fix
             known = self.store.fix_code(code)
             problem = self._problem(self.store.case(known["case_id"])) if known and known["kind"] == "fix" else None
-            if problem is not None and self.store.safe_hold(*problem, now) is not None:
+            if problem is not None and self.store.safe_busy(*problem, now) is not None:
                 raise RuntimeError(BUSY)    # the code stays unused: it works once the auto-fix is judged
             row = self.store.use_fix_code(code, now)
             if row is None:

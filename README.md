@@ -166,10 +166,10 @@ no longer `auto`) sends one push at fail priority and pauses the entry until you
 down when the fix should run is no run: it is tried at the next card run that still shows the problem.
 While a fix runs or is checked, the `fail` push of that problem is held until the verdict, so it never pushes when
 the fix works, and pushes once, with the failure as its first line, when it doesn't; a `warn` gets a case of its own
-(`autofix`) for that push, which pushes even if the problem has cleared by then. After a fix worked, the hold lasts
-until the slowest card that still shows the problem has had its check window, so that card's next run clears its
-case quietly. A tap on the problem's fix button meanwhile is refused (409, "an auto-fix is running for this
-problem"). The home page marks a covered finding "(auto-fix on)" or "(auto-fix paused)".
+(`autofix`) for that push; either push still goes out if the problem has cleared by then. After a fix worked, the
+hold lasts until the slowest card that still shows the problem has had its check window, so that card's next run
+clears its case quietly. A tap on the problem's fix button while a fix runs or is checked is refused (409, "an
+auto-fix is running for this problem"). The home page marks a covered finding "(auto-fix on)" or "(auto-fix paused)".
 
 **Teaching the model.** Cases where the model decides get **Noise** and **Should have pushed** taps. A tap adds one
 line to that host's notes, which the model reads in every triage. You can also edit the notes on the page or with
