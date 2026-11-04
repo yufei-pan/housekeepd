@@ -54,6 +54,13 @@ def test_hosts_txt_is_tolerant():
     assert h["hub"]["purpose"] == "a b c" and h["hub"]["core"] == ["x.service", "y.service", "z.service"]
 
 
+def test_host_without_hosts_txt_has_no_purpose_or_core_units(tmp_path):
+    assert host.load_hosts(tmp_path / "none.txt") == {}    # a site layer without hosts.txt: the tool still runs
+    (tmp_path / "dir.txt").mkdir()
+    with pytest.raises(OSError):    # one that is there but cannot be read is never taken for "none"
+        host.load_hosts(tmp_path / "dir.txt")
+
+
 def test_hosts_in_hosts_toml_all_have_a_line():
     import tomllib
     names = list(tomllib.loads((HK / "hosts.toml").read_text()))

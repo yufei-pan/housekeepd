@@ -1,4 +1,8 @@
-"""Tool specs: one folder per tool with tool.toml and an executable `run` (design section 3)."""
+"""Tool specs: one folder per tool with tool.toml and an executable `run` (design section 3).
+
+The tools come from a list of folders (`paths.tools`). A tool is the same-named subfolder of each; later folders win
+file by file, and its tool.toml merges key by key (top-level keys, so a later `[params]` replaces the whole table)."""
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 import datetime
 import math
@@ -72,6 +76,7 @@ class Tool:
     path: Path
     error: object    # str | None
     run_on: str = ""    # "" (on each of its hosts) or "local": each host's instance runs on this daemon's host
+    layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
 
 
 class ArgError(ValueError):
@@ -100,9 +105,14 @@ def _card(value):
     raise _SpecError("card must be true, false or \"per-host\", not %r" % (value,))
 
 
-def _hosts(value, host_names):
+NO_HOST = "no host given, and no host in hosts.toml is local = true"
+
+
+def _hosts(value, host_names, local=None):
     if value is None:
-        return ["hub"]
+        if not local:
+            raise _SpecError(NO_HOST)
+        return [local]
     items = value if isinstance(value, list) else [value]
     if not items or not all(isinstance(i, str) for i in items):
         raise _SpecError("host must be a name, a list of names, \"all\" or \"any\"")
@@ -186,7 +196,7 @@ def _fill(tool, data, host_names, today, local=None):
         raise _SpecError("order must be a whole number")
     tool.order = order
     tool.changes = _flag(data, "changes")
-    tool.hosts = _hosts(data.get("host"), host_names)
+    tool.hosts = _hosts(data.get("host"), host_names, local)
     tool.user = str(data.get("user", "root"))
     try:
         tool.timeout = parse_duration(data.get("timeout", DEFAULT_TIMEOUT))
@@ -202,23 +212,103 @@ def _fill(tool, data, host_names, today, local=None):
     tool.run_on = _run_on(data.get("run_on"), local)
 
 
-def _load_one(folder, host_names, today, local=None):
-    tool = Tool(name=folder.name, title=folder.name, description="", card="", order=DEFAULT_ORDER, every=None,
-                timeout=DEFAULT_TIMEOUT, changes=False, hosts=[], user="root", params={}, path=folder, error=None)
-    try:
-        toml_path = folder / "tool.toml"
-        if not toml_path.is_file():
-            raise _SpecError("no tool.toml")
+def _skipped(name):
+    return name == "__pycache__" or name.startswith(".")
+
+
+def _walk(folder, rel, out):
+    with os.scandir(folder) as it:
+        entries = sorted(it, key=lambda e: e.name)
+    for e in entries:
+        if _skipped(e.name):
+            continue
+        if e.is_dir(follow_symlinks=False):
+            _walk(e.path, rel + e.name + "/", out)
+        else:    # a file or a symlink (the tar keeps a symlink as one)
+            out[rel + e.name] = Path(e.path)
+
+
+def overlay_files(folders: Sequence[Path], *, missing_ok=True) -> dict[str, Path]:
+    """posix relative path -> the winning file: the one in the last folder that holds it. `__pycache__` and
+    names starting with "." are left out at every level. A folder that does not exist is skipped (a tool or a
+    `_lib` a layer does not have), unless missing_ok is false; any other error reading a folder raises."""
+    out = {}
+    for folder in folders:
         try:
-            data = tomllib.loads(toml_path.read_text())
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError) as e:
-            raise _SpecError("tool.toml: %s" % e)
+            _walk(folder, "", out)
+        except FileNotFoundError as e:
+            if not missing_ok or e.filename != os.fspath(folder):
+                raise
+    return dict(sorted(out.items()))
+
+
+def overlay_file(folders: Sequence[Path], rel: str) -> Path | None:
+    """The winning copy of one file (relative posix path) across `folders`: the last folder holding something by
+    that name, so a broken site copy (a directory in its place) is what the reader then fails on, never quietly
+    the public one. None when no folder has it."""
+    for folder in reversed(list(folders)):
+        path = Path(folder) / rel
+        if os.path.lexists(path):
+            return path
+    return None
+
+
+def tool_files(tool) -> dict[str, Path]:
+    """The files a tool ships: its layers overlaid, without the top-level tool.toml (it is merged, not read at run
+    time). A layer that was there at load time and is gone now raises."""
+    files = overlay_files(tool.layers or (tool.path,), missing_ok=False)
+    files.pop("tool.toml", None)
+    return files
+
+
+def _subfolders(tools_dir):
+    """The names of the tool folders (and `_lib`) in one tools folder. Raises OSError naming the folder when it is
+    missing, unreadable or not a directory."""
+    with os.scandir(tools_dir) as it:
+        return [e.name for e in it if not e.name.startswith(".") and e.is_dir()]
+
+
+def overlay_summary(tools_dirs: Sequence[Path]) -> tuple[list[str], list[str]]:
+    """(`<tool>/<rel>` of the files a later folder overrides, `<tool>/<rel>` of the files only a later folder has),
+    `_lib` included, each sorted. The first folder is the public one."""
+    tools_dirs = [Path(d) for d in tools_dirs]
+    held = [{n for n in _subfolders(d) if n == "_lib" or not n.startswith("_")} for d in tools_dirs]
+    overrides, added = [], []
+    for name in sorted(set().union(*held)):
+        public = overlay_files([tools_dirs[0] / name] if name in held[0] else [])
+        later = overlay_files([d / name for d, names in zip(tools_dirs[1:], held[1:]) if name in names])
+        for rel in later:
+            (overrides if rel in public else added).append("%s/%s" % (name, rel))
+    return sorted(overrides), sorted(added)
+
+
+def _load_one(name, layers, host_names, today, local=None):
+    tool = Tool(name=name, title=name, description="", card="", order=DEFAULT_ORDER, every=None,
+                timeout=DEFAULT_TIMEOUT, changes=False, hosts=[], user="root", params={}, path=layers[0], error=None,
+                layers=tuple(layers))
+    try:
+        data, found = {}, False
+        for folder in layers:
+            toml_path = folder / "tool.toml"
+            try:
+                text = toml_path.read_text()
+            except FileNotFoundError:
+                continue
+            except (OSError, UnicodeDecodeError) as e:
+                raise _SpecError("tool.toml: %s" % e)
+            try:
+                data.update(tomllib.loads(text))
+            except tomllib.TOMLDecodeError as e:
+                raise _SpecError("tool.toml: %s" % (e if len(layers) == 1 else "%s: %s" % (toml_path, e)))
+            found = True
+        if not found:
+            raise _SpecError("no tool.toml")
         _fill(tool, data, host_names, today, local)
         declared = data.get("name")
-        if declared is not None and declared != folder.name:
-            raise _SpecError("name %r differs from the folder name %r" % (declared, folder.name))
-        run = folder / "run"
-        if not run.is_file():
+        if declared is not None and declared != name:
+            raise _SpecError("name %r differs from the folder name %r" % (declared, name))
+        run = overlay_file(layers, "run")    # the winning run, whichever layer it is in
+        if run is None or not run.is_file():
             raise _SpecError("no run program")
         if not os.access(run, os.X_OK):
             raise _SpecError("run is not executable")
@@ -227,16 +317,20 @@ def _load_one(folder, host_names, today, local=None):
     return tool
 
 
-def load_tools(tools_dir, host_names, local=None):
-    """One Tool per subfolder (not _* or .*). A broken tool is listed with `error` set; this never raises.
-    `local` is this daemon's host name (a tool's `run_on` may name it)."""
-    tools_dir = Path(tools_dir)
-    try:
-        folders = sorted(p for p in tools_dir.iterdir() if p.is_dir() and p.name[0] not in "_.")
-    except OSError:
-        return {}
+def load_tools(tools_dirs, host_names, local=None):
+    """One Tool per subfolder (not _* or .*) of any of `tools_dirs` (one folder or a list, later ones winning).
+    A broken tool is listed with `error` set. Raises OSError, whose filename is the folder, when a tools folder is
+    missing, unreadable or not a directory: a site layer that is not there must stop the start, never be skipped.
+    `local` is this daemon's host name: a tool with no `host` runs there, and `run_on` may name it."""
+    if isinstance(tools_dirs, (str, os.PathLike)):
+        tools_dirs = [tools_dirs]
+    layers = {}
+    for d in (Path(d) for d in tools_dirs):
+        for name in _subfolders(d):
+            if not name.startswith("_"):
+                layers.setdefault(name, []).append(d / name)
     today = datetime.date.today()
-    return {f.name: _load_one(f, host_names, today, local) for f in folders}
+    return {name: _load_one(name, layers[name], host_names, today, local) for name in sorted(layers)}
 
 
 def _coerce(param, value, today):

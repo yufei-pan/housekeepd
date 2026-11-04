@@ -170,7 +170,7 @@ def serve(engine, config):
 
 def config_in(base, **kw):
     c = Config(socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out",
-               lib_dir=HK / "tools" / "_lib", events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk", **kw)
+               tools_dirs=(HK / "tools",), events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk", **kw)
     c.cli_token.write_text(TOKEN)
     os.chmod(c.cli_token, 0o600)
     return c
@@ -213,7 +213,7 @@ def test_a_real_engine_run_of_the_tool_cannot_deadlock(base):
     config = config_in(base)
     store = Store(base / "history.sqlite")
     hosts = [Host("hub", True, "hub", [], False, [])]
-    tools = {k: v for k, v in load_tools(HK / "tools", ["hub"]).items() if k == "housekeepd"}
+    tools = {k: v for k, v in load_tools(HK / "tools", ["hub"], local="hub").items() if k == "housekeepd"}
     assert tools["housekeepd"].error is None
     engine = Engine(store, config, hosts, tools)
     stop = serve(engine, config)

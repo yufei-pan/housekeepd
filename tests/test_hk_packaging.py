@@ -80,14 +80,14 @@ def test_directory_installs_ship_no_tests_or_symlinks_out_of_tree():
 
 
 def test_every_tool_folder_is_valid():
-    tools = load_tools(HK / "tools", HOST_NAMES)
+    tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
     assert [n for n, t in tools.items() if t.error] == []
     assert {"host", "updates", "security", "guests", "gpus",
             "housekeepd", "unit-restart", "journal", "unit-status", "setuid", "logins", "disk-trend"} <= set(tools)
 
 
 def test_card_orders_are_unique():
-    tools = load_tools(HK / "tools", HOST_NAMES)
+    tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
     orders = [t.order for t in tools.values() if t.card]
     assert len(orders) == len(set(orders)), sorted(orders)
 

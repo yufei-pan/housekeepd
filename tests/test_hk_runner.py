@@ -1,5 +1,6 @@
 import io
 import os
+import shutil
 import signal
 import tarfile
 import time
@@ -10,7 +11,7 @@ from hk_testlib import HK, make_fake_ssh, make_tool
 from hkcore.config import Host, load_hosts
 from hkcore import runner
 from hkcore.runner import OUTPUT_CAP, bundle, run_tool, ssh_argv, wrapper_argv
-from hkcore.toolspec import load_tools
+from hkcore.toolspec import load_tools, overlay_files, tool_files
 
 LIB = HK / "tools" / "_lib"
 HUB = Host("hub", True, "hub", [], False, [])
@@ -30,17 +31,18 @@ print("Python " + sys.version.split()[0])
 
 def tool_of(tmp_path, run, toml="", name="t"):
     make_tool(tmp_path / "tools", name, toml, run)
-    t = load_tools(tmp_path / "tools", ["hub", "vps", "router"])[name]
+    t = load_tools(tmp_path / "tools", ["hub", "vps", "router"], local="hub")[name]
     assert t.error is None, t.error
     return t
 
 
 def run_on(host, t, tmp_path, args=None, detail=False, **kw):
     kw.setdefault("env", {})
+    kw.setdefault("lib_dirs", (LIB,))
     kw.setdefault("out_dir", tmp_path / "out" if host.local else None)
     if not host.local:
         kw.setdefault("ssh", str(make_fake_ssh(tmp_path / "ssh")))
-    return run_tool(t, host, args or {}, detail, lib_dir=LIB, **kw)
+    return run_tool(t, host, args or {}, detail, **kw)
 
 
 def procs(match):
@@ -321,17 +323,82 @@ def test_run_that_cannot_start_is_127(tmp_path):
     assert r.exit == 127 and r.reason.startswith("exit 127: ")
 
 
+def tar_members(data):
+    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+        return {m.name: (m, tar.extractfile(m).read() if m.isfile() else None) for m in tar.getmembers()}
+
+
 def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
     folder = make_tool(tmp_path, "t", "", "#!/bin/sh\n")
     (folder / "data").mkdir()
     (folder / "data" / "x.txt").write_text("x")
     (folder / "__pycache__").mkdir()
     (folder / "__pycache__" / "run.pyc").write_bytes(b"pyc")
-    with tarfile.open(fileobj=io.BytesIO(bundle(folder, LIB))) as tar:
-        members = {m.name: m for m in tar.getmembers()}
-    assert set(members) == {"run", "tool.toml", "data", "data/x.txt", "hktool.py"}
-    assert members["run"].mode & 0o111 and not members["tool.toml"].mode & 0o111
-    assert members["hktool.py"].size == (LIB / "hktool.py").stat().st_size
+    t = load_tools(tmp_path, ["hub"], local="hub")["t"]
+    members = tar_members(bundle(tool_files(t), overlay_files([LIB])))
+    assert set(members) == {"run", "data/x.txt", "hktool.py"}
+    assert members["run"][0].mode & 0o111 and members["run"][0].uname == "root" and members["run"][0].uid == 0
+    assert members["hktool.py"][0].size == (LIB / "hktool.py").stat().st_size
+
+
+def two_layers(tmp_path):
+    pub, site = tmp_path / "pub", tmp_path / "site"
+    make_tool(pub, "sec", 'title = "S"\n', "#!/bin/sh\necho public\n")
+    (pub / "sec" / "__pycache__").mkdir()
+    (pub / "sec" / "__pycache__" / "x.pyc").write_bytes(b"pyc")
+    (pub / "_lib").mkdir()
+    (pub / "_lib" / "hktool.py").write_text("# public hktool\n")
+    (pub / "_lib" / "__pycache__").mkdir()
+    (pub / "_lib" / "__pycache__" / "hktool.pyc").write_bytes(b"pyc")
+    make_tool(site, "sec", 'host = "hub"\n', "#!/bin/sh\necho site\n")
+    (site / "sec" / "expected").mkdir()
+    (site / "sec" / "expected" / "a.txt").write_text("a\n")
+    (site / "sec" / ".git").mkdir()
+    (site / "sec" / ".git" / "HEAD").write_text("x")
+    (site / "_lib").mkdir()
+    (site / "_lib" / "off-limits.txt").write_text("/srv/pool*\n")
+    return pub, site, load_tools([pub, site], ["hub"], local="hub")["sec"]
+
+
+def test_bundle_carries_the_overlaid_files_and_the_lib_files(tmp_path):
+    pub, site, t = two_layers(tmp_path)
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"])))
+    names = set(members)
+    assert {"run", "expected/a.txt", "hktool.py", "off-limits.txt"} <= names and "tool.toml" not in names
+    assert not [n for n in names if "__pycache__" in n or n.startswith(".") or "/." in n]
+    assert members["run"][1] == b"#!/bin/sh\necho site\n" and members["run"][0].mode & 0o111
+
+
+def test_tool_file_wins_a_name_clash_with_a_lib_file(tmp_path):
+    pub, site, t = two_layers(tmp_path)
+    (site / "sec" / "hktool.py").write_text("# the tool's own\n")
+    members = tar_members(bundle(tool_files(t), overlay_files([pub / "_lib", site / "_lib"])))
+    assert members["hktool.py"][1] == b"# the tool's own\n"
+    assert list(members).count("hktool.py") == 1
+
+
+def test_overlaid_tool_runs_the_site_run_with_the_site_lib_file(tmp_path):
+    pub, site, t = two_layers(tmp_path)
+    (site / "sec" / "run").write_text("#!/bin/sh\ncat off-limits.txt expected/a.txt\n")
+    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
+    assert r.ok and r.output == "/srv/pool*\na\n", r
+
+
+def test_tools_folder_gone_at_run_time_fails_the_run(tmp_path):
+    pub, site, t = two_layers(tmp_path)
+    (site / "_lib" / "off-limits.txt").unlink()
+    (site / "_lib").rmdir()    # a tools folder without _lib is fine
+    assert run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib")).ok
+    gone = tmp_path / "gone"
+    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", gone / "_lib"))
+    assert not r.ok and r.exit is None and r.reason == "cannot start: %s: No such file or directory" % gone
+
+
+def test_tool_layer_gone_at_run_time_fails_the_run(tmp_path):
+    pub, site, t = two_layers(tmp_path)
+    shutil.rmtree(site / "sec")
+    r = run_on(HUB, t, tmp_path, lib_dirs=(pub / "_lib", site / "_lib"))
+    assert not r.ok and r.reason == "cannot start: %s: No such file or directory" % (site / "sec")
 
 
 def test_wrapper_argv_shape():

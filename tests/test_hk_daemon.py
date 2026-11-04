@@ -264,6 +264,51 @@ def test_daemon_startup_errors_name_the_file(daemon):
     assert "Traceback" not in r.stderr
 
 
+def use_tools(daemon, folders):
+    """paths.tools as a list of folders."""
+    cfg = daemon.base / "hk.toml"
+    old = 'tools = "%s"\n' % daemon.tools
+    assert old in cfg.read_text()
+    cfg.write_text(cfg.read_text().replace(old, "tools = [%s]\n" % ", ".join('"%s"' % f for f in folders)))
+
+
+def test_named_tools_folder_missing_is_a_start_error(daemon):
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\n', CALM)
+    site = daemon.base / "site"
+    use_tools(daemon, [daemon.tools, site])
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
+                       text=True, timeout=30)
+    assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: No such file or directory" % site)
+    site.write_text("a file in its place")
+    r = subprocess.run([sys.executable, str(DAEMON), "--config", str(daemon.base / "hk.toml")], capture_output=True,
+                       text=True, timeout=30)
+    assert (r.returncode, r.stderr.strip()) == (2, "housekeepd: %s: Not a directory" % site)
+    assert not daemon.sock.exists()
+
+
+def test_start_log_names_site_overrides(daemon):
+    make_tool(daemon.tools, "x", 'title = "X"\ncard = true\n', CALM)
+    site = daemon.base / "site"
+    make_tool(site, "x", 'title = "X (site)"\n', WORRY)
+    (site / "x" / "tool.toml").unlink()
+    (site / "x" / "notes.txt").write_text("site only\n")
+    use_tools(daemon, [daemon.tools, site])
+    daemon.start()
+    log = daemon.log.read_text()
+    assert "housekeepd: site layer: 1 files override public ones (x/run); 1 added\n" in log
+    assert log.index("site layer: ") < log.index("started: ")
+    assert wait_for(lambda: card_colors(daemon.get("/api/status")).get("x") == "amber", 15)    # the site run ran
+
+
+def test_start_log_names_added_lib_and_security_files(daemon):
+    module = _daemon_module()
+    assert module.site_layer_line(["/pub"], [], []) == "site layer: none"
+    assert module.site_layer_line(["/pub", "/site"], [], ["_lib/off-limits.txt", "mine/run", "security/expected/a.txt"]) \
+        == "site layer: 0 files override public ones; 3 added (_lib/off-limits.txt, security/expected/a.txt, …)"
+    assert module.site_layer_line(["/pub", "/site"], ["a/run", "b/run"], ["_lib/off-limits.txt"]) \
+        == "site layer: 2 files override public ones (a/run, b/run); 1 added (_lib/off-limits.txt)"
+
+
 def _daemon_module():
     import importlib.machinery
     import importlib.util

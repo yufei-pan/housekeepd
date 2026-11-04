@@ -31,7 +31,8 @@ def test_missing_config_gives_defaults(tmp_path):
     assert c.socket == Path("/run/housekeepd/web.sock") and c.ntfy_url == "" and c.digest_at == time(8, 0) and c.events_listen == ("127.0.0.1", 8446)
     assert c.cli_token == Path("/run/housekeepd/cli.token") and c.db == Path("/var/lib/housekeepd/history.sqlite")
     assert c.out_dir == Path("/var/lib/housekeepd/out")
-    assert c.tools_dir == Path("/usr/local/lib/housekeepd/tools") and c.lib_dir == c.tools_dir / "_lib"
+    assert c.tools_dirs == (Path("/usr/local/lib/housekeepd/tools"),)
+    assert c.lib_dirs == (Path("/usr/local/lib/housekeepd/tools/_lib"),)
     assert c.hosts_file == Path("/usr/local/lib/housekeepd/hosts.toml") and c.web_dir == Path("/usr/local/lib/housekeepd/web")
     assert c.user_login == "" and c.page_url == "" and c.zellij_url == "" and c.tokens == {}
     assert c == load_config(None)
@@ -69,7 +70,24 @@ web = "/tmp/web"
     assert c.digest_at == time(7, 30) and c.timezone == "Asia/Tokyo" and c.events_listen == ("0.0.0.0", 9000)
     assert c.tokens == {"vps-firewatcher": "abc"}
     assert (c.socket, c.cli_token, c.db, c.out_dir) == (Path("/tmp/s.sock"), Path("/tmp/t"), Path("/tmp/h.sqlite"), Path("/tmp/out"))
-    assert (c.tools_dir, c.lib_dir, c.hosts_file, c.web_dir) == (Path("/tmp/tools"), Path("/tmp/tools/_lib"), Path("/tmp/hosts.toml"), Path("/tmp/web"))
+    assert (c.tools_dirs, c.lib_dirs, c.hosts_file, c.web_dir) == ((Path("/tmp/tools"),), (Path("/tmp/tools/_lib"),), Path("/tmp/hosts.toml"), Path("/tmp/web"))
+
+
+def test_paths_tools_takes_a_list_or_one_string(tmp_path):
+    c = load_config(write(tmp_path, "hk.toml", '[paths]\ntools = ["/a", "/b"]\n'))
+    assert c.tools_dirs == (Path("/a"), Path("/b")) and c.lib_dirs == (Path("/a/_lib"), Path("/b/_lib"))
+    c = load_config(write(tmp_path, "hk.toml", '[paths]\ntools = "/a"\n'))
+    assert c.tools_dirs == (Path("/a"),) and c.lib_dirs == (Path("/a/_lib"),)
+
+
+@pytest.mark.parametrize("value", ["[]", '["/a", ""]', '["/a", true]', "{}"])
+def test_paths_tools_empty_list_is_an_error(tmp_path, value):
+    with pytest.raises(ValueError, match="paths.tools"):
+        load_config(write(tmp_path, "hk.toml", "[paths]\ntools = %s\n" % value))
+
+
+def test_default_tools_dirs_is_the_public_folder_only():
+    assert config_mod.Config().tools_dirs == (Path("/usr/local/lib/housekeepd/tools"),)
 
 
 def test_events_listen_empty_turns_it_off(tmp_path):

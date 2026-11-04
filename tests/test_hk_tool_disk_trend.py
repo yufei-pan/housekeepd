@@ -132,7 +132,7 @@ def test_disk_trend_against_a_real_api(base):
     engine.metric_names_result = {"hub": ["host.disk_pct.root", "host.cpu_pct"]}
     engine.history_result = {("host.disk_pct.root", "hub"): pts}
     c = Config(socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out",
-               lib_dir=HK / "tools" / "_lib", events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk")
+               tools_dirs=(HK / "tools",), events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk")
     c.cli_token.write_text("tok")
     servers = web.make_servers(engine, c)
     for s in servers:

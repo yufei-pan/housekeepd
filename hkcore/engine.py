@@ -155,7 +155,7 @@ class Engine:
         self._cpu_lock = threading.Lock()
         self._mono = time.monotonic
         self.zone = config.zone
-        self.here = next((h.name for h in self.hosts if h.local), "hub")
+        self.here = next((h.name for h in self.hosts if h.local), None)    # None: no host is local
         self.next_due = {}    # (tool, host) -> when it is due; missing means due now
         self._running = set()
         self._rerun = set()    # running instances to start again as soon as they finish
@@ -318,7 +318,7 @@ class Engine:
         try:
             if host.local:    # a remote run's folder is made by its first image (ImageFilter)
                 out_dir.mkdir(parents=True, exist_ok=True)
-            r = self.runner(tool, host, args, detail, lib_dir=self.config.lib_dir,
+            r = self.runner(tool, host, args, detail, lib_dirs=self.config.lib_dirs,
                             out_dir=out_dir if host.local else None, env=self._tool_env(host), on_output=sink)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
@@ -515,7 +515,7 @@ class Engine:
         reason = (r.reason or "").removeprefix("unreachable:").strip() or "no answer"
         self._observe(HOSTS_TOOL, host.name, UNREACHABLE, row, key=UNREACHABLE,
                       level="warn" if host.may_be_off else "fail",
-                      text="unreachable from %s (%s)" % (self.here, reason), now=now, debounce=False)
+                      text="unreachable from %s (%s)" % (self.here or "housekeepd", reason), now=now, debounce=False)
         if row is None:    # one finding per host: its cards' grey warnings go
             for other in self.store.open_findings():
                 if other["host"] == host.name and other["ident"] == GREY:

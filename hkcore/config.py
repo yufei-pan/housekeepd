@@ -214,10 +214,14 @@ class Config:
     cli_token: Path = Path("/run/housekeepd/cli.token")
     db: Path = Path("/var/lib/housekeepd/history.sqlite")
     out_dir: Path = Path("/var/lib/housekeepd/out")
-    tools_dir: Path = INSTALL_DIR / "tools"
-    lib_dir: Path = INSTALL_DIR / "tools" / "_lib"
+    tools_dirs: tuple = (INSTALL_DIR / "tools",)    # later folders win file by file (toolspec.overlay_files)
     hosts_file: Path = INSTALL_DIR / "hosts.toml"
     web_dir: Path = INSTALL_DIR / "web"
+
+    @property
+    def lib_dirs(self):
+        """Each tools folder's `_lib`, in the same order: overlaid, their files go at the top of every tool's tar."""
+        return tuple(Path(d) / "_lib" for d in self.tools_dirs)
 
     @property
     def zone(self):
@@ -279,7 +283,14 @@ def load_config(path=None):
     if not isinstance(paths, dict):
         raise ValueError("%s: paths: expected a table" % path)
     for attr, key in (("socket", "socket"), ("cli_token", "cli_token"), ("db", "db"), ("out_dir", "out"),
-                      ("tools_dir", "tools"), ("hosts_file", "hosts"), ("web_dir", "web")):
+                      ("hosts_file", "hosts"), ("web_dir", "web")):
         get(key, as_path, lambda v, attr=attr: setattr(c, attr, v), table=paths, prefix="paths.")
-    c.lib_dir = c.tools_dir / "_lib"
+
+    def folders(v):
+        found = tuple(as_path(f) for f in str_list(v))
+        if not found:
+            raise ValueError("expected one folder or a list of them, got an empty list")
+        return found
+
+    get("tools", folders, lambda v: setattr(c, "tools_dirs", v), table=paths, prefix="paths.")
     return c

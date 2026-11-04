@@ -25,7 +25,7 @@ from hkcore.engine import Engine, tree_bytes    # noqa: E402
 from hkcore.llm import LLM    # noqa: E402
 from hkcore.notify import Notifier    # noqa: E402
 from hkcore.store import Store    # noqa: E402
-from hkcore.toolspec import load_tools    # noqa: E402
+from hkcore.toolspec import load_tools, overlay_summary    # noqa: E402
 
 DEFAULT_CONFIG = "/etc/housekeepd/housekeepd.toml"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -153,15 +153,30 @@ def stop_tools(engine):
     return not closer.is_alive()
 
 
+def site_layer_line(tools_dirs, overrides, added):
+    """What the later tools folders change: every override by name, and the added files by name for `_lib` and
+    security (where the off-limits list and the expected lists live), the rest counted."""
+    if len(tools_dirs) < 2:
+        return "site layer: none"
+    named = [a for a in added if a.startswith(("_lib/", "security/"))]
+    more = ", …" if len(named) < len(added) else ""
+    return "site layer: %d files override public ones%s; %d added%s" % (
+        len(overrides), " (%s)" % ", ".join(overrides) if overrides else "", len(added),
+        " (%s%s)" % (", ".join(named), more) if named else "")
+
+
 class _StartError(Exception):
     pass
 
 
 def loaded(path, fn):
-    """fn(), or a _StartError `<path>: <reason>` for whatever it raised (never a traceback at startup)."""
+    """fn(), or a _StartError `<path>: <reason>` for whatever it raised (never a traceback at startup). An
+    OSError that names its own file (a tools folder in a list) is told by that name."""
     try:
         return fn()
     except Exception as e:
+        if isinstance(e, OSError) and e.filename:
+            path = e.filename
         reason = (e.strerror if isinstance(e, OSError) and e.strerror else str(e)) or type(e).__name__
         raise _StartError(reason if reason.startswith(str(path)) else "%s: %s" % (path, reason))
 
@@ -189,7 +204,9 @@ def main(argv=None):
     try:
         loaded(config.cli_token, lambda: write_token(config.cli_token))
         here = next((h.name for h in hosts if h.local), None)
-        tools = loaded(config.tools_dir, lambda: load_tools(config.tools_dir, [h.name for h in hosts], local=here))
+        tools_dirs = ", ".join(map(str, config.tools_dirs))
+        tools = loaded(tools_dirs, lambda: load_tools(config.tools_dirs, [h.name for h in hosts], local=here))
+        overrides, added = loaded(tools_dirs, lambda: overlay_summary(config.tools_dirs))
         loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
         loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
         store = loaded(config.db, lambda: Store(config.db))
@@ -228,6 +245,7 @@ def main(argv=None):
                  now, engine.status(now), cases.digest_parts(store.last_created("digest") or now - 86400, now)), stop),
              every("thin", 3600, store.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
+    log(site_layer_line(config.tools_dirs, overrides, added))
     log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
         ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else "",

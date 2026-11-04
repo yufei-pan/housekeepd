@@ -20,6 +20,7 @@ from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import PRIORITY, cut_bytes
+from hkcore.toolspec import overlay_file
 from hkcore.triage import cap_output, llm_pushes
 
 WAIT_S = 180    # from the case opening to its push, at the latest
@@ -248,7 +249,9 @@ class CaseBook:
         if size > NOTE_MAX:
             raise TooLong("a note is at most 4 KB (this one is %d bytes)" % size)
         if host is None or not str(host).strip():
-            name = next((h.name for h in self.hosts if getattr(h, "local", False)), "hub")
+            name = next((h.name for h in self.hosts if getattr(h, "local", False)), None)
+            if name is None:
+                raise ValueError("no host given, and no host is local")
         else:
             h = find_host(self.hosts, str(host))
             if h is None:
@@ -334,9 +337,12 @@ class CaseBook:
         if "security" not in tools:
             return cap_output("\n".join(lines + ["", 'For each item, "item" is its key (after the tool name).']),
                               LOOK_EVIDENCE_MAX)
-        path = self.config.tools_dir / "security" / "expected" / ("%s.txt" % host)
+        rel = "security/expected/%s.txt" % host
+        path = overlay_file(self.config.tools_dirs, rel)    # the site's list wins, as it does in the tool's tar
         lines += ["", "Entries in the Security card's expected list for %s, seeded and not reviewed:" % host]
         try:
+            if path is None:
+                raise FileNotFoundError(2, "no %s in any tools folder" % rel)
             seeded = [ln.strip() for ln in path.read_text(errors="replace").splitlines()
                       if ln.strip() and not ln.lstrip().startswith("#") and SEEDED.search(ln)]
         except OSError as e:

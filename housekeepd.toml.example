@@ -60,5 +60,8 @@ look_at = "07:30"
 # db = "/var/lib/housekeepd/history.sqlite"     # findings, samples, push state, cases and notes
 # out = "/var/lib/housekeepd/out"               # each run's output folder
 # tools = "/usr/local/lib/housekeepd/tools"     # the installed tools (never the working tree)
+# tools = ["/usr/local/lib/housekeepd/tools", "/srv/site/tools"]
+#     one folder or a list: later folders win file by file (a later tool.toml merges key by key), and every
+#     folder listed must exist, or housekeepd refuses to start and names it
 # hosts = "/usr/local/lib/housekeepd/hosts.toml"
 # web = "/usr/local/lib/housekeepd/web"

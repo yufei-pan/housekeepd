@@ -124,8 +124,13 @@ def parse_hosts(text):
 
 
 def load_hosts(path=None):
+    """hosts.txt beside this program (the site layer ships it); none means no purposes and no core units."""
     p = Path(path) if path else Path(__file__).resolve().with_name("hosts.txt")
-    return parse_hosts(p.read_text(encoding="utf-8"))
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    return parse_hosts(text)
 
 
 def cpu_times(root):

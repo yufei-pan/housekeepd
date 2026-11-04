@@ -1,4 +1,5 @@
 """hkcore.cases: the CaseBook, the 3-minute wait, the push rules of design 4.2 and the triage queue."""
+import dataclasses
 import json
 
 import pytest
@@ -615,10 +616,10 @@ def local(text):
     return datetime.datetime.fromisoformat(text).replace(tzinfo=VPS_TZ).timestamp()
 
 
-def vps_book(store, notifier, tmp_path=None, key="gk-test-key-1"):
+def vps_book(store, notifier, tmp_path=None, key="gk-test-key-1", tools_dirs=None):
     c = Config(page_url=PAGE, ntfy_url="https://ntfy/hk-topic-xyz", timezone="America/Los_Angeles", llm_key=key)
     if tmp_path is not None:
-        c.tools_dir = tmp_path / "tools"
+        c.tools_dirs = tools_dirs or (tmp_path / "tools",)
     return CaseBook(store, c, HOSTS, notifier=notifier, clock=lambda: NOW)
 
 
@@ -647,6 +648,15 @@ def test_urgent_note_is_triaged_next_and_pushes_if_llm_says_so(store, book, noti
     assert len(notifier.calls) == 1
     off.tick(NOW + WAIT_S)
     assert notifier.calls[-1][:2] == ("note", "hub: check hub now") and store.case(cid)["needs_claude"] == 1
+
+
+def test_note_without_host_and_no_local_host_is_refused(store, notifier):
+    hosts = [dataclasses.replace(h, local=False) for h in HOSTS]
+    book = CaseBook(store, config("gk-test-key-1"), hosts, notifier=notifier, clock=lambda: NOW)
+    with pytest.raises(ValueError, match="^no host given, and no host is local$"):
+        book.open_note("something to look at", now=NOW)
+    assert store.cases() == []
+    assert store.case(book.open_note("named", host="vps", now=NOW))["host"] == "vps"
 
 
 def test_security_note_always_pushes(store, book, notifier):
@@ -776,6 +786,23 @@ tcp 22 sshd  # seeded 2026-11-01, not reviewed
 tcp 8317 systemd  # api-proxy-internal.socket; added 2026-11-01 at the user's request
 tcp 445 smbd  # seeded 2026-11-01, not reviewed
 """
+
+
+def test_review_reads_the_expected_list_through_the_overlay(store, notifier, tmp_path):
+    pub, site = tmp_path / "pub", tmp_path / "site"
+    (pub / "security" / "expected").mkdir(parents=True)
+    (site / "security" / "expected").mkdir(parents=True)
+    book = vps_book(store, notifier, tmp_path, tools_dirs=(pub, site))
+    (site / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)    # the list only in the site folder
+    ev = book._review_evidence("hub", [], ["security"])
+    assert "- tcp 22 sshd  # seeded 2026-11-01, not reviewed" in ev and "- tcp 445 smbd" in ev
+    (pub / "security" / "expected" / "hub.txt").write_text("tcp 1 public  # seeded 2026-11-01, not reviewed\n")
+    ev = book._review_evidence("hub", [], ["security"])
+    assert "tcp 22 sshd" in ev and "public" not in ev    # the site's copy wins
+    ev = book._review_evidence("vps", [], ["security"])
+    assert "(the list could not be read: no security/expected/vps.txt in any tools folder)" in ev
+    (site / "security" / "expected" / "vps.txt").mkdir()    # a broken site copy is never skipped for the public one
+    assert "(the list could not be read: " in book._review_evidence("vps", [], ["security"])
 
 
 def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifier, tmp_path):

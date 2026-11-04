@@ -665,7 +665,7 @@ TEXT            The note: the remaining words, joined by spaces. `-` alone reads
 --urgent        Looked at now; the usual push rules decide whether the phone buzzes. --after is then
                 ignored, and the answer says so.
 --security      A security matter: looked at now and always pushed (implies --urgent).
---host H        The host the note is about (name, address or alias; default hub).
+--host H        The host the note is about (name, address or alias; default: the daemon's own host).
 --from NAME     Who is telling: an agent, project or session name, shown on the case (also --sender).
 --json          Print housekeepd's answer as JSON ({"case", "when", "llm"?, "note"?};
                 "llm": "off" says no llm key is set, so nothing triages the note).

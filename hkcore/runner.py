@@ -1,6 +1,6 @@
-"""Runs one tool on one host: the tool folder and hktool.py go as a tar to WRAPPER (Python 3.9), which
-runs on the host itself (locally, or over ssh), unpacks the tar in a temp dir, runs `run` with a timeout
-and reports the run's rusage on stderr."""
+"""Runs one tool on one host: the tool's overlaid files and the overlaid _lib go as a tar to WRAPPER (Python
+3.9), which runs on the host itself (locally, or over ssh), unpacks the tar in a temp dir, runs `run` with a
+timeout and reports the run's rusage on stderr."""
 import codecs
 from dataclasses import dataclass
 import io
@@ -16,7 +16,7 @@ import time
 from typing import Callable
 
 from hkcore.config import Host
-from hkcore.toolspec import Tool
+from hkcore.toolspec import Tool, overlay_files, tool_files
 
 OUTPUT_CAP = 1 << 20
 STDERR_TAIL = 4096
@@ -126,22 +126,29 @@ class RunResult:
         return self.ended - self.started
 
 
-def bundle(tool_dir: Path, lib_dir: Path) -> bytes:
-    """An in-memory tar of the tool folder (modes kept, __pycache__ left out) plus hktool.py at the top."""
+def bundle(files: dict[str, Path], lib_files: dict[str, Path]) -> bytes:
+    """An in-memory tar: the lib files at the top, then the tool's files (relative path -> source file, as
+    toolspec.overlay_files gives them). A tool file wins a name clash with a lib file. Modes are kept, the owner
+    is root."""
     def owner(info):
         info.uid = info.gid = 0
         info.uname = info.gname = "root"
         return info
 
-    tool_dir = Path(tool_dir)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as tar:
-        for path in sorted(tool_dir.rglob("*")):
-            rel = path.relative_to(tool_dir)
-            if "__pycache__" not in rel.parts:
-                tar.add(path, arcname=str(rel), recursive=False, filter=owner)
-        tar.add(Path(lib_dir) / "hktool.py", arcname="hktool.py", filter=owner)
+        for rel, path in [*((r, p) for r, p in lib_files.items() if r not in files), *files.items()]:
+            tar.add(path, arcname=rel, recursive=False, filter=owner)
     return buf.getvalue()
+
+
+def _tool_tar(tool: Tool, lib_dirs) -> bytes:
+    """bundle() for a run. Every configured tools folder (each `_lib`'s parent) must still be there: a site layer
+    that has gone away fails the run, never quietly runs the public files alone. A tools folder without a `_lib`
+    is fine."""
+    for folder in (Path(d).parent for d in lib_dirs):
+        os.scandir(folder).close()    # raises, naming the folder, when it is missing or unreadable
+    return bundle(tool_files(tool), overlay_files(lib_dirs))
 
 
 def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool, out_dir: str | None,
@@ -250,7 +257,7 @@ def _feed(stdin, data):
         pass    # ssh gave up; its exit code and stderr say why
 
 
-def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dir: Path, out_dir: Path | None,
+def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dirs, out_dir: Path | None,
              env: dict[str, str], on_output: Callable[[str], None] | None = None, ssh: str = "ssh",
              local_python: str = "/usr/bin/python3") -> RunResult:
     """Run `tool` on `host` and wait for it. Never raises for a failing tool or host: the result says what
@@ -269,12 +276,13 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     out, err = _Output(on_output), _Stderr()
     started = time.time()
     try:
-        data = bundle(tool.path, lib_dir)
+        data = _tool_tar(tool, lib_dirs)
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 env={**os.environ, **env})
     except OSError as e:
+        why = "%s: %s" % (e.filename, e.strerror) if e.filename and e.strerror else e
         return RunResult(tool.name, host.name, started, time.time(), None, False, False, "", False, "", None, None,
-                         "cannot start: %s" % e)
+                         "cannot start: %s" % why)
     stop = threading.Event()
     readers = [_thread(_pump, proc.stdout, out, stop), _thread(_pump, proc.stderr, err, stop)]
     _thread(_feed, proc.stdin, data)

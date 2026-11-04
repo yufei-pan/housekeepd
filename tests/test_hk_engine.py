@@ -1,3 +1,4 @@
+import dataclasses
 import os
 from pathlib import Path
 import threading
@@ -64,7 +65,7 @@ class FakeRunner:
         self.ungated = {"unit-restart"}
         self._lock = threading.Lock()
 
-    def __call__(self, tool, host, args, detail, *, lib_dir, out_dir, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, out_dir, env, on_output=None):
         with self._lock:
             self.calls.append((tool.name, host.name, dict(args), detail, out_dir))
             self.envs.append((host.name, dict(env)))
@@ -97,13 +98,13 @@ def make_tools(folder):
     return load_tools(folder, [h.name for h in HOSTS])
 
 
-def make_engine(tmp_path, store=None, notifier=None, tools=None):
+def make_engine(tmp_path, store=None, notifier=None, tools=None, hosts=HOSTS):
     clock = Clock(NOW)
     config = Config(page_url=PAGE, zellij_url="https://zellij/", ntfy_url="https://ntfy/hk", timezone="UTC",
-                    out_dir=tmp_path / "out", lib_dir=tmp_path / "lib")
+                    out_dir=tmp_path / "out", tools_dirs=(tmp_path / "tools",))
     tools = tools if tools is not None else make_tools(tmp_path / "tools")
     store = store or Store(tmp_path / "history.sqlite")
-    return Engine(store, config, HOSTS, tools, runner=FakeRunner(clock), notifier=notifier or FakeNotifier(),
+    return Engine(store, config, hosts, tools, runner=FakeRunner(clock), notifier=notifier or FakeNotifier(),
                   clock=clock, env={"HK_TEST": "1"})
 
 
@@ -483,6 +484,15 @@ def unreachable_minutes(engine, host, minutes, check=None):
         engine.cases.tick(engine.clock.t)    # the daemon ticks the cases every 5 s
         if check:
             check(minute + 1)
+
+
+def test_unreachable_text_names_the_local_host_or_housekeepd(tmp_path):
+    assert make_engine(tmp_path / "a").here == "hub"
+    e = make_engine(tmp_path / "b", hosts=[dataclasses.replace(h, local=False) for h in HOSTS])
+    assert e.here is None    # no host is local: no built-in name
+    unreachable_minutes(e, "router", 4)
+    router = [f for f in findings(e) if f["host"] == "router"]
+    assert router and router[0]["text"] == "unreachable from housekeepd (ssh: connect to host router port 22: No route to host)"
 
 
 def test_unreachable_host_is_one_finding_and_no_grey_warns(engine):

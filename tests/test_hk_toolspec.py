@@ -1,12 +1,19 @@
 from datetime import date
+import re
 
 import pytest
 
 from hk_testlib import make_tool
-from hkcore.toolspec import ArgError, load_tools, inventory, parse_duration, resolve_args
+from hkcore.toolspec import (ArgError, NO_HOST, inventory, load_tools as _load_tools, overlay_file, overlay_files,
+                             overlay_summary, parse_duration, resolve_args, tool_files)
 
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
 RUN = "#!/bin/sh\necho hi\n"
+
+
+def load_tools(tools_dirs, host_names, local="hub"):
+    """load_tools with hub as the local host, as in hosts.toml (a tool with no host runs there)."""
+    return _load_tools(tools_dirs, host_names, local=local)
 
 
 def test_durations():
@@ -95,8 +102,156 @@ def test_underscore_and_dot_folders_are_not_tools(tmp_path):
     assert list(load_tools(tmp_path, HOSTS)) == ["real"]
 
 
-def test_missing_tools_dir_is_empty(tmp_path):
-    assert load_tools(tmp_path / "none", HOSTS) == {}
+def test_missing_or_unreadable_tools_folder_raises_naming_it(tmp_path):
+    pub = tmp_path / "pub"
+    make_tool(pub, "sec", 'title = "S"\n', RUN)
+    site = tmp_path / "site"
+    with pytest.raises(OSError, match=re.escape(str(site))) as e:
+        load_tools([pub, site], HOSTS)
+    assert e.value.filename == str(site)
+    site.write_text("a file, not a folder")
+    with pytest.raises(OSError, match=re.escape(str(site))):
+        load_tools([pub, site], HOSTS)
+    with pytest.raises(OSError, match=re.escape(str(tmp_path / "none"))):
+        load_tools(tmp_path / "none", HOSTS)
+
+
+def test_unreadable_tools_folder_raises(tmp_path, monkeypatch):    # root reads everything: patch the listing
+    import hkcore.toolspec as toolspec
+    pub = tmp_path / "pub"
+    make_tool(pub, "sec", 'title = "S"\n', RUN)
+    real = toolspec.os.scandir
+
+    def scandir(path):
+        if str(path) == str(tmp_path / "site"):
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path)
+
+    (tmp_path / "site").mkdir()
+    monkeypatch.setattr(toolspec.os, "scandir", scandir)
+    with pytest.raises(PermissionError, match=re.escape(str(tmp_path / "site"))):
+        load_tools([pub, tmp_path / "site"], HOSTS)
+
+
+def two_layers(tmp_path):
+    pub, site = tmp_path / "pub", tmp_path / "site"
+    make_tool(pub, "sec", 'title = "Security"\ncard = true\nhost = "all"\n[params]\nn = { type = "int", default = 3 }\n', RUN)
+    (pub / "sec" / "expected").mkdir()
+    (pub / "sec" / "expected" / "hub.txt").write_text("public\n")
+    site.mkdir()
+    return pub, site
+
+
+def test_site_run_replaces_public_run_and_adds_files(tmp_path):
+    pub, site = two_layers(tmp_path)
+    (site / "sec" / "expected").mkdir(parents=True)
+    (site / "sec" / "run").write_text("#!/bin/sh\necho site\n")
+    (site / "sec" / "run").chmod(0o755)
+    (site / "sec" / "expected" / "a.txt").write_text("site\n")
+    t = load_tools([pub, site], HOSTS)["sec"]
+    assert t.error is None and t.path == pub / "sec" and t.layers == (pub / "sec", site / "sec")
+    files = tool_files(t)
+    assert files == {"expected/a.txt": site / "sec" / "expected" / "a.txt",
+                     "expected/hub.txt": pub / "sec" / "expected" / "hub.txt", "run": site / "sec" / "run"}
+
+
+def test_site_tool_toml_merges_key_by_key(tmp_path):
+    pub, site = two_layers(tmp_path)
+    (site / "sec").mkdir()
+    (site / "sec" / "tool.toml").write_text('host = "router"\n')
+    t = load_tools([pub, site], HOSTS)["sec"]
+    assert t.error is None and t.hosts == ["router"] and t.title == "Security" and t.card == "one"
+    assert t.params["n"].default == "3"
+
+
+def test_site_params_replace_the_public_table_whole(tmp_path):    # the shallow merge
+    pub, site = two_layers(tmp_path)
+    (site / "sec").mkdir()
+    (site / "sec" / "tool.toml").write_text('[params]\nm = { type = "text", default = "x" }\n')
+    assert list(load_tools([pub, site], HOSTS)["sec"].params) == ["m"]
+
+
+def test_site_only_tool_loads(tmp_path):
+    pub, site = two_layers(tmp_path)
+    make_tool(site, "mine", 'title = "Mine"\n', RUN)
+    tools = load_tools([pub, site], HOSTS)
+    assert sorted(tools) == ["mine", "sec"]
+    assert tools["mine"].error is None and tools["mine"].layers == (site / "mine",)
+
+
+def test_site_run_not_executable_breaks_the_tool(tmp_path):    # the winning run is the one checked
+    pub, site = two_layers(tmp_path)
+    (site / "sec").mkdir()
+    (site / "sec" / "run").write_text("#!/bin/sh\n")
+    assert load_tools([pub, site], HOSTS)["sec"].error == "run is not executable"
+    (site / "sec" / "run").unlink()
+    (site / "sec" / "run").mkdir()
+    assert load_tools([pub, site], HOSTS)["sec"].error == "no run program"
+
+
+def test_site_tool_toml_that_cannot_be_read_breaks_the_tool(tmp_path):
+    pub, site = two_layers(tmp_path)
+    (site / "sec" / "tool.toml").mkdir(parents=True)
+    assert load_tools([pub, site], HOSTS)["sec"].error.startswith("tool.toml: ")
+    (site / "sec" / "tool.toml").rmdir()
+    (site / "sec" / "tool.toml").write_text("[[[")
+    assert str(site / "sec" / "tool.toml") in load_tools([pub, site], HOSTS)["sec"].error
+
+
+def test_overlay_file_last_folder_wins_and_none_when_absent(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    (a / "x").mkdir(parents=True)
+    (a / "x" / "f.txt").write_text("a")
+    (a / "only-a").write_text("a")
+    (b / "x").mkdir(parents=True)
+    (b / "x" / "f.txt").write_text("b")
+    assert overlay_file([a, b], "x/f.txt") == b / "x" / "f.txt"
+    assert overlay_file([a, b], "only-a") == a / "only-a"
+    assert overlay_file([a, b, tmp_path / "none"], "x/f.txt") == b / "x" / "f.txt"
+    assert overlay_file([a, b], "x/none.txt") is None
+    (b / "only-a").mkdir()    # a broken site copy wins, so its reader fails instead of reading the public one
+    assert overlay_file([a, b], "only-a") == b / "only-a"
+
+
+def test_overlay_skips_pycache_and_dot_names(tmp_path):
+    a = tmp_path / "a"
+    for rel in ("run", ".git/config", "__pycache__/x.pyc", "sub/__pycache__/y.pyc", "sub/.hidden", "sub/ok"):
+        (a / rel).parent.mkdir(parents=True, exist_ok=True)
+        (a / rel).write_text("x")
+    (a / "link").symlink_to("run")
+    assert sorted(overlay_files([a])) == ["link", "run", "sub/ok"]
+    assert overlay_files([tmp_path / "none", a]) == overlay_files([a])
+
+
+def test_tool_without_host_runs_on_the_local_host(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\n', RUN)
+    assert load_tools(tmp_path, HOSTS + ["hub"], local="hub")["t"].hosts == ["hub"]
+
+
+def test_tool_without_host_and_no_local_host_is_broken(tmp_path):
+    make_tool(tmp_path, "t", 'title = "T"\n', RUN)
+    make_tool(tmp_path, "u", 'title = "U"\nhost = "router"\n', RUN)
+    tools = load_tools(tmp_path, HOSTS, local=None)
+    assert tools["t"].error == NO_HOST == "no host given, and no host in hosts.toml is local = true"
+    assert tools["u"].error is None
+
+
+def test_overlay_summary_lists_overrides_and_added(tmp_path):
+    pub, site = two_layers(tmp_path)
+    (pub / "_lib").mkdir()
+    (pub / "_lib" / "hktool.py").write_text("")
+    (site / "_lib").mkdir()
+    (site / "_lib" / "off-limits.txt").write_text("/srv/pool*\n")
+    (site / "sec" / "expected").mkdir(parents=True)
+    (site / "sec" / "expected" / "hub.txt").write_text("site\n")
+    (site / "sec" / "expected" / "router.txt").write_text("site\n")
+    (site / "sec" / "__pycache__").mkdir()
+    (site / "sec" / "__pycache__" / "x.pyc").write_text("")
+    make_tool(site, "mine", 'title = "Mine"\n', RUN)
+    assert overlay_summary([pub, site]) == (
+        ["sec/expected/hub.txt"],
+        ["_lib/off-limits.txt", "mine/run", "mine/tool.toml", "sec/expected/router.txt"])
+    assert overlay_summary([pub]) == ([], [])
 
 
 PARAMS = '''title = "Power day"

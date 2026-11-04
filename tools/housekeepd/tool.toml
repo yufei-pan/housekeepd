@@ -4,5 +4,4 @@ card = true
 order = 200
 every = "60s"
 timeout = "15s"
-host = "hub"
 user = "root"
