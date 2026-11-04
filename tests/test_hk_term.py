@@ -231,9 +231,9 @@ def test_a_wide_table_wraps_its_last_column_then_lets_it_go():
     md = ("| | Volts | Charge | Age | Detail |\n|---|---|---|---|---|\n"
           "| BATT | 52.40 V | 54% | 24 s | {{warn:+4.4 V over cutoff}} · charger off |")
     rows = [unmark(t) for t, _ in stream_lines(md, 44, wrap_to=44)]
-    assert rows == ["      Volts     Charge  Age   Detail", "BATT  52.40 V  54%     24 s  +4.4 V over",
-                    "                              cutoff ·", "                              charger off"]
-    assert [unmark(t) for t, _ in stream_lines(md, 36, wrap_to=36)] == ["      Volts     Charge  Age",
+    assert rows == ["      Volts    Charge  Age   Detail", "BATT  52.40 V  54%     24 s  +4.4 V over",
+                    "                             cutoff ·", "                             charger off"]
+    assert [unmark(t) for t, _ in stream_lines(md, 36, wrap_to=36)] == ["      Volts    Charge  Age",
                                                                        "BATT  52.40 V  54%     24 s"]
 
 
