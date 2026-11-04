@@ -118,6 +118,18 @@ def test_hosts_off_limits_is_a_list_of_globs_and_defaults_to_none(tmp_path):
         load_hosts(write(tmp_path, "h.toml", "[a]\noff_limits = 5\n"))
 
 
+def test_hosts_off_limits_key_spellings_and_comma_strings_never_drop_the_list(tmp_path):
+    """Review F2: a misspelt key or one string of several globs must not fail open."""
+    f = write(tmp_path, "hosts.toml", '[a]\noff-limits = ["/srv/pool*"]\n[b]\nOff_Limits = "/srv/pool*, /srv/parity"\n'
+                                       '[c]\noffLimits = " /srv/x ,, "\n"off limits" = ["/srv/y"]\n')
+    a, b, c = load_hosts(f)
+    assert a.off_limits == ["/srv/pool*"] and b.off_limits == ["/srv/pool*", "/srv/parity"]
+    assert c.off_limits == ["/srv/x", "/srv/y"]
+    for bad in ('"off-limits" = 5', 'OFFLIMITS = true', 'off_limits = ["/a", 3]', 'off_limits = {a = "/b"}'):
+        with pytest.raises(ValueError, match=r"h\.toml: \[a\] .*(?i:off.?limits)"):
+            load_hosts(write(tmp_path, "h.toml", "[a]\n%s\n" % bad))
+
+
 def test_bad_hosts_value_names_file_and_key(tmp_path):
     f = write(tmp_path, "hosts.toml", '[a]\nlocal = "maybe"\n')
     with pytest.raises(ValueError, match=r"hosts\.toml.*\[a\].*local"):

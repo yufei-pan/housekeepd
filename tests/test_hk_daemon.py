@@ -303,10 +303,18 @@ def test_start_log_names_site_overrides(daemon):
 def test_start_log_names_added_lib_and_security_files(daemon):
     module = _daemon_module()
     assert module.site_layer_line(["/pub"], [], []) == "site layer: none"
-    assert module.site_layer_line(["/pub", "/site"], [], ["_lib/off-limits.txt", "mine/run", "security/expected/a.txt"]) \
-        == "site layer: 0 files override public ones; 3 added (_lib/off-limits.txt, security/expected/a.txt, …)"
-    assert module.site_layer_line(["/pub", "/site"], ["a/run", "b/run"], ["_lib/off-limits.txt"]) \
-        == "site layer: 2 files override public ones (a/run, b/run); 1 added (_lib/off-limits.txt)"
+    assert module.site_layer_line(["/pub", "/site"], [], ["_lib/site.py", "mine/run", "security/expected/a.txt"]) \
+        == "site layer: 0 files override public ones; 3 added (_lib/site.py, security/expected/a.txt, …)"
+    assert module.site_layer_line(["/pub", "/site"], ["a/run", "b/run"], ["_lib/site.py"]) \
+        == "site layer: 2 files override public ones (a/run, b/run); 1 added (_lib/site.py)"
+
+
+def test_site_layer_line_names_a_site_off_limits_file_as_ignored():
+    module = _daemon_module()
+    assert module.site_layer_line(["/pub", "/site"], ["x/off-limits.txt"], ["_lib/off-limits.txt", "_lib/a.py",
+                                                                           "x/data/off-limits.txt"]) \
+        == ("site layer: 0 files override public ones; 2 added (_lib/a.py, …); _lib/off-limits.txt, x/off-limits.txt"
+            " (ignored: off-limits comes from hosts.toml)")
 
 
 def test_start_log_names_each_hosts_off_limits_list(daemon):
@@ -315,7 +323,7 @@ def test_start_log_names_each_hosts_off_limits_list(daemon):
     make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\n', CALM)
     daemon.start()
     log = daemon.log.read_text()
-    assert "housekeepd: off-limits: hub: 2 globs\n" in log and "off-limits: other" not in log
+    assert "housekeepd: off-limits: hub: /srv/pool*, /srv/parity\n" in log and "off-limits: other" not in log
     assert log.index("off-limits: ") < log.index("started: ")
 
 
@@ -323,7 +331,7 @@ def test_off_limits_lines_skip_hosts_without_a_list():
     from hkcore.config import Host
     module = _daemon_module()
     hosts = [Host("a", True, "a", [], False, [], ["/srv/pool*"]), Host("b", False, "b", [], False, [])]
-    assert module.off_limits_lines(hosts) == ["off-limits: a: 1 globs"]
+    assert module.off_limits_lines(hosts) == ["off-limits: a: /srv/pool*"]
 
 
 def _daemon_module():

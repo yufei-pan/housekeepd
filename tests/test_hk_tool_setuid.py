@@ -187,7 +187,7 @@ def test_separate_mounts_takes_local_disk_filesystems_at_the_top_of_root():
 
 
 def test_start_points_add_a_separate_var_without_stat_and_never_mnt_or_media():
-    globs = ["/srv/pool*", "/srv/parity", "/srv/pool*"]
+    globs = ["/srv/pool*", "/srv/parity"]
     tree = {"/": (1, True), "/usr": (1, True), "/var": (9, True), "/root": (8, True), "/tmp": (10, True),
             "/mnt": (11, True), "/srv/pool": (3, True), "/srv/parity": (5, True), "/srv/fast": (6, True),
             "/media": (12, True), "/srv": (13, True), "/my dir": (14, True)}
@@ -202,6 +202,23 @@ def test_start_points_add_a_separate_var_without_stat_and_never_mnt_or_media():
     # an added filesystem that is itself off-limits is never a start point
     starts, added = mod.start_points(listdir, lstat, mounts=MOUNTS, globs=globs + ["/srv"])
     assert "/srv" not in starts and "/srv" not in added
+
+
+def test_an_added_filesystem_above_a_glob_is_walked_by_name():
+    """Review F1: /srv a separate zfs holding the pool mount /srv/pool. /srv must not be a start point (find would
+    lstat /srv/pool); its own entries are, on its own device."""
+    globs = ["/srv/pool*"]
+    tree = {"/": (1, True), "/usr": (1, True), "/srv": (13, True), "/srv/pool": (3, True), "/srv/pool_b": (13, True),
+            "/srv/data": (13, True), "/srv/f": (13, False), "/srv/other": (14, True)}
+    listdir, lstat, asked = fs(tree, globs)
+    mounts = "/dev/sda1 / ext4 rw 0 0\nrpool/srv /srv zfs rw 0 0\npool /srv/pool fuse.mergerfs rw 0 0\n"
+    starts, added = mod.start_points(listdir, lstat, mounts=mounts, globs=globs)
+    assert starts == ["/usr", "/srv/data", "/srv/f"] and added == ["/srv"]
+    assert not [a for a in asked if mod.hktool.is_off_limits(a, globs)]
+    argv = mod.find_argv(starts)
+    assert "/srv" not in argv and not [a for a in argv if mod.hktool.is_off_limits(a, globs)]
+    assert mod.scanned(starts, added) == ["/", "/srv"]
+    assert mod.scanned(["/srv/data"], ["/srv"]) == ["/srv"]
 
 
 def test_docker_storage_is_pruned_below_any_start_point():

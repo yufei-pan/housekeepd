@@ -66,14 +66,13 @@ def separate_mounts(text):
 
 
 def start_points(listdir=os.listdir, lstat=os.lstat, mounts=None, *, globs):
-    """(starts, added): the paths find starts at, and which of them are added filesystems. The starts are the entries
+    """(starts, added): the paths find starts at, and the added filesystems they cover. The starts are the entries
     of / on the root filesystem, walked by name: an entry matching an off-limits glob is dropped before any stat; a
     directory above one is not a start point, its entries are walked the same way. Then each of separate_mounts()
-    not off-limits and not already among them."""
-    root_dev = lstat("/").st_dev
+    not off-limits and not already among them; one above a glob is walked the same way, by its own device."""
     out = []
 
-    def walk(parent):
+    def walk(parent, dev):
         for name in sorted(listdir(parent)):
             path = parent.rstrip("/") + "/" + name
             if hktool.is_off_limits(path, globs):
@@ -82,17 +81,35 @@ def start_points(listdir=os.listdir, lstat=os.lstat, mounts=None, *, globs):
                 st = lstat(path)
             except OSError:
                 continue
-            if st.st_dev != root_dev:
+            if st.st_dev != dev:
                 continue
             if stat.S_ISDIR(st.st_mode) and hktool.leads_to_off_limits(path, globs):
-                walk(path)
+                walk(path, dev)
             else:
                 out.append(path)
 
-    walk("/")
-    added = [p for p in separate_mounts(read_mounts() if mounts is None else mounts)
-             if p not in out and not hktool.is_off_limits(p, globs)]
-    return out + added, added
+    walk("/", lstat("/").st_dev)
+    added = []
+    for p in separate_mounts(read_mounts() if mounts is None else mounts):
+        if p in out or hktool.is_off_limits(p, globs):
+            continue
+        if not hktool.leads_to_off_limits(p, globs):
+            out.append(p)
+            added.append(p)
+            continue
+        before = len(out)
+        try:
+            walk(p, lstat(p).st_dev)
+        except OSError:
+            pass    # what was listed before the error is still scanned
+        if len(out) > before:
+            added.append(p)
+    root = [s for s in out if not _under(s, added)]
+    return root + [s for s in out if _under(s, added)], added
+
+
+def _under(path, folders):
+    return any(path == f or path.startswith(f.rstrip("/") + "/") for f in folders)
 
 
 def find_argv(starts):
@@ -104,7 +121,7 @@ def find_argv(starts):
 
 def scanned(starts, added):
     """The filesystems scanned, for the text: / when any start is on it, then the added ones."""
-    return (["/"] if any(s not in added for s in starts) else []) + list(added)
+    return (["/"] if any(not _under(s, added) for s in starts) else []) + list(added)
 
 
 def parse(text):

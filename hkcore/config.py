@@ -48,6 +48,29 @@ class Host:
     off_limits: list = field(default_factory=list)    # path globs its tools never stat (off-limits.txt in every tar)
 
 
+def _off_limits(value):
+    """off_limits: path globs from a list, or one string with commas between them."""
+    if isinstance(value, str):
+        return [g.strip() for g in value.split(",") if g.strip()]
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return [v.strip() for v in value if v.strip()]
+    raise ValueError("expected a list of path globs, got %r" % (value,))
+
+
+def _off_limits_of(t, where):
+    """Every key that spells off_limits (any case, with -, _ or nothing between the words), their globs together:
+    a misspelt key never drops the list."""
+    globs = []
+    for key in t:
+        if re.sub(r"[-_\s]", "", str(key)).lower() == "offlimits":
+            try:
+                found = _off_limits(t[key])
+            except ValueError as e:
+                raise ValueError("%s %s: %s" % (where, key, e))
+            globs += [g for g in found if g not in globs]
+    return globs
+
+
 def load_hosts(path):
     """The hosts in file order. address defaults to the name; off_limits (path globs) to none."""
     path = Path(path)
@@ -75,7 +98,7 @@ def load_hosts(path):
                           address=field_of("address", str, name), ssh_options=field_of("ssh_options", options, []),
                           may_be_off=field_of("may_be_off", parse_bool, False),
                           aliases=field_of("aliases", str_list, []),
-                          off_limits=field_of("off_limits", str_list, [])))
+                          off_limits=_off_limits_of(t, "%s: [%s]" % (path, name))))
     return hosts
 
 
