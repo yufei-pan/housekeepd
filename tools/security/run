@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The Security card (housekeepd tool `security`; Python 3.9, so it runs on older hosts too): every listening socket reachable
+"""The Security card (housekeepd tool `security`; Python 3.9, for older hosts): every listening socket reachable
 beyond loopback and the tailnet, checked against the host's expected list (expected/<host>.txt).
 
 A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;

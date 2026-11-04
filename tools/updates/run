@@ -60,7 +60,7 @@ def failed_steps(journal):
 
 def when_text(when, short=False):
     """`Sun 2026-11-01 04:01 PST` (`Sun 04:01 PST` when short) from systemd's `Sun 2026-11-01 04:01:34 PST`; the zone
-    stays because the hosts differ (an appliance may run UTC) and is left out when systemd printed none. Any other shape is
+    stays because the hosts differ (some run UTC) and is left out when systemd printed none. Any other shape is
     shown as it is."""
     m = WHEN.match(when or "")
     if not m:
