@@ -250,7 +250,7 @@ class Config:
     db: Path = Path("/var/lib/housekeepd/history.sqlite")
     out_dir: Path = Path("/var/lib/housekeepd/out")
     tools_dirs: tuple = (INSTALL_DIR / "tools",)    # later folders win file by file (toolspec.overlay_files)
-    hosts_file: Path = INSTALL_DIR / "hosts.toml"
+    hosts_file: Path = Path("/etc/housekeepd/hosts.toml")    # beside housekeepd.toml
     web_dir: Path = INSTALL_DIR / "web"
 
     @property

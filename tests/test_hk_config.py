@@ -19,6 +19,11 @@ def test_hosts_file_in_repo_has_the_seven_hosts_in_order():
     assert by["vm1"].aliases == ["192.0.2.74"] and by["vps"].aliases == []
 
 
+def test_default_hosts_file_is_beside_the_config():
+    c = load_config(None)
+    assert c.hosts_file == Path("/etc/housekeepd/hosts.toml")    # beside /etc/housekeepd/housekeepd.toml
+
+
 def test_find_host_strips_user_and_matches_alias():
     hosts = load_hosts(HOSTS_TOML)
     assert find_host(hosts, "ops@192.0.2.74").name == "vm1" and find_host(hosts, "OPS@GPU1").name == "gpu1"
@@ -33,7 +38,7 @@ def test_missing_config_gives_defaults(tmp_path):
     assert c.out_dir == Path("/var/lib/housekeepd/out")
     assert c.tools_dirs == (Path("/usr/local/lib/housekeepd/tools"),)
     assert c.lib_dirs == (Path("/usr/local/lib/housekeepd/tools/_lib"),)
-    assert c.hosts_file == Path("/usr/local/lib/housekeepd/hosts.toml") and c.web_dir == Path("/usr/local/lib/housekeepd/web")
+    assert c.hosts_file == Path("/etc/housekeepd/hosts.toml") and c.web_dir == Path("/usr/local/lib/housekeepd/web")
     assert c.user_login == "" and c.page_url == "" and c.zellij_url == "" and c.tokens == {}
     assert c == load_config(None)
 

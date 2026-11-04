@@ -1,5 +1,5 @@
-title = "hub guests"
-description = "The virtual machines and containers on hub: CPU, memory and uptime of the running ones, the stopped ones listed."
+title = "Guests"
+description = "The virtual machines and containers on this host: CPU, memory and uptime of the running ones, the stopped ones listed."
 card = true
 order = 70
 every = "60s"

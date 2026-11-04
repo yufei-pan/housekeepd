@@ -56,8 +56,8 @@ def test_v6_check_takes_short_host_parts_only():
     assert not v6_ok("fd00::5")
 
 
-# this file names the patterns; the other three are site tools' tests, which leave this folder with their tools
-SKIP = {"test_hk_fixtures.py", "test_hk_tool_ai.py", "test_hk_tool_backups.py", "test_hk_tool_power.py"}
+# this file names the patterns it looks for
+SKIP = {"test_hk_fixtures.py"}
 
 
 def test_public_tests_read_the_synthetic_hosts_file():

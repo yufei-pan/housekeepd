@@ -1,8 +1,7 @@
 title = "GPUs and models"
-description = "Each GPU's temperature, power and memory, and the local model server (llm or llama-server): slots busy and speed."
+description = "Each GPU's temperature, power and memory, and the local model server (llama-server and the like): slots busy and speed."
 card = true
 order = 50
 every = "60s"
 timeout = "15s"
-host = ["vm1", "gpu1"]
-user = "ops"
+user = "root"

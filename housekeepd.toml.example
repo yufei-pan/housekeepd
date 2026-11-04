@@ -69,5 +69,5 @@ look_at = "07:30"
 #     one folder or a list: later folders win file by file (a later tool.toml merges key by key, top-level keys
 #     only, so a later [params] replaces the whole table), and every folder listed must exist, or housekeepd
 #     refuses to start and names it
-# hosts = "/usr/local/lib/housekeepd/hosts.toml"
+# hosts = "/etc/housekeepd/hosts.toml"
 # web = "/usr/local/lib/housekeepd/web"

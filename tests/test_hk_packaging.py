@@ -6,15 +6,16 @@ from hkcore.toolspec import load_tools
 from hk_testlib import HK, HOSTS_TOML
 
 HOST_NAMES = [h.name for h in load_hosts(HOSTS_TOML)]
-SITE_TOOLS = {"site-a", "site-b"}    # site tools, which leave this tree with the site layer
 
 
 def test_every_public_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
-    # gpus still names the site's hosts in its tool.toml until the site layer takes those values over
-    assert [n for n, t in tools.items() if t.error and n not in SITE_TOOLS | {"gpus"}] == []
+    assert [n for n, t in tools.items() if t.error] == []
     assert {"host", "updates", "security", "guests", "gpus", "housekeepd", "unit-restart", "journal", "unit-status",
             "setuid", "logins", "disk-trend"} <= set(tools)
+    # with no host given, gpus and guests run on the local host; a site overlay names other hosts or a user
+    assert (tools["gpus"].hosts, tools["gpus"].user) == (["hub"], "root")
+    assert (tools["guests"].hosts, tools["guests"].title) == (["hub"], "Guests")
 
 
 def test_card_orders_are_unique():
