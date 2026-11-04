@@ -87,6 +87,21 @@ def _read_one(path):
     return values
 
 
+URLS = ("health_url", "ntfy_url")
+
+
+def _http_url(url):
+    """True for an http(s) URL with a host and a usable port, and no whitespace or control characters."""
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return False
+    try:
+        parts = urllib.parse.urlsplit(url)
+        parts.port    # raises on a bad port
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.hostname)
+
+
 def load_config(paths):
     """Merge the conf files in `paths`, later files winning key by key. Raises ConfigError naming what is wrong."""
     cfg, used = dict(DEFAULTS), []
@@ -102,6 +117,9 @@ def load_config(paths):
     if missing:
         raise ConfigError("missing required key%s %s in [watchdog] (files read: %s)"
                           % ("s" if len(missing) > 1 else "", ", ".join(missing), ", ".join(used) or "none"))
+    for key in URLS:
+        if not _http_url(cfg[key]):    # never the value: the topic is a secret
+            raise ConfigError("%s is not an http(s) URL (files read: %s)" % (key, ", ".join(used)))
     for key in ("fail_after", "timeout"):
         try:
             cfg[key] = max(1, int(float(cfg[key])))
@@ -192,22 +210,16 @@ def tcp_ok(address, timeout):
 
 
 def ntfy_address(url):
-    """host:port of the ntfy server in `url`, or None."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        if not parts.hostname:
-            return None
-        return "%s:%d" % (parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
-    except ValueError:
-        return None
+    """host:port of the ntfy server in `url` (checked at load by _http_url)."""
+    parts = urllib.parse.urlsplit(url)
+    return "%s:%d" % (parts.hostname, parts.port or (443 if parts.scheme == "https" else 80))
 
 
 def offline_here(cfg, internet_ok):
     """True when this host itself has no network: it reaches neither the internet check nor ntfy's host."""
     if internet_ok:
         return False
-    address = ntfy_address(cfg["ntfy_url"])
-    return address is None or not tcp_ok(address, cfg["timeout"])
+    return not tcp_ok(ntfy_address(cfg["ntfy_url"]), cfg["timeout"])
 
 
 def reason(cfg, kind, internet_ok):

@@ -296,12 +296,26 @@ def test_network_offline_while_ntfy_answers_is_pushed(env):
     assert env.titles() == [OFFLINE % gone]
 
 
-def test_unparsable_topic_url_with_no_internet_counts_as_offline(env):
+@pytest.mark.parametrize("key", ["ntfy_url", "health_url"])
+@pytest.mark.parametrize("bad", ["ntfy.sh/s3cr3t", "ftp://ntfy.example/s3cr3t", "https:///s3cr3t",
+                                 "https://ntfy.example/s3 cr3t", "https://ntfy.example/s3cr3t\x01",
+                                 "https://ntfy.example:99999/s3cr3t", "https://ntfy.example:x/s3cr3t"])
+def test_url_that_is_not_http_is_a_start_error_without_the_value(env, key, bad):
     env.health.mode = "broken"
-    env.write_conf(site={"internet": closed_address()}, ntfy_url="not a url")
-    env.run_n(4)
-    assert env.stderr.count("this host is offline") == 4
-    assert env.saved()["fails"] == 0
+    if key == "ntfy_url":
+        env.write_conf(ntfy_url=bad)
+    else:
+        env.write_conf(site={"health_url": bad})
+    r = env.run(code=2)
+    assert "%s is not an http(s) URL" % key in r.stderr and "s3" not in r.stderr, r.stderr
+    assert not env.state.exists() and env.ntfy.posts == []
+
+
+def test_url_scheme_case_is_tolerated(env):
+    env.write_conf(ntfy_url=env.ntfy.url.replace("http://", "HTTP://"))
+    env.health.mode = "broken"
+    env.run_n(3)
+    assert env.titles() == [HK_DOWN]
 
 
 def test_flap_during_ntfy_failure_does_not_queue_a_second_down(env):
