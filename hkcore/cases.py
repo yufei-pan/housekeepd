@@ -1,5 +1,5 @@
-"""The CaseBook (design sections 2 and 4): every alert becomes a case, which waits up to WAIT_S for the triage
-model's why and then pushes once, by the push rules of design 4.2.
+"""The CaseBook (docs/design.md, Cases): every alert becomes a case, which waits up to WAIT_S for the triage
+model's why and then pushes once, by the push rules (docs/design.md, Push rules).
 
 A case's state lives in the store, so a restart keeps its deadline (it still pushes once, at the old time) and
 puts a triage that was running back in the queue. The CaseBook has one lock of its own and also takes the
@@ -27,8 +27,8 @@ from hkcore.triage import cap_output, decides_push
 WAIT_S = 180    # from the case opening to its push, at the latest
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
-HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day (Task 8)
-FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long (Task 11)
+HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
+FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
@@ -194,7 +194,7 @@ class CaseBook:
 
     def open_for_finding(self, finding, kind, now, *, card="", actions=None):
         """The open case of this finding, or a new one. `finding` is its store row; `card` is its card's title
-        and `actions` its card's buttons for it (the engine passes both, P6). The ident is `<tool>/<ident>`:
+        and `actions` its card's buttons for it (the engine passes both). The ident is `<tool>/<ident>`:
         findings are unique per tool, cases per (source, host, ident)."""
         if kind not in FINDING_KINDS:
             raise ValueError("open_for_finding: kind %r" % (kind,))
@@ -232,7 +232,7 @@ class CaseBook:
                                 detail=cut_bytes(excerpt, EXCERPT_MAX) if excerpt else None)
             return cid
 
-    # -- the inbox and the daily look (design sections 6 and 7) ---------------------------------------------
+    # -- the inbox and the daily look ------------------------------------------------------------------------
 
     def _day(self, now):
         return datetime.datetime.fromtimestamp(now, self.zone).date()
@@ -410,7 +410,7 @@ class CaseBook:
         return f
 
     def decide(self, case, verdict, now):
-        """push, quiet, digest or none for `case` (design 4.2); `verdict` is the triage model's (a Verdict or its
+        """push, quiet, digest or none for `case` (the push rules); `verdict` is the triage model's (a Verdict or its
         dict) or None. It changes nothing."""
         v = _as_dict(verdict)
         say = v.get("push") if v else None
@@ -433,9 +433,9 @@ class CaseBook:
             if case.get("security"):
                 return "push"
             if case.get("urgent"):
-                return "quiet" if say is False else "push"    # triage off: an urgent note still pushes (ruling 4)
+                return "quiet" if say is False else "push"    # triage off: an urgent note still pushes
             return "digest"
-        return "digest"    # detector, look and review cases never push (P8)
+        return "digest"    # detector, look and review cases never push
 
     def _push(self, case, verdict, now):
         """Queues the case's push; (True, push id or None) when queued, (False, None) when the notifier failed
@@ -465,7 +465,7 @@ class CaseBook:
         if fix is not None and page:
             if getattr(self.config, "fix_buttons", "http") == "view":
                 actions = [{"label": "Open case", "url": page + "#case/%d" % case["id"], "method": "VIEW"}]
-            else:    # P22
+            else:    # joined onto page_url, so a page under a path keeps it
                 actions = [{"label": fix["label"], "url": urllib.parse.urljoin(page, "api/fix/" + fix["code"]),
                             "method": "POST"}]
         try:
@@ -477,7 +477,7 @@ class CaseBook:
             return False, None
         return True, pid
 
-    # -- one-tap fixes (design 4.3) ---------------------------------------------------------------------
+    # -- one-tap fixes --------------------------------------------------------------------------------
 
     @staticmethod
     def fix_of(case, verdict):
@@ -525,7 +525,7 @@ class CaseBook:
             self.store.add_line(case["id"], now, "no verdict", no_verdict)
         if decision == "push":
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
-            if case["source"] == "finding" and f is not None and f["level"] == "fail":    # P1: Resolved follows
+            if case["source"] == "finding" and f is not None and f["level"] == "fail":    # Resolved follows a pushed fail
                 self.store.set_pushed(f["id"], 1, push_id)
         self.store.update_case(case["id"], decided=decision, decided_at=now, push_id=push_id)
         line = {"push": "pushed", "quiet": "kept quiet", "digest": "to the digest"}.get(decision)
@@ -638,7 +638,7 @@ class CaseBook:
         """What a verdict does beyond the push, by kind: a note closes when settled and otherwise needs Claude Code;
         a daily look opens its attention cases and closes with its digest lines; a review keeps its suggestions,
         stays open for the user and marks the host reviewed. Security in a deferred note or a look opens a
-        security case, which pushes (P8)."""
+        security case, which pushes."""
         kind, cid = case["kind"], case["id"]
         if kind == "note":
             if v.get("security") and not case.get("urgent"):
@@ -656,7 +656,7 @@ class CaseBook:
             for n, a in enumerate(attention):
                 title = a.get("title") or case["title"]
                 sec = a.get("security") is True
-                # a security item is still open only as a security case: one open as a plain case still pushes (P8)
+                # a security item is still open only as a security case: one open as a plain case still pushes
                 seen = (_same_title(LOOK_SECURITY + title) in already_sec if sec else
                         _same_title(title) in already or _same_title(LOOK_SECURITY + title) in already)
                 if seen:
@@ -727,7 +727,7 @@ class CaseBook:
 
     def finding_closed(self, finding_id, now, gone=False):
         """The finding cleared (or expired, or left): its open case closes. One still undecided closes as `none`:
-        no push and no Resolved (design 4.1). An undecided security case whose finding cleared (`gone`: not one
+        no push and no Resolved. An undecided security case whose finding cleared (`gone`: not one
         that departed or expired) pushes now instead, once, saying it is gone again; when its push cannot be
         queued it stays open and the next tick pushes it."""
         with self._locked():
@@ -749,7 +749,7 @@ class CaseBook:
 
     def finding_changed(self, finding_id, level, now):
         """A finding was seen at `level`. A rule case whose finding is no longer `fail` closes and lets go of the
-        finding, so its next `fail` opens a new case and pushes again (P4). A detector case whose finding turns
+        finding, so its next `fail` opens a new case and pushes again. A detector case whose finding turns
         `fail` does the same, so the rule case that pushes can open."""
         with self._locked():
             case, f = self._case_of_finding(finding_id)
@@ -806,7 +806,7 @@ class CaseBook:
             self._close(self.store.case(case_id), "dismissed", now)
 
     def teach(self, case_id, verb, now):
-        """Noise or Should have pushed (design 4.4, P24): one line in the host's notes for the triage model, on a
+        """Noise or Should have pushed: one line in the host's notes for the triage model, on a
         case it decides (a capture, a hog, an urgent note), open or closed. Returns the line."""
         which = teach_verb(verb)
         if which is None:
@@ -897,7 +897,7 @@ class CaseBook:
 
     def taps(self, case):
         """The taps this case takes now, in the order the page shows them: noise and should-push where triage
-        decides (P24), expected where expectable_item() finds an item, dismiss where dismiss() allows it.
+        decides, expected where expectable_item() finds an item, dismiss where dismiss() allows it.
         The page and hk show exactly these, so neither repeats the rules."""
         out = ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_item(case) is not None:

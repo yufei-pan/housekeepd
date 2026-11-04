@@ -546,7 +546,7 @@ def test_run_sends_those_tolerant_forms(srv):
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, True, True)
 
 
-# -- Task 13: hk cases, hk case, hk tell, hk notes -----------------------------------------------------------
+# -- hk cases, hk case, hk tell, hk notes --------------------------------------------------------------------
 
 @pytest.fixture
 def book(srv):
@@ -701,7 +701,7 @@ def test_hk_case_folds_tool_output(srv, book):
     assert code == 2 and err.splitlines()[-1].startswith("Usage: hk case")
 
 
-def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):    # Task 14 fix round
+def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):
     cid = _rule_case(book)
     book.update_case(cid, kind="capture", source="event", verdict=None, triage="queued")
     code, out, _ = run_hk(["case", str(cid)], srv)

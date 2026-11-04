@@ -1,4 +1,4 @@
-"""The terminal side of housekeepd: the markdown stream and the dashboard drawn as boxes (design section 5).
+"""The terminal side of housekeepd: the markdown stream and the dashboard drawn as boxes (docs/design.md, hk and hwstat).
 
 Everything here is a pure function from text or the status JSON to text. Tool output is untrusted (journal
 lines, process names): control characters are replaced before anything is drawn, so planted escape sequences
@@ -23,7 +23,7 @@ LOG_TAIL = 20
 TWO_COLUMNS = 100    # columns from which the cards go side by side
 THREE_COLUMNS = 150    # and three across
 # and four only where a box (74, inner 70) holds every column of Power (36 + its Detail wrapped) and Backups (51 with
-# "vault not mounted", + its notes wrapped): at the user's 240 to 257 (zellij is 257 wide) that is three wide boxes
+# "vault not mounted", + its notes wrapped): at a 240 to 257 column terminal (a wide zellij pane) that is three wide boxes
 FOUR_COLUMNS = 300
 MIN_WIDTH = 20
 _ERROR = re.compile(r"(?i)error|fail|fatal|panic")
@@ -334,7 +334,7 @@ def _chart(out, spec, width, history, wrap_to):
       {"title": T, "metric": M | "metrics": [M, ...], "host": H, "since": "24h" | "from": T, "to": T}
           the numbers come from the history store through the `history` callback;
       {"title": T, "series": {"name": [number, ...], ...}}
-          data the tool computed itself (design section 4), drawn as it is. The web page draws the same two forms."""
+          data the tool computed itself, drawn as it is. The web page draws the same two forms."""
     title = str(spec.get("title") or "")
     if isinstance(spec.get("series"), dict):
         series = [(str(name), _numbers(vals)) for name, vals in spec["series"].items()]

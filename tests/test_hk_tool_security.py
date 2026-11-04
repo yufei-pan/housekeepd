@@ -340,7 +340,7 @@ def test_card_line_colours_the_verdict():
     assert gpu1.endswith(", {{ok:all expected}} {{dim:(seeded 2026-11-01, not reviewed)}}")
 
 
-# -- Task 8: the security marker, command lines and housekeepd's expected items -----------------------------
+# -- the security marker, command lines and housekeepd's expected items -------------------------------------
 
 def cmdlines(table):
     return lambda pid: table.get(pid)
@@ -382,7 +382,7 @@ def test_no_command_line_leaves_the_text_as_it_was(monkeypatch):
     assert blocks.parse(out).findings[0].text == "srv listens on 0.0.0.0 port 7777/tcp, not on the expected list"
 
 
-def test_housekeepd_expected_items_print_nothing_and_count_as_expected(monkeypatch):    # P10
+def test_housekeepd_expected_items_print_nothing_and_count_as_expected(monkeypatch):
     monkeypatch.setenv("HK_HOST", "hub")
     text = ss(tcp("0.0.0.0:7777", u("srv")), tcp("0.0.0.0:22", u("sshd")))
     rc, out = go_with("hub", text, ["expected=listen:tcp/7777:srv"])
@@ -423,7 +423,7 @@ def test_the_program_part_has_no_spaces_or_odd_bytes():
     assert x.key == "listen:tcp/7003:x__y"
 
 
-def test_an_expected_key_covers_only_its_program(monkeypatch):    # P10 with the new keys
+def test_an_expected_key_covers_only_its_program(monkeypatch):    # with the new keys
     monkeypatch.setenv("HK_HOST", "hub")
     from hkcore import blocks
     rc, out = go_with("hub", ss(tcp("0.0.0.0:7777", u("nc"))), ["expected=listen:tcp/7777:srv"])

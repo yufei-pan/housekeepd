@@ -34,7 +34,7 @@ def test_known_values_are_redacted_first():
     assert redact("tok=LONGVALUE1 tok", known=("LONGVALUE1", "LONGVALUE1 tok")) == "tok=[redacted]"
 
 
-def test_notify_scrubs_every_push_line_before_cutting():    # P29 and the Task 5 review
+def test_notify_scrubs_every_push_line_before_cutting():
     hidden = "x" * 150 + " {{warn:" + GHP + "}}"
     body = notify.summary_text([{"title": hidden, "security": 1}, {"title": "vps:\x07" + GHP, "security": 0}])
     assert "ghp_" not in body and "[redacted]" in body

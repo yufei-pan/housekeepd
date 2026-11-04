@@ -30,7 +30,7 @@ def test_wrapper_compiles_on_python_39(tmp_path):
     try:
         from hkcore import runner
     except ImportError:
-        pytest.skip("hkcore.runner does not exist yet (Task 2)")
+        pytest.skip("hkcore.runner is missing")
     wrapper = getattr(runner, "WRAPPER", None)
     if wrapper is None:
         pytest.skip("hkcore.runner has no WRAPPER yet")

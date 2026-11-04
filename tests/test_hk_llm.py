@@ -149,7 +149,7 @@ def test_no_proxy_even_with_http_proxy_env(fake_llm, monkeypatch):
 
 
 @pytest.mark.parametrize("url", ["gpu1/v1", "", "ftp//x"])
-def test_a_bad_url_is_unreachable_not_a_crash(url):    # fix round 1, F3
+def test_a_bad_url_is_unreachable_not_a_crash(url):
     g = LLM(url, KEY, "m", timeout=1)
     assert g.alive() is False
     with pytest.raises(LLMError) as e:
@@ -157,7 +157,7 @@ def test_a_bad_url_is_unreachable_not_a_crash(url):    # fix round 1, F3
     assert e.value.reason == "unreachable"
 
 
-def test_a_deeply_nested_answer_is_a_bad_answer(fake_llm, monkeypatch):    # fix round 1, F2
+def test_a_deeply_nested_answer_is_a_bad_answer(fake_llm, monkeypatch):
     g = LLM(fake_llm.url, KEY, "m", timeout=5)
     monkeypatch.setattr(g, "_opener", _Canned(b"[" * 200000 + b"]" * 200000))
     with pytest.raises(LLMError) as e:

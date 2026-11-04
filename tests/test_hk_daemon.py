@@ -166,7 +166,7 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     conn.request("GET", "/api/status", headers={"Authorization": "Bearer " + daemon.token_file.read_text()})
     assert conn.getresponse().status == 404
     conn.close()
-    # P20: the event opens a capture case (it pushes after the 3-minute wait, too long to wait for here)
+    # the event opens a capture case (it pushes after the 3-minute wait, too long to wait for here)
     event = wait_for(lambda: next((f for f in daemon.get("/api/status")["findings"]
                                    if f["key"] == "event:1" and f["case"]), None), 10, 0.2)
     assert event and event["text"] == "disk stall" and event["host"] == "vps", daemon.get("/api/status")
@@ -177,7 +177,7 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
 def test_daemon_survives_a_broken_tool(daemon):
     make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
     make_tool(daemon.tools, "bad", 'title = "Bad\ncard = true\n', CALM)    # invalid TOML
-    make_tool(daemon.tools, "crashy", 'title = "Crashy"\ncard = true\nhost = "hub"\n', "#!/bin/sh\nexit 2\n")    # 3 would be an incomplete run (R57)
+    make_tool(daemon.tools, "crashy", 'title = "Crashy"\ncard = true\nhost = "hub"\n', "#!/bin/sh\nexit 2\n")    # 3 would be an incomplete run
     daemon.start()
     tools = {t["name"]: t for t in daemon.get("/api/tools")}
     assert tools["bad"]["error"] and tools["calm"]["error"] is None

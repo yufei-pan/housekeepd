@@ -1,4 +1,4 @@
-"""Images from tools as base64 blocks (triage design: "Images from remote tools as base64").
+"""Images from tools as base64 blocks, so a tool on a remote host can show one too.
 
 A tool on any host may print an image as a fenced block, ```image <name> <alt>, whose body is the file in base64
 (hktool's Report.image). ImageFilter sits on a run's output stream: it passes all other text through, holds an

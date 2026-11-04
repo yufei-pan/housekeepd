@@ -1,4 +1,4 @@
-// The markdown stream for the page (design section 4): plain markdown plus fenced typed blocks.
+// The markdown stream for the page (docs/design.md): plain markdown plus fenced typed blocks.
 //
 // Tool output is untrusted (journal lines, process names, firewatcher bodies). Every piece of it goes through
 // esc() before it is placed between the fixed tags this file writes, so raw HTML, event handlers and planted

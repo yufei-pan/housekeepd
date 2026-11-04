@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """housekeepd: runs the tools on schedule, keeps their history and findings, pushes what needs the user
-and serves the page, `hk` and agents over a root-only unix socket (design section 8).
+and serves the page, `hk` and agents over a root-only unix socket (docs/design.md).
 
     housekeepd [--config PATH]    (default /etc/housekeepd/housekeepd.toml)
 

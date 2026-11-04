@@ -1,4 +1,4 @@
-"""The HTTP API (design section 8): HTTP/1.1 on a root-only unix socket, which `tailscale serve` proxies to,
+"""The HTTP API (docs/design.md, The page and the API): HTTP/1.1 on a root-only unix socket, which `tailscale serve` proxies to,
 plus an optional loopback TCP listener that serves only /api/health and /api/events.
 
 Who may act as the user: a request carrying the CLI token (a file only root can read), or one whose
@@ -450,7 +450,7 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/tell":
             self._method(method, "POST")
             req = self._object()
-            self._run_code(who, req)    # a page caller, like every POST that changes state (Task 11)
+            self._run_code(who, req)    # a page caller, like every POST that changes state
             self._json(201, self._tell(req, now))
             return True
         return None

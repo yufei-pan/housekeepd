@@ -4,8 +4,8 @@ items, one-tap fix codes and a small key-value meta table.
 
 One connection behind one lock; every public method takes the lock, so the engine and the notifier can
 share a Store between threads. The engine and the notifier own the rules (what a finding's level means,
-when a push is due); this module only keeps the rows. A phase 1 database gains the newer columns in place
-when it is opened."""
+when a push is due); this module only keeps the rows. A database an older housekeepd made gains the newer columns
+in place when it is opened."""
 import json
 import os
 from pathlib import Path
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS items (tool TEXT, host TEXT, key TEXT, state TEXT, fi
 CREATE TABLE IF NOT EXISTS fix_codes (code TEXT PRIMARY KEY, case_id INTEGER, tool TEXT, host TEXT, args TEXT, label TEXT, created REAL, expires REAL, used REAL);
 """
 
-# Columns added after phase 1; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
+# Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
 # ones a table lacks. A new column goes in both places: here and in the table's CREATE above.
 ADDED_COLUMNS = {
     "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER")),

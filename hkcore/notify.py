@@ -21,14 +21,14 @@ DAILY_CAP = 100
 RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
-# ntfy priority per push kind. Every kind the CaseBook pushes is here (P9): a case pushes with its own kind.
+# ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.
 PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3}
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
-REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried (R61)
+REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
-LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (P25: here, not cases.py)
+LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py)
 LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
 
 
@@ -45,7 +45,7 @@ def _row(push_id, kind, title, body, priority, click=None, actions=None, securit
 
 
 def scrub_push(text, known=()):
-    """Secret patterns out of push text (P29, hkcore/scrub.py). `_attempt` runs it on every push's title and body;
+    """Secret patterns out of push text (hkcore/scrub.py). `_attempt` runs it on every push's title and body;
     summary and digest lines run it on their one-line form before they are cut, so a colour span or a control
     character cannot split a secret past the patterns and a cut never leaves a token too short for them to see.
     `known` are the config's own secrets (Config.secrets()), taken out whatever their form."""
@@ -294,7 +294,7 @@ class Notifier:
                 due = [_row(summary, "summary", title, body, top, security=security)] \
                     + [p for p in due if p not in waiting]
             for p in due:
-                # A security push is never held by the daily cap (the user, 2026-11-03); it still counts toward it.
+                # A security push is never held by the daily cap (a maintainer's call); it still counts toward it.
                 if sent_today >= DAILY_CAP and not p.get("security"):
                     self.store.update_push(p["id"], status="held")
                     continue

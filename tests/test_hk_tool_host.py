@@ -886,7 +886,7 @@ def test_main_survives_an_empty_root(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("silent", [("systemctl", "list-units"), ("systemctl", "show")])
-def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, silent):    # R57
+def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, silent):
     root = build_root(tmp_path)
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()
@@ -906,7 +906,7 @@ def test_systemctl_not_answering_is_an_incomplete_run(tmp_path, monkeypatch, sil
     (("smartctl",), (127, "", "smartctl: not found"), 0),
     (("smartctl",), (4, '{"smartctl": {"exit_status": 4}}', ""), 0),    # an SSD without SMART
 ])
-def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch, cmd, answer, want):    # R62
+def test_a_smart_read_that_times_out_is_an_incomplete_run(tmp_path, monkeypatch, cmd, answer, want):
     root = build_root(tmp_path)
     monkeypatch.setenv("HK_HOST", "hub")
     out = io.StringIO()

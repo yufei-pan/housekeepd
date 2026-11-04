@@ -1,4 +1,4 @@
-"""Tool specs: one folder per tool with tool.toml and an executable `run` (design section 3).
+"""Tool specs: one folder per tool with tool.toml and an executable `run` (docs/design.md, Tools).
 
 The tools come from a list of folders (`paths.tools`). A tool is the same-named subfolder of each; later folders win
 file by file, and its tool.toml merges key by key (top-level keys, so a later `[params]` replaces the whole table)."""

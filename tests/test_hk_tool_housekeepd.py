@@ -80,7 +80,7 @@ def test_unreachable_runs_do_not_count_as_failures():
     assert keys(hd.judge_self(self_with([tool(failures_1h=2, timeouts_1h=2)]))) == []
 
 
-def test_own_cpu_is_judged_like_a_heavy_tool():    # R46
+def test_own_cpu_is_judged_like_a_heavy_tool():
     assert keys(hd.judge_self(self_with())) == []    # no cpu_s_1h yet: None before 10 minutes of samples
     assert keys(hd.judge_self(self_with(cpu_s_1h=None))) == [] and keys(hd.judge_self(self_with(cpu_s_1h=119.9))) == []
     f = hd.judge_self(self_with(cpu_s_1h=120))

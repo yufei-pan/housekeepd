@@ -119,7 +119,7 @@ def test_hosts_off_limits_is_a_list_of_globs_and_defaults_to_none(tmp_path):
 
 
 def test_hosts_off_limits_key_spellings_and_comma_strings_never_drop_the_list(tmp_path):
-    """Review F2: a misspelt key or one string of several globs must not fail open."""
+    """A misspelt key or one string of several globs must not fail open."""
     f = write(tmp_path, "hosts.toml", '[a]\noff-limits = ["/srv/pool*"]\n[b]\nOff_Limits = "/srv/pool*, /srv/parity"\n'
                                        '[c]\noffLimits = " /srv/x ,, "\n"off limits" = ["/srv/y"]\n')
     a, b, c = load_hosts(f)
@@ -241,7 +241,7 @@ def test_bad_page_devices_name_file_and_key(tmp_path, value):
         load_config(f)
 
 
-def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypatch, capsys):    # S4
+def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypatch, capsys):
     import datetime
     from hkcore.engine import Engine
     from hkcore.notify import Notifier
@@ -265,7 +265,7 @@ def test_a_system_zone_that_cannot_be_loaded_is_utc_said_once(tmp_path, monkeypa
     assert str(load_config(tmp_path / "none.toml").zone) == "Asia/Tokyo"
 
 
-def test_triage_keys_strip(tmp_path):    # T7
+def test_triage_keys_strip(tmp_path):
     f = tmp_path / "hk.toml"
     f.write_text('triage_url = " http://h:1/v1 "\ntriage_key = "k-123456\\n"\ntriage_model = "m"\n'
                  'triage_name = " owl "\n')
@@ -305,7 +305,7 @@ def test_secrets_are_the_key_the_topic_and_the_tokens():
 
 @pytest.mark.parametrize("value, want", [("http", "http"), (" HTTP ", "http"), ("post", "http"), ("view", "view"),
                                          ("Open", "view")])
-def test_fix_buttons_default_and_tolerant(tmp_path, value, want):    # T11
+def test_fix_buttons_default_and_tolerant(tmp_path, value, want):
     assert load_config(tmp_path / "none.toml").fix_buttons == "http"
     f = tmp_path / "hk.toml"
     f.write_text('fix_buttons = "%s"\n' % value)
@@ -319,7 +319,7 @@ def test_bad_fix_buttons_names_file_and_key(tmp_path):
         load_config(f)
 
 
-def test_look_at_defaults_to_0730_and_takes_the_digest_spellings(tmp_path):    # Task 12
+def test_look_at_defaults_to_0730_and_takes_the_digest_spellings(tmp_path):
     assert load_config(None).look_at == time(7, 30)
     assert load_config(write(tmp_path, "hk.toml", 'look_at = "6:45"\n')).look_at == time(6, 45)
     with pytest.raises(ValueError, match="look_at"):

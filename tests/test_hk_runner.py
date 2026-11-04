@@ -254,7 +254,7 @@ def test_nonzero_exit_reason_uses_last_stderr_line(tmp_path, host):
     assert r.output == "out\n"
 
 
-def test_exit_3_is_an_incomplete_run(tmp_path, host):    # R57: one of the tool's sources did not answer
+def test_exit_3_is_an_incomplete_run(tmp_path, host):    # one of the tool's sources did not answer
     t = tool_of(tmp_path, "#!/bin/sh\necho out\necho 'systemctl did not answer' >&2\nexit 3\n")
     r = run_on(host, t, tmp_path)
     assert r.incomplete and not r.ok and r.exit == 3 and r.output == "out\n"

@@ -1,6 +1,6 @@
 // The page: the verdict, the findings with their fix buttons, the notes, one card per watched thing, the cases,
-// the tools with a form each (design section 5). `#case/<id>` opens a case in the panel ("Short verdict on top",
-// phase 2 design section 2); `#cases` goes to the cases list. Data comes from the same-origin JSON API
+// the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
+// verdict on top; `#cases` goes to the cases list. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
 //
 // The page's own markup is built with DOM calls and textContent; innerHTML is only ever given the output of
@@ -758,7 +758,7 @@ function caseEls(c, now, message) {
   if (c.needs_claude && !closed) meta.push("waits for Claude Code");
   out.push(el("p", { class: "case-meta dim" }, meta.join(" · ")));
   const evidence = el("pre", { class: "evidence" }, String(c.evidence || ""));
-  if (security && c.evidence) {    // the raw item first: Expected rests on the facts, not on a summary (design 5)
+  if (security && c.evidence) {    // the raw item first: Expected rests on the facts, not on a summary
     out.push(el("h3", { class: "case-h" }, "Evidence"), evidence);
   }
   const why = c.verdict && Array.isArray(c.verdict.why) ? c.verdict.why.map(String).filter(Boolean) : [];

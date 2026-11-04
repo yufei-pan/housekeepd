@@ -1,4 +1,4 @@
-"""A small client for the triage model, any OpenAI-compatible chat API (design section 3).
+"""A small client for the triage model, any OpenAI-compatible chat API (docs/design.md, Triage).
 
 The opener ignores proxy settings and refuses redirects, so the key goes to `url` and nowhere else. The key never
 appears in an error: every failure is an LLMError whose text is only its reason."""

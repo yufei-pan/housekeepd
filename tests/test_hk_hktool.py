@@ -204,7 +204,7 @@ def test_run_cmd_children_stay_in_the_tools_process_group():
 
 
 def test_killing_the_tools_group_kills_run_cmd_children():
-    # the Task 2 wrapper runs a tool in its own session and killpg()s it on timeout
+    # the runner's wrapper runs a tool in its own session and killpg()s it on timeout
     unique = "297.%d" % os.getpid()
     code = "import sys; sys.path.insert(0, %r); import hktool; hktool.run_cmd(['sleep', %r], timeout=60)" % (
         str(HK / "tools" / "_lib"), unique)
@@ -246,7 +246,7 @@ def test_run_cmd_returns_even_if_an_escaped_descendant_holds_the_pipe():
 
 
 def test_run_cmd_returns_124_when_a_detached_child_holds_the_pipe():
-    # a child whose parent already exited is re-parented to init and escapes run_cmd's own kill (the Task 2
+    # a child whose parent already exited is re-parented to init and escapes run_cmd's own kill (the runner's
     # wrapper kills the tool's whole process group after the run); run_cmd only guarantees it returns
     unique = "495.%d" % os.getpid()
     t0 = time.time()

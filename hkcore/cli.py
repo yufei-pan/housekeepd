@@ -1,5 +1,5 @@
-"""`hk`: the command line over housekeepd's API (design section 8), and `hwstat`, the terminal view of the home
-page (section 5). The same program: `hwstat` is `hk dashboard` with hwstat's own options.
+"""`hk`: the command line over housekeepd's API (docs/design.md, hk and hwstat), and `hwstat`, the terminal view
+of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own options.
 
     hk [dashboard] [--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color[=auto|always|never]] [[user@]host]
     hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
@@ -645,7 +645,7 @@ def cmd_history(client, argv):
     return 0
 
 
-# -- cases, tell, notes (phase 2) -------------------------------------------------------------------
+# -- cases, tell, notes ---------------------------------------------------------------------------
 
 TELL_HELP = """%s
 

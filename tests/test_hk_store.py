@@ -347,7 +347,7 @@ def test_rollup_just_inside_a_year_is_kept(store):
     assert [r[0] for r in store.history("m.x", "h", 0, NOW)] == [keep_edge + BUCKET_S]
 
 
-# phase 1 as deployed (store.py at ce4c2a2), so the migration is tested against the live layout
+# the first schema as it shipped, so the migration is tested against a real older database's layout
 PHASE1_SCHEMA = """
 CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value REAL, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL, vavg REAL, vmax REAL, n INTEGER, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;

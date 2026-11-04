@@ -263,7 +263,7 @@ def test_refused_is_not_retried_and_errors_are(ntfy, store):
     assert store._dicts("SELECT attempts FROM pushes ORDER BY id")[-1]["attempts"] == 2
 
 
-def test_a_429_is_retried_not_refused(ntfy, store):    # R61: ntfy.sh's burst bucket refills within seconds
+def test_a_429_is_retried_not_refused(ntfy, store):    # ntfy.sh's burst bucket refills within seconds
     n = make(store, ntfy)
     ntfy.statuses = [429]
     store.queue_push("fail", "a", "b", 4, T)
@@ -416,7 +416,7 @@ def cleared_row(store, host, text, opened, closed, level="warn", tool="host"):
     return fid
 
 
-def test_digest_lists_what_cleared_since_the_last_digest_across_dst(ntfy, store):    # R58
+def test_digest_lists_what_cleared_since_the_last_digest_across_dst(ntfy, store):
     n = make(store, ntfy, tz="America/Los_Angeles")
     assert n.maybe_digest(ts("2026-10-31T08:00:00-07:00"), GOOD) is True
     cleared_row(store, "hub", "before the last digest", ts("2026-10-31T06:00:00-07:00"), ts("2026-10-31T07:59:00-07:00"))
@@ -484,9 +484,9 @@ def test_pushes_and_the_digest_show_colour_spans_as_plain_text():
     assert notify._oneline("{{fail:down}} since {{dim:2 min}}") == "down since 2 min"
 
 
-# -- click links, buttons, the security-first summary (Task 5) -------------------------------------------
+# -- click links, buttons, the security-first summary ----------------------------------------------------
 
-CASE_KINDS = ("fail", "security", "hog", "capture", "note", "fixresult", "resolved", "digest")    # P9
+CASE_KINDS = ("fail", "security", "hog", "capture", "note", "fixresult", "resolved", "digest")
 
 
 def test_every_push_kind_has_a_priority():
@@ -543,7 +543,7 @@ def test_broken_actions_column_still_pushes(ntfy, store):
     assert len(ntfy.posts) == 1 and "Actions" not in ntfy.posts[0][1]
 
 
-def test_title_and_body_go_through_the_scrub(ntfy, store, monkeypatch):    # P29: Task 6 plugs scrub.py in here
+def test_title_and_body_go_through_the_scrub(ntfy, store, monkeypatch):    # scrub.py plugs in here
     monkeypatch.setattr(notify, "scrub_push", lambda text, known=(): text.replace("hunter2", "[REDACTED]"))
     n = make(store, ntfy, clock=lambda: T)
     n.queue("rule", "vps: pw hunter2", "body hunter2", 4)
@@ -607,7 +607,7 @@ def fake_scrub(text, known=()):
     return re.sub(r"ghp_[A-Za-z0-9]{30,}", "[redacted]", text)
 
 
-def test_summary_and_digest_lines_are_scrubbed_before_they_are_cut(monkeypatch):    # fix round 1
+def test_summary_and_digest_lines_are_scrubbed_before_they_are_cut(monkeypatch):
     monkeypatch.setattr(notify, "scrub_push", fake_scrub)
     title = "hub: " + "x" * 140 + " " + TOKEN    # the token spans character 160
     assert title.index(TOKEN) < notify.LINE_MAX < title.index(TOKEN) + len(TOKEN)
@@ -619,7 +619,7 @@ def test_summary_and_digest_lines_are_scrubbed_before_they_are_cut(monkeypatch):
     assert "ghp_" not in digest and "[redacted]" in digest
 
 
-def test_a_waiting_summary_is_never_folded_into_another(ntfy, store):    # fix round 1
+def test_a_waiting_summary_is_never_folded_into_another(ntfy, store):
     n = make(store, ntfy, clock=lambda: T)
     for i in range(7):
         n.queue("security", "hub: listener %d" % i, "b", 4, security=True)
@@ -643,7 +643,7 @@ def test_a_waiting_summary_is_never_folded_into_another(ntfy, store):    # fix r
         assert any(name in b for b in bodies), name
 
 
-def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):    # P29
+def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):
     n = make(store, ntfy, clock=lambda: T)
     n.queue("rule", "hub: {{fail:" + TOKEN[:8] + "}}" + TOKEN[8:], "line one\n{{warn:token=" + TOKEN + "}}", 4)
     n.pump(T)
@@ -652,7 +652,7 @@ def test_every_sent_push_is_scrubbed_through_spans(ntfy, store):    # P29
     assert body == "line one\ntoken=[redacted]"
 
 
-def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    # T7: Config.secrets() as known
+def test_the_configs_own_secrets_are_scrubbed_from_every_push(ntfy, store):    # Config.secrets() as known
     n = Notifier(store, Config(ntfy_url=ntfy.url, page_url=PAGE, timezone="UTC", triage_url="http://m:1/v1", triage_key="gk-1234567",
                                tokens={"vps-firewatcher": "tok-vps-98765"}), clock=lambda: T)
     n.queue("rule", "vps: key gk-1234567 topic hk-topic", "tok-vps-98765 and gk-1234567", 4)
@@ -671,7 +671,7 @@ def test_a_button_label_is_scrubbed_of_secrets(ntfy, store):    # final review
     assert "gk-1234567" not in header and "Run: tool [redacted]" in header
 
 
-# -- Task 12: the digest's new sections and its wait for the daily look ---------------------------------------
+# -- the digest's new sections and its wait for the daily look ------------------------------------------------
 
 from hkcore.notify import LOOK_WAIT_S    # noqa: E402
 

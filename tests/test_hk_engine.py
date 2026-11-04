@@ -137,7 +137,7 @@ def feed(engine, tool, host, lines, *, extra="", exit=0, unreachable=False, reas
 
 
 def wait(engine, seconds=WAIT_S):
-    """The cases' wait passes (design 4.1): every undecided case past its deadline is decided and pushes."""
+    """The cases' wait passes: every undecided case past its deadline is decided and pushes."""
     engine.clock.t += seconds
     engine.cases.tick(engine.clock.t)
 
@@ -258,7 +258,7 @@ def test_fail_opens_a_case_after_two_runs_and_pushes_after_the_wait(engine):
         ["resolved", "closed"]
 
 
-def test_a_fail_that_clears_during_the_wait_is_never_pushed(engine):    # design 4.1
+def test_a_fail_that_clears_during_the_wait_is_never_pushed(engine):
     fail_twice(engine, "vps", FRPS, then_wait=False)
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
@@ -267,7 +267,7 @@ def test_a_fail_that_clears_during_the_wait_is_never_pushed(engine):    # design
     assert calls(engine) == [] and (case["decided"], case["closed"]) == ("none", engine.clock.t - WAIT_S)
 
 
-def test_a_fail_that_drops_to_warn_during_the_wait_closes_its_case(engine):    # P4
+def test_a_fail_that_drops_to_warn_during_the_wait_closes_its_case(engine):
     fail_twice(engine, "vps", FRPS, then_wait=False)
     feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
     wait(engine)
@@ -276,7 +276,7 @@ def test_a_fail_that_drops_to_warn_during_the_wait_closes_its_case(engine):    #
     assert kinds(engine) == ["fail"] and len(engine.store.cases()) == 2
 
 
-def test_a_departed_findings_case_closes_with_it(tmp_path):    # P2
+def test_a_departed_findings_case_closes_with_it(tmp_path):
     a = make_engine(tmp_path)
     fail_twice(a, "vps", FRPS, then_wait=False)
     a.close()
@@ -337,7 +337,7 @@ def test_a_failed_queue_is_retried_and_does_not_grey(engine, capsys):
     assert "queue down" in capsys.readouterr().err
 
 
-def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit 3
+def test_incomplete_runs_close_nothing_for_being_missing(engine):    # exit 3
     silent = "incomplete: systemctl did not answer"
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
     feed(engine, "host", "vps", [FRPS, "warn [unit:logrotate.service] logrotate.service failed"])
@@ -361,7 +361,7 @@ def test_incomplete_runs_close_nothing_for_being_missing(engine):    # R57: exit
 
 @pytest.mark.parametrize("fate, resolved", [("sent", True), ("merged", True), ("cancelled", False), ("failed", False),
                                              ("refused", False), ("held", False), ("disabled", False), (None, False)])
-def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, resolved):    # R59
+def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, resolved):
     fail_twice(engine, "vps", FRPS)
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["push_id"] == 1
     engine.notifier.fates[1] = fate
@@ -371,19 +371,19 @@ def test_resolved_only_follows_a_fail_push_that_reached_the_phone(engine, fate, 
     assert kinds(engine) == (["fail", "resolved"] if resolved else ["fail"])
 
 
-def test_a_fail_dropping_to_warn_resolves_by_the_same_rule(engine):    # R59
+def test_a_fail_dropping_to_warn_resolves_by_the_same_rule(engine):
     fail_twice(engine, "vps", FRPS)
     engine.notifier.fates[1] = "cancelled"
     feed(engine, "host", "vps", [FRPS.replace("fail ", "warn ")])
     assert kinds(engine) == ["fail"] and open_rows(engine)[0]["pushed"] == 0
     assert open_rows(engine)[0]["push_id"] is None
-    fail_twice(engine, "vps", FRPS)    # fails again: a new case pushes again (P4), then resolves once it was sent
+    fail_twice(engine, "vps", FRPS)    # fails again: a new case pushes again, then resolves once it was sent
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
     assert kinds(engine) == ["fail", "fail", "resolved"] and engine.notifier.withdrawn == [1, 2]
 
 
-def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    # R59, with the real notifier
+def test_a_queued_fail_push_is_cancelled_when_its_finding_clears(tmp_path):    # with the real notifier
     from hkcore.notify import Notifier
 
     engine = make_engine(tmp_path)
@@ -845,7 +845,7 @@ def test_old_sender_push_true_counts_as_always_notify(engine):
     c = engine.on_event("vps-firewatcher", {"host": "vps", "title": "no flag"}, NOW)
     d = engine.on_event("vps-firewatcher", {"host": "vps", "title": "both", "push": True, "always_notify": False}, NOW)
     flags = {r["event_id"]: r["always_notify"] for r in engine.store.cases()}
-    assert flags == {a: 1, b: 0, c: 1, d: 0}    # always_notify wins over push; neither means always (phase 1)
+    assert flags == {a: 1, b: 0, c: 1, d: 0}    # always_notify wins over push; neither means always (the first behaviour)
     engine.cases.tick(NOW + WAIT_S)
     assert [x[1] for x in calls(engine)] == ["vps: coturn crashed", "vps: no flag"]    # triage off: the rest to the digest
     texts = {f["text"] for f in findings(engine)}
@@ -1094,7 +1094,7 @@ def test_self_stats_shape(engine):
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
 
 
-def test_own_cpu_over_the_last_hour(engine, monkeypatch):    # R46
+def test_own_cpu_over_the_last_hour(engine, monkeypatch):
     now = [1000.0]
     engine._mono = lambda: now[0]
     cpu = engine._own_cpu_1h
@@ -1212,7 +1212,7 @@ def test_remote_run_out_folder_failure_costs_only_its_images(engine):
     assert r.exit == 0 and r.reason is None and "image dropped" in r.output and "warn [k] something" in r.output
 
 
-# -- Task 8: the security baseline, hogs, detector cases, run_on ----------------------------------------------
+# -- the security baseline, hogs, detector cases, run_on ------------------------------------------------------
 
 SEC = "status security known=warn"
 COCKPIT = "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list"
@@ -1260,7 +1260,7 @@ def test_new_listener_after_the_baseline_opens_a_security_case_and_pushes(engine
     assert kinds(engine) == ["security"] and calls(engine)[0][1].startswith("hub: nc listens on 0.0.0.0 port 4444/tcp")
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])
-    assert kinds(engine) == ["security"]    # no Resolved after a security warn (P1)
+    assert kinds(engine) == ["security"]    # no Resolved after a security warn
 
 
 def test_a_fail_level_keeps_the_security_kind(engine):
@@ -1271,7 +1271,7 @@ def test_a_fail_level_keeps_the_security_kind(engine):
     assert case["kind"] == "security"
 
 
-def test_a_daily_security_tool_skips_the_debounce(tmp_path):    # P11
+def test_a_daily_security_tool_skips_the_debounce(tmp_path):
     tools_dir = tmp_path / "tools"
     make_tool(tools_dir, "setuid", 'title = "setuid"\nevery = "24h"\nhost = "hub"\n', RUN)
     e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
@@ -1389,7 +1389,7 @@ def test_baseline_is_taken_once_across_restart(tmp_path):
         store.close()
 
 
-def test_known_hide_skips_known_items(engine):    # setuid style (ruling 2)
+def test_known_hide_skips_known_items(engine):    # setuid style
     info = "status security known=hide"
     su = "warn [setuid:/usr/bin/su] /usr/bin/su root 4755"
     x = "warn [setuid:/tmp/x] /tmp/x root 4755"
@@ -1438,7 +1438,7 @@ def test_a_filesystem_mounted_after_the_baseline_is_scanned_and_its_setuid_file_
     assert kinds(engine) == ["security"]
 
 
-def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path):    # P12
+def test_twenty_new_listeners_are_twenty_cases_and_named_in_the_summary(tmp_path):
     from hkcore.notify import Notifier, WINDOW_S
 
     engine = make_engine(tmp_path)
@@ -1507,7 +1507,7 @@ def test_quiet_hog_stays_a_note_marked_quiet(engine):
     assert len(engine.store.cases(limit=10)) == 1
 
 
-def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):    # Task 7 call 13
+def test_late_no_push_closes_a_hog_that_went_to_the_digest(engine):
     from hkcore.triage import Verdict
     for _ in range(32):
         feed_kind(engine, "host", "vps", HOG, [BUSY])
@@ -1568,7 +1568,7 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
         e.store.close()
 
 
-def test_expected_and_undo_rerun_the_card_at_once(engine):    # T8 fix round 1
+def test_expected_and_undo_rerun_the_card_at_once(engine):
     case = new_listener_pushed(engine)
     engine.next_due[("security", "hub")] = engine.clock.t + 300
     engine.mark_expected(case["id"], engine.clock.t)
@@ -1581,9 +1581,9 @@ def test_expected_and_undo_rerun_the_card_at_once(engine):    # T8 fix round 1
     assert not engine.unexpect("security", "hub", "listen:tcp/4444")
 
 
-def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engine):    # T8 fix round 1
+def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engine):
     case = new_listener_pushed(engine)
-    engine.cases._close(engine.store.case(case["id"]), "dismissed", engine.clock.t)    # as Task 11's Dismiss
+    engine.cases._close(engine.store.case(case["id"]), "dismissed", engine.clock.t)    # as the Dismiss tap does
     for _ in range(3):
         feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
     wait(engine)
@@ -1591,7 +1591,7 @@ def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engin
     assert len(sec_cases(engine)) == 1 and kinds(engine) == ["security"]
 
 
-# -- Task 11: one-tap fixes, Expected by item, host notes -----------------------------------------------------
+# -- one-tap fixes, Expected by item, host notes --------------------------------------------------------------
 
 def wait_for(check, timeout=5):
     import time
@@ -1693,7 +1693,7 @@ def test_fix_result_push_counts_toward_the_rate_limit(tmp_path):
         engine.store.close()
 
 
-def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):    # Task 8 carry
+def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the baseline: both known, amber
     assert level_of(engine, "hub", "listen:tcp/9090") == "warn"
     engine.expect("Security", "HUB", "listen:tcp/9090", engine.clock.t)
@@ -1705,7 +1705,7 @@ def test_expect_by_item_reaches_a_known_listener_and_undo_forgets_it(engine):   
     assert (mine["tool"], mine["key"], mine["since"]) == ("security", "listen:tcp/9090", engine.clock.t - 60)
     with pytest.raises(LookupError):
         engine.expect("security", "hub", "listen:tcp/1", engine.clock.t)
-    assert engine.unexpect("security", "hub", "listen:tcp/48123") is False    # known, never tapped: kept (F3)
+    assert engine.unexpect("security", "hub", "listen:tcp/48123") is False    # known, never tapped: kept
     assert engine.store.item("security", "hub", "listen:tcp/48123")["state"] == "known"
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
     assert calls(engine) == [] and engine.store.cases(limit=10) == []    # no false "new listener"
@@ -1732,7 +1732,7 @@ def test_host_notes_set_and_read(engine):
         engine.set_notes("vps", "x" * 8193, engine.clock.t)
 
 
-# -- Task 14: one "needs you" set, computed here ---------------------------------------------------------------
+# -- one "needs you" set, computed here ------------------------------------------------------------------------
 
 
 def _own_case(engine, kind, title, *, source="look", triage="done", **kw):
@@ -1819,7 +1819,7 @@ def test_status_carries_the_triage_name(engine):
     assert engine.status(NOW)["triage_name"] == "owl"
 
 
-def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):    # Task 14 fix round 2
+def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine):
     case = new_listener_pushed(engine)
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the listener went away: the case closes
@@ -1832,7 +1832,7 @@ def test_expected_on_a_closed_security_case_is_offered_and_taken_alike(engine): 
         engine.mark_expected(case["id"], engine.clock.t)
 
 
-def test_a_security_finding_that_clears_inside_the_wait_still_pushes_once(engine):    # post-T15 fix
+def test_a_security_finding_that_clears_inside_the_wait_still_pushes_once(engine):
     feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the baseline
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
     feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # its case opens; the wait starts
@@ -1853,7 +1853,7 @@ def test_a_security_finding_that_clears_inside_the_wait_still_pushes_once(engine
     assert kinds(engine) == ["security"] and len(sec_cases(engine)) == 1
 
 
-def test_a_cleared_security_push_that_cannot_be_queued_goes_at_the_next_tick(engine):    # post-T15 fix
+def test_a_cleared_security_push_that_cannot_be_queued_goes_at_the_next_tick(engine):
     real, failures = engine.notifier.queue, []
 
     def flaky(*a, **kw):
@@ -1875,7 +1875,7 @@ def test_a_cleared_security_push_that_cannot_be_queued_goes_at_the_next_tick(eng
     assert engine.store.case(case["id"])["closed"] == engine.clock.t + 5
 
 
-def test_a_rule_fail_that_clears_still_does_not_push(engine):    # post-T15 fix: P4 stays for rule fails
+def test_a_rule_fail_that_clears_still_does_not_push(engine):    # a rule fail that clears inside the wait stays unpushed
     fail_twice(engine, "vps", FRPS, then_wait=False)
     feed(engine, "host", "vps", [])
     feed(engine, "host", "vps", [])
@@ -1951,7 +1951,7 @@ def test_an_old_expected_item_stays_expected_under_its_new_key(engine):
     assert engine.store.item("security", "hub", "listen:tcp/48123:python3+http.server")["state"] == "expected"
     assert "listen:tcp/48123:python3+http.server" not in open_idents(engine) and kinds(engine) == ["security"]
     engine.run_now("security", "hub", {}, False, None)
-    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123:python3+http.server"    # P10 now gives the new key
+    assert engine.runner.calls[-1][2]["expected"] == "listen:tcp/48123:python3+http.server"    # the item's new key, with its program
 
 
 def test_a_different_program_on_a_known_port_pushes_once(engine):
@@ -1974,7 +1974,7 @@ NC_47123 = "warn [listen:tcp/47123:nc] nc listens on 0.0.0.0 port 47123/tcp, not
 
 
 def test_another_program_on_an_old_port_is_new_and_pushes(engine):
-    """Review F1: listen:tcp/47123 is seen for the python3 test; an nc there later must not inherit it."""
+    """listen:tcp/47123 is seen for the python3 test; an nc there later must not inherit it."""
     live_old_state(engine)
     [case] = sec_cases(engine)
     engine.store.update_case(case["id"], closed=engine.clock.t, close_reason="dismissed")    # live: case 2 is closed

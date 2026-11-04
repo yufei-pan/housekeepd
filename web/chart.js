@@ -1,4 +1,4 @@
-// Chart blocks as inline SVG (design section 4). Two forms (hkcore/term.py _chart):
+// Chart blocks as inline SVG (docs/design.md, The markdown stream). Two forms (hkcore/term.py _chart):
 //   {"title", "metric" | "metrics": [...], "host", "since" | "from", "to"}: history from /api/history,
 //     drawn per metric as a min..max band with the average as a line, on a local-time axis;
 //   {"title", "series": {"name": [numbers, ...]}}: numbers the tool computed itself, drawn as given.

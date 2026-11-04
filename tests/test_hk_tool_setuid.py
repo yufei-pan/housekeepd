@@ -78,7 +78,7 @@ def test_setuid_find_killed_by_a_signal_is_incomplete():
 
 
 def test_setuid_vanished_paths_still_count_as_complete():
-    """Task 8 review: a busy host's scan always meets vanishing files; it must still take its baseline."""
+    """A busy host's scan always meets vanishing files; it must still take its baseline."""
     err = "find: '/var/lib/docker/overlay2/abc/merged': No such file or directory\n" \
           "find: '/var/cache/x.db-journal': No such file or directory\n"
     rc, _, p = go(Find(rec("/usr/bin/su") + rec("/usr/bin/sudo"), rc=1, err=err))
@@ -205,7 +205,7 @@ def test_start_points_add_a_separate_var_without_stat_and_never_mnt_or_media():
 
 
 def test_an_added_filesystem_above_a_glob_is_walked_by_name():
-    """Review F1: /srv a separate zfs holding the pool mount /srv/pool. /srv must not be a start point (find would
+    """/srv a separate zfs holding the pool mount /srv/pool. /srv must not be a start point (find would
     lstat /srv/pool); its own entries are, on its own device."""
     globs = ["/srv/pool*"]
     tree = {"/": (1, True), "/usr": (1, True), "/srv": (13, True), "/srv/pool": (3, True), "/srv/pool_b": (13, True),

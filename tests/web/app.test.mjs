@@ -1,6 +1,6 @@
 // The page's app.js under `node --test`, with a small stand-in for the DOM: a poll that brings the same findings
 // keeps their elements (a focused or half-tapped fix button survives the 15 s poll), and their ages still move;
-// the cases, the case view and its taps, and the notes and expected items under a host (Task 14).
+// the cases, the case view and its taps, and the notes and expected items under a host.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
@@ -277,7 +277,7 @@ test("another 403 is shown at once, with no retry", async () => {
   assert.match(foot.textContent, /page_devices/);
 });
 
-// -- Task 14: cases, the case view, notes under each host ------------------------------------------------------
+// -- cases, the case view, notes under each host ---------------------------------------------------------------
 
 const poll = () => intervals.find((i) => i.ms === 15000).fn();
 const all = () => [...byId.values()].flatMap((e) => [e, ...e.descendants()]);
@@ -436,7 +436,7 @@ test("notes save posts the text", async () => {
     expected: false, code: "code-4" }]);
   const again = byClass(panelBody(), "hostnotes")[0].descendants().find((e) => e.tagName === "TEXTAREA");
   assert.notEqual(again, area);    // the lists were drawn again...
-  assert.equal(again.value, "half-typed, not saved");    // ...and the unsaved text is kept (F3)
+  assert.equal(again.value, "half-typed, not saved");    // ...and the unsaved text is kept
   confirms.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Expected").click();
   await settle();

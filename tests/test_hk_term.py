@@ -508,7 +508,7 @@ def test_three_wide_columns_at_the_users_width_keep_every_power_and_backups_colu
         assert word in text, word
 
 
-# -- Task 13: case links on the dashboard ---------------------------------------------------------------------
+# -- case links on the dashboard ------------------------------------------------------------------------------
 
 def _case(cid, host, kind, title, **kw):
     return {"id": cid, "host": host, "kind": kind, "source": kw.pop("source", "look"), "title": title,
@@ -557,7 +557,7 @@ def test_a_long_finding_keeps_its_case_link_when_clipped():
     assert line.endswith("… [case 7]") and vwidth(line) <= 80
 
 
-def test_a_security_case_without_a_finding_turns_the_verdict_red():    # Task 14 fix round (F2)
+def test_a_security_case_without_a_finding_turns_the_verdict_red():
     st = host_status()
     st.update(findings=[], verdict={"text": "1 thing needs you", "need_you": 1, "notes": 0})
     st["open_cases"] = [_case(5, "vps", "security", "a security problem in the daily look: x", needs_you=True,

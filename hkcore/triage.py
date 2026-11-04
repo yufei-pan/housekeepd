@@ -1,4 +1,4 @@
-"""Triage on the triage model (design section 3): the fixed JSON protocol, the verdict check and tool output capping.
+"""Triage on the triage model (docs/design.md, Triage): the fixed JSON protocol, the verdict check and tool output capping.
 
 The model answers with exactly one JSON object: `{"run": {...}}` asks for one read-only tool, anything with a `why`
 (or a `verdict` holding one) is the verdict. Everything it sees from logs, tools and captures may be written by
@@ -28,8 +28,8 @@ WHY_LINES, WHY_CHARS = 3, 200
 DIGEST_LINES = 3
 ATTENTION_MAX, ATTENTION_TITLE = 3, 80
 SUGGESTIONS_MAX, SUGGESTION_CHARS = 40, 200
-BELT_EXTRA = ("journal", "unit-status")    # with the card tools, the tools the model may run (P15)
-PUSH_KINDS = ("capture", "hog")    # with urgent non-security notes: where the model decides a push (design 4.2)
+BELT_EXTRA = ("journal", "unit-status")    # with the card tools, the tools the model may run (all read-only)
+PUSH_KINDS = ("capture", "hog")    # with urgent non-security notes: where the model decides a push
 
 
 @dataclass
@@ -72,7 +72,7 @@ def _one_object(text):
 
 def parse_reply(text):
     """The reply's one JSON object, or None. Code fence lines are removed; what is left must be exactly one JSON
-    object (P14: prose around it, a second object or an array is no answer). Only when it is not is a
+    object (prose around it, a second object or an array is no answer). Only when it is not is a
     `<think>…</think>` block the reply starts with removed and the rest read again, so think tags inside the
     JSON's own strings are never touched. A reply that starts mid-thought (a bare `…</think>`) is no answer."""
     if not isinstance(text, str):
@@ -289,7 +289,7 @@ def check_verdict(obj, case, tools, hosts, today):
             if name and text and len(verdict.suggestions) < SUGGESTIONS_MAX:
                 verdict.suggestions.append({"item": name, "suggestion": text})
     note = None
-    if v.get("fix") is not None and kind not in ("look", "review"):    # the look is read-only (design 6)
+    if v.get("fix") is not None and kind not in ("look", "review"):    # the look is read-only
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today)
     return verdict, note
 
@@ -437,7 +437,7 @@ LAST_CALL = "no more tool runs: give your verdict now"
 
 
 class Triage:
-    """Runs one triage at a time (design section 3), on its own thread (`loop`). It reads cases from the CaseBook,
+    """Runs one triage at a time, on its own thread (`loop`). It reads cases from the CaseBook,
     runs the model's tool requests through `engine.run_now` (read-only belt tools only, never confirmed) and hands
     the verdict, or the failure, back to the CaseBook. With `llm` None it does nothing: every case is triage off."""
 

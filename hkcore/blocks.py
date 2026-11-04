@@ -1,4 +1,4 @@
-"""The markdown stream: fenced typed blocks inside plain markdown (design section 4).
+"""The markdown stream: fenced typed blocks inside plain markdown (docs/design.md, The markdown stream).
 
 segments() splits a text into markdown and fenced blocks with CommonMark fence rules, so text inside a
 `log` or `code` fence can never be mistaken for a block. parse() reads the blocks housekeepd acts on."""

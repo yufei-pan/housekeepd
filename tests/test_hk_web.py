@@ -861,7 +861,7 @@ def test_any_byte_after_a_content_length_is_never_a_500(srv, capfd):
     assert "Traceback" not in capfd.readouterr().err
 
 
-# -- Task 11: the case API, one-tap fixes, host notes and Expected by item ------------------------------------
+# -- the case API, one-tap fixes, host notes and Expected by item ---------------------------------------------
 
 @pytest.fixture
 def tool_srv(tmp_path):
@@ -1001,7 +1001,7 @@ def test_notes_round_trip_and_size_limit(tool_srv):
     assert status_of(tool_srv, "GET", "/api/notes/vps", PHONE) == 405
 
 
-def test_page_posts_that_change_state_need_the_run_code(tool_srv):    # fix round 1, F1
+def test_page_posts_that_change_state_need_the_run_code(tool_srv):
     from test_hk_engine import COCKPIT, SEC, feed_kind
     feed_kind(tool_srv.engine, "security", "hub", SEC, [COCKPIT])    # the baseline: Cockpit known
     eid = tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, time.time())
@@ -1034,7 +1034,7 @@ def test_a_huge_case_id_is_404_not_500(tool_srv, capfd):    # Step: int() refuse
     assert "Traceback" not in capfd.readouterr().err
 
 
-# -- Task 12: hk tell's endpoint ------------------------------------------------------------------------------
+# -- hk tell's endpoint ---------------------------------------------------------------------------------------
 
 def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
     from hkcore.cases import CaseBook
@@ -1074,7 +1074,7 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
         assert answer["triage"] == answer["gufo"] == "off"    # test_tell_json_with_triage_off_has_triage_and_its_gufo_alias
         srv.engine.cases = CaseBook(store, dataclasses.replace(srv.config, triage_url="http://m:1/v1", triage_key="gk-test-key-1"),
                                     load_hosts(HOSTS_TOML))
-        # a page caller sends the run code (Task 11's rule); without it nothing is told
+        # a page caller sends the run code; without it nothing is told
         before = len(store.cases(limit=100))
         refused = (403, {"error": "this run changes something and needs the page's run code: reload the page"})
         assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON}, code=False) == refused
