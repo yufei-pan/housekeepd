@@ -198,10 +198,11 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   `CaseBook.tick` and `CaseBook.verdict` run `SafeList.tick` first, inside their own locked block, so a verdict always
   comes before a held case is decided (the 5 s, 1 s and triage threads can't push twice at the check deadline). While
   a run is `running` or `checking`, `consider` starts nothing for the host and key. During a worked grace it still
-  checks the entry's own **came back** rule (a problem back inside the grace pushes once, with that text: the alert
-  ends the grace, so the marked case pushes at once), and it starts nothing when any entry's run that started its
-  tool began within `AGAIN_S`: that problem had its fix for the day, and its case takes the normal path. When the fix
-  works, the finding closes and the case with it, with no push and no "Resolved". On a failure,
+  checks every matching entry's own **came back** rule first (a problem back inside the grace pushes once, with that
+  text: the alert ends the grace, so the marked case pushes at once), and only then starts nothing when any entry's
+  run that started its tool began within `AGAIN_S`: that problem had its fix for the day, and its case takes the
+  normal path. When the fix works, the finding closes and the case with it, with no push and no "Resolved". On a
+  failure,
   `CaseBook.autofix_alert` puts the failure in the finding's own undecided `rule` case (or another card's for the
   same host and key) as `cases.autofix`, the first line of its push body, and its deadline moves to now, so the next
   tick pushes it once; that case pushes even if its finding clears or drops to `warn` first, and closes after the push

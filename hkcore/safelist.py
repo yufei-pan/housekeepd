@@ -339,16 +339,17 @@ class SafeList:
         entries = [e for e in self.store.entries()
                    if (e["host"], e["tool"], e["key"]) == (host.name, tool.name, key) and e["state"] == "active"]
         with self._lock():
-            for entry in entries:
-                button = self._button(entry, actions)
-                if button is None or not self._episode(entry, row):
-                    continue
+            ready = [(e, self._button(e, actions)) for e in entries]
+            ready = [(e, b) for e, b in ready if b is not None and self._episode(e, row)]
+            for entry, _ in ready:    # every entry's own came-back check first: the one that ran may not be the first
                 ran = [r for r in self.store.safe_runs(entry_id=entry["id"]) if r["result"] in RAN]
                 if ran and row["first_seen"] - ran[-1]["started"] < AGAIN_S:
                     self._came_back(entry, row, ran[-1], actions, now)
                     return None
-                if any(r["result"] in RAN for r in self.store.safe_runs(host=host.name, key=key, since=now - AGAIN_S)):
-                    return None    # some entry's fix for this problem already ran today: its case takes the normal path
+            if ready and any(r["result"] in RAN for r in self.store.safe_runs(host=host.name, key=key,
+                                                                              since=now - AGAIN_S)):
+                return None    # some entry's fix for this problem already ran today: its case takes the normal path
+            for entry, button in ready[:1]:
                 why = self._cant_start(entry, host.name, button["args"], now)
                 if why:
                     self._alert(entry, row, "could not run",

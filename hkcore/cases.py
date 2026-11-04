@@ -666,9 +666,10 @@ class CaseBook:
         elif case["kind"] == "security" and self._gone(case) is not None:
             self._close(case, "pushed; the item was gone again", now)
         elif self._spent(case):
-            self._close(case, "pushed; the problem cleared", now)
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
-            if f is not None and f["closed"] is None and f["case_id"] == case["id"]:
+            still = f is not None and f["closed"] is None    # open at warn: finding_changed's reason
+            self._close(case, "pushed; no longer fail" if still else "pushed; the problem cleared", now)
+            if still and f["case_id"] == case["id"]:
                 self.store.set_finding_case(f["id"], None)    # a later fail opens a case of its own and pushes
 
     def _spent(self, case):

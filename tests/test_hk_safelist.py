@@ -1136,6 +1136,7 @@ def test_marked_case_dropped_to_warn_closes_after_its_push_so_a_later_fail_pushe
     sight(engine, WARN, times=1)    # drops to warn before the cases loop ticks
     ticks(engine, WAIT_S)
     assert len(fail_pushes(engine)) == 1 and engine.store.case(cid)["closed"] is not None
+    assert engine.store.case(cid)["close_reason"] == "pushed; no longer fail"    # the finding is still open at warn
     sight(engine, APP, times=3)    # fail again, long after
     ticks(engine, WAIT_S)
     ticks(engine, WAIT_S)
@@ -1153,3 +1154,28 @@ def test_push_for_a_failure_whose_problem_already_cleared_carries_no_fix_button(
     [(i, push)] = fail_pushes(engine)
     assert not engine.notifier.extras[i].get("actions")
     assert engine.store.case_fix_code(cid, engine.clock.t) is None
+    assert engine.store.case(cid)["close_reason"] == "pushed; the problem cleared"
+
+
+# -- fix round 3 --------------------------------------------------------------------------------------------
+
+def test_came_back_is_checked_for_every_entry_before_the_ran_today_skip(engine):
+    """B (lower id, paused then resumed) and A (the one that ran) both cover the card and key: A's came-back check
+    still runs when B comes first, so the push has the came-back text and A pauses."""
+    from test_hk_engine import button
+    both = WARN_BUTTON + button("app2.service")
+    b = add_entry(engine, args={"unit": "app2.service"}, state="paused")
+    a = add_entry(engine)
+    sight(engine)    # only A's button
+    settled(engine)
+    gone(engine)
+    assert [r["result"] for r in runs(engine)] == ["worked"]
+    engine.store.update_entry(b, state="active", resumed_at=engine.clock.t)
+    ticks(engine, 600)
+    sight(engine, APP, extra=both, times=2)    # back 10 min later, both buttons
+    ticks(engine, WAIT_S + 1)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+                                       "Auto-fix paused.")
+    assert engine.store.entry(a)["state"] == "paused" and engine.store.entry(b)["state"] == "active"
+    assert len(restarts(engine)) == 1    # B did not run either
