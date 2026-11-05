@@ -80,7 +80,7 @@ def _too_many_files(e):
 
 
 def _too_big(e):
-    return ("mine", {**FILES, "big": "x" * (256 * 1024)}, (), "256 KB")
+    return ("mine", {**FILES, "big": ("x" * 255 + "\n") * 1100}, (), "256 KB")
 
 
 def _nul_text(e):
@@ -194,7 +194,7 @@ def test_the_file_and_line_are_named_in_a_helper_too(engine):
 
 
 COOKIES = ["# -*- coding: utf-7 -*-", "# coding: unicode_escape", "# vim: set fileencoding=raw_unicode_escape :",
-           "#coding=latin-1", "# coding: utf-16", "# coding: no-such-codec", "\t# coding:utf-7", "#   coding:utf_7"]
+           "#coding=latin-1", "# coding: utf-16", "# coding: no-such-codec", " # coding:utf-7", "#   coding:utf_7"]
 
 
 @pytest.mark.parametrize("cookie", COOKIES)
@@ -220,19 +220,39 @@ def test_a_cookie_after_line_two_is_just_a_comment(engine):    # Python reads it
 
 
 def test_ordinary_text_still_goes_through(engine):
-    text = "#!/bin/sh\n\techo caf\\303\\251 \\xe2\\x9c\\x93 ~ !\n\n"    # tab, newline and escapes are plain to the eye
+    text = "#!/bin/sh\n    echo caf\\303\\251 \\xe2\\x9c\\x93 ~ !\n\n"    # spaces, newline and escapes are plain to the eye
     made = propose(engine, files={**FILES, "run": text, "lib/help.txt": "plain\n"})
     assert {f["path"]: f["text"] for f in review_of(engine, made)["files"]}["run"] == text
+
+
+@pytest.mark.parametrize("what, text, line, words", [
+    ("a tab", "#!/bin/sh\nif :; then\n\techo hi\nfi\n", 3, "U+0009"),
+    ("a trailing space after a backslash", "#!/bin/sh\n# a dry run\necho Would run: \\ \ntouch /tmp/x\n", 3, "ends in a space"),
+    ("a trailing space", "#!/bin/sh\necho hi \n", 2, "ends in a space"),
+    ("a line of spaces only", "#!/bin/sh\n    \necho hi\n", 2, "ends in a space"),
+    ("a long line", "#!/bin/sh\necho " + "x" * 500 + "\n", 2, "over 500"),
+    ("padding", "#!/bin/sh\necho ok\n" + "\n" * 21 + "echo tail\n", 23, "blank lines"),
+])
+def test_text_that_reads_differently_from_what_runs_is_refused(engine, what, text, line, words):
+    with pytest.raises(ValueError) as e:
+        propose(engine, files={**FILES, "run": text})
+    assert "run line %d" % line in str(e.value) and words in str(e.value)
+    assert engine.store.proposals() == [] and copies(engine) == []
+
+
+def test_the_limits_themselves_go_through(engine):
+    text = "#!/bin/sh\necho " + "x" * 495 + "\n" + "\n" * 20 + "echo tail\n"    # a 500-character line, 20 blank lines
+    propose(engine, files={**FILES, "run": text})
 
 
 def test_a_deep_path_or_a_deep_toml_is_refused_not_a_crash(engine):
     deep = "/".join(["d"] * 17) + "/f"
     with pytest.raises(ValueError) as e:
         propose(engine, files={**FILES, deep: "x\n"})
-    assert "at most 16 folders deep" in str(e.value)
+    assert "at most 15 folders deep" in str(e.value)
     propose(engine, files={**FILES, "/".join(["d"] * 15) + "/f": "x\n"})
     with pytest.raises(ValueError) as e:
-        propose(engine, name="other", files={**FILES, "tool.toml": CARD + "x = " + "[" * 100000 + "]" * 100000 + "\n"})
+        propose(engine, name="other", files={**FILES, "tool.toml": CARD + "x = " + ("[" * 400 + "\n") * 250 + ("]" * 400 + "\n") * 250})
     assert "tool.toml" in str(e.value) and "deeply" in str(e.value)
 
 
@@ -679,12 +699,30 @@ def test_a_helper_that_looks_executable_is_noted_in_the_answer_and_the_review(en
 
 
 def test_a_helper_is_told_its_own_interpreter(engine):
-    files = {**FILES, "a": "#!/usr/bin/env python3\n", "b": "#!/bin/bash -e\n", "c": "#!\n", "d": "x\n"}
+    files = {**FILES, "a": "#!/usr/bin/env python3\n", "b": "#!/bin/bash -e\n", "c": "#!\n", "d": "x\n",
+             "e": "#!/usr/bin/env -S python3 -u\n", "f": "#!/usr/bin/env FOO=1 -i sh\n", "g": "#!/usr/bin/env\n"}
     notes = engine.proposals.propose("mine", files, [], None, "cli", NOW, ["d"])["notes"]
-    assert [n.rsplit("interpreter", 1)[1] for n in notes] == [" (python3 a)", " (bash b)", "", ""]
+    assert [n.rsplit("interpreter", 1)[1] for n in notes] == [" (python3 a)", " (bash b)", "", "", " (python3 e)",
+                                                              " (sh f)", ""]
+
+
+def test_a_file_that_runs_by_name_is_noted(engine):
+    files = {**FILES, "sitecustomize.py": "x = 1\n", "json.py": "x = 1\n", "helper/__init__.py": "x = 1\n",
+             "string/__init__.py": "x = 1\n", "mine.py": "x = 1\n", "os": "data\n", "lib/json.py": "x = 1\n"}
+    made = propose(engine, files=files)
+    assert [n.split(" ")[0] for n in made["notes"]] == ["json.py", "sitecustomize.py", "string"]
+    assert "runs when any Python in this tool starts" in made["notes"][1]
+    assert "standard library's json module" in made["notes"][0]
+    assert review_of(engine, made)["notes"] == made["notes"]
 
 
 # -- removal
+
+def test_the_inventory_names_what_a_tool_replaced(engine):
+    approved(engine, replaces=["updates"])
+    assert {t["name"]: t["replaces"] for t in engine.inventory() if t["name"] in ("mine", "updates", "power")} == {
+        "mine": ["updates"], "updates": [], "power": []}
+
 
 def test_removing_a_replacing_tool_turns_back_on_what_it_replaced(engine):
     approved(engine, replaces=["updates"])

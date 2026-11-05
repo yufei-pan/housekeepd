@@ -761,6 +761,7 @@ def test_a_persons_look_on_a_queued_case_starts_it_now_with_what_it_holds(one_sl
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
     busy, queued = note(runner, clock), note(runner, clock)
     pick(runner, busy, clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)    # the fake numbers a spawn as it starts: the busy one is 0
     runner.tell(queued, "your tool was approved", clock.t)
     assert state(runner, queued) == "queued"    # the one slot is taken
     runner.look(queued, clock.t, push_result=True)    # a tap: Look into it, or Ask Claude on a push
@@ -1042,10 +1043,61 @@ def test_view_of_a_prompt_and_the_raw_goes_only_where_asked(runner, fake, clock)
     p = asked(runner, cid)
     want = {"id": p["id"], "case": cid, "host": row(runner, cid)["host"], "kind": "tool", "tool": "Bash",
             "say": "Claude wants to run", "shown": "deploy --token=[redacted] now", "differs": True,
-            "description": "ship", "subagent": "", "questions": [], "cut": False, "opened": p["opened"]}
+            "description": "ship", "subagent": "", "questions": [], "cut": False, "opened": p["opened"], "mark": ""}
     assert runner.view(row(runner, cid))["prompts"] == [want]
     assert runner.status_part()["prompts"] == [want]
     assert runner.view(row(runner, cid), with_code=True)["prompts"] == [{**want, "raw": TOKEN_COMMAND}]
+
+
+SHOWN_AS = [("a bidi override", "echo safe \u202e\u2066; rm -rf /srv/data \u2069", "echo safe \\u202e\\u2066; rm -rf /srv/data \\u2069"),
+            ("a carriage return", "done\rrm -rf /srv/data", "done\\rrm -rf /srv/data"),
+            ("a tab", "ls\trm x", "ls\\trm x"), ("an escape", "echo \x1b[2J", "echo \\x1b[2J"),
+            ("a zero-width space", "curl https://good.example\u200b.evil.test/x", "curl https://good.example\\u200b.evil.test/x"),
+            ("a look-alike letter", "curl https://\u0430pple.example/x", "curl https://\\u0430pple.example/x"),
+            ("an astral character", "echo \U0001f600", "echo \\U0001f600")]
+
+
+@pytest.mark.parametrize("what, command, drawn", SHOWN_AS, ids=[w for w, _, _ in SHOWN_AS])
+def test_what_runs_is_drawn_with_escapes_and_a_mark_everywhere(runner, fake, clock, what, command, drawn):
+    play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert p["differs"] == 0 and runner.raw_of(p["id"]) == command    # the row and the memory keep what was sent
+    for got in (runner.status_part()["prompts"][0], runner.view(row(runner, cid))["prompts"][0],
+                runner.view(row(runner, cid), with_code=True)["prompts"][0]):
+        assert got["shown"] == drawn and got["mark"] == agent_module.ESCAPED_MARK and got["differs"] is False
+    assert runner.view(row(runner, cid), with_code=True)["prompts"][0]["raw"] == drawn
+    assert "raw" not in runner.view(row(runner, cid))["prompts"][0]
+    runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    assert texts(runner, cid, "asked") == ["Claude asked to run `%s`: allowed (page)" % drawn]    # the story draws it so too
+
+
+def test_a_plain_command_gets_no_escapes_and_no_mark(runner, fake, clock):
+    command = "echo a\\nb\nls ~ \"x\""    # a backslash and a newline are plain
+    play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
+    assert got["shown"] == got["raw"] == command and got["mark"] == ""
+
+
+def test_a_plan_is_read_not_run_so_it_gets_no_escapes(runner, fake, clock):
+    play(fake, [{"plan": "# plan\n\n\tindented\ncaf\u00e9"}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
+    assert got["shown"] == got["raw"] == "# plan\n\n\tindented\ncaf\u00e9" and got["mark"] == ""
+
+
+def test_a_bash_input_with_another_key_is_read_whole(runner, fake, clock):
+    tool_input = {"command": "ls", "dangerouslyDisableSandbox": True}
+    play(fake, [{"ask": {"tool": "Bash", "input": tool_input}}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
+    assert json.loads(got["shown"]) == json.loads(got["raw"]) == tool_input
+    plain = {"command": "ls", "description": "d", "timeout": 5, "run_in_background": False}
+    assert agent_module._raw_of("tool", "Bash", plain) == "ls"
 
 
 def test_the_status_cuts_a_long_prompt_and_says_so_and_the_detail_carries_the_whole(runner, fake, clock):
@@ -3467,6 +3519,14 @@ def last_push(runner):
     return {"kind": args[0], "title": args[1], "body": args[2], "priority": args[3], **kw}
 
 
+def failed_push(runner):
+    """The turn's own failure push: a failed no-words turn pushes it, then an outage's "Claude Code is failing"."""
+    found = [{"kind": a[0], "title": a[1], "body": a[2], "priority": a[3], **kw} for a, kw in runner.notifier.pushes
+             if a[1].endswith(": Claude failed")]
+    assert len(found) == 1
+    return found[0]
+
+
 def real_notifier(runner, clock):
     """A real Notifier over the runner's store, whose send only records."""
     sent = []
@@ -3484,7 +3544,7 @@ def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, cloc
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it"
     assert push["actions"] is None and push["click"] == PAGE + "#case/%d" % cid
-    assert runner._prompts(cid, raw=True)[0]["raw"] == command    # the page still has what would really run
+    assert runner._prompts(cid, raw=True)[0]["raw"] == agent_module.visible(command)    # what runs, as the page draws it
 
 
 def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, fake, clock):
@@ -3721,8 +3781,8 @@ def test_a_failed_turn_says_so_and_an_empty_why_has_a_body(runner, fake, clock):
     cid = look_case(runner, clock)
     runner.look(cid, clock.t, push_result=True)
     settle(runner, clock, cid)
-    push = last_push(runner)
-    assert push["title"].endswith(": Claude failed") and push["body"] == "open the case"
+    push = failed_push(runner)
+    assert push["body"] == "open the case"
     assert row(runner, cid)["agent_push_result"] == 0
 
 
@@ -3753,7 +3813,7 @@ def test_a_spawn_that_cant_start_pushes_its_failure(runner, fake, clock, monkeyp
     cid = look_case(runner, clock)
     monkeypatch.setattr(agent_module.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(OSError("no")))
     runner.look(cid, clock.t, push_result=True)
-    assert last_push(runner)["title"].endswith(": Claude failed")
+    assert failed_push(runner)["body"] == "open the case"
     assert row(runner, cid)["agent_push_result"] == 0
 
 
@@ -3875,8 +3935,8 @@ def test_a_failed_turn_doesnt_quote_an_older_turns_words(runner, fake, clock):
     settle(runner, clock, cid)
     runner.look(cid, clock.t, push_result=True)
     settle(runner, clock, cid)
-    push = last_push(runner)
-    assert push["title"].endswith(": Claude failed") and push["body"] == "open the case"
+    push = failed_push(runner)
+    assert push["body"] == "open the case"
 
 
 def test_a_long_no_words_turn_doesnt_push(runner, fake, clock):
@@ -4553,12 +4613,15 @@ def test_a_failed_pick_up_isnt_retried_and_stays_under_needs_you(runner, fake, c
     assert (row(runner, cid)["agent_session"] == "") is (how == "cant-start")
 
 
-def test_a_failed_urgent_pick_up_pushes_that_it_failed(runner, fake, clock, monkeypatch):
+def test_a_failed_urgent_pick_up_pushes_that_it_failed_and_that_claude_code_is_failing(runner, fake, clock, monkeypatch):
     GatedPopen(monkeypatch, 1).gate.set()
     cid = stuck_note(runner, clock, urgent=True)
     runner.tick(clock.t)
     assert row(runner, cid)["agent_last"] == "failed"
-    assert result_pushes(runner) == [("agent", "hub: Claude failed", "open the case", notify.PRIORITY["agent"])]
+    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude failed", "hub: Claude Code is failing"]    # once an outage
+    runner.store.update_case(cid, agent_state="idle")
+    more_ticks(runner, clock)
+    assert len(result_pushes(runner)) == 2
 
 
 def test_a_stopped_note_isnt_picked_up_again(one_slot, fake, clock, gate):

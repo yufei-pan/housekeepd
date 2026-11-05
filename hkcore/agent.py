@@ -16,6 +16,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import signal
@@ -122,10 +123,25 @@ def _say_of(kind, tool):
 
 
 def _raw_of(kind, tool, tool_input):
-    """What the user reads for this input, before any redaction: the command, the plan, or the input as JSON."""
+    """What the user reads for this input, before any redaction: the command, the plan, or the input as JSON. A Bash
+    input with a key beyond PUSH_INPUT_KEYS (`dangerouslyDisableSandbox`) is read as JSON whole, since Allow answers
+    with all of it."""
     fields = tool_input if isinstance(tool_input, dict) else {}
-    field = fields.get("command") if tool == "Bash" else fields.get("plan") if kind == "plan" else None
+    if tool == "Bash":
+        field = fields.get("command") if PUSH_INPUT_KEYS.issuperset(fields) else None
+    else:
+        field = fields.get("plan") if kind == "plan" else None
     return field if isinstance(field, str) else json.dumps(tool_input, ensure_ascii=False)
+
+
+_NOT_PLAIN = re.compile(r"[^\n -~]")
+ESCAPED_MARK = "Not printable ASCII (a tab, a bidi mark, a look-alike letter) is shown as an escape such as \\u202e."
+
+
+def visible(text):
+    """`text` as every client draws what would run: printable ASCII and newline as they are, anything else (a tab too)
+    as a Python escape (`\\t`, `\\x1b`, `\\u202e`). Built here once; the page and hk show it as sent."""
+    return _NOT_PLAIN.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
 
 def _questions_of(tool_input):
@@ -485,10 +501,10 @@ class AgentRunner:
     def look(self, case_id, now, *, push_result=False, pickup=False):
         """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
         no-op, but `push_result` (a tap on a push) still counts: that turn's end pushes its result. It is kept in the
-        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, strict, and takes no slot:
-        `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot starts now, with
-        what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only into a free slot,
-        and an urgent or security note says in the row that its turn's end pushes."""
+        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, strict, and takes no
+        slot: `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot starts now,
+        with what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only into a free
+        slot, and an urgent or security note says in the row that its turn's end pushes."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)
@@ -893,7 +909,7 @@ class AgentRunner:
         if kind == "question":
             return "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
         if tool == "Bash":
-            return "Claude asked to run `%s`" % shown
+            return "Claude asked to run `%s`" % visible(shown)
         return "Claude asked to use `%s`" % self._tool_label(tool, tool_input)
 
     def _row_subject(self, prompt):
@@ -1255,7 +1271,7 @@ class AgentRunner:
             outage = self._note_failure(proc, self.clock())
         if _wants_result(case) and not proc.dropped:
             self._push_result(case, "failed")
-        elif outage:
+        if outage:    # a different push: the first note to fail in an outage says that all the others wait
             self._push_failing(proc.case_id)
 
     # -- stdin ----------------------------------------------------------------------------------------------
@@ -1611,7 +1627,7 @@ class AgentRunner:
             self._push(proc.case_id, "Claude is out of limit", self._when(proc.limit["resets_at"], resume_at))
         if result_of is not None:
             self._push_result(*result_of)
-        if outage and result_of is None:    # a failure push is going out for this case already
+        if outage:
             self._push_failing(proc.case_id)
         if spawn is not None:
             self._launch(spawn, now)
@@ -1619,18 +1635,27 @@ class AgentRunner:
     # -- what the page and hk read -------------------------------------------------------------------------------
 
     def _prompts(self, case_id=None, raw=False, cut=False):
-        """What every client shows of the open prompts. `raw`, for the page alone, adds what would really run; `cut`,
-        for the status that every client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's
-        detail carries the whole of it."""
+        """What every client shows of the open prompts. What would run goes through `visible`, so a character the eye
+        can't read as it runs shows as an escape, and `mark` says so (or is empty). `raw`, for the page alone, adds the
+        whole of it; `cut`, for the status that every client polls, cuts `shown` to SHOWN_MAX characters and says so
+        (`cut`): a case's detail carries the whole of it."""
         views = []
         for p in self.store.open_prompts(case_id):
-            over = cut and len(p["shown"]) > SHOWN_MAX
+            texts = [p["shown"], self.raw_of(p["id"]) if raw else None]
+            if p["kind"] == "tool":    # a plan and a question's words are read, not run: they get no escapes
+                drawn = [t if t is None else visible(t) for t in texts]
+                marked = any(t is not None and t != d for t, d in zip(texts, drawn))
+            else:
+                drawn, marked = texts, False
+            shown = drawn[0]
+            over = cut and len(shown) > SHOWN_MAX
             view = {"id": p["id"], "case": p["case_id"], "host": self._case(p["case_id"])["host"], "kind": p["kind"],
                     "tool": p["tool"], "say": _say_of(p["kind"], p["tool"]),
-                    "shown": p["shown"][:SHOWN_MAX] if over else p["shown"], "cut": over,
+                    "shown": shown[:SHOWN_MAX] if over else shown, "cut": over,
                     "differs": bool(p["differs"]), "description": p["description"], "subagent": p["subagent"],
-                    "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"]}
-            views.append({**view, "raw": self.raw_of(p["id"])} if raw else view)
+                    "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],
+                    "mark": ESCAPED_MARK if marked else ""}
+            views.append({**view, "raw": drawn[1]} if raw else view)
         return views
 
     def _live(self, case_id):

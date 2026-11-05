@@ -426,7 +426,7 @@ button.words-send { font-weight: 600; }
 .prompt-say { font-weight: 600; }
 .prompt-say .fhost { margin-right: 6px; }
 .prompt-sub, .prompt-desc, .q-header { font-size: 13px; }
-.prompt-differs { color: var(--amber); font-size: 13px; }
+.prompt-differs, .prompt-mark { color: var(--amber); font-size: 13px; }
 .prompt-plan { min-width: 0; overflow-wrap: anywhere; }
 .q { margin: 8px 0; }
 .q-text { font-weight: 500; }
@@ -454,6 +454,10 @@ button.prompt-allow, button.prompt-send, button.review-approve { font-weight: 60
 .review-note { color: var(--amber); }
 .review-facts, .review-follows { margin: 6px 0; padding-left: 18px; }
 .review-file > summary { overflow-wrap: anywhere; }
+/* A review's code, a line at a time with its number in the margin: a wrap and a newline never draw alike. */
+pre.review-pre .ln { display: block; position: relative; padding-left: 3.4em; min-height: 1.4em; }
+pre.review-pre .ln::before { content: attr(data-n); position: absolute; left: 0; width: 2.8em; text-align: right;
+  color: var(--muted); user-select: none; }
 .review-state { font-size: 13px; }
 .tools-off { color: var(--amber); margin: 4px 0 8px; overflow-wrap: anywhere; }
 .tool-switches { margin: 6px 0; }
@@ -556,6 +560,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
      "<model> ran N tools" fold stays compact. */
   .timeline > li > details.tl-fold > summary, .ev-fold > summary, .log details > summary {
     display: block; padding: 12px 0; min-height: 44px; }
+  .review-file > summary { display: block; padding: 12px 0; min-height: 44px; }
   .tl-tools details.tl-fold > summary { display: block; padding: 4px 0; }
   .tl-tools { margin-left: 4px; }
   details.tool > summary { min-height: 44px; }

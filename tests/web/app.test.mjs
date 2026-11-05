@@ -18,6 +18,7 @@ class FakeEl extends FakeNode {
     this.className = "";
     this.hidden = false;
     this.text = "";
+    this.value = "";
     this.root = false;
   }
 
@@ -110,6 +111,8 @@ class FakeEl extends FakeNode {
   close() { this.open = false; }
 
   focus() { globalThis.document.activeElement = this; }
+
+  scrollIntoView(opts) { (globalThis.scrolledTo ||= []).push([this, opts]); }
 }
 
 const byId = new Map();
@@ -144,11 +147,20 @@ globalThis.document = {
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
 const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
+const inertTimers = [];    // a prompt's 600 ms of taking no tap, ended by hand (`calm`)
 const realSetTimeout = globalThis.setTimeout;
 globalThis.setTimeout = (fn, ms, ...rest) => {
   if (ms === 1500 || ms === 15000) return pollTimers.push({ fn, ms });
+  if (ms === 600) {
+    const handle = { fn, cancelled: false };
+    inertTimers.push(handle);
+    return handle;
+  }
   return realSetTimeout(fn, ms, ...rest);
 };
+const realClearTimeout = globalThis.clearTimeout;
+globalThis.clearTimeout = (id) => (id && id.fn ? (id.cancelled = true) : realClearTimeout(id));
+const calm = () => { for (const t of inertTimers.splice(0)) if (!t.cancelled) t.fn(); };    // the moment of no taps is over
 const confirms = [];    // what each window.confirm asked
 const winListeners = {};
 globalThis.window = {
@@ -1286,6 +1298,23 @@ test("a turn started elsewhere starts the poll", async () => {
   pollTimers.length = 0;
 });
 
+test("a turn the runner lists, though the case list was read a moment before it, starts the poll", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const idle = talk(218, { state: "idle", session: SID, resume_cmd: RESUME });
+  await showCase(idle);
+  gets["/api/cases/218"] = answer(idle, { state: "running" });
+  statuses.push({ ...status(T, []), run_code: "code-9", agent: { ...VIEW, running: [218] },
+    open_cases: [{ ...idle, needs_you: false, agent_state: "idle" }] });    // the snapshot of the case is older than the runner's
+  poll();
+  await settle();
+  await settle();
+  assert.equal(pollTimers.length, 1);
+  assert.ok(named(panelBody(), "Stop"));
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
 test("a new prompt is shown whole from one fetch and kept until it is gone", async () => {
   await pollWith({});
   pollTimers.length = 0;
@@ -1606,6 +1635,7 @@ async function showPrompts(id, ...prompts) {
   pollTimers.length = 0;
   const c = talk(id, { state: "waiting", session: SID, resume_cmd: RESUME, prompts: prompts.map((p) => ({ ...p, case: id })) });
   await showCase(c);
+  calm();    // a prompt takes no tap for a moment when it is drawn: this one has had it
   sent.length = 0;
   confirms.length = 0;
   return { c, box: byClass(panelBody(), "agent-prompts")[0] };
@@ -1876,6 +1906,7 @@ test("needs you lists prompts, even on a closed case", async () => {
   ] });
   poll();
   await settle();
+  calm();
   const [plain, cut, differs, question, plan] = promptRows();
   assert.equal(promptRows().length, 5);
   assert.ok(named(plain, "Allow") && named(plain, "Deny"));    // what it shows is what runs
@@ -1921,6 +1952,7 @@ test("a stale prompt on the home page says so until the next poll", async () => 
   nextStatus({ prompts: [{ ...BASH, id: 535, case: 345 }] });
   poll();
   await settle();
+  calm();
   const row = promptRows()[0];
   nextStatus({ prompts: [] });
   answers.push({ status: 410, body: { error: "gone" } });
@@ -2135,7 +2167,7 @@ test("the review draws exactly the taps the server lists", async () => {
 });
 
 const TOOL = { name: "app-check", title: "App check", description: "checks", changes: false, hosts: ["hub"], params: {}, error: null,
-  layer: "repo", off: null, order: 1 };
+  layer: "repo", off: null, order: 1, replaces: [] };
 
 async function showTools(...tools) {
   gets["/api/tools"] = tools;
@@ -2240,4 +2272,225 @@ test("tools off shows the server's one line", async () => {
   await settle();
   assert.equal(line.textContent, "");
   assert.equal(line.hidden, true);
+});
+
+// -- what the server drew, a prompt that takes no tap for a moment, and the notes of a load that failed --------------
+
+const MARK = "Not printable ASCII (a tab, a bidi mark, a look-alike letter) is shown as an escape such as \\u202e.";
+const ESCAPED = "echo safe \\u202e\\u2066; rm -rf /srv/data \\u2069";
+
+test("a command the server drew with escapes shows as sent, with its mark, on the case page and on Needs you", async () => {
+  const p = { ...BASH, id: 600, shown: ESCAPED, raw: ESCAPED, mark: MARK };
+  const { box } = await showPrompts(380, p);
+  assert.equal(box.descendants().find((e) => e.tagName === "PRE").textContent, ESCAPED);    // the page never rebuilds it
+  assert.equal(byClass(box, "prompt-mark")[0].textContent, MARK);
+  assert.ok(named(box, "Allow"));    // the eye now reads what runs
+  leave();
+
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...p, case: 381, raw: undefined }] });
+  poll();
+  await settle();
+  const row = promptRows()[0];
+  assert.equal(row.descendants().find((e) => e.tagName === "PRE").textContent, ESCAPED);
+  assert.equal(byClass(row, "prompt-mark")[0].textContent, MARK);
+  calm();
+  assert.ok(named(row, "Allow") && !named(row, "Allow").disabled);
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+  const plain = await showPrompts(382, { ...BASH, id: 601, mark: "" });
+  assert.equal(byClass(plain.box, "prompt-mark").length, 0);
+  leave();
+});
+
+test("a plain Needs you row links to its case", async () => {
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...BASH, id: 602, case: 383 }] });
+  poll();
+  await settle();
+  const row = promptRows()[0];
+  assert.ok(named(row, "Allow"));
+  assert.equal(row.descendants().find((e) => e.tagName === "A").attrs.href, "#case/383");
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+});
+
+test("a new Allow takes no tap for a moment, and a double tap can't answer the next prompt unread", async () => {
+  const second = { ...BASH, id: 611, shown: "rm -rf /srv/data", raw: "rm -rf /srv/data" };
+  const { box } = await showPrompts(384, { ...BASH, id: 610 }, second);
+  const [a, b] = box.children;
+  nextStatus();
+  gets["/api/cases/384"] = talk(384, { state: "waiting", session: SID, resume_cmd: RESUME, prompts: [{ ...second, case: 384 }] });
+  named(a, "Allow").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610"]);
+  assert.equal(box.children[0], b);    // it slid up to where the first one's Allow was
+  assert.equal(named(b, "Allow").disabled, true);    // moved: inert
+  assert.equal(named(b, "Deny").disabled, true);
+  named(b, "Allow").click();    // the second tap of a double tap
+  named(b, "Deny").click();
+  assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610"]);
+  calm();    // 600 ms on
+  assert.equal(named(b, "Allow").disabled, false);
+  nextStatus();
+  gets["/api/cases/384"] = talk(384, { state: "running", session: SID });
+  named(b, "Allow").click();
+  await settle();
+  assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/610", "/api/prompts/611"]);
+  leave();
+
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(385, { state: "waiting", session: SID, resume_cmd: RESUME, prompts: [{ ...BASH, id: 612, case: 385 }] });
+  await showCase(c);
+  calm();
+  const fresh = { ...second, id: 613, case: 385 };
+  gets["/api/cases/385"] = answer(c, { prompts: [{ ...BASH, id: 612, case: 385 }, fresh] });
+  pollAnswers.push(answer(c, { prompts: [{ ...BASH, id: 612, case: 385, raw: undefined }, { ...fresh, raw: undefined }] }));
+  await fire();
+  const [old, added] = byClass(panelBody(), "agent-prompts")[0].children;
+  assert.equal(named(old, "Allow").disabled, false);    // it didn't move
+  assert.equal(named(added, "Allow").disabled, true);    // a prompt that arrives is inert at first
+  calm();
+  assert.equal(named(added, "Allow").disabled, false);
+  leave();
+});
+
+test("on Needs you a prompt that moves up under the thumb takes no tap for a moment", async () => {
+  const first = { ...BASH, id: 620, case: 386 };
+  const second = { ...BASH, id: 621, case: 387, shown: "rm -rf /srv/data", raw: undefined };
+  statuses.length = 0;
+  nextStatus({ prompts: [first, second] });
+  poll();
+  await settle();
+  calm();
+  const [a, b] = promptRows();
+  sent.length = 0;
+  assert.equal(named(b, "Allow").disabled, false);
+  nextStatus({ prompts: [second] });
+  named(a, "Allow").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/620"]);
+  assert.equal(promptRows()[0], b);
+  named(b, "Allow").click();    // the double tap's second
+  assert.deepEqual(sent.map(([url]) => url), ["/api/prompts/620"]);
+  assert.equal(named(b, "Allow").disabled, true);
+  calm();
+  assert.equal(named(b, "Allow").disabled, false);
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+});
+
+test("a long command that arrives while following is read from its head, a short one follows to the bottom", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(388, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(c);
+  const waiting = (p) => ({ state: "waiting", prompts: [{ ...p, case: 388 }] });
+  globalThis.scrolledTo = [];
+  const long = "x".repeat(1500);
+  scrolls(panelBody(), 1500);    // at the bottom
+  gets["/api/cases/388"] = answer(c, waiting({ ...BASH, id: 630, shown: long, raw: long }));
+  pollAnswers.push(answer(c, waiting({ ...BASH, id: 630, shown: long, raw: undefined, cut: true })));
+  await fire();
+  assert.equal(globalThis.scrolledTo.length, 1);
+  assert.deepEqual(globalThis.scrolledTo[0][1], { block: "start" });    // its head, with the lead-in
+  assert.equal(globalThis.scrolledTo[0][0], byClass(panelBody(), "agent-prompts")[0].children[0]);
+  assert.equal(panelBody().scrollTop, 1500);    // not pushed down to Allow
+  leave();
+
+  await pollWith({});
+  pollTimers.length = 0;
+  const d = talk(389, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
+  await showCase(d);
+  globalThis.scrolledTo = [];
+  scrolls(panelBody(), 1500);
+  gets["/api/cases/389"] = answer(d, { state: "waiting", prompts: [{ ...BASH, id: 631, case: 389 }] });
+  pollAnswers.push(answer(d, { state: "waiting", prompts: [{ ...BASH, id: 631, case: 389, raw: undefined }] }));
+  await fire();
+  assert.equal(globalThis.scrolledTo.length, 0);
+  assert.equal(panelBody().scrollTop, 2000);    // short: to the bottom, as before
+  leave();
+});
+
+test("approve and remove say the server's note when the tools did not load", async () => {
+  await pollWith({});
+  await showCase(toolCase(390));
+  sent.length = 0;
+  const note = "the tools did not load, the old ones stay: x.toml: bad; disk-report is live from the next start";
+  answers.push({ status: 200, body: { tool: "disk-report", loaded: false, note, off: [] } });
+  nextStatus();
+  gets["/api/cases/390"] = toolCase(390, { ...REVIEW, state: "approved" });
+  named(panelBody(), "Approve").click();
+  await settle();
+  await settle();
+  assert.ok(panelBody().textContent.includes(note), panelBody().textContent);
+  assert.ok(!panelBody().textContent.includes("Approved."));
+  leave();
+
+  await showCase(toolCase(391));    // a good load still says Approved.
+  answers.push({ status: 200, body: { tool: "disk-report", loaded: true, note: "loaded 12 tools", off: [] } });
+  nextStatus();
+  gets["/api/cases/391"] = toolCase(391, { ...REVIEW, state: "approved" });
+  named(panelBody(), "Approve").click();
+  await settle();
+  await settle();
+  assert.match(panelBody().textContent, /Approved\./);
+  assert.ok(!panelBody().textContent.includes("loaded 12 tools"));
+  leave();
+
+  await showTools({ ...TOOL, layer: "agent" });
+  answers.push({ status: 200, body: { tool: "app-check", on: [], loaded: false, note: "the tools did not load, the old ones stay: y" } });
+  gets["/api/tools"] = [{ ...TOOL, layer: "agent" }];    // a failed load leaves the list as it was
+  nextStatus();
+  named(toolRow("app-check"), "Remove").click();
+  await settle();
+  await settle();
+  assert.ok(toolRow("app-check").textContent.includes("the tools did not load, the old ones stay: y"));
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+});
+
+test("remove's confirm names what it turns on again, and only when it replaced something", async () => {
+  await pollWith({});
+  await showTools({ ...TOOL, name: "plain", layer: "agent" }, { ...TOOL, name: "swap", layer: "agent", replaces: ["disks", "mem"] });
+  const [plain, swap] = [toolRow("plain"), toolRow("swap")];
+  gets["/api/tools"] = [];
+  nextStatus();
+  named(plain, "Remove").click();
+  await settle();
+  assert.equal(confirms.at(-1), "Remove the tool plain? Its folder goes.");
+  nextStatus();
+  named(swap, "Remove").click();
+  await settle();
+  assert.equal(confirms.at(-1), "Remove the tool swap? Its folder goes, and disks, mem turns on again.");
+  listeners.visibilitychange();
+  await settle();
+});
+
+test("a review's code is drawn a line at a time with its number, and its text is unchanged", async () => {
+  const text = "#!/bin/sh\n\necho a very long line that wraps\n";
+  await showCase(toolCase(392, { ...REVIEW, diff: "@@ -1 +1 @@\n-a\n+b", files: [{ path: "run", mode: "0755", text }, { path: "e", mode: "0644", text: "" }] }));
+  const pres = byClass(panelBody(), "review")[0].descendants().filter((e) => e.tagName === "PRE");
+  const run = pres.find((p) => p.textContent === text);
+  assert.deepEqual(run.children.map((l) => l.attrs["data-n"]), ["1", "2", "3"]);    // the trailing newline adds no line
+  assert.deepEqual(run.children.map((l) => l.textContent), ["#!/bin/sh\n", "\n", "echo a very long line that wraps\n"]);
+  assert.ok(run.children.every((l) => l.className === "ln"));
+  const diff = pres.find((p) => p.textContent === "@@ -1 +1 @@\n-a\n+b");    // no final newline: the last line has none
+  assert.deepEqual(diff.children.map((l) => l.attrs["data-n"]), ["1", "2", "3"]);
+  assert.equal(pres.find((p) => p.textContent === "").children.length, 1);
+  assert.match(CSS, /pre\.review-pre \.ln::before \{[^}]*content: attr\(data-n\);/);
+  assert.match(CSS, /pre\.review-pre \.ln \{[^}]*display: block;/);
+  leave();
+});
+
+test("a review file's fold is a 44 px tap on a phone", () => {
+  const phone = CSS.slice(CSS.indexOf("@media (max-width"));
+  assert.match(phone, /\.review-file > summary \{[^}]*min-height: 44px;/);
 });

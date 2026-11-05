@@ -588,6 +588,8 @@ def prompt_block(p):
         out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
     if p.get("differs"):
         out.append(_differs_note())
+    if p.get("mark"):
+        out.append("  " + safe(p["mark"]))
     return out
 
 
@@ -637,6 +639,8 @@ def _head(status, host, width, compact=False):
             lines.append((_compact_prompt(p, width), "yellow"))
             if p.get("differs"):
                 lines.append((clip(_differs_note(), width), "yellow"))
+            if p.get("mark"):
+                lines.append((clip("  " + safe(p["mark"]), width), "yellow"))
         if len(prompts) > NEED_SHOWN:
             _emit(lines, "+%d more prompts (hk prompts)" % (len(prompts) - NEED_SHOWN), "dim", width, "clip")
         lines.extend((clip(line, width), "dim") for line in _limit_lines(status))

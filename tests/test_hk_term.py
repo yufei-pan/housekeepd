@@ -579,9 +579,10 @@ def test_a_note_level_case_is_blue_as_on_the_page():
 # -- prompts ----------------------------------------------------------------------------------------------------------
 
 def prompt_view(id=7, case=3, host="hub", kind="tool", tool="Bash", say="Claude wants to run", shown="uptime", cut=False,
-                differs=False, description="", questions=()):
+                differs=False, description="", questions=(), mark=""):
     return {"id": id, "case": case, "host": host, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
-            "differs": differs, "description": description, "subagent": "", "questions": list(questions), "opened": NOW}
+            "differs": differs, "description": description, "subagent": "", "questions": list(questions), "opened": NOW,
+            "mark": mark}
 
 
 def with_prompts(*prompts, limit_text=""):
@@ -615,6 +616,15 @@ def test_prompt_lines_words():
         "  (what you read isn't all of it: open the case on the page)"]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
+
+
+def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
+    mark = "Not printable ASCII is shown as an escape."
+    st = with_prompts(prompt_view(shown="echo hi \\u202e; rm x", mark=mark))
+    assert prompt_lines(st) == ["prompt 7: Claude wants to run `echo hi \\u202e; rm x` (hk prompt 7 allow, or deny [reason])",
+                                "  " + mark]
+    dash = render_dashboard(st, 200, False).splitlines()
+    assert dash[1].endswith("(hk prompt 7 allow, or deny [reason])") and dash[2] == "  " + mark
 
 
 def test_a_prompt_whose_shown_form_differs_names_no_allow_form():

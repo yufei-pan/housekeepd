@@ -25,6 +25,8 @@ EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd 
 KEEP_S = 30 * 86400    # how long a decided proposal's frozen copy stays
 REASON_MAX = 1000
 PROPOSAL_FILES_MAX = 32
+LINE_MAX = 500    # a longer line can hide its tail off the edge of a phone
+BLANKS_MAX = 20
 PATH_DEPTH_MAX = 16    # a deeper tree overflows the recursion of a copy or a digest, which would be a 500
 DIFF_LINES_MAX = 1500    # more lines than this differing: not diffed (difflib is quadratic), shown whole
 APPROVING = ".approving-"    # in the proposals folder while an Approve is between its first write and its last
@@ -44,7 +46,7 @@ def _check_path(path):
         raise ValueError("%r: a path must be relative" % path)
     parts = path.split("/")
     if len(parts) > PATH_DEPTH_MAX:
-        raise ValueError("%r: a path is at most %d folders deep" % (path, PATH_DEPTH_MAX))
+        raise ValueError("%r: a path is at most %d folders deep" % (path, PATH_DEPTH_MAX - 1))
     if "" in parts:
         raise ValueError("%r: a path can't have an empty part" % path)
     if ".." in parts:
@@ -56,15 +58,28 @@ def _check_path(path):
 
 
 def _check_text(path, text):
-    """A proposed tool's files are printable ASCII plus tab and newline, so what the review draws is what runs: no
-    carriage return, escape, bidi mark, invisible or look-alike letter. A tool that needs other text writes an escape
-    (a Python `\\u00b0`). The same goes for a coding cookie (PEP 263, on line one or two): only utf-8 or ascii, since
-    `# coding: utf-7` makes a plain-ASCII comment read as code. Refused naming the file and line."""
+    """A proposed tool's files are printable ASCII and newline only, so what the review draws is what runs: no tab (it
+    prints as four spaces and Python reads it to column 8), no carriage return, escape, bidi mark, invisible or
+    look-alike letter. A tool that needs other text writes an escape (a Python `\\u00b0`, a shell `printf`). No line
+    ends in a space (a shell's `\\ ` reads differently from `\\`), none is over LINE_MAX characters, and no run of
+    blank lines is over BLANKS_MAX: padding that pushes code out of sight. The same goes for a coding cookie (PEP 263,
+    on line one or two): only utf-8 or ascii, since `# coding: utf-7` makes a plain-ASCII comment read as code.
+    Refused naming the file and line."""
     for i, ch in enumerate(text):
-        if ch not in "\t\n" and not " " <= ch <= "~":
-            name = unicodedata.name(ch, "a control character")
+        if ch != "\n" and not " " <= ch <= "~":
+            name = unicodedata.name(ch, "no name")
             raise ValueError("%s line %d: U+%04X (%s) isn't printable ASCII, so the review can't show it as it runs: "
                              "write it as an escape" % (path, text.count("\n", 0, i) + 1, ord(ch), name))
+    blanks = 0
+    for n, line in enumerate(text.split("\n"), 1):
+        if line.endswith(" "):
+            raise ValueError("%s line %d: it ends in a space, which the review can't show: remove it" % (path, n))
+        if len(line) > LINE_MAX:
+            raise ValueError("%s line %d: it is %d characters, over %d: break it up" % (path, n, len(line), LINE_MAX))
+        blanks = 0 if line else blanks + 1
+        if blanks > BLANKS_MAX:
+            raise ValueError("%s line %d: over %d blank lines in a row push code out of sight: remove them"
+                             % (path, n, BLANKS_MAX))
     for n, line in enumerate(text.split("\n", 2)[:2], 1):
         cookie = _CODING.match(line)
         if cookie and _codec(cookie.group(1)) not in ("utf-8", "ascii"):
@@ -194,16 +209,33 @@ def _diff(old, new):
 def _interpreter(text):
     """The program a `#!` line names (`env python3` is python3), or None."""
     words = text.split("\n", 1)[0][2:].split() if text.startswith("#!") else []
-    if words and os.path.basename(words[0]) == "env" and len(words) > 1:
-        return words[1]
+    if words and os.path.basename(words[0]) == "env":
+        words = [w for w in words[1:] if not w.startswith("-") and "=" not in w][:1]    # env's options and NAME=value
+        return words[0] if words else None
     return os.path.basename(words[0]) if words else None
+
+
+def _runs_by_name(files):
+    """Notes for files Python runs by name, with the work folder on its path (as `run` has it): a top-level
+    `sitecustomize.py` runs at every start, and one named like a standard-library module is imported in its place."""
+    out = []
+    for top in sorted({path.split("/")[0] for path in files}):
+        stem = top[:-3] if top.endswith(".py") else top
+        if top.endswith(".py") and stem in ("sitecustomize", "usercustomize"):
+            out.append("%s runs when any Python in this tool starts, though `run` never names it" % top)
+        elif (top.endswith(".py") or any(path.startswith(top + "/") for path in files)) \
+                and stem in sys.stdlib_module_names:
+            out.append("%s is named like the standard library's %s module: any Python in this tool that imports "
+                       "%s gets this file instead" % (top, stem, stem))
+    return out
 
 
 def _exec_notes(files, executable):
     """What the tool's author should know before the approval: only `run` is installed executable, so a helper called
-    directly fails with exit 126 once approved. A file looks executable when it was sent so or starts with `#!`."""
+    directly fails with exit 126 once approved. A file looks executable when it was sent so or starts with `#!`. A
+    file that runs by name says so too."""
     sent = set(executable)
-    out = []
+    out = _runs_by_name(files)
     for path, text in sorted(files.items()):
         if path == "run" or not (path in sent or text.startswith("#!")):
             continue

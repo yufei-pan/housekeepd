@@ -289,11 +289,12 @@ and answers 202 with the case; words are at most 16 KB. `POST /api/ask/<case>/st
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, with the command that would really run only to a page caller; `hk`
-gets the redacted form. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters (`cut`).
+gets the redacted form. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) is shown
+as an escape such as `\u202e`, with a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters (`cut`).
 A prompt on a closed case still counts under Needs you, once per case. Dismiss
 also stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
 stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
-status's are.
+status's are and no `evidence`.
 
 A prompt unanswered for 20 s pushes. Allow and Deny are on the push only when it is a Bash command the push shows exactly
 as it would run: nothing hidden by the scrubber or the colour spans, plain ASCII with no control or bidi character, at

@@ -29,5 +29,6 @@ A tool is a folder. `hk tool propose <folder>` sends it to the user for review; 
 - Tools run on the watched hosts, on Python 3.9 and its standard library.
 - A tool reads `off-limits.txt` from its folder, and never stats or scans what that lists.
 - Only `run` is executable after approval. Call a helper script through an interpreter (`python3 helper.py`), never directly.
-- Every file is printable ASCII, tabs and newlines, so the review shows exactly what runs: write other text as an escape (`\u00b0` in Python), and use no coding cookie but utf-8 or ascii.
+- Every file is printable ASCII and newlines only, so the review shows exactly what runs: no tab (indent with spaces; a tab in a shell file is `\t` in `printf`), no line ending in a space, no line over 500 characters, no run of over 20 blank lines. Write other text as an escape (`\u00b0` in Python), and use no coding cookie but utf-8 or ascii. A refusal names the file and line.
+- A file named like a standard-library module (`json.py`) or `sitecustomize.py` runs by that name: don't use such names.
 - A tool's name must be new. To swap out a repo tool, propose a new name with `--replaces <repo tool>`; approving turns that tool off and runs yours instead.

@@ -212,7 +212,7 @@ def tool_post(srv, path, body, headers=None):
 
 
 def test_propose_takes_512_kb_and_others_keep_64(real_srv):
-    big = {"name": "mine", "files": {**PROPOSED, "data": "x" * (300 * 1024)}}
+    big = {"name": "mine", "files": {**PROPOSED, "data": ("x" * 255 + "\n") * (1200)}}
     code, answer = tool_post(real_srv, "/api/tools/propose", big)
     assert code == 400 and "256 KB" in answer["error"]    # read, and refused for its files, not for its body
     code, answer = tool_post(real_srv, "/api/tell", {"text": "x" * (300 * 1024)})

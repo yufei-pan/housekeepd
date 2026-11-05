@@ -36,7 +36,8 @@ thread and a stderr thread.
 
 A tool is a folder: `tool.toml`, an executable `run`, and any data files. `toolspec.load_tools()` reads every
 folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its error, so the page can show it.
-`hk list` and `/api/tools` give each tool's `layer`: `repo` (from `paths.tools`) or `agent`.
+`hk list` and `/api/tools` give each tool's `layer`: `repo` (from `paths.tools`) or `agent`, and `replaces`: the names of
+the tools it turned off, which removing it turns on again.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
 `host`, `user`, `run_on`, `auto`, `label` and `[params]`.
@@ -131,18 +132,22 @@ old dict and says why in the answer; the change is live from the next start. Rea
 **Proposals (`hkcore/proposals.py`).** `hk tool propose <folder>` reads the folder and refuses, by path, a symlink at
 any depth, anything but a plain file, and what isn't UTF-8. It POSTs a file map to `/api/tools/propose`, the one route
 with a 512 KiB body limit. The server checks the name (`[a-z0-9][a-z0-9-]{0,40}`, and never a repo tool's), at most 32
-files and 256 KB, files of printable ASCII plus tab and newline (anything else is refused naming the file and line,
-and a tool that needs other text writes an escape: this closes a carriage return, a bidi mark, an invisible or
-look-alike letter in one rule), a coding cookie (PEP 263: line one or two) that is utf-8 or ascii (`# coding: utf-7`
-makes a plain-ASCII comment read as code), relative paths of printable ASCII (no space), at most 16 folders deep, with
-no `..`, dot names, backslashes or empty parts, that `replaces` names installed repo tools, and that a `run` and a
-`tool.toml` load through `load_folder`. A bad proposal is a 400 with the reason and leaves nothing behind. A good one
+files and 256 KB, files of printable ASCII and newline only (anything else is refused naming the file and line,
+and a tool that needs other text writes an escape: this closes a tab, which prints as four spaces and which Python
+reads to column 8, a carriage return, a bidi mark, an invisible or look-alike letter in one rule), no line ending
+in a space (a shell's backslash and space reads differently from a backslash), no line over 500 characters, no run of
+over 20 blank lines (padding that pushes code out of sight), a coding cookie (PEP 263: line one or two) that is utf-8
+or ascii (`# coding: utf-7` makes a plain-ASCII comment read as code), relative paths of printable ASCII (no space),
+at most 15 folders deep, with no `..`, dot names, backslashes or empty parts, that `replaces` names installed repo
+tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a 400 with the reason and leaves nothing behind. A good one
 is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest 0644), its digest goes in the `proposals` row, and a
 `tool` case opens and pushes. An open proposal of the same name goes to `replaced` and its case closes. The name
 `hosts` is refused: it is the core's own findings key for a whole host, so a tool's findings under it could never be
 closed. `hk tool propose` also sends which files were executable where they were; the answer, and the review, note
 each file other than `run` that was, or starts with `#!`, because only `run` is installed executable and a helper
-called directly from it exits 126 after the approval.
+called directly from it exits 126 after the approval, and each top-level file that Python runs by name: a
+`sitecustomize.py`, or one named like a standard-library module (`json.py`, a `string/` package), since `run` has the
+folder first on its path.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
 words at the top, the facts from the parsed tool, every file, the diff against the frozen copy of the last approved
@@ -303,14 +308,14 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
-- - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
+- *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
   along (`agent_held` plus the new words): a typed reply on a `queued` case starts now, and a queued verdict's words
   go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
   A case id may come as digit text: `ask`, `tell` and `look` all turn it into the row's id before anything looks at
   the process table.
-- - *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed
+- *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed
   reply to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and
   neither does a person's `look` (a tap on Look into it or Ask Claude: claimed at once, strict, `no_words` false), so
   prompts waiting on strict turns can't starve the user. Only the starts nobody asked for at that moment take a slot:
@@ -675,12 +680,18 @@ the reason when the agent is off. Never 401 or 403 beyond the run code and the d
 because `hk` reads those as a bad token.
 
 Raw commands go to page callers alone, and only in a case's detail: `GET /api/cases/<id>` adds `raw` to each prompt for
-them, and a CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. `/api/status` is polled
+them, and a CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. What would run is drawn
+by one function, `agent.visible`, for `shown` and `raw` alike (a Bash or other tool's, not a plan or a question's words):
+printable ASCII and newline as they are, anything else, a tab too, as a Python escape (`\t`, `\x1b`, `\u202e`), so a
+bidi mark, an invisible character or a look-alike letter can't make a command read differently from what runs. `mark`
+carries the server's sentence saying so, and is empty when nothing was escaped. The page and `hk` show both as sent; Allow
+stays, since the eye now reads what runs. A Bash input with a key beyond `command`, `description`, `timeout` and
+`run_in_background` (`dangerouslyDisableSandbox`) is read as its JSON whole, since Allow answers with all of it. `/api/status` is polled
 by every client, so its prompts carry `shown` cut to 400 characters with `cut` true, and no `raw`; a cut prompt is a
 link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each
 closed case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has.
-`?after=<line id>` on a case returns only newer lines, and its prompts are cut like the status's (`shown` at 400
-characters, `cut`, no `raw`), since a poll is not where a command is read: whoever shows a prompt on the page fetches
+`?after=<line id>` on a case returns only newer lines and no `evidence`, and its prompts are cut like the status's
+(`shown` at 400 characters, `cut`, no `raw`), since a poll is not where a command is read: whoever shows a prompt on the page fetches
 the case without `after`, once per new prompt id, cut or not, for the whole of it (`hk` never gets `raw`, so it needs
 the fetch only for a cut one). A blank `after` means none, and anything but a line id is a
 400. `QUIET` matches on the
@@ -699,10 +710,12 @@ free text. The client's own name, a key in the config's `[tokens]`, is trusted, 
 
 **Prompts on the page.** `promptEl(p, where)` draws the server's `say` and never rebuilds it. On a case page `p` is the
 whole one from the detail, and a `<pre>` set as text holds `raw` (the command, or a non-Bash tool's whole input), never
-cut, with `differs`' mark; `description` goes under it, labelled as Claude's. Needs you draws the status's copy, which has
+cut, with the server's `mark` when it holds escapes and `differs`' mark; `description` goes under it, labelled as Claude's. Needs you draws the status's copy, which has
 no `raw`: what it shows is what runs only when it is neither `cut` nor `differs`, so only then is there an Allow, and a
-cut or differing prompt, a question and a plan are a link to the case. Its rows are kept by prompt id, so a reason being
-typed survives the poll, and one just answered stays for one more poll to say what became of it. The answer is `POST
+cut or differing prompt, a question and a plan are a link to the case, and so is every other row (Open the case). Its
+rows are kept by prompt id, so a reason being typed survives the poll, and one just answered stays for one more poll to
+say what became of it. A prompt that is new, or has moved (the one above it went and it slid up under the thumb that
+answered it), takes no tap for 600 ms, on both pages: a double tap can't answer the next prompt unread. The answer is `POST
 /api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
 redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
 a chosen option are exclusive. A plan is text-only markdown. Deny is on a question too, so one can be declined.
@@ -710,9 +723,13 @@ a chosen option are exclusive. A plan is text-only markdown. Deny is on a questi
 **The review on the page.** `reviewEls` draws a `tool` case's `proposal` above the rest: `words`, `notes`, `undiffed`,
 `facts`, `follows`, the diffs, every file folded by file, each `<pre>` by `textContent` and wrapping (`pre.tool-out`), so
 nothing in a proposal is markup and no line runs past a phone's edge. The element stays while the proposal is the same.
-Approve confirms once, with the server's words; Reject sends an optional `reason`. The other taps are the server's `taps`
+Every `<pre>` of code is drawn a line at a time with its number in the margin, so a wrap and a newline never look alike.
+Approve confirms once, with the server's words, and says the server's `note` when the tools did not load (`loaded`
+false); Reject sends an optional `reason`. The other taps are the server's `taps`
 and the page has no check by kind, which is why a tool case shows no Dismiss. `toolEl` has the switches, `POST
-/api/tools/<name>/disable|enable|remove`: Turn off and Remove confirm once, Remove only with `layer == "agent"`, and a tool
+/api/tools/<name>/disable|enable|remove`: Turn off and Remove confirm once, Remove only with `layer == "agent"` (its
+confirm names what it turns on again, from the tool's `replaces`, and says so only when there is one; a remove that did not
+load says the server's `note`), and a tool
 that's off shows `off` and has no Run form. `tools_off_line` is one line under the verdict, as the server wrote it.
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws

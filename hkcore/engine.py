@@ -1292,7 +1292,10 @@ class Engine:
     # -- delegates -----------------------------------------------------------------------------------
 
     def inventory(self):
-        return toolspec.inventory(self.tools)
+        """The tool list, each tool with the names of the tools it has turned off (`replaces`: removing it turns them on)."""
+        states = self.store.tool_states()
+        return [{**t, "replaces": sorted(s["name"] for s in states if s["replaced_by"] == t["name"])}
+                for t in toolspec.inventory(self.tools)]
 
     def history(self, metric, host, since, until):
         return self.store.history(metric, host, since, until)

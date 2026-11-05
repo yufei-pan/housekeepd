@@ -182,7 +182,7 @@ function renderSummary(s, now) {
   const own = open.filter((c) => c.needs_you === true);    // the server counts these in the verdict
   const whyOf = new Map(open.map((c) => [c.id, c.why || ""]));
   const withWhy = (list) => list.map((f) => (whyOf.get(f.case) ? { ...f, why: whyOf.get(f.case) } : f));
-  const prompts = Array.isArray(s.agent.prompts) ? s.agent.prompts : [];    // a closed case's too
+  const prompts = s.agent.prompts;    // a closed case's too
   const tone = need.some((f) => f.level === "fail") || own.some((c) => caseLevel(c) === "fail") ? "red"
     : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
@@ -1070,7 +1070,7 @@ function drawLive(view, agent, now, lost = "") {
 // are exclusive for that question. A lone single choice answers on its tap; otherwise Send waits for every question.
 // `send(answers)` posts; `changed()` says the form may have become ready. Returns the elements, `ready()` and `submit()`.
 function questionsForm(p, send, changed) {
-  const asked = Array.isArray(p.questions) ? p.questions : [];
+  const asked = p.questions;
   const lone = asked.length === 1 && !asked[0].multiSelect;
   const rows = asked.map((q) => ({ q, picks: new Set(), buttons: [], box: null }));
   const answerOf = ({ q, picks, buttons, box }) => {
@@ -1100,7 +1100,6 @@ function questionsForm(p, send, changed) {
     const { q } = row;
     row.box = el("input", { type: "text", class: "q-other", placeholder: "Other", "aria-label": `Other: ${q.question}`,
       autocomplete: "off", enterkeyhint: "send" });
-    row.box.value = "";
     row.box.addEventListener("input", () => {
       if (row.box.value.trim()) row.picks.clear();
       draw(row);
@@ -1110,7 +1109,7 @@ function questionsForm(p, send, changed) {
       e.preventDefault();
       submit();
     });
-    for (const o of Array.isArray(q.options) ? q.options : []) {
+    for (const o of q.options) {
       const label = String(o.label ?? "");
       const b = el("button", { type: "button", class: "q-opt", "aria-pressed": "false" }, el("span", { class: "q-label" }, label),
         o.description ? el("span", { class: "q-desc" }, String(o.description)) : null);
@@ -1133,10 +1132,15 @@ function questionsForm(p, send, changed) {
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
 }
 
+const LONG_PROMPT = 1000;    // a command longer than this doesn't fit a phone's screen with its Allow: it opens at its head
+const INERT_MS = 600;    // a prompt that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
+
 // One open prompt. `where` is "case", where `p` is the whole one (`raw` is what would run), or "need", where `p` is the
 // status's cut copy with no `raw`: there what the eye reads is what runs only when it is neither cut nor differs, so
-// only then does it get Allow; otherwise, and for a question or a plan, it is a link to the case page. The tap on Allow
-// is the approval, so it has no confirm. Everything here is text; only a plan goes through the text-only renderer.
+// only then does it get Allow; otherwise, and for a question or a plan, it is a link to the case page. What is drawn is
+// the server's text and its `mark`, as sent: a character the eye can't read as it runs is already an escape in it. The tap
+// on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the text-only
+// renderer. `box.arm()` makes its taps inert for INERT_MS.
 function promptEl(p, where) {
   const onCase = where === "case";
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
@@ -1150,27 +1154,41 @@ function promptEl(p, where) {
       box.append(plan);
     }
   } else if (p.kind !== "question") {
-    box.append(el("pre", { class: "tool-out prompt-cmd" }, String(p.raw ?? p.shown ?? "")));
+    box.append(el("pre", { class: "tool-out" }, String(p.raw ?? p.shown ?? "")));
   } else if (!onCase) {
-    for (const q of Array.isArray(p.questions) ? p.questions : []) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
+    for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
   }
+  if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
   if (p.differs) box.append(el("p", { class: "prompt-differs" }, "housekeepd's scrubber would hide part of this in a push"));
   if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
-  if (toCase) {
+  if (!onCase) {    // every row leads to its case, a plain one too, so there is always a way to why
     const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
-      : "Read the whole command on the case page";
-    box.append(el("p", { class: "prompt-link" }, el("a", { href: `#case/${p.case}`, class: "caselink" }, words)));
-    return box;
+      : toCase ? "Read the whole command on the case page" : "Open the case";
+    box.append(el("p", {}, el("a", { href: `#case/${p.case}`, class: "caselink" }, words)));
   }
+  box.arm = () => {};
+  if (toCase) return box;
   const say = el("p", { class: "tap-say", role: "status" });
   const taps = [];
   let busy = false;
+  let inert = false;
+  let calm = null;
   let form = null;
   let sendTap = null;
   const draw = () => {
-    for (const b of taps) b.disabled = busy;
-    if (form) for (const b of form.buttons) b.disabled = busy;
-    if (sendTap) sendTap.disabled = busy || !form.ready();
+    const locked = busy || inert;
+    for (const b of taps) b.disabled = locked;
+    if (form) for (const b of form.buttons) b.disabled = locked;
+    if (sendTap) sendTap.disabled = locked || !form.ready();
+  };
+  box.arm = () => {
+    inert = true;
+    draw();
+    clearTimeout(calm);
+    calm = setTimeout(() => {
+      inert = false;
+      draw();
+    }, INERT_MS);
   };
   const parts = el("div", { class: "prompt-taps" });
   const answer = async (body, done) => {
@@ -1209,7 +1227,6 @@ function promptEl(p, where) {
   }
   const reason = el("input", { type: "text", class: "prompt-reason", placeholder: "Reason, if you deny (optional)",
     "aria-label": "Reason, if you deny (optional)", autocomplete: "off" });
-  reason.value = "";
   const deny = () => {
     const message = reason.value.trim();
     answer({ allow: false, ...(message ? { message } : {}) }, "Denied.");
@@ -1229,22 +1246,31 @@ function promptRows(list) {
   const out = list.map((p) => {
     let hit = promptCache.get(p.id);
     if (!hit) {
-      hit = { el: el("li", { class: "prompt-row" }, promptEl(p, "need")), linger: 0 };
+      const box = promptEl(p, "need");
+      hit = { el: el("li", { class: "prompt-row" }, box), box, linger: 0, at: -1 };
       promptCache.set(p.id, hit);
     }
-    return hit.el;
+    return hit;
   });
   for (const [id, hit] of [...promptCache]) {
     if (seen.has(id)) continue;
-    if (hit.linger-- > 0) out.push(hit.el);
+    if (hit.linger-- > 0) out.push(hit);
     else promptCache.delete(id);
   }
-  return out;
+  out.forEach((hit, i) => {    // new, or moved up under the thumb by the row above it going: inert for a moment
+    if (hit.at !== i) hit.box.arm();
+    hit.at = i;
+  });
+  return out.map((hit) => hit.el);
 }
 
 function drawPrompts(view) {
   const els = [...view.whole.values()].map((w) => (w.el ||= promptEl(w.p, "case")));
   syncChildren(view.prompts, els);
+  els.forEach((e, i) => {    // as on Needs you: a prompt that is new or has moved takes no tap for a moment
+    if (e.at !== i) e.arm();
+    e.at = i;
+  });
 }
 
 // A whole detail's prompts are what the page shows: new ones are kept by id, and an element that stays stays.
@@ -1302,9 +1328,12 @@ function pollCase(cid, signal) {
       view.timeline.append(...timelineEls(c.lines, now, modelName(c)));
       view.after = highestLine(c.lines, view.after);
       drawLive(view, c.agent, now);
+      const known = new Set(view.whole.keys());
       await pollPrompts(view, c.agent.prompts, signal);
       if (!alive()) return;
-      if (follow) panel.scrollTop = panel.scrollHeight;
+      const long = [...view.whole].find(([id, w]) => !known.has(id) && String(w.p.raw ?? w.p.shown ?? "").length > LONG_PROMPT);
+      if (follow && long) long[1].el.scrollIntoView?.({ block: "start" });    // a long command is read from its head, not from Allow
+      else if (follow) panel.scrollTop = panel.scrollHeight;
       if (pollKey(c.agent) !== view.key && await drawCase(cid, signal)) return;
     } else {
       drawLive(view, view.agent, serverNow(), lost);
@@ -1522,9 +1551,14 @@ function factText(v) {
   return (Array.isArray(v) ? v : Object.keys(v)).join(", ") || "none";
 }
 
-// A pre that wraps, so code never runs past a phone's edge (pre.tool-out). Set by textContent: nothing here is markup.
+// A pre that wraps, so code never runs past a phone's edge (pre.tool-out), a line at a time with its number in the
+// margin (style.css), so a wrap and a newline never draw alike. Set by text: nothing here is markup, and the pre's text
+// is `text` exactly.
 function codeEl(text) {
-  return el("pre", { class: "tool-out review-pre" }, String(text));
+  const lines = String(text).split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();    // the text ended with its newline
+  return el("pre", { class: "tool-out review-pre" }, lines.map((line, i) =>
+    el("span", { class: "ln", "data-n": String(i + 1) }, i < lines.length - 1 || String(text).endsWith("\n") ? `${line}\n` : line)));
 }
 
 // A `tool` case's review, from the server's `proposal`: its words on top, the notes, the facts, what follows, the diffs,
@@ -1544,10 +1578,10 @@ function reviewEls(c, view) {
   };
   const post = (verb, body, done) => async () => {
     const r = await postJSON(`/api/proposals/${p.id}/${verb}`, body());
-    if (r.ok || r.status === 410) decided(r.ok ? done : r.error);    // decided elsewhere: the redraw shows how
+    if (r.ok || r.status === 410) decided(r.ok ? done(r.body) : r.error);    // decided elsewhere: the redraw shows how
     return r;
   };
-  const facts = Object.entries(p.facts || {});
+  const facts = Object.entries(p.facts);
   const box = el("section", { class: "review" },
     words.map((w) => el("p", { class: "review-word" }, w)),
     p.notes.map((n) => el("p", { class: "review-note" }, `Note: ${n}`)),
@@ -1562,15 +1596,14 @@ function reviewEls(c, view) {
   if (p.state === "open") {
     const reason = el("input", { type: "text", class: "review-reason", placeholder: "Reason, if you reject (optional)",
       "aria-label": "Reason, if you reject (optional)", autocomplete: "off" });
-    reason.value = "";
     const reasonBody = () => {
       const why = reason.value.trim();
       return why ? { reason: why } : {};
     };
     box.append(reason, el("div", { class: "actions" },
-      tapButton("Approve", "tap review-approve", say, post("approve", () => ({}), "Approved."),
+      tapButton("Approve", "tap review-approve", say, post("approve", () => ({}), (b) => (b.loaded === false ? `Approved, but ${b.note}` : "Approved.")),
         [`Approve the tool ${p.name}?`, ...words].join("\n")),
-      tapButton("Reject", "tap", say, post("reject", reasonBody, "Rejected."))), say);
+      tapButton("Reject", "tap", say, post("reject", reasonBody, () => "Rejected."))), say);
   } else {
     box.append(el("p", { class: "review-state dim" }, `This proposal is ${p.state}${p.reason ? `: ${p.reason}` : ""}`));
   }
@@ -1718,6 +1751,7 @@ function toolSwitches(t) {
   const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/tools/${encodeURIComponent(t.name)}/${verb}`);
     if (r.ok) {
+      if (r.body.loaded === false) say.textContent = `Done, but ${r.body.note}`;    // the tools didn't load: the server says why
       loadTools();
       poll();
     }
@@ -1727,7 +1761,7 @@ function toolSwitches(t) {
     t.off ? el("p", { class: "tool-off" }, `Off: ${t.off}`) : null,
     el("div", { class: "actions" },
       t.off ? tap("Turn on", "enable") : tap("Turn off", "disable", `Turn off ${t.name}? It stops running, and its card and findings go, until it is turned on.`),
-      t.layer === "agent" ? tap("Remove", "remove", `Remove the tool ${t.name}? Its folder goes, and what it replaced turns on again.`) : null),
+      t.layer === "agent" ? tap("Remove", "remove", `Remove the tool ${t.name}? Its folder goes${t.replaces.length ? `, and ${t.replaces.join(", ")} turns on again` : ""}.`) : null),
     say);
 }
 
@@ -1874,8 +1908,9 @@ async function poll() {
     renderSummary(s, now);
     renderCards(s);
     const shown = caseView && (s.open_cases || []).find((c) => c && c.id === caseView.cid);
-    // a turn started elsewhere; a closed case isn't in open_cases, but the runner lists its process
-    const going = shown ? pollEvery(shown.agent_state) > 0 : caseView && s.agent.running.includes(caseView.cid);
+    // a turn started elsewhere. The case list is read a moment before the runner's, so a turn claimed in between shows in
+    // `running` only; and a closed case isn't in open_cases at all
+    const going = caseView && ((shown && pollEvery(shown.agent_state) > 0) || s.agent.running.includes(caseView.cid));
     if (going && !caseView.every) refreshCase(caseView.cid);
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
     const shell = $("shell");
