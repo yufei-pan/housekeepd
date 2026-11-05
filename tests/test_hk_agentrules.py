@@ -122,7 +122,7 @@ def test_deny_follows_a_moved_housekeepd_toml(tmp_path):
     f.write_text("")
     rules = deny_rules([], load_config(f))
     assert "Read(/%s)" % f in rules and _asked(rules, "cat %s" % f)
-    assert not any("hk.toml" in r for r in deny_rules([], load_config("/etc/housekeepd/housekeepd.toml")))
+    assert not any("housekeepd.toml" in r for r in deny_rules([], Config(path="/etc/housekeepd/housekeepd.toml")))
     assert not any("hk.toml" in r for r in deny_rules([], load_config(None)))
 
 
