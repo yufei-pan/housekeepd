@@ -1497,12 +1497,13 @@ class AgentRunner:
         return ""
 
     def _tool_label(self, name, tool_input):
-        """`Bash: <command>`, `<Tool>: <what it works on>` cut after redaction, or the tool's name; what is shown goes
-        through `visible`, so a bidi mark or a look-alike reads as the escape it is in the only record of what ran."""
+        """`Bash: <command>`, `<Tool>: <what it works on>` cut after redaction, or the tool's name; what is shown is
+        redacted first and then goes through `visible`, so a bidi mark or a look-alike reads as the escape it is in the
+        only record of what ran, and a tab or a non-ASCII letter beside a secret can't hide it from the scrubber."""
         name = name if isinstance(name, str) else "tool"
         fields = tool_input if isinstance(tool_input, dict) else {}
         if name == "Bash" and isinstance(fields.get("command"), str):
-            return "Bash: %s" % visible(fields["command"])
+            return "Bash: %s" % visible(scrub.redact(clean_text(fields["command"]), self.config.secrets()))
         for field in LABEL_FIELDS:
             value = fields.get(field)
             if isinstance(value, str) and value:

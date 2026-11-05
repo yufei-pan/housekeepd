@@ -309,6 +309,41 @@ def test_lines_are_scrubbed_before_they_are_stored(runner, fake, clock):
     assert "[redacted]" in row(runner, cid)["agent_why"]
 
 
+PEM_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7" * 2
+TAB_COMMANDS = [    # (command, a piece of the fake secret that must not be stored or shown)
+    ("echo 'password:\thunter2value'", "hunter2value"),
+    ("echo password=hunter2évalue", "hunter2"),
+    ("curl -H 'Authorization: Bearer\tabcdefghijklmnop1234'", "abcdefghijklmnop"),
+    ("cat <<-EOF > k\n\t-----BEGIN PRIVATE KEY-----\n\t%s\n\t-----END PRIVATE KEY-----\n\tEOF" % PEM_BODY, PEM_BODY[:20]),
+]
+
+
+@pytest.mark.parametrize("command,piece", TAB_COMMANDS)
+def test_a_bash_command_is_redacted_before_its_escapes_are_drawn(runner, fake, clock, gate, command, piece):
+    """A tab or a non-ASCII letter beside a secret must not hide it from the scrubber: the line, `Running:`, the block
+    line and the stored row all read `[redacted]`."""
+    play(fake, [{"tool": "Bash", "input": {"command": command}, "until": str(gate), "task_started": True}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
+    assert "[redacted]" in live["text"] and piece not in live["text"]
+    gate.write_text("")
+    settle(runner, clock, cid)
+    got = lines(runner, cid, "claude-tool")
+    assert len(got) == 1 and "[redacted]" in got[0]["text"]
+    assert piece not in json.dumps(lines(runner, cid)) + json.dumps(row(runner, cid))
+
+
+def test_a_blocked_bash_command_is_redacted_before_its_escapes_are_drawn(runner, fake, clock):
+    command = "echo 'password:\thunter2value'"
+    denial = {"tool_use_id": "t1", "tool_name": "Bash", "tool_input": {"command": command}}
+    play(fake, [{"event": {"type": "result", "subtype": "success", "is_error": False, "result": "done",
+                           "permission_denials": [denial]}}])    # no tool_use before it: the label comes from the denial
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    blocked = [ln["text"] for ln in lines(runner, cid, "agent") if ln["text"].startswith("blocked by")]
+    assert blocked and all("[redacted]" in t and "hunter2value" not in t for t in blocked)
+
+
 def test_why_is_cut_after_redaction(runner, fake, clock):
     start = "x" * 190 + " "    # the secret straddles the 200-character cut
     play(fake, [{"text": start + SECRET}] + GOOD)
@@ -826,7 +861,7 @@ def test_ask_on_no_such_case_is_a_lookup_error(runner, fake, clock):
     assert not fake.spawns()
 
 
-def test_typed_words_reset_continued(runner, fake, clock):
+def test_typed_words_on_a_quiet_case_reset_continued(runner, fake, clock):
     play(fake, GOOD)
     cid = runner.cases.open_note("a note", now=clock.t, host="hub")
     runner.store.update_case(cid, agent_continued=1)
@@ -3284,7 +3319,7 @@ def test_a_failed_restart_resume_keeps_continued(tmp_path, fake, clock, daemon):
     assert state(runner, cid) == "idle" and len(fake.spawns()) == 3
 
 
-def test_typed_words_reset_continued(tmp_path, fake, clock, daemon):
+def test_typed_words_between_two_restarts_reset_continued(tmp_path, fake, clock, daemon):
     cid = mid_turn(daemon, fake, WORKING, WORKING)
     runner = daemon.boot()
     wait_until(lambda: texts(runner, cid, "claude").count("working") == 2)

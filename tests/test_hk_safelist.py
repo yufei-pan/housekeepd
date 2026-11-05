@@ -322,6 +322,25 @@ def test_cant_run_says_why_the_next_run_could_not_start(engine):
     assert engine.safe.entry_json(engine.store.entry(e["id"]))["cant_run"] is None
 
 
+def test_cant_run_names_a_card_that_is_off_and_a_resume_during_a_swap_shows_it(engine):
+    """A typed Resume does what it says: the entry is active, and its state says why it can't run until the card is back."""
+    make_tool(engine.config.tools_dirs[0], "my-host", 'title = "M"\nhost = "any"\ncard = true\n', "#!/bin/sh\necho hi\n")
+    assert engine.reload_tools()["ok"] is True
+    eid = add_entry(engine)
+    assert engine.safe.entry_json(engine.store.entry(eid))["cant_run"] is None
+    engine.set_tool_off("host", "x", "cli", engine.clock.t, replaced_by="my-host")
+    assert engine.store.entry(eid)["state"] == "paused"
+    after = engine.safe.resume(eid, "hk", "", engine.clock.t + 1)
+    assert after["state"] == "active"
+    assert after["cant_run"] == "the card host is off: replaced by my-host"
+    entry = engine.store.entry(eid)    # an entry whose card isn't installed at all says nothing of it
+    engine.store.update_entry(eid, tool="gone-card")
+    assert engine.safe.cant_run(engine.store.entry(eid)) is None
+    engine.store.update_entry(eid, tool=entry["tool"])
+    engine.set_tool_on("host", engine.clock.t + 2)
+    assert engine.safe.cant_run(engine.store.entry(eid)) is None
+
+
 # -- the home page's run, for a finding ----------------------------------------------------------------------
 
 WARN = "warn [unit:app.service] app.service failed"

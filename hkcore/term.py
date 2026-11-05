@@ -642,6 +642,9 @@ def _head(status, host, width, compact=False):
     if compact:
         for p in prompts[:NEED_SHOWN]:
             lines.append((_compact_prompt(p, width), "yellow"))
+            if p.get("title"):    # the case it is about: the case row below is not drawn for a case with a prompt
+                lines.append((clip("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])), width),
+                              "yellow"))
             if p.get("differs"):
                 lines.append((clip(_differs_note(), width), "yellow"))
             if p.get("mark"):

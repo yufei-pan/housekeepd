@@ -205,7 +205,8 @@ class SafeList:
         return row
 
     def cant_run(self, row):
-        """Why the entry's next run could not start (its tool is missing, off, broken or no longer `auto`), or None."""
+        """Why the entry's next run could not start (its tool is missing, off, broken or no longer `auto`; or its
+        card is off, which a typed Resume during a swap leaves it), or None. A card that isn't installed says nothing."""
         tool = self.tools.get(row["fix_tool"])
         if tool is None:
             return "the tool %s is not installed" % row["fix_tool"]
@@ -215,6 +216,9 @@ class SafeList:
             return "the tool %s is broken: %s" % (row["fix_tool"], tool.error)
         if not tool.auto:
             return "the tool %s no longer has auto = true" % row["fix_tool"]
+        card = self.tools.get(row["tool"])
+        if card is not None and card.off:
+            return "the card %s is off: %s" % (row["tool"], card.off)
         return None
 
     def entry_json(self, row):

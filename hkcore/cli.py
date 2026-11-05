@@ -1273,10 +1273,10 @@ Prints the case's number, then every new line until the turn ends: `you:`, `clau
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
 once, with how to answer it from another shell. What Claude wrote is shown as text, whatever it looks like, and a prompt
 shows the redacted command, saying so when that isn't all of it: the page has the rest. While a command runs, one
-`running:` line names it.
+`running:` line names it; a turn that shows nothing for a few seconds prints one `Claude is working…` line.
 --no-wait     Return once housekeepd has it.
---json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, {"running"}, and last {"done": {"case", "state",
-              "last", "limit_text"}}. With --no-wait, housekeepd's answer; with no words as well (--case N), nothing is
+--json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, {"running"}, {"working"}, and last {"done":
+              {"case", "state", "last", "limit_text"}}. With --no-wait, housekeepd's answer; with no words as well (--case N), nothing is
               posted, so it prints the case's lines, then done.
 
 Exit: 0 the turn ended well, 1 it failed, was stopped or is out of limit (which says when it carries on), or the agent is

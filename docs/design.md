@@ -840,7 +840,8 @@ text and between events) gets one `Claude is working…` line (`agent.working`, 
 `--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`, `{"working"}`, `{"done"}`.
 
 `term.prompt_block` draws one prompt (`_head` puts them under the verdict; there, and in `hk prompts`, an indented line
-names its case, `named`, and a case with a prompt is not listed again below); `say`, `title` and `limit_text` are the
+names its case, `named`, and a case with a prompt is not listed again below; the dashboard puts the same words, clipped, under each
+prompt line); `say`, `title` and `limit_text` are the
 server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
 prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
 ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`

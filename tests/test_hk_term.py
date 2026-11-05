@@ -616,6 +616,10 @@ def test_a_prompt_names_its_case_and_that_case_is_not_listed_again():
     assert [l for l in lines if l.strip().startswith("case 9 hub")]    # another case is listed as before
     compact = render_dashboard(st, 120, False, host=None, hide=set()).splitlines()
     assert not [l for l in compact if l.startswith("case 6 hub")] and [l for l in compact if l.startswith("case 9 hub")]
+    at = compact.index([l for l in compact if l.startswith("prompt 7")][0])
+    assert compact[at + 1] == "  case 6 on hub: deploy the app"    # the dashboard names it too, under the prompt
+    narrow = render_dashboard(st, 20, False, host=None, hide=set()).splitlines()
+    assert all(len(l) <= 20 for l in narrow) and [l for l in narrow if l.startswith("  case 6 on")]
 
 
 def test_prompt_lines_words():

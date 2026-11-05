@@ -2156,5 +2156,7 @@ def test_for_ask_settle_and_a_prompts_reason_the_global_options_end_at_the_first
 
 
 def test_ask_help_has_the_options_sentence_and_tell_help_does_not(srv):
-    assert "Options go before the words" in run_hk(["ask", "-h"], srv)[1]
+    helped = run_hk(["ask", "-h"], srv)[1]
+    assert "Options go before the words" in helped
+    assert '{"working"}' in helped and "Claude is working\u2026" in helped    # the silent-turn line and its --json object
     assert "Options go before the words" not in run_hk(["tell", "-h"], srv)[1]
