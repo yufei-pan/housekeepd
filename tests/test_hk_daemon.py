@@ -60,6 +60,7 @@ class Daemon:
     def start(self):
         # Today's digest counts as sent, so it is never the push a test waits for, whatever the time of day.
         (self.base / "db").mkdir(exist_ok=True)
+        started = self.log.read_text().count("started: ") if self.log.exists() else 0
         zone = zoneinfo.ZoneInfo(_system_timezone())    # the zone the daemon reads its day in
         store = Store(self.base / "db" / "h.sqlite")
         store.meta_set("digest_day", datetime.datetime.now(zone).date().isoformat())
@@ -72,7 +73,8 @@ class Daemon:
         while time.monotonic() < deadline:
             assert self.proc.poll() is None, self.log.read_text()
             try:
-                if unix_request(self.sock, "GET", "/api/health", timeout=2)[0] == 200:
+                if (unix_request(self.sock, "GET", "/api/health", timeout=2)[0] == 200
+                        and self.log.read_text().count("started: ") > started):    # the web comes up before the start log
                     return self
             except OSError:
                 pass
