@@ -355,6 +355,14 @@ async function showCase(c) {
   await settle();
 }
 
+test("Back, which leaves a case's address, closes its panel", async () => {
+  await showCase({ ...CASE, id: 22 });
+  assert.equal(document.getElementById("panel").open, true);
+  window.location.hash = "";
+  winListeners.hashchange();
+  assert.equal(document.getElementById("panel").open, false);
+});
+
 test("case link opens the case panel", async () => {
   const own = { ...CASE, id: 21, kind: "review", source: "look", title: "Security review: gpu1", host: "gpu1",
     needs_you: true };

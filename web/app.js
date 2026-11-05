@@ -1662,9 +1662,9 @@ export function route() {
     openCase(m[1]);
   } else if (hash === "#safe") {
     openSafe();
-  } else if (hash === "#cases") {
+  } else {    // the address left the panel behind (a phone's Back, say): so does the screen
     closePanel();
-    $("cases").scrollIntoView?.({ block: "start" });
+    if (hash === "#cases") $("cases").scrollIntoView?.({ block: "start" });
   }
 }
 
