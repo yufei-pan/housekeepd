@@ -313,21 +313,36 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
     file and runs every step.
   - When it uses the file, it runs only the named steps. A step name the script doesn't have fails the run, saying
     so.
+  - When it uses the file, it prints one line to its journal: `== retry of: ` and the steps joined by `, `, such
+    as `== retry of: app (all hosts), demo-cli (user)`. `update-retry` looks for exactly that line in the new run's
+    journal. Without it, the run was whole, and the tool reports `fail … the update script did not take the step
+    hand-off, so every step ran`. This covers a script that never reads the file and one that ignored a stale file.
+    (A journal as long as the tool's read cap, 2000 lines, may have lost its start and is not judged.)
+  - The 120 s age starts when `update-retry` writes the file. A unit whose start waits on an `After=` dependency
+    for longer than that runs every step, and is reported the same way.
 
   No state outlives the one run. A retry that is cut off leaves nothing behind, so the next nightly run runs every
   step.
 - **When there is no button.** The site's rules in `_lib/update-retry.txt` (beside `hktool.py`, shipped with every
   tool) decide this. Blank lines and `#` lines are ignored. Hosts match in any case.
-  - `skip HOST UNIT`: no retry for that unit on that host.
+  - `skip HOST UNIT`: no retry for that unit on that host. HOST can't be checked here: a mistyped host matches
+    nothing. UNIT is `update.service`, `apt-daily-upgrade.service` or
+    `dnf-automatic.service`, in any case.
   - `skip HOST UNIT STEP`: no retry when STEP (the rest of the line) is among the failed steps.
   - `whole HOST UNIT`: a failed run that names no step may rerun whole.
 
   Built in: a host with the rebooting updater (`hktool.REBOOT_UPDATER`) never retries, and `update.service` with
-  no named step gets a button only with a `whole` line. A line that doesn't parse turns off the buttons, and the
+  no named step gets a button only with a `whole` line. A line that doesn't parse (a mistyped unit included) turns
+  off the buttons, and the
   card says which line (`update-retry-rules`).
-- `update-retry` refuses a unit that is running now, and anything the rules refuse. It reports
-  `ok <unit> ended success` or `fail <unit> ended '<result>': failed again at <steps>`, with the new run's last 40
-  journal lines.
+- `update-retry` refuses a unit that is running now, and anything the rules refuse. It reports one of these, with
+  the new run's last 40 journal lines:
+  - `ok <unit> ended success`;
+  - `fail <unit> ended '<result>': failed again at <steps>`;
+  - `fail systemctl start <unit> exited <N>: <message>`, when the start itself failed;
+  - `fail systemctl did not answer`, when the unit's state couldn't be read: nothing was started;
+  - `fail the update script did not take the step hand-off, so every step ran`;
+  - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run.
 
 ## The watchdog
 

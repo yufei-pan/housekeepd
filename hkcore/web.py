@@ -42,7 +42,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
-from hkcore.engine import BUSY
+from hkcore.engine import BUSY, FIXING
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
 from hkcore.toolspec import parse_duration
 
@@ -769,8 +769,8 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "error":
             if isinstance(value, PermissionError):
                 raise _Reply(409, "confirm required")
-            if isinstance(value, RuntimeError) and str(value) == BUSY:    # an auto-fix runs for the finding
-                raise _Reply(409, BUSY)
+            if isinstance(value, RuntimeError) and str(value) in (BUSY, FIXING):    # a fix runs for the finding
+                raise _Reply(409, str(value))
             if isinstance(value, LookupError):
                 raise _Reply(404, str(value))
             if isinstance(value, ValueError):

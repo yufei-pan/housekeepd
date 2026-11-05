@@ -560,7 +560,11 @@ def test_retry_rules_skip_whole_and_builtins(tmp_path):
     updater.chmod(0o755)
     assert hktool.retry_refusal([], "kvm", "update.service", ["a"], reboot_updater=str(updater)) is not None
     assert hktool.retry_rules(str(tmp_path / "missing.txt")) == []
-    for bad in ("skip vps\n", "whole vps update.service extra\n", "maybe vps update.service\n"):
+    f.write_text("skip vps UPDATE.SERVICE app\nwhole vps Apt-Daily-Upgrade.Service\n")    # the unit in any case
+    assert hktool.retry_rules(str(f)) == [("skip", "vps", "update.service", "app"),
+                                          ("whole", "vps", "apt-daily-upgrade.service")]
+    for bad in ("skip vps\n", "whole vps update.service extra\n", "maybe vps update.service\n",
+                "skip hub update.servce app (all hosts)\n", "whole vps update.servce\n"):
         f.write_text(bad)
         with pytest.raises(ValueError, match="line 1"):
             hktool.retry_rules(str(f))

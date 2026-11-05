@@ -376,6 +376,33 @@ def test_home_run_for_a_finding_marks_the_problem_fixing_while_it_runs(engine): 
     assert engine._fixing == set()
 
 
+def test_a_second_fix_for_a_problem_already_being_fixed_is_refused(engine):
+    from hkcore.engine import FIXING
+    assert FIXING == "a fix is already running for this problem"
+    cid, code = new_case(engine)
+    gate = gated(engine)
+    engine.run_fix(code, engine.clock.t)    # a case tap
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    with pytest.raises(RuntimeError, match=FIXING):    # a home tap for the same problem
+        engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR, confirm=True)
+    assert len(restarts(engine)) == 1 and ("vps", KEY) in engine._fixing    # the first run still holds the mark
+    gate.set()
+    assert wait_for(lambda: not engine._fixing)
+    r, _ = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR, confirm=True)
+    assert r.exit == 0    # once it is done, the next one goes ahead
+
+
+def test_a_fix_tap_while_the_problem_is_marked_fixing_keeps_its_code(engine):
+    from hkcore.engine import FIXING
+    cid, code = new_case(engine)
+    engine._fixing.add(("vps", KEY))    # what another tapped fix for the problem marks while it runs
+    with pytest.raises(RuntimeError, match=FIXING):
+        engine.run_fix(code, engine.clock.t)
+    assert engine.store.fix_code(code)["used"] is None and restarts(engine) == []
+    engine._fixing.clear()
+    assert engine.run_fix(code, engine.clock.t) == cid
+
+
 def test_home_run_for_a_finding_still_needs_confirm(engine):    # R7: `for` never implies confirm
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
     with pytest.raises(PermissionError):

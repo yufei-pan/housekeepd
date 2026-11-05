@@ -635,7 +635,7 @@ def _steps_problem(steps):
             return "a step name is empty"
         if len(s) > STEP_MAX:
             return "a step name is over %d characters" % STEP_MAX
-        if any(unicodedata.category(c) == "Cc" for c in s):
+        if any(unicodedata.category(c) in ("Cc", "Cs") for c in s):    # a lone surrogate can't be written
             return "a step name has a control character"
     if len(set(steps)) != len(steps):
         return "a step is named twice"
@@ -659,7 +659,7 @@ def parse_steps(text):
         return []
     try:
         steps = json.loads(t)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ValueError("steps is not JSON: expected a JSON array of step names, such as [\"app\"]")
     if not isinstance(steps, list):
         raise ValueError("steps must be a JSON array of step names")
@@ -676,6 +676,7 @@ def retry_rules(path=None):
     """The site's retry rules from update-retry.txt beside this file (or `path`); a missing file means none. Each
     line is `skip HOST UNIT [STEP]` (no retry for that unit on that host, or only when STEP, the rest of the line,
     is among the failed steps) or `whole HOST UNIT` (a failed run of the unit that names no step may rerun whole);
+    UNIT is one of UPDATE_UNITS, in any case, and anything else is an error;
     `#` lines and blank lines are ignored. Returns tuples ("skip", host, unit, step or None) and ("whole", host,
     unit), hosts lower-cased. Raises ValueError naming the line for anything else, so no rule is silently lost."""
     p = Path(path) if path is not None else Path(__file__).with_name(RETRY_RULES_FILE)
@@ -685,18 +686,21 @@ def retry_rules(path=None):
     except FileNotFoundError:
         return []
     rules = []
+    units = {u.lower(): u for u in UPDATE_UNITS}
     for n, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         parts = line.split(None, 3)
         verb = parts[0].lower()
-        if verb == "skip" and len(parts) >= 3:
-            rules.append(("skip", parts[1].lower(), parts[2], parts[3].strip() if len(parts) == 4 else None))
-        elif verb == "whole" and len(parts) == 3:
-            rules.append(("whole", parts[1].lower(), parts[2]))
+        unit = units.get(parts[2].lower()) if len(parts) >= 3 else None    # a mistyped unit must not match nothing
+        if verb == "skip" and len(parts) >= 3 and unit:
+            rules.append(("skip", parts[1].lower(), unit, parts[3].strip() if len(parts) == 4 else None))
+        elif verb == "whole" and len(parts) == 3 and unit:
+            rules.append(("whole", parts[1].lower(), unit))
         else:
-            raise ValueError("%s line %d: expected `skip HOST UNIT [STEP]` or `whole HOST UNIT`" % (p.name, n))
+            raise ValueError("%s line %d: expected `skip HOST UNIT [STEP]` or `whole HOST UNIT`, UNIT one of %s"
+                             % (p.name, n, ", ".join(UPDATE_UNITS)))
     return rules
 
 

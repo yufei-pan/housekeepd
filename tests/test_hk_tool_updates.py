@@ -201,11 +201,11 @@ NO_UPDATER = str(HK / "tests" / "no-such-updater")    # no host-side file decide
 
 
 def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None, reboot_updater=NO_UPDATER,
-       retry_file=None):
+       retry_file=None, **extra):
     out = io.StringIO()
     empty = {"boot_dir": str(tmp), "flag_dir": str(tmp)} if tmp else {}    # apt hosts read /boot and /var/run
     rc = mod.main(argv, run=systemd, has=has or has_only("pacman"), now=now, release=release, out=out,
-                  reboot_updater=reboot_updater, retry_file=retry_file or NO_UPDATER, **empty)
+                  reboot_updater=reboot_updater, retry_file=retry_file or NO_UPDATER, **empty, **extra)
     return rc, out.getvalue()
 
 
@@ -417,7 +417,7 @@ def test_updates_button_absent_for_skipped_step_and_stale_findings(monkeypatch, 
     up.write_text("100.0 0\n")
     monkeypatch.setenv("HK_HOST", "kvm")
     sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL})
-    rc, text = go([], sd, reboot_updater=str(updater))    # the rebooting updater never retries
+    rc, text = go([], sd, reboot_updater=str(updater), uptime=str(up))    # the rebooting updater never retries
     assert actions_of(text) == [] and "update:update.service" in text
     monkeypatch.setenv("HK_HOST", "vm1")
     stale = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}

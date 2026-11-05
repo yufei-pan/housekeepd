@@ -1305,6 +1305,21 @@ def test_fix_tap_during_an_auto_fix_is_409(safe_srv):
     assert engine.store.fix_code(code)["used"] is None
 
 
+def test_fix_tap_and_home_run_while_a_fix_runs_are_409(safe_srv):
+    from hkcore.engine import FIXING
+    from test_hk_safelist import new_case
+    engine = safe_srv.engine
+    cid, code = new_case(engine)
+    engine._fixing.add(("vps", "unit:app.service"))    # a tapped fix for the problem is running
+    assert post(safe_srv, "/api/fix/" + code, code=False) == (409, {"error": FIXING})
+    assert engine.store.fix_code(code)["used"] is None
+    body = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}, "confirm": True,
+            "for": {"tool": "host", "host": "vps", "key": "unit:app.service"}, "code": safe_srv.servers[0].run_code}
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
+    assert (status, json.loads(answer)) == (409, {"error": FIXING})
+    assert [c for c in engine.runner.calls if c[0] == "unit-restart"] == []
+
+
 def test_run_for_a_finding_during_an_auto_fix_is_409(safe_srv):    # R27
     from hkcore.engine import BUSY
     from test_hk_engine import button, feed

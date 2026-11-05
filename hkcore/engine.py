@@ -122,6 +122,7 @@ def _core_ident(ident):
 
 
 FIX_REASON_MAX = 200    # characters of the reason in a fix result
+FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
 CUT_OFF = "its output was cut off"
 
@@ -812,13 +813,16 @@ class Engine:
         thread of its own; the result goes on the case and in a `fixresult` push. Returns the case id. LookupError
         for an unknown code (an offer's code is not a fix code), PermissionError for one used or expired (FIX_GONE)
         or whose case's fix has changed since (FIX_CHANGED), RuntimeError(BUSY) while an auto-fix runs or is being
-        checked for the case's problem (the code is kept); nothing runs."""
+        checked for the case's problem, RuntimeError(FIXING) while another tapped fix runs for it (the code is kept
+        in both); nothing runs."""
         code = str(code)
         with self._lock:    # against an auto-fix starting in between: one problem, one fix
             known = self.store.fix_code(code)
             problem = self._problem(self.store.case(known["case_id"])) if known and known["kind"] == "fix" else None
             if problem is not None and self.store.safe_busy(*problem, now) is not None:
                 raise RuntimeError(BUSY)    # the code stays unused: it works once the auto-fix is judged
+            if problem is not None and problem in self._fixing:
+                raise RuntimeError(FIXING)    # the code stays unused: one tapped fix at a time per problem
             row = self.store.use_fix_code(code, now)
             if row is None:
                 if known is None or known["kind"] != "fix":
@@ -894,7 +898,8 @@ class Engine:
         The run goes ahead as run_now's would (a `changes` tool needs `confirm`: `for` never implies it). It can lead
         to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
         fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest.
-        RuntimeError(BUSY) while an auto-fix runs or is being checked for the finding (as run_fix); nothing runs.
+        RuntimeError(BUSY) while an auto-fix runs or is being checked for the finding, RuntimeError(FIXING)
+        while another tapped fix runs for it (as run_fix); nothing runs.
         While it runs, the finding's problem is in `_fixing`, so no auto-fix for it starts (as run_fix)."""
         fix = self._button_fix(tool_name, host_name, raw_args, finding)
         f_host = find_host(self.hosts, str(finding.get("host") or ""))
@@ -903,6 +908,8 @@ class Engine:
             with self._lock:    # as run_fix: one problem, one fix
                 if self.store.safe_busy(*problem, self.clock()) is not None:
                     raise RuntimeError(BUSY)    # nothing runs
+                if problem in self._fixing:
+                    raise RuntimeError(FIXING)    # nothing runs: one tapped fix at a time per problem
                 self._fixing.add(problem)    # no auto-fix for the same problem starts while this one runs
         try:
             r = self.run_now(tool_name, host_name, raw_args, detail, on_output, confirm=confirm)

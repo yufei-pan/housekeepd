@@ -18,25 +18,30 @@ class Fake:
     """systemctl and journalctl. `active`: ActiveState before the start; `result`: Result after it; `journal`: the
     new run's journal; `reads`: the update script reads and deletes the hand-off file, as a site script does."""
 
-    def __init__(self, only, active="inactive", result="success", journal="", start_rc=0, reads=False):
+    def __init__(self, only, active="inactive", result="success", journal="", start_rc=0, reads=False, show_rc=0):
         self.only, self.active, self.result, self.journal = only, active, result, journal
-        self.start_rc, self.reads = start_rc, reads
+        self.start_rc, self.reads, self.show_rc = start_rc, reads, show_rc
+        self.printed = ""    # what the script's only_read printed to the journal
         self.calls, self.seen = [], None    # seen: the hand-off file's text and mode when the unit started
 
     def __call__(self, argv, timeout=10):
         self.calls.append((list(argv), timeout))
         if argv[:2] == ["systemctl", "show"]:
+            if self.show_rc:
+                return self.show_rc, "", "Failed to connect to bus"
             props = {"ActiveState": self.active, "Result": self.result, "InvocationID": "abc"}
             wanted = [p for i, a in enumerate(argv) if a == "-p" for p in argv[i + 1].split(",")]
             return 0, "".join("%s=%s\n" % (p, props.get(p, "")) for p in wanted), ""
         if argv[:2] == ["systemctl", "start"]:
             if os.path.exists(self.only):
                 self.seen = (open(self.only).read(), stat.S_IMODE(os.stat(self.only).st_mode))
-                if self.reads:
+                if self.reads:    # takes the file and says so, as the site script does
+                    steps = self.seen[0].splitlines()[2:]
+                    self.printed = "== retry of: %s\n" % ", ".join(steps)
                     os.unlink(self.only)
             return self.start_rc, "", "" if self.start_rc == 0 else "Job for update.service failed.\n"
         if argv[0] == "journalctl":
-            return 0, self.journal, ""
+            return 0, self.printed + self.journal, ""
         return 127, "", "not found"
 
     def started(self):
@@ -62,16 +67,39 @@ def steps_arg(steps):
 
 def test_retry_writes_the_handoff_then_starts_then_removes_it(tmp_path):
     only = str(tmp_path / "update-only")
-    fake = Fake(only)
+    fake = Fake(only, reads=True)    # the script took it, as the README says it must
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
     assert rc == 0
     assert fake.seen == ("update.service\n%d\napp (all hosts)\ndemo-cli (user)\n" % NOW, 0o600)
     assert fake.started() == [(["systemctl", "start", "--", "update.service"], 85 * 60)]
     assert not os.path.exists(only) and os.listdir(str(tmp_path)) == []    # no temp file left either
     assert "ok [retry] update.service ended success" in out
-    fake = Fake(only, reads=True)    # the script took it: nothing left to remove, no error
+
+
+def test_retry_fails_when_the_script_never_took_the_handoff(tmp_path):
+    only = str(tmp_path / "update-only")
+    # a script that never reads the file, or ignored a stale one, prints no `== retry of:` line: every step ran
+    fake = Fake(only, journal="== app (all hosts)\n== demo-cli (user)\n")
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
-    assert rc == 0 and "ok [retry]" in out and not os.path.exists(only)
+    assert rc == 0 and not os.path.exists(only) and fake.seen is not None
+    assert "fail [retry] the update script did not take the step hand-off, so every step ran" in out
+    assert "ok [retry]" not in out
+    fake = Fake(only, journal="== retry of: app (all hosts)\n")    # another list of steps is not this hand-off
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert "fail [retry] the update script did not take the step hand-off" in out
+    long = "".join("line %d\n" % i for i in range(2500))    # the start may be cut off by the cap: not judged
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], Fake(only, journal=long), tmp_path)
+    assert "ok [retry] update.service ended success" in out
+    rc, out = go(["unit=apt-daily-upgrade.service", steps_arg(STEPS)], Fake(only), tmp_path)    # no hand-off: no line
+    assert "ok [retry] apt-daily-upgrade.service ended success" in out
+
+
+def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, show_rc=124)
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and fake.started() == [] and fake.seen is None and not os.path.exists(only)
+    assert "fail [retry] systemctl did not answer" in out
 
 
 def test_retry_removes_the_handoff_when_the_start_raises(tmp_path):
@@ -137,7 +165,7 @@ def test_retry_reports_steps_that_failed_again(tmp_path):
     assert rc == 0 and not os.path.exists(only)
     assert "fail [retry] update.service ended 'exit-code': failed again at demo-cli (user)" in out
     assert "```log" in out and "!! demo-cli (user) failed" in out    # the new run's journal, for the case
-    fake = Fake(only, result="exit-code", journal="error: no step named x\n", start_rc=1)
+    fake = Fake(only, result="exit-code", journal="== retry of: x\nerror: no step named x\n", start_rc=1)
     rc, out = go(["unit=update.service", steps_arg(["x"])], fake, tmp_path)
     assert "fail [retry] update.service ended 'exit-code'\n" in out
     fake = Fake(only, start_rc=124)    # cut off: the unit runs on, and the finding decides
@@ -149,6 +177,8 @@ def test_retry_reports_steps_that_failed_again(tmp_path):
 @pytest.mark.parametrize("argv", [
     ["unit=update.service", "steps=app"],    # not JSON
     ["unit=update.service", 'steps=["a\\u0007b"]'],
+    ["unit=update.service", 'steps=["a\\ud800b"]'],    # a lone surrogate can't be written to the file
+    ["unit=update.service", "steps=" + "[" * 100000],    # nested past the parser's depth
     ["unit=update.service", steps_arg(["s%d" % i for i in range(11)])],
     ["unit=update.service", steps_arg(["x" * 121])],
     ["unit=smbd.service", steps_arg(STEPS)],    # never an arbitrary unit

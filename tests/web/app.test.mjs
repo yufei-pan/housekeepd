@@ -140,6 +140,7 @@ globalThis.window = {
 };
 const gets = {};    // GET url -> body (or {status, body} with `fail`), for everything but /api/status
 const sent = [];    // [url, body] of every POST but /api/run
+let safeGets = 0;    // how many times /api/safe was fetched
 let closedList = [];    // what /api/cases?since= answers
 const answers = [];    // what each of those POSTs answers next: {status, body}; default 200 {ok: true}
 globalThis.fetch = async (url, opts = {}) => {
@@ -148,6 +149,7 @@ globalThis.fetch = async (url, opts = {}) => {
     const a = answers.shift() || { status: 200, body: { ok: true } };
     return { ok: a.status < 400, status: a.status, statusText: "x", json: async () => a.body };
   }
+  if (url === "/api/safe") safeGets++;
   if (url.startsWith("/api/cases?")) return { ok: true, status: 200, json: async () => ({ cases: closedList }) };
   if (url in gets) {
     const g = gets[url];
@@ -650,11 +652,11 @@ test("safe view keeps its ages moving and redraws on a poll while open", async (
   assert.deepEqual(buttons(rowsOf("safe-entry")[0]).map((b) => b.textContent), ["Resume", "Remove"]);
 
   document.getElementById("panel").open = false;    // a closed panel is not fetched again
-  delete gets["/api/safe"];
+  const before = safeGets;
   statuses.push({ ...status(T + 7400, []), run_code: "code-5" });
   poll();
   await settle();
-  gets["/api/safe"] = { entries: [], offers: [] };
+  assert.equal(safeGets, before);
 });
 
 test("safe list shows an unknown via as the server sent it", async () => {

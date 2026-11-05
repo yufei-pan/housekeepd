@@ -12,7 +12,11 @@ hktool.parse_steps); `steps` never reaches a shell.
    update"). apt-daily-upgrade and dnf-automatic rerun whole: no file.
 4. `systemctl start` waits for the run (85 min at most). The file is removed afterwards in any case, so no
    state outlives this one run: a later nightly run always runs every step.
-5. The new run's Result and failed steps, read as the Updates card reads them, make the status line."""
+5. A script that took the hand-off prints `== retry of: <the steps joined by ", ">` in its journal. Without that
+   line in the new run's journal (a script that never reads the file, or that ignored a stale one) the run was
+   whole: a `fail`, not an `ok`. A journal as long as the cap (the tool reads the newest lines) can't tell, so
+   it is not judged.
+6. The new run's Result and failed steps, read as the Updates card reads them, make the status line."""
 import os
 import signal
 import sys
@@ -26,8 +30,10 @@ RUNNING = ("active", "activating", "reloading", "deactivating")
 
 
 def show(run, unit, props):
-    """{property: value} from `systemctl show -p A,B -- unit`."""
-    _, out, _ = run(["systemctl", "show", "-p", ",".join(props), "--", unit], 10)
+    """{property: value} from `systemctl show -p A,B -- unit`, or None when systemctl did not answer."""
+    rc, out, _ = run(["systemctl", "show", "-p", ",".join(props), "--", unit], 10)
+    if rc != 0:
+        return None
     values = {}
     for line in out.splitlines():
         k, sep, v = line.partition("=")
@@ -78,8 +84,12 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         why = hktool.retry_refusal(hktool.retry_rules(rules_file), hktool.host(), unit, steps, reboot_updater)
     except (OSError, ValueError) as e:
         why = "the retry rules can't be read: %s" % e
-    if why is None and show(run, unit, ["ActiveState"]).get("ActiveState") in RUNNING:
-        why = "%s is running now" % unit
+    if why is None:
+        state = show(run, unit, ["ActiveState"])
+        if state is None:
+            why = "systemctl did not answer"
+        elif state.get("ActiveState") in RUNNING:
+            why = "%s is running now" % unit
     if why is not None:
         report.status("fail", why, "retry")
         report.emit(out)
@@ -97,15 +107,20 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     finally:
         if handoff:
             remove(only_file)
-    st = show(run, unit, ["Result", "InvocationID"])
+    st = show(run, unit, ["Result", "InvocationID"]) or {}
     result = st.get("Result", "") or "unknown"
     journal = read_journal(run, unit, st.get("InvocationID", ""))
     lines = hktool.ANSI.sub("", journal).replace("\r", "").rstrip("\n").split("\n")[-40:]
+    whole = hktool.ANSI.sub("", journal).replace("\r", "").split("\n")
+    cap = 2000 if st.get("InvocationID") else 400    # read_journal's cap: a journal this long may have lost its start
+    took = ("== retry of: " + ", ".join(steps)) in whole or len(whole) > cap
     if journal.strip():
         report.log(lines, "%s, last 40 journal lines" % unit)
     if rc == 124:
         report.status("note", "%s is still running after %d min; the Updates card will judge it"
                       % (unit, START_TIMEOUT // 60), "retry")
+    elif handoff and not took:
+        report.status("fail", "the update script did not take the step hand-off, so every step ran", "retry")
     elif rc == 0 and result == "success":
         report.status("ok", "%s ended success" % unit, "retry")
     else:
