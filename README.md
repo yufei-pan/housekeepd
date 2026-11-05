@@ -137,6 +137,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   is hidden: it stays on its case and on the page.
 - At most 4 pushes in 10 minutes; the rest merge into one summary. At most 100 a day; the rest are held back and
   counted in the digest. A security alert is never held back.
+- A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
+  command through the ntfy topic, where anyone with the topic can read it (see Known limits).
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
 
@@ -250,6 +252,14 @@ each of these carries the run code. A push's buttons use one-time codes and need
 caller; `hk` gets the redacted form. A prompt on a closed case still counts under Needs you, once per case. Dismiss also
 stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
 stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines.
+
+A prompt unanswered for 20 s pushes. Allow and Deny are on the push only when it is a Bash command the push shows exactly
+as it would run: nothing hidden by the scrubber or the colour spans, no control or bidi character, not too long.
+Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
+queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
+that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
+its result when the turn ends, and so does a typed turn of 2 minutes or more; a restart in between doesn't lose this, and
+a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
 
 ## hk and hwstat
 
@@ -431,7 +441,8 @@ Each is explained in `docs/limitations.md`.
 - A fail push already being sent when its problem clears gets no "Resolved"; the digest lists it.
 - A failing SATA SSD that goes to standby loses its fail.
 - Anyone who reads your ntfy topic can copy a fix button into a fake push. It still runs only that one proposed
-  fix, once, on your tap from a `page_devices` device.
+  fix, once, on your tap from a `page_devices` device. A prompt's push carries the whole command too, and a copied
+  Allow answers only that one open prompt, once, from such a device.
 - Expected taps live in housekeepd's database, not in your expected lists. Add an item to the list to keep it for
   good.
 - `hk tell` works only on the hub, as root.

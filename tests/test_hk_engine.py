@@ -1672,6 +1672,37 @@ def test_a_failed_fix_says_why(engine):
     assert engine.store.lines(cid)[-1]["detail"] == "no such unit\n"
 
 
+def test_failed_fix_result_gets_ask_claude_and_a_worked_one_doesnt(engine):
+    engine.agent.off_reason = lambda: ""
+    cid, code = fix_case(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, "no such unit\n",
+                                                          exit=1, reason="exit 1")
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: calls(engine)[-1][0] == "fixresult")
+    [ask] = engine.notifier.extras[-1]["actions"]
+    assert ask["label"] == "Ask Claude" and ask["method"] == "POST" and "/api/ask/" in ask["url"]
+    row = engine.store.fix_code(ask["url"].rsplit("/", 1)[1])
+    assert row["kind"] == "ask" and row["case_id"] == cid
+
+
+def test_a_worked_fix_result_has_no_ask_claude(engine):
+    engine.agent.off_reason = lambda: ""
+    cid, code = fix_case(engine)
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: calls(engine)[-1][0] == "fixresult")
+    assert "worked" in calls(engine)[-1][1]
+    assert not [a for a in engine.notifier.extras[-1]["actions"] or () if a["label"] == "Ask Claude"]
+
+
+def test_a_failed_fix_result_with_the_agent_off_has_no_button(engine):
+    cid, code = fix_case(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, "", exit=1,
+                                                          reason="exit 1")
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: calls(engine)[-1][0] == "fixresult")
+    assert engine.notifier.extras[-1]["actions"] is None
+
+
 def test_a_fix_whose_output_has_a_fail_line_failed_though_it_exited_0(engine):
     cid, code = fix_case(engine)
     out = "```status\nfail [restart] frps.service is failed after restart\n```\n"

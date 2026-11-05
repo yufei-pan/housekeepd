@@ -58,6 +58,12 @@ def clean_text(text):
     return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
 
 
+def shown_body(text, known=()):
+    """What a push's body reads as on the phone. `_attempt` sends this, and a prompt's Allow is offered only when it
+    equals the raw body, so the check and the send can't drift."""
+    return scrub_push(strip_spans(clean_text(text)), known)
+
+
 def _oneline(text):
     """One line of plain text: control characters become spaces and colour spans their text (pushes, the digest)."""
     return one_line(strip_spans(clean_text(text)))
@@ -261,7 +267,7 @@ class Notifier:
             actions = None    # a broken actions column never stops the push itself
         try:
             known = self.config.secrets()
-            title, body = scrub_push(_oneline(p["title"]), known), scrub_push(strip_spans(clean_text(p["body"])), known)
+            title, body = scrub_push(_oneline(p["title"]), known), shown_body(p["body"], known)
             if isinstance(actions, list):    # a button label is as free text as the body
                 actions = [dict(a, label=scrub_push(_oneline(a.get("label") or ""), known)) if isinstance(a, dict)
                            else a for a in actions]

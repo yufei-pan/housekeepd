@@ -33,7 +33,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) 
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT, agent_session TEXT DEFAULT '', agent_state TEXT DEFAULT '', agent_continued INTEGER DEFAULT 0, agent_held TEXT, agent_why TEXT DEFAULT '', agent_last TEXT DEFAULT '', agent_resume_at REAL);
+CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT, agent_session TEXT DEFAULT '', agent_state TEXT DEFAULT '', agent_continued INTEGER DEFAULT 0, agent_held TEXT, agent_why TEXT DEFAULT '', agent_last TEXT DEFAULT '', agent_resume_at REAL, agent_push_result INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
 CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
@@ -56,7 +56,8 @@ ADDED_COLUMNS = {
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
     "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT"), ("agent_session", "TEXT DEFAULT ''"),
               ("agent_state", "TEXT DEFAULT ''"), ("agent_continued", "INTEGER DEFAULT 0"), ("agent_held", "TEXT"),
-              ("agent_why", "TEXT DEFAULT ''"), ("agent_last", "TEXT DEFAULT ''"), ("agent_resume_at", "REAL")),
+              ("agent_why", "TEXT DEFAULT ''"), ("agent_last", "TEXT DEFAULT ''"), ("agent_resume_at", "REAL"),
+              ("agent_push_result", "INTEGER DEFAULT 0")),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"),),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
@@ -92,7 +93,8 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
                          "closed", "close_reason", "priority", "deadline", "triage", "tries", "verdict", "decided",
                          "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
                          "needs_claude", "card", "actions", "autofix", "agent_session", "agent_state",
-                         "agent_continued", "agent_held", "agent_why", "agent_last", "agent_resume_at"))
+                         "agent_continued", "agent_held", "agent_why", "agent_last", "agent_resume_at",
+                         "agent_push_result"))
 PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
                            "opened", "state", "answer", "who", "answered", "push_id"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
@@ -557,8 +559,8 @@ class Store:
     def add_fix_code(self, code: str, case_id: int, tool: str, host: str, args: dict, label: str, now: float,
                      expires: float, *, kind="fix", source="", finding_tool=None, finding_key=None, finding_text=None,
                      card=None, run_id=None, entry_id=None) -> int:
-        """Stores a one-time code: `kind` fix (a case's fix button) or offer (a safe-list offer); `source` is where
-        the fix came from (card or model). Returns its id, which is not secret and never reused."""
+        """Stores a one-time code: `kind` fix (a case's fix button), offer (a safe-list offer) or ask (a push's Ask
+        Claude); `source` is where the fix came from (card or model). Returns its id, which is not secret and never reused."""
         with self._lock, self._db:
             row = self._db.execute("SELECT value FROM meta WHERE key=?", (FIX_CODE_SEQ,)).fetchone()
             new_id = (int(row[0]) if row else 0) + 1

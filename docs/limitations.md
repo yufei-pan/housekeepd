@@ -30,12 +30,13 @@ don't raise these again.
   fails), and only from a `page_devices` device. A code works until it is used, its case closes or 24 h pass. The
   same goes for the safe list's offer button ("Do this automatically next time"): a copied one can approve only the
   one offer housekeepd made, once, from a `page_devices` device. That offer is the rule the user's own fix just
-  applied, and it works until it is used or 24 h pass.
+  applied, and it works until it is used or 24 h pass. A prompt's push also carries the whole command, so anyone with
+  the topic can read it, and a copied Allow can answer only that one open prompt, once, from a `page_devices` device.
 - Why: the button must carry the code to the phone, and pushes go through the ntfy topic. Closing this would need a
   private topic or an access token.
 - Revisit when: pushes move to a private topic, or to an access token.
 - Approved: 2026-11-03, "Accept as a limitation (Recommended)"; 2026-11-04, the user: "Reword to include offers
-  (Recommended)".
+  (Recommended)"; 2026-11-04, "Command on the push (Recommended)".
 
 ### An Expected tap lives in housekeepd's database
 - Kind: known limitation.

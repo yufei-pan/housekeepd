@@ -12,11 +12,12 @@ import threading
 import pytest
 
 from hkcore import agent as agent_module
-from hkcore import agentrules
-from hkcore.agent import AgentOff, AgentRunner
+from hkcore import agentrules, notify
+from hkcore.agent import AgentOff, AgentRunner, prompt_push
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import CaseBook
 from hkcore.config import AgentConfig, Config, load_hosts
+from hkcore.notify import BODY_MAX, Notifier
 from hkcore.store import Store
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 
@@ -36,10 +37,15 @@ class Notes:
 
     def __init__(self):
         self.pushes = []
+        self.withdrawn = []
 
     def queue(self, *args, **kw):
         self.pushes.append((args, kw))
         return len(self.pushes)
+
+    def withdraw(self, push_id):
+        self.withdrawn.append(push_id)
+        return "cancelled"
 
 
 @pytest.fixture
@@ -3343,3 +3349,402 @@ def test_a_stop_during_a_spawn_that_cant_start_holds_nothing(runner, fake, clock
     popen.gate.set()
     asking.join(10)
     assert row(runner, cid)["agent_held"] is None and state(runner, cid) == "idle"
+
+
+# -- pushes: prompts and turn results -------------------------------------------------------------------------------
+
+PAGE = "https://page/sub/"
+PEM_HEAD = "-----BEGIN RSA " + "PRIVATE KEY-----"
+PEM_TAIL = "-----END RSA " + "PRIVATE KEY-----"
+CANT_READ = [
+    "echo {{ok:rm -rf /tmp/x}}",    # the notifier shows the span's text alone
+    "tool --token=" + "abcd" + "1234efgh",    # the scrubber hides the value
+    "echo known-event-token-1",    # one of the config's own secrets
+    "ls‮",    # a bidi override
+    "ls​",    # zero-width
+    "ls rm x",    # a line break that isn't a control character
+    "ls\nrm x",
+    "ls\trm x",
+    "x" * 5000,    # over ntfy's size
+    ": %s abc %s" % (PEM_HEAD, PEM_TAIL),
+]
+
+
+def prompting(runner, fake, clock, ask=BASH, wait=True):
+    """A prompt from a page-fronted daemon, its PROMPT_PUSH_S gone by when `wait`; (case, its row)."""
+    runner.config.page_url = PAGE
+    play(fake, [{"ask": ask}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    prompt = asked(runner, cid)
+    if wait:
+        clock.t += runner.PROMPT_PUSH_S
+        runner.tick(clock.t)
+    return cid, prompt
+
+
+def bash(command, description="make it"):
+    return {"tool": "Bash", "input": {"command": command, "description": description}, "description": description}
+
+
+def last_push(runner):
+    args, kw = runner.notifier.pushes[-1]
+    return {"kind": args[0], "title": args[1], "body": args[2], "priority": args[3], **kw}
+
+
+def real_notifier(runner, clock):
+    """A real Notifier over the runner's store, whose send only records."""
+    sent = []
+    runner.config.ntfy_url = "https://ntfy/hk"
+
+    def send(url, title, body, priority, click, actions=None):
+        sent.append({"title": title, "body": body, "click": click, "actions": actions})
+    runner.notifier = Notifier(runner.store, runner.config, clock=clock, send=send)
+    return runner.notifier, sent
+
+
+@pytest.mark.parametrize("command", CANT_READ)
+def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, clock):
+    cid, _ = prompting(runner, fake, clock, bash(command))
+    push = last_push(runner)
+    assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it"
+    assert push["actions"] is None and push["click"] == PAGE + "#case/%d" % cid
+    assert runner._prompts(cid, raw=True)[0]["raw"] == command    # the page still has what would really run
+
+
+def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, fake, clock):
+    cid, prompt = prompting(runner, fake, clock)
+    push = last_push(runner)
+    assert (push["kind"], push["title"], push["priority"]) == ("prompt", "hub: Claude wants to run a command", 4)
+    assert push["body"] == "touch /srv/data/x\n\nmake it"
+    assert push["actions"] == [
+        {"label": "Allow", "url": PAGE + "api/prompt/%s/allow" % prompt["code"], "method": "POST"},
+        {"label": "Deny", "url": PAGE + "api/prompt/%s/deny" % prompt["code"], "method": "POST"}]
+    assert push["security"] is True and push["click"] == PAGE + "#case/%d" % cid and push["case_id"] == cid
+    assert runner.store.prompt(prompt["id"])["push_id"] == 1
+    runner.tick(clock.t + 5)
+    assert len(runner.notifier.pushes) == 1    # once
+
+
+def test_a_body_exactly_at_the_limit_fits_and_a_byte_more_doesnt(runner, clock):
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    runner.config.page_url = PAGE
+    assert prompt_push(prompt, "é" * (BODY_MAX // 2), False, runner.config)["buttons"] is True
+    assert prompt_push(prompt, "é" * (BODY_MAX // 2) + "x", False, runner.config)["buttons"] is False
+
+
+def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500}
+    push = prompt_push(prompt, "ls", False, runner.config)
+    assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] and push["buttons"] is True
+
+
+def test_no_description_is_the_command_alone_or_the_tools_name(runner, clock):
+    runner.config.page_url = PAGE
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    assert prompt_push(prompt, "ls", False, runner.config)["body"] == "ls"
+    assert prompt_push(prompt, "ls\n", False, runner.config)["body"] == "Bash"
+
+
+def test_pem_spanning_command_and_description_loses_the_buttons(runner, fake, clock):
+    command = ": " + PEM_HEAD
+    plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain"}
+    runner.config.page_url = PAGE
+    assert prompt_push(plain, command, False, runner.config)["buttons"] is True    # each half alone would pass
+    prompting(runner, fake, clock, bash(command, PEM_TAIL))
+    push = last_push(runner)
+    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and PEM_HEAD not in push["body"]
+
+
+def test_question_plan_and_non_bash_are_links(runner, fake, clock):
+    runner.config.page_url = PAGE
+    play(fake, [{"question": QUESTIONS}] + GOOD, [{"plan": PLAN}] + GOOD,
+         [{"ask": {"tool": "Read", "input": {"file_path": "/x"}, "description": "read x"}}] + GOOD,
+         [{"ask": {**BASH, "requires_user_interaction": True}}] + GOOD)
+    bodies = []
+    for _ in range(4):
+        cid = runner.ask(None, "go", clock.t)
+        prompt = asked(runner, cid)
+        clock.t += runner.PROMPT_PUSH_S
+        runner.tick(clock.t)
+        push = last_push(runner)
+        assert push["title"] == "hub: Claude is waiting" and push["actions"] is None
+        assert push["kind"] == "prompt" and push["security"] is True
+        bodies.append(push["body"])
+        runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
+        settle(runner, clock, cid)
+    assert bodies == ["AskUserQuestion", "ExitPlanMode", "read x", "make it"]
+
+
+def test_without_a_page_there_are_no_buttons_and_no_command(runner, fake, clock):
+    cid, _ = prompting(runner, fake, clock, wait=False)
+    runner.config.page_url = ""
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    push = last_push(runner)
+    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["click"] is None
+    assert push["body"] == "make it"
+
+
+def test_no_push_before_20_s_and_none_when_answered_first(runner, fake, clock):
+    cid, prompt = prompting(runner, fake, clock, wait=False)
+    clock.t += runner.PROMPT_PUSH_S - 1
+    runner.tick(clock.t)
+    assert not runner.notifier.pushes and runner.store.prompt(prompt["id"])["push_id"] is None
+    runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
+    clock.t += 1
+    runner.tick(clock.t)
+    assert not runner.notifier.pushes
+
+
+def test_answer_withdraws_a_queued_push(runner, fake, clock):
+    notifier, sent = real_notifier(runner, clock)
+    cid, prompt = prompting(runner, fake, clock)
+    push_id = runner.store.prompt(prompt["id"])["push_id"]
+    assert runner.store.push_status(push_id) == "queued"
+    runner.answer(code=prompt["code"], allow=True, who="push", now=clock.t)
+    assert runner.store.push_status(push_id) == "cancelled"
+    notifier.pump(clock.t)
+    assert not sent
+
+
+def test_a_stop_withdraws_it_too(runner, fake, clock):
+    real_notifier(runner, clock)
+    cid, prompt = prompting(runner, fake, clock)
+    push_id = runner.store.prompt(prompt["id"])["push_id"]
+    runner.stop_turn(cid, "", clock.t)
+    assert runner.store.push_status(push_id) == "cancelled"
+
+
+def test_a_withdraw_that_fails_costs_only_the_withdraw(runner, fake, clock, monkeypatch):
+    cid, prompt = prompting(runner, fake, clock)
+
+    def fails(_):
+        raise OSError("no")
+    monkeypatch.setattr(runner.notifier, "withdraw", fails, raising=False)
+    runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"]["behavior"] == "allow"
+
+
+def test_a_failed_queue_tries_again_on_the_next_tick(runner, fake, clock, monkeypatch):
+    cid, prompt = prompting(runner, fake, clock, wait=False)
+    real = runner.notifier.queue
+    calls = []
+
+    def fails_once(*args, **kw):
+        calls.append(args)
+        if len(calls) == 1:
+            raise OSError("no")
+        return real(*args, **kw)
+    monkeypatch.setattr(runner.notifier, "queue", fails_once)
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    assert runner.store.prompt(prompt["id"])["push_id"] is None
+    runner.tick(clock.t)
+    assert runner.store.prompt(prompt["id"])["push_id"] is not None
+
+
+def test_prompt_push_is_not_held_by_the_daily_cap_and_a_summary_names_it(runner, fake, clock, monkeypatch):
+    notifier, sent = real_notifier(runner, clock)
+    runner.config.page_url = PAGE
+    play(fake, [{"ask": BASH}] + GOOD, [{"ask": BASH}] + GOOD)
+    monkeypatch.setattr(notify, "DAILY_CAP", 0)
+    runner.store.queue_push("fail", "plain", "b", 4, clock.t)
+    cid = runner.ask(None, "go", clock.t)
+    prompt = asked(runner, cid)
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    notifier.pump(clock.t)
+    assert [s["title"] for s in sent] == ["hub: Claude wants to run a command"]
+    assert [a["label"] for a in sent[0]["actions"]] == ["Allow", "Deny"]
+    runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
+    settle(runner, clock, cid)
+
+    monkeypatch.setattr(notify, "DAILY_CAP", 100)
+    clock.t += notify.WINDOW_S + 1
+    sent.clear()
+    for i in range(notify.WINDOW_MAX + 1):
+        runner.store.queue_push("fail", "other %d" % i, "b", 4, clock.t)
+    notifier.pump(clock.t)
+    assert len(sent) == notify.WINDOW_MAX
+    other = runner.ask(None, "more", clock.t)
+    asked(runner, other)
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    notifier.pump(clock.t)
+    assert len(sent) == notify.WINDOW_MAX    # both wait for the window
+    clock.t += notify.WINDOW_S + 1
+    notifier.pump(clock.t)
+    summary = sent[-1]
+    assert summary["title"] == "housekeepd: 2 more alerts" and summary["actions"] is None
+    assert summary["body"].splitlines()[0] == "hub: Claude wants to run a command"
+
+
+def test_view_buttons_are_links_to_the_case(runner, fake, clock):
+    runner.config.fix_buttons = "view"
+    cid, _ = prompting(runner, fake, clock)
+    link = PAGE + "#case/%d" % cid
+    assert last_push(runner)["actions"] == [{"label": "Allow", "url": link, "method": "VIEW"},
+                                            {"label": "Deny", "url": link, "method": "VIEW"}]
+
+
+def look_case(runner, clock):
+    return runner.cases.open_note("something", now=clock.t)
+
+
+def test_look_from_a_push_pushes_its_result(runner, fake, clock):
+    runner.config.page_url = PAGE
+    play(fake, [{"text": "found it\nmore words"}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    assert row(runner, cid)["agent_push_result"] == 1
+    settle(runner, clock, cid)
+    push = last_push(runner)
+    assert push["kind"] == "agent" and push["title"].endswith(": Claude finished")
+    assert push["body"] == row(runner, cid)["agent_why"] == "found it"
+    assert push["click"] == PAGE + "#case/%d" % cid and push["security"] is False and push["priority"] == 3
+    assert len(runner.notifier.pushes) == 1 and row(runner, cid)["agent_push_result"] == 0
+
+
+def test_look_from_the_page_doesnt(runner, fake, clock):
+    play(fake, [{"text": "found it"}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid)
+    assert not runner.notifier.pushes
+
+
+def test_a_look_on_a_live_turn_pushes_when_that_turn_ends(runner, fake, clock, gate):
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.look(cid, clock.t, push_result=True)
+    assert len(fake.spawns()) == 1
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert last_push(runner)["body"] == "working"
+
+
+def test_a_failed_turn_says_so_and_an_empty_why_has_a_body(runner, fake, clock):
+    play(fake, [{"result": "error_during_execution", "text": "the turn broke"}])
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    settle(runner, clock, cid)
+    push = last_push(runner)
+    assert push["title"].endswith(": Claude failed") and push["body"] == "open the case"
+    assert row(runner, cid)["agent_push_result"] == 0
+
+
+def test_a_stop_pushes_no_result_and_forgets_it(runner, fake, clock, gate):
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.stop_turn(cid, "", clock.t)
+    assert row(runner, cid)["agent_push_result"] == 0
+    settle(runner, clock, cid)
+    assert not runner.notifier.pushes
+
+
+def test_a_turn_stopped_at_6_hours_pushes_that_and_no_result(runner, fake, clock):
+    play(fake, [{"text": "working"}, {"wait_message": True}])
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    clock.t += runner.PROCESS_MAX_S
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert [p[1].split(": ")[1] for p in pushes(runner)] == ["Claude was stopped after 6 hours"]
+    assert row(runner, cid)["agent_push_result"] == 0
+
+
+def test_a_spawn_that_cant_start_pushes_its_failure(runner, fake, clock, monkeypatch):
+    cid = look_case(runner, clock)
+    monkeypatch.setattr(agent_module.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(OSError("no")))
+    runner.look(cid, clock.t, push_result=True)
+    assert last_push(runner)["title"].endswith(": Claude failed")
+    assert row(runner, cid)["agent_push_result"] == 0
+
+
+def test_a_limited_turn_keeps_it_for_the_carry_on(runner, fake, clock):
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset), [{"text": "carried on"}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    settle(runner, clock, cid, "limited")
+    assert row(runner, cid)["agent_push_result"] == 1
+    assert [p[1] for p in pushes(runner)] == ["%s: Claude is out of limit" % row(runner, cid)["host"]]
+    clock.t = reset
+    settle(runner, clock, cid)
+    assert last_push(runner)["body"] == "carried on" and row(runner, cid)["agent_push_result"] == 0
+
+
+def test_a_security_notes_result_is_a_security_push(runner, fake, clock):
+    play(fake, [{"text": "looked"}] + GOOD)
+    cid = runner.cases.open_note("something", security=True, now=clock.t)
+    runner.look(cid, clock.t, push_result=True)
+    settle(runner, clock, cid)
+    assert last_push(runner)["security"] is True
+
+
+def test_push_result_survives_a_restart_and_clears_when_it_pushes(tmp_path, fake, clock, daemon):
+    play(fake, WORKING, [{"text": "carried on"}] + GOOD)
+    runner = daemon.boot()
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner = daemon.boot()
+    assert row(runner, cid)["agent_push_result"] == 1
+    settle(runner, clock, cid)
+    assert last_push(runner)["body"] == "carried on"
+    assert len(runner.notifier.pushes) == 1 and row(runner, cid)["agent_push_result"] == 0
+
+
+def test_a_restart_withdraws_a_queued_prompt_push(tmp_path, fake, clock, daemon):
+    play(fake, [{"ask": BASH}], [{"text": "again"}] + GOOD)
+    runner = daemon.boot()
+    runner.config.ntfy_url = "https://ntfy/hk"
+    cid = runner.ask(None, "go", clock.t)
+    prompt = asked(runner, cid)
+    clock.t += runner.PROMPT_PUSH_S
+    runner.tick(clock.t)
+    push_id = runner.store.prompt(prompt["id"])["push_id"]
+    assert push_id is not None
+    runner = daemon.boot()
+    assert runner.notifier.withdrawn == [push_id]
+
+
+def test_typed_turn_pushes_only_past_2_minutes(runner, fake, clock):
+    play(fake, [{"text": "short"}] + GOOD, [{"text": "long"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert not runner.notifier.pushes
+    assert runner.TYPED_PUSH_S == 120
+    other = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "long" in texts(runner, other, "claude"))
+    clock.t += runner.TYPED_PUSH_S
+    runner.tick(clock.t)
+    settle(runner, clock, other)
+    assert last_push(runner)["body"] == "long" and row(runner, other)["agent_push_result"] == 0
+
+
+def test_a_long_no_words_turn_doesnt_push(runner, fake, clock):
+    play(fake, [{"text": "long"}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    wait_until(lambda: "long" in texts(runner, cid, "claude"))
+    clock.t += runner.TYPED_PUSH_S
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert not runner.notifier.pushes
+
+
+def test_a_typed_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, [{"text": "carried on"}] + GOOD)
+    runner = daemon.runner
+    clock.t += runner.TYPED_PUSH_S
+    runner.tick(clock.t)
+    runner = daemon.boot()
+    settle(runner, clock, cid)
+    assert last_push(runner)["body"] == "carried on"

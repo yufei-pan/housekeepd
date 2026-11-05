@@ -840,3 +840,18 @@ def test_fixed_lines_go_before_the_inbox_lines():
     assert len(body.encode()) <= BODY_MAX
     assert sum(l.startswith("note: ") for l in lines) == 8
     assert 0 < sum(l.startswith("vps: x") for l in lines) < 8
+
+
+def test_attempt_sends_exactly_shown_body(store):
+    sent = []
+    config = Config(ntfy_url="https://ntfy/hk", page_url=PAGE, tokens={"vps": "known-event-token-1"})
+    known = config.secrets()
+
+    def send(url, title, body, priority, click, actions=None):
+        sent.append(body)
+    raw = "\ud83d {{ok:span}} known-event-token-1 --token=" + "abcd" + "1234efgh"
+    n = Notifier(store, config, send=send)
+    pid = store.queue_push("fail", "t", "stored", 4, T)
+    assert n._attempt(notify._row(pid, "fail", "t", raw, 4), T) is True
+    assert sent == [notify.shown_body(raw, known)]
+    assert notify.shown_body(raw, known) == "� span [redacted] --token=[redacted]"

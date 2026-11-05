@@ -5,7 +5,8 @@ import json
 import pytest
 
 from hk_testlib import HOSTS_TOML
-from hkcore.cases import (OPEN_CASE, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
+from hkcore import cases as cases_module
+from hkcore.cases import (OPEN_CASE, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
                           P_URGENT, WAIT_S, CaseBook, TooLong, needs_you)
 from hkcore.config import Config, load_hosts
 from hkcore.store import Store
@@ -1469,3 +1470,109 @@ def test_add_agent_line_redacts_before_the_cut(store, book):
     cid = book.open_ask("hello", NOW)
     lid = book.add_agent_line(cid, NOW, "claude-tool", "x", detail="x" * (DETAIL_MAX // 4 - 5) + "gk-test-key-1" + "y" * 90000)
     assert "gk-te" not in next(ln for ln in store.lines(cid) if ln["id"] == lid)["detail"]
+
+
+class AgentStub:
+    """What `_ask_action` asks of the runner: empty when on."""
+
+    def __init__(self, why=""):
+        self.why = why
+
+    def off_reason(self):
+        return self.why
+
+
+def ask_actions(notifier):
+    return [a for a in notifier.extras[-1]["actions"] or () if a["label"] == "Ask Claude"]
+
+
+def ask_code(action):
+    return action["url"].rsplit("/", 1)[1]
+
+
+def test_case_push_gains_ask_claude_when_on_and_not_when_off(store, notifier):
+    book = book_for(store, notifier)
+    book.agent = AgentStub()
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["why"]), None, NOW + 40)
+    [ask] = ask_actions(notifier)
+    assert ask["method"] == "POST" and ask["url"] == PAGE + "api/ask/" + ask_code(ask)
+    row = store.fix_code(ask_code(ask))
+    assert (row["kind"], row["case_id"], row["tool"], row["host"], row["label"]) == ("ask", cid, "", "vps", "Ask Claude")
+    assert row["expires"] == NOW + 40 + ASK_CODE_TTL_S
+
+    book.agent = AgentStub("no [agent] command in the config")
+    other, _ = open_fail(store, book, ident="unit:b.service", text="b failed")
+    book.verdict(other, Verdict(["why"]), None, NOW + 40)
+    assert notifier.calls[-1][1] == "vps: b failed" and notifier.extras[-1]["actions"] is None
+    book.agent = None
+    third, _ = open_fail(store, book, ident="unit:c.service", text="c failed")
+    book.verdict(third, Verdict(["why"]), None, NOW + 40)
+    assert notifier.calls[-1][1] == "vps: c failed" and notifier.extras[-1]["actions"] is None
+
+
+def test_ask_claude_goes_after_the_fix_and_needs_a_page(store, notifier):
+    book = book_for(store, notifier)
+    book.agent = AgentStub()
+    cid, _ = open_fail(store, book)
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    book.verdict(cid, Verdict(["why"], fix=fix), None, NOW + 40)
+    first, second = notifier.extras[-1]["actions"]
+    assert "/api/fix/" in first["url"] and second["label"] == "Ask Claude"
+
+    bare = CaseBook(store, dataclasses.replace(config(), page_url=""), HOSTS, notifier=notifier, clock=lambda: NOW)
+    bare.agent = AgentStub()
+    assert bare._ask_action(store.case(cid), NOW) is None
+
+
+def test_ask_claude_under_view_buttons_is_a_link_with_no_code(store, notifier):
+    book = CaseBook(store, dataclasses.replace(config(), fix_buttons="view"), HOSTS, notifier=notifier, clock=lambda: NOW)
+    book.agent = AgentStub()
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["why"]), None, NOW + 40)
+    assert notifier.extras[-1]["actions"] == [{"label": "Ask Claude", "url": PAGE + "#case/%d" % cid, "method": "VIEW"}]
+    assert not store._dicts("SELECT * FROM fix_codes WHERE kind='ask'")
+
+
+def test_a_full_push_gets_no_ask_claude_and_mints_no_code(store, notifier, monkeypatch):
+    monkeypatch.setattr(cases_module, "ACTIONS_MAX", 1)
+    book = book_for(store, notifier)
+    book.agent = AgentStub()
+    cid, _ = open_fail(store, book)
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    book.verdict(cid, Verdict(["why"], fix=fix), None, NOW + 40)
+    assert len(notifier.extras[-1]["actions"]) == 1 and not ask_actions(notifier)
+    assert not store._dicts("SELECT * FROM fix_codes WHERE kind='ask'")
+
+
+def test_tool_case_push_gains_ask_claude_like_any_other(store, notifier):
+    book = book_for(store, notifier)
+    book.agent = AgentStub()
+    cid = book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)
+    book.tick(NOW)
+    assert notifier.calls[-1][0] == "proposal" and notifier.extras[-1]["case_id"] == cid
+    [ask] = ask_actions(notifier)
+    assert store.fix_code(ask_code(ask))["kind"] == "ask"
+
+
+def test_ask_code_is_not_a_fix_code_and_outlives_its_case(store, notifier):
+    book = book_for(store, notifier)
+    book.agent = AgentStub()
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["why"]), None, NOW + 40)
+    code = ask_code(ask_actions(notifier)[0])
+    assert store.case_fix_code(cid, NOW + 40) is None
+    assert store.use_fix_code(code, NOW + 41) is None    # a fix's use of it fails
+    book._close(store.case(cid), "the finding cleared", NOW + 50)
+    assert store.case(cid)["closed"] is not None
+    assert store.use_fix_code(code, NOW + 60, kind="ask")["case_id"] == cid
+    assert store.use_fix_code(code, NOW + 61, kind="ask") is None    # once
+
+
+def test_ask_code_ends_after_a_day(store, notifier):
+    book = book_for(store, notifier)
+    book.agent = AgentStub()
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["why"]), None, NOW + 40)
+    code = ask_code(ask_actions(notifier)[0])
+    assert store.use_fix_code(code, NOW + 40 + ASK_CODE_TTL_S, kind="ask") is None

@@ -875,9 +875,17 @@ class Engine:
             if self.notifier is not None:    # the tap was the approval: this push counts toward the rate limit
                 page = self.config.page_url
                 body = [case.get("title") or label] + ([offer["words"]] if offer else [])
+                actions = self._offer_actions(offer, cid)
+                if state != "worked" and case:
+                    try:
+                        ask = self.cases._ask_action(case, now)
+                    except Exception as e:    # the result push goes out whatever became of its button
+                        self._log("offering Ask Claude on case %d" % cid, e)
+                    else:
+                        actions = [*(actions or ()), ask] if ask else actions
                 self.notifier.queue("fixresult", "%s: %s" % (row["host"], text), "\n".join(body),
                                     PRIORITY["fixresult"], click=page + "#case/%d" % cid if page else None,
-                                    actions=self._offer_actions(offer, cid), case_id=cid)
+                                    actions=actions, case_id=cid)
         except Exception as e:
             self._log("recording the fix of case %d" % cid, e)
 

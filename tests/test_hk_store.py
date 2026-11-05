@@ -813,6 +813,20 @@ CREATE TABLE cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, t
 """
 
 
+def test_old_cases_table_gains_agent_push_result(tmp_path):
+    db = tmp_path / "old.sqlite"
+    old = sqlite3.connect(str(db))
+    old.executescript(PRE_AGENT_CASES)
+    old.execute("INSERT INTO cases (host, kind, title) VALUES ('hub', 'note', 'kept')")
+    old.commit()
+    old.close()
+    s = Store(db)
+    assert s.case(1)["agent_push_result"] == 0
+    s.update_case(1, agent_push_result=1)
+    assert s.case(1)["agent_push_result"] == 1
+    s.close()
+
+
 def test_old_cases_table_gains_the_agent_columns(tmp_path):
     db = tmp_path / "old.sqlite"
     old = sqlite3.connect(str(db))

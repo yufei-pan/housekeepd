@@ -436,7 +436,30 @@ The first look also reviews each host's security baseline once.
 - At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held.
 - A failed send is retried after 1, 2, 4, 8 and 16 minutes. A 401 or 403 is never retried; a 429 is.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
-  to ntfy's limits.
+  to ntfy's limits. `notify.shown_body()` is the one transform of a body, for the send and for the check below.
+- **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
+  `PROMPT_PUSH_S`, so someone at the page isn't pinged. Its `push_id` goes on the prompt's row. It is `security` for the
+  notifier's purposes: never held by the cap, and named first in a summary, where its buttons are lost and Needs you
+  answers. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
+  `requires_user_interaction`, a page URL, a body of at most `BODY_MAX` bytes, `shown_body(body) == body` for the whole
+  body (so a private key with its head in the command and its tail in the description counts), and no control, format
+  (bidi, zero-width), private-use, unassigned or line-separator character in the command. Then the title is `<host>:
+  Claude wants to run a command` and the body the command, a blank line, and the description (one line, 200 characters).
+  Otherwise the title is `<host>: Claude is waiting` and the body the description or the tool's name, with no command. A
+  command is never in a title. The end of a prompt, by an answer, a cancel, a stop, its 4 h or a restart, withdraws a
+  push still queued; a tap on one already sent is a 410. The tick queues under the lock that takes the prompt out of
+  memory, so an answer either stops the push or finds its `push_id`.
+- **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
+  included, and on a fix's result push that isn't `worked`, when the agent is on and the page has a URL. Its `kind="ask"`
+  code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
+  `detail` and outlives its case, for `ASK_CODE_TTL_S`.
+- **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished` or `Claude
+  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` is set. `look(push_result=True)`
+  sets it, also on a turn already running or waiting, and the tick sets it for a typed process past `TYPED_PUSH_S`. It
+  lives only in the row, so a restart keeps it and the continued turn's end pushes. It clears when it pushes. A
+  `limited`, resuming or restarting case keeps it, since its turn isn't over. A Stop or a second restart clears it with
+  no result push: the first was asked for, and the second has a push of its own. There is no digest line per turn.
+- With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
 - The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the model kept quiet. From the safe list
   (`SafeList.digest_parts`): "Fixed automatically", one line per run judged worked since the last digest

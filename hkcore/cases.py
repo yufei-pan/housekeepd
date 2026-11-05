@@ -19,7 +19,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import PRIORITY, clean_text, cut_bytes
+from hkcore.notify import ACTIONS_MAX, PRIORITY, clean_text, cut_bytes
 from hkcore.store import MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
@@ -31,6 +31,7 @@ HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
+ASK_LABEL = "Ask Claude"
 DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tail
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
@@ -585,6 +586,10 @@ class CaseBook:
             else:    # joined onto page_url, so a page under a path keeps it
                 actions = [{"label": fix["label"], "url": urllib.parse.urljoin(page, "api/fix/" + fix["code"]),
                             "method": "POST"}]
+        if len(actions or ()) < ACTIONS_MAX:
+            ask = self._ask_action(case, now)
+            if ask is not None:
+                actions = [*(actions or ()), ask]
         try:
             pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text),
                                       "\n".join(x for x in lines if x) or OPEN_CASE,
@@ -594,6 +599,19 @@ class CaseBook:
             self._log("queueing the push of case %d" % case["id"], e)
             return False, None
         return True, pid
+
+    def _ask_action(self, case, now):
+        """A push's Ask Claude button, or None when the agent is off or the page has no URL. Its code is one look at
+        this case, once, for ASK_CODE_TTL_S; a case closing doesn't end it, since a look on a closed case is what
+        the button is for. With `fix_buttons = "view"`, a link to the case: no code."""
+        page = self.config.page_url
+        if not page or self.agent is None or self.agent.off_reason():
+            return None
+        if getattr(self.config, "fix_buttons", "http") == "view":
+            return {"label": ASK_LABEL, "url": page + "#case/%d" % case["id"], "method": "VIEW"}
+        code = secrets.token_urlsafe(16)
+        self.store.add_fix_code(code, case["id"], "", case["host"], {}, ASK_LABEL, now, now + ASK_CODE_TTL_S, kind="ask")
+        return {"label": ASK_LABEL, "url": urllib.parse.urljoin(page, "api/ask/" + code), "method": "POST"}
 
     # -- one-tap fixes --------------------------------------------------------------------------------
 
