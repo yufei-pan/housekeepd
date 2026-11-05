@@ -1239,6 +1239,13 @@ def test_ask_and_tool_host_is_the_first_with_no_local_host(store, notifier):
     assert store.case(book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW))["host"] == first
 
 
+def test_open_ask_stores_a_lone_surrogate(store, book):
+    cid = book.open_ask("why is \ud83d the disk full gk-test-key-1", NOW)    # argv can carry one
+    case = store.case(cid)
+    assert "\ufffd" in case["title"] and "gk-test-key-1" not in case["title"]
+    assert "\ud83d" not in "".join(ln["text"] for ln in store.lines(cid))
+
+
 def test_ask_needs_text(book):
     with pytest.raises(ValueError):
         book.open_ask("  \n ", NOW)

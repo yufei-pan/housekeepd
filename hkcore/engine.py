@@ -1040,8 +1040,8 @@ class Engine:
             host = known.name
         elif not fields["host"]:
             host = client
-        elif EVENT_HOST.fullmatch(fields["host"]):
-            host = fields["host"]    # a host nobody configured, as long as it is a plain name
+        elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
+            host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
         else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
             sent = "Host as sent: %s" % json.dumps(fields["host"][:200])
             fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent

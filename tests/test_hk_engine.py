@@ -908,6 +908,13 @@ def test_event_with_a_plain_unknown_host_name_keeps_it(engine):
     assert findings(engine)[0]["host"] == "edge-box.lan_2" and "Host as sent" not in engine.store.cases()[0]["evidence"]
 
 
+def test_event_host_equal_to_the_clients_name_is_kept_as_it_is(engine):
+    engine.on_event("home server", {"host": "home server", "title": "x", "push": False}, NOW)
+    engine.on_event("home server", {"title": "y", "push": False}, NOW)    # no host: the client's name, as before
+    assert {f["host"] for f in findings(engine)} == {"home server"}
+    assert all("Host as sent" not in c["evidence"] for c in engine.store.cases())
+
+
 def test_event_with_push_false_is_only_a_note(engine):
     eid = engine.on_event("hub-firewatcher", {"title": "earlyoom killed a test", "push": False,
                                                "source": "earlyoom"}, NOW)

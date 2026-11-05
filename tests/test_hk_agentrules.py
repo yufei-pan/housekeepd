@@ -10,7 +10,7 @@ import pytest
 from hkcore import agentrules, cli
 from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, TOOL_ASK, RulesError, ask_rules, deny_rules, first_message,
                                limit_message, restart_message, settings_for, system_prompt, tool_verdict_message)
-from hkcore.config import AgentConfig, Config, load_hosts
+from hkcore.config import AgentConfig, Config, load_config, load_hosts
 from hk_testlib import HK, HOSTS_TOML
 
 
@@ -83,18 +83,29 @@ def test_allow_is_the_specs_list():
 
 def test_deny_covers_off_limits_of_every_host(tmp_path):
     rules = deny_rules(load_hosts(HOSTS_TOML))
-    for rule in ("Bash(*/srv/pool**)", "Read(//srv/pool*/**)", "Bash(*/srv/parity*)", "Read(//srv/parity/**)"):
+    for rule in ("Bash(*/srv/pool**)", "Read(//srv/pool*)", "Read(//srv/pool*/**)", "Bash(*/srv/parity*)",
+                 "Read(//srv/parity)", "Read(//srv/parity/**)"):
         assert rule in rules
     assert len(rules) == len(set(rules))
 
 
+def test_an_off_limits_file_is_denied_to_the_read_tool_itself(tmp_path):
+    (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["/etc/site.key"]\n')
+    rules = deny_rules(load_hosts(tmp_path / "hosts.toml"))
+    assert "Read(//etc/site.key)" in rules    # `x/**` matches below x, not x
+    assert _asked(rules, "cat /etc/site.key")
+
+
 def test_deny_covers_housekeepds_own_files_in_both_forms():
     rules = deny_rules([])
-    for rule in ("Read(//etc/housekeepd/**)", "Bash(*/etc/housekeepd/*)", "Read(//run/housekeepd/**)",
-                 "Bash(*/run/housekeepd/*)"):
+    for rule in ("Read(//etc/housekeepd/**)", "Bash(*/etc/housekeepd*)", "Read(//run/housekeepd/**)",
+                 "Bash(*/run/housekeepd*)"):
         assert rule in rules
-    assert _asked(rules, "cat /etc/housekeepd/housekeepd.toml") and _asked(rules, "cat /run/housekeepd/cli.token")
-    assert not _asked(rules, "hk status") and not _asked(rules, "hk show 4 --detail")    # hk reads its token itself
+    for command in ("cat /etc/housekeepd/housekeepd.toml", "cat /run/housekeepd/cli.token", "ls /etc/housekeepd",
+                    "cd /run/housekeepd && cat cli.token"):
+        assert _asked(rules, command), command
+    # hk reads its token itself: its command text never holds the path
+    assert not _asked(rules, "hk status") and not _asked(rules, "hk show 4 --detail")
 
 
 def test_deny_follows_files_the_config_moved():
@@ -106,20 +117,28 @@ def test_deny_follows_files_the_config_moved():
     assert "Bash(*/opt/hk/hosts.toml*)" in deny_rules([], Config(hosts_file="/opt/hk/hosts.toml"))
 
 
-@pytest.mark.parametrize("command", ["cat /etc/shadow", "cat /etc/shadow-", "cat /etc/gshadow", "cat /etc/ssh/ssh_host_ed25519_key",
-                                     "cat /etc/ssl/private/site.pem", "cat /proc/1/environ", "tr x y </proc/1234/mem"])
-def test_deny_blocks_generic_secret_paths_in_the_bash_form(command):
-    assert _asked(deny_rules([]), command)
+def test_deny_follows_a_moved_housekeepd_toml(tmp_path):
+    f = tmp_path / "hk.toml"
+    f.write_text("")
+    rules = deny_rules([], load_config(f))
+    assert "Read(/%s)" % f in rules and _asked(rules, "cat %s" % f)
+    assert not any("hk.toml" in r for r in deny_rules([], load_config("/etc/housekeepd/housekeepd.toml")))
+    assert not any("hk.toml" in r for r in deny_rules([], load_config(None)))
 
 
-def test_deny_leaves_ordinary_system_reads_alone():
-    for command in ("cat /etc/hostname", "cat /etc/ssh/sshd_config", "cat /proc/meminfo", "cat /proc/1/status",
-                    "ls /etc/ssl/certs"):
-        assert not _asked(deny_rules([]), command), command
+@pytest.mark.parametrize("rule", ["Read(//etc/shadow*)", "Read(//etc/gshadow*)", "Read(//etc/ssh/*key*)",
+                                  "Read(//etc/ssl/private/**)", "Read(//proc/*/environ)", "Read(//proc/*/mem)"])
+def test_deny_blocks_generic_secret_paths_in_the_read_form_only(rule):
     rules = deny_rules([])
-    for rule in ("Read(//etc/shadow*)", "Read(//etc/gshadow*)", "Read(//etc/ssh/*key*)", "Read(//etc/ssl/private/**)",
-                 "Read(//proc/*/environ)", "Read(//proc/*/mem)"):
-        assert rule in rules
+    assert rule in rules
+    assert not [r for r in rules if r.startswith("Bash(") and any(w in r for w in ("shadow", "ssh", "ssl", "/proc/"))]
+
+
+def test_deny_leaves_text_that_names_a_secret_path_alone():
+    rules = deny_rules([])
+    for command in ('hk tell --security "/etc/shadow changed at 03:00"', "cat /etc/ssh/sshd_config | grep -i pubkey",
+                    "cat /etc/hostname", "cat /proc/meminfo", "cat /proc/1/status", "ls /etc/ssl/certs"):
+        assert not _asked(rules, command), command
 
 
 @pytest.mark.parametrize("entry", ["/", "//", "/*", "*"])
@@ -127,14 +146,15 @@ def test_an_off_limits_entry_with_nothing_in_it_makes_no_rule(tmp_path, entry):
     (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["%s", "/data/x"]\n' % entry)
     rules = deny_rules(load_hosts(tmp_path / "hosts.toml"))
     assert "Bash(**)" not in rules and not any(r in rules for r in ("Bash(*/*)", "Read(///**)", "Read(//*/**)"))
-    assert "Bash(*/data/x*)" in rules and "Read(//data/x/**)" in rules
+    assert "Bash(*/data/x*)" in rules and "Read(//data/x)" in rules and "Read(//data/x/**)" in rules
     assert not _asked(rules, "hk status") and not _asked(rules, "ls /home")
 
 
 def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp_path):
     (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["/data/x", "/data/y/"]\n[b]\noff_limits = ["/data/x/"]\n')
-    assert deny_rules(load_hosts(tmp_path / "hosts.toml"))[-4:] == [
-        "Bash(*/data/x*)", "Read(//data/x/**)", "Bash(*/data/y*)", "Read(//data/y/**)"]
+    assert deny_rules(load_hosts(tmp_path / "hosts.toml"))[-6:] == [
+        "Bash(*/data/x*)", "Read(//data/x)", "Read(//data/x/**)", "Bash(*/data/y*)", "Read(//data/y)",
+        "Read(//data/y/**)"]
 
 
 def test_settings_without_a_site_file_are_the_cores(tmp_path):

@@ -24,6 +24,13 @@ def test_default_hosts_file_is_beside_the_config():
     assert c.hosts_file == Path("/etc/housekeepd/hosts.toml")    # beside /etc/housekeepd/housekeepd.toml
 
 
+def test_config_keeps_the_path_it_was_loaded_from(tmp_path):
+    f = tmp_path / "hk.toml"
+    f.write_text("")
+    assert load_config(f).path == str(f) and load_config(None).path is None
+    assert load_config(f) == load_config(None)    # where it came from isn't a setting
+
+
 def test_find_host_strips_user_and_matches_alias():
     hosts = load_hosts(HOSTS_TOML)
     assert find_host(hosts, "ops@192.0.2.74").name == "vm1" and find_host(hosts, "OPS@GPU1").name == "gpu1"

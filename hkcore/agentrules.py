@@ -23,7 +23,8 @@ class RulesError(Exception):
 
 def ask_rules(commands):
     """A tap for every `hk` word that isn't a read, synonyms included, in the form that matches wrappers and a full
-    path too. `tool` asks by verb, so proposing a tool stays free."""
+    path too. `tool` is asked by verb, not as a word: only the verbs that change something are named, and proposing is in
+    neither list (a strict turn still asks for a tap, as for any command that isn't allowed)."""
     rules = ["Bash(*hk %s *)" % word for word, command in commands.items()
              if command not in READ_VERBS and command != "tool"]
     return rules + ["Bash(*hk tool %s *)" % verb for verb in TOOL_ASK]
@@ -46,26 +47,29 @@ def skipped_off_limits_lines(hosts):
 
 
 def deny_rules(hosts, config=None):
-    """What the agent may never read, in the Read form and the Bash form (`cat`, `ls` and `cd` need the second):
-    housekeepd's config and token (the folders they default to, and the files `config` names when it moves them),
-    the generic secret paths, and each host's off_limits, every glob once. An off_limits entry with nothing in it
-    but slashes and stars would deny every command, so it makes no rule (the prompt still lists it)."""
-    own = [("%s/" % d, "%s/**" % d) for d in OWN_DIRS]
-    if config is not None:
-        for path in (config.cli_token, config.hosts_file):
-            path = str(path)
-            if not any(path.startswith(d + "/") for d in OWN_DIRS):
-                own.append((path, path))
+    """What the agent may never read. housekeepd's config and token (the folders they default to, and the files
+    `config` names when it moves them) and each host's off_limits get the Bash form (`cat`, `ls` and `cd` need it;
+    no slash after a folder, so `ls /etc/housekeepd` matches) and the Read form, an off_limits entry as the path
+    itself and as everything under it. The generic secret paths get the Read form only: a Bash form would hard-deny
+    harmless text such as `hk tell --security "/etc/shadow changed"`, which has no tap. An off_limits entry with
+    nothing in it but slashes and stars would deny every command, so it makes no rule (the prompt still lists it).
+    Every glob appears once."""
     rules = {}
-    for bash, read in own:
-        rules["Read(/%s)" % read] = rules["Bash(*%s*)" % bash] = None
+    for d in OWN_DIRS:
+        rules["Read(/%s/**)" % d] = rules["Bash(*%s*)" % d] = None
+    if config is not None:
+        for path in (config.path, config.cli_token, config.hosts_file):
+            path = str(path) if path else ""
+            if path and not any(path.startswith(d + "/") for d in OWN_DIRS):
+                rules["Read(/%s)" % path] = rules["Bash(*%s*)" % path] = None
     for glob in SECRET_PATHS:
-        rules["Read(/%s)" % glob] = rules["Bash(*%s*)" % glob.rstrip("*")] = None
+        rules["Read(/%s)" % glob] = None
     for host in hosts:
         for glob in host.off_limits:
             glob = glob.rstrip("/")
             if _makes_rule(glob):
-                rules["Bash(*%s*)" % glob] = rules["Read(//%s/**)" % glob.lstrip("/")] = None
+                rules["Bash(*%s*)" % glob] = rules["Read(//%s)" % glob.lstrip("/")] = None
+                rules["Read(//%s/**)" % glob.lstrip("/")] = None
     return list(rules)
 
 

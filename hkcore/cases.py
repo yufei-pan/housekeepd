@@ -316,7 +316,7 @@ class CaseBook:
     def open_ask(self, text, now):
         """A new conversation's case; returns its id. Decided from the start, so tick never decides it. Its title is
         the first line, redacted before the cut so no part of a secret survives it. ValueError for no text."""
-        body = scrub.redact(str(text), self.config.secrets()).strip()
+        body = scrub.redact(clean_text(str(text)), self.config.secrets()).strip()    # a lone surrogate can't be stored
         if not body:
             raise ValueError("an ask needs text")
         with self._lock:

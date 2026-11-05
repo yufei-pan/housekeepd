@@ -291,6 +291,7 @@ class Config:
     agent: AgentConfig = field(default_factory=AgentConfig)
     agent_tools: object = None    # paths.agent_tools; read agent_tools_dir, which has the default
     proposals: object = None    # paths.proposals; read proposals_dir, which has the default
+    path: object = field(default=None, compare=False)    # the file load_config read it from, when it was given one
 
     # These three derive from `db`, so a non-standard install stays out of the real state folder.
     @property
@@ -355,7 +356,7 @@ def load_config(path=None):
             raise ValueError("expected a path string, got %r" % (v,))
         return Path(v)
 
-    c = Config(timezone=_system_timezone())
+    c = Config(timezone=_system_timezone(), path=os.path.abspath(path) if path is not None else None)
     for key in ("user_login", "page_url", "zellij_url", "ntfy_url"):
         get(key, text, lambda v, key=key: setattr(c, key, v))
     # the gufo_* aliases are read first, so a non-empty triage_* key set too wins (an empty one never hides a
