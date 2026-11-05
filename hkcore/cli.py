@@ -1399,11 +1399,13 @@ def cmd_tool(client, argv):
         say(TOOL_USAGE + "\n\nA tool that's off stops running and has no card, and its findings close; a repo tool's "
             "folder stays.\nThe verdict's next line and every digest say it's off. Enable brings it back, due at once, "
             "and works\nfor a name no longer installed. Exit: 0 done or nothing to do, 2 no such tool, 3 housekeepd not "
-            "answering.\n")
+            "answering.\nThe verb and the name may come in either order; off again with new words replaces the reason.\n")
         return 0
+    if len(positional) > 1 and positional[0].lower() not in TOOL_VERBS and positional[1].lower() in TOOL_VERBS:
+        positional[:2] = [positional[1], positional[0]]    # `hk tool app off`: the verb and the name, either order
     word = positional[0].lower() if positional else ""
     if word not in TOOL_VERBS:
-        raise UsageError("the verb comes first: hk tool <verb> <name>", TOOL_USAGE)
+        raise UsageError("hk tool <verb> <name>: the verb is one of %s" % ", ".join(TOOL_VERBS), TOOL_USAGE)
     if len(positional) < 2:
         raise UsageError("a tool's name is needed", TOOL_USAGE)
     name, words = positional[1], positional[2:]
@@ -1596,6 +1598,8 @@ def agent_refusal(argv, env):
         words = [w.lower() for w in rest[1:] if not w.startswith("-")][:2]    # the verb and the id, in either order
         if set(words) & {"approve", "reject"}:
             return "an agent approves no tool, its own or another's: that is the user's"
+        if len(words) > 1 and words[0] not in TOOL_VERBS and words[0] != "propose" and words[1] in TOOL_VERBS:
+            return "the verb comes first for an agent: hk tool <verb> <name>"    # its permission rules match so
         if argv[1] != argv[1].lower():
             return "write the verb in lower case: hk tool %s" % argv[1].lower()
     return None

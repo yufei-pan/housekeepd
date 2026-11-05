@@ -1170,7 +1170,8 @@ def _as_agent(srv, extra=None):
                                   ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
                                   ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
                                   ["tool", "7", "--json", "REJECT"], ["tool", "7", "--", "approve"],
-                                  ["tool", "DISABLE", "y"], ["tool", "Off", "y"], ["tool", "ON", "y"],
+                                  ["tool", "DISABLE", "y"], ["tool", "Off", "y"], ["tool", "ON", "y"], ["tool", "y", "off"],
+                                  ["tool", "y", "ENABLE"], ["tool", "y", "approve"], ["tool", "7", "Approve"],
                                   ["tool", "--json", "off", "y"], ["TOOL", "off", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
                                   ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
                                   ["--token-file=/x", "status"]])
@@ -1877,12 +1878,19 @@ def test_tool_disable_and_enable(cli_agent):
     code, out, _ = run_hk(["tool", "disable", "app", "the", "--vendor's", "feed"], cli_agent)
     assert (code, out) == (0, "app is off\n")
     assert cli_agent.store.tool_state("app")["why"] == "the --vendor's feed"
-    code, out, _ = run_hk(["tool", "OFF", "app", "other"], cli_agent)
-    assert (code, out) == (0, "app was already off\n")
+    code, out, _ = run_hk(["tool", "OFF", "app", "the", "--vendor's", "feed"], cli_agent)
+    assert (code, out) == (0, "app was already off\n")    # the same reason: nothing changed
     code, _, err = run_hk(["run", "app"], cli_agent)
     assert code == 2 and "app is off: the --vendor's feed" in err
     code, _, err = run_hk(["read", "app"], cli_agent)
     assert code == 2 and "app is off: the --vendor's feed" in err
+    at = cli_agent.store.tool_state("app")["at"]
+    code, out, _ = run_hk(["tool", "off", "app", "a", "better", "reason"], cli_agent)    # a new reason replaces the old
+    assert (code, out) == (0, "app is off\n")
+    assert cli_agent.store.tool_state("app")["why"] == "a better reason" and cli_agent.store.tool_state("app")["at"] == at
+    code, _, err = run_hk(["run", "app"], cli_agent)
+    assert code == 2 and "app is off: a better reason" in err
+    assert run_hk(["tool", "off", "app"], cli_agent)[1] == "app was already off\n"    # no words keep it
     code, out, _ = run_hk(["tool", "enable", "app"], cli_agent)
     assert (code, out) == (0, "app is on\n")
     code, out, _ = run_hk(["tool", "on", "app"], cli_agent)
@@ -1892,9 +1900,19 @@ def test_tool_disable_and_enable(cli_agent):
     assert cli_agent.store.tool_state("app")["why"] == "turned off"
 
 
+def test_tool_takes_the_verb_and_the_name_in_either_order(cli_agent):
+    _install(cli_agent, "app")
+    assert run_hk(["tool", "app", "off", "no", "feed"], cli_agent)[:2] == (0, "app is off\n")
+    assert cli_agent.store.tool_state("app")["why"] == "no feed"
+    assert run_hk(["tool", "app", "ON"], cli_agent)[:2] == (0, "app is on\n")
+    assert run_hk(["tool", "app", "disable", "--json"], cli_agent)[0] == 0
+    assert run_hk(["tool", "on", "off"], cli_agent)[:2] == (0, "off was not off\n")    # the verb first wins
+    assert cli_agent.store.tool_state("app") is not None
+
+
 def test_tool_needs_a_verb_and_a_name(cli_agent):
     _install(cli_agent, "app")
-    for argv in (["tool"], ["tool", "disable"], ["tool", "enable"], ["tool", "app", "disable"], ["tool", "enable", "app", "x"]):
+    for argv in (["tool"], ["tool", "disable"], ["tool", "enable"], ["tool", "enable", "app", "x"], ["tool", "app", "flip"]):
         code, _, err = run_hk(argv, cli_agent)
         assert code == 2 and "hk tool" in err, argv
     assert cli_agent.store.tool_states() == []

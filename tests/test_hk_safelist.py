@@ -1629,3 +1629,52 @@ def test_entry_whose_fix_tool_is_off_pushes_and_pauses(engine):
     [(_, push)] = fail_pushes(engine)
     assert push[1].startswith("vps: auto-fix can't run: Restart app.service (the tool unit-restart is off: ")
     assert push[1].endswith("). Auto-fix paused.")
+
+
+# -- a tool turned off: no dead button, no false cure, no lost security item --------------------------------------
+
+def test_a_card_button_for_an_off_tool_is_not_offered_and_the_models_fix_is(engine):
+    make_tool(engine.config.tools_dirs[0], "my-restart",
+              'title = "M"\nchanges = true\nhost = "any"\nlabel = "My restart"\n', "#!/bin/sh\necho hi\n")
+    assert engine.reload_tools()["ok"] is True
+    engine.set_tool_off("unit-restart", "x", "cli", engine.clock.t, replaced_by="my-restart")
+    cid, code = new_case(engine, fix={"tool": "my-restart", "host": "vps", "args": {}})
+    assert engine.store.fix_code(code)["tool"] == "my-restart"    # not shadowed by the card's dead button
+    assert [f["actions"] for f in engine.status(engine.clock.t)["findings"]] == [[]]
+    ticks(engine, WAIT_S)
+    pushes = [engine.notifier.extras[i].get("actions") for i, c in enumerate(engine.notifier.calls) if c[0] == "fail"]
+    assert pushes and all("Restart app.service" not in json.dumps(a) for a in pushes)
+    tap(engine, code)
+
+
+def test_the_safe_lists_cant_run_push_has_no_button_of_the_off_tool(engine):
+    add_entry(engine)
+    engine.set_tool_off("unit-restart", "bad", "cli", engine.clock.t)
+    sight(engine, WARN)
+    ticks(engine, WAIT_S)
+    pushes = [(c, engine.notifier.extras[i].get("actions")) for i, c in enumerate(engine.notifier.calls)]
+    assert any("auto-fix can't run" in c[1] for c, _ in pushes)    # it still pushes and pauses
+    assert all("Restart app.service" not in json.dumps(a) for _, a in pushes)
+
+
+def test_turning_a_tool_off_never_reads_as_the_problem_fixed(engine):
+    cid, _ = new_case(engine)
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    case = engine.store.case(cid)
+    assert case["closed"] is not None and case["close_reason"] == "its tool is off: noisy"
+    lines = [l["text"] for l in engine.store.lines(cid, 0)]
+    assert "the finding cleared" not in lines and "closed" in [l["kind"] for l in engine.store.lines(cid, 0)]
+    from hkcore import notify
+    _, body = notify.digest_text(engine.status(engine.clock.t), {}, 0, "https://page/",
+                                 cleared=engine.store.closed_findings(0))
+    assert "Cleared since" not in body and "app.service failed" not in body.replace("Off: host", "")
+    assert "Off: host: noisy" in body
+
+
+def test_an_auto_fix_being_checked_does_not_count_as_worked_when_its_card_goes_off(engine):
+    eid = add_entry(engine)
+    sight(engine, WARN)
+    assert wait_for(lambda: runs(engine) and runs(engine)[0]["result"] == "checking")
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    assert runs(engine)[0]["result"] == "unchecked" and engine.store.entry(eid)["state"] == "active"
+    assert engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"] == []

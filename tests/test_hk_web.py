@@ -235,8 +235,11 @@ def test_tool_verbs_are_tolerant(real_srv, off, on):
     assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % off, {}, auth)) == (
         200, {"ok": True, "changed": True})
     assert real_srv.store.tool_state("app")["who"] == "cli"
-    assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % off, {"why": "again"}, auth)) == (
+    assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % off, {}, auth)) == (
         200, {"ok": True, "changed": False})
+    assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % off, {"why": "again"}, auth)) == (
+        200, {"ok": True, "changed": True})    # a new reason replaces the old
+    assert real_srv.store.tool_state("app")["why"] == "again"
     assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % on, {}, auth)) == (
         200, {"ok": True, "changed": True})
 

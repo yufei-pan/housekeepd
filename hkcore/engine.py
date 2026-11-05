@@ -302,14 +302,20 @@ class Engine:
 
     def set_tool_off(self, name, why, who, now, replaced_by="") -> bool:
         """Turns an installed tool off: True when that changed anything. LookupError for one that isn't installed. A
-        tool already off keeps its reason and its date, unless a replacement now takes over from it."""
+        tool already off keeps its date; a new reason replaces the old, and a replacement takes over from it."""
         with self._lock:
             tool = self._tool_named(name)
             if tool is None:
                 raise LookupError("unknown tool %r" % name)
-            if not replaced_by and self.store.tool_state(tool.name) is not None:
-                return False
-            self.store.set_tool_off(tool.name, one_line(why or "")[:OFF_WHY_MAX] or OFF_NO_WHY, replaced_by, who, now)
+            reason = one_line(why or "")[:OFF_WHY_MAX]
+            state = self.store.tool_state(tool.name)
+            if not replaced_by and state is not None:
+                if not reason or reason == state["why"]:
+                    return False
+                self.store.set_tool_why(tool.name, reason)    # the same state, said better
+                self._apply_tool_states()
+                return True
+            self.store.set_tool_off(tool.name, reason or OFF_NO_WHY, replaced_by, who, now)
             self._apply_tool_states()
             self._close_departed()
             return True
@@ -360,7 +366,10 @@ class Engine:
                 keep = bool(tool.error) or (self._schedulable(tool) and
                                             row["host"] in {h.name for h in self._hosts_of(tool)})
             if not keep:
-                self._close(row, now, resolve=False)
+                off = tool.off if tool is not None and row["tool"] != HOSTS_TOOL else ""
+                if off and row["kind"] == "security":    # it has not been new once since: its next sighting is
+                    self.store.delete_item(row["tool"], row["host"], row["ident"], state="seen")
+                self._close(row, now, resolve=False, off=off)
 
     def _card_title(self, tool_name, host):
         tool = self.tools.get(tool_name)
@@ -1065,20 +1074,22 @@ class Engine:
             if key in self._running:
                 self._rerun.add(key)
 
-    def _close(self, row, now, resolve=True):
+    def _close(self, row, now, resolve=True, off=""):
         """Closes the finding and its case (every close goes through here), after its "Resolved" push when
         it was pushed and `resolve` (a finding that departed or expired closes silently). A push that cannot be
-        queued leaves it open, so the next run tries again. True when it closed."""
+        queued leaves it open, so the next run tries again. `off` (the reason) says the finding's tool was turned off:
+        nothing got better, and the case, the digest and an auto-fix being checked do not call it fixed. True when it
+        closed."""
         if resolve and row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"],
                                                            row["first_seen"]):
             return False
         self.store.close_finding(row["id"], now)
         try:
-            self.safe.finding_closed(row, now)    # an auto-fix being checked for it worked: before its case closes
+            self.safe.finding_closed(row, now, off=bool(off))    # an auto-fix being checked for it worked: before its case closes
         except Exception as e:
             self._log("the safe list on closing finding %d" % row["id"], e)
         try:
-            self.cases.finding_closed(row["id"], now, gone=resolve)    # a cleared security item still pushes
+            self.cases.finding_closed(row["id"], now, gone=resolve, off=off)    # a cleared security item still pushes
         except Exception as e:    # the finding is closed whatever becomes of its case
             self._log("closing the case of finding %d" % row["id"], e)
         return True
@@ -1259,14 +1270,18 @@ class Engine:
                 "updated": row.get("updated"), "grey": grey,
                 "color": _color(worst.get((tool.name, host.name), 0), grey)}
 
-    @staticmethod
-    def _actions(row, latest, cache):
-        """The fix buttons of the latest ok output whose `for` names this finding."""
+    def _actions(self, row, latest, cache):
+        """The fix buttons of the latest ok output whose `for` names this finding, less those of a tool that is off: a
+        tap on one could only fail, and it would shadow the fix that works (the model's, after a swap)."""
         k = (row["tool"], row["host"])
         if k not in cache:
             output = (latest.get(k) or {}).get("output")
             cache[k] = parse(output).actions if output else []
-        return buttons_for(cache[k], row["host"], row["ident"])
+        return [b for b in buttons_for(cache[k], row["host"], row["ident"]) if not self._off(b["tool"])]
+
+    def _off(self, tool_name):
+        tool = self.tools.get(tool_name)
+        return tool is not None and bool(tool.off)
 
     # -- delegates -----------------------------------------------------------------------------------
 

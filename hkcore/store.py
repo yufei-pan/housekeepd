@@ -728,6 +728,9 @@ class Store:
         self._write("INSERT OR REPLACE INTO tool_states (name, off, why, replaced_by, who, at) VALUES (?, 1, ?, ?, ?, ?)",
                     (name, why, replaced_by, who, at))
 
+    def set_tool_why(self, name, why) -> None:
+        self._write("UPDATE tool_states SET why=? WHERE name=?", (why, name))
+
     def tool_state(self, name):
         rows = self._dicts("SELECT * FROM tool_states WHERE name=?", (name,))
         return rows[0] if rows else None

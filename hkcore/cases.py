@@ -983,15 +983,16 @@ class CaseBook:
         case = self.store.case(f["case_id"])
         return (case if case is not None and case["closed"] is None else None), f
 
-    def finding_closed(self, finding_id, now, gone=False):
+    def finding_closed(self, finding_id, now, gone=False, off=""):
         """The finding cleared (or expired, or left): its open case closes. One still undecided closes as `none`:
         no push and no Resolved. An undecided security case whose finding cleared (`gone`: not one
         that departed or expired) pushes now instead, once, saying it is gone again; when its push cannot be
-        queued it stays open and the next tick pushes it."""
+        queued it stays open and the next tick pushes it. `off` (the reason): its tool was turned off, which cures
+        nothing: its case closes with those words, never as resolved."""
         with self._locked():
             for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
                 if other["source"] == "safe" and other["finding_id"] == finding_id and other["decided"] is not None:
-                    self._close(self.store.case(other["id"]), "resolved", now)    # a failure still unpushed stays:
+                    self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)  # a failure still unpushed stays:
                     # the auto-fix failed whatever became of the finding, so it pushes (and settles, see _settle)
             case, _ = self._case_of_finding(finding_id)
             if case is None:
@@ -1006,9 +1007,11 @@ class CaseBook:
                 self.store.update_case(case["id"], decided="none", decided_at=now)
                 reason = "cleared before the push"
             else:
-                if case["source"] == "finding":
+                if case["source"] == "finding" and not off:
                     self.store.add_line(case["id"], now, "resolved", "the finding cleared")
                 reason = "the note expired" if case["source"] == "event" else "resolved"
+            if off:
+                reason = "its tool is off: %s" % off    # nothing got better; a closed line says why
             self._close(self.store.case(case["id"]), reason, now)
 
     def finding_changed(self, finding_id, level, now):

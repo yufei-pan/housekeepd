@@ -2680,11 +2680,14 @@ def test_nothing_off_is_an_empty_line(engine):
     assert status["tools_off"] == [] and status["tools_off_line"] == ""
 
 
-def test_disable_of_a_tool_already_off_keeps_its_reason_and_when(engine):
+def test_disable_of_a_tool_already_off_takes_the_new_reason_and_keeps_when_and_who(engine):
     assert engine.set_tool_off("updates", "the reason", "cli", NOW) is True
-    assert engine.set_tool_off("Updates", "another", "page", NOW + 60) is False
+    assert engine.set_tool_off("Updates", "the reason", "page", NOW + 60) is False    # nothing to say better
+    assert engine.set_tool_off("Updates", "", "page", NOW + 60) is False    # no words keep the reason
+    assert engine.set_tool_off("Updates", "another", "page", NOW + 60) is True
     row = engine.store.tool_state("updates")
-    assert (row["why"], row["at"], row["who"]) == ("the reason", NOW, "cli")
+    assert (row["why"], row["at"], row["who"]) == ("another", NOW, "cli")
+    assert engine.tools["updates"].off == "another"    # what a run says is the new reason
 
 
 def test_a_swap_takes_over_a_tool_already_off(engine):    # what `--replaces` does in the next step
@@ -2747,3 +2750,30 @@ def test_enable_clears_the_row_of_a_tool_that_is_no_longer_installed(engine):
     with pytest.raises(LookupError):
         engine.set_tool_off("mine", "x", "cli", engine.clock.t)
     assert engine.store.tool_states() == []
+
+
+def test_a_security_item_new_before_the_tool_went_off_is_new_again_after_it_comes_back(tmp_path):
+    e = make_engine(tmp_path)
+    try:
+        info = "status security known=hide"
+        base = "warn [setuid:/usr/bin/su] setuid /usr/bin/su"
+        new = "warn [setuid:/tmp/evil] setuid /tmp/evil"
+        feed_kind(e, "security", "vps", info, [base])
+        for _ in range(2):
+            feed_kind(e, "security", "vps", info, [base, new])
+        e.clock.t += WAIT_S + 1
+        e.cases.tick(e.clock.t)
+        first = [c for c in e.notifier.calls if c[0] == "security"]
+        assert len(first) == 1
+        e.set_tool_off("security", "noisy", "cli", e.clock.t)
+        assert e.store.item("security", "vps", "setuid:/tmp/evil") is None    # it has not been seen since
+        e.set_tool_on("security", e.clock.t)
+        for _ in range(3):
+            feed_kind(e, "security", "vps", info, [base, new])
+        assert "setuid:/tmp/evil" in open_idents(e)
+        e.clock.t += WAIT_S + 1
+        e.cases.tick(e.clock.t)
+        assert len([c for c in e.notifier.calls if c[0] == "security"]) == 2    # the second push
+    finally:
+        e.close()
+        e.store.close()

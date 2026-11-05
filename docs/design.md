@@ -120,11 +120,15 @@ old dict and says why in the answer; the change is live from the next start. Rea
 agent one; the folder stays, and `make install` leaves the row alone. `Engine._apply_tool_states()` sets each `Tool.off`
 from the rows at every load, to `replaced by Y` or the why. A tool that's off isn't scheduled, has no card, isn't on
 triage's belt or among its fixes, and `broken_tools` skips it; a run that ends after it went off opens nothing;
-`_close_departed` closes its findings silently, before the rule that lets a broken tool keep them; `run_now` raises
+`_close_departed` closes its findings silently, before the rule that lets a broken tool keep them. Nothing got better,
+so their cases close as "its tool is off: <why>" (never "resolved" or "the finding cleared"), the digest leaves them out
+of "Cleared", an auto-fix being checked for one ends "unchecked" instead of worked, and an open security item is new
+again when the tool comes back (its `seen` mark goes). A card's fix button for an off tool is dropped everywhere
+(`Engine._actions`, the safe list's alert), so it can't shadow the model's fix; `run_now` raises
 `ToolOff`, a `LookupError` that `/api/run` answers with 409, so a tapped fix fails with those words; a safe-list entry
 naming it hits "can't run", which pushes and pauses. `hk tool disable <name> [reason...]` or `POST
-/api/tools/<name>/disable` turns it off (`off` too, any case), with one reason kept: disabling it again changes nothing,
-unless a replacement takes over. `enable` or `on` deletes the row, installed or not, and makes the tool due at once.
+/api/tools/<name>/disable` turns it off (`off` too, any case; the verb and the name come in either order), with one reason kept: disabling it
+again with new words replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on` deletes the row, installed or not, and makes the tool due at once.
 
 **It is never quiet.** `status` builds `tools_off` (name, why, since) and `tools_off_line`, `Off: a (replaced by b), c
 (why)`, from the rows and never from a tool, so turning off the `housekeepd` card can't hide it. `hk` shows that line

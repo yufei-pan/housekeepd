@@ -430,14 +430,20 @@ class SafeList:
             self._note(run["case_id"], now, "auto-fix ran: %s%s; the finding decides" % (
                 entry["label"], " (not confirmed: %s)" % reason if state == "not confirmed" else ""), output)
 
-    def finding_closed(self, row, now):
-        """The finding closed: a run being checked for it worked (its digest line). Called under the engine's
-        lock, before its case closes."""
+    def finding_closed(self, row, now, off=False):
+        """The finding closed: a run being checked for it worked (its digest line), unless `off`: its card was turned
+        off, so nothing says the fix worked and the run ends unchecked. Called under the engine's lock, before its
+        case closes."""
         with self._lock():
             for run in self.store.safe_runs(host=row["host"], key=row["ident"], open_only=True):
                 if run["finding_id"] == row["id"] and run["result"] == "checking":
-                    self._worked(run, now)
-                    self._note(run["case_id"], now, "auto-fix worked: the finding cleared")
+                    if off:
+                        self.store.update_safe_run(run["id"], result="unchecked", judged=now,
+                                                   reason="its card was turned off")
+                        self._note(run["case_id"], now, "auto-fix not checked: its card was turned off")
+                    else:
+                        self._worked(run, now)
+                        self._note(run["case_id"], now, "auto-fix worked: the finding cleared")
 
     def _worked(self, run, now):
         """The run worked. Its host and key stay held until the verdict time plus the largest check window among
@@ -501,6 +507,7 @@ class SafeList:
         """One push and one case for the entry's failure (CaseBook.autofix_alert), the run's result, and the pause.
         `run` is the run row it judges; without one (came back, could not run) a row is added, started now."""
         text = why + PAUSED
+        actions = [a for a in actions if not getattr(self.tools.get(a["tool"]), "off", "")]    # a dead button is none
         for held in self.store.safe_runs(host=entry["host"], key=entry["key"]):    # the alert is the verdict now: a
             if held["result"] == "worked" and (held["deadline"] or 0) > now:       # worked run's grace ends, so the
                 self.store.update_safe_run(held["id"], deadline=now)               # marked case pushes at once
