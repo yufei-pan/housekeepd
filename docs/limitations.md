@@ -113,3 +113,29 @@ don't raise these again.
 - Why: housekeepd cannot stop a person resuming a session by hand.
 - Revisit when: this is seen to lose an exchange.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)".
+
+### A reply can be lost if a restart lands the moment a turn starts or ends around it
+- Kind: known limitation.
+- What the operator sees: their reply is on the case, and Claude never acts on it. Saying it again works. Otherwise a
+  restart sends unconfirmed words again, so a reply can also reach Claude twice.
+- Why: Claude Code never says which words it took, so housekeepd can't always tell in that moment. In randomized
+  restart tests, none of 3153 words were lost.
+- Revisit when: this happens in practice, or Claude Code confirms the messages it took.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### A lost answer to Send, then Send again, sends the words twice
+- Kind: known limitation.
+- What the operator sees: on a bad network, the page doesn't hear the answer to a Send, and a second tap sends the same
+  words again. From the home box that makes two cases. A double tap alone doesn't do this.
+- Why: stopping it needs an id with each message and a memory of recent ones, for a rare case that's easy to see and close.
+- Revisit when: it gets annoying in practice.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### A triage tool's folded output keeps its colours and status rows
+- Kind: known limitation.
+- What the operator sees: inside a case's fold of a triage tool's output, a planted line could draw a coloured span or a
+  status row, such as a green row inside a failing case. It can never draw a button. Claude's conversation lines, and a
+  capture's excerpt, are plain text.
+- Why: those colours, charts and images are what makes tool output readable, and nothing there can be tapped.
+- Revisit when: a planted row misleads someone.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
