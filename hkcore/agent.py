@@ -198,7 +198,8 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
 class _Process:
     """One spawn of the CLI. `outbox` holds (text, typed) until written; `sent` is every message it was given, so a
     --resume that turns out to have no session can pass them on; `unseen` is the words (text, typed) written to it
-    since its last `init` or `result`, which a stop that kills it may have cost them: they are held again."""
+    that the CLI may not have taken in, which a stop that kills it may have cost them: they are held again. The oldest
+    leaves at each `init`, all of them at a `result`."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -319,7 +320,8 @@ class AgentRunner:
 
     def _after_restart(self, case, why, now):
         """One case the last stop left with no process. Words it holds are never lost: they stay held when it goes
-        idle, and go along when it carries on, in the mode they were typed in."""
+        idle, and go along when it carries on, in typed mode only if they were typed to a process that was not strict:
+        a reply to a strict process stays strict."""
         cid, held = case["id"], _held_of(case)
         if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
             # the turn was over, by a user's Stop or a good result, which the exit never got to write: nothing to
@@ -511,6 +513,8 @@ class AgentRunner:
                 proc.outbox.append((text, typed))
                 send = proc
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
+                if proc is not None and proc.mode == STRICT_MODE and case["agent_state"] != "closing":
+                    typed = False    # a reply to a live strict process stays strict, the prompt gone or not
                 held = _with_held(_held_of(case), text, typed, now)
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
@@ -1115,13 +1119,13 @@ class AgentRunner:
             popen.stderr.close()
 
     def _hold_words(self, proc, began):
-        """The daemon's stop took this process. What it was given since its last `init` or `result`, which it may not
-        have taken, and whatever never reached it, go to `agent_held` with their typed flag, before anything held
-        already: the next start sends them again, and a repeat is better than a loss. A process that began leaves its
-        row as it is, for the next start to continue. One that never did (`began` False) is no turn to continue: it
-        leaves the table and its row goes back to `queued`, a new session that never began unkept, so the words start
-        as themselves. A user's Stop in the same moment has dropped them. A store that fails costs the words, never the
-        caller: this runs where a closed store is possible."""
+        """The daemon's stop took this process. What it was given that it may not have taken (`unseen`: the oldest
+        leaves at each `init`, all at a `result`), and whatever never reached it, go to `agent_held` with their typed
+        flag, before anything held already: the next start sends them again, and a repeat is better than a loss. A
+        process that began leaves its row as it is, for the next start to continue. One that never did (`began` False)
+        is no turn to continue: it leaves the table and its row goes back to `queued`, a new session that never began
+        unkept, so the words start as themselves. A user's Stop in the same moment has dropped them. A store that fails
+        costs the words, never the caller: this runs where a closed store is possible."""
         try:
             with self._lock:
                 if not began:
@@ -1131,7 +1135,8 @@ class AgentRunner:
                 if proc.dropped or (began and not (proc.unseen or proc.outbox)):
                     return
                 held = _held_of(self._case(proc.case_id))
-                words = [*proc.unseen, *proc.outbox, *([(held["text"], held["typed"])] if held else [])]
+                outbox = [(w, typed and (not began or proc.mode != STRICT_MODE)) for w, typed in proc.outbox]
+                words = [*proc.unseen, *outbox, *([(held["text"], held["typed"])] if held else [])]
                 fields = {"agent_held": json.dumps({"text": _joined(*(w for w, _ in words)),
                                                     "typed": any(typed for _, typed in words),
                                                     "at": held["at"] if held else proc.started})}

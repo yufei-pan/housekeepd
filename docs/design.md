@@ -92,8 +92,11 @@ on the page and in the terminal; pushes and the digest get the bare text.
 
 Tools Claude Code wrote and the user approved live in `paths.agent_tools` (by default `agent-tools` beside the
 database). That folder is not in `paths.tools`, so nothing merges: `toolspec.load_agent_tools()` loads each subfolder as
-a whole tool with `layer = "agent"`, and `_lib` stays shared from `paths.tools`. Dot folders are skipped. A folder with
-a repo tool's name is skipped with a log line, and the repo tool wins.
+a whole tool with `layer = "agent"`, and `_lib` stays shared from `paths.tools`. Dot and `_` folders are skipped. A
+folder with a repo tool's name is skipped with a log line, and the repo tool wins. An approved tool is loaded from its
+row as well as from the folder listing, so one whose folder was deleted by hand, or whose whole `agent-tools` folder is
+gone, is a broken tool, never a quiet departure; deleting its row (`hk tool rm`) is what removes it. A folder that
+can't be listed is logged, and the start goes on with its approved tools broken.
 
 **The digest.** `toolspec.folder_digest()` is `sha256:<hex>` over every entry below the folder, sorted by relative path,
 dot names and `__pycache__` included: a file by its path, `mode & 0o777` and bytes, a symlink by its path and target,
@@ -101,10 +104,10 @@ a subfolder by its path. `tool_files` drops `tool.toml`, so it is not used here.
 approved tool's digest, who approved it, when, its case and its proposal.
 
 **The tamper check.** At each load and before each run (`Engine._verify_agent_tool`, first in `_run`) an agent tool is
-hashed against its row. No row, a different digest or a folder that can't be read makes it a broken tool, "changed
-since you approved it", which the housekeepd card shows through `broken_tools`. It isn't scheduled and `hk run` is
-refused. A broken tool keeps its findings, as any broken tool does. Only the folder matching its row again brings it
-back, at the next load.
+hashed against its row. No row, a different digest, a folder that is gone or one that can't be read makes it a broken
+tool, "changed since you approved it", which the housekeepd card shows through `broken_tools`. It isn't scheduled and
+`hk run` is refused. A broken tool keeps its findings, as any broken tool does. Only the folder matching its row again
+brings it back, at the next load.
 
 **Reload.** `Engine.reload_tools()` loads outside the engine lock, then updates the one dict the engine, the CaseBook and
 the safe list share, in place under the lock: update first, delete what left after, never `clear()`, or `_auto_work`
@@ -269,16 +272,18 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
   didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
-  process's outbox holds, and what it was given since its last `init` or `result` (`proc.unseen`, each with whether it
-  was typed), because the CLI has no ack and the stop may have killed it before it took them. The next start sends them
-  again: a repeat is better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
+  process's outbox holds, and what it was given that it may not have taken (`proc.unseen`: the oldest leaves at each
+  `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is), because the
+  CLI has no ack and the stop may have killed it before it took them. The next start sends them again: a repeat is
+  better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
   unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its
   line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
   with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
   memory could have answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or
   `closing` case then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict
-  `--resume` goes through the slots with `restart_message(held)`, in typed mode when the words it carries were typed. If
-  it is 1, the case goes `idle`/`failed` with a line and a push, and any held words stay for the next message. A
+  `--resume` goes through the slots with `restart_message(held)`, in typed mode only when the words it carries were
+  typed to a process that was not strict. If it is 1, the case goes `idle`/`failed` with a line and a push, and any
+  held words stay for the next message. A
   `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop that the exit
   never got to write (`stop_turn` writes that word early for this), or a good `result` (`tick` writes `ok` when it
   closes stdin). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words came

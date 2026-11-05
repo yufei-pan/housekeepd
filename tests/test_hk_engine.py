@@ -2496,6 +2496,32 @@ def test_a_broken_agent_tool_keeps_its_findings(engine):
     assert [f["tool"] for f in engine.status(engine.clock.t)["findings"]] == ["mine"]
 
 
+def test_a_hand_deleted_approved_tool_stays_broken_across_reloads_and_keeps_its_findings(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    for _ in range(DEBOUNCE_RUNS):
+        feed(engine, "mine", "hub", ["warn [disk] disk at 91%"])
+    shutil.rmtree(folder)
+    for _ in range(2):    # an unrelated reload must not wipe the flag
+        assert engine.reload_tools()["ok"] is True
+        assert engine.tools["mine"].error == TAMPERED
+        assert {"name": "mine", "error": TAMPERED} in engine.self_stats(engine.clock.t)["broken_tools"]
+        assert [f["tool"] for f in engine.status(engine.clock.t)["findings"]] == ["mine"]
+        assert "mine" not in {t.name for t, _ in engine.instances()}
+    engine.store.delete_agent_tool("mine")    # the way out: remove it for good
+    engine.reload_tools()
+    assert "mine" not in engine.tools and engine.status(engine.clock.t)["findings"] == []
+
+
+def test_the_whole_agent_tools_folder_gone_shows_every_approved_tool_broken(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    shutil.rmtree(folder.parent)
+    assert engine.reload_tools()["ok"] is True
+    assert engine.tools["mine"].error == TAMPERED
+    assert {"name": "mine", "error": TAMPERED} in engine.self_stats(engine.clock.t)["broken_tools"]
+
+
 def test_a_repo_tools_run_is_not_hashed(engine):
     (engine.config.tools_dirs[0] / "power" / "run").write_text(RUN + "echo edited\n")
     assert engine.tools["power"].layer == "repo"
@@ -2523,6 +2549,7 @@ def test_a_tool_removed_and_approved_again_is_due_at_once(engine):
         future.result(10)
     assert engine.next_due[("mine", "hub")] > engine.clock.t
     shutil.rmtree(folder)
+    engine.store.delete_agent_tool("mine")    # a removal, as `hk tool rm` makes it: the row goes with the folder
     engine.reload_tools()
     assert ("mine", "hub") not in engine.next_due
 

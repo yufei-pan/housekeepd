@@ -1812,6 +1812,18 @@ def test_a_tool_that_starts_running_is_named_once(no_sleep, capsys):
     assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: df -h\n"
 
 
+def test_a_tool_whose_start_time_moves_is_still_named_once(no_sleep, capsys):
+    def running(started):
+        answer = poll("running")
+        answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: sleep 60", "started": started}}
+        return answer
+    quiet = poll("running")    # a poll that finds no tool running: the next one is named again
+    client = ScriptedClient(running(5), running(7.5), running(9), quiet, running(20), poll("idle", "ok"),
+                            poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0    # task_started moves `started` once the tool runs long
+    assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: sleep 60\n"
+
+
 def test_a_running_line_defuses_escapes_and_has_a_json_form(no_sleep, capsys):
     answer = poll("running")
     answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: echo \x1b[31m red", "started": 1}}
@@ -1915,3 +1927,28 @@ def test_tool_list_shows_off_and_layer(srv):
     assert re.fullmatch(r"mine \(agent\) +reads +hub +T", lines[1])
     assert re.fullmatch(r"gone +off: replaced by mine", lines[2])
     assert re.fullmatch(r"both +off: x", lines[3])
+
+
+@pytest.mark.parametrize("argv, rest, sock", [
+    (["ask", "what", "does", "--socket", "do"], ["ask", "what", "does", "--socket", "do"], None),
+    (["ask", "how", "--token-file", "x"], ["ask", "how", "--token-file", "x"], None),
+    (["--socket", "a", "ask", "--no-wait", "--case", "3", "--socket", "b", "hi", "--socket", "c"],
+     ["ask", "--no-wait", "--case", "3", "hi", "--socket", "c"], "b"),
+    (["ask", "--case", "3", "--socket=b", "hi"], ["ask", "--case", "3", "hi"], "b"),
+    (["ask", "--socket", "b"], ["ask"], "b"),
+    (["ask", "--", "--socket", "x"], ["ask", "--", "--socket", "x"], None),
+    (["ask", "-", "--socket", "x"], ["ask", "-", "--socket", "x"], None),
+    (["settle", "--json", "--socket", "b", "not", "--socket", "that"],
+     ["settle", "--json", "not", "--socket", "that"], "b"),
+    (["settle", "-x", "--socket", "x"], ["settle", "-x", "--socket", "x"], None),
+    (["status", "vm1", "--socket", "b"], ["status", "vm1"], "b"),
+    (["tell", "x", "--socket", "b"], ["tell", "x"], "b")])
+def test_for_ask_and_settle_the_global_options_end_at_the_first_word(argv, rest, sock, monkeypatch):
+    monkeypatch.delenv("HK_SOCKET", raising=False)
+    got, found, _ = cli.take_globals(argv)
+    assert got == rest and found == (sock or cli.DEFAULT_SOCKET)
+
+
+def test_ask_help_has_the_options_sentence_and_tell_help_does_not(srv):
+    assert "Options go before the words" in run_hk(["ask", "-h"], srv)[1]
+    assert "Options go before the words" not in run_hk(["tell", "-h"], srv)[1]

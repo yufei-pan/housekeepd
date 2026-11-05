@@ -420,15 +420,20 @@ def load_folder(name, folder, host_names, local=None) -> Tool:
 
 
 def load_agent_tools(folder, host_names, local, digests: dict, repo_names) -> dict[str, Tool]:
-    """One Tool per subfolder of `folder`, dot folders aside (an install in progress). A folder that isn't there gives
-    {}; one that can't be read raises OSError. A tool without its approved digest (`digests`: name -> digest) gets
+    """One Tool per subfolder of `folder` (not `.*` or `_*`) and per approved name in `digests` (name -> digest): a
+    tool whose folder was deleted comes back broken, never quietly gone, with its findings kept; `hk tool rm` ends it by
+    deleting the row. A folder that isn't there lists nothing, and one that can't be read is logged and lists nothing:
+    its approved tools are then broken, and the start goes on. A tool without its approved digest gets
     `error = TAMPERED`. A name a repo tool has is skipped with a log line: the repo tool wins."""
     try:
-        names = _subfolders(folder)
+        names = [n for n in _subfolders(folder) if not n.startswith("_")]
     except (FileNotFoundError, NotADirectoryError):
-        return {}
+        names = []
+    except OSError as e:
+        sys.stderr.write("housekeepd: agent tools folder %s can't be read: %s\n" % (folder, e))
+        names = []
     tools = {}
-    for name in sorted(names):
+    for name in sorted({*names, *digests}):
         if name in repo_names:
             sys.stderr.write("housekeepd: agent tool %s skipped: a repo tool has that name\n" % name)
             continue

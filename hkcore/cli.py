@@ -733,8 +733,7 @@ Claude Code under Needs you.
 
 TEXT            The note: the remaining words, joined by spaces. `-` alone reads the whole note from
                 stdin instead (use it for several lines or text with quotes). At most 4 KB (4096 bytes,
-                UTF-8). Options go before the words: from the first word on, everything is the text, dashes
-included (`hk ask why does rsync -a fail`); put -- before words that start with a dash.
+                UTF-8). Put -- before words that start with a dash.
 --after DATE    Deferred, the default: the note waits for the first daily look (07:30, local time) on
                 or after DATE. DATE is YYYY-MM-DD (a local date), today or tomorrow; default today
                 (the next daily look).
@@ -1224,9 +1223,11 @@ def cmd_safe(client, argv):
 ASK_HELP = """%s
 
 Talks to Claude Code on a new case, or on case N (12, '#12' or case/12). The words are the remaining arguments, joined by
-spaces, and never read as a case or a verb; `-` alone reads them from stdin. At most 16 KB. Put -- before words that start
-with a dash. With --case N and no words it types nothing: it prints that case's conversation from its start, whole, with
-the prompts that wait, and follows it. --look also starts a turn, with no words, to find out what happened.
+spaces, and never read as a case or a verb; `-` alone reads them from stdin. At most 16 KB. Options go before the words:
+from the first word on, everything is the text, dashes included (`hk ask why does rsync -a fail`, `hk ask what does
+--socket do`); put -- before a first word that starts with a dash. With --case N and no words it types nothing: it
+prints that case's conversation from its start, whole, with the prompts that wait, and follows it. --look also starts a
+turn, with no words, to find out what happened.
 
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
@@ -1235,10 +1236,12 @@ shows the redacted command, saying so when that isn't all of it: the page has th
 `running:` line names it.
 --no-wait     Return once housekeepd has it.
 --json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, {"running"}, and last {"done": {"case", "state",
-              "last", "limit_text"}}. With --no-wait, housekeepd's answer.
+              "last", "limit_text"}}. With --no-wait, housekeepd's answer; with no words as well (--case N), nothing is
+              posted, so it prints the case's lines, then done.
 
-Exit: 0 the turn ended well, 1 it failed, was stopped or is out of limit (which says when it carries on), 2 refused with
-the reason, 3 housekeepd not answering, 130 Ctrl-C, which leaves the turn running."""
+Exit: 0 the turn ended well, 1 it failed, was stopped or is out of limit (which says when it carries on), or the agent is
+off (the reason is printed), 2 refused with the reason, 3 housekeepd not answering, 130 Ctrl-C, which leaves the turn
+running."""
 
 PROMPT_HELP = """%s
 
@@ -1301,7 +1304,7 @@ def _follow(client, cid, after, wait, as_json, asked):
     """Prints what is new on the case, and with `wait` goes on until its turn ends; the exit code. `after` only ever
     moves to the highest line id seen, since a clock stepping back can reorder the lines. One more poll once the turn
     has ended: a line can land between the lines and the state of one answer."""
-    printed, ended, running = set(), False, set()
+    printed, ended, running = set(), False, None
     while True:
         case = _poll_case(client, "/api/cases/%d?after=%d" % (cid, after))
         agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
@@ -1316,9 +1319,11 @@ def _follow(client, cid, after, wait, as_json, asked):
                     p = next((w for w in (whole or {}).get("prompts") or [] if w.get("id") == p.get("id")), p)
                 say(json.dumps({"prompt": p}) + "\n" if as_json else "".join(w + "\n" for w in term.prompt_block(p)))
         tool = (agent.get("live") or {}).get("tool") if isinstance(agent.get("live"), dict) else None
-        if isinstance(tool, dict) and (tool.get("text"), tool.get("started")) not in running:
-            running.add((tool.get("text"), tool.get("started")))    # a long command is not a silent wait
-            first = (str(tool.get("text") or "").splitlines() or [""])[0]
+        if not isinstance(tool, dict):
+            running = None    # nothing runs: the next tool is named again
+        elif tool.get("text") != running:    # `started` is no key: task_started moves it while the tool runs
+            running = tool.get("text")    # a long command is not a silent wait
+            first = (str(running or "").splitlines() or [""])[0]
             say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")
         active = agent.get("state") in ASK_ACTIVE
         if not wait or (ended and not active):
@@ -1515,11 +1520,17 @@ def cmd_prompt(client, argv):
 
 # -- entry ------------------------------------------------------------------------------------------
 
+FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "-h", "--help"),
+                     "settle": ("--json", "-h", "--help")}    # what may stand before the words of these verbs
+
+
 def take_globals(argv):
-    """(argv without --socket/--token-file, socket, token file)."""
+    """(argv without --socket/--token-file, socket, token file). For `ask` and `settle` they are taken only before the
+    words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that."""
     sock = os.environ.get("HK_SOCKET") or DEFAULT_SOCKET
     token = os.environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
     rest = []
+    verb, seen = None, False
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -1537,8 +1548,16 @@ def take_globals(argv):
                 sock = value
             else:
                 token = value
-        else:
+            continue
+        if not seen and not a.startswith("-"):
+            seen, verb = True, COMMANDS.get(a.lower())
+        elif verb in FREE_TEXT_OPTIONS and name.lower() not in FREE_TEXT_OPTIONS[verb]:
+            rest.extend(argv[i - 1:])    # the first word: the text starts here
+            break
+        elif name.lower() == "--case" and not eq and i < len(argv):
             rest.append(a)
+            a, i = argv[i], i + 1
+        rest.append(a)
     return rest, sock, token
 
 

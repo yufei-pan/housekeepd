@@ -4202,6 +4202,39 @@ def test_a_typed_reply_beside_a_strict_turns_open_prompt_stays_strict_across_a_r
     settle(runner, clock, cid)
 
 
+def test_a_typed_reply_during_a_stop_beside_a_strict_prompt_stays_strict(tmp_path, fake, clock, daemon):
+    play(fake, [{"ask": BASH}, {"wait_message": True}], GOOD)
+    runner = daemon.boot()
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    asked(runner, cid)
+    daemon.stop.set()
+    runner.ask(cid, "what is this about?", clock.t)    # held for the restart: the process is about to die
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is False
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    settle(runner, clock, cid)
+
+
+def test_a_typed_reply_that_cannot_be_written_stays_strict_across_the_restart(
+        tmp_path, fake, clock, daemon, monkeypatch):
+    play(fake, [{"ask": BASH}, {"wait_message": True}], GOOD)
+    runner = daemon.boot()
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    asked(runner, cid)
+    monkeypatch.setattr(runner, "_write", lambda proc, obj: False)    # the unit's SIGTERM reached the child first
+    runner.ask(cid, "what is this about?", clock.t)
+    assert [text for text, _ in runner._procs[cid].outbox] == ["what is this about?"]
+    monkeypatch.undo()
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert said(fake, 1) == [agentrules.restart_message("what is this about?")]
+    settle(runner, clock, cid)
+
+
 def test_a_tapped_looks_good_turn_caught_in_closing_by_a_restart_still_pushes_once(
         tmp_path, fake, clock, daemon, gate):
     play(fake, closing_run(gate), GOOD)

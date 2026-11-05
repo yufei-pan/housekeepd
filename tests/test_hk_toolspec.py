@@ -1,4 +1,5 @@
 from datetime import date
+import errno
 import re
 
 import pytest
@@ -8,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 
+from hkcore import toolspec
 from hkcore.config import Config
 from hkcore.toolspec import (TAMPERED, ArgError, NO_HOST, canonical_args, fix_label, folder_digest, inventory,
                              load_agent_tools, load_all, load_folder, load_tools as _load_tools, overlay_file,
@@ -582,6 +584,34 @@ def test_agent_folder_missing_is_empty(tmp_path):
     (tmp_path / "file").write_text("x")
     assert load_agent_tools(tmp_path / "file", HOSTS, "hub", {}, ()) == {}    # a path that could not be made
     assert load_agent_tools(tmp_path / "file" / "under", HOSTS, "hub", {}, ()) == {}
+
+
+def test_an_approved_tool_with_no_folder_comes_back_broken_never_gone(tmp_path):
+    digests = {"mine": "sha256:abc"}
+    (tmp_path / "agent").mkdir()
+    for folder in (tmp_path / "nothing", tmp_path / "agent"):    # the whole folder gone, then an empty one
+        tools = load_agent_tools(folder, HOSTS, "hub", digests, ())
+        assert list(tools) == ["mine"] and tools["mine"].error == TAMPERED
+
+
+def test_an_agent_folder_that_cannot_be_listed_is_logged_and_its_tools_come_back_broken(tmp_path, monkeypatch, capsys):
+    folder = make_tool(tmp_path / "agent", "mine", CARD, RUN)
+    digests = {"mine": folder_digest(folder)}
+
+    def broken(path):
+        raise OSError(errno.EIO, "Input/output error", str(path))
+    monkeypatch.setattr(toolspec, "_subfolders", broken)
+    tools = load_agent_tools(tmp_path / "agent", HOSTS, "hub", digests, ())    # no raise: the start goes on
+    assert list(tools) == ["mine"] and tools["mine"].error is None    # its own folder reads fine
+    assert "agent tools folder %s can't be read" % (tmp_path / "agent") in capsys.readouterr().err
+    monkeypatch.undo()
+    tools = load_agent_tools(tmp_path / "nothing", HOSTS, "hub", {}, ())
+    assert tools == {} and capsys.readouterr().err == ""    # plainly missing is not worth a line
+
+
+def test_an_underscore_folder_in_the_agent_layer_is_no_tool(tmp_path):
+    make_tool(tmp_path / "agent", "_lib", CARD, RUN)
+    assert load_agent_tools(tmp_path / "agent", HOSTS, "hub", {}, ()) == {}
 
 
 def test_agent_tool_is_the_whole_folder_with_no_merge(tmp_path):

@@ -238,7 +238,8 @@ credits is not out of limit. A typed reply starts it at once, and Stop cancels i
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
 message telling Claude to check what finished before repeating a step, and with any words that were waiting or that
-it may not have taken in before the stop (so a reply can reach it twice, never not at all). Open
+it may not have taken in before the stop (so a reply can reach it twice; it can be lost only if the stop lands in
+the moment a turn starts or ends around that reply, because Claude Code never says which words it took). Open
 prompts are void, and Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a
 line and a push, and waits for you; a turn that finishes, or anything you type, starts the count again. A queued case
 starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
