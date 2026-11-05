@@ -566,6 +566,23 @@ bare word as the host; `run_now` refuses a `changes` tool with a 409 whose messa
 `hk read` rewords exactly that ("<tool> changes things: use hk run"). `hk settle` needs `HK_CASE`; the server decides
 the rest.
 
+`hk ask` posts to `/api/ask`, then polls `GET /api/cases/<id>?after=<line id>` every second, each line through `term.safe`
+and never `LiveStream`, which would draw an `action` fence as a button. `after` is the highest line id seen, not the last
+in the list, since a clock stepping back reorders them. Only a line's first line starts at the left edge, so nothing
+Claude writes can pass for a prompt. The poll ends when `agent.state` is none of `queued`, `running`, `waiting` and
+`closing`, with one more poll for a line that landed between that answer's lines and its state. Only then does it read
+`agent.last`, since a Stop writes `stopped` at once: `ok` is exit 0, anything else 1. Housekeepd not answering is waited out
+for 60 s, since a restart carries the turn on. With `--case N` and no words nothing is posted: it prints the case from its
+start, which is how a prompt `hk status` cut is read whole. `--json` is one object per line: `{"case"}`, `{"line"}`,
+`{"prompt"}`, `{"done"}`.
+
+`term.prompt_block` draws one prompt and `term.prompt_lines` the status's, under the verdict; `say` and `limit_text` are the
+server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to
+allow a prompt shows unless all of it does: the status's `shown` is cut at 400 characters (`cut`), so that line ends by
+naming `hk ask --case N`, and the dashboard does the same for one the width clips. `hk prompt <id> answer` reads the question
+from the status and refuses any other kind of prompt, because the server would drop the answers and run the command. A label
+goes to the first question that offers it and can still take it, so two yes-or-no questions can be answered by label.
+
 Under `HK_AGENT`, `agent_refusal` runs before anything else and exits 2 with the reason. It refuses what is the user's
 (`ask`, `prompt`, `prompts`, `tool approve`, `tool reject`) and what Claude Code's rules, which match the words as
 written, would miss: a verb not in lower case and an option before the verb (`--socket` or `--token-file` first, or

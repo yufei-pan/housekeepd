@@ -43,8 +43,8 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hkcore.agent import PROMPT_GONE, TEXT_MAX, AgentOff, PromptGone
-from hkcore.cases import TooLong, parse_after, teach_verb
+from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone
+from hkcore.cases import TEXT_MAX, TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS

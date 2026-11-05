@@ -9,6 +9,8 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
+    hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk stop <case>
+    hk prompts [--json]    hk prompt <id> allow|deny [reason...]    hk prompt <id> answer [<label>...] [--other TEXT]...
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
@@ -29,7 +31,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from hkcore import term
-from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, teach_verb
+from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.safelist import SAFE_VERBS
 from hkcore.toolspec import CONFIRM_REQUIRED
@@ -52,6 +54,10 @@ EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
 SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
               "hk safe approve|accept OFFER [--json]")
+ASK_USAGE = "Usage: hk ask [--case N] [--no-wait] [--json] TEXT... | -   |   hk ask --case N [--look] [--no-wait] [--json]"
+STOP_USAGE = "Usage: hk stop <case> [--json]"
+PROMPT_USAGE = ("Usage: hk prompts [--json]   |   hk prompt <id> allow|deny [reason...] [--json]   |   "
+                "hk prompt <id> answer [<label>...] [--other TEXT]... [--json]")
 NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
@@ -91,6 +97,15 @@ Commands:
                 hk safe [list|ls] [--json]
                 hk safe pause|resume|remove ENTRY   (also: unpause; rm, delete)
                 hk safe approve OFFER               (also: accept; the verb and the id in either order; 12 or '#12')
+  ask         talk to Claude Code: prints the conversation until the turn ends, with prompts and how to answer them
+              (hk ask -h says it all):
+                hk ask [--case N] [--no-wait] [--json] TEXT... | -
+                hk ask --case N [--look]            (no words: follow it from its start; --look starts a turn)
+  stop        end what Claude Code is doing on a case:
+                hk stop <case>
+  prompt      answer what Claude Code waits on (hk prompts lists them; also: prompts):
+                hk prompt <id> allow|deny [reason...]
+                hk prompt <id> answer [<label>...] [--other TEXT]...
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
                            --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
@@ -786,11 +801,11 @@ def _stamp(ts, fmt="%Y-%m-%d %H:%M"):
     return time.strftime(fmt, time.localtime(ts)) if isinstance(ts, (int, float)) else "?"
 
 
-def _case_id(text):
+def _case_id(text, usage=CASE_USAGE):
     """The id in `12`, `#12` or `case/12`; UsageError otherwise."""
     m = re.fullmatch(r"\s*(?:#|case[/#:]?)?(\d{1,12})\s*", text, re.I)
     if not m:
-        raise UsageError("a case id is a number (got: %s)" % text, CASE_USAGE)
+        raise UsageError("a case id is a number (got: %s)" % text, usage)
     return int(m.group(1))
 
 
@@ -1151,6 +1166,272 @@ def cmd_safe(client, argv):
     return 0
 
 
+# -- talking to Claude Code -------------------------------------------------------------------------
+
+ASK_HELP = """%s
+
+Talks to Claude Code on a new case, or on case N (12, '#12' or case/12). The words are the remaining arguments, joined by
+spaces, and never read as a case or a verb; `-` alone reads them from stdin. At most 16 KB. Put -- before words that start
+with a dash. With --case N and no words it types nothing: it prints that case's conversation from its start, whole, with
+the prompts that wait, and follows it. --look also starts a turn, with no words, to find out what happened.
+
+Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
+--detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
+once, with how to answer it from another shell. What Claude wrote is shown as text, whatever it looks like, and a prompt
+shows the redacted command, saying so when that isn't all of it: the page has the rest.
+--no-wait     Return once housekeepd has it.
+--json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, and last {"done": {"case", "state", "last",
+              "limit_text"}}. With --no-wait, housekeepd's answer.
+
+Exit: 0 the turn ended well, 1 it failed, was stopped or is out of limit (which says when it carries on), 2 refused with
+the reason, 3 housekeepd not answering, 130 Ctrl-C, which leaves the turn running."""
+
+PROMPT_HELP = """%s
+
+Answers what Claude Code waits on; with no id, lists what waits (a long command is cut there: hk ask --case N shows it whole).
+Every allow covers that one call. The id and the verb may come in either order.
+  allow            run it (also: yes). A reason goes only with deny: Claude reads it as your words.
+  deny [reason]    don't (also: no)
+  answer           for a question: each label goes to the first question that offers it (any case) and can still take it;
+                   each --other TEXT is free text for the next question with no answer, in question order. Quote a label
+                   with spaces. Every question needs an answer.
+--json prints housekeepd's answer. Exit: 0 answered, 2 a wrong command line, or no such prompt waiting, 3 housekeepd not
+answering."""
+
+ASK_ACTIVE = ("queued", "running", "waiting", "closing")    # a turn is on its way; `last` means nothing until it leaves
+ASK_POLL_S = 1
+ASK_DOWN_S = 60    # how long a poll waits out housekeepd not answering: a restart carries the turn on
+ASK_WHO = {"claude-tool": "tool"}
+_PROMPT_ID = re.compile(r"#?(\d{1,12})")
+_PROMPT_VERBS = {"allow": "allow", "yes": "allow", "deny": "deny", "no": "deny", "answer": "answer"}
+
+
+def _line_text(line, cid):
+    """A timeline line as text: only its first line starts at the left edge, so nothing in it can pass for a prompt."""
+    words = str(line.get("text") or "").splitlines() or [""]
+    who = line.get("kind") or "?"
+    out = [term.safe("%s: %s" % (ASK_WHO.get(who, who), words[0])) + "\n"]
+    out += [("    " + term.safe(w)).rstrip() + "\n" for w in words[1:]]
+    if line.get("detail"):
+        n = len(str(line["detail"]).splitlines())
+        out.append("    ▸ %d line%s of output (hk case %d --detail)\n" % (n, "" if n == 1 else "s", cid))
+    return "".join(out)
+
+
+def _poll_case(client, path):
+    """A case's detail. Housekeepd not answering is waited out for ASK_DOWN_S, saying so once: its restart doesn't end
+    the turn. Fail once that is over, and at once for any other answer."""
+    since = None
+    while True:
+        try:
+            return client.get_json(path)
+        except Fail as e:
+            if e.code != 3:
+                raise
+            if since is None:
+                since = time.monotonic()
+                say("hk: housekeepd is not answering: trying for %d s, the turn goes on\n" % ASK_DOWN_S, sys.stderr)
+            elif time.monotonic() - since > ASK_DOWN_S:
+                raise
+        time.sleep(ASK_POLL_S)
+
+
+def _ask_exit(agent, asked):
+    """`last` once the turn has ended. A case followed with nothing typed may never have had a conversation."""
+    if not asked and not agent.get("state"):
+        return 0
+    return 0 if agent.get("last") == "ok" else 1
+
+
+def _follow(client, cid, after, wait, as_json, asked):
+    """Prints what is new on the case, and with `wait` goes on until its turn ends; the exit code. `after` only ever
+    moves to the highest line id seen, since a clock stepping back can reorder the lines. One more poll once the turn
+    has ended: a line can land between the lines and the state of one answer."""
+    printed, ended = set(), False
+    while True:
+        case = _poll_case(client, "/api/cases/%d?after=%d" % (cid, after))
+        agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
+        for line in case.get("lines") or []:
+            after = max(after, line.get("id") or 0)
+            say(json.dumps({"line": line}) + "\n" if as_json else _line_text(line, cid))
+        for p in agent.get("prompts") or []:
+            if p.get("id") not in printed:
+                printed.add(p.get("id"))
+                say(json.dumps({"prompt": p}) + "\n" if as_json else "".join(w + "\n" for w in term.prompt_block(p)))
+        active = agent.get("state") in ASK_ACTIVE
+        if not wait or (ended and not active):
+            break
+        ended = not active
+        if active:
+            time.sleep(ASK_POLL_S)
+    if as_json:
+        say(json.dumps({"done": {"case": cid, "state": agent.get("state"), "last": agent.get("last"),
+                                 "limit_text": agent.get("limit_text")}}) + "\n")
+    elif agent.get("last") == "limited" and agent.get("limit_text"):
+        say(term.safe(agent["limit_text"]) + "\n")
+    return _ask_exit(agent, asked) if wait else 0
+
+
+def cmd_ask(client, argv):
+    found, words = split_options(argv, ASK_USAGE, flags=("--no-wait", "--json", "--look"), valued=("--case",))
+    if found.get("--help"):
+        say(ASK_HELP % ASK_USAGE + "\n")
+        return 0
+    cid = _case_id(found["--case"], ASK_USAGE) if "--case" in found else None
+    text = _stdin_text() if words == ["-"] else " ".join(words)
+    if words and not text.strip():
+        raise UsageError("the words are blank", ASK_USAGE)
+    if cid is None and not words:
+        raise UsageError("--look needs --case N" if "--look" in found else "the words are needed, or --case N", ASK_USAGE)
+    if len(text.encode()) > TEXT_MAX:    # the server's limit and wording: a huge body never reaches it
+        raise Fail(2, "an ask is at most %d bytes" % TEXT_MAX)
+    wait, as_json = "--no-wait" not in found, "--json" in found
+    after = 0
+    body = {"text": text} if words else {"look": True} if "--look" in found else None
+    if cid is not None:    # no such case is a refusal; and with words, only what comes after them is new
+        lines = client.get_json("/api/cases/%d" % cid).get("lines") or []
+        after = max((line.get("id") or 0 for line in lines), default=0) if body else 0
+    if body is not None:
+        reply = client.post_json("/api/ask", {**body, **({"case": cid} if cid is not None else {})})
+        cid = reply["case"]
+        if not wait:
+            say(json.dumps(reply) + "\n" if as_json else "case %d: Claude has it (hk ask --case %d follows it)\n" % (cid, cid))
+            return 0
+    say(json.dumps({"case": cid}) + "\n" if as_json else "case %d\n" % cid)
+    try:
+        return _follow(client, cid, after, wait, as_json, body is not None)
+    except KeyboardInterrupt:
+        say("hk: case %d goes on: hk ask --case %d follows it, hk stop %d ends it\n" % (cid, cid, cid), sys.stderr)
+        return 130
+
+
+def cmd_stop(client, argv):
+    found, positional = split_options(argv, STOP_USAGE, flags=("--json",))
+    if found.get("--help"):
+        say(STOP_USAGE + "\n\nEnds what Claude Code is doing on the case and drops what waits for it, saying so on the "
+            "case; a prompt it\nwaits on is void. With nothing going on there is nothing to do. Exit: 0 done, 2 no such "
+            "case, 3 housekeepd not answering.\n")
+        return 0
+    if len(positional) != 1:
+        raise UsageError("one case id is needed", STOP_USAGE)
+    cid = _case_id(positional[0], STOP_USAGE)
+    answer = client.post_json("/api/ask/%d/stop" % cid, {})
+    say(json.dumps(answer) + "\n" if "--json" in found else "case %d: stop sent\n" % cid)
+    return 0
+
+
+def answers_from_labels(questions, labels, others=()):
+    """{question: [labels] | {"text": TEXT}} in question order. Each label goes to the first question that offers it (any
+    case) and can still take it: a single choice takes one, and a multiple one each label once, so `yes no` answers two
+    yes-or-no questions. Each text then goes to the next question with no answer. Fail 2 for a label nowhere, an empty
+    text, more texts than questions left, or a question left with no answer."""
+    picked = {}
+    for word in labels:
+        for q in questions:
+            options = q.get("options") if isinstance(q.get("options"), list) else []
+            offered = [o["label"] for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)]
+            match = next((label for label in offered if label.lower() == word.lower()), None)
+            taken = picked.get(q["question"], [])
+            if match is not None and match not in taken and (q.get("multiSelect") or not taken):
+                picked[q["question"]] = taken + [match]
+                break
+        else:
+            raise Fail(2, "no question left takes %s" % word)
+    left = [q["question"] for q in questions if q["question"] not in picked]
+    for text in others:
+        if not text.strip():
+            raise Fail(2, "--other needs text")
+        if not left:
+            raise Fail(2, "more answers than questions")
+        picked[left.pop(0)] = {"text": text}
+    if left:
+        raise Fail(2, "no answer for: %s" % left[0])
+    return {q["question"]: picked[q["question"]] for q in questions}
+
+
+def _prompt_args(argv):
+    """(the --other texts, --json, --help, the words). Its own reading: --other repeats, which split_options keeps once."""
+    others, as_json, helped, words = [], False, False, []
+    args = list(argv)
+    while args:
+        a = args.pop(0)
+        name, eq, value = a.partition("=")
+        if a == "--":
+            words += args
+            break
+        if a in ("-h", "--help"):
+            helped = True
+        elif name.lower() == "--json":
+            as_json = True
+        elif name.lower() == "--other":
+            if not eq:
+                if not args:
+                    raise UsageError("--other needs a value", PROMPT_USAGE)
+                value = args.pop(0)
+            others.append(value)
+        elif a.startswith("-"):
+            raise UsageError("unknown option: %s" % a, PROMPT_USAGE)
+        else:
+            words.append(a)
+    return others, as_json, helped, words
+
+
+def _waiting_prompts(client):
+    agent = client.get_json("/api/status").get("agent")
+    return (agent.get("prompts") or []) if isinstance(agent, dict) else []
+
+
+def _list_prompts(client, as_json):
+    status = client.get_json("/api/status")
+    if as_json:
+        agent = status.get("agent") if isinstance(status.get("agent"), dict) else {}
+        say(json.dumps(agent.get("prompts") or []) + "\n")
+        return 0
+    lines = [line for p in term._open_prompts(status) for line in term.prompt_block(p)]
+    say("".join(line + "\n" for line in lines) or "no prompt is waiting\n")
+    return 0
+
+
+def _question_answers(client, prompt_id, labels, others):
+    """The answers of `hk prompt <id> answer`, from the question as it waits. Only a question: the server takes an allow
+    for what it is, and on a command the answers would be dropped and the command run."""
+    row = next((p for p in _waiting_prompts(client) if p.get("id") == prompt_id), None)
+    if row is None:
+        raise Fail(2, "prompt %d isn't waiting (hk prompts lists those that are)" % prompt_id)
+    if row.get("kind") != "question":
+        raise Fail(2, "prompt %d is not a question: hk prompt %d allow|deny" % (prompt_id, prompt_id))
+    return answers_from_labels(row.get("questions") or [], labels, others)
+
+
+def cmd_prompt(client, argv):
+    others, as_json, helped, words = _prompt_args(argv)
+    if helped:
+        say(PROMPT_HELP % PROMPT_USAGE + "\n")
+        return 0
+    if not words and not others:
+        return _list_prompts(client, as_json)
+    head = words[:2]
+    ids = [m for m in map(_PROMPT_ID.fullmatch, head) if m]
+    verbs = [_PROMPT_VERBS[w.lower()] for w in head if w.lower() in _PROMPT_VERBS]
+    if len(head) != 2 or len(ids) != 1 or len(verbs) != 1:
+        raise UsageError("one prompt id and one of allow, deny or answer are needed", PROMPT_USAGE)
+    prompt_id, verb, rest = int(ids[0].group(1)), verbs[0], words[2:]
+    if others and verb != "answer":
+        raise UsageError("--other goes with answer", PROMPT_USAGE)
+    if verb == "answer":
+        body = {"allow": True, "answers": _question_answers(client, prompt_id, rest, others)}
+    else:
+        body = {"allow": verb == "allow"}
+        if rest and verb == "deny":
+            body["message"] = " ".join(rest)
+    answer = client.post_json("/api/prompts/%d" % prompt_id, body)
+    if rest and verb == "allow":
+        say("hk: a reason goes only with deny: Claude wasn't told that one\n", sys.stderr)
+    done = {"allow": "allowed", "deny": "denied", "answer": "answered"}[verb]
+    say(json.dumps(answer) + "\n" if as_json else "prompt %d: %s\n" % (prompt_id, done))
+    return 0
+
+
 # -- entry ------------------------------------------------------------------------------------------
 
 def take_globals(argv):
@@ -1184,7 +1465,8 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "history": "history", "hist": "history", "cases": "cases", "case": "cases", "tell": "tell",
             "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
-            "show": "show", "read": "read", "settle": "settle"}
+            "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
+            "prompts": "prompt"}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
                  "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
@@ -1239,7 +1521,8 @@ def main(argv, prog="hk"):
             return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
-                "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle}[command](client, argv[1:])
+                "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,
+                "stop": cmd_stop, "prompt": cmd_prompt}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

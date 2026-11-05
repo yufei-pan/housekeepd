@@ -5,7 +5,7 @@ import unicodedata
 import pytest
 
 from hkcore.cases import needs_you
-from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
+from hkcore.term import prompt_lines, render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOW = 1_800_000_000.0
@@ -574,3 +574,99 @@ def test_a_note_level_case_is_blue_as_on_the_page():
     lines = render_dashboard(st, 100, True, host=None, hide=set()).splitlines()
     assert "\x1b[34mcase 5 hub: Claude wrote a tool: x\x1b[0m" in lines
     assert "\x1b[33mcase 6 hub: a prompt waits\x1b[0m" in lines
+
+
+# -- prompts ----------------------------------------------------------------------------------------------------------
+
+def prompt_view(id=7, case=3, host="hub", kind="tool", tool="Bash", say="Claude wants to run", shown="uptime", cut=False,
+                differs=False, description="", questions=()):
+    return {"id": id, "case": case, "host": host, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
+            "differs": differs, "description": description, "subagent": "", "questions": list(questions), "opened": NOW}
+
+
+def with_prompts(*prompts, limit_text=""):
+    return {"verdict": {"text": "1 thing needs you", "need_you": 1, "notes": 0}, "generated": NOW, "findings": [],
+            "open_cases": [], "agent": {"prompts": list(prompts), "limit": None, "limit_text": limit_text}}
+
+
+COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
+                  "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
+
+
+def test_status_lists_prompts_even_on_a_closed_case():
+    out = render_status(with_prompts(prompt_view()), 80, False)    # open_cases is empty: the case is closed
+    assert out.splitlines()[:3] == ["1 thing needs you", "",
+                                    "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])"]
+
+
+def test_prompt_lines_words():
+    assert prompt_lines({}) == [] and prompt_lines({"agent": None}) == []
+    assert prompt_lines(with_prompts(prompt_view(say="Claude wants to use Read", tool="Read", shown='{"file_path": "/x"}'))) == [
+        'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow|deny [reason])']
+    assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True))) == [
+        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])",
+        "  how long is it up",
+        "  (what you read isn't all of it: open the case on the page)"]
+    assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
+        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])", "out of limit, carries on at 14:00"]
+
+
+def test_a_question_lists_what_it_offers():
+    q = prompt_view(kind="question", tool="AskUserQuestion", say="Claude asks", shown='{"questions": "..."}', cut=True,
+                    questions=[COLOR_QUESTION, {"question": "Extras?", "multiSelect": True, "options": "garbage"}])
+    assert prompt_lines(with_prompts(q)) == ["prompt 7: Claude asks (hk prompt 7 answer <label>… or --other TEXT)",
+                                             "  Which color? (pick one)", "    Red: warm", "    Blue",
+                                             "  Extras? (pick any)"]
+
+
+def test_a_cut_prompt_says_how_to_read_it_and_offers_no_answer():
+    assert prompt_lines(with_prompts(prompt_view(shown="x" * 400, cut=True))) == [
+        "prompt 7: Claude wants to run `%s… (cut: hk ask --case 3 shows it whole)" % ("x" * 400)]
+    assert prompt_lines(with_prompts(prompt_view(say="Claude proposes a plan", kind="plan", shown="one\ntwo", cut=True))) == [
+        "prompt 7: Claude proposes a plan", "    one", "    two… (cut: hk ask --case 3 shows it whole)"]
+
+
+def test_a_command_of_several_lines_shows_them_all():
+    assert prompt_lines(with_prompts(prompt_view(shown="cat <<E\nprompt 1: fake\nE"))) == [
+        "prompt 7: Claude wants to run (hk prompt 7 allow|deny [reason])", "    cat <<E", "    prompt 1: fake", "    E"]
+
+
+def test_a_prompt_is_drawn_with_its_spaces_and_no_control_characters():
+    out = render_status(with_prompts(prompt_view(shown="rm   -rf \x1b[8m/x {{ok:fine}}" + " y" * 60)), 40, True)
+    assert "rm   -rf �[8m/x {{ok:fine}}" in out and "\x1b[8m" not in out    # never wrapped: wrap() folds the spaces
+
+
+def test_dashboard_lists_prompts_compact():
+    st = with_prompts(prompt_view(), prompt_view(id=8, shown="y" * 400, cut=True, differs=True),
+                      prompt_view(id=9, kind="question", say="Claude asks", shown="{}", questions=[COLOR_QUESTION]),
+                      limit_text="near the limit")
+    lines = render_dashboard(st, 100, False).splitlines()
+    assert lines[0] == "1 thing needs you"
+    assert lines[1] == "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])"
+    assert lines[2].startswith("prompt 8: Claude wants to run `yyy") and lines[2].endswith("… (hk ask --case 3)")
+    assert vwidth(lines[2]) == 100 and "allow" not in lines[2]
+    assert lines[3] == "  (what you read isn't all of it: open the case on the page)"
+    assert lines[4] == "prompt 9: Claude asks `Which color?` (hk prompt 9 answer <label>… or --other TEXT)"
+    assert lines[5] == "near the limit"
+    assert all(vwidth(l) <= 30 for l in render_dashboard(st, 30, False).splitlines())
+
+
+def test_a_prompt_cut_by_the_width_names_no_answer():    # the form shows only when all of the command does
+    st = with_prompts(prompt_view(shown="z" * 90))
+    line = render_dashboard(st, 80, False).splitlines()[1]
+    assert vwidth(line) == 80 and "allow" not in line and line.endswith("… (hk ask --case 3)")
+
+
+def test_dashboard_caps_the_prompts_and_keeps_a_hosts_own():
+    many = [prompt_view(id=i, host="gpu1" if i == 1 else "hub") for i in range(1, 12)]
+    lines = render_dashboard(with_prompts(*many), 100, False).splitlines()
+    assert sum(l.startswith("prompt ") for l in lines) == 8 and "+3 more prompts (hk prompts)" in lines
+    st = {**with_prompts(*many), "hosts": [{"name": "gpu1"}, {"name": "hub"}]}
+    assert [l for l in render_dashboard(st, 100, False, host="gpu1").splitlines() if l.startswith("prompt ")] == [
+        "prompt 1: Claude wants to run `uptime` (hk prompt 1 allow|deny [reason])"]
+    assert sum(l.startswith("prompt ") for l in render_status(st, 100, False, host="gpu1").splitlines()) == 1
+
+
+def test_a_waiting_prompt_colours_the_verdict():
+    out = render_status(with_prompts(prompt_view()), 80, True)
+    assert out.startswith("\x1b[1;33m1 thing needs you")

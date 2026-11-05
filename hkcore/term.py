@@ -530,6 +530,92 @@ def _note_lines(notes, width):
     return [(clip(dot + line, width), "dim") for line in lines]
 
 
+def _open_prompts(status, host=None):
+    """What waits on the user in the status, or in a case's detail shaped {"agent": …}; `host` keeps only its own."""
+    agent = status.get("agent") if isinstance(status.get("agent"), dict) else {}
+    return [p for p in agent.get("prompts") or [] if isinstance(p, dict) and (host is None or p.get("host") == host)]
+
+
+def _prompt_form(p):
+    """How to answer it. A question's labels fill its questions in order; only `shown` says what would run."""
+    if p.get("kind") == "question":
+        return "(hk prompt %s answer <label>… or --other TEXT)" % p.get("id")
+    return "(hk prompt %s allow|deny [reason])" % p.get("id")
+
+
+def _prompt_lead(p):
+    return "prompt %s: %s" % (p.get("id"), p.get("say") or "")
+
+
+def _cut_tail(p):
+    return "… (cut: hk ask --case %s shows it whole)" % p.get("case")
+
+
+def _question_lines(p):
+    out = []
+    for q in p.get("questions") or []:
+        out.append("  %s (%s)" % (safe(q.get("question")), "pick any" if q.get("multiSelect") else "pick one"))
+        options = q.get("options") if isinstance(q.get("options"), list) else []
+        for o in (o for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)):
+            out.append("    " + safe(o["label"] + (": %s" % o["description"] if o.get("description") else "")))
+    return out
+
+
+def _differs_note():
+    return "  (what you read isn't all of it: open the case on the page)"
+
+
+def prompt_block(p):
+    """One prompt view as safe lines, whole and never wrapped, since wrap() folds a run of spaces and this is what
+    would run. Only the first line starts at the left edge: what Claude wrote is indented, so it can't pass for a
+    prompt. A prompt cut by the status names no way to allow it, and a question's words are all there, cut or not."""
+    if p.get("kind") == "question":
+        out = [safe("%s %s" % (_prompt_lead(p), _prompt_form(p)))] + _question_lines(p)
+    else:
+        shown = str(p.get("shown") or "").splitlines() or [""]
+        tail = _cut_tail(p) if p.get("cut") else None
+        if len(shown) > 1:
+            out = [safe(_prompt_lead(p) + ("" if tail else " " + _prompt_form(p)))]
+            out += ["    " + safe(line) for line in shown]
+            out[-1] += safe(tail or "")
+        elif tail:
+            out = [safe("%s `%s%s" % (_prompt_lead(p), shown[0], tail))]
+        else:
+            out = [safe("%s `%s` %s" % (_prompt_lead(p), shown[0], _prompt_form(p)))]
+    if p.get("description"):
+        out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
+    if p.get("differs"):
+        out.append(_differs_note())
+    return out
+
+
+def prompt_lines(status, host=None):
+    """What `hk status` says of the prompts waiting, then the limit in the server's own words."""
+    lines = [line for p in _open_prompts(status, host) for line in prompt_block(p)]
+    return lines + _limit_lines(status)
+
+
+def _limit_lines(status):
+    agent = status.get("agent") if isinstance(status.get("agent"), dict) else {}
+    return [safe(agent["limit_text"])] if agent.get("limit_text") else []
+
+
+def _compact_prompt(p, width):
+    """One line. The way to answer shows only when all of what it answers does; otherwise it says where to read it."""
+    if p.get("kind") == "question":
+        text = '%s `%s`' % (_prompt_lead(p), " / ".join(str(q.get("question")) for q in p.get("questions") or []))
+        tail = " " + _prompt_form(p)
+    elif p.get("cut"):
+        text, tail = "%s `%s" % (_prompt_lead(p), p.get("shown")), _cut_tail(p)
+    else:
+        text, tail = "%s `%s`" % (_prompt_lead(p), p.get("shown")), " " + _prompt_form(p)
+    text, tail = safe(text), safe(tail)
+    if vwidth(text + tail) <= width:
+        return text + tail
+    short = " (hk ask --case %s)" % p.get("case")
+    return clip(clip(text, max(1, width - len(short))) + short, width)
+
+
 def _head(status, host, width, compact=False):
     """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines. In full
     (hk status) every finding is wrapped whole, a blank line between the groups. `compact` (the dashboard): one line
@@ -542,11 +628,19 @@ def _head(status, host, width, compact=False):
         verdict = status["verdict"]["text"]
     else:
         verdict = verdict_text(len(need) + len(cases), len(notes))
+    prompts = _open_prompts(status, host)
     top = ("red" if any(f["level"] == "fail" for f in need) or any(c.get("level") == "fail" for c in cases)
-           else "yellow" if need or cases else "blue" if notes else "green")
+           else "yellow" if need or cases or prompts else "blue" if notes else "green")
     lines = []
     _emit(lines, verdict, "bold " + top, width)
     if compact:
+        for p in prompts[:NEED_SHOWN]:
+            lines.append((_compact_prompt(p, width), "yellow"))
+            if p.get("differs"):
+                lines.append((clip(_differs_note(), width), "yellow"))
+        if len(prompts) > NEED_SHOWN:
+            _emit(lines, "+%d more prompts (hk prompts)" % (len(prompts) - NEED_SHOWN), "dim", width, "clip")
+        lines.extend((clip(line, width), "dim") for line in _limit_lines(status))
         for f in need[:NEED_SHOWN]:
             _emit(lines, _tagged(f, width, True), LEVEL_STYLE[f["level"]], width, "clip", ready=True)
             for a in f.get("actions") or []:
@@ -559,6 +653,12 @@ def _head(status, host, width, compact=False):
         if len(cases) > NEED_SHOWN:
             _emit(lines, "+%d more cases (hk cases --open)" % (len(cases) - NEED_SHOWN), "dim", width, "clip")
         return lines
+    words = [line for p in prompts for line in prompt_block(p)]
+    limit = _limit_lines(status)
+    if words or limit:
+        lines.append(("", None))
+    lines.extend((line, "yellow") for line in words)
+    lines.extend((line, "dim") for line in limit)
     for group in (need, notes):
         if group:
             lines.append(("", None))

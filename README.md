@@ -280,10 +280,22 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
     hk safe                  the safe list's entries, then its open offers
     hk safe pause|resume|remove ENTRY   pause, resume or forget an entry
     hk safe approve OFFER    approve an offer (the page and the push do too)
+    hk ask [--case N] [--no-wait] TEXT...   talk to Claude Code; prints the conversation until the turn ends
+    hk ask --case N [--look]   follow a case's conversation from its start; --look starts a turn with no words
+    hk stop <case>           end what Claude Code is doing on a case
+    hk prompts               what Claude Code waits on
+    hk prompt <id> allow|deny [reason...]   answer one
+    hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
     hk -h                    the rest
 
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. `hk` talks to
 the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
+
+`hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt
+once, with how to answer it from another shell. Its exit is 0 when the turn ended well and 1 when it failed, was stopped
+or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk` only ever reads the
+redacted form of a prompt, says when that isn't all of it, and shows a long command cut in `hk status` with no way to
+allow it there: `hk ask --case N` shows it whole. `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tool approve` and
 `tool reject`, a verb not in lower case and an option before the verb: exit 2, with the reason. On a note it works on,

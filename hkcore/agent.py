@@ -42,7 +42,6 @@ STOP_KILL_S = 5    # and SIGKILL this long after that
 PROCESS_MAX_S = 6 * 3600    # a process older than this is stopped
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often, or at its reset if that comes first
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
-TEXT_MAX = 16384    # bytes of typed words an ask takes
 LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
 WHY_MAX = 200    # characters of `agent_why`
 SHOWN_MAX = 400    # characters of a prompt's `shown` in the status; a case's detail carries all of it

@@ -7,6 +7,7 @@ import pty
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,9 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun
+from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun, make_fake_claude, wait_until
 from hkcore import cli, web
-from hkcore.config import Config
+from hkcore.config import AgentConfig, Config, load_hosts
+from hkcore.engine import Engine
+from hkcore.store import Store
 from hkcore.toolspec import ArgError
 from test_hk_term import NOW, host_status
 
@@ -1106,8 +1109,8 @@ def _as_agent(srv, extra=None):
     return {"HK_AGENT": "1", "HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **(extra or {})}
 
 
-@pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["tool", "approve", "1"],
-                                  ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
+@pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"],
+                                  ["tool", "approve", "1"], ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
                                   ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
                                   ["tool", "DISABLE", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
                                   ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
@@ -1154,3 +1157,540 @@ def test_run_under_hk_agent_is_not_refused(srv):    # the tap is Claude Code's r
     code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=_as_agent(srv))
     assert (code, out) == (0, "restarted\n")
     assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)
+
+
+# -- hk ask, stop and prompt, against a real Engine and the fake claude --------------------------------------------
+
+SECRET_TOKEN = "t0k-" + "b7f3a19c" * 3
+GOOD_END = {"result": "success", "text": "done"}
+BASH_ASK = {"ask": {"tool": "Bash", "input": {"command": "uptime"}, "description": "how long is it up"}}
+COLOR = {"question": "Which color?", "header": "Color", "multiSelect": False,
+         "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cold"}]}
+SIZE = {"question": "Which size?", "header": "Size", "multiSelect": False,
+        "options": [{"label": "Big", "description": ""}, {"label": "Red", "description": "the size called red"}]}
+EXTRAS = {"question": "Which extras?", "header": "Extras", "multiSelect": True,
+          "options": [{"label": "Wax", "description": ""}, {"label": "Trim", "description": ""}]}
+
+
+@pytest.fixture
+def cli_agent():
+    """`srv` with a real Engine and the fake claude as its [agent] command, ticked as the daemon ticks it. `play(*runs)`
+    scripts the fake, one list of steps per spawn."""
+    base = Path(tempfile.mkdtemp(prefix="hkc-", dir="/tmp"))
+    fake = make_fake_claude(base / "fake", [])
+    (base / "web").mkdir()
+    (base / "out").mkdir()
+    (base / "db").mkdir()
+    config = Config(db=base / "db" / "h.sqlite", user_login="owner@example.com", socket=base / "run" / "web.sock",
+                    cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out", events_listen=None,
+                    timezone="UTC", tokens={"vps": SECRET_TOKEN},
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
+    config.cli_token.write_text(TOKEN + "\n")
+    store = Store(config.db)
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {})
+    engine.agent.CLOSE_GRACE_S = 0
+    servers = web.make_servers(engine, config)
+    for s in servers:
+        threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    stopping = threading.Event()
+
+    def ticks():
+        while not stopping.wait(0.02):
+            engine.agent.tick(time.time())
+
+    ticker = threading.Thread(target=ticks, daemon=True)
+    ticker.start()
+    try:
+        yield SimpleNamespace(engine=engine, store=store, fake=fake, sock=str(config.socket), base=base,
+                              token_file=str(config.cli_token), config=config,
+                              play=lambda *runs: make_fake_claude(fake.dir, list(runs)))
+    finally:
+        stopping.set()
+        ticker.join()
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+        engine.agent.close()
+        engine.close()
+        store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def hk_popen(argv, srv):
+    return subprocess.Popen([sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file,
+                             *argv], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            env=base_env())
+
+
+def read_until(proc, word):
+    """What `proc` printed, up to and including the first line holding `word`."""
+    seen = []
+    while True:
+        line = proc.stdout.readline()
+        assert line, "the output ended before %r: %r" % (word, seen)
+        seen.append(line)
+        if word in line:
+            return seen
+
+
+def case_of(out):
+    """The case id `hk ask` prints first."""
+    return int(re.match(r"case (\d+)", out).group(1))
+
+
+def lines_of(srv, cid, kind):
+    return [ln["text"] for ln in srv.store.lines(cid) if ln["kind"] == kind]
+
+
+def start_prompt(srv, *runs, text="look at it"):
+    """A turn that gets to a prompt, with `hk ask --no-wait`; (case id, the prompt's row)."""
+    srv.play(*runs)
+    code, out, err = run_hk(["ask", "--no-wait", text], srv)
+    assert code == 0, err
+    cid = case_of(out)
+    return cid, wait_until(lambda: srv.store.open_prompts(cid))[0]
+
+
+def control_responses(srv):
+    return [line["response"]["response"] for line in srv.fake.stdin() if line.get("type") == "control_response"]
+
+
+def idle(srv, cid):
+    wait_until(lambda: srv.store.case(cid)["agent_state"] == "idle")
+
+
+def test_ask_prints_the_conversation_until_the_turn_ends(cli_agent):
+    cli_agent.play([{"text": "looking\nat it"}, {"tool": "Bash", "input": {"command": "ls /"}, "output": "bin\netc"},
+                    {"text": "all fine"}, GOOD_END])
+    code, out, err = run_hk(["ask", "is", "it", "ok?"], cli_agent)
+    assert (code, err) == (0, "")
+    lines = out.splitlines()
+    cid = case_of(lines[0])
+    assert lines[1:] == ["opened: ask", "you: is it ok?", "agent: started", "claude: looking", "    at it", "tool: Bash: ls /",
+                         "    ▸ 2 lines of output (hk case %d --detail)" % cid, "claude: all fine"]
+
+
+def test_ask_failure_line_exits_1(cli_agent):
+    cli_agent.play([{"text": "trying"}, {"stderr": "it broke"}, {"exit": 1}])
+    code, out, _ = run_hk(["ask", "try"], cli_agent)
+    assert code == 1 and "claude: trying" in out and "it broke" in out
+
+
+def test_ask_waits_for_the_new_turn_on_a_case_that_failed(cli_agent):
+    cli_agent.play([{"exit": 1}], [{"text": "second try"}, GOOD_END])
+    code, out, _ = run_hk(["ask", "try"], cli_agent)
+    cid = case_of(out)
+    assert code == 1 and cli_agent.store.case(cid)["agent_last"] == "failed"
+    code, out, _ = run_hk(["ask", "--case", str(cid), "again"], cli_agent)
+    assert code == 0 and out.splitlines()[1] == "you: again" and "claude: second try" in out
+    assert "you: try" not in out    # only what is new
+
+
+def test_ask_limited_exits_1_and_says_when(cli_agent):
+    cli_agent.play([{"rate_limit": {"status": "rejected"}},
+                    {"result": "success", "text": "You've hit your limit", "is_error": True}])
+    code, out, _ = run_hk(["ask", "try"], cli_agent)
+    cid = case_of(out)
+    assert code == 1 and cli_agent.store.case(cid)["agent_state"] == "limited"
+    assert out.splitlines()[-1].startswith("out of limit, tries again at ")
+
+
+def test_ask_no_wait_returns_at_once(cli_agent):
+    release = cli_agent.base / "release"
+    cli_agent.play([{"wait_file": str(release)}, GOOD_END])
+    code, out, _ = run_hk(["ask", "--no-wait", "go"], cli_agent)
+    cid = case_of(out)
+    assert code == 0 and cli_agent.store.case(cid)["agent_state"] != "idle" and "you:" not in out
+    code, out, _ = run_hk(["ask", "--no-wait", "--json", "--case", str(cid), "more"], cli_agent)
+    assert (code, json.loads(out)) == (0, {"case": cid})
+    release.write_text("")
+    idle(cli_agent, cid)
+
+
+def test_ask_look_needs_a_case(srv):
+    code, out, err = run_hk(["ask", "--look"], srv)
+    assert (code, out) == (2, "") and "--case" in err and srv.engine.calls == []
+
+
+def test_ask_look_starts_with_no_words(cli_agent):
+    cli_agent.play([{"text": "first"}, GOOD_END], [{"text": "I looked"}, GOOD_END])
+    code, out, _ = run_hk(["ask", "hello"], cli_agent)
+    cid = case_of(out)
+    code, out, _ = run_hk(["ask", "--case", str(cid), "--look"], cli_agent)
+    assert code == 0 and "claude: I looked" in out and "you:" not in out
+
+
+@pytest.mark.parametrize("argv", [["ask"], ["ask", "   "], ["ask", "--case", "x", "hi"], ["ask", "--case", "1", "  "],
+                                  ["ask", "--bogus", "hi"]])
+def test_ask_wrong_command_lines(srv, argv):
+    code, out, err = run_hk(argv, srv)
+    assert (code, out) == (2, "") and "Usage: hk ask" in err and srv.engine.calls == []
+
+
+def test_ask_over_the_limit_is_refused_before_it_is_sent(srv):
+    code, _, err = run_hk(["ask", "-"], srv, input="x" * (2 << 20))
+    assert code == 2 and "at most 16384 bytes" in err and srv.engine.calls == []
+
+
+def test_ask_reads_stdin_for_a_lone_dash(cli_agent):
+    cli_agent.play([GOOD_END])
+    code, out, _ = run_hk(["ask", "-"], cli_agent, input="line one\nline two\n")
+    assert code == 0 and "you: line one\n    line two\n" in out
+
+
+def test_ask_text_is_never_a_case_or_a_verb(cli_agent):
+    cli_agent.play([GOOD_END], [GOOD_END], [GOOD_END])
+    first = case_of(run_hk(["ask", "open one"], cli_agent)[1])
+    code, out, _ = run_hk(["ask", str(first), "disks", "look", "slow"], cli_agent)
+    second = case_of(out)
+    assert code == 0 and second != first and lines_of(cli_agent, second, "you") == ["%d disks look slow" % first]
+    code, out, _ = run_hk(["ask", "stop", "nginx"], cli_agent)
+    third = case_of(out)
+    assert code == 0 and third not in (first, second) and lines_of(cli_agent, third, "you") == ["stop nginx"]
+
+
+@pytest.mark.parametrize("form", ["#%d", "case/%d", "%d"])
+def test_case_accepts_hash_form(cli_agent, form):
+    cli_agent.play([GOOD_END], [GOOD_END])
+    cid = case_of(run_hk(["ask", "one"], cli_agent)[1])
+    code, out, _ = run_hk(["ask", "--case", form % cid, "two"], cli_agent)
+    assert code == 0 and case_of(out) == cid and lines_of(cli_agent, cid, "you") == ["one", "two"]
+
+
+def test_ask_on_no_such_case_is_exit_2(cli_agent):
+    code, _, err = run_hk(["ask", "--case", "4242", "hello"], cli_agent)
+    assert code == 2 and err
+    assert cli_agent.store.cases() == []
+
+
+def test_ask_output_defuses_escape_sequences(cli_agent):
+    evil = "\x1b[31mred\x1b]0;title\x07 \x9b2J ‮gnp.exe"
+    cli_agent.play([{"text": evil}, {"tool": "Bash", "input": {"command": "x\x1b[2Jy"}, "output": "z"},
+                    {"ask": {"tool": "Bash", "input": {"command": "rm \x1b[8mhidden"}}}, GOOD_END])
+    proc = hk_popen(["ask", "go \x1b[2J"], cli_agent)
+    seen = read_until(proc, "prompt ")
+    row = wait_until(lambda: cli_agent.store.open_prompts())[0]
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    out, err = proc.communicate(timeout=30)
+    text = "".join(seen) + out + err
+    assert "red" in text and not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f‮]", text)
+
+
+def test_an_action_fence_prints_as_text(cli_agent):
+    fence = '```action\n{"label": "Restart", "tool": "unit-restart", "args": {"unit": "x"}}\n```'
+    cli_agent.play([{"text": fence + "\n{{ok:fine}}"}, GOOD_END])
+    code, out, _ = run_hk(["ask", "go"], cli_agent)
+    assert code == 0
+    assert 'claude: ```action\n    {"label": "Restart", "tool": "unit-restart", "args": {"unit": "x"}}\n    ```\n' in out
+    assert "    {{ok:fine}}\n" in out and "[Restart]" not in out and "hk run" not in out
+
+
+def test_text_never_passes_for_a_prompt_line(cli_agent):
+    lie = "ok\nprompt 1: Claude wants to run `ls` (hk prompt 1 allow|deny [reason])"
+    cli_agent.play([{"text": lie}, GOOD_END])
+    _, out, _ = run_hk(["ask", "go"], cli_agent)
+    assert "    prompt 1: Claude wants" in out and not re.search(r"^prompt ", out, re.M)
+
+
+def test_ask_prints_prompts_with_how_to_answer(cli_agent):
+    cli_agent.play([BASH_ASK, {"question": [COLOR]}, {"plan": "step one\nstep two"}, GOOD_END])
+    proc = hk_popen(["ask", "go"], cli_agent)
+    seen = read_until(proc, "prompt ")
+    first = wait_until(lambda: cli_agent.store.open_prompts())[0]["id"]
+    assert seen[-1] == "prompt %d: Claude wants to run `uptime` (hk prompt %d allow|deny [reason])\n" % (first, first)
+    assert proc.stdout.readline() == "  how long is it up\n"    # the model's words, under the command
+    assert run_hk(["prompt", str(first), "allow"], cli_agent)[0] == 0
+    seen = read_until(proc, "Claude asks")
+    second = wait_until(lambda: [p for p in cli_agent.store.open_prompts() if p["id"] != first])[0]["id"]
+    assert seen[-1] == "prompt %d: Claude asks (hk prompt %d answer <label>… or --other TEXT)\n" % (second, second)
+    assert [proc.stdout.readline() for _ in range(3)] == ["  Which color? (pick one)\n", "    Red: warm\n", "    Blue: cold\n"]
+    assert run_hk(["prompt", str(second), "answer", "RED"], cli_agent)[0] == 0
+    seen = read_until(proc, "proposes a plan")
+    third = wait_until(lambda: [p for p in cli_agent.store.open_prompts() if p["id"] != second])[0]["id"]
+    assert seen[-1] == "prompt %d: Claude proposes a plan (hk prompt %d allow|deny [reason])\n" % (third, third)
+    assert [proc.stdout.readline() for _ in range(2)] == ["    step one\n", "    step two\n"]
+    assert run_hk(["prompt", str(third), "allow"], cli_agent)[0] == 0
+    out, _ = proc.communicate(timeout=30)
+    assert proc.returncode == 0
+    assert "asked: Claude proposed a plan: allowed (hk)\n" in out
+
+
+def test_ask_on_a_case_with_no_words_shows_a_prompt_whole(cli_agent):
+    long = "echo " + "x" * 900
+    cid, row = start_prompt(cli_agent, [{"ask": {"tool": "Bash", "input": {"command": long}}}, GOOD_END])
+    status = json.loads(run_hk(["prompts", "--json"], cli_agent)[1])
+    assert len(status[0]["shown"]) == 400 and status[0]["cut"] is True
+    text = run_hk(["status"], cli_agent)[1]
+    assert "(cut: hk ask --case %d shows it whole)" % cid in text and "allow|deny" not in text
+    code, out, _ = run_hk(["ask", "--case", str(cid), "--no-wait"], cli_agent)    # what those words promise
+    assert code == 0 and long in out and "(hk prompt %d allow|deny [reason])" % row["id"] in out
+    assert out.count("you: look at it") == 1    # the conversation from its start, nothing typed
+    assert lines_of(cli_agent, cid, "you") == ["look at it"]
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+    code, out, _ = run_hk(["ask", "--case", "#%d" % cid], cli_agent)    # following a turn already over: its exit
+    assert code == 0 and "asked: Claude asked to run" in out and "\nprompt " not in out
+
+
+def test_ask_json_is_one_event_per_line(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, {"text": "ran it"}, GOOD_END])
+    proc = hk_popen(["ask", "--json", "--case", str(cid)], cli_agent)
+    seen = read_until(proc, '"prompt"')
+    assert run_hk(["prompt", str(row["id"]), "allow"], cli_agent)[0] == 0
+    out, _ = proc.communicate(timeout=30)
+    events = [json.loads(line) for line in "".join(seen).splitlines() + out.splitlines()]
+    assert proc.returncode == 0 and events[0] == {"case": cid}
+    assert [e["prompt"]["id"] for e in events if "prompt" in e] == [row["id"]]
+    assert "ran it" in [e["line"]["text"] for e in events if "line" in e]
+    assert events[-1]["done"]["last"] == "ok" and events[-1]["done"]["state"] == "idle"
+
+
+def test_redacted_only_and_says_when_it_differs(cli_agent):
+    command = "curl -H 'x: %s' http://web1/" % SECRET_TOKEN
+    cli_agent.play([{"text": "using %s" % SECRET_TOKEN}, {"ask": {"tool": "Bash", "input": {"command": command}}},
+                    {"tool": "Bash", "input": {"command": command}, "output": SECRET_TOKEN}, GOOD_END])
+    proc = hk_popen(["ask", "try %s" % SECRET_TOKEN], cli_agent)
+    seen = "".join(read_until(proc, "what you read isn't all of it"))
+    row = wait_until(lambda: cli_agent.store.open_prompts())[0]
+    assert "(what you read isn't all of it: open the case on the page)" in seen
+    cid = row["case_id"]
+    outs = [seen, run_hk(["ask", "--case", str(cid), "--no-wait", "--json"], cli_agent)[1],
+            run_hk(["prompts", "--json"], cli_agent)[1], run_hk(["prompts"], cli_agent)[1],
+            run_hk(["status"], cli_agent)[1], run_hk(["status", "--json"], cli_agent)[1], run_hk([], cli_agent)[1]]
+    assert "what you read isn't all of it" in outs[3] and "what you read isn't all of it" in outs[4]
+    assert run_hk(["prompt", str(row["id"]), "allow"], cli_agent)[0] == 0
+    out, err = proc.communicate(timeout=30)
+    outs += [out, err, run_hk(["case", str(cid), "--detail", "--json"], cli_agent)[1]]
+    assert proc.returncode == 0
+    for text in outs:
+        assert SECRET_TOKEN not in text
+    assert '"raw"' not in outs[1] and '"raw"' not in outs[2]
+
+
+def test_prompt_allow_deny_answer(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, BASH_ASK, {"question": [COLOR, EXTRAS]}, GOOD_END])
+    assert run_hk(["prompt", str(row["id"]), "allow"], cli_agent)[:2] == (0, "prompt %d: allowed\n" % row["id"])
+    second = wait_until(lambda: [p for p in cli_agent.store.open_prompts(cid) if p["id"] != row["id"]])[0]
+    code, out, _ = run_hk(["prompt", "deny", "#%d" % second["id"], "not", "that", "one"], cli_agent)    # either order
+    assert (code, out) == (0, "prompt %d: denied\n" % second["id"])
+    third = wait_until(lambda: [p for p in cli_agent.store.open_prompts(cid) if p["id"] != second["id"]])[0]
+    code, out, _ = run_hk(["prompt", str(third["id"]), "ANSWER", "blue", "wax", "TRIM", "--json"], cli_agent)
+    assert (code, json.loads(out)) == (0, {"ok": True})
+    idle(cli_agent, cid)
+    answers = control_responses(cli_agent)
+    assert answers[0]["behavior"] == "allow" and answers[0]["updatedInput"] == {"command": "uptime"}
+    assert answers[1] == {"behavior": "deny", "message": "not that one"}
+    assert answers[2]["updatedInput"]["answers"] == {"Which color?": "Blue", "Which extras?": "Wax, Trim"}
+
+
+def test_prompt_allow_says_a_reason_goes_nowhere(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
+    code, out, err = run_hk(["prompt", str(row["id"]), "allow", "be", "careful"], cli_agent)
+    assert (code, out) == (0, "prompt %d: allowed\n" % row["id"]) and "reason" in err
+    idle(cli_agent, cid)
+
+
+def test_prompt_answer_on_a_command_allows_nothing(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
+    for argv in (["answer", "yes"], ["answer", "--other", "yes"], ["answer"]):
+        code, _, err = run_hk(["prompt", str(row["id"]), *argv], cli_agent)
+        assert code == 2 and "not a question" in err
+    assert control_responses(cli_agent) == [] and cli_agent.store.prompt(row["id"])["state"] == "open"
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+
+
+def test_prompt_allow_on_a_question_is_refused(cli_agent):
+    cid, row = start_prompt(cli_agent, [{"question": [COLOR]}, GOOD_END])
+    code, _, err = run_hk(["prompt", str(row["id"]), "allow"], cli_agent)
+    assert code == 2 and err and cli_agent.store.prompt(row["id"])["state"] == "open"
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+
+
+def test_prompt_label_nowhere_is_exit_2(cli_agent):
+    cid, row = start_prompt(cli_agent, [{"question": [COLOR]}, GOOD_END])
+    for labels in (["green"], [], ["red", "blue"]):
+        code, _, err = run_hk(["prompt", str(row["id"]), "answer", *labels], cli_agent)
+        assert code == 2 and err
+    assert control_responses(cli_agent) == [] and cli_agent.store.prompt(row["id"])["state"] == "open"
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+
+
+def test_prompt_answer_other_sends_free_text(cli_agent):
+    cid, row = start_prompt(cli_agent, [{"question": [SIZE, COLOR]}, GOOD_END])
+    for argv in (["--other", ""], ["--other=  "], ["big", "--other", "a", "--other", "b"], ["--other"]):
+        code, _, err = run_hk(["prompt", str(row["id"]), "answer", *argv], cli_agent)
+        assert code == 2 and err, argv
+    assert cli_agent.store.prompt(row["id"])["state"] == "open"
+    code, _, _ = run_hk(["prompt", str(row["id"]), "answer", "big", "--other", "a teal one"], cli_agent)
+    assert code == 0
+    idle(cli_agent, cid)
+    assert control_responses(cli_agent)[0]["updatedInput"]["answers"] == {"Which size?": "Big", "Which color?": "a teal one"}
+
+
+def test_answers_from_labels():
+    assert cli.answers_from_labels([COLOR], ["RED"]) == {"Which color?": ["Red"]}
+    assert cli.answers_from_labels([SIZE, COLOR], ["red", "BLUE"]) == {"Which size?": ["Red"], "Which color?": ["Blue"]}
+    # a label two questions offer: a single choice already answered takes no second one, so yes/no twice can be answered
+    assert cli.answers_from_labels([SIZE, COLOR], ["red", "red"]) == {"Which size?": ["Red"], "Which color?": ["Red"]}
+    assert cli.answers_from_labels([EXTRAS, COLOR], ["trim", "wax", "red"]) == {"Which extras?": ["Trim", "Wax"],
+                                                                                "Which color?": ["Red"]}
+    assert cli.answers_from_labels([COLOR, SIZE], [], ["a", "b"]) == {"Which color?": {"text": "a"}, "Which size?": {"text": "b"}}
+    assert cli.answers_from_labels([COLOR, SIZE], ["big"], ["a"]) == {"Which color?": {"text": "a"}, "Which size?": ["Big"]}
+    assert list(cli.answers_from_labels([COLOR, SIZE], ["big"], ["a"])) == ["Which color?", "Which size?"]
+
+
+@pytest.mark.parametrize("labels,others", [(["green"], ()), ([], ()), (["red", "blue"], ()), (["red"], ("too",)),
+                                           ([], ("",)), ([], ("  ",)), ([], ("a", "b"))])
+def test_answers_from_labels_refuses(labels, others):
+    with pytest.raises(cli.Fail) as e:
+        cli.answers_from_labels([COLOR], labels, others)
+    assert e.value.code == 2
+
+
+def test_stale_prompt_is_exit_2(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
+    assert run_hk(["prompt", str(row["id"]), "allow"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+    for argv in (["allow"], ["deny", "no"], ["answer", "x"]):
+        code, _, err = run_hk(["prompt", str(row["id"]), *argv], cli_agent)
+        assert code == 2 and "waiting" in err, argv
+    assert run_hk(["prompt", "4242", "allow"], cli_agent)[0] == 2
+
+
+@pytest.mark.parametrize("argv", [["prompt", "7"], ["prompt", "allow"], ["prompt", "x", "allow"], ["prompt", "7", "maybe"],
+                                  ["prompt", "7", "allow", "--other", "x"], ["prompt", "7", "deny", "--bogus"]])
+def test_prompt_wrong_command_lines(srv, argv):
+    code, out, err = run_hk(argv, srv)
+    assert (code, out) == (2, "") and "Usage: hk prompt" in err and srv.engine.calls == []
+
+
+def test_prompts_lists_what_waits(cli_agent):
+    assert run_hk(["prompts"], cli_agent)[:2] == (0, "no prompt is waiting\n")
+    assert run_hk(["prompt"], cli_agent)[:2] == (0, "no prompt is waiting\n")
+    assert run_hk(["prompts", "--json"], cli_agent)[:2] == (0, "[]\n")
+    cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
+    code, out, _ = run_hk(["prompts"], cli_agent)
+    assert code == 0 and out.startswith("prompt %d: Claude wants to run `uptime` " % row["id"])
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
+    idle(cli_agent, cid)
+
+
+def test_stop(cli_agent):
+    cli_agent.play([{"tool": "Bash", "input": {"command": "sleep 30"}, "seconds": 30}, GOOD_END])
+    proc = hk_popen(["ask", "go"], cli_agent)
+    cid = case_of(proc.stdout.readline())
+    wait_until(lambda: cli_agent.store.case(cid)["agent_state"] == "running")
+    code, out, _ = run_hk(["stop", "#%d" % cid], cli_agent)
+    assert (code, out) == (0, "case %d: stop sent\n" % cid)
+    out, _ = proc.communicate(timeout=30)
+    assert proc.returncode == 1 and "agent: stopped\n" in out
+    assert cli_agent.store.case(cid)["agent_last"] == "stopped"
+    assert run_hk(["stop", str(cid)], cli_agent)[0] == 0    # nothing going on: nothing to do
+
+
+@pytest.mark.parametrize("argv", [["stop"], ["stop", "x"], ["stop", "1", "2"]])
+def test_stop_wrong_command_lines(srv, argv):
+    code, out, err = run_hk(argv, srv)
+    assert (code, out) == (2, "") and "Usage: hk stop" in err and srv.engine.calls == []
+
+
+def test_stop_on_no_such_case_is_exit_2(cli_agent):
+    assert run_hk(["stop", "4242"], cli_agent)[0] == 2
+
+
+def test_ctrl_c_leaves_the_turn_running(cli_agent):
+    release = cli_agent.base / "release"
+    cli_agent.play([{"wait_file": str(release)}, GOOD_END])
+    proc = hk_popen(["ask", "go"], cli_agent)
+    cid = case_of(proc.stdout.readline())
+    proc.send_signal(signal.SIGINT)
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 130 and "hk ask --case %d" % cid in err and "Traceback" not in err
+    assert cli_agent.store.case(cid)["agent_state"] in ("running", "queued")
+    release.write_text("")
+    idle(cli_agent, cid)
+    assert cli_agent.store.case(cid)["agent_last"] == "ok"
+
+
+class ScriptedClient:
+    """The answers of a case's polls, in order; a Fail in the list is raised. Keeps the paths it was asked."""
+
+    def __init__(self, *answers):
+        self.answers, self.paths = list(answers), []
+
+    def get_json(self, path):
+        self.paths.append(path)
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+def poll(state, last="", lines=(), prompts=()):
+    return {"lines": [{"id": i, "kind": "agent", "text": "line %d" % i} for i in lines],
+            "agent": {"state": state, "last": last, "prompts": list(prompts), "limit_text": ""}}
+
+
+@pytest.fixture
+def no_sleep(monkeypatch):
+    monkeypatch.setattr(cli.time, "sleep", lambda _: None)
+
+
+def test_the_poll_goes_on_from_the_highest_line_seen(no_sleep, capsys):
+    client = ScriptedClient(poll("running", lines=[7, 5]), poll("idle", "ok", lines=[6]), poll("idle", "ok"))
+    assert cli._follow(client, 3, 2, True, False, True) == 0
+    assert client.paths == ["/api/cases/3?after=2", "/api/cases/3?after=7", "/api/cases/3?after=7"]
+    assert "line 7\n" in capsys.readouterr().out
+
+
+def test_the_poll_reads_last_only_after_closing(no_sleep, capsys):
+    client = ScriptedClient(poll("closing", "stopped"), poll("running", "stopped"), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    assert client.answers == []
+
+
+def test_the_poll_prints_the_line_that_lands_with_the_turns_end(no_sleep, capsys):
+    client = ScriptedClient(poll("idle", "failed"), poll("idle", "failed", lines=[9]))
+    assert cli._follow(client, 3, 0, True, False, True) == 1
+    assert "agent: line 9\n" in capsys.readouterr().out
+
+
+def test_each_prompt_is_printed_once(no_sleep, capsys):
+    p = {"id": 7, "case": 3, "kind": "tool", "say": "Claude wants to run", "shown": "ls", "cut": False, "differs": False,
+         "description": "", "questions": []}
+    client = ScriptedClient(poll("waiting", prompts=[p]), poll("waiting", prompts=[p]), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    assert capsys.readouterr().out.count("prompt 7:") == 1
+
+
+def test_a_restart_of_housekeepd_does_not_end_the_poll(no_sleep, capsys):
+    down = cli.Fail(3, "not answering")
+    client = ScriptedClient(poll("running"), down, down, poll("running"), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    assert capsys.readouterr().err.count("not answering") == 1    # said once, then back to the turn
+
+
+def test_the_poll_gives_up_when_housekeepd_stays_away(no_sleep, monkeypatch, capsys):
+    client = ScriptedClient(poll("running"), cli.Fail(3, "not answering"), cli.Fail(3, "not answering"))
+    clock = iter([100.0, 100.0 + cli.ASK_DOWN_S + 1])
+    monkeypatch.setattr(cli.time, "monotonic", lambda: next(clock))
+    with pytest.raises(cli.Fail) as e:
+        cli._follow(client, 3, 0, True, False, True)
+    assert e.value.code == 3
+
+
+def test_the_poll_stops_on_a_refusal(no_sleep):
+    client = ScriptedClient(poll("running"), cli.Fail(2, "no such case"))
+    with pytest.raises(cli.Fail) as e:
+        cli._follow(client, 3, 0, True, False, True)
+    assert e.value.code == 2
+
+
+def test_a_word_of_stopped_with_no_turn_exits_1(no_sleep, capsys):
+    client = ScriptedClient(poll("idle", "stopped"), poll("idle", "stopped"))
+    assert cli._follow(client, 3, 0, True, False, True) == 1
+    client = ScriptedClient(poll(""), poll(""))    # following a case that never had a conversation: nothing went wrong
+    assert cli._follow(client, 3, 0, True, False, False) == 0

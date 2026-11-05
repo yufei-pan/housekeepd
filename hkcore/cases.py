@@ -32,6 +32,7 @@ FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this lo
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
 ASK_LABEL = "Ask Claude"
+TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
 DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tail
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model

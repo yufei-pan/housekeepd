@@ -18,7 +18,8 @@ import pytest
 
 from hk_testlib import HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, unix_request, wait_until
 from hkcore import web
-from hkcore.agent import PROMPT_GONE, TEXT_MAX
+from hkcore.agent import PROMPT_GONE
+from hkcore.cases import TEXT_MAX
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import Store
