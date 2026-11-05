@@ -351,13 +351,14 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   - `fail <unit> did not run: systemd skipped the start (a condition is not met)`: the unit's invocation is the
     same after the start as before (`ConditionACPower=` on `apt-daily-upgrade.service` does this), so the previous
     run's result and journal are never read and no offer follows;
-  - `fail systemctl did not answer`, when the unit's state couldn't be read: nothing was started;
+  - `note systemctl did not answer, so nothing was started; the Updates card will judge it`, when the unit's state
+    couldn't be read: no start, no hand-off file, and no pause of an approved auto-fix (the finding decides);
   - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
     success (a failed run gets its own text plus `; the step hand-off was not taken`);
   - `note could not tell whether the step hand-off was taken`, which is not a confirmation;
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
   - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
-    and no pause of an approved auto-fix (the finding decides).
+    and no pause at once of an approved auto-fix (the finding decides at the check deadline).
 
 ## The watchdog
 

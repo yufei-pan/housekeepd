@@ -329,9 +329,9 @@ class SafeList:
     def consider(self, tool, host, row, actions, now):
         """A run of card `tool` on `host` shows the open finding `row` with these buttons (its own, from this run;
         maybe none): the start of an auto-run, {"run", "entry", "tool", "host", "args"}, for the engine to run and
-        report with run_done; or None. A problem that came back pushes and pauses here whatever the buttons are; a
-        run starts only for an entry whose button is among them, and one that can't run pushes and pauses. Called
-        under the engine's lock."""
+        report with run_done; or None. A problem that came back pushes and pauses here only when the run shows the
+        entry's own button, or none; a run starts only for an entry whose button is among them, and one that can't
+        run pushes and pauses. Called under the engine's lock."""
         if row is None:
             return None
         key = row["ident"]
@@ -397,8 +397,8 @@ class SafeList:
             run_ref = r.run_id if r is not None else None
             output = r.output if r is not None else None
             if state == "host down" and any(
-                    r["result"] == "host down" and r["id"] != run_id and r["finding_id"] == run["finding_id"]
-                    for r in self.store.safe_runs(entry_id=run["entry_id"])):
+                    x["result"] == "host down" and x["id"] != run_id and x["finding_id"] == run["finding_id"]
+                    for x in self.store.safe_runs(entry_id=run["entry_id"])):
                 # R41: a fix that cuts its own ssh session would be retried at every card run: the second time in
                 # one episode it counts as a failed run
                 state, reason = "failed", HOST_DOWN_TWICE
@@ -476,6 +476,8 @@ class SafeList:
         text = one_line(finding["text"] or "")
         if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)
             why = "auto-fix failed: %s ran, but %s is still there" % (entry["label"], text)
+        elif run["reason"]:    # the tool ended, but its result was "not confirmed" (it keeps the reason)
+            why = "auto-fix failed: %s could not confirm it worked, and %s is still there" % (entry["label"], text)
         else:
             why = "auto-fix failed: %s reported ok, but %s is still there" % (entry["label"], text)
         self._alert(entry, finding, "failed", why, self._buttons_now(entry), now, run=run)

@@ -202,12 +202,13 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   never waits for triage. Its tool's result (`engine.fix_result`) decides the first step: `failed` pushes "auto-fix
   failed: <label> (<reason>)" at once and pauses; `worked` or `not confirmed` becomes `checking` until the check
   deadline, the tool's end plus three card runs, clamped to 5–30 minutes. The finding closing by then makes it
-  `worked` (no push); still open then, it is `failed` ("… reported ok, but … is still there"), pushed and paused. An
-  unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second `host down` for
-  the same entry in the same episode (the same finding) counts as a run that `failed` ("the host stopped answering
-  during the fix, twice"), pushed and paused, so a fix that cuts its own ssh session is not retried all night. A restart turns a `running`
-  run into `checking` with a fresh 30-minute deadline (`judged by the finding after a restart`), so the finding
-  decides it.
+  `worked` (no push); still open then, it is `failed` ("… reported ok, but … is still there" when the tool said
+  `worked`, "… could not confirm it worked, and … is still there" when it said `not confirmed`), pushed and
+  paused. An unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second
+  `host down` for the same entry in the same episode (the same finding) counts as a run that `failed` ("the host
+  stopped answering during the fix, twice"), pushed and paused, so a fix that cuts its own ssh session is not
+  retried all night. A restart turns a `running` run into `checking` with a fresh 30-minute deadline (`judged by
+  the finding after a restart`), so the finding decides it.
 - **The held push.** A `running` or `checking` run holds its host and key until its deadline (`Store.safe_hold`; a
   `running` run's deadline is its start plus the tool's timeout plus 30 minutes). A run that **worked** keeps holding
   them until a grace deadline: the verdict time plus the largest check window (`min(30 min, max(5 min, 3 × every))`)

@@ -689,6 +689,23 @@ def test_tool_ok_but_finding_stays_fails_at_the_check_deadline(engine):
     assert runs(engine)[0]["result"] == "failed" and engine.store.entry(eid)["state"] == "paused"
 
 
+def test_not_confirmed_fix_that_leaves_the_finding_says_so_not_reported_ok(engine):
+    """R44/R45: the tool answered with a note ("nothing was started"): the push must not claim it reported ok."""
+    add_entry(engine)
+    restart_script(engine, "```status\nnote [retry] systemctl did not answer, so nothing was started\n```\n")
+    sight(engine)
+    settled(engine)
+    run = runs(engine)[0]
+    assert run["result"] == "checking"
+    sight(engine, times=2)    # still there
+    engine.clock.t = run["deadline"]
+    ticks(engine)
+    [(i, push)] = fail_pushes(engine)
+    assert push[2].splitlines()[0] == ("auto-fix failed: Restart app.service could not confirm it worked, and "
+                                       "app.service failed is still there. Auto-fix paused.")
+    assert runs(engine)[0]["result"] == "failed"
+
+
 def gated(e):
     e.runner.ungated = set()
     e.runner.gate = threading.Event()

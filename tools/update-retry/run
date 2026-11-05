@@ -106,8 +106,11 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
     if why is None:
         state = show(run, unit, ["ActiveState", "InvocationID"])
         if state is None:
-            why = "systemctl did not answer"
-        elif state.get("ActiveState") in RUNNING:
+            report.status("note", "systemctl did not answer, so nothing was started; the Updates card will judge it",
+                          "retry")
+            report.emit(out)
+            return 0
+        if state.get("ActiveState") in RUNNING:
             report.status("note", "%s is running now, so nothing was started; the Updates card will judge it" % unit,
                           "retry")
             report.emit(out)

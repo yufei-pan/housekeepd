@@ -168,7 +168,8 @@ def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):
     fake = Fake(only, show_rc=124)
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
     assert rc == 0 and fake.started() == [] and fake.seen is None and not os.path.exists(only)
-    assert "fail [retry] systemctl did not answer" in out
+    assert "note [retry] systemctl did not answer, so nothing was started; the Updates card will judge it" in out
+    assert "fail" not in out
 
 
 def test_retry_removes_the_handoff_when_the_start_raises(tmp_path):
