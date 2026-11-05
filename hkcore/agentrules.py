@@ -5,10 +5,9 @@ from pathlib import Path
 
 from hkcore import scrub, triage
 from hkcore.blocks import one_line
-from hkcore.cli import COMMANDS
+from hkcore.cli import COMMANDS, TOOL_VERBS
 
 READ_VERBS = {"status", "list", "history", "show", "read", "settle", "dashboard"}    # commands that take no tap
-TOOL_ASK = ("rm", "remove", "delete", "disable", "enable", "approve", "reject")    # `hk tool` verbs that do
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
          "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//etc/**)", "Read(//var/log/**)", "Read(//proc/**)",
          "Read(//sys/**)", "Read(//usr/**)")
@@ -23,11 +22,11 @@ class RulesError(Exception):
 
 def ask_rules(commands):
     """A tap for every `hk` word that isn't a read, synonyms included, in the form that matches wrappers and a full
-    path too. `tool` is asked by verb, not as a word: only the verbs that change something are named, and proposing is in
-    neither list (a strict turn still asks for a tap, as for any command that isn't allowed)."""
+    path too. `tool` is asked by verb, not as a word, from `cli.TOOL_VERBS`, so a synonym can't miss its rule: proposing
+    is in neither list (a strict turn still asks for a tap, as for any command that isn't allowed)."""
     rules = ["Bash(*hk %s *)" % word for word, command in commands.items()
              if command not in READ_VERBS and command != "tool"]
-    return rules + ["Bash(*hk tool %s *)" % verb for verb in TOOL_ASK]
+    return rules + ["Bash(*hk tool %s *)" % verb for verb, asks in TOOL_VERBS.items() if asks]
 
 
 OWN_DIRS = ("/etc/housekeepd", "/run/housekeepd")    # housekeepd's config and its CLI token, where they default to

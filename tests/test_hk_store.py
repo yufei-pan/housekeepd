@@ -1015,3 +1015,16 @@ def test_agent_tools_keep_who_approved_what(tmp_path):
     assert store.agent_tool("b")["digest"] == "sha256:9" and len(store.agent_tools()) == 2
     assert store.delete_agent_tool("b") is True and store.agent_tool("b") is None
     store.close()
+
+
+def test_tool_states(tmp_path):
+    store = Store(tmp_path / "h.sqlite")
+    assert store.tool_state("b") is None and store.tool_states() == [] and store.clear_tool_off("b") is False
+    store.set_tool_off("b", "why", "", "cli", 5.0)
+    store.set_tool_off("a", "replaced by c", "c", "page", 6.0)
+    store.set_tool_off("d", "replaced by c", "c", "page", 7.0)
+    assert store.tool_state("b") == {"name": "b", "off": 1, "why": "why", "replaced_by": "", "who": "cli", "at": 5.0}
+    assert [r["name"] for r in store.tool_states()] == ["a", "b", "d"]
+    assert store.clear_replaced_by("c") == ["a", "d"] and store.clear_replaced_by("c") == []
+    assert store.clear_tool_off("b") is True and store.tool_states() == []
+    store.close()

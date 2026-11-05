@@ -269,7 +269,9 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
     hk status                the open findings (exit 1 when something needs you)
-    hk list                  the tools and their arguments (--json has each tool's layer, repo or agent)
+    hk list                  the tools and their arguments; says "(agent)" and "off: why" (--json has layer and off)
+    hk tool disable <name> [reason...]   turn a tool off (also: off); the verdict's next line and each digest say so
+    hk tool enable <name>    turn it back on, due at once (also: on)
     hk run <tool> [k=v ...]  run a tool now and stream its output
     hk history <metric>      a metric's history as a sparkline
     hk cases [--open]        one line per case, with the model's why

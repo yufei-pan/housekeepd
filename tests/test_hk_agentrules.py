@@ -8,7 +8,7 @@ import re
 import pytest
 
 from hkcore import agentrules, cli
-from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, TOOL_ASK, RulesError, ask_rules, deny_rules, first_message,
+from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, RulesError, ask_rules, deny_rules, first_message,
                                limit_message, restart_message, settings_for, system_prompt, tool_verdict_message)
 from hkcore.config import AgentConfig, Config, load_config, load_hosts
 from hk_testlib import HK, HOSTS_TOML
@@ -69,9 +69,17 @@ def test_ask_rules_never_catch_a_read_verb_or_propose():
     for verb in READ_VERBS:
         assert not _asked(rules, "hk %s x" % verb)
     assert not any("hk tool *" in r for r in rules)    # `tool` itself: only its verbs ask
-    for verb in TOOL_ASK:
-        assert "Bash(*hk tool %s *)" % verb in rules
-        assert _asked(rules, "hk tool %s x" % verb)
+
+
+def test_every_tool_verb_but_propose_has_an_ask_rule():
+    rules = ask_rules(cli.COMMANDS)
+    assert {"disable", "off", "enable", "on"} <= set(cli.TOOL_VERBS)
+    for verb, asks in cli.TOOL_VERBS.items():
+        assert verb == verb.lower()
+        assert ("Bash(*hk tool %s *)" % verb in rules) is asks
+        assert bool(_asked(rules, "hk tool %s x" % verb)) is asks
+    assert not hasattr(agentrules, "TOOL_ASK")
+    assert not _asked(rules, "hk tool propose some-folder")
 
 
 def test_allow_is_the_specs_list():

@@ -855,3 +855,18 @@ def test_attempt_sends_exactly_shown_body(store):
     assert n._attempt(notify._row(pid, "fail", "t", raw, 4), T) is True
     assert sent == [notify.shown_body(raw, known)]
     assert notify.shown_body(raw, known) == "� span [redacted] --token=[redacted]"
+
+
+def test_digest_has_one_line_per_tool_off_and_never_cuts_them():
+    many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}
+                                  for i in range(30)])
+    off = [{"name": "tool%d" % i, "why": "because %d" % i, "since": T} for i in range(5)]
+    _, body = digest_text({**many, "tools_off": off}, {}, 0, PAGE, zone=VPS)
+    assert len(body.encode()) <= BODY_MAX
+    lines = body.splitlines()
+    for i in range(5):
+        assert "Off: tool%d: because %d (since 2026-11-01)" % (i, i) in lines
+    _, late = digest_text({**GOOD, "tools_off": [{"name": "a", "why": "b\nc", "since": ts("2026-11-02 03:00")}]},
+                          {}, 0, PAGE)
+    assert "Off: a: b c (since 2026-11-02)" in late.splitlines()
+    assert "Off:" not in digest_text(GOOD, {}, 0, PAGE)[1]

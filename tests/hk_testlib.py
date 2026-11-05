@@ -233,7 +233,7 @@ class FakeEngine:
         self.events = []    # (client, payload, now)
         self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
                               "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""},
-                              "triage_name": "the model",
+                              "triage_name": "the model", "tools_off": [], "tools_off_line": "",
                               "agent": {"enabled": False, "why": "no [agent] command in the config", "running": [],
                                         "prompts": [], "limit": None, "limit_text": ""}}
         self.inventory_result = []

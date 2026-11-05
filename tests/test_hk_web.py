@@ -16,14 +16,15 @@ from unittest.mock import ANY
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, unix_request, wait_until
+from hk_testlib import (HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, make_tool, unix_request,
+                        wait_until)
 from hkcore import web
 from hkcore.agent import PROMPT_GONE, SHOWN_MAX
 from hkcore.cases import TEXT_MAX
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import Store
-from hkcore.toolspec import ArgError
+from hkcore.toolspec import ArgError, load_tools
 
 OWNER = "owner@example.com"
 EV = {"title": "disk stall", "body": "sdw timed out"}
@@ -191,6 +192,66 @@ def real_srv():
         engine.close()
         store.close()
         shutil.rmtree(base, ignore_errors=True)
+
+
+def install_tool(ns, name, toml='title = "T"\ncard = true\nevery = "5m"\nhost = "hub"\n'):
+    folder = ns.base / "tools"
+    make_tool(folder, name, toml, "#!/bin/sh\necho hi\n")
+    ns.engine.tools[name] = load_tools(folder, ["hub"])[name]
+
+
+def test_off_run_is_409(real_srv):
+    install_tool(real_srv, "app")
+    real_srv.engine.set_tool_off("app", "x", "cli", 1.0, replaced_by="mine")
+    code, _, answer = unix_request(real_srv.sock, "POST", "/api/run", {"tool": "app"}, user(real_srv))
+    assert (code, json.loads(answer)) == (409, {"error": "app is off: replaced by mine"})
+    code, _, answer = unix_request(real_srv.sock, "POST", "/api/run", {"tool": "gone"}, user(real_srv))
+    assert code == 404
+
+
+def test_disable_enable_need_the_run_code_from_the_page(real_srv):
+    install_tool(real_srv, "app")
+    engine, sock = real_srv.engine, real_srv.sock
+    for bad in ({}, {"code": "wrong"}):
+        code, _, _ = unix_request(sock, "POST", "/api/tools/app/disable", bad, NTFY_LIKE)
+        assert code == 403
+    assert engine.tools["app"].off == ""
+    run_code = real_srv.servers[0].run_code
+    code, _, answer = unix_request(sock, "POST", "/api/tools/app/disable", {"why": "noisy", "code": run_code}, NTFY_LIKE)
+    assert (code, json.loads(answer)) == (200, {"ok": True, "changed": True})
+    row = real_srv.store.tool_state("app")
+    assert (row["why"], row["who"]) == ("noisy", "page") and engine.tools["app"].off == "noisy"
+    code, _, _ = unix_request(sock, "POST", "/api/tools/app/enable", {}, NTFY_LIKE)
+    assert code == 403
+    code, _, answer = unix_request(sock, "POST", "/api/tools/app/enable", {"code": run_code}, NTFY_LIKE)
+    assert (code, json.loads(answer)) == (200, {"ok": True, "changed": True})
+
+
+@pytest.mark.parametrize("off, on", [("disable", "enable"), ("off", "on"), ("OFF", "On"), ("Disable", "ENABLE")])
+def test_tool_verbs_are_tolerant(real_srv, off, on):
+    install_tool(real_srv, "app")
+    auth = user(real_srv)
+    answer = lambda code_answer: (code_answer[0], json.loads(code_answer[2]))
+    assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % off, {}, auth)) == (
+        200, {"ok": True, "changed": True})
+    assert real_srv.store.tool_state("app")["who"] == "cli"
+    assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % off, {"why": "again"}, auth)) == (
+        200, {"ok": True, "changed": False})
+    assert answer(unix_request(real_srv.sock, "POST", "/api/tools/app/%s" % on, {}, auth)) == (
+        200, {"ok": True, "changed": True})
+
+
+def test_tool_routes_for_names_they_cant_use(real_srv):
+    install_tool(real_srv, "app")
+    auth, sock = user(real_srv), real_srv.sock
+    assert unix_request(sock, "POST", "/api/tools/nope/disable", {}, auth)[0] == 404
+    code, _, answer = unix_request(sock, "POST", "/api/tools/nope/enable", {}, auth)
+    assert (code, json.loads(answer)) == (200, {"ok": True, "changed": False})
+    code, _, answer = unix_request(sock, "POST", "/api/tools/app/enable", {}, auth)    # installed, with no row
+    assert (code, json.loads(answer)) == (200, {"ok": True, "changed": False})
+    assert unix_request(sock, "POST", "/api/tools/app/nonsense", {}, auth)[0] == 400
+    assert unix_request(sock, "POST", "/api/tools/app/disable", {"why": 5}, auth)[0] == 400
+    assert unix_request(sock, "GET", "/api/tools/app/disable", None, auth)[0] == 405
 
 
 def test_event_with_lone_surrogates_is_stored_with_replacement_chars(real_srv):

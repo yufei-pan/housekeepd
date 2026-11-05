@@ -91,6 +91,11 @@ class Tool:
     off: str = ""    # why it's turned off; "" means it's on
 
 
+class ToolOff(LookupError):
+    """A run of a tool that's turned off; the text says why. A LookupError so that whatever handles a tool that can't
+    be run handles this too; `/api/run` answers it with 409 before its LookupError branch."""
+
+
 class ArgError(ValueError):
     pass
 
@@ -556,5 +561,5 @@ def inventory(tools):
         "every": t.every, "timeout": t.timeout, "changes": t.changes, "hosts": t.hosts, "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
-        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer,
+        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer, "off": t.off,
     } for _, t in sorted(tools.items())]

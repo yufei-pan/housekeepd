@@ -200,6 +200,8 @@ def _check_fix(fix, case, tools, hosts, today):
     tool = find_tool(tools, fix["tool"])
     if tool is None:
         return None, "fix dropped: %s is not an installed tool" % label
+    if tool.off:
+        return None, "fix dropped: %s is off: %s" % (tool.name, tool.off)
     if tool.error or not tool.changes:
         return None, "fix dropped: %s is not a fix tool" % tool.name
     if not runs_on(tool, host, hosts):
@@ -325,16 +327,16 @@ def _describe(tool):
 
 
 def belt(tools):
-    """The tools the model may run, always with --detail: the card tools plus journal and unit-status, read-only and
-    loaded without error."""
+    """The tools the model may run, always with --detail: the card tools plus journal and unit-status, read-only,
+    on, and loaded without error."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if not t.changes and not t.error and (t.card or t.name in BELT_EXTRA)]
+            if not t.changes and not t.error and not t.off and (t.card or t.name in BELT_EXTRA)]
 
 
 def fix_tools(tools, host, hosts):
     """The fix tools the model may propose for a case on `host`."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if t.changes and not t.error and runs_on(t, host, hosts)]
+            if t.changes and not t.error and not t.off and runs_on(t, host, hosts)]
 
 
 _FIELDS = {

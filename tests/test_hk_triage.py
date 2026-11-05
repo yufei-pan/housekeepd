@@ -13,7 +13,7 @@ from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
 from hkcore.llm import LLM
 from hkcore.store import Store
-from hkcore.toolspec import ArgError, Param, Tool
+from hkcore.toolspec import ArgError, Param, Tool, ToolOff
 from hkcore.triage import (Triage, Verdict, belt, cap_output, check_verdict, fix_tools, messages_for, new_marker,
                            parse_reply, quote, request_of)
 
@@ -568,3 +568,24 @@ def test_find_tool_survives_the_dict_changing_size(tmp_path):
     finally:
         triage._name = real
 
+
+def test_off_tools_leave_the_belt_and_a_fix_naming_one_is_dropped(tmp_path):
+    off_fix = tool("off-fix", changes=True, hosts="any")
+    off_fix.off = "replaced by unit-restart"
+    off_card = tool("off-card", card="one", hosts=HOSTS)
+    off_card.off = "x"
+    tools = {**TOOLS, "off-fix": off_fix, "off-card": off_card}
+    assert "off-card" not in {t["name"] for t in belt(tools)} and "host" in {t["name"] for t in belt(tools)}
+    assert "off-fix" not in {t["name"] for t in fix_tools(tools, "hub", W_HOSTS)}
+    v, note = check_verdict({"why": "x", "fix": {"tool": "off-fix"}}, RULE, tools, W_HOSTS, TODAY)
+    assert v.fix is None and note == "fix dropped: off-fix is off: replaced by unit-restart"
+
+
+def test_triage_asking_for_an_off_tool_gets_an_error_text(world):    # it went off during the triage: no crash
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    engine.runs["journal"] = FakeRun(error=ToolOff("journal is off: x"))
+    llm.replies = [run_req("journal"), '{"why": ["could not look"]}']
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "done"
+    assert "error: journal is off: x" in llm.bodies()[1]["messages"][3]["content"]

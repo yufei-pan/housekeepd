@@ -13,7 +13,7 @@ from hkcore.config import Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
 from hkcore.runner import RunResult
 from hkcore.store import Store
-from hkcore.toolspec import TAMPERED, ArgError, folder_digest, load_tools
+from hkcore.toolspec import TAMPERED, ArgError, ToolOff, folder_digest, load_tools
 
 NOW = 1793520000.0
 HOSTS = load_hosts(HOSTS_TOML)
@@ -950,7 +950,7 @@ def test_status_shape_verdict_and_order(engine):
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
     assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases",
-                     "triage_name", "agent"}
+                     "triage_name", "agent", "tools_off", "tools_off_line"}
     assert s["generated"] == NOW + 1000
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
@@ -2543,3 +2543,180 @@ def test_a_run_that_ends_after_its_tool_left_opens_nothing(engine):
         future.result(10)
     assert [r for r in engine.store.open_findings() if r["tool"] == "mine"] == []
 
+
+# -- off is a state ------------------------------------------------------------------------------------------------
+
+def cards_of(engine, tool):
+    return [c["id"] for c in engine.status(engine.clock.t)["cards"] if c["tool"] == tool]
+
+
+def test_off_tool_has_no_schedule_no_card_and_closes_its_findings(engine):
+    feed(engine, "updates", "vps", [FRPS])
+    feed(engine, "updates", "vps", [FRPS])
+    assert [r["tool"] for r in engine.store.open_findings()] == ["updates"]
+    case = [c for c in engine.store.cases(open_only=True, limit=10)][0]
+    pushes = len(engine.notifier.calls)
+    assert cards_of(engine, "updates") == ["updates"]
+    engine.set_tool_off("updates", "the vendor's feed is down", "cli", engine.clock.t)
+    assert engine.tools["updates"].off == "the vendor's feed is down"
+    assert engine.store.open_findings() == []
+    assert engine.store.case(case["id"])["closed"] is not None
+    assert len(engine.notifier.calls) == pushes    # it closes silently: nothing got better
+    assert cards_of(engine, "updates") == []
+    assert "updates" not in {t.name for t, _ in engine.instances()}
+    calls = len(engine.runner.calls)
+    engine.clock.t += 3600
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    assert "updates" not in {c[0] for c in engine.runner.calls[calls:]}
+    assert [i["off"] for i in engine.inventory() if i["name"] == "updates"] == ["the vendor's feed is down"]
+    assert [i["off"] for i in engine.inventory() if i["name"] == "power"] == [""]
+
+
+def test_off_is_checked_before_the_broken_rule(engine):
+    feed(engine, "updates", "vps", [FRPS])
+    engine.tools["updates"].error = "tool.toml: bad"
+    engine._close_departed()
+    assert len(engine.store.open_findings()) == 1    # a broken tool keeps its findings
+    engine.set_tool_off("updates", "", "cli", engine.clock.t)
+    assert engine.store.open_findings() == []
+    broken = [t["name"] for t in engine.self_stats(engine.clock.t)["broken_tools"]]
+    assert "updates" not in broken and "bad" in broken    # turned off, so it stops saying it is broken
+    assert engine.status(engine.clock.t)["tools_off_line"] == "Off: updates (turned off)"
+
+
+def test_run_of_an_off_tool_says_so(engine):
+    engine.set_tool_off("unit-restart", "x", "cli", engine.clock.t, replaced_by="my-restart")
+    calls = len(engine.runner.calls)
+    with pytest.raises(ToolOff, match="^unit-restart is off: replaced by my-restart$"):
+        engine.run_now("UNIT-restart", "vps", {"unit": "app.service"}, False, None, confirm=True)
+    assert len(engine.runner.calls) == calls and issubclass(ToolOff, LookupError)
+    assert engine.tools["unit-restart"].off == "replaced by my-restart"
+
+
+def test_a_run_that_ends_after_its_tool_went_off_opens_nothing(engine):
+    approved_tool(engine)
+    engine.reload_tools()
+    engine.runner.script[("mine", "hub")] = status_block(["warn [disk] disk at 91%"])
+    engine.runner.ungated = set(engine.tools) - {"mine"}
+    engine.runner.gate = threading.Event()
+    running = engine.tick(engine.clock.t)
+    assert wait_until(lambda: any(c[0] == "mine" for c in engine.runner.calls))
+    engine.set_tool_off("mine", "stop it", "cli", engine.clock.t)
+    engine.runner.gate.set()
+    for future in running:
+        future.result(10)
+    assert [r for r in engine.store.open_findings() if r["tool"] == "mine"] == []
+
+
+def test_a_run_that_fails_after_its_tool_went_off_opens_nothing(engine):
+    approved_tool(engine)
+    engine.reload_tools()
+    tool, host = engine.tools["mine"], host_of("hub")
+    engine.store.set_latest("mine", "hub", None, None, None, engine.clock.t - GREY_WARN_S * 2, "old")    # grey long enough
+    engine.set_tool_off("mine", "stop it", "cli", engine.clock.t)
+    engine._error(tool, host, RuntimeError("boom"), engine.clock.t)
+    assert [r for r in engine.store.open_findings() if r["tool"] == "mine"] == []
+
+
+def test_off_survives_a_new_engine_on_the_same_store(tmp_path):
+    first = make_engine(tmp_path)
+    first.set_tool_off("updates", "not here", "page", NOW)
+    first.close()
+    second = make_engine(tmp_path, store=first.store)    # new tools from the folder, as a restart loads them
+    try:
+        assert second.tools["updates"].off == "not here"
+        assert "updates" not in {t.name for t, _ in second.instances()}
+        assert second.store.tool_state("updates")["who"] == "page"
+        assert second.reload_tools()["ok"] is True
+        assert second.tools["updates"].off == "not here"
+        assert second.status(NOW)["tools_off"] == [{"name": "updates", "why": "not here", "since": NOW}]
+    finally:
+        second.close()
+        second.store.close()
+
+
+def test_turning_off_the_housekeepd_card_still_shows_in_status(engine):
+    make_tool(engine.config.tools_dirs[0], "housekeepd", 'title = "Housekeepd"\ncard = true\nhost = "hub"\n', RUN)
+    assert engine.reload_tools()["ok"] is True
+    engine.set_tool_off("housekeepd", "too\nnoisy", "cli", NOW)
+    engine.set_tool_off("updates", "x", "cli", NOW + 5, replaced_by="my-updates")
+    status = engine.status(engine.clock.t)
+    assert status["tools_off"] == [{"name": "housekeepd", "why": "too noisy", "since": NOW},
+                                   {"name": "updates", "why": "replaced by my-updates", "since": NOW + 5}]
+    assert status["tools_off_line"] == "Off: housekeepd (too noisy), updates (replaced by my-updates)"
+    assert not [c for c in status["cards"] if c["tool"] == "housekeepd"]
+
+
+def test_nothing_off_is_an_empty_line(engine):
+    status = engine.status(engine.clock.t)
+    assert status["tools_off"] == [] and status["tools_off_line"] == ""
+
+
+def test_disable_of_a_tool_already_off_keeps_its_reason_and_when(engine):
+    assert engine.set_tool_off("updates", "the reason", "cli", NOW) is True
+    assert engine.set_tool_off("Updates", "another", "page", NOW + 60) is False
+    row = engine.store.tool_state("updates")
+    assert (row["why"], row["at"], row["who"]) == ("the reason", NOW, "cli")
+
+
+def test_a_swap_takes_over_a_tool_already_off(engine):    # what `--replaces` does in the next step
+    engine.set_tool_off("updates", "the reason", "cli", NOW)
+    assert engine.set_tool_off("updates", "replaced by mine", "page", NOW + 60, replaced_by="mine") is True
+    assert engine.tools["updates"].off == "replaced by mine"
+    assert engine.store.clear_replaced_by("mine") == ["updates"]
+    assert engine.store.tool_state("updates") is None
+
+
+def test_enable_marks_it_due_and_its_card_returns(engine):
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    engine.set_tool_off("updates", "x", "cli", engine.clock.t)
+    assert engine.set_tool_on("UPDATES", engine.clock.t) is True
+    assert engine.tools["updates"].off == "" and cards_of(engine, "updates") == ["updates"]
+    assert engine.store.tool_state("updates") is None
+    assert engine.status(engine.clock.t)["tools_off_line"] == ""
+    calls = len(engine.runner.calls)
+    for future in engine.tick(engine.clock.t):    # the clock has not moved
+        future.result(10)
+    assert "updates" in {c[0] for c in engine.runner.calls[calls:]}
+
+
+def test_enable_while_its_last_run_still_goes_runs_again(engine):
+    approved_tool(engine)
+    engine.reload_tools()
+    engine.runner.ungated = set(engine.tools) - {"mine"}
+    engine.runner.gate = threading.Event()
+    running = engine.tick(engine.clock.t)
+    assert wait_until(lambda: any(c[0] == "mine" for c in engine.runner.calls))
+    engine.set_tool_off("mine", "x", "cli", engine.clock.t)
+    engine.set_tool_on("mine", engine.clock.t)
+    engine.runner.gate.set()
+    for future in running:
+        future.result(10)
+    assert engine.next_due[("mine", "hub")] == 0
+
+
+def test_enable_of_a_tool_not_off_changes_nothing(engine):
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    due = dict(engine.next_due)
+    assert engine.set_tool_on("updates", engine.clock.t) is False
+    assert engine.set_tool_on("no-such-tool", engine.clock.t) is False
+    assert engine.next_due == due
+
+
+def test_enable_clears_the_row_of_a_tool_that_is_no_longer_installed(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    engine.set_tool_off("mine", "x", "cli", engine.clock.t)
+    shutil.rmtree(folder)
+    engine.store.delete_agent_tool("mine")
+    assert engine.reload_tools()["ok"] is True
+    assert engine.status(engine.clock.t)["tools_off_line"] == "Off: mine (x)"    # from the row, with no tool
+    assert engine.set_tool_on("mine", engine.clock.t) is True
+    assert engine.store.tool_state("mine") is None
+    assert engine.status(engine.clock.t)["tools_off_line"] == ""
+    with pytest.raises(LookupError):
+        engine.set_tool_off("mine", "x", "cli", engine.clock.t)
+    assert engine.store.tool_states() == []

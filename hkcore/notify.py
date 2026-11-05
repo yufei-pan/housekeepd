@@ -181,7 +181,7 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     triage kept quiet; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
     text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
     first, then the look lines, then the fixed ones, then the inbox lines, then open ones; a paused line never goes
-    (a pause is never forgotten). A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order)
+    (a pause is never forgotten), and nor does the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order)
     is not also listed as cleared while its fixed line is shown; one whose line was cut stays in the cleared lines."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
@@ -193,6 +193,9 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     fixed = [scrub_push(_oneline(x), known)[:300] for x in extras.get("autofix_lines") or ()]
     paused = [scrub_push(_oneline(x), known)[:300] for x in extras.get("paused_lines") or ()]
     tail = ["Auto-fix paused:"] + paused if paused else []
+    for off in status.get("tools_off") or ():
+        since = datetime.datetime.fromtimestamp(off["since"], zone).strftime("%Y-%m-%d")
+        tail.append(scrub_push(_oneline("Off: %s: %s (since %s)" % (off["name"], off["why"], since)), known)[:300])
     if extras.get("needs_claude"):
         tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
     quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")

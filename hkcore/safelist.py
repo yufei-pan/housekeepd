@@ -109,7 +109,7 @@ class SafeList:
         if fix.get("source") != "card" or not host or not ftool or not fkey or fix.get("fix_host") != host:
             return None
         tool = self.tools.get(fix.get("fix_tool"))
-        if tool is None or tool.error or not tool.auto:
+        if tool is None or tool.error or tool.off or not tool.auto:
             return None
         args = {str(k): v for k, v in (fix.get("args") or {}).items()}
         rule = (host, ftool, fkey, tool.name, toolspec.canonical_args(args))
@@ -204,10 +204,12 @@ class SafeList:
         return row
 
     def cant_run(self, row):
-        """Why the entry's next run could not start (its tool is missing, broken or no longer `auto`), or None."""
+        """Why the entry's next run could not start (its tool is missing, off, broken or no longer `auto`), or None."""
         tool = self.tools.get(row["fix_tool"])
         if tool is None:
             return "the tool %s is not installed" % row["fix_tool"]
+        if tool.off:
+            return "the tool %s is off: %s" % (row["fix_tool"], tool.off)
         if tool.error:
             return "the tool %s is broken: %s" % (row["fix_tool"], tool.error)
         if not tool.auto:

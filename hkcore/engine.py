@@ -127,6 +127,8 @@ FIX_REASON_MAX = 200    # characters of the reason in a fix result
 FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
 CUT_OFF = "its output was cut off"
+OFF_WHY_MAX = 200    # characters of the reason a tool is off
+OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
 
 
 def fix_result(r):
@@ -210,6 +212,7 @@ class Engine:
         self.started = clock()
         self.last_tick = self.started
         self.stopping = False
+        self._apply_tool_states()
         self._close_departed()
 
     def begin_stop(self):
@@ -254,7 +257,7 @@ class Engine:
 
     def instances(self):
         tools = sorted(self.tools.values(), key=lambda t: (t.order, t.name))
-        return [(t, h) for t in tools if self._schedulable(t) and not t.error for h in self._hosts_of(t)]
+        return [(t, h) for t in tools if self._schedulable(t) and not t.error and not t.off for h in self._hosts_of(t)]
 
     def reload_tools(self) -> dict:
         """Loads the tools again and updates the one shared dict in place: `{"ok", "note"}`. The update goes first and
@@ -263,20 +266,72 @@ class Engine:
         try:
             digests = toolspec.approved_digests(self.store.agent_tools())
             fresh = toolspec.load_all(self.config, [h.name for h in self.hosts], self.here, digests)
+            with self._lock:    # marked before they're live: a tool that's off is never scheduled for a moment
+                self._apply_tool_states(fresh)
+                self.tools.update(fresh)
+                for name in [n for n in self.tools if n not in fresh]:
+                    del self.tools[name]
+                for key in [k for k in self.next_due if k[0] not in fresh]:
+                    del self.next_due[key]    # a tool that comes back is new again: due at once
+                try:
+                    self._close_departed()
+                except Exception as e:    # the tools are live; the next start closes what is left
+                    self._log("closing the findings of tools that left", e)
         except Exception as e:
             self._log("reloading the tools", e)
             return {"ok": False, "note": "the tools did not load, the old ones stay: %s" % one_line(e)}
-        with self._lock:
-            self.tools.update(fresh)
-            for name in [n for n in self.tools if n not in fresh]:
-                del self.tools[name]
-            for key in [k for k in self.next_due if k[0] not in fresh]:
-                del self.next_due[key]    # a tool that comes back is new again: due at once
-            try:
-                self._close_departed()
-            except Exception as e:    # the tools are live; the next start closes what is left
-                self._log("closing the findings of tools that left", e)
         return {"ok": True, "note": "%d tools" % len(fresh)}
+
+    # -- off is a state ----------------------------------------------------------------------------
+
+    @staticmethod
+    def _off_text(row):
+        return "replaced by %s" % row["replaced_by"] if row["replaced_by"] else row["why"]
+
+    def _apply_tool_states(self, tools=None):
+        """Sets each tool's `off` from the rows: `tools`, or the live ones. Every load is followed by this."""
+        with self._lock:
+            off = {row["name"]: self._off_text(row) for row in self.store.tool_states()}
+            for tool in (self.tools if tools is None else tools).values():
+                tool.off = off.get(tool.name, "")
+
+    def _tool_left(self, name):
+        """The tool has gone or is off: what a run of it ends with must not open what nothing would close."""
+        tool = self.tools.get(name)
+        return tool is None or bool(tool.off)
+
+    def set_tool_off(self, name, why, who, now, replaced_by="") -> bool:
+        """Turns an installed tool off: True when that changed anything. LookupError for one that isn't installed. A
+        tool already off keeps its reason and its date, unless a replacement now takes over from it."""
+        with self._lock:
+            tool = self._tool_named(name)
+            if tool is None:
+                raise LookupError("unknown tool %r" % name)
+            if not replaced_by and self.store.tool_state(tool.name) is not None:
+                return False
+            self.store.set_tool_off(tool.name, one_line(why or "")[:OFF_WHY_MAX] or OFF_NO_WHY, replaced_by, who, now)
+            self._apply_tool_states()
+            self._close_departed()
+            return True
+
+    def set_tool_on(self, name, now) -> bool:
+        """Clears the row, installed or not, so a tool removed while off can still be cleared: True when there was
+        one. An installed tool is due at once, and one whose last run still goes runs again when it ends."""
+        want = str(name).strip().lower()
+        with self._lock:
+            row = next((r for r in self.store.tool_states() if r["name"].lower() == want), None)
+            if row is None:
+                return False
+            self.store.clear_tool_off(row["name"])
+            self._apply_tool_states()
+            for tool, host in self.instances():
+                if tool.name == row["name"]:
+                    key = (tool.name, host.name)
+                    self.next_due[key] = 0
+                    if key in self._running:
+                        self._rerun.add(key)
+            self._close_departed()
+            return True
 
     def _verify_agent_tool(self, tool):
         """An agent tool runs only as it was approved. A folder that isn't makes it a broken tool, from now on."""
@@ -288,7 +343,7 @@ class Engine:
             raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
 
     def _close_departed(self):
-        """Findings of a tool that left the inventory, or of a host a working tool no longer runs on, close
+        """Findings of a tool that left the inventory or is off, or of a host a working tool no longer runs on, close
         silently. A broken tool keeps all its findings (its spec may be cut short before `every` or
         `host`) until it is fixed and runs again."""
         names = {h.name for h in self.hosts}
@@ -299,7 +354,7 @@ class Engine:
             tool = self.tools.get(row["tool"])
             if row["tool"] == HOSTS_TOOL:
                 keep = row["host"] in names
-            elif tool is None:
+            elif tool is None or tool.off:
                 keep = False
             else:
                 keep = bool(tool.error) or (self._schedulable(tool) and
@@ -453,6 +508,8 @@ class Engine:
         tool = self._tool_named(tool_name)
         if tool is None:
             raise LookupError("unknown tool %r" % tool_name)
+        if tool.off:
+            raise toolspec.ToolOff("%s is off: %s" % (tool.name, tool.off))
         if tool.error:
             raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
         hosts = self._hosts_of(tool)
@@ -501,7 +558,7 @@ class Engine:
                 return
             here = tool.run_on == "local"    # it ran on this host: it says nothing about `host`
             with self._lock:
-                if tool.name not in self.tools:    # it left while it ran: nothing would ever close what this opens
+                if self._tool_left(tool.name):    # while it ran: nothing would ever close what this opens
                     return
                 if r.unreachable and not here:
                     self._apply_unreachable(tool, host, r, now)
@@ -670,7 +727,8 @@ class Engine:
         self._log("%s on %s" % (tool.name, host.name), exc)
         try:
             with self._lock:
-                self._set_grey(tool, host, "housekeepd error: %s" % exc, now)
+                if not self._tool_left(tool.name):
+                    self._set_grey(tool, host, "housekeepd error: %s" % exc, now)
         except Exception as e:
             self._log("greying %s on %s" % (tool.name, host.name), e)
 
@@ -1158,7 +1216,7 @@ class Engine:
         down = {r["host"] for r in rows if r["tool"] == HOSTS_TOOL and r["ident"] == UNREACHABLE}
         cards = []
         for tool in sorted(self.tools.values(), key=lambda t: (t.order, t.name)):
-            if not tool.card or tool.changes:
+            if not tool.card or tool.changes or tool.off:
                 continue
             hosts = self._hosts_of(tool)
             groups = [[h] for h in hosts] if tool.card == "per-host" else [hosts]
@@ -1171,8 +1229,11 @@ class Engine:
                               "title": self._card_title(tool.name, group[0].name) if per_host else tool.title,
                               "order": tool.order, "color": _color(rank, any(s["grey"] for s in sections)),
                               "sections": sections})
+        off = [{"name": r["name"], "why": self._off_text(r), "since": r["at"]} for r in self.store.tool_states()]
         return {"verdict": {"text": verdict_text(need, notes), "need_you": need, "notes": notes},
                 "generated": now, "findings": findings, "cards": cards,
+                "tools_off": off,
+                "tools_off_line": "Off: " + ", ".join("%s (%s)" % (o["name"], o["why"]) for o in off) if off else "",
                 "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
@@ -1267,4 +1328,5 @@ class Engine:
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},
                 "tools": tools,
-                "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items()) if t.error]}
+                "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
+                                 if t.error and not t.off]}

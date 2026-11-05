@@ -630,6 +630,8 @@ def _head(status, host, width, compact=False):
            else "yellow" if need or cases or prompts else "blue" if notes else "green")
     lines = []
     _emit(lines, verdict, "bold " + top, width)
+    if host is None and status.get("tools_off_line"):
+        _emit(lines, status["tools_off_line"], "dim", width, "clip" if compact else "wrap")
     if compact:
         for p in prompts[:NEED_SHOWN]:
             lines.append((_compact_prompt(p, width), "yellow"))

@@ -48,6 +48,7 @@ CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
 CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, tool TEXT, shown TEXT, differs INTEGER, description TEXT, subagent TEXT, questions TEXT, code TEXT UNIQUE, opened REAL, state TEXT DEFAULT 'open', answer TEXT, who TEXT, answered REAL, push_id INTEGER);
 CREATE INDEX IF NOT EXISTS agent_prompts_by_case ON agent_prompts (case_id);
 CREATE TABLE IF NOT EXISTS agent_tools (name TEXT PRIMARY KEY, digest TEXT, who TEXT, at REAL, case_id INTEGER, proposal_id INTEGER);
+CREATE TABLE IF NOT EXISTS tool_states (name TEXT PRIMARY KEY, off INTEGER, why TEXT, replaced_by TEXT, who TEXT, at REAL);
 """
 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
@@ -720,6 +721,30 @@ class Store:
         """True when there was such a row."""
         with self._lock, self._db:
             return self._db.execute("DELETE FROM agent_tools WHERE name=?", (name,)).rowcount > 0
+
+    # -- the tools turned off: a tool with no row is on ----------------------------------------------
+
+    def set_tool_off(self, name, why, replaced_by, who, at) -> None:
+        self._write("INSERT OR REPLACE INTO tool_states (name, off, why, replaced_by, who, at) VALUES (?, 1, ?, ?, ?, ?)",
+                    (name, why, replaced_by, who, at))
+
+    def tool_state(self, name):
+        rows = self._dicts("SELECT * FROM tool_states WHERE name=?", (name,))
+        return rows[0] if rows else None
+
+    def tool_states(self) -> list:
+        return self._dicts("SELECT * FROM tool_states ORDER BY name")
+
+    def clear_tool_off(self, name) -> bool:
+        """True when there was such a row."""
+        with self._lock, self._db:
+            return self._db.execute("DELETE FROM tool_states WHERE name=?", (name,)).rowcount > 0
+
+    def clear_replaced_by(self, name) -> list[str]:
+        """Turns back on what the tool `name` replaced: the names whose rows went, in order."""
+        with self._lock, self._db:
+            return sorted(row[0] for row in self._db.execute("DELETE FROM tool_states WHERE replaced_by=? RETURNING name",
+                                                             (name,)).fetchall())
 
     # -- what Claude Code waits on: tool prompts, questions and plans -----------------------------
 

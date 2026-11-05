@@ -383,7 +383,7 @@ def test_inventory_shape(tmp_path, power_day):
     inv = inventory(tools)
     assert [i["name"] for i in inv] == ["a-first", "power-day"]
     assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "hosts",
-                           "user", "params", "error", "auto", "label", "layer"}
+                           "user", "params", "error", "auto", "label", "layer", "off"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
 
 

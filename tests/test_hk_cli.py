@@ -18,12 +18,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun, make_fake_claude, wait_until
+from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun, make_fake_claude, make_tool, wait_until
 from hkcore import cli, web
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import Store
-from hkcore.toolspec import ArgError
+from hkcore.toolspec import ArgError, load_tools
 from test_hk_term import NOW, host_status
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -1170,7 +1170,8 @@ def _as_agent(srv, extra=None):
                                   ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
                                   ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
                                   ["tool", "7", "--json", "REJECT"], ["tool", "7", "--", "approve"],
-                                  ["tool", "DISABLE", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
+                                  ["tool", "DISABLE", "y"], ["tool", "Off", "y"], ["tool", "ON", "y"],
+                                  ["tool", "--json", "off", "y"], ["TOOL", "off", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
                                   ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
                                   ["--token-file=/x", "status"]])
 def test_refused_under_hk_agent(srv, argv):
@@ -1191,6 +1192,7 @@ def test_what_an_agent_needs_is_not_refused():
     env = {"HK_AGENT": "1"}
     for argv in ([], ["status"], ["show", "7"], ["read", "x", "hub"], ["settle", "ASK", "the", "user"], ["run", "x"],
                  ["case", "1", "dismiss"], ["tool", "propose", "./folder"], ["tool", "disable", "x"],
+                 ["tool", "enable", "x"], ["tool", "off", "x"], ["tool", "on", "x"], ["tool", "off", "x", "a", "--why"],
                  ["tell", "ask", "--socket=/x"], ["run", "x", "--socket=/y"], ["Gpu1"], ["--no-gpu"], ["-h"]):
         assert cli.agent_refusal(argv, env) is None, argv
 
@@ -1848,3 +1850,68 @@ def test_a_word_of_stopped_with_no_turn_exits_1(no_sleep, capsys):
     assert cli._follow(client, 3, 0, True, False, True) == 1
     client = ScriptedClient(poll(""), poll(""))    # following a case that never had a conversation: nothing went wrong
     assert cli._follow(client, 3, 0, True, False, False) == 0
+
+
+# -- hk tool --------------------------------------------------------------------------------------------------------
+
+def _install(srv, name):
+    folder = srv.base / "tools"
+    make_tool(folder, name, 'title = "T"\ncard = true\nevery = "5m"\nhost = "hub"\n', "#!/bin/sh\necho hi\n")
+    srv.engine.tools[name] = load_tools(folder, ["hub"])[name]
+
+
+def test_tool_disable_and_enable(cli_agent):
+    _install(cli_agent, "app")
+    code, out, _ = run_hk(["tool", "disable", "app", "the", "--vendor's", "feed"], cli_agent)
+    assert (code, out) == (0, "app is off\n")
+    assert cli_agent.store.tool_state("app")["why"] == "the --vendor's feed"
+    code, out, _ = run_hk(["tool", "OFF", "app", "other"], cli_agent)
+    assert (code, out) == (0, "app was already off\n")
+    code, _, err = run_hk(["run", "app"], cli_agent)
+    assert code == 2 and "app is off: the --vendor's feed" in err
+    code, _, err = run_hk(["read", "app"], cli_agent)
+    assert code == 2 and "app is off: the --vendor's feed" in err
+    code, out, _ = run_hk(["tool", "enable", "app"], cli_agent)
+    assert (code, out) == (0, "app is on\n")
+    code, out, _ = run_hk(["tool", "on", "app"], cli_agent)
+    assert (code, out) == (0, "app was not off\n")
+    code, out, _ = run_hk(["tool", "off", "app", "--json"], cli_agent)
+    assert code == 0 and json.loads(out) == {"ok": True, "changed": True}
+    assert cli_agent.store.tool_state("app")["why"] == "turned off"
+
+
+def test_tool_needs_a_verb_and_a_name(cli_agent):
+    _install(cli_agent, "app")
+    for argv in (["tool"], ["tool", "disable"], ["tool", "enable"], ["tool", "app", "disable"], ["tool", "enable", "app", "x"]):
+        code, _, err = run_hk(argv, cli_agent)
+        assert code == 2 and "hk tool" in err, argv
+    assert cli_agent.store.tool_states() == []
+    code, _, err = run_hk(["tool", "disable", "nope"], cli_agent)
+    assert code == 2 and "nope" in err
+    code, out, _ = run_hk(["tool", "-h"], cli_agent)
+    assert code == 0 and "disable" in out
+    code, out, _ = run_hk(["-h"], cli_agent)
+    assert code == 0 and "hk tool disable" in out
+
+
+def test_tool_verbs_run_under_hk_agent(cli_agent):    # the tap is Claude Code's rule, not hk's
+    _install(cli_agent, "app")
+    code, out, _ = run_hk(["tool", "off", "app"], head=False, env=_as_agent(cli_agent))
+    assert (code, out) == (0, "app is off\n")
+    code, out, _ = run_hk(["tool", "on", "app"], head=False, env=_as_agent(cli_agent))
+    assert (code, out) == (0, "app is on\n")
+
+
+def test_tool_list_shows_off_and_layer(srv):
+    base = {"title": "T", "description": "", "card": False, "order": 100, "every": None, "timeout": 30, "changes": False,
+            "hosts": ["hub"], "user": "root", "params": {}, "error": None, "off": "", "layer": "repo"}
+    srv.engine.inventory_result = [{**base, "name": "plain"}, {**base, "name": "mine", "layer": "agent"},
+                                   {**base, "name": "gone", "off": "replaced by mine"},
+                                   {**base, "name": "both", "off": "x", "error": "bad"}]
+    code, out, _ = run_hk(["list"], srv)
+    lines = out.splitlines()
+    assert code == 0
+    assert re.fullmatch(r"plain +reads +hub +T", lines[0])
+    assert re.fullmatch(r"mine \(agent\) +reads +hub +T", lines[1])
+    assert re.fullmatch(r"gone +off: replaced by mine", lines[2])
+    assert re.fullmatch(r"both +off: x", lines[3])

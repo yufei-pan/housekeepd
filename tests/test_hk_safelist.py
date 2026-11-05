@@ -1615,3 +1615,17 @@ def test_start_worker_never_shows_close_an_unstarted_thread(engine, monkeypatch)
     engine._start_worker(done.set, (), "hk-probe")
     engine.close()    # waits for it, never joins it unstarted
     assert done.is_set() and seen == [False] and not engine._workers
+
+
+def test_entry_whose_fix_tool_is_off_pushes_and_pauses(engine):
+    eid = add_entry(engine)
+    engine.set_tool_off("unit-restart", "vendor's restart is bad", "cli", engine.clock.t)
+    assert engine.safe.cant_run(engine.store.entry(eid)) == "the tool unit-restart is off: vendor's restart is bad"
+    sight(engine, WARN)
+    assert restarts(engine) == []
+    assert engine.store.entry(eid)["state"] == "paused"
+    assert runs(engine)[0]["result"] == "could not run"
+    ticks(engine, WAIT_S)
+    [(_, push)] = fail_pushes(engine)
+    assert push[1].startswith("vps: auto-fix can't run: Restart app.service (the tool unit-restart is off: ")
+    assert push[1].endswith("). Auto-fix paused.")

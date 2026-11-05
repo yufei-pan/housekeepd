@@ -58,6 +58,7 @@ ASK_USAGE = "Usage: hk ask [--case N] [--no-wait] [--json] TEXT... | -   |   hk 
 STOP_USAGE = "Usage: hk stop <case> [--json]"
 PROMPT_USAGE = ("Usage: hk prompts [--json]   |   hk prompt <id> allow|deny [reason...] [--json]   |   "
                 "hk prompt <id> answer [<label>...] [--other TEXT]... [--json]")
+TOOL_USAGE = "Usage: hk tool disable|off <name> [--json] [reason...]   |   hk tool enable|on <name> [--json]"
 NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
@@ -106,6 +107,10 @@ Commands:
   prompt      answer what Claude Code waits on (hk prompts lists them; also: prompts):
                 hk prompt <id> allow|deny [reason...]
                 hk prompt <id> answer [<label>...] [--other TEXT]...
+  tool        turn a tool off, whichever layer it is in: it stops running and has no card, its findings close, and
+              the verdict's next line and every digest say so. Enable brings it back, due at once:
+                hk tool disable <name> [reason...]  (also: off)
+                hk tool enable <name>               (also: on)
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
                            --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
@@ -510,7 +515,8 @@ def param_text(name, p):
 def cmd_list(client, argv):
     found, extra = split_options(argv, LIST_USAGE, flags=("--json",))
     if found.get("--help"):
-        say(LIST_USAGE + "\n\nEvery tool: name, reads or changes, hosts, parameters (name:type=default), title.\n")
+        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads or changes, hosts, parameters "
+            "(name:type=default), title.\nOne that's off or broken says so and why instead.\n")
         return 0
     if extra:
         raise UsageError("unexpected argument: %s" % extra[0], LIST_USAGE)
@@ -520,7 +526,10 @@ def cmd_list(client, argv):
         return 0
     rows = []
     for t in tools:
-        name = term.safe(t["name"])
+        name = term.safe(t["name"]) + (" (agent)" if t.get("layer") == "agent" else "")
+        if t.get("off"):
+            rows.append((name, "off: " + term.safe(t["off"]), None, None, None))
+            continue
         if t.get("error"):
             rows.append((name, "broken: " + term.safe(t["error"]), None, None, None))
             continue
@@ -1374,6 +1383,39 @@ def cmd_stop(client, argv):
     return 0
 
 
+# Each `hk tool` verb, lower case: True when it takes a tap under HK_AGENT (the agent's ask rules are built from this).
+TOOL_VERBS = {"disable": True, "off": True, "enable": True, "on": True}
+_TOOL_OFF = ("disable", "off")
+
+
+def cmd_tool(client, argv):
+    found, positional = split_options(argv, TOOL_USAGE, flags=("--json",), words_from=2)
+    if found.get("--help"):
+        say(TOOL_USAGE + "\n\nA tool that's off stops running and has no card, and its findings close; a repo tool's "
+            "folder stays.\nThe verdict's next line and every digest say it's off. Enable brings it back, due at once, "
+            "and works\nfor a name no longer installed. Exit: 0 done or nothing to do, 2 no such tool, 3 housekeepd not "
+            "answering.\n")
+        return 0
+    word = positional[0].lower() if positional else ""
+    if word not in TOOL_VERBS:
+        raise UsageError("the verb comes first: hk tool <verb> <name>", TOOL_USAGE)
+    if len(positional) < 2:
+        raise UsageError("a tool's name is needed", TOOL_USAGE)
+    name, words = positional[1], positional[2:]
+    off = word in _TOOL_OFF
+    if words and not off:
+        raise UsageError("unexpected argument: %s" % words[0], TOOL_USAGE)
+    answer = client.post_json("/api/tools/%s/%s" % (quote(name, safe=""), word),
+                              {"why": " ".join(words)} if words else {})
+    if "--json" in found:
+        say(json.dumps(answer) + "\n")
+    elif answer.get("changed"):
+        say("%s is %s\n" % (term.safe(name), "off" if off else "on"))
+    else:
+        say("%s was %s\n" % (term.safe(name), "already off" if off else "not off"))
+    return 0
+
+
 def answers_from_labels(questions, labels, others=()):
     """{question: [labels] | {"text": TEXT}} in question order. Each label goes to the first question that offers it (any
     case) and can still take it: a single choice takes one, and a multiple one each label once, so `yes no` answers two
@@ -1505,7 +1547,7 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
-            "prompts": "prompt"}
+            "prompts": "prompt", "tool": "tool"}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
                  "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
@@ -1523,7 +1565,7 @@ def agent_refusal(argv, env):
     verb = first.lower()
     if verb in AGENT_REFUSED:
         return AGENT_REFUSED[verb]
-    if first != verb and (verb in COMMANDS or verb == "tool"):
+    if first != verb and verb in COMMANDS:
         return "write the verb in lower case: hk %s" % verb
     if verb == "tool" and len(argv) > 1:
         if argv[1].startswith("-") and argv[1] not in ("-h", "--help"):
@@ -1566,7 +1608,7 @@ def main(argv, prog="hk"):
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,
-                "stop": cmd_stop, "prompt": cmd_prompt}[command](client, argv[1:])
+                "stop": cmd_stop, "prompt": cmd_prompt, "tool": cmd_tool}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

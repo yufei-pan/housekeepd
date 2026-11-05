@@ -48,7 +48,7 @@ from hkcore.cases import TEXT_MAX, TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
-from hkcore.toolspec import CONFIRM_REQUIRED, parse_duration
+from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, parse_duration
 
 BODY_MAX = 64 * 1024
 RUN_CODE_REFUSED = "this run changes something and needs the page's run code: reload the page"
@@ -77,6 +77,8 @@ _ASK_STOP = re.compile(r"/api/ask/(\d+)/stop")
 _ASK_CODE = re.compile(r"/api/ask/([^/]+)")
 _PROMPT = re.compile(r"/api/prompts/(\d+)")
 _PROMPT_CODE = re.compile(r"/api/prompt/([^/]+)/([^/]+)")
+_TOOL_VERB = re.compile(r"/api/tools/([^/]+)/([^/]+)")
+TOOL_OFF_VERBS = {"disable": True, "off": True, "enable": False, "on": False}    # the word in the path: is it turning off?
 _ID_DIGITS = 12    # no case or prompt has a longer id (and sqlite and int() refuse what is far longer)
 ASK_GONE = "this button was already used or has expired"
 # What a page caller may say it approved or resumed from. Any other value reads as "push" on the code route and as
@@ -406,6 +408,8 @@ class _Handler(BaseHTTPRequestHandler):
             routed = self._safe_routes(method, path, who)
         if routed is None:
             routed = self._agent_routes(method, path, who)
+        if routed is None:
+            routed = self._tool_routes(method, path, who)
         if routed is not None:
             return routed
         self._method(method, "GET")
@@ -618,6 +622,28 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True})
             return True
         raise _Reply(404, "not found")
+
+    def _tool_routes(self, method, path, who):
+        """Turning a tool off and on; None when `path` is neither."""
+        m = _TOOL_VERB.fullmatch(path)
+        if m is None:
+            return None
+        self._method(method, "POST")
+        req = self._object()
+        self._run_code(who, req)
+        name, engine, now = unquote(m.group(1)), self.server.engine, self.server.clock()
+        off = TOOL_OFF_VERBS.get(unquote(m.group(2)).strip().lower())
+        if off is None:
+            raise _Reply(400, "unknown action: use disable or enable")
+        why = req.get("why")
+        if why is not None and not isinstance(why, str):
+            raise _Reply(400, "why: expected text")
+        try:
+            changed = engine.set_tool_off(name, why, who, now) if off else engine.set_tool_on(name, now)
+        except LookupError as e:
+            raise _Reply(404, str(e))
+        self._json(200, {"ok": True, "changed": changed})
+        return True
 
     @staticmethod
     def _agent_call(call):
@@ -933,6 +959,8 @@ class _Handler(BaseHTTPRequestHandler):
             if isinstance(value, PermissionError):
                 raise _Reply(409, CONFIRM_REQUIRED)
             if isinstance(value, RuntimeError) and str(value) in (BUSY, FIXING):    # a fix runs for the finding
+                raise _Reply(409, str(value))
+            if isinstance(value, ToolOff):
                 raise _Reply(409, str(value))
             if isinstance(value, LookupError):
                 raise _Reply(404, str(value))

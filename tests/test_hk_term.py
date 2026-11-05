@@ -697,3 +697,14 @@ def test_a_hosts_verdict_counts_a_prompt_on_a_closed_case():
 def test_a_waiting_prompt_colours_the_verdict():
     out = render_status(with_prompts(prompt_view()), 80, True)
     assert out.startswith("\x1b[1;33m1 thing needs you")
+
+
+def test_status_shows_one_line_for_tools_off():
+    line = "Off: updates (replaced by my-updates), app (too\x1b[31m noisy)"
+    st = {**host_status(), "tools_off_line": line}
+    for out in (render_status(st, 200, False), render_dashboard(st, 200, False, host=None, hide=set())):
+        assert out.splitlines()[1] == "Off: updates (replaced by my-updates), app (too" + safe("\x1b[31m") + " noisy)"
+    assert "Off:" not in render_dashboard(st, 200, False, host="hub", hide=set())
+    assert "Off:" not in render_status({**st, "tools_off_line": ""}, 200, False)
+    assert "Off:" not in render_status(host_status(), 200, False)
+    assert all(vwidth(l) <= 30 for l in render_dashboard(st, 30, False, host=None, hide=set()).splitlines())

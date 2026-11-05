@@ -113,6 +113,21 @@ tool that left loses its due times. `_close_departed` then closes a removed card
 old dict and says why in the answer; the change is live from the next start. Readers that walk the dict in Python
 (`_tool_named`, `triage.find_tool`) walk a `list(...)` of it.
 
+**Off is a state, not a file.** A row in `tool_states` (name, why, `replaced_by`, who, when) turns a tool off, a repo or an
+agent one; the folder stays, and `make install` leaves the row alone. `Engine._apply_tool_states()` sets each `Tool.off`
+from the rows at every load, to `replaced by Y` or the why. A tool that's off isn't scheduled, has no card, isn't on
+triage's belt or among its fixes, and `broken_tools` skips it; a run that ends after it went off opens nothing;
+`_close_departed` closes its findings silently, before the rule that lets a broken tool keep them; `run_now` raises
+`ToolOff`, a `LookupError` that `/api/run` answers with 409, so a tapped fix fails with those words; a safe-list entry
+naming it hits "can't run", which pushes and pauses. `hk tool disable <name> [reason...]` or `POST
+/api/tools/<name>/disable` turns it off (`off` too, any case), with one reason kept: disabling it again changes nothing,
+unless a replacement takes over. `enable` or `on` deletes the row, installed or not, and makes the tool due at once.
+
+**It is never quiet.** `status` builds `tools_off` (name, why, since) and `tools_off_line`, `Off: a (replaced by b), c
+(why)`, from the rows and never from a tool, so turning off the `housekeepd` card can't hide it. `hk` shows that line
+under the verdict, only with no host filter, and the digest has one line per tool, never cut: `Off: <name>: <why> (since
+YYYY-MM-DD)`.
+
 **The start order.** The store opens before the tools load, since the digests are in it. A repo tools folder that
 is missing therefore still fails the start, only after the database has been opened. `paths.agent_tools` and
 `paths.proposals` are made at start, 0700; one that can't be made is logged and isn't fatal, and there are then no agent
@@ -185,7 +200,7 @@ and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh: `ask` from `hk`'s own
 command table, every word and synonym whose command isn't a read (a new verb asks without being listed), plus the
-`hk tool` verbs that take a tap; `allow` for the read verbs and system paths, without the home folder; `deny` for
+`hk tool` verbs that take a tap, from `cli.TOOL_VERBS`, the one table `cmd_tool` dispatches from; `allow` for the read verbs and system paths, without the home folder; `deny` for
 housekeepd's config and token (the folders they default to, and the files too when the config moves them, the config
 file itself included) and each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`; a folder has no
 slash after it, so `ls /etc/housekeepd` matches) and the Read form (an `off_limits` entry as the path and as
