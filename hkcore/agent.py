@@ -361,8 +361,8 @@ class AgentRunner:
         """Closes stdin of every process whose grace ran out, stops one past its 6 hours, ends a stopped one that won't
         go, denies a prompt nobody answered, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
         and starts what waits for a slot: a `limited` case at its reset becomes a queued one, so one queue decides who is
-        next. A store that fails on one process costs only that process its
-        close, which the next tick tries again; nothing else in this tick waits on it."""
+        next, and a slot the queue leaves free picks up a note. A store that fails on one process costs only that
+        process its close, which the next tick tries again; nothing else in this tick waits on it."""
         if self._stopping():
             return
         due, term, kill, over = [], [], [], []
@@ -414,6 +414,7 @@ class AgentRunner:
             self._carry_on_due(now)
         while (proc := self._next_from_the_queue()) is not None:    # one at a time: a claim that fails strands no other
             self._launch(proc, now)
+        self._pick_up(now)
 
     def _stopping(self):
         """The daemon's stop event is set, or `close()` was called. From here nothing spawns and no line is written; a
@@ -479,9 +480,11 @@ class AgentRunner:
         self._require_on()
         self._deliver(self._case(case_id)["id"], str(text), False, now)
 
-    def look(self, case_id, now, *, push_result=False):
+    def look(self, case_id, now, *, push_result=False, pickup=False):
         """The no-words start: find out what happened. A live or queued turn makes it a no-op, but `push_result` (a tap on
-        a push) still counts: that turn's end pushes its result. It is kept in the row, so a restart keeps it."""
+        a push) still counts: that turn's end pushes its result. It is kept in the row, so a restart keeps it. `pickup` is
+        `_pick_up`'s: it starts only a note still open and untouched, only into a free slot, and an urgent or security
+        note says in the row that its turn's end pushes."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)
@@ -490,6 +493,11 @@ class AgentRunner:
                 self.store.update_case(case_id, agent_push_result=1)
             if case_id in self._procs or case["agent_state"] in HOLDING_STATES:
                 return
+            if pickup:
+                if case["closed"] is not None or case["agent_state"] or not self._slot_for_a_note():
+                    return
+                if case["urgent"] or case["security"]:
+                    self.store.update_case(case_id, agent_push_result=2)
             words, typed = _words_for(case, "", False)    # what a failed spawn left waiting goes along
             proc = self._admit(case, words, typed, now)
         if proc is not None:
@@ -551,6 +559,23 @@ class AgentRunner:
                 return None
             words, typed = _words_for(queued[0], "", False)
             return self._claim(queued[0], words, self._mode(typed), typed=typed)
+
+    def _slot_for_a_note(self):
+        """A slot is free and nobody is queued, so `_admit` would claim: a note never joins the queue."""
+        with self._lock:
+            return not self._stopping() and self._free_slots() > 0 and not self.store.agent_cases(("queued",))
+
+    def _pick_up(self, now):
+        """Each free slot takes the oldest note triage couldn't settle, unless the agent is off or the limit is reached;
+        what is left waits for the next tick, in no queue. Only a note nothing has happened to: `agent_state` is empty.
+        A pick-up that couldn't start has no session either, and isn't tried again."""
+        notes = [note for note in self.store.pickup_notes() if not note["agent_state"]]
+        if not notes or self.limit_reached(now) or self.off_reason():
+            return
+        for note in notes:
+            if not self._slot_for_a_note():
+                return
+            self.look(note["id"], now, pickup=True)
 
     def _carry_on_due(self, now):
         """Under the lock: each `limited` case past its reset joins the queue, with the carry-on's words and then

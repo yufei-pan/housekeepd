@@ -515,6 +515,17 @@ the why with `by` (the triage model's own verdicts have none) and print the `set
 counts a `settled` line as it does a `verdict` one, so it shows through the code it has, and nothing pushes. A triage
 verdict landing after that adds its line and leaves the answer.
 
+**Picking up notes** (`AgentRunner._pick_up`, last in each `tick`). A note the model couldn't settle (`Store.pickup_notes`:
+open, `needs_claude`, no session), with an empty `agent_state`, starts a strict no-words turn by itself, oldest first. There
+is no daily cap: `max_running` is the only limit, and each free slot takes one note. The rest wait unmarked, so the queue
+never fills with notes, and whatever is queued goes first. None starts while the agent is off or `limit_reached`. The empty
+`agent_state` means one try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries,
+and a Stop likewise. A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing
+without a tap. It ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt
+does; or open, under Needs you, labelled `Claude looked`. `look(pickup=True)` sets `agent_push_result` to 2 on an urgent
+or security note, so only that note's open end pushes its result (see Pushes and the digest). Memory holds nothing of
+this, so a restart keeps it.
+
 ## Triage
 
 `triage.Triage` runs one triage at a time on its own thread, rule fails and security first. Each triage is a short
