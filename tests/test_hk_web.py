@@ -953,7 +953,7 @@ def test_case_api_lists_and_shows_cases(tool_srv):
     status, case = get(tool_srv, "/api/cases/%d" % cid)
     code = tool_srv.store.case_fix_code(cid, time.time())["code"]
     assert status == 200 and case["fix"] == {"label": "Run: unit-restart frps.service", "code": code, "tool": "unit-restart",
-                                     "host": "vps", "args": {"unit": "frps.service"}}
+                                     "host": "vps", "args": {"unit": "frps.service"}, "confirm_label": None}
     assert case["verdict"]["why"] == ["frps is stuck"] and case["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in case["lines"]][:2] == ["opened", "verdict"]
     cli = get(tool_srv, "/api/cases/%d" % cid, user(tool_srv))[1]

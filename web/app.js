@@ -912,7 +912,7 @@ function caseEls(c, now, message) {
   if (c.autofix_running && !closed) {    // a tap now would start a second fix for the same problem
     out.push(el("p", { class: "autofix-running" }, "An auto-fix is running for this problem."));
   } else if (c.fix && c.fix.code && !closed) {
-    const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {} };
+    const a = { tool: c.fix.tool, host: c.fix.host, args: c.fix.args || {}, fix_label: c.fix.confirm_label };
     const fix = tapButton(c.fix.label || "Run the fix", "fix-run", say,
       async () => {
         const r = await postJSON(`/api/fix/${encodeURIComponent(c.fix.code)}`);

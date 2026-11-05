@@ -1766,6 +1766,15 @@ def test_status_fix_label_is_not_cut(labelled):    # R28
     assert f["actions"][0]["label"] == "Restart it"
 
 
+def test_case_fix_ships_an_uncut_confirm_label_but_the_push_label_stays_cut(labelled):    # R28
+    unit = "u" * 120 + ".service"
+    cid, code = app_case(labelled, unit=unit)
+    fix = labelled.cases.detail(cid, labelled.clock.t, with_code=True)["fix"]
+    assert fix["confirm_label"] == "Restart " + unit
+    assert fix["label"].endswith("\u2026") and len(fix["label"]) <= len("Restart ") + 80    # the push's button
+    assert labelled.notifier.extras[0]["actions"][0]["label"] == fix["label"]
+
+
 def test_open_case_takes_its_cards_current_button(labelled):
     from hkcore.cases import FIX_CHANGED
     cid, code = app_case(labelled, unit="a.service")

@@ -1008,8 +1008,9 @@ class CaseBook:
         return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
 
     def detail(self, case_id, now, with_code=False):
-        """The case with its evidence, verdict, timeline and fix ({"label", "tool", "host", "args", "code"} while a
-        code is valid; the code only `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
+        """The case with its evidence, verdict, timeline and fix ({"label", "confirm_label", "tool", "host", "args",
+        "code"} while a code is valid; `confirm_label` is the label uncut, None for a tool without one; the code only
+        `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
         only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then). `no_verdict` says why
         there is no why yet (None when there is one). LookupError for no such case."""
@@ -1017,8 +1018,11 @@ class CaseBook:
         code = self.store.case_fix_code(case_id, now)
         fix = None
         if code is not None:
-            fix = {"label": code["label"], "tool": code["tool"], "host": code["host"],
-                   "args": _json_of(code["args"], {}), **({"code": code["code"]} if with_code else {})}
+            args = _json_of(code["args"], {})
+            tool = self.tools.get(code["tool"])    # the confirm's words: the whole argument, never cut like a push's
+            fix = {"label": code["label"], "tool": code["tool"], "host": code["host"], "args": args,
+                   "confirm_label": fix_label(tool, code["tool"], args, cut=False) if tool and tool.label else None,
+                   **({"code": code["code"]} if with_code else {})}
         verdict = _verdict_of(case)
         lines = self.store.lines(case_id)
         no_verdict = None if verdict and verdict.get("why") else self.shown(self._why_missing(case, lines))

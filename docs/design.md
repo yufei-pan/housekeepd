@@ -222,7 +222,8 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
   filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
   confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
-  confirm reads it.
+  confirm reads it. A case's fix likewise ships `confirm_label` (uncut) beside its `label` (cut, the push's
+  button); the case page's fix confirm reads it.
 
 **Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text

@@ -760,4 +760,13 @@ test("confirm text uses the tool label and description", async () => {
   named(panelBody(), "Restart the unit").click();
   await settle();
   assert.deepEqual(confirms, ["Restart the unit on hub?\nRestarts a unit, then checks it is active."]);
+
+  const tree = "/srv/" + "d".repeat(150);    // the server's uncut words reach the confirm whole
+  const cut = "Restart /srv/ddd\u2026";
+  await showCase({ ...CASE, id: 87, fix: { ...CASE.fix, label: cut, confirm_label: `Restart ${tree}` } });
+  confirms.length = 0;
+  answers.push({ status: 202, body: { case: 87 } });
+  named(panelBody(), cut).click();
+  await settle();
+  assert.deepEqual(confirms, [`Restart ${tree} on hub?\nRestarts a unit, then checks it is active.`]);
 });

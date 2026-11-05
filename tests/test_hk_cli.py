@@ -695,7 +695,7 @@ def test_hk_case_folds_tool_output(srv, book):
     code, out, _ = run_hk(["case", str(cid), "--json"], srv)
     detail = json.loads(out)
     assert detail["id"] == cid and detail["fix"] == {"label": "Run: unit-restart restic", "tool": "unit-restart",
-                                                "host": "hub", "args": {"unit": "restic"}}
+                                                "host": "hub", "args": {"unit": "restic"}, "confirm_label": None}
     code, out, err = run_hk(["case", "99999"], srv)
     assert code == 2 and "no case" in err.lower()
     code, out, err = run_hk(["case", "abc"], srv)
