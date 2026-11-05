@@ -1,4 +1,5 @@
 """The fake `claude`: each test drives it as the daemon will, with Popen and raw JSON lines."""
+import itertools
 import json
 import os
 import signal
@@ -12,13 +13,20 @@ from hk_testlib import make_fake_claude, wait_until
 SID = "11111111-1111-4111-8111-111111111111"
 OTHER = "22222222-2222-4222-8222-222222222222"
 DONE = {"result": "success", "text": "done"}
+# What the daemon passes before its session and mode flags; `start` puts it in front of the test's own.
+BASE = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--include-partial-messages", "--permission-prompt-tool", "stdio"]
+CUT = "The user doesn't want to proceed with this tool use."
 
 
 class Proc:
     """One fake process: send JSON lines, collect what it prints."""
 
+    numbers = itertools.count()
+
     def __init__(self, fake, *args, cwd=None, env=None):
-        self.stderr_path = fake.path + ".stderr"
+        self.stderr_path = "%s.%d.stderr" % (fake.path, next(self.numbers))    # one file per process
+        self.sid = next((args[i + 1] for i, a in enumerate(args[:-1]) if a in ("--session-id", "--resume")), SID)
         with open(self.stderr_path, "wb") as err:
             self.p = subprocess.Popen([fake.path, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
                                       cwd=cwd, env=env, bufsize=0)
@@ -40,7 +48,7 @@ class Proc:
 
     def say(self, text):
         self.send({"type": "user", "message": {"role": "user", "content": text}, "parent_tool_use_id": None,
-                   "session_id": SID})
+                   "session_id": self.sid})
 
     def answer(self, request_id, response):
         self.send({"type": "control_response",
@@ -64,7 +72,16 @@ class Proc:
         return self.next("control_request", count=count)
 
     def tool_results(self):
-        return [e["message"]["content"][0] for e in self.of("user")]
+        return [b for e in self.of("user") for b in e["message"]["content"] if b.get("type") == "tool_result"]
+
+    def blocks(self, kind):
+        """The content blocks of that kind in assistant events: the daemon reads text and tool_use, and ignores the
+        thinking blocks the fake sends unasked."""
+        return [b for e in self.of("assistant") for b in e["message"]["content"] if b["type"] == kind]
+
+    def tail(self, since):
+        """(type, subtype) of every event after the first `since`."""
+        return [(e["type"], e.get("subtype")) for e in self.events[since:]]
 
     def finish(self):
         """Close stdin if still open, wait for the exit and the last output; returns the exit code."""
@@ -83,8 +100,9 @@ class Proc:
 def start():
     procs = []
 
-    def _start(fake, *args, **kw):
-        procs.append(Proc(fake, *(args or ("--session-id", SID, "--permission-mode", "manual")), **kw))
+    def _start(fake, *args, base=True, **kw):
+        args = args or ("--session-id", SID, "--permission-mode", "manual")
+        procs.append(Proc(fake, *(BASE if base else ()), *args, **kw))
         return procs[-1]
     yield _start
     for proc in procs:
@@ -98,6 +116,8 @@ def start():
                 proc.p.stdin.close()
             except OSError:
                 pass
+
+
 
 
 def test_init_reports_the_mode_and_comes_again_each_turn(tmp_path, start):
@@ -127,16 +147,32 @@ def test_the_flag_sets_the_mode(tmp_path, start):
     assert fake.mode(0) == "auto"
 
 
-def test_resume_of_an_unknown_session_fails_with_the_real_words(tmp_path, start):
-    fake = make_fake_claude(tmp_path, [])
+def test_the_flag_may_be_written_with_an_equals_sign(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[]])
+    proc = start(fake, "--session-id=%s" % SID, "--permission-mode=plan")
+    proc.say("x")
+    assert proc.next("system", "init")["permissionMode"] == "plan"
+    assert proc.finish() == 0
+
+
+def test_resume_of_an_unknown_session_prints_the_message_and_a_result(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[]])
     proc = start(fake, "--resume", SID, "--permission-mode", "default")
+    proc.say("never read")    # as seen: a queued line is ignored and the process exits by itself
     assert proc.p.wait(10) == 1
-    assert "No conversation found with session ID: %s" % SID in proc.stderr()
-    assert fake.spawns()[0]["argv"] == ["--resume", SID, "--permission-mode", "default"]
+    proc.reader.join(10)
+    assert proc.stderr() == "No conversation found with session ID: %s\n" % SID
+    assert fake.spawns()[0]["argv"] == [*BASE, "--resume", SID, "--permission-mode", "default"]
+    assert len(proc.events) == 1    # one result, and no init before it
+    done = proc.events[0]
+    assert done["type"] == "result" and done["subtype"] == "error_during_execution" and done["is_error"] is True
+    assert done["errors"] == ["No conversation found with session ID: %s" % SID]
+    assert "result" not in done
+    assert done["session_id"] == SID and done["num_turns"] == 0 and done["permission_denials"] == []
 
 
 def test_resume_finds_a_listed_session_and_one_it_made_until_they_are_forgotten(tmp_path, start):
-    fake = make_fake_claude(tmp_path, [[DONE], [DONE], [DONE]], sessions=[OTHER])
+    fake = make_fake_claude(tmp_path, [[DONE], [DONE], [DONE], []], sessions=[OTHER])
     listed = start(fake, "--resume", OTHER)
     listed.say("x")
     assert listed.next("system", "init")["session_id"] == OTHER
@@ -157,11 +193,68 @@ def test_resume_finds_a_listed_session_and_one_it_made_until_they_are_forgotten(
     assert "No conversation found with session ID: %s" % SID in gone.stderr()
 
 
+def test_a_session_exists_once_a_message_was_taken(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[], [DONE], []])
+    silent = start(fake, "--session-id", SID)    # closed before any message: no transcript yet
+    assert silent.finish() == 0
+    again = start(fake, "--session-id", SID)    # so the same id is free
+    again.say("x")
+    again.next("result")
+    assert again.finish() == 0
+    used = start(fake, "--session-id", SID)    # and now it is not
+    assert used.p.wait(10) == 1
+    used.reader.join(10)
+    assert used.stderr() == "Error: Session ID %s is already in use.\n" % SID
+    assert used.raw == []    # nothing on stdout, as seen
+
+
+def test_session_id_refusals_use_the_real_words(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[], []], sessions=[OTHER])
+    bad = start(fake, "--session-id", "not-a-uuid")
+    assert bad.p.wait(10) == 1
+    assert bad.stderr() == "Error: Invalid session ID. Must be a valid UUID.\n"
+    both = start(fake, "--resume", OTHER, "--session-id", SID)
+    assert both.p.wait(10) == 1
+    assert both.stderr() == ("Error: --session-id can only be used with --continue or --resume if --fork-session is "
+                             "also specified.\n")
+
+
+def test_the_flags_the_daemon_must_pass_are_checked(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[], [], [], []])
+    no_verbose = start(fake, "-p", "--input-format", "stream-json", "--output-format", "stream-json", base=False)
+    assert no_verbose.p.wait(10) == 1
+    assert no_verbose.stderr() == "Error: When using --print, --output-format=stream-json requires --verbose\n"
+    no_output = start(fake, "-p", "--input-format", "stream-json", "--verbose", base=False)
+    assert no_output.p.wait(10) == 1
+    assert no_output.stderr() == "Error: --input-format=stream-json requires output-format=stream-json.\n"
+    no_print = start(fake, "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", base=False)
+    assert no_print.p.wait(10) == 1
+    assert no_print.stderr() == "Error: --input-format=stream-json requires --print.\n"
+    text_mode = start(fake, "-p", "--verbose", base=False)    # the fake speaks stream-json only
+    assert text_mode.p.wait(10) == 3
+    assert "stream-json" in text_mode.stderr()
+
+
+def test_a_prompt_needs_the_prompt_tool_and_a_partial_needs_its_flag(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Bash", "input": {}}}], [{"partial": "x"}]])
+    flags = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+    ask = start(fake, *flags, "--include-partial-messages", "--session-id", SID, base=False)
+    ask.say("x")
+    assert ask.p.wait(10) == 3
+    assert "--permission-prompt-tool stdio" in ask.stderr()
+    assert ask.of("control_request") == []
+    partial = start(fake, *flags, "--permission-prompt-tool", "stdio", "--session-id", OTHER, base=False)
+    partial.say("x")
+    assert partial.p.wait(10) == 3
+    assert "--include-partial-messages" in partial.stderr()
+
+
 def test_plan_sticks_on_a_resume_without_the_flag(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[DONE], [DONE], [DONE]])
     first = start(fake, "--session-id", SID, "--permission-mode", "plan")
     first.say("x")
     assert first.next("system", "init")["permissionMode"] == "plan"
+    assert all(s["status"] == "requesting" for s in first.of("system", "status"))    # none names plan, as seen
     assert first.finish() == 0
 
     resumed = start(fake, "--resume", SID)
@@ -169,6 +262,9 @@ def test_plan_sticks_on_a_resume_without_the_flag(tmp_path, start):
     assert resumed.next("system", "init")["permissionMode"] == "plan"
     assert resumed.finish() == 0
     assert fake.mode(1) == "plan"
+    status = resumed.of("system", "status")[0]    # as seen, a status naming plan comes before the init
+    assert status["permissionMode"] == "plan"
+    assert resumed.events.index(status) < resumed.events.index(resumed.of("system", "init")[0])
 
     told = start(fake, "--resume", SID, "--permission-mode", "default")    # the flag wins, and the session leaves plan
     told.say("x")
@@ -176,15 +272,20 @@ def test_plan_sticks_on_a_resume_without_the_flag(tmp_path, start):
     assert told.finish() == 0
 
 
-def test_only_plan_sticks(tmp_path, start):
-    fake = make_fake_claude(tmp_path, [[DONE], [DONE]])
-    first = start(fake, "--session-id", SID, "--permission-mode", "auto")
+def test_without_the_flag_only_plan_sticks_and_the_rest_is_auto(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[DONE], [DONE], [DONE]])
+    first = start(fake, "--session-id", SID, "--permission-mode", "manual")
     first.say("x")
     assert first.finish() == 0
-    resumed = start(fake, "--resume", SID)
+    resumed = start(fake, "--resume", SID)    # the user's settings default, not what the session ended with
     resumed.say("x")
-    assert resumed.next("system", "init")["permissionMode"] == "default"
+    assert resumed.next("system", "init")["permissionMode"] == "auto"
     assert resumed.finish() == 0
+    assert fake.mode(1) == "auto"
+    fresh = start(fake, "--session-id", OTHER)
+    fresh.say("x")
+    assert fresh.next("system", "init")["permissionMode"] == "auto"
+    assert fresh.finish() == 0
 
 
 def test_allowing_a_plan_leaves_plan_mode_and_denying_stays(tmp_path, start):
@@ -195,6 +296,7 @@ def test_allowing_a_plan_leaves_plan_mode_and_denying_stays(tmp_path, start):
     assert req["request"]["tool_name"] == "ExitPlanMode"
     assert req["request"]["input"]["plan"] == "# deny me"
     assert req["request"]["requires_user_interaction"] is True
+    assert "description" not in req["request"]    # as seen
     denied.answer(req["request_id"], {"behavior": "deny", "message": "change it"})
     denied.next("result")
     assert denied.tool_results()[0]["is_error"] is True
@@ -206,14 +308,14 @@ def test_allowing_a_plan_leaves_plan_mode_and_denying_stays(tmp_path, start):
     assert allowed.next("system", "init")["permissionMode"] == "plan"
     req = allowed.request()
     allowed.answer(req["request_id"], {"behavior": "allow", "updatedInput": req["request"]["input"]})
-    assert allowed.next("system", "status")["permissionMode"] == "default"
+    wait_until(lambda: [e for e in allowed.of("system", "status") if e.get("permissionMode") == "default"])
     allowed.next("result")
     assert allowed.tool_results()[0]["is_error"] is False
     assert allowed.finish() == 0
 
-    after = start(fake, "--resume", SID)
+    after = start(fake, "--resume", SID)    # it left plan, so a resume without the flag gives the settings default
     after.say("x")
-    assert after.next("system", "init")["permissionMode"] == "default"
+    assert after.next("system", "init")["permissionMode"] == "auto"
     assert after.finish() == 0
 
 
@@ -225,10 +327,11 @@ def test_a_prompt_round_trip_has_the_probed_shape(tmp_path, start):
     proc.say("x")
     req = proc.request()
     body = req["request"]
-    use = proc.next("assistant")["message"]["content"][0]
-    assert use == {"type": "tool_use", "id": body["tool_use_id"], "name": "Bash", "input": {"command": "ls /x"}}
+    use = proc.blocks("tool_use")[0]
+    assert use == {"type": "tool_use", "id": body["tool_use_id"], "name": "Bash", "input": {"command": "ls /x"},
+                   "caller": {"type": "direct"}}
     assert body["subtype"] == "can_use_tool"
-    assert body["tool_name"] == "Bash"
+    assert body["tool_name"] == "Bash" and body["display_name"] == "Bash"
     assert body["input"] == {"command": "ls /x"}
     assert body["description"] == "list it"
     assert "agent_id" not in body and "requires_user_interaction" not in body
@@ -250,6 +353,21 @@ def test_a_prompt_round_trip_has_the_probed_shape(tmp_path, start):
     assert result["content"] == "no thanks"
     assert done["permission_denials"] == [{"tool_name": "Bash", "tool_use_id": second["request"]["tool_use_id"],
                                            "tool_input": {"command": "ls /x"}}]
+    assert proc.finish() == 0
+
+
+def test_a_prompt_has_a_description_only_when_the_step_gives_one(tmp_path, start):
+    questions = [{"question": "Which?", "header": "Pick", "multiSelect": False, "options": []}]
+    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Read", "input": {"file_path": "/x"}}},
+                                        {"question": questions}, {"plan": "# p"}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    for n in (1, 2, 3):
+        req = proc.request(n)
+        assert "description" not in req["request"]
+        assert req["request"]["display_name"] == req["request"]["tool_name"]
+        proc.answer(req["request_id"], {"behavior": "allow", "updatedInput": req["request"]["input"]})
+    proc.next("result")
     assert proc.finish() == 0
 
 
@@ -278,6 +396,7 @@ def test_a_subagent_prompt_carries_agent_id_equal_to_task_id(tmp_path, start):
     assert started["tool_use_id"] == "toolu_agent"
     assert started["description"] == "sub"
     assert started["task_type"] == "local_agent"
+    assert proc.next("system", "task_progress")["task_id"] == "a70f"
     body = proc.request()["request"]
     assert body["agent_id"] == started["task_id"]
     assert body["requires_user_interaction"] is True
@@ -308,7 +427,24 @@ def test_an_answer_to_a_question_is_logged_as_sent(tmp_path, start):
                                       "content": "The user is not available to answer.", "is_error": True}
 
 
-def test_interrupt_ends_a_tool_with_error_during_execution(tmp_path, start):
+def test_a_withdrawn_prompt_is_cancelled_and_the_tool_runs(tmp_path, start):
+    ask = {"tool": "Bash", "input": {"command": "ls"}, "withdraw": True}
+    fake = make_fake_claude(tmp_path, [[{"ask": ask, "output": "ran by itself"}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    req = proc.request()
+    cancel = proc.next("control_cancel_request")
+    assert cancel == {"type": "control_cancel_request", "request_id": req["request_id"]}    # as seen: nothing else
+    done = proc.next("result")
+    assert proc.tool_results() == [{"type": "tool_result", "tool_use_id": req["request"]["tool_use_id"],
+                                    "content": "ran by itself", "is_error": False}]
+    assert done["permission_denials"] == []
+    proc.answer(req["request_id"], {"behavior": "deny", "message": "too late"})    # for a request that is gone
+    assert proc.finish() == 0
+    assert len(proc.tool_results()) == 1
+
+
+def test_interrupt_ends_a_tool_in_the_order_seen(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[
         {"tool": "Bash", "input": {"command": "sleep 60"}, "output": "never", "seconds": 60},
         {"text": "not after an interrupt"},
@@ -317,42 +453,98 @@ def test_interrupt_ends_a_tool_with_error_during_execution(tmp_path, start):
         {"result": "success", "text": "second turn"}]])
     proc = start(fake)
     proc.say("x")
-    started = proc.next("system", "task_started")
-    use = proc.next("assistant")["message"]["content"][0]
+    started = proc.next("system", "task_started")    # over two seconds, so it has one
+    use = proc.blocks("tool_use")[0]
     assert started["tool_use_id"] == use["id"]
     assert started["task_type"] == "local_bash"
     assert started["is_backgrounded"] is False
     assert not proc.of("system", "task_notification")
+    seen = len(proc.events)
     proc.interrupt()
     done = proc.next("result")
-    assert done["subtype"] == "error_during_execution"
-    assert done["is_error"] is True
-    assert proc.next("system", "task_notification")["task_id"] == started["task_id"]
-    assert proc.tool_results()[0]["is_error"] is True
+    assert proc.tail(seen) == [("control_response", None), ("system", "task_notification"), ("user", None),
+                               ("user", None), ("result", "error_during_execution")]
+    answer = proc.events[seen]
+    assert answer["response"] == {"subtype": "success", "request_id": "int-1", "response": {"still_queued": []}}
+    assert proc.of("system", "task_notification")[0]["task_id"] == started["task_id"]
+    assert proc.of("system", "task_notification")[0]["status"] == "stopped"
+    cut = proc.tool_results()[0]
+    assert cut["tool_use_id"] == use["id"] and cut["is_error"] is True
+    assert cut["content"].startswith(CUT) and "stopped while running" in cut["content"]
+    assert proc.of("user")[1]["message"]["content"] == [
+        {"type": "text", "text": "[Request interrupted by user for tool use]"}]
+    assert done["subtype"] == "error_during_execution" and done["is_error"] is True
+    assert done["terminal_reason"] == "aborted_tools"
+    assert done["errors"] and "result" not in done    # an error result has errors and no result
+    assert done["permission_denials"] == []
     assert {"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}} in fake.stdin(0)
 
     proc.say("again")    # the session goes on
     assert proc.next("result", count=2)["result"] == "second turn"
+    assert proc.finish() == 0    # its last result was a good one
+    assert not any(b.get("text") == "not after an interrupt" for b in proc.blocks("text"))
+
+
+def test_interrupt_ends_a_prompt_in_the_order_seen(tmp_path, start):
+    ask = {"tool": "Bash", "input": {"command": "touch x"}}
+    fake = make_fake_claude(tmp_path, [[{"ask": ask}, {"text": "not after an interrupt"}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    req = proc.request()
+    seen = len(proc.events)
+    proc.interrupt()
+    done = proc.next("result")
+    assert proc.tail(seen) == [("control_cancel_request", None), ("control_response", None), ("user", None),
+                               ("user", None), ("result", "error_during_execution")]
+    assert proc.events[seen] == {"type": "control_cancel_request", "request_id": req["request_id"]}
+    cut = proc.tool_results()[0]
+    assert cut["content"].startswith(CUT) and "stopped while running" not in cut["content"]    # the short form
+    assert done["permission_denials"] == [{"tool_name": "Bash", "tool_use_id": req["request"]["tool_use_id"],
+                                           "tool_input": {"command": "touch x"}}]    # the open prompt counts as one
+    assert done["errors"] and "result" not in done
+    assert proc.p.poll() is None    # the process lives on
+    assert proc.finish() == 1    # and a clean close exits with the last result: an error one
+    assert not proc.blocks("text")
+
+
+def test_closing_stdin_during_a_prompt_denies_it_and_the_turn_goes_on(tmp_path, start):
+    ask = {"tool": "Bash", "input": {"command": "touch x"}}
+    fake = make_fake_claude(tmp_path, [[{"ask": ask}, {"ask": ask}, {"result": "success", "text": "gave up"}]])
+    proc = start(fake)
+    proc.say("x")
+    first = proc.request()
+    proc.close()
+    done = proc.next("result")
+    assert done["subtype"] == "success" and done["result"] == "gave up"
+    assert [(r["is_error"], r["content"]) for r in proc.tool_results()] == [
+        (True, "Tool permission request failed: AbortError: Tool permission stream closed before response received"),
+        (True, "Tool permission request failed: AbortError: Stream closed")]
+    assert len(proc.of("control_request")) == 1    # the second was never written
+    assert [d["tool_use_id"] for d in done["permission_denials"]] == [b["id"] for b in proc.blocks("tool_use")]
+    assert first["request"]["tool_use_id"] == proc.blocks("tool_use")[0]["id"]
     assert proc.finish() == 0
-    assert not any(e["message"]["content"][0].get("text") == "not after an interrupt" for e in proc.of("assistant"))
+    assert not proc.of("control_cancel_request")
 
 
 def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[
         {"tool": "Bash", "input": {"command": "false"}, "output": "Exit code 1", "is_error": True, "seconds": 0.01},
+        {"tool": "Bash", "input": {"command": "slow"}, "seconds": 0.01, "task_started": True},
         {"tool": "Read", "input": {"file_path": "/x"}, "output": [{"type": "text", "text": "body"}],
          "parent": "toolu_p"},
         DONE]])
     proc = start(fake)
     proc.say("x")
     proc.next("result")
+    started = proc.of("system", "task_started")
+    assert len(started) == 1    # a short Bash has none, as seen; one asked for it
+    assert started[0]["tool_use_id"] == proc.blocks("tool_use")[1]["id"]
     assert proc.next("system", "task_notification")["status"] == "completed"
-    assert len(proc.of("system", "task_started")) == 1    # for Bash only
     assert proc.tool_results()[0]["is_error"] is True
     assert proc.tool_results()[0]["content"] == "Exit code 1"
-    assert proc.tool_results()[1]["content"] == [{"type": "text", "text": "body"}]
-    assert proc.of("assistant")[1]["parent_tool_use_id"] == "toolu_p"
-    assert proc.of("user")[1]["parent_tool_use_id"] == "toolu_p"
+    assert proc.tool_results()[2]["content"] == [{"type": "text", "text": "body"}]
+    assert proc.of("assistant")[-1]["parent_tool_use_id"] == "toolu_p"
+    assert proc.of("user")[2]["parent_tool_use_id"] == "toolu_p"
     assert proc.of("user")[0]["parent_tool_use_id"] is None
 
 
@@ -384,6 +576,15 @@ def test_closing_with_nothing_queued_exits_0(tmp_path, start):
         assert not [e for e in fake._log() if e.get("exit") not in (None, 0)]
 
 
+def test_a_clean_close_exits_with_the_last_result(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"result": "error_during_execution", "text": "bad"}]])
+    proc = start(fake)
+    proc.say("x")
+    proc.next("result")
+    assert proc.finish() == 1
+    assert {"spawn": 0, "exit": 1} in fake._log()
+
+
 def test_a_spawn_closed_before_any_message_exits_0(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[DONE]])
     proc = start(fake)
@@ -392,6 +593,7 @@ def test_a_spawn_closed_before_any_message_exits_0(tmp_path, start):
 
 
 def test_wait_message_takes_a_message_in_the_same_turn(tmp_path, start):
+    # Real queued sends may coalesce into fewer turns, so a daemon must never count writes against results.
     fake = make_fake_claude(tmp_path, [[{"wait_message": True}, {"result": "success", "text": "both"}]])
     proc = start(fake)
     proc.say("one")
@@ -451,23 +653,53 @@ def test_it_logs_argv_env_and_signals(tmp_path, start):
     cwd.mkdir()
     env = {"PATH": "/made/up:" + os.environ["PATH"], "HK_CASE": "7", "HK_AGENT": "1", "HK_SOCKET": "/s",
            "HK_TOKEN_FILE": "/t", "NOT_LOGGED": "secret"}
-    proc = start(fake, "-p", "--session-id", SID, "--permission-mode", "manual", cwd=cwd, env=env)
+    proc = start(fake, "--session-id", SID, "--permission-mode", "manual", cwd=cwd, env=env)
     proc.say("x")
-    proc.next("system", "task_started")
+    started = proc.next("system", "task_started")
     spawn = fake.spawns()[0]
     assert set(spawn) == {"argv", "env", "cwd"}
-    assert spawn["argv"] == ["-p", "--session-id", SID, "--permission-mode", "manual"]
+    assert spawn["argv"] == [*BASE, "--session-id", SID, "--permission-mode", "manual"]
     assert spawn["env"] == {k: v for k, v in env.items() if k != "NOT_LOGGED"}
     assert spawn["cwd"] == str(cwd)
     assert fake.stdin(0)[0]["message"]["content"] == "x"
     assert fake.stdin() == fake.stdin(0)
     assert fake.signals() == []
     proc.p.send_signal(signal.SIGTERM)
-    assert proc.p.wait(10) == -signal.SIGTERM    # dies of it, as a real process would
+    assert proc.p.wait(10) == 143    # as probed: it handles SIGTERM and exits 128+15, it is not killed by it
     assert fake.signals(0) == [signal.SIGTERM]
     assert fake.signals() == [signal.SIGTERM]
     assert fake.signals(1) == []
-    assert {"spawn": 0, "exit": -signal.SIGTERM} in fake._log()
+    assert {"spawn": 0, "exit": 143} in fake._log()
+    proc.reader.join(10)
+    # as probed: the running tool is cut, and nothing else is printed, no result among it
+    assert proc.of("system", "task_notification")[0]["task_id"] == started["task_id"]
+    assert proc.of("system", "task_notification")[0]["status"] == "stopped"
+    assert proc.tool_results() == [{"type": "tool_result", "tool_use_id": started["tool_use_id"],
+                                    "content": "Exit code 137", "is_error": True}]
+    assert proc.of("result") == []
+
+
+def test_sigterm_with_no_tool_running_prints_nothing_and_exits_143(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"sleep": 60}]])
+    proc = start(fake)
+    proc.say("x")
+    wait_until(lambda: proc.blocks("thinking"))    # the turn's opening is all out
+    seen = len(proc.events)
+    proc.p.send_signal(signal.SIGTERM)
+    assert proc.p.wait(10) == 143
+    proc.reader.join(10)
+    assert proc.tail(seen) == []
+
+
+def test_sigint_and_sighup(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"sleep": 60}], [{"sleep": 60}]])
+    for sig, sid, rc in ((signal.SIGINT, SID, 0), (signal.SIGHUP, OTHER, -signal.SIGHUP)):    # neither probed
+        proc = start(fake, "--session-id", sid)
+        proc.say("x")
+        proc.next("system", "init")
+        proc.p.send_signal(sig)
+        assert proc.p.wait(10) == rc
+    assert fake.signals(0) == [signal.SIGINT] and fake.signals(1) == [signal.SIGHUP]
 
 
 def test_ignore_term_logs_it_and_lives_until_kill(tmp_path, start):
@@ -488,11 +720,12 @@ def test_exit_and_kill_self_end_the_process_with_no_result(tmp_path, start):
     first = start(fake)
     first.say("x")
     assert first.p.wait(10) == 3
-    assert first.stderr() == "boom\n"
-    assert {"spawn": 0, "exit": 3} in fake._log()
-    second = start(fake, "--session-id", OTHER)
+    second = start(fake, "--session-id", OTHER)    # the second process leaves the first one's stderr alone
     second.say("x")
     assert second.p.wait(10) == -9
+    assert first.stderr() == "boom\n"
+    assert second.stderr() == ""
+    assert {"spawn": 0, "exit": 3} in fake._log()
     second.reader.join(10)
     assert first.of("result") == [] and second.of("result") == []
 
@@ -525,12 +758,13 @@ def test_the_text_steps_and_the_rate_limit_have_the_probed_shape(tmp_path, start
     proc = start(fake)
     proc.say("x")
     done = proc.next("result")
-    assert done["subtype"] == "error_during_execution" and done["is_error"] is True and done["result"] == "bad"
+    assert done["subtype"] == "error_during_execution" and done["is_error"] is True
+    assert done["errors"] == ["bad"] and "result" not in done
     assert done["permission_denials"] == [{"tool_name": "Bash"}]
     delta = proc.of("stream_event")[0]
     assert delta["event"] == {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "ab"}}
     assert delta["parent_tool_use_id"] is None
-    said = proc.of("assistant")[0]
+    said = [e for e in proc.of("assistant") if e["message"]["content"][0]["type"] == "text"][0]
     assert said["message"]["content"] == [{"type": "text", "text": "hello"}]
     assert said["parent_tool_use_id"] == "toolu_p"
     limits = [e["rate_limit_info"] for e in proc.of("rate_limit_event")]
@@ -542,6 +776,71 @@ def test_the_text_steps_and_the_rate_limit_have_the_probed_shape(tmp_path, start
     proc.say("y")
     done = proc.next("result", count=2)
     assert done["subtype"] == "success" and done["is_error"] is True and done["permission_denials"] == []
+    assert done["result"] == ""    # a success has result, whatever its is_error says
+    assert proc.finish() == 1    # the last result was an error one
+
+
+def test_an_error_result_without_words_carries_the_diagnostic(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"result": "error_max_turns"}]])
+    proc = start(fake)
+    proc.say("x")
+    done = proc.next("result")
+    assert done["subtype"] == "error_max_turns" and done["is_error"] is True
+    assert done["errors"] and done["errors"][0].startswith("[ede_diagnostic]") and "result" not in done
+
+
+def test_the_stream_carries_what_a_daemon_must_ignore(tmp_path, start):
+    # Everything here was seen in the spike logs and is not in P2's list of what the daemon reads.
+    fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "ls"}, "output": "x"}, DONE]])
+    proc = start(fake, "--session-id", SID, "--permission-mode", "auto")
+    proc.say("x")
+    proc.next("result")
+    kinds = [(e["type"], e.get("subtype")) for e in proc.events]
+    # a new session's hooks come before its first init
+    assert kinds[:3] == [("system", "hook_started"), ("system", "hook_response"), ("system", "init")]
+    hook = proc.of("system", "hook_started")[0]
+    assert proc.of("system", "hook_response")[0]["hook_id"] == hook["hook_id"]
+    # a status with no permissionMode, thinking, and the checks around a tool in auto
+    assert [e for e in proc.of("system", "status")] and "permissionMode" not in proc.of("system", "status")[0]
+    assert proc.of("system", "status")[0]["status"] == "requesting"
+    assert proc.of("system", "thinking_tokens")
+    thinking = proc.blocks("thinking")[0]
+    assert "text" not in thinking and thinking["thinking"] == ""
+    assert [e["status"] for e in proc.of("system", "permission_check_status")] == ["checking", "done"]
+    # the stream events around the tool_use, none of them a text delta
+    events = [e["event"] for e in proc.of("stream_event")]
+    assert [e["type"] for e in events] == ["message_start", "content_block_start", "content_block_delta",
+                                           "content_block_delta", "content_block_stop", "message_delta",
+                                           "message_stop"]
+    assert all("text" not in e.get("delta", {}) for e in events)
+    assert events[2]["delta"]["type"] == "input_json_delta"
+    assert json.loads(events[3]["delta"]["partial_json"]) == {"command": "ls"}
+    assert proc.blocks("tool_use")[0]["caller"] == {"type": "direct"}
+    # the block's start comes before the assistant event that completes it, and its stop after, as seen
+    at = proc.events.index(next(e for e in proc.of("assistant") if e["message"]["content"][0]["type"] == "tool_use"))
+    assert [e["event"]["type"] for e in proc.events[:at] if e["type"] == "stream_event"][-1] == "content_block_delta"
+    assert [e["event"]["type"] for e in proc.events[at:] if e["type"] == "stream_event"][0] == "content_block_stop"
+
+
+def test_a_resume_has_no_hooks_and_stream_events_need_their_flag(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[DONE], [{"tool": "Bash", "input": {"command": "ls"}}, DONE]], sessions=[SID])
+    resumed = start(fake, "--resume", SID)
+    resumed.say("x")
+    resumed.next("result")
+    assert not resumed.of("system", "hook_started")
+    assert resumed.finish() == 0
+    quiet = start(fake, "--resume", SID, "--permission-mode", "manual")
+    quiet.say("x")
+    quiet.next("result")
+    assert len(quiet.of("stream_event")) == 7    # with the flag in BASE
+    assert quiet.finish() == 0
+
+    plain = make_fake_claude(tmp_path / "plain", [[{"tool": "Bash", "input": {"command": "ls"}}, DONE]])
+    flags = [a for a in BASE if a != "--include-partial-messages"]
+    proc = start(plain, *flags, "--session-id", OTHER, base=False)
+    proc.say("x")
+    proc.next("result")
+    assert proc.of("stream_event") == []
     assert proc.finish() == 0
 
 
@@ -553,7 +852,7 @@ def test_a_denied_step_never_reaches_the_host(tmp_path, start):
     proc.say("x")
     done = proc.next("result")
     assert proc.of("control_request") == []
-    use = proc.of("assistant")[0]["message"]["content"][0]
+    use = proc.blocks("tool_use")[0]
     denied = proc.of("system", "permission_denied")[0]
     assert denied["tool_name"] == "Bash"
     assert denied["tool_use_id"] == use["id"]
@@ -579,15 +878,6 @@ def test_another_control_subtype_waits_and_logs_the_answer(tmp_path, start):
     assert answer in fake.stdin(0)
 
 
-def test_closing_during_a_prompt_exits_0(tmp_path, start):
-    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Bash", "input": {}}, "output": "x"}, DONE]])
-    proc = start(fake)
-    proc.say("x")
-    proc.request()
-    assert proc.finish() == 0
-    assert proc.of("result") == []
-
-
 def test_a_spawn_past_the_script_fails_loudly(tmp_path, start):
     fake = make_fake_claude(tmp_path, [])
     proc = start(fake)
@@ -602,6 +892,15 @@ def test_a_step_it_does_not_know_fails_loudly(tmp_path, start):
     proc.say("x")
     assert proc.p.wait(10) == 3
     assert "no_such_step" in proc.stderr()
+
+
+def test_the_log_reader_skips_a_line_still_being_written(tmp_path):
+    fake = make_fake_claude(tmp_path, [[DONE]])
+    log = tmp_path / "claude.log"
+    log.write_text(json.dumps({"spawn": 0, "stdin": {"type": "user"}}) + '\n{"spawn": 0, "stdin": {"ty')
+    assert fake.stdin() == [{"type": "user"}]
+    log.write_text(json.dumps({"spawn": 0, "stdin": {"type": "user"}}) + "\n")
+    assert fake.stdin() == [{"type": "user"}]
 
 
 def test_helpers_write_the_promised_files(tmp_path):

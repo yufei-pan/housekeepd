@@ -123,7 +123,9 @@ class FakeClaude:
             text = (self.dir / "claude.log").read_text()
         except FileNotFoundError:
             return []
-        return [json.loads(line) for line in text.splitlines()]
+        lines = text.split("\n")
+        lines.pop()    # what follows the last newline: nothing, or a line a spawn is still writing
+        return [json.loads(line) for line in lines]
 
     def _field(self, name, n):
         return [e[name] for e in self._log() if name in e and n in (None, e["spawn"])]
@@ -158,7 +160,8 @@ def _write_json(path, value):
 
 def make_fake_claude(dir, runs, sessions=()):
     """Write <dir>/claude, a fake of the Claude Code CLI (tests/fake_claude.py has its steps). runs[n] is the list of
-    steps of the n-th spawn; sessions are ids a --resume finds from the start. Returns a FakeClaude."""
+    steps of the n-th spawn, and a spawn that fails at startup (a --resume the fake doesn't know) takes its number
+    too: give it []. sessions are ids a --resume finds from the start. Returns a FakeClaude."""
     dir = Path(dir)
     dir.mkdir(parents=True, exist_ok=True)
     _write_json(dir / "script.json", runs)

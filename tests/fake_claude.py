@@ -1,15 +1,22 @@
 """A stand-in for `claude -p --input-format stream-json --output-format stream-json`, speaking the protocol as
-probed on 2.1.318. Written by hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
+probed on 2.1.318 (spikes 3b and 3c). Written by hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
 
-`--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json and claude.log. A reader
-thread sorts stdin; the main thread runs the steps. Step vocabulary: the handlers below, named do_<step>. The first
-step of a run is an implied wait_user. After the last step it waits for stdin's end. Anything a test author got
-wrong (a step it doesn't know, a spawn past the script) prints why on stderr and exits 3."""
+`--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json and claude.log. A spawn that
+fails at startup (bad flags, an unknown or used session) still takes its number: give it `[]`. A reader thread sorts
+stdin; the main thread runs the steps. Step vocabulary: the handlers below, named do_<step>. The first step of a run is
+an implied wait_user. After the last step it waits for stdin's end. Anything a test author got wrong (a step it doesn't
+know, a spawn past the script, an `ask` without `--permission-prompt-tool stdio`) prints why on stderr and exits 3.
+
+Like the real stream, it carries things a daemon must ignore: hook events before the first init of a new session, a
+`status` without a mode, thinking blocks, `thinking_tokens`, and (with `--include-partial-messages`) the stream
+events around every tool_use. Error results have `errors` and no `result`; a question or plan prompt has no
+`description`."""
 from collections import deque
 from contextlib import contextmanager
 import fcntl
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -20,10 +27,28 @@ LOG_ENV = ("HK_CASE", "HK_AGENT", "HK_SOCKET", "HK_TOKEN_FILE", "PATH")
 TOOLS = ["Agent", "AskUserQuestion", "Bash", "Edit", "ExitPlanMode", "Glob", "Grep", "Read", "ToolSearch", "Write"]
 EOF_EXIT_S = 0.05
 BAD_SCRIPT = 3
+TASK_AFTER_S = 2    # a foreground Bash gets a task_started when it runs longer: short ones had none (threshold not probed)
+SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
          "kill_self", "ignore_term")
+# Words as seen in the spikes.
+CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
+       "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
+       "proceed.")
+CUT_RUNNING = (CUT + " Correction to the text above: this call was stopped while running, not refused before it ran. "
+               "It may have run in part or in full, and its changes may have been written. No permission prompt was "
+               "involved. Work it started elsewhere (a remote command, a background process) may still be running, so "
+               "check before starting the same work again. The instruction to stop and wait still stands.")
+INTERRUPTED = "[Request interrupted by user for tool use]"
+DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
+CLOSED_WAITING = "Tool permission request failed: AbortError: Tool permission stream closed before response received"
+CLOSED = "Tool permission request failed: AbortError: Stream closed"
+
+
+class Aborted(Exception):
+    """An interrupt ended the turn: the rest of its steps are skipped, up to the next wait_user."""
 
 
 def write_all(fd, data):
@@ -35,7 +60,13 @@ def write_all(fd, data):
 
 
 def flag(argv, name):
-    return argv[argv.index(name) + 1] if name in argv[:-1] else None
+    """The value of `--name value` or `--name=value`."""
+    for i, arg in enumerate(argv):
+        if arg == name and i + 1 < len(argv):
+            return argv[i + 1]
+        if arg.startswith(name + "="):
+            return arg[len(name) + 1:]
+    return None
 
 
 class Fake:
@@ -43,20 +74,28 @@ class Fake:
         self.dir = dir
         self.argv = argv
         self.log_fd = os.open(os.path.join(dir, "claude.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        self.partial = "--include-partial-messages" in argv
+        self.prompts_to_host = flag(argv, "--permission-prompt-tool") == "stdio"
         self.spawn = None
         self.sid = None
         self.mode = None
+        self.sticky_plan = False    # a resume without the flag, of a session that ended in plan
+        self.known = {}    # sessions.json as this spawn found it
+        self.registered = False
+        self.first_turn = True
         self.ignore_term = False
-        self.emit_lock = threading.Lock()
+        self.last_error = False    # the last result's is_error, which a clean stdin close exits with
+        self.cur = None    # (tool_use id, task id or None, parent) of the tool running now, for SIGTERM
+        self.emit_lock = threading.RLock()    # a signal handler emits too
         self.ids = 0
         self.denials = []    # this turn's, for a result that names none
         self.tasks = []    # live background tasks
-        self.cond = threading.Condition()    # guards the five below
+        self.cond = threading.Condition()    # guards the six below
         self.messages = deque()
         self.answers = {}    # request_id -> the control_response's "response"
         self.eof = False
-        self.in_tool = False
-        self.interrupted = False
+        self.busy = None    # "tool" or "prompt": what an interrupt can end
+        self.interrupted = None    # the interrupt's request_id, once one arrived while busy
 
     # --- the log, and leaving
 
@@ -71,15 +110,31 @@ class Fake:
         write_all(2, ("fake claude: %s\n" % why).encode())
         self.exit(BAD_SCRIPT)
 
+    def fail(self, message):
+        """A startup refusal as the real one prints it: the message on stderr, exit 1, nothing on stdout."""
+        write_all(2, (message + "\n").encode())
+        self.exit(1)
+
     def exit_on_eof(self):
+        """Stdin ended and nothing is left to do. The real exit code follows the last result (spike 3c)."""
         time.sleep(EOF_EXIT_S)
-        self.exit(0)    # background tasks die with the process
+        self.exit(1 if self.last_error else 0)    # background tasks die with the process
 
     def on_signal(self, signum, frame):
         self.log(signal=signum)
-        if signum == signal.SIGTERM and self.ignore_term:
-            return
-        self.log(exit=-signum)
+        if signum == signal.SIGTERM:
+            if self.ignore_term:
+                return
+            cur = self.cur    # as probed: a running tool is cut, nothing else is printed, no result, exit 143
+            if cur:
+                id, task, parent = cur
+                if task:
+                    self.task_end(task, id, "stopped")
+                self.tool_result(id, "Exit code 137", True, parent)
+            self.exit(143)
+        if signum == signal.SIGINT:
+            self.exit(0)    # not probed: read from the binary's print-mode handler
+        self.log(exit=-signum)    # SIGHUP: not probed
         signal.signal(signum, signal.SIG_DFL)
         os.kill(os.getpid(), signum)
 
@@ -105,28 +160,65 @@ class Fake:
         os.replace(tmp, os.path.join(self.dir, name))
 
     def begin(self):
-        """Take the next spawn number, settle the session and the mode, log the spawn. False: no such session."""
+        """Take the next spawn number, settle the session and the mode, log the spawn."""
         resume = flag(self.argv, "--resume")
         asked = flag(self.argv, "--permission-mode")
         with self.locked():
             self.spawn = self.read_json("count.json", 0)
             self.write_json("count.json", self.spawn + 1)
-            sessions = self.read_json("sessions.json", {})
-            known = resume is None or resume in sessions
+            self.known = self.read_json("sessions.json", {})
             self.sid = resume or flag(self.argv, "--session-id") or str(uuid.uuid4())
-            last = sessions.get(self.sid, {}).get("mode")
+            last = self.known.get(self.sid, {}).get("mode")
             if asked:
                 self.mode = "default" if asked == "manual" else asked
-            else:
-                self.mode = "plan" if last == "plan" else "default"
-            if known:
-                sessions[self.sid] = {"mode": self.mode}
-                self.write_json("sessions.json", sessions)
+            else:    # plan sticks across a resume; anything else is the user's settings default, as seen
+                self.sticky_plan = last == "plan"
+                self.mode = "plan" if self.sticky_plan else "auto"
             for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 signal.signal(signum, self.on_signal)
             self.log(argv=self.argv, env={k: os.environ[k] for k in LOG_ENV if k in os.environ}, cwd=os.getcwd(),
                      mode=self.mode)
-        return known
+
+    def check_startup(self):
+        """The refusals the real CLI makes before it reads a message (messages from 2.1.318, spike 3c)."""
+        argv = self.argv
+        printing = "-p" in argv or "--print" in argv
+        input_format, output_format = flag(argv, "--input-format"), flag(argv, "--output-format")
+        if input_format == "stream-json" and output_format != "stream-json":
+            self.fail("Error: --input-format=stream-json requires output-format=stream-json.")
+        if input_format == "stream-json" and not printing:
+            self.fail("Error: --input-format=stream-json requires --print.")
+        if not (printing and input_format == output_format == "stream-json"):
+            self.bad_script("it speaks only -p --input-format stream-json --output-format stream-json")
+        if "--verbose" not in argv:
+            self.fail("Error: When using --print, --output-format=stream-json requires --verbose")
+        resume, session_id = flag(argv, "--resume"), flag(argv, "--session-id")
+        if session_id and resume:    # the real one allows it with --fork-session, which the fake doesn't speak
+            self.fail("Error: --session-id can only be used with --continue or --resume if --fork-session is also "
+                      "specified.")
+        if session_id and not SESSION_ID.match(session_id):
+            self.fail("Error: Invalid session ID. Must be a valid UUID.")
+        if session_id and session_id in self.known:    # it has a transcript, once a message was taken
+            self.fail("Error: Session ID %s is already in use." % session_id)
+        if resume and resume not in self.known:
+            # Both: the message on stderr, and one result on stdout (no init before it), then exit 1.
+            message = "No conversation found with session ID: %s" % resume
+            write_all(2, (message + "\n").encode())
+            self.emit({"type": "result", "subtype": "error_during_execution", "duration_ms": 0, "duration_api_ms": 0,
+                       "is_error": True, "num_turns": 0, "stop_reason": None, "session_id": resume,
+                       "total_cost_usd": 0, "permission_denials": [], "uuid": str(uuid.uuid4()), "errors": [message],
+                       "result_index": 0})
+            self.exit(1)
+
+    def register(self):
+        """The session has a transcript from the first message taken: a --resume finds it, a --session-id can't be reused."""
+        if self.registered:
+            return
+        self.registered = True
+        with self.locked():
+            sessions = self.read_json("sessions.json", {})
+            sessions[self.sid] = {"mode": self.mode}
+            self.write_json("sessions.json", sessions)
 
     def set_mode(self, mode):
         self.mode = mode
@@ -158,24 +250,32 @@ class Fake:
         request = line.get("request") if isinstance(line.get("request"), dict) else {}
         response = line.get("response") if isinstance(line.get("response"), dict) else {}
         is_interrupt = kind == "control_request" and request.get("subtype") == "interrupt"
+        answer_now = False
         with self.cond:
             if kind == "user":
                 self.messages.append(line)
             elif kind == "control_response":
                 self.answers[response.get("request_id")] = response
-            elif is_interrupt and self.in_tool:
-                self.interrupted = True
+            elif is_interrupt:
+                if self.busy:    # the step in progress answers it, in the order seen
+                    self.interrupted = line.get("request_id")
+                else:
+                    answer_now = True
             self.cond.notify_all()
-        if is_interrupt:
-            self.emit({"type": "control_response",
-                       "response": {"subtype": "success", "request_id": line.get("request_id")}})
+        if answer_now:
+            self.answer_interrupt(line.get("request_id"))
 
     def next_message(self):
         with self.cond:
             self.cond.wait_for(lambda: self.messages or self.eof)
             if self.messages:
-                return self.messages.popleft()
-        self.exit_on_eof()
+                line = self.messages.popleft()
+            else:
+                line = None
+        if line is None:
+            self.exit_on_eof()
+        self.register()
+        return line
 
     # --- stdout
 
@@ -189,6 +289,11 @@ class Fake:
     def system(self, subtype, **fields):
         self.event("system", subtype=subtype, **fields)
 
+    def stream(self, event):
+        """A stream_event, which exists only with --include-partial-messages."""
+        if self.partial:
+            self.event("stream_event", event=event, parent_tool_use_id=None)
+
     def new_id(self, prefix):
         with self.cond:
             self.ids += 1
@@ -198,8 +303,21 @@ class Fake:
         self.event("assistant", message={"role": "assistant", "content": [block]}, parent_tool_use_id=parent)
 
     def tool_use(self, tool, input, parent=None, id=None):
+        """The tool_use event, with the stream events a streaming run puts around it (not for a subagent's)."""
         id = id or self.new_id("toolu")
-        self.assistant({"type": "tool_use", "id": id, "name": tool, "input": input}, parent)
+        streamed = self.partial and not parent
+        block = {"type": "tool_use", "id": id, "name": tool, "input": input, "caller": {"type": "direct"}}
+        if streamed:
+            self.stream({"type": "message_start", "message": {"role": "assistant", "content": []}})
+            self.stream({"type": "content_block_start", "index": 0, "content_block": {**block, "input": {}}})
+            for part in ("", json.dumps(input)):
+                self.stream({"type": "content_block_delta", "index": 0,
+                             "delta": {"type": "input_json_delta", "partial_json": part}})
+        self.assistant(block, parent)
+        if streamed:
+            self.stream({"type": "content_block_stop", "index": 0})
+            self.stream({"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None}})
+            self.stream({"type": "message_stop"})
         return id
 
     def tool_result(self, id, content, is_error=False, parent=None):
@@ -210,47 +328,124 @@ class Fake:
     def init(self):
         self.system("init", cwd=os.getcwd(), tools=TOOLS, permissionMode=self.mode)
 
-    def result(self, subtype, text="", is_error=None, denials=None):
-        self.event("result", subtype=subtype, is_error=subtype != "success" if is_error is None else is_error,
-                   result=text, permission_denials=self.denials if denials is None else denials)
+    def turn(self):
+        """What opens a turn. A new session's first one has its hooks before the init, a resumed plan session a
+        status naming plan; every turn has the init, a status with no mode, and a thinking block."""
+        if self.first_turn:
+            self.first_turn = False
+            if self.sticky_plan:
+                self.system("status", status=None, permissionMode="plan")
+            elif flag(self.argv, "--session-id"):
+                hook = str(uuid.uuid4())
+                fields = {"hook_id": hook, "hook_name": "SessionStart:startup", "hook_event": "SessionStart"}
+                self.system("hook_started", **fields)
+                self.system("hook_response", **fields, output="", stdout="", stderr="", exit_code=0,
+                            outcome="success")
+        self.init()
+        self.system("status", status="requesting")
+        self.system("thinking_tokens", estimated_tokens=50, estimated_tokens_delta=50)
+        self.assistant({"type": "thinking", "thinking": "", "signature": "c2ln"})
+
+    def result(self, subtype, text="", is_error=None, denials=None, terminal="completed", stop="end_turn"):
+        """Success has `result`. Every other subtype has `errors` and no `result` (as seen, spike 3c)."""
+        is_error = subtype != "success" if is_error is None else is_error
+        self.last_error = is_error
+        words = {"result": text} if subtype == "success" else {"errors": [text or DIAGNOSTIC]}
+        self.event("result", subtype=subtype, is_error=is_error, duration_ms=0, duration_api_ms=0, num_turns=1,
+                   stop_reason=stop, total_cost_usd=0, terminal_reason=terminal,
+                   permission_denials=self.denials if denials is None else denials, **words)
+
+    def task_end(self, task, id, status):
+        self.system("task_notification", task_id=task, run_id="run_" + task, tool_use_id=id, output_file="",
+                    summary="", status=status)
 
     # --- control requests
 
-    def control(self, **request):
-        """Send a control_request (as probed, nothing else on its envelope) and wait for its answer."""
-        id = self.new_id("req")
-        self.emit({"type": "control_request", "request_id": id, "request": request})
-        with self.cond:
-            self.cond.wait_for(lambda: id in self.answers or self.eof)
-            answer = self.answers.get(id)
-        if answer is None:    # stdin ended: nobody can answer now
-            self.exit_on_eof()
-        return answer
+    def interrupt_text(self):
+        """The user event after an interrupted tool_result, a text block as seen."""
+        self.event("user", message={"role": "user", "content": [{"type": "text", "text": INTERRUPTED}]},
+                   parent_tool_use_id=None)
 
-    def prompt(self, tool, input, description="", parent=None, **extra):
-        """A can_use_tool: returns (tool_use id, updatedInput) if allowed. A deny or a refusal gets its tool_result
-        here, and returns (tool_use id, None)."""
+    def answer_interrupt(self, request_id):
+        self.emit({"type": "control_response",
+                   "response": {"subtype": "success", "request_id": request_id, "response": {"still_queued": []}}})
+
+    def abort_turn(self, request_id, id=None, parent=None, text="", task=None):
+        """An interrupt ended the step: in the order seen, the interrupt's answer, the task's end, the cut
+        tool_result, a text user event, an error result. The caller has already sent whatever must come before
+        the answer (a cancel request)."""
+        self.answer_interrupt(request_id)
+        if task:
+            self.task_end(task, id, "stopped")
+        if id:
+            self.tool_result(id, text, True, parent)
+        self.interrupt_text()
+        self.result("error_during_execution", "", None, None, "aborted_tools", "tool_use")
+        raise Aborted
+
+    def control(self, withdraw=False, **request):
+        """Send a control_request (as probed, nothing else on its envelope) and wait for its answer. Returns
+        (kind, id, answer): kind is "answered", "closed" (stdin ended while waiting), "gone" (it had ended
+        already, so nothing was sent), "interrupted" (a cancel request was sent) or "withdrawn" (cancelled by the
+        CLI, which then goes on without an answer)."""
+        if not self.prompts_to_host:
+            self.bad_script("%s needs --permission-prompt-tool stdio" % request["subtype"])
+        id = self.new_id("req")
+        with self.cond:
+            if self.eof:
+                return "gone", id, None
+            self.busy = "prompt"
+        self.emit({"type": "control_request", "request_id": id, "request": request})
+        if withdraw:
+            self.emit({"type": "control_cancel_request", "request_id": id})
+        with self.cond:
+            if not withdraw:
+                self.cond.wait_for(lambda: self.interrupted or id in self.answers or self.eof)
+            interrupt, answer = self.interrupted, self.answers.get(id)
+            self.busy, self.interrupted = None, None
+        if interrupt:
+            self.emit({"type": "control_cancel_request", "request_id": id})
+            return "interrupted", id, interrupt
+        if withdraw:
+            return "withdrawn", id, None
+        return ("answered", id, answer) if answer is not None else ("closed", id, None)
+
+    def prompt(self, tool, input, parent=None, withdraw=False, **extra):
+        """A can_use_tool: returns (tool_use id, updatedInput) if allowed. A deny, a refusal or a closed stdin gets its
+        tool_result here, and returns (tool_use id, None). An interrupt aborts the turn."""
         id = self.tool_use(tool, input, parent)
-        answer = self.control(subtype="can_use_tool", tool_name=tool, input=input, description=description,
-                              tool_use_id=id, **extra)
+        kind, request_id, answer = self.control(withdraw, subtype="can_use_tool", tool_name=tool, display_name=tool,
+                                                input=input, tool_use_id=id, **extra)
+        if kind == "withdrawn":    # the CLI allowed it by itself in the meantime
+            return id, input
+        denial = {"tool_name": tool, "tool_use_id": id, "tool_input": input}
+        if kind == "interrupted":
+            self.denials.append(denial)
+            self.abort_turn(answer, id, parent, CUT)
+        if kind in ("closed", "gone"):
+            self.denials.append(denial)
+            self.tool_result(id, CLOSED_WAITING if kind == "closed" else CLOSED, True, parent)
+            return id, None
         said = answer.get("response") if isinstance(answer.get("response"), dict) else {}
         if said.get("behavior") == "allow":
             return id, said.get("updatedInput", input)
-        self.denials.append({"tool_name": tool, "tool_use_id": id, "tool_input": input})
+        self.denials.append(denial)
         self.tool_result(id, said.get("message", answer.get("error", "denied")), True, parent)
         return id, None
 
-    # --- the steps; do_tool alone returns True, when the rest of the turn is off
+    # --- the steps
 
     def do_wait_user(self, step):
         self.next_message()
         self.denials = []
-        self.init()
+        self.turn()
 
     def do_wait_message(self, step):
-        self.next_message()
+        self.next_message()    # a message may also be folded into the turn without one more init or result
 
     def do_partial(self, step):
+        if not self.partial:
+            self.bad_script("partial needs --include-partial-messages")
         self.event("stream_event", event={"type": "content_block_delta", "index": 0,
                                           "delta": {"type": "text_delta", "text": step["partial"]}},
                    parent_tool_use_id=step.get("parent"))
@@ -259,33 +454,37 @@ class Fake:
         self.assistant({"type": "text", "text": step["text"]}, step.get("parent"))
 
     def do_tool(self, step):
-        """Optional "id" names the tool_use, for a script whose later steps refer to it."""
-        parent = step.get("parent")
+        """Optional "id" names the tool_use, for a script whose later steps refer to it. A Bash tool that runs over
+        TASK_AFTER_S seconds has a task_started (and a task_notification); "task_started": true/false forces it."""
+        parent, seconds = step.get("parent"), step.get("seconds", 0)
         with self.cond:
-            self.in_tool, self.interrupted = True, False    # before tool_use: the host may interrupt on seeing it
+            self.busy, self.interrupted = "tool", None    # before tool_use: the host may interrupt on seeing it
         id = self.tool_use(step["tool"], step.get("input", {}), parent, step.get("id"))
+        if self.mode == "auto":
+            self.system("permission_check_status", tool_use_id=id, status="checking")
+            self.system("permission_check_status", tool_use_id=id, status="done")
         task = None
-        if step["tool"] == "Bash":
+        if step["tool"] == "Bash" and step.get("task_started", seconds > TASK_AFTER_S):
             task = self.new_id("task")
-            self.system("task_started", task_id=task, tool_use_id=id, task_type="local_bash", is_backgrounded=False,
-                        description=step.get("input", {}).get("description", ""))
+            self.system("task_started", task_id=task, run_id="run_" + task, tool_use_id=id, task_type="local_bash",
+                        is_backgrounded=False, description=step.get("input", {}).get("description", ""))
+        self.cur = (id, task, parent)
         with self.cond:
-            self.cond.wait_for(lambda: self.interrupted, step.get("seconds", 0))
-            interrupted = self.interrupted
-            self.in_tool = False
+            self.cond.wait_for(lambda: self.interrupted, seconds)
+            interrupt = self.interrupted
+            self.busy, self.interrupted = None, None
+        self.cur = None
+        if interrupt:
+            self.abort_turn(interrupt, id, parent, CUT_RUNNING, task)
         if task:
-            self.system("task_notification", task_id=task, tool_use_id=id, output_file="", summary="",
-                        status="stopped" if interrupted else "completed")
-        if interrupted:
-            self.tool_result(id, "Interrupted by the host", True, parent)
-            self.result("error_during_execution")
-            return True
+            self.task_end(task, id, "completed")
         self.tool_result(id, step.get("output", ""), step.get("is_error", False), parent)
 
     def do_ask(self, step):
+        """"description" is sent only when given: Bash and Read requests had one, a question or plan none."""
         ask = step["ask"]
-        extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction") if k in ask}
-        id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("description", ""), ask.get("parent"),
+        extra = {k: ask[k] for k in ("agent_id", "requires_user_interaction", "description") if k in ask}
+        id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:
             self.tool_result(id, step.get("output", ""), False, ask.get("parent"))
@@ -294,10 +493,9 @@ class Fake:
         id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True)
         if allowed is not None:
             answers = allowed.get("answers")
-            said = ('Your questions have been answered: %s. You can now continue with these answers in mind.'
-                    % ", ".join('"%s"="%s"' % pair for pair in answers.items())
-                    if answers else "The user did not answer the questions.")
-            self.tool_result(id, step.get("output", said))
+            self.tool_result(id, 'Your questions have been answered: %s. You can now continue with these answers in mind.'
+                             % ", ".join('"%s"="%s"' % pair for pair in answers.items())
+                             if answers else "The user did not answer the questions.")
 
     def do_plan(self, step):
         input = {"plan": step["plan"], "planFilePath": os.path.join(os.getcwd(), "plan.md")}
@@ -305,10 +503,12 @@ class Fake:
         if allowed is not None:
             self.set_mode("default")
             self.system("status", status=None, permissionMode="default")
-            self.tool_result(id, step.get("output", "User has approved your plan. You can now start coding."))
+            self.tool_result(id, "User has approved your plan. You can now start coding.")
 
     def do_control(self, step):
-        self.control(subtype=step["control"])
+        kind, id, answer = self.control(subtype=step["control"])
+        if kind == "interrupted":    # no tool_result to cut
+            self.abort_turn(answer)
 
     def do_denied(self, step):
         denied = step["denied"]
@@ -322,8 +522,10 @@ class Fake:
 
     def do_task(self, step):
         task = step["task"]
-        self.system("task_started", task_id=task["id"], tool_use_id=task["tool_use_id"], task_type="local_agent",
-                    description=task.get("description", ""), subagent_type="general-purpose", is_backgrounded=False)
+        fields = {"task_id": task["id"], "run_id": "run_" + task["id"], "tool_use_id": task["tool_use_id"],
+                  "description": task.get("description", ""), "subagent_type": "general-purpose"}
+        self.system("task_started", **fields, task_type="local_agent", is_backgrounded=False)
+        self.system("task_progress", **fields, last_tool_name="Bash", usage={"total_tokens": 0, "tool_uses": 0})
 
     def background_changed(self, add=None, drop=None):
         with self.cond:
@@ -335,19 +537,19 @@ class Fake:
         bg = step["background"]
         description = bg.get("description", "")
         id = self.tool_use("Bash", {"command": description, "description": description, "run_in_background": True})
-        self.background_changed(add={"task_id": bg["id"], "task_type": "local_bash", "description": description})
-        self.system("task_started", task_id=bg["id"], tool_use_id=id, description=description, is_backgrounded=True,
-                    task_type="local_bash")
+        self.background_changed(add={"task_id": bg["id"], "run_id": "run_" + bg["id"], "task_type": "local_bash",
+                                     "description": description})
+        self.system("task_started", task_id=bg["id"], run_id="run_" + bg["id"], tool_use_id=id,
+                    description=description, is_backgrounded=True, task_type="local_bash")
         self.tool_result(id, "Command running in background with ID: %s" % bg["id"])
         threading.Thread(target=self.finish_background, args=(bg, id), daemon=True).start()
 
     def finish_background(self, bg, id):
         time.sleep(bg.get("seconds", 0))
-        self.system("task_notification", task_id=bg["id"], tool_use_id=id, status="completed", output_file="",
-                    summary=bg.get("description", ""))
+        self.task_end(bg["id"], id, "completed")
         self.background_changed(drop=bg["id"])
         if "then_result" in bg:    # as seen: a new turn of its own
-            self.init()
+            self.turn()
             self.assistant({"type": "text", "text": bg["then_result"]})
             self.result("success", bg["then_result"], False, [])
 
@@ -394,9 +596,8 @@ class Fake:
     # --- the run
 
     def run(self):
-        if not self.begin():
-            write_all(2, ("No conversation found with session ID: %s\n" % self.sid).encode())
-            self.exit(1)
+        self.begin()
+        self.check_startup()
         runs = self.read_json("script.json", [])
         if self.spawn >= len(runs):
             self.bad_script("no script for spawn %d (the script has %d)" % (self.spawn, len(runs)))
@@ -411,7 +612,11 @@ class Fake:
             name = next((k for k in STEPS if k in step), None)
             if name is None:
                 self.bad_script("unknown step %r" % (step,))
-            skipping = getattr(self, "do_" + name)(step) is True
+            try:
+                skipping = False
+                getattr(self, "do_" + name)(step)
+            except Aborted:
+                skipping = True
         with self.cond:
             self.cond.wait_for(lambda: self.eof)
         self.exit_on_eof()
