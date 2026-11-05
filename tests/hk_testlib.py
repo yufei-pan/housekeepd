@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -95,6 +96,78 @@ def make_fake_ssh(dir):
     ssh.write_text(_FAKE_SSH % {"python": sys.executable, "log": str(dir / "ssh.log"), "bin": str(dir / "bin")})
     ssh.chmod(0o755)
     return ssh
+
+
+def wait_until(fn, timeout=10.0, every=0.02):
+    """Call fn until it returns something true, and return that; AssertionError with its last value at the timeout."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = fn()
+        if value:
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError("wait_until: still false after %s s, last value: %r" % (timeout, value))
+        time.sleep(every)
+
+
+class FakeClaude:
+    """What make_fake_claude wrote: `.path` to spawn, and what those spawns did, from <dir>/claude.log. A spawn's
+    number n counts from 0, in the order they started; n=None means all of them."""
+
+    def __init__(self, dir):
+        self.dir = Path(dir)
+        self.path = str(self.dir / "claude")
+
+    def _log(self):
+        try:
+            text = (self.dir / "claude.log").read_text()
+        except FileNotFoundError:
+            return []
+        return [json.loads(line) for line in text.splitlines()]
+
+    def _field(self, name, n):
+        return [e[name] for e in self._log() if name in e and n in (None, e["spawn"])]
+
+    def spawns(self):
+        """One {"argv", "env", "cwd"} per spawn. argv is what the caller passed; env is HK_CASE, HK_AGENT, HK_SOCKET,
+        HK_TOKEN_FILE and PATH, those that were set."""
+        return [{k: e[k] for k in ("argv", "env", "cwd")} for e in self._log() if "argv" in e]
+
+    def stdin(self, n=None):
+        """The JSON lines written to stdin, as sent. A line that isn't a JSON object reads {"unparsed": text}."""
+        return self._field("stdin", n)
+
+    def signals(self, n=None):
+        """The signal numbers received; a SIGKILL can't be seen."""
+        return self._field("signal", n)
+
+    def mode(self, n):
+        """The mode the n-th spawn's system/init reported."""
+        return self._field("mode", n)[0]
+
+    def forget_sessions(self):
+        """Every session is gone, as when transcripts age out: a --resume now fails."""
+        _write_json(self.dir / "sessions.json", {})
+
+
+def _write_json(path, value):
+    new = path.with_name(path.name + ".new")
+    new.write_text(json.dumps(value))
+    new.replace(path)
+
+
+def make_fake_claude(dir, runs, sessions=()):
+    """Write <dir>/claude, a fake of the Claude Code CLI (tests/fake_claude.py has its steps). runs[n] is the list of
+    steps of the n-th spawn; sessions are ids a --resume finds from the start. Returns a FakeClaude."""
+    dir = Path(dir)
+    dir.mkdir(parents=True, exist_ok=True)
+    _write_json(dir / "script.json", runs)
+    _write_json(dir / "sessions.json", {sid: {"mode": "default"} for sid in sessions})
+    script = dir / "claude"
+    script.write_text("#!/bin/sh\nexec %s -I %s --dir %s \"$@\"\n" % (
+        shlex.quote(sys.executable), shlex.quote(str(HK / "tests" / "fake_claude.py")), shlex.quote(str(dir))))
+    script.chmod(0o755)
+    return FakeClaude(dir)
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
