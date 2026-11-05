@@ -315,9 +315,11 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
     so.
   - When it uses the file, it prints one line to its journal: `== retry of: ` and the steps joined by `, `, such
     as `== retry of: app (all hosts), demo-cli (user)`. `update-retry` looks for exactly that line in the new run's
-    journal. Without it, the run was whole, and the tool reports `fail … the update script did not take the step
-    hand-off, so every step ran`. This covers a script that never reads the file and one that ignored a stale file.
-    (A journal as long as the tool's read cap, 2000 lines, may have lost its start and is not judged.)
+    journal, by exact message, whatever the journal's length. Without it, a run that otherwise ended success
+    was whole, and the tool reports `fail … the update script did not take the step hand-off, so every step ran`.
+    This covers a script that never reads the file and one that ignored a stale file. A run that failed keeps its
+    own `fail` text, with `; the step hand-off was not taken` appended. When the run's invocation can't be found or
+    journalctl fails, a run that ended success gets `note … could not tell whether the step hand-off was taken`.
   - The 120 s age starts when `update-retry` writes the file. A unit whose start waits on an `After=` dependency
     for longer than that runs every step, and is reported the same way.
 
@@ -341,7 +343,9 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   - `fail <unit> ended '<result>': failed again at <steps>`;
   - `fail systemctl start <unit> exited <N>: <message>`, when the start itself failed;
   - `fail systemctl did not answer`, when the unit's state couldn't be read: nothing was started;
-  - `fail the update script did not take the step hand-off, so every step ran`;
+  - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
+    success (a failed run gets its own text plus `; the step hand-off was not taken`);
+  - `note could not tell whether the step hand-off was taken`, which is not a confirmation;
   - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run.
 
 ## The watchdog

@@ -18,9 +18,11 @@ class Fake:
     """systemctl and journalctl. `active`: ActiveState before the start; `result`: Result after it; `journal`: the
     new run's journal; `reads`: the update script reads and deletes the hand-off file, as a site script does."""
 
-    def __init__(self, only, active="inactive", result="success", journal="", start_rc=0, reads=False, show_rc=0):
+    def __init__(self, only, active="inactive", result="success", journal="", start_rc=0, reads=False, show_rc=0,
+                 invocation="abc"):
         self.only, self.active, self.result, self.journal = only, active, result, journal
-        self.start_rc, self.reads, self.show_rc = start_rc, reads, show_rc
+        self.start_rc, self.reads, self.show_rc, self.invocation = start_rc, reads, show_rc, invocation
+        self.journalctl_rc = 0
         self.printed = ""    # what the script's only_read printed to the journal
         self.calls, self.seen = [], None    # seen: the hand-off file's text and mode when the unit started
 
@@ -29,7 +31,7 @@ class Fake:
         if argv[:2] == ["systemctl", "show"]:
             if self.show_rc:
                 return self.show_rc, "", "Failed to connect to bus"
-            props = {"ActiveState": self.active, "Result": self.result, "InvocationID": "abc"}
+            props = {"ActiveState": self.active, "Result": self.result, "InvocationID": self.invocation}
             wanted = [p for i, a in enumerate(argv) if a == "-p" for p in argv[i + 1].split(",")]
             return 0, "".join("%s=%s\n" % (p, props.get(p, "")) for p in wanted), ""
         if argv[:2] == ["systemctl", "start"]:
@@ -41,7 +43,11 @@ class Fake:
                     os.unlink(self.only)
             return self.start_rc, "", "" if self.start_rc == 0 else "Job for update.service failed.\n"
         if argv[0] == "journalctl":
-            return 0, self.printed + self.journal, ""
+            text = self.printed + self.journal
+            exact = [a[len("MESSAGE="):] for a in argv if a.startswith("MESSAGE=")]
+            if exact:    # the exact-message lookup of one line in the run's invocation, whatever its length
+                return self.journalctl_rc, ("%s\n" % exact[0]) if exact[0] in text.split("\n") else "", ""
+            return 0, text, ""
         return 127, "", "not found"
 
     def started(self):
@@ -87,9 +93,25 @@ def test_retry_fails_when_the_script_never_took_the_handoff(tmp_path):
     fake = Fake(only, journal="== retry of: app (all hosts)\n")    # another list of steps is not this hand-off
     rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
     assert "fail [retry] the update script did not take the step hand-off" in out
-    long = "".join("line %d\n" % i for i in range(2500))    # the start may be cut off by the cap: not judged
+    long = "".join("line %d\n" % i for i in range(2500))    # a long journal is no excuse: the line is looked up
     rc, out = go(["unit=update.service", steps_arg(STEPS)], Fake(only, journal=long), tmp_path)
-    assert "ok [retry] update.service ended success" in out
+    assert "fail [retry] the update script did not take the step hand-off, so every step ran" in out
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], Fake(only, journal=long, reads=True), tmp_path)
+    assert "ok [retry] update.service ended success" in out    # taken, whatever the journal's length
+    fake = Fake(only, invocation="")    # no invocation id: not confirmed, no ok
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert "note [retry] could not tell whether the step hand-off was taken" in out and "ok [retry]" not in out
+    fake = Fake(only, reads=True)
+    fake.journalctl_rc = 1    # journalctl failed
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert "note [retry] could not tell whether the step hand-off was taken" in out
+    fake = Fake(only, result="exit-code", journal="== app (all hosts)\n", start_rc=1)    # a failed run keeps its text
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert "fail [retry] update.service ended 'exit-code'; the step hand-off was not taken" in out
+    assert "every step ran" not in out
+    fake = Fake(only, result="exit-code", journal="!! app (all hosts) failed\n", start_rc=1)
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert "failed again at app (all hosts); the step hand-off was not taken" in out
     rc, out = go(["unit=apt-daily-upgrade.service", steps_arg(STEPS)], Fake(only), tmp_path)    # no hand-off: no line
     assert "ok [retry] apt-daily-upgrade.service ended success" in out
 
