@@ -195,6 +195,23 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   anything held; then held words and undelivered lines start `--resume`, typed mode if any were typed; then a good last
   result is `idle`/`ok`; then a failure line (the result's words, else stderr's last line, else how it ended) and
   `idle`/`failed`. A new `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one.
+- *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
+  `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
+  in the runner's memory only: `raw_of`, the page's `raw`, and what an Allow sends back as `updatedInput`, whatever was
+  shown. Rule suggestions are ignored, so an Allow covers that one call. One `UPDATE … WHERE state='open'` decides who
+  answered; everyone after gets `PromptGone`. Questions are redacted one string at a time, and an answer is checked
+  against the options in their raw or their shown words (clients have only those), and sent in the raw ones. `say`, the
+  lead-in every client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+- *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
+  which voids it; or 4 hours with no answer, which denies it. Each writes one `asked` line. A `result` while one is open
+  keeps stdin open, and the grace starts when it ends. Stdin closed, a prompt can't be answered: a line, and the process
+  is stopped (SIGTERM after 10 s, SIGKILL 5 s later), `agent_last` `stopped`, unless words are held, which still start
+  `--resume`. Another `control_request` subtype gets an error answer and an `agent` line, so the turn goes on.
+- *Blocks.* What a rule or the classifier stops never reaches the host as a prompt. A `system/permission_denied` writes
+  one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`), and the tool has no
+  `claude-tool` line. A Read a rule stops has no such event: at `result`, an entry of `permission_denials` that wasn't
+  seen and had no prompt gets the same line. Since that comes after its `tool_result`, a result starting
+  `<tool_use_error>` keeps its line back until then, and it is written at the turn's end if no denial names it.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError`); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 

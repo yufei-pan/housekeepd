@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
 import shlex
 import signal
 import subprocess
@@ -28,6 +29,9 @@ from hkcore.blocks import one_line, strip_spans
 from hkcore.notify import clean_text
 
 CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process
+PROMPT_MAX_S = 4 * 3600    # a prompt nobody answers is denied after this long
+STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM
+STOP_KILL_S = 5    # and SIGKILL this long after that
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
 LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
 WHY_MAX = 200    # characters of `agent_why`
@@ -38,6 +42,13 @@ STRICT_MODE = "default"
 HOLDING_STATES = ("queued", "limited")    # no process, but one is due: words wait, a no-words start has nothing to do
 LABEL_FIELDS = ("file_path", "path", "pattern", "query", "url", "description", "prompt")
 NO_OUTPUT = "(no output: the turn ended)"
+PROMPT_GONE = "this prompt was already answered or is no longer waiting"
+NOBODY = "nobody answered in 4 hours"
+DENIED = "The user denied this."
+PROMPT_KINDS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}    # any other tool is kind `tool`
+# How a tool_result starts when the CLI refused the call itself. A Read a deny rule stopped is one, and only the
+# result's permission_denials says which: this keeps its line back until then, and decides nothing.
+TOOL_ERROR = "<tool_use_error>"
 # What a failed --resume prints (stderr, and a result's errors). It counts only before any init of a --resume, where
 # nothing but the CLI itself can have written it.
 NO_SESSION = "No conversation found with session ID"
@@ -45,6 +56,10 @@ NO_SESSION = "No conversation found with session ID"
 
 class AgentOff(RuntimeError):
     """Claude Code can't be run; the text says why (AgentRunner.off_reason)."""
+
+
+class PromptGone(Exception):
+    """The prompt isn't waiting any more: answered, withdrawn, or its process is gone (the 410)."""
 
 
 def result_words(event):
@@ -75,6 +90,35 @@ def _output_of(content):
     if not isinstance(content, list):
         return ""
     return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
+
+
+def _say_of(kind, tool):
+    """The lead-in every client shows above a prompt, built here and nowhere else."""
+    if kind == "question":
+        return "Claude asks"
+    if kind == "plan":
+        return "Claude proposes a plan"
+    return "Claude wants to run" if tool == "Bash" else "Claude wants to use %s" % tool
+
+
+def _raw_of(kind, tool, tool_input):
+    """What the user reads for this input, before any redaction: the command, the plan, or the input as JSON."""
+    fields = tool_input if isinstance(tool_input, dict) else {}
+    field = fields.get("command") if tool == "Bash" else fields.get("plan") if kind == "plan" else None
+    return field if isinstance(field, str) else json.dumps(tool_input, ensure_ascii=False)
+
+
+def _questions_of(tool_input):
+    """The questions of an AskUserQuestion input, keeping only what has the promised shape."""
+    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    return [q for q in questions if isinstance(q, dict) and isinstance(q.get("question"), str)] \
+        if isinstance(questions, list) else []
+
+
+def _labels_of(question):
+    options = question.get("options")
+    return [o["label"] for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)] \
+        if isinstance(options, list) else []
 
 
 def _user_line(text, session):
@@ -109,20 +153,30 @@ class _Process:
         self.saw_init = False
         self.result = None    # the last result, until a new turn starts
         self.tasks = []    # background tasks, from the last background_tasks_changed
-        self.tools = {}    # tool_use id -> {"text", "started"}, the tools with no result yet, in order
+        self.tools = {}    # tool_use id -> {"text", "started"[, "output" kept back]}: no line yet, in order
         self.live_text = ""
+        self.subagents = {}    # task id -> its description
+        self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
+        self.withdrawn = set()    # tool_use ids whose prompt the CLI cancelled
+        self.blocked = set()    # tool_use ids with a block's line
+        self.stop_at = None    # when this process began to be stopped
+        self.termed = False
 
 
 class AgentRunner:
     CLOSE_GRACE_S = CLOSE_GRACE_S
     STDERR_KEEP = STDERR_KEEP
     LINE_MAX = LINE_MAX
+    PROMPT_MAX_S = PROMPT_MAX_S
+    STOP_TERM_S = STOP_TERM_S
+    STOP_KILL_S = STOP_KILL_S
 
     def __init__(self, store, config, hosts, cases, notifier=None, *, clock=time.time):
         self.store, self.config, self.hosts, self.cases = store, config, list(hosts), cases
         self.notifier, self.clock = notifier, clock
         self._lock = threading.RLock()
         self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case
+        self._asked = {}    # prompt id -> what only memory holds of an open prompt: the raw input above all
         self._stop = None    # the daemon's stop event, from start()
         self._closed = threading.Event()
 
@@ -164,16 +218,33 @@ class AgentRunner:
         self._stop = stop
 
     def tick(self, now):
-        """Closes stdin of every process whose grace ran out."""
-        due = []
+        """Closes stdin of every process whose grace ran out, ends a stopped one that won't go, and denies a prompt
+        nobody answered."""
+        due, term, kill = [], [], []
         with self._lock:
             for proc in self._procs.values():
                 if proc.close_at is not None and now >= proc.close_at:
                     proc.close_at = None
                     self.store.update_case(proc.case_id, agent_state="closing")
                     due.append(proc)
+                if proc.stop_at is not None and now >= proc.stop_at + self.STOP_TERM_S + self.STOP_KILL_S:
+                    kill.append(proc)
+                elif proc.stop_at is not None and now >= proc.stop_at + self.STOP_TERM_S and not proc.termed:
+                    proc.termed = True
+                    term.append(proc)
+            late = [(id, asked) for id, asked in self._asked.items() if now - asked["opened"] >= self.PROMPT_MAX_S]
         for proc in due:
             self._close_stdin(proc)
+        for proc in term:
+            self._signal(proc, signal.SIGTERM)
+        for proc in kill:
+            self._signal(proc, signal.SIGKILL)
+        for id, asked in late:
+            try:
+                self._settle(id, asked, "denied", {"behavior": "deny", "message": NOBODY}, NOBODY, "nobody", now,
+                             NOBODY)
+            except PromptGone:    # answered in the meantime
+                pass
 
     def close(self, timeout=2.0):
         """Ends the live processes and waits for their readers; nothing is written to the store from here on, so each
@@ -258,6 +329,193 @@ class AgentRunner:
             self._flush(send)
         if spawn is not None:
             self._launch(spawn, now)
+
+    # -- prompts: the row holds what is shown, memory the raw input ------------------------------------------
+
+    def answer(self, *, prompt_id=None, code=None, allow, message=None, answers=None, who, now):
+        """Answers an open prompt, by id or by code; returns its row. LookupError for no such prompt, PromptGone when it
+        isn't waiting, ValueError for an answer that isn't among the options, the prompt staying open. Only
+        `updatedInput` comes from the raw input, and `message` goes through as typed."""
+        row = self.store.prompt(prompt_id) if prompt_id is not None else self.store.prompt_by_code(code)
+        if row is None:
+            raise LookupError("no prompt %r" % (prompt_id if prompt_id is not None else code,))
+        with self._lock:
+            asked = self._asked.get(row["id"])
+        if asked is None or row["state"] != "open":
+            raise PromptGone(PROMPT_GONE)
+        if not allow:
+            typed = str(message) if message is not None and str(message).strip() else ""
+            outcome = "denied (%s): %s" % (who, typed) if typed else "denied (%s)" % who
+            return self._settle(row["id"], asked, "denied", {"behavior": "deny", "message": typed or DENIED},
+                                self._seen(typed), who, now, outcome)
+        updated, picked = asked["input"], {}
+        if row["kind"] == "question" and answers:
+            chosen = self._chosen(updated, answers)
+            updated = {**updated, "answers": chosen}
+            picked = {self._seen(q): self._seen(a) for q, a in chosen.items()}
+        outcome = "%s (%s)" % ("; ".join(picked.values()) or "allowed", who)
+        return self._settle(row["id"], asked, "allowed", {"behavior": "allow", "updatedInput": updated},
+                            json.dumps(picked) if picked else "", who, now, outcome)
+
+    def raw_of(self, prompt_id):
+        """The command, the plan or the input as JSON, from memory; None once the prompt isn't waiting."""
+        with self._lock:
+            asked = self._asked.get(prompt_id)
+            return asked["raw"] if asked else None
+
+    def _seen(self, text):
+        """Outside text in the form a column, a line or `hk` may hold."""
+        return scrub.redact(clean_text(text), self.config.secrets())
+
+    def _chosen(self, tool_input, answers):
+        """{question: "label, label"} in the raw words. Clients read the redacted form, so that is accepted
+        as well as the raw one. ValueError for a question or a label that wasn't offered."""
+        if not isinstance(answers, dict):
+            raise ValueError("answers are {question: label or [labels]}")
+        offered = {}
+        for question in _questions_of(tool_input):
+            offered.setdefault(self._seen(question["question"]), question)
+            offered[question["question"]] = question
+        chosen = {}
+        for words, picks in answers.items():
+            question = offered.get(words)
+            if question is None:
+                raise ValueError("no question %r" % (words,))
+            labels = {}
+            for label in _labels_of(question):
+                labels.setdefault(self._seen(label), label)
+                labels[label] = label
+            picks = picks if isinstance(picks, list) else [picks]
+            if not all(isinstance(pick, str) and pick in labels for pick in picks):
+                raise ValueError("not among the options of %r: %r" % (words, picks))
+            chosen[question["question"]] = ", ".join(labels[pick] for pick in picks)
+        return chosen
+
+    def _settle(self, id, asked, state, response, answer, who, now, outcome):
+        """One caller only gets past the store's update. The line and the state come before the pipe, so the timeline
+        reads in order; the grace comes after it, so stdin can't close first."""
+        row = self.store.answer_prompt(id=id, state=state, answer=answer, who=who, now=now)
+        if row is None:
+            raise PromptGone(PROMPT_GONE)
+        proc = asked["proc"]
+        if state == "denied":
+            with self._lock:
+                proc.tools.pop(asked["tool_use_id"], None)
+        self._prompt_over(id, asked, outcome)
+        with proc.write_lock:
+            self._write(proc, {"type": "control_response", "response": {
+                "subtype": "success", "request_id": asked["request_id"], "response": response}})
+        with self._lock:
+            self._arm_close(proc)
+        return row
+
+    def _prompt_over(self, id, asked, outcome):
+        """Memory forgets it, its `asked` line, and the case goes back to `running` when nothing else waits."""
+        proc = asked["proc"]
+        self._say(proc, "asked", "%s: %s" % (asked["subject"], outcome))
+        with self._lock:
+            self._asked.pop(id, None)
+            if self._procs.get(proc.case_id) is proc and not self.store.open_prompts(proc.case_id) \
+                    and self._case(proc.case_id)["agent_state"] == "waiting":
+                self.store.update_case(proc.case_id, agent_state="running")
+
+    def _open_prompt(self, proc, request_id, request):
+        """A `can_use_tool` becomes a row and a memory entry. In `closing` nothing can answer it: the Stop path."""
+        name = request.get("tool_name") if isinstance(request.get("tool_name"), str) else "tool"
+        tool = self._seen(one_line(name))[:LABEL_MAX]
+        kind = PROMPT_KINDS.get(name, "tool")
+        tool_input = request.get("input", {})
+        raw = _raw_of(kind, name, tool_input)
+        shown = self._seen(raw)
+        tool_use_id = request.get("tool_use_id")
+        tool_use_id = tool_use_id if isinstance(tool_use_id, str) else None
+        questions = self._shown_questions(tool_input) if kind == "question" else None
+        if kind == "plan":
+            subject = "Claude proposed a plan"
+        elif kind == "question":
+            subject = "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
+        elif name == "Bash":
+            subject = "Claude asked to run `%s`" % shown
+        else:
+            subject = "Claude asked to use `%s`" % self._tool_label(name, tool_input)
+        description = request.get("description")
+        with self._lock:
+            closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
+            if not closing:
+                agent_id = request.get("agent_id")
+                subagent = "" if agent_id is None else self._seen(proc.subagents.get(str(agent_id)) or "subagent")
+                id = self.store.add_prompt(
+                    case_id=proc.case_id, kind=kind, tool=tool, shown=shown, differs=int(shown != raw),
+                    description=self._seen(description) if isinstance(description, str) else "", subagent=subagent,
+                    questions=json.dumps(questions) if questions is not None else None,
+                    code=secrets.token_urlsafe(16), opened=self.clock())
+                self._asked[id] = {"proc": proc, "request_id": request_id, "tool_use_id": tool_use_id,
+                                   "input": tool_input, "raw": raw, "subject": subject, "opened": self.clock()}
+                proc.prompted.add(tool_use_id)
+                proc.close_at = None
+                self.store.update_case(proc.case_id, agent_state="waiting")
+            else:
+                proc.stop_at = self.clock()
+        if closing:
+            self._say(proc, "agent", "Claude Code asked about %s after its input closed: stopping it" % tool)
+
+    def _shown_questions(self, tool_input):
+        """P5's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
+        shown = []
+        for question in _questions_of(tool_input):
+            options = question.get("options") if isinstance(question.get("options"), list) else []
+            shown.append({"question": self._seen(question["question"]),
+                          "header": self._seen(question.get("header", "")),
+                          "options": [{"label": self._seen(o["label"]),
+                                       "description": self._seen(o.get("description", ""))}
+                                      for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)],
+                          "multiSelect": bool(question.get("multiSelect"))})
+        return shown
+
+    def _on_cancel(self, proc, event):
+        """The CLI no longer waits for this prompt: no answer goes back, and its tool_result still comes. A prompt
+        already voided has had its say."""
+        request_id = event.get("request_id")
+        with self._lock:
+            found = [(id, asked) for id, asked in self._asked.items()
+                     if asked["proc"] is proc and asked["request_id"] == request_id]
+        for id, asked in found:
+            if self.store.answer_prompt(id=id, state="void", answer="", who="", now=self.clock()) is not None:
+                with self._lock:
+                    proc.withdrawn.add(asked["tool_use_id"])
+                self._prompt_over(id, asked, "void, Claude Code withdrew it")
+            with self._lock:
+                self._asked.pop(id, None)
+                self._arm_close(proc)
+
+    def _void_prompts(self, proc):
+        """The process is gone, and nothing can answer for it now."""
+        voided = self.store.void_prompts(proc.case_id, self.clock())
+        for id in voided:
+            with self._lock:
+                asked = self._asked.get(id)
+                if asked is not None:
+                    proc.tools.pop(asked["tool_use_id"], None)
+            if asked is not None:
+                self._prompt_over(id, asked, "void, the process ended")
+
+    def _blocked(self, proc, id, tool, by="a rule"):
+        """One `agent` line per tool_use id for what a rule or the classifier stopped; no claude-tool line."""
+        with self._lock:
+            if id in proc.blocked:
+                return
+            proc.blocked.add(id)
+            running = proc.tools.pop(id, None)
+        self._say(proc, "agent", "blocked by %s: %s" % (by, running["text"] if running else tool))
+
+    def _denials(self, proc, event):
+        """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
+        nor, once stdin has closed, is a call that failed because no prompt could be sent."""
+        denials = event.get("permission_denials")
+        for denial in denials if isinstance(denials, list) and proc.stdin is not None else []:
+            id = denial.get("tool_use_id") if isinstance(denial, dict) else None
+            if isinstance(id, str) and id not in proc.prompted:
+                self._blocked(proc, id, self._tool_label(denial.get("tool_name"), denial.get("tool_input")))
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
@@ -403,13 +661,18 @@ class AgentRunner:
         the conversation: its parent's Agent tool line and result are."""
         kind = event.get("type")
         handler = {"system": self._on_system, "stream_event": self._on_stream, "assistant": self._on_assistant,
-                   "user": self._on_user, "result": self._on_result,
-                   "control_request": self._on_control}.get(kind) if isinstance(kind, str) else None
+                   "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
+                   "control_cancel_request": self._on_cancel}.get(kind) if isinstance(kind, str) else None
         if handler is not None and not event.get("parent_tool_use_id") and not self._closed.is_set():
             handler(proc, event)
 
     def _on_system(self, proc, event):
         subtype = event.get("subtype")
+        if subtype == "permission_denied":
+            id = event.get("tool_use_id")
+            by = "the classifier" if event.get("decision_reason_type") == "classifier" else "a rule"
+            self._blocked(proc, id if isinstance(id, str) else None, event.get("tool_name"), by)
+            return
         with self._lock:
             if subtype == "init":    # a new turn: whatever crossed the last result is being answered
                 proc.saw_init = True
@@ -418,6 +681,8 @@ class AgentRunner:
                 tool = proc.tools.get(event.get("tool_use_id"))
                 if tool is not None:
                     tool["started"] = self.clock()
+                if isinstance(event.get("task_id"), str) and isinstance(event.get("description"), str):
+                    proc.subagents[event["task_id"]] = event["description"]
             elif subtype == "background_tasks_changed":
                 tasks = event.get("tasks")
                 proc.tasks = tasks if isinstance(tasks, list) else []
@@ -471,19 +736,32 @@ class AgentRunner:
             if block.get("type") != "tool_result":    # a text block is never a result: an interrupt sends one
                 continue
             id = block.get("tool_use_id")
+            output = _output_of(block.get("content"))
+            failed = block.get("is_error") is True
             with self._lock:
-                tool = proc.tools.pop(id, None) if isinstance(id, str) else None
-            if tool is not None:
-                self._say(proc, "claude-tool", tool["text"], _output_of(block.get("content")))
+                tool = proc.tools.get(id) if isinstance(id, str) else None
+                if tool is None:
+                    continue
+                if failed and output.startswith(TOOL_ERROR):
+                    tool["output"] = output
+                    continue
+                del proc.tools[id]
+                self._arm_close(proc)
+            if not (failed and id in proc.withdrawn):    # an interrupt cut it before it ran
+                self._say(proc, "claude-tool", tool["text"], output)
 
     def _tools_end(self, proc):
-        """A tool with no result by the turn's end still gets its line."""
+        """A tool with no result by the turn's end still gets its line, unless a prompt still waits for it. So does one
+        whose line was kept back."""
         with self._lock:
-            tools, proc.tools = proc.tools, {}
-        for tool in tools.values():
-            self._say(proc, "claude-tool", tool["text"], NO_OUTPUT)
+            waiting = {asked["tool_use_id"] for asked in self._asked.values() if asked["proc"] is proc}
+            tools = [tool for id, tool in proc.tools.items() if id not in waiting]
+            proc.tools = {id: tool for id, tool in proc.tools.items() if id in waiting}
+        for tool in tools:
+            self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
 
     def _on_result(self, proc, event):
+        self._denials(proc, event)
         self._tools_end(proc)
         with self._lock:
             proc.result = event
@@ -491,17 +769,21 @@ class AgentRunner:
             self._arm_close(proc)
 
     def _arm_close(self, proc):
-        """Under the lock: the grace starts when a turn has ended and nothing can still need stdin; a background task
-        or an open prompt keeps it open. A task's end usually starts a turn of its own, whose init cancels this."""
-        if proc.tasks:
+        """Under the lock: the grace starts when a turn has ended and nothing can still need stdin; a background task,
+        a tool still going or an open prompt keeps it open. A task's end usually starts a turn of its own, whose init
+        cancels this."""
+        if proc.tasks or proc.tools:
             proc.close_at = None
         elif proc.result is not None and proc.stdin is not None and not self.store.open_prompts(proc.case_id):
             proc.close_at = self.clock() + self.CLOSE_GRACE_S
 
     def _on_control(self, proc, event):
-        """A request the runner doesn't serve gets an error answer, or the turn would hang."""
+        """A `can_use_tool` is a prompt. Any other request gets an error answer, or the turn would hang."""
         request = event.get("request") if isinstance(event.get("request"), dict) else {}
         subtype = request.get("subtype")
+        if subtype == "can_use_tool":
+            self._open_prompt(proc, event.get("request_id"), request)
+            return
         self._say(proc, "agent", "refused a request from Claude Code: %s" % (subtype,))
         with proc.write_lock:
             self._write(proc, {"type": "control_response", "response": {
@@ -534,12 +816,14 @@ class AgentRunner:
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
         if self._closed.is_set():
             return
+        self._void_prompts(proc)
         self._tools_end(proc)
         missing = self._session_missing(proc)
+        stopped = proc.stop_at is not None
         good = proc.result is not None and _good(proc.result)
         with self._lock:
             waiting = proc.outbox or self._case(proc.case_id)["agent_held"]
-        if not (good or missing or waiting):    # before the state, so whoever sees `failed` finds its line
+        if not (good or missing or waiting or stopped):    # before the state, so whoever sees `failed` finds its line
             self._say(proc, "agent", self._failure_words(proc, code))
         if missing:
             self._say(proc, "agent", "the session is gone: starting a new one with the evidence")
@@ -559,15 +843,24 @@ class AgentRunner:
             elif held:
                 spawn = self._claim(case, words, self._mode(typed))
             else:
-                self.store.update_case(proc.case_id, agent_state="idle", agent_last="ok" if good else "failed")
+                last = "stopped" if stopped else "ok" if good else "failed"
+                self.store.update_case(proc.case_id, agent_state="idle", agent_last=last)
         if spawn is not None:
             self._launch(spawn, now)
 
     # -- what the page and hk read -------------------------------------------------------------------------------
 
-    def _prompts(self, case_id=None):
-        return [{"id": p["id"], "case": p["case_id"], "kind": p["kind"], "tool": p["tool"], "shown": p["shown"],
-                 "opened": p["opened"]} for p in self.store.open_prompts(case_id)]
+    def _prompts(self, case_id=None, raw=False):
+        """What every client shows of the open prompts; `raw`, for the page alone, adds what would really run."""
+        views = []
+        for p in self.store.open_prompts(case_id):
+            view = {"id": p["id"], "case": p["case_id"], "host": self._case(p["case_id"])["host"], "kind": p["kind"],
+                    "tool": p["tool"], "say": _say_of(p["kind"], p["tool"]), "shown": p["shown"],
+                    "differs": bool(p["differs"]), "description": p["description"], "subagent": p["subagent"],
+                    "questions": json.loads(p["questions"]) if p["questions"] else [],
+                    "plan": p["shown"] if p["kind"] == "plan" else "", "opened": p["opened"]}
+            views.append({**view, "raw": self.raw_of(p["id"])} if raw else view)
+        return views
 
     def _live(self, case_id):
         """The block being written and the running tool, scrubbed as they are shipped; None when there is neither."""
@@ -576,7 +869,8 @@ class AgentRunner:
             if proc is None:
                 return None
             text = proc.live_text
-            tool = dict(list(proc.tools.values())[-1]) if proc.tools else None
+            going = [t for t in proc.tools.values() if "output" not in t]
+            tool = dict(going[-1]) if going else None
         if not text and tool is None:
             return None
         known = self.config.secrets()
@@ -590,7 +884,7 @@ class AgentRunner:
         session = case.get("agent_session") or ""
         resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
-                "resume_cmd": resume, "prompts": self._prompts(case["id"]), "live": self._live(case["id"]),
+                "resume_cmd": resume, "prompts": self._prompts(case["id"], with_code), "live": self._live(case["id"]),
                 "limit": None, "limit_text": "", "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 
@@ -599,5 +893,5 @@ class AgentRunner:
         why = self.off_reason()
         with self._lock:
             running = sorted(self._procs)
-        return {"enabled": not why, "why": why, "running": running, "prompts": self._prompts(), "limit": None,
-                "limit_text": ""}
+        return {"enabled": not why, "why": why, "running": running, "prompts": self._prompts(raw=raw_prompts),
+                "limit": None, "limit_text": ""}
