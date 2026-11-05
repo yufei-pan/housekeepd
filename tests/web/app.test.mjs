@@ -615,6 +615,48 @@ test("safe view lists entries and offers and remove confirms once", async () => 
   assert.match(panelBody().textContent, /No auto-fixes yet/);
 });
 
+test("safe view shows a paused entry's Resume once, not also its resume offer", async () => {
+  const resumeOffer = { ...OFFER, id: 11, host: "vps", words: PAUSED.words, resume: true, entry: 4, code: "offer-11" };
+  await showSafe({ entries: [ENTRY, PAUSED], offers: [resumeOffer, OFFER] });
+  assert.deepEqual(buttons(rowsOf("safe-entry")[1]).map((b) => b.textContent), ["Resume", "Remove"]);
+  const offers = rowsOf("safe-offer");
+  assert.equal(offers.length, 1);    // only the other rule's offer
+  assert.ok(offers[0].textContent.includes(OFFER.words));
+  await showSafe({ entries: [ENTRY], offers: [resumeOffer] });    // no paused entry shown for it: the offer stays
+  assert.equal(rowsOf("safe-offer").length, 1);
+});
+
+test("safe view keeps its ages moving and redraws on a poll while open", async () => {
+  statuses.push({ ...status(T, []), run_code: "code-5" });
+  poll();
+  await settle();
+  await showSafe({ entries: [ENTRY, PAUSED], offers: [] });
+  assert.match(rowsOf("safe-entry")[0].textContent, /approved on the case page 2 h ago · last run 1 h ago: worked/);
+  assert.match(rowsOf("safe-entry")[1].textContent, /paused 10 min ago: auto-fix failed/);
+
+  statuses.push({ ...status(T + 7200, []), run_code: "code-5" });    // two hours later, nothing changed
+  poll();
+  await settle();
+  assert.match(rowsOf("safe-entry")[0].textContent, /approved on the case page 4 h ago · last run 3 h ago: worked/);
+  assert.match(rowsOf("safe-entry")[1].textContent, /paused 2 h ago: auto-fix failed/);
+
+  gets["/api/safe"] = { entries: [{ ...ENTRY, state: "paused", paused_at: T + 7000, pause_reason: "came back" }],
+    offers: [] };
+  statuses.push({ ...status(T + 7300, []), run_code: "code-5" });
+  poll();
+  await settle();
+  assert.equal(rowsOf("safe-entry").length, 1);
+  assert.match(rowsOf("safe-entry")[0].textContent, /paused 5 min ago: came back/);
+  assert.deepEqual(buttons(rowsOf("safe-entry")[0]).map((b) => b.textContent), ["Resume", "Remove"]);
+
+  document.getElementById("panel").open = false;    // a closed panel is not fetched again
+  delete gets["/api/safe"];
+  statuses.push({ ...status(T + 7400, []), run_code: "code-5" });
+  poll();
+  await settle();
+  gets["/api/safe"] = { entries: [], offers: [] };
+});
+
 test("safe list shows an unknown via as the server sent it", async () => {
   await showSafe({ entries: [{ ...ENTRY, approved: { via: "carrier-pigeon", device: "", at: T - 7200 } }], offers: [] });
   assert.match(rowsOf("safe-entry")[0].textContent, /approved carrier-pigeon /);

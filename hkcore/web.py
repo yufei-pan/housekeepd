@@ -68,7 +68,9 @@ _NOTES = re.compile(r"/api/notes/([^/]+)")
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
 _SAFE_ENTRY = re.compile(r"/api/safe/entry/([^/]+)/([^/]+)")    # the id and the verb, in either order
 _SAFE_OFFER = re.compile(r"/api/safe/offer/([^/]+)/([^/]+)")
-PAGE_VIAS = ("case", "home", "list")    # what a page caller may say it approved from; anything else is "push"
+# What a page caller may say it approved or resumed from. Any other value reads as "push" on the code route and as
+# "list" on the entry route; the offer-by-id route always records "list".
+PAGE_VIAS = ("case", "home", "list")
 _LINE_DEFECTS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.FirstHeaderLineIsContinuationDefect,
                  email.errors.InvalidHeaderDefect)    # not the MIME-body ones a multipart Content-Type gives
 

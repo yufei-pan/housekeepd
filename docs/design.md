@@ -55,6 +55,17 @@ timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
 
+**Retrying a failed update** (`update-retry`, README "Retrying a failed update"). The Updates card's `update:<unit>`
+finding carries a Retry button with the unit and the raw failed steps as a canonical JSON array
+(`hktool.steps_arg`): at most 10 names of 1–120 characters, no control characters, or no button at all. So a
+safe-list entry approved for one set of failed steps matches only a run that failed at exactly those, and a planted
+`!! x failed` journal line changes the arguments, so nothing auto-runs. `hktool.retry_refusal` withholds the
+button (and `update-retry` refuses) on a host with the rebooting updater, for what the site's `update-retry.txt`
+skips, and for `update.service` with no named step unless a `whole` rule allows it. The tool hands the steps to
+the update script through `/run/housekeepd-update-only`, which it writes just before `systemctl start` and removes
+after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
+state outlives the one run.
+
 ## The markdown stream
 
 A tool prints markdown. Fenced blocks with these info words are data (`blocks.py`, `web/md.js`, `term.py`):
@@ -168,8 +179,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   may say `{"via": "case" | "home" | "list"}`). `GET /api/safe` lists the entries and the open offers (codes only to
   page callers). `POST /api/safe/entry/<id>/<verb>` pauses, resumes (`unpause`) or removes (`rm`, `delete`) an
   entry, and `POST /api/safe/offer/<id>/approve` approves an offer by id; both take the run code from a page
-  caller, and record the channel `list` for the page (or the `via` its body says, one of the page channels above:
-  the case page's paused box sends `case`) and `hk` for the CLI token. `/api/run`'s `for` never implies `confirm`: a
+  caller and record the channel `hk` for the CLI token. For a page caller, the entry route records the `via` its
+  body says when it is one of the page channels above (the case page's paused box sends `case`), else `list`; the
+  offer-by-id route always records `list`. `/api/run`'s `for` never implies `confirm`: a
   `changes` tool needs it either way; with `for`, a run answers 409 "an auto-fix is running for this problem" while
   the safe list fixes that finding, as a tapped fix code does.
 - **Runs.** After each card run, the engine hands the safe list every open `warn` or `fail` that run shows with its

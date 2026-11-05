@@ -360,6 +360,22 @@ def test_home_run_for_a_finding_is_refused_while_an_auto_fix_runs(engine):    # 
     assert r.exit == 0 and len(restarts(engine)) == 1
 
 
+def test_home_run_for_a_finding_marks_the_problem_fixing_while_it_runs(engine):    # R29, as run_fix does
+    feed(engine, "host", "vps", [WARN], extra=button("app.service"))
+    seen, run_now = [], engine.run_now
+
+    def spy(*a, **kw):
+        seen.append(set(engine._fixing))
+        return run_now(*a, **kw)
+
+    engine.run_now = spy
+    engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR, confirm=True)
+    assert seen == [{("vps", "unit:app.service")}] and engine._fixing == set()
+    with pytest.raises(PermissionError):    # a run that is refused lets the problem go too
+        engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR)
+    assert engine._fixing == set()
+
+
 def test_home_run_for_a_finding_still_needs_confirm(engine):    # R7: `for` never implies confirm
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
     with pytest.raises(PermissionError):

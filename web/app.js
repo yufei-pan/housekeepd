@@ -694,7 +694,13 @@ function offerEl(o, via, after) {
   const words = String(o.words ?? "");
   const button = typeof o.code === "string" && o.code
     ? tapButton(String(o.button ?? ""), "tap offer-run", say, async () => {
-        const r = await postJSON(`/api/safe/${encodeURIComponent(o.code)}`, { via });
+        safeBusy++;
+        let r;
+        try {
+          r = await postJSON(`/api/safe/${encodeURIComponent(o.code)}`, { via });
+        } finally {
+          safeBusy--;
+        }
         if (r.ok) {
           say.textContent = o.resume ? "Resumed: the auto-fix is on again."
             : "Approved: housekeepd does this by itself from now on.";
@@ -715,7 +721,13 @@ function entryTap(id, verb, words, say, after, via) {
     remove: ["Remove", "Removed."] }[verb];
   const ask = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
   return tapButton(label, "tap", say, async () => {
-    const r = await postJSON(`/api/safe/entry/${encodeURIComponent(id)}/${verb}`, via ? { via } : {});
+    safeBusy++;
+    let r;
+    try {
+      r = await postJSON(`/api/safe/entry/${encodeURIComponent(id)}/${verb}`, via ? { via } : {});
+    } finally {
+      safeBusy--;
+    }
     if (r.ok) {
       say.textContent = done;
       after(done);
@@ -727,35 +739,56 @@ function entryTap(id, verb, words, say, after, via) {
 const VIA = { push: "from a push", case: "on the case page", home: "on the home page", list: "on the safe list",
   hk: "with hk" };
 
+// An age the page keeps moving (updateAges), as a node of its own.
+function ageEl(t, now) {
+  return el("span", { class: "age", "data-updated": t }, ago(now - t));
+}
+
+// Text pieces and age nodes as nodes, joined by " · " (each text in a span of its own, so its place holds).
+function metaEls(parts) {
+  const out = [];
+  for (const part of parts) {
+    if (!part.length) continue;
+    if (out.length) out.push(el("span", {}, " · "));
+    for (const p of part) out.push(typeof p === "string" ? el("span", {}, withDates(p)) : p);
+  }
+  return out;
+}
+
 function whoWhen(verb, w, now) {
-  if (!w || typeof w !== "object") return "";
+  if (!w || typeof w !== "object") return [];
   const where = VIA[w.via] ?? String(w.via ?? "");    // an unknown via is shown as it is
-  return `${verb} ${where}`.trimEnd() + (typeof w.at === "number" ? ` ${ago(now - w.at)}` : "");
+  const text = `${verb} ${where}`.trimEnd();
+  return typeof w.at === "number" ? [text + " ", ageEl(w.at, now)] : [text];
 }
 
 // One entry (E from hkcore/safelist.py): the host and the rule's words, then its state, who approved it and
-// when, its last run and how many runs; why it can't run, when it can't; its taps.
+// when, its last run and how many runs (the ages move with updateAges); why it can't run, when it can't; its taps.
 function safeEntryEl(e, now, say, after) {
   const paused = e.state === "paused";
-  const state = paused ? `paused${typeof e.paused_at === "number" ? " " + ago(now - e.paused_at) : ""}` +
-    (e.pause_reason ? `: ${e.pause_reason}` : "") : String(e.state || "");
-  const last = e.last_run && typeof e.last_run === "object"
-    ? `last run ${typeof e.last_run.started === "number" ? ago(now - e.last_run.started) : ""}: ` +
-      `${e.last_run.result || "?"}${e.last_run.reason ? ` (${e.last_run.reason})` : ""}`
-    : "not run yet";
-  const runs = Number.isInteger(e.runs) ? `${e.runs} run${e.runs === 1 ? "" : "s"}` : "";
-  const meta = [state, whoWhen("approved", e.approved, now), e.resumed ? whoWhen("resumed", e.resumed, now) : "",
-    last, runs].filter(Boolean).join(" · ");
+  const reason = e.pause_reason ? `: ${e.pause_reason}` : "";
+  const state = !paused ? [String(e.state || "")]
+    : typeof e.paused_at === "number" ? ["paused ", ageEl(e.paused_at, now), reason] : ["paused" + reason];
+  const lr = e.last_run && typeof e.last_run === "object" ? e.last_run : null;
+  const result = lr ? `: ${lr.result || "?"}${lr.reason ? ` (${lr.reason})` : ""}` : "";
+  const last = !lr ? ["not run yet"]
+    : typeof lr.started === "number" ? ["last run ", ageEl(lr.started, now), result] : ["last run " + result];
+  const runs = Number.isInteger(e.runs) ? [`${e.runs} run${e.runs === 1 ? "" : "s"}`] : [];
+  const meta = metaEls([state.filter((p) => p !== ""), whoWhen("approved", e.approved, now),
+    e.resumed ? whoWhen("resumed", e.resumed, now) : [], last, runs]);
   const words = String(e.words ?? "");
   return el("li", { class: `safe-entry${paused ? " paused" : ""}`, "data-entry": e.id },
     el("span", { class: "ftext" }, e.host ? el("span", { class: "fhost" }, e.host) : null, withDates(words)),
-    el("span", { class: "safe-meta dim" }, withDates(meta)),
+    el("span", { class: "safe-meta dim" }, meta),
     e.cant_run ? el("span", { class: "safe-cant error" }, `can't run: ${e.cant_run}`) : null,
     el("span", { class: "actions" }, entryTap(e.id, paused ? "resume" : "pause", words, say, after),
       entryTap(e.id, "remove", words, say, after)));
 }
 
 let safeShown = false;    // the panel shows the safe list
+let safeDrawn = "";    // the /api/safe answer last drawn: a poll redraws only when it changed
+let safeSay = null;    // the safe list's status line, whose text a poll's redraw keeps
+let safeBusy = 0;    // safe-list taps in flight: a poll never redraws under them
 
 export async function openSafe() {
   const { body, signal } = openPanel("Safe list");
@@ -765,22 +798,31 @@ export async function openSafe() {
   await drawSafe(signal);
 }
 
-async function drawSafe(signal, message = "") {
+// Draws the safe list. `fromPoll`: the 15 s poll's redraw, which keeps the status line and skips an unchanged list
+// (its ages move with updateAges) and a tap in flight.
+async function drawSafe(signal, message = "", fromPoll = false) {
   let data;
   try {
     const res = await fetch("/api/safe", { credentials: "same-origin", cache: "no-store", signal });
     if (!res.ok) throw new Error(await errorText(res));
     data = await res.json();
   } catch (e) {
-    if (signal && signal.aborted) return;
+    if ((signal && signal.aborted) || fromPoll) return;    // a poll that missed keeps what is shown
     $("panel-body").replaceChildren(el("p", { class: "error" }, `Could not load the safe list: ${e.message}`));
     return;
   }
   if ((signal && signal.aborted) || !safeShown) return;
+  const drawn = JSON.stringify(data);
+  if (fromPoll && (drawn === safeDrawn || safeBusy)) return;
+  safeDrawn = drawn;
   const now = serverNow();
   const entries = Array.isArray(data && data.entries) ? data.entries.filter((e) => e && typeof e === "object") : [];
-  const offers = Array.isArray(data && data.offers) ? data.offers.filter((o) => o && typeof o === "object") : [];
+  const paused = new Set(entries.filter((e) => e.state === "paused").map((e) => e.id));
+  // a paused entry's Resume and its resume offer do the same: the entry's row keeps the one button
+  const offers = (Array.isArray(data && data.offers) ? data.offers : [])
+    .filter((o) => o && typeof o === "object" && !(o.resume && paused.has(o.entry)));
   const say = el("p", { class: "tap-say", role: "status" }, message);
+  safeSay = say;
   const redraw = (text) => {
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, text);
     poll();    // the findings' "(auto-fix on)" changes with it
@@ -1231,6 +1273,7 @@ async function poll() {
     const now = serverNow();
     renderSummary(s, now);
     renderCards(s);
+    if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
     const shell = $("shell");
     const href = s.links && safeHref(s.links.zellij);
     if (href && /^https?:/i.test(href)) {
