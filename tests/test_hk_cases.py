@@ -5,8 +5,11 @@ import json
 import pytest
 
 from hk_testlib import HOSTS_TOML
-from hkcore.cases import FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK, P_URGENT, WAIT_S, CaseBook, TooLong
+from hkcore.cases import (AGENT_LINES, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX,
+                          NEEDS_YOU_KINDS, NO_VERDICT_KINDS, P_ALERT, P_JUDGE, P_LOOK, P_URGENT, WAIT_S, CaseBook, TooLong,
+                          needs_you)
 from hkcore.config import Config, load_hosts
+from hkcore.notify import PRIORITY
 from hkcore.store import Store
 from hkcore.triage import Verdict, check_verdict
 from test_hk_engine import FakeNotifier
@@ -661,7 +664,7 @@ def test_briefs_and_detail(store, book):
     [b] = book.briefs(open_only=True)
     assert b == {"id": cid, "host": "vps", "kind": "rule", "source": "finding", "title": "frps.service failed",
                  "opened": NOW, "closed": None, "decided": "push", "quiet": False, "quiet_text": "", "needs_claude": False,
-                 "why": "stale lock", "triage": "done", "level": "fail"}
+                 "claude_label": "", "agent_state": "", "why": "stale lock", "triage": "done", "level": "fail"}
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
@@ -1219,3 +1222,228 @@ def test_a_held_rule_case_waits_and_decides_once_the_hold_lifts(store, book, not
     assert book.detail(cid, NOW + 300)["autofix_running"] is True
     book.tick(NOW + 900)    # the hold ran out: the case decides as usual, with its stored why
     assert [c[0] for c in notifier.calls] == ["fail"] and "it is stuck" in notifier.calls[0][2]
+
+
+# -- the ask and tool kinds --------------------------------------------------------------------------------
+
+
+def test_the_constants_are_the_ones_the_runner_reads():
+    assert AGENT_LINES == ("you", "claude", "claude-tool", "asked", "agent")
+    assert NO_VERDICT_KINDS == ("ask", "tool") and "tool" in NEEDS_YOU_KINDS
+    assert (ASK_IDLE_CLOSE_S, DETAIL_MAX, ASK_CODE_TTL_S) == (7 * 86400, 16384, 86400)
+    assert (PRIORITY["proposal"], PRIORITY["prompt"], PRIORITY["agent"]) == (4, 4, 3)
+
+
+def test_ask_case_row(store, book):
+    case = store.case(book.open_ask("why is the disk full?", NOW))
+    assert (case["source"], case["kind"], case["host"], case["decided"], case["decided_at"], case["triage"]) == (
+        "ask", "ask", "hub", "none", NOW, "off")
+    assert case["ident"].startswith("ask:") and len(case["ident"]) == 4 + 16
+
+
+def test_ask_and_tool_host_is_the_first_with_no_local_host(store, notifier):
+    book = CaseBook(store, config(), [h for h in HOSTS if not h.local], notifier=notifier, clock=lambda: NOW)
+    first = [h.name for h in HOSTS if not h.local][0]
+    assert store.case(book.open_ask("hello", NOW))["host"] == first
+    assert store.case(book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW))["host"] == first
+
+
+def test_ask_needs_text(book):
+    with pytest.raises(ValueError):
+        book.open_ask("  \n ", NOW)
+
+
+def test_ask_case_is_never_decided_by_tick(store, book, notifier):
+    cid = book.open_ask("why is the disk full?", NOW)
+    book.tick(NOW + 3600)
+    case = store.case(cid)
+    assert case["decided"] == "none" and case["closed"] is None and notifier.calls == []
+    assert not {"no verdict", "to the digest", "pushed"} & set(kinds_of(store, cid))
+    assert book.decide(case, None, NOW) == "none"
+
+
+def test_tool_case_pushes_once_with_no_no_verdict_line(store, book, notifier):
+    cid = book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)
+    case = store.case(cid)
+    assert (case["source"], case["kind"], case["host"], case["ident"], case["deadline"], case["triage"], case["decided"]) == (
+        "agent", "tool", "hub", "tool:1", NOW, "off", None)
+    assert book.decide(case, None, NOW) == "push"
+    book.tick(NOW)
+    book.tick(NOW + 60)
+    assert [(c[0], c[1], c[3]) for c in notifier.calls] == [("proposal", "hub: Claude wrote a tool: x", 4)]
+    assert notifier.extras[0]["case_id"] == cid
+    case = store.case(cid)
+    assert case["decided"] == "push" and case["closed"] is None and case["push_id"] == 1
+    assert "no verdict" not in kinds_of(store, cid) and "pushed" in kinds_of(store, cid)
+
+
+def test_ask_and_tool_have_no_no_verdict(store, book):
+    for cid in (book.open_ask("hello", NOW), book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)):
+        assert book.detail(cid, NOW)["no_verdict"] is None
+        book.tick(NOW + 5)
+        assert book.detail(cid, NOW + 5)["no_verdict"] is None
+
+
+def test_level_of_ask_is_note_until_a_prompt_waits(store, book):
+    for cid in (book.open_ask("hello", NOW), book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)):
+        assert book.level_of(store.case(cid)) == "note"
+        store.update_case(cid, agent_state="running")
+        assert book.level_of(store.case(cid)) == "note"
+        store.update_case(cid, agent_state="waiting")
+        assert book.level_of(store.case(cid)) == "warn"
+        store.update_case(cid, agent_state="idle")
+        assert book.level_of(store.case(cid)) == "note"
+        store.update_case(cid, closed=NOW, close_reason="x", agent_state="waiting")
+        assert book.level_of(store.case(cid)) == "ok"
+
+
+def test_needs_you_counts_a_tool_case_and_a_waiting_conversation(store, book):
+    tool = book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)
+    assert needs_you(book.brief(store.case(tool)), set()) is True
+    ask = book.open_ask("hello", NOW)
+    assert needs_you(book.brief(store.case(ask)), set()) is False
+    store.update_case(ask, agent_state="running")
+    assert needs_you(book.brief(store.case(ask)), set()) is False
+    store.update_case(ask, agent_state="waiting")
+    assert needs_you(book.brief(store.case(ask)), set()) is True
+    store.update_case(ask, triage="queued")    # still in triage: a prompt waits whatever the triage state
+    assert needs_you(book.brief(store.case(ask)), set()) is True
+    store.update_case(ask, closed=NOW, close_reason="x")
+    assert needs_you(book.brief(store.case(ask)), set()) is False
+
+
+def test_finding_case_waiting_counts_once(store, book):
+    cid, _ = open_fail(store, book)
+    store.update_case(cid, agent_state="waiting")
+    assert needs_you(book.brief(store.case(cid)), {cid}, {cid}) is False
+
+
+def test_case_waiting_on_a_note_level_finding_counts(store, book):
+    row = finding(store, level="note", tool="firewatcher", ident="event:1", text="coturn crashed")
+    cid = book.open_for_event(1, "vps", "coturn crashed", "", "", False, NOW, finding_id=row["id"])
+    assert needs_you(book.brief(store.case(cid)), {cid}, set()) is False
+    store.update_case(cid, agent_state="waiting")
+    assert needs_you(book.brief(store.case(cid)), {cid}, set()) is True
+
+
+def test_needs_you_still_takes_two_arguments(store, book):
+    cid, _ = open_fail(store, book)
+    assert needs_you(book.brief(store.case(cid)), {cid}) is False
+    store.update_case(cid, agent_state="waiting")    # linked, and nothing says the finding is counted
+    assert needs_you(book.brief(store.case(cid)), {cid}) is True
+
+
+def test_note_keeps_needs_claude_and_reads_claude_looked(store, book):
+    cid = book.open_note("look at this", host="vps", now=NOW)
+    assert book.brief(store.case(cid))["claude_label"] == ""
+    store.update_case(cid, needs_claude=1, triage="done")
+    assert book.brief(store.case(cid))["claude_label"] == "for Claude Code"
+    store.update_case(cid, agent_session="0f0f0f0f-0000-4000-8000-000000000001", agent_state="idle")
+    brief = book.brief(store.case(cid))
+    assert brief["claude_label"] == "Claude looked" and brief["needs_claude"] is True
+    assert brief["agent_state"] == "idle" and needs_you(brief, set()) is True
+
+
+def test_a_session_alone_has_no_claude_label(store, book):
+    cid = book.open_ask("hello", NOW)
+    store.update_case(cid, agent_session="0f0f0f0f-0000-4000-8000-000000000001")
+    assert book.brief(store.case(cid))["claude_label"] == ""
+
+
+def test_brief_why_is_the_last_claude_text(store, book):
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict(["the model's first line", "second"]), None, NOW + 5)
+    assert book.brief(store.case(cid))["why"] == "the model's first line"
+    store.update_case(cid, agent_why="it was the config")
+    assert book.brief(store.case(cid))["why"] == "it was the config"
+
+
+def test_detail_after_returns_only_newer_lines(store, book):
+    cid = book.open_ask("hello", NOW)
+    first = book.add_agent_line(cid, NOW + 1, "you", "hello")
+    second = book.add_agent_line(cid, NOW + 2, "claude", "hi")
+    assert [ln["id"] for ln in book.detail(cid, NOW + 3, after=first)["lines"]] == [second]
+    assert book.detail(cid, NOW + 3, after=second)["lines"] == []
+    assert first in [ln["id"] for ln in book.detail(cid, NOW + 3)["lines"]]
+
+
+def test_detail_after_keeps_the_why_missing_from_an_older_line(store, book):
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, None, "the model said nothing", NOW + 5)
+    last = store.lines(cid)[-1]["id"]
+    assert book.detail(cid, NOW + 6, after=last)["no_verdict"] == book.detail(cid, NOW + 6)["no_verdict"]
+    assert "said nothing" in book.detail(cid, NOW + 6, after=last)["no_verdict"]
+
+
+def test_add_agent_line_scrubs_and_caps(store, book):
+    cid = book.open_ask("hello", NOW)
+    head, tail = "head gk-test-key-1\n", "tail tok-vps-123456\n"
+    lid = book.add_agent_line(cid, NOW, "claude-tool", "Bash: echo gk-test-key-1",
+                              detail=head + "x" * 79 + "\n" + ("y" * 79 + "\n") * 2000 + tail)
+    line = next(ln for ln in store.lines(cid) if ln["id"] == lid)
+    assert (line["kind"], line["text"]) == ("claude-tool", "Bash: echo [redacted]")
+    assert "gk-test-key-1" not in line["detail"] and "tok-vps-123456" not in line["detail"]
+    assert line["detail"].startswith("head [redacted]") and line["detail"].endswith("tail [redacted]\n")
+    assert "bytes cut" in line["detail"] and len(line["detail"].encode()) <= DETAIL_MAX + 40
+    bare = book.add_agent_line(cid, NOW, "agent", "started")
+    assert next(ln for ln in store.lines(cid) if ln["id"] == bare)["detail"] is None
+
+
+def test_idle_ask_closes_after_7_days_but_not_with_a_prompt_open(store, book):
+    cid = book.open_ask("hello", NOW)
+    store.update_case(cid, agent_state="idle")
+    book.add_agent_line(cid, NOW + 100, "claude", "hi")
+    book.tick(NOW + 100 + ASK_IDLE_CLOSE_S)    # exactly 7 days: not over
+    assert store.case(cid)["closed"] is None
+    pid = store.add_prompt(case_id=cid, kind="tool", tool="Bash", shown="ls", opened=NOW, code="c1")
+    book.tick(NOW + 101 + ASK_IDLE_CLOSE_S)
+    assert store.case(cid)["closed"] is None
+    store.answer_prompt(id=pid, state="denied", answer="", who="page", now=NOW)
+    book.tick(NOW + 101 + ASK_IDLE_CLOSE_S)
+    case = store.case(cid)
+    assert case["closed"] == NOW + 101 + ASK_IDLE_CLOSE_S and case["close_reason"] == "idle for 7 days"
+
+
+@pytest.mark.parametrize("state", ["", "running", "waiting", "queued", "closing", "limited"])
+def test_an_ask_that_is_not_idle_stays_open(store, book, state):
+    cid = book.open_ask("hello", NOW)
+    store.update_case(cid, agent_state=state)
+    book.tick(NOW + 2 * ASK_IDLE_CLOSE_S)
+    assert store.case(cid)["closed"] is None
+
+
+def test_idle_close_is_for_asks_only(store, book):
+    cid = book.open_tool_case("Claude wrote a tool: x", "tool:1", NOW)
+    store.update_case(cid, agent_state="idle")
+    book.tick(NOW + 2 * ASK_IDLE_CLOSE_S)
+    assert store.case(cid)["closed"] is None
+
+
+def test_ask_title_is_cut_and_redacted(store, book):
+    long = store.case(book.open_ask("a" * 100 + "\nsecond line", NOW))
+    assert long["title"] == "a" * 80
+    secret = store.case(book.open_ask("  \n the key gk-test-key-1 leaked\nsecond line", NOW))
+    assert secret["title"] == "the key [redacted] leaked"
+    across = store.case(book.open_ask("b" * 75 + " gk-test-key-1", NOW))    # redacted before the cut: no half a key
+    assert "gk-t" not in across["title"] and len(across["title"]) == 80
+
+
+def test_dismiss_closes_an_ask(store, book):
+    cid = book.open_ask("hello", NOW)
+    assert "dismiss" in book.taps(store.case(cid))
+    book.dismiss(cid, NOW + 5)
+    case = store.case(cid)
+    assert case["closed"] == NOW + 5 and case["close_reason"] == "dismissed" and case["decided"] == "none"
+
+
+def test_detail_leaves_out_the_held_words(store, book):
+    cid = book.open_ask("hello", NOW)
+    store.update_case(cid, agent_held=json.dumps({"text": "my held words", "typed": True, "at": NOW}))
+    d = book.detail(cid, NOW)
+    assert "agent_held" not in d and "my held words" not in json.dumps(d)
+
+
+def test_add_agent_line_redacts_before_the_cut(store, book):
+    cid = book.open_ask("hello", NOW)
+    lid = book.add_agent_line(cid, NOW, "claude-tool", "x", detail="x" * (DETAIL_MAX // 4 - 5) + "gk-test-key-1" + "y" * 90000)
+    assert "gk-te" not in next(ln for ln in store.lines(cid) if ln["id"] == lid)["detail"]

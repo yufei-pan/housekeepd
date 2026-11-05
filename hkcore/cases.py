@@ -29,6 +29,9 @@ LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
+ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
+ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
+DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tail
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
@@ -39,7 +42,8 @@ TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "miss
 TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
 
 FINDING_KINDS = ("rule", "security", "hog", "detector")
-PUSH_KIND = {"rule": "fail", "autofix": "fail"}    # the notifier kind a case pushes with; others push as themselves
+# the notifier kind a case pushes with; others push as themselves
+PUSH_KIND = {"rule": "fail", "autofix": "fail", "tool": "proposal"}
 SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
 OFF = "triage off: no triage_url or triage_key"
 KEPT_QUIET = "kept quiet by " + MODEL
@@ -50,6 +54,8 @@ NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
 LOOK_KINDS = ("look", "review")
+AGENT_LINES = ("you", "claude", "claude-tool", "asked", "agent")    # a conversation's timeline kinds
+NO_VERDICT_KINDS = ("ask", "tool")    # triage never looks at these, so nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
 AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
@@ -113,17 +119,30 @@ def _attention(case):
 
 IN_QUEUE = ("queued", "running")    # triage states of a case being triaged or about to be
 PENDING_TRIAGE = ("waiting",) + IN_QUEUE + ("retry",)    # still in triage, or waiting for its date
-NEEDS_YOU_KINDS = ("review", "look", "security")
+NEEDS_YOU_KINDS = ("review", "look", "security", "tool")
 
 
-def needs_you(brief, linked):
-    """True for an open case that waits on the user and has no shown finding of its own (`linked`: the case ids of
-    the findings in status): a note for Claude Code, a Security review, what a daily look raised, and a security
-    case with no finding. A case still in triage is not the user's yet. Counted in the verdict (Engine.status),
-    listed by the page and `hk` (term.own_cases), so the three always agree."""
-    return (brief.get("closed") is None and brief.get("id") not in linked
-            and brief.get("triage") not in PENDING_TRIAGE
+def needs_you(brief, linked, counted=()):
+    """True for an open case that waits on the user: one with a prompt waiting, unless the verdict already counts its
+    finding (`counted`: the case ids of the warn and fail findings), whatever its triage state; or one with no shown
+    finding of its own (`linked`: the case ids of the findings in status): a note for Claude Code, a Security review,
+    what a daily look raised, a tool Claude wrote, and a security case with no finding. A case still in triage is
+    not the user's yet. Counted in the verdict (Engine.status), listed by the page and `hk` (term.own_cases), so the
+    three always agree."""
+    if brief.get("closed") is not None:
+        return False
+    if brief.get("agent_state") == "waiting" and brief.get("id") not in counted:
+        return True
+    return (brief.get("id") not in linked and brief.get("triage") not in PENDING_TRIAGE
             and (bool(brief.get("needs_claude")) or brief.get("kind") in NEEDS_YOU_KINDS))
+
+
+def _claude_label(case):
+    """What a case waiting for Claude Code says: it keeps needs_claude until it closes, and has looked once it has a
+    session."""
+    if not case.get("needs_claude"):
+        return ""
+    return "Claude looked" if case.get("agent_session") else "for Claude Code"
 
 
 def _dismiss_refused(case):
@@ -286,6 +305,42 @@ class CaseBook:
                                       sender=sender, **fields)
             self.store.add_line(cid, now, "opened", "note%s, %s" % (" from " + sender if sender else "", when))
         return cid
+
+    def _home_host(self):
+        """The host a conversation that is about no host sits on: the local one, else the first."""
+        names = self._host_names()
+        local = next((h.name for h in self.hosts if getattr(h, "local", False)), None)
+        return local or (names[0] if names else "")
+
+    def open_ask(self, text, now):
+        """A new conversation's case; returns its id. Decided from the start, so tick never decides it. Its title is
+        the first line, redacted before the cut so no part of a secret survives it. ValueError for no text."""
+        body = scrub.redact(str(text), self.config.secrets()).strip()
+        if not body:
+            raise ValueError("an ask needs text")
+        with self._lock:
+            cid = self.store.add_case(host=self._home_host(), source="ask", kind="ask",
+                                      title=one_line(body.splitlines()[0])[:NOTE_TITLE],
+                                      ident="ask:" + secrets.token_hex(8), opened=now, decided="none", decided_at=now,
+                                      triage="off")
+            self.store.add_line(cid, now, "opened", "ask")
+        return cid
+
+    def open_tool_case(self, title, ident, now):
+        """The case of a tool Claude wrote; returns its id. No triage, and due at once: the next tick pushes it."""
+        with self._lock:
+            cid = self.store.add_case(host=self._home_host(), source="agent", kind="tool", title=title, ident=ident,
+                                      opened=now, deadline=now, triage="off")
+            self.store.add_line(cid, now, "opened", title)
+        return cid
+
+    def add_agent_line(self, case_id, now, kind, text, detail=None):
+        """One line of a conversation (AGENT_LINES); returns its id. Everything is redacted before it is stored, and
+        before `detail` is cut, so a cut can't leave half a secret that no pattern matches."""
+        known = self.config.secrets()
+        if detail is not None:
+            detail = cap_output(scrub.redact(detail, known), DETAIL_MAX)
+        return self.store.add_line(case_id, now, kind, scrub.redact(text, known), detail=detail)
 
     def maybe_look(self, now):
         """Once per local day, at or after `look_at` (meta `look_day`), queues the daily look at priority 3:
@@ -473,6 +528,10 @@ class CaseBook:
             return "push" if f is not None and f["level"] == "fail" else "none"
         if kind == "autofix":    # the safe list's failure on a finding with no fail case of its own
             return "push"
+        if kind == "tool":
+            return "push"
+        if kind == "ask":
+            return "none"
         if kind == "security":
             if case.get("source") == "finding":    # one that appeared and went during the wait still pushes
                 found = self._finding_open(case) is not None or self._gone(case) is not None
@@ -683,6 +742,8 @@ class CaseBook:
         return case["kind"] == "rule" and f["level"] != "fail"
 
     def _no_verdict_reason(self, case):
+        if case["kind"] in NO_VERDICT_KINDS:
+            return None
         triage = case["triage"]
         if triage == "off":
             return OFF if not self.triage_on else "triage off"
@@ -708,10 +769,13 @@ class CaseBook:
 
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
-        already, or a security case whose item is gone again (its push could not be queued then), is due at once."""
+        already, or a security case whose item is gone again (its push could not be queued then), is due at once.
+        An idle ask with no new line for ASK_IDLE_CLOSE_S and no open prompt closes."""
         with self._locked():
             self._judge_auto_fixes(now)
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
+                if case["kind"] == "ask" and case["agent_state"] == "idle":
+                    self._close_if_idle(case, now)
                 if case["decided"] is not None or _waits_for_triage(case) or self.held(case, now):
                     continue
                 v = _verdict_of(case)
@@ -722,6 +786,11 @@ class CaseBook:
                     self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
                 except Exception as e:    # one broken case never stops the others
                     self._log("deciding case %d" % case["id"], e)
+
+    def _close_if_idle(self, case, now):
+        last = self.store.last_line_ts(case["id"]) or case["opened"]
+        if now - last > ASK_IDLE_CLOSE_S and not self.store.open_prompts(case["id"]):
+            self._close(case, "idle for 7 days", now)
 
     def verdict(self, case_id, verdict, dropped, now):
         """The triage model's verdict (or None, `dropped` saying why there is none) for the case. An undecided case
@@ -978,7 +1047,12 @@ class CaseBook:
     def level_of(self, case):
         """The case's colour as a finding level, the one source for the page and hk: the level of its open finding
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
-        any other `warn`; a case kept quiet is `note`, a closed one `ok`."""
+        any other `warn`; a case kept quiet is `note`, a closed one `ok`. A conversation or a written tool is `note`
+        unless a prompt waits (`warn`)."""
+        if case["kind"] in NO_VERDICT_KINDS:
+            if case["closed"] is not None:
+                return "ok"
+            return "warn" if case.get("agent_state") == "waiting" else "note"
         if case["decided"] == "quiet":
             return "note"
         if case["closed"] is not None:
@@ -1000,20 +1074,22 @@ class CaseBook:
                 "title": case["title"], "opened": case["opened"], "closed": case["closed"],
                 "decided": case["decided"], "quiet": quiet,
                 "quiet_text": "kept quiet by %s" % self.triage_name if quiet else "",
-                "needs_claude": bool(case.get("needs_claude")),
-                "why": str(why[0]) if isinstance(why, list) and why else "", "triage": case["triage"],
-                "level": self.level_of(case)}
+                "needs_claude": bool(case.get("needs_claude")), "claude_label": _claude_label(case),
+                "agent_state": case.get("agent_state") or "",
+                "why": case.get("agent_why") or (str(why[0]) if isinstance(why, list) and why else ""),
+                "triage": case["triage"], "level": self.level_of(case)}
 
     def briefs(self, open_only=False, since=None):
         return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
 
-    def detail(self, case_id, now, with_code=False):
+    def detail(self, case_id, now, with_code=False, after=None):
         """The case with its evidence, verdict, timeline and fix ({"label", "confirm_label", "tool", "host", "args",
         "code"} while a code is valid; `confirm_label` is the label uncut, None for a tool without one; the code only
         `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
         only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then). `no_verdict` says why
-        there is no why yet (None when there is one). LookupError for no such case."""
+        there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
+        are only those added since. LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
         fix = None
@@ -1024,8 +1100,8 @@ class CaseBook:
                    "confirm_label": fix_label(tool, code["tool"], args, cut=False) if tool and tool.label else None,
                    **({"code": code["code"]} if with_code else {})}
         verdict = _verdict_of(case)
-        lines = self.store.lines(case_id)
-        no_verdict = None if verdict and verdict.get("why") else self.shown(self._why_missing(case, lines))
+        lines = self.store.lines(case_id, after)
+        no_verdict = None if verdict and verdict.get("why") else self.shown(self._why_missing(case))
         lines = [{**ln, "text": self.shown(ln["text"])} if ln["kind"] in SHOWN_KINDS else ln for ln in lines]
         offer = entry = None
         if self.safe is not None:
@@ -1033,7 +1109,8 @@ class CaseBook:
             entry = self.safe.entry_of_case(case)
         safe = None if entry is None else {"entry": entry["id"], "state": entry["state"],
                                            "pause_reason": entry["pause_reason"], "words": entry["words"]}
-        return {**case, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
+        row = {k: v for k, v in case.items() if k != "agent_held"}    # raw words on their way to Claude: not shown
+        return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True)}
@@ -1059,12 +1136,14 @@ class CaseBook:
             out.append("dismiss")
         return out
 
-    def _why_missing(self, case, lines):
+    def _why_missing(self, case):
         """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
+        if case["kind"] in NO_VERDICT_KINDS:
+            return None
         if case["triage"] == "waiting":
             return "waits for the daily look on or after %s" % case["after"] if case.get("after") else "waiting"
         if case["triage"] in ("done", None):
-            last = next((ln["text"] for ln in reversed(lines) if ln["kind"] == "no verdict"), "")
+            last = next((ln["text"] for ln in reversed(self.store.lines(case["id"])) if ln["kind"] == "no verdict"), "")
             return last or MODEL + " gave no why"
         with self._lock:
             return self._no_verdict_reason(case)

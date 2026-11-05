@@ -930,7 +930,8 @@ def test_status_shape_verdict_and_order(engine):
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
-                                       "quiet", "quiet_text", "needs_claude", "why", "triage", "needs_you", "level"}
+                                       "quiet", "quiet_text", "needs_claude", "claude_label", "agent_state", "why", "triage",
+                                           "needs_you", "level"}
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
@@ -2275,3 +2276,24 @@ def test_a_model_fix_the_card_now_gives_as_its_button_keeps_its_code(labelled):
     assert not [t for t in fix_lines(labelled, cid) if t.startswith("fix changed")]
     labelled.run_fix(code, labelled.clock.t)
     assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+
+
+def test_status_counts_a_waiting_case_on_a_note_finding_once(engine):
+    now = engine.clock.t
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, now)
+    note = next(f["case"] for f in findings(engine) if f["key"] == f"event:{eid}")
+    s = engine.status(now)
+    assert s["verdict"]["need_you"] == 0 and s["verdict"]["notes"] == 1
+    engine.store.update_case(note, agent_state="waiting")
+    s = engine.status(now)
+    assert s["verdict"]["need_you"] == 1 and [c["needs_you"] for c in s["open_cases"]] == [True]
+    assert s["verdict"]["notes"] == 1
+    engine.store.update_case(note, closed=now, close_reason="x", agent_state="")
+    det = "warn [disk:/] / 85% full, full in about 9 h"
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    feed_kind(engine, "host", "vps", "status detector", [det])    # a warn finding: it counts, its waiting case doesn't
+    warn = next(c["id"] for c in engine.status(engine.clock.t)["open_cases"] if c["kind"] == "detector")
+    engine.store.update_case(warn, agent_state="waiting")
+    s = engine.status(engine.clock.t)
+    assert s["verdict"]["need_you"] == 1
+    assert next(c for c in s["open_cases"] if c["id"] == warn)["needs_you"] is False

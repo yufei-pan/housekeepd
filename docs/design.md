@@ -135,7 +135,18 @@ The model decides whether it pushes.
 ## Cases
 
 `cases.CaseBook` holds every case in the store, with its deadline and a timeline. A case has a source (a finding,
-an event, a note, the daily look) and a kind (rule, security, capture, hog, detector, note, look, review).
+an event, a note, the daily look, an ask, the agent) and a kind (rule, security, capture, hog, detector, note, look,
+review, ask, tool).
+
+**Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
+host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself
+after 7 days idle with no prompt open. A `tool` case is a tool Claude wrote: no triage, due at once, and it pushes as
+`proposal`. Neither says a verdict is missing, and each is `note` level unless a prompt waits (`warn`). Any case can
+hold a conversation, in the timeline kinds `you`, `claude`, `claude-tool`, `asked` and `agent`. `CaseBook.add_agent_line`
+redacts each before it is stored and cuts `detail` to 16 KB, head and tail. `brief.why` is then the first line of
+Claude's last text, not the model's why. A waiting prompt counts under Needs you once: not again when its case's warn
+or fail finding is already counted, and whatever the case's triage state. A note keeps `needs_claude` until it closes,
+and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
 keeps the deadline and puts a running triage back in the queue.
@@ -144,7 +155,8 @@ keeps the deadline and puts a running triage back in the queue.
 
 - rule fails and security items push, with or without a why; a rule fail that cleared during the wait does not;
 - captures, hogs and urgent notes push when the model says so; a capture with `always_notify` always pushes;
-- detector, look and review cases never push on their own; a security matter a look finds opens a security case;
+- detector, look, review and ask cases never push on their own; a security matter a look finds opens a security case;
+- a tool case always pushes;
 - with triage off, urgent notes push after the wait, captures push only with `always_notify`, hogs go to the digest;
 - a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
 

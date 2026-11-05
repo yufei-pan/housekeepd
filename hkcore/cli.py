@@ -703,7 +703,8 @@ CASES_HELP = """%s
 
 hk cases lists the cases, newest first (housekeepd keeps the last 200), one line each:
   <id> <state> <host> <kind> <age> <title> — <the first line of the why, or "kept quiet by …">
-state is open, needs-claude (a note triage could not settle) or closed. --open lists the open ones only.
+state is open, needs-claude (a note triage could not settle), claude-looked (such a note Claude has looked at) or
+closed. --open lists the open ones only.
 hk case <id> shows one case: its header, evidence, the triage model's why and suggestions, the fix on offer (tap it
 on the page or the push), then the timeline with tool outputs folded; --detail unfolds them.
 --json prints housekeepd's answer as it is. Exit: 0 shown, 2 no such case, 3 housekeepd not answering."""
@@ -738,6 +739,8 @@ def _stdin_text():
 def _case_state(c):
     if c.get("closed") is not None:
         return "closed"
+    if c.get("claude_label") == "Claude looked":
+        return "claude-looked"
     return "needs-claude" if c.get("needs_claude") else "open"
 
 

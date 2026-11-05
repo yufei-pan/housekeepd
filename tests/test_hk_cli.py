@@ -1012,3 +1012,10 @@ def test_hk_safe_help(safe_srv):
     assert "list ENTRY" not in usage and "ls" in out and "also: accept" in out
     code, out, _ = hk_safe(safe_srv, ["--help"])
     assert code == 0 and "hk safe pause|resume|remove ENTRY" in out
+
+
+def test_case_state_reads_claude_looked():
+    assert cli._case_state({"closed": None, "needs_claude": True, "claude_label": "Claude looked"}) == "claude-looked"
+    assert cli._case_state({"closed": None, "needs_claude": True, "claude_label": "for Claude Code"}) == "needs-claude"
+    assert cli._case_state({"closed": 1.0, "needs_claude": True, "claude_label": "Claude looked"}) == "closed"
+    assert cli._case_state({"closed": None}) == "open"

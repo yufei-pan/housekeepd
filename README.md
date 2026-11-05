@@ -214,7 +214,8 @@ minutes for it. Anything that needs you opens a case.
     hk tell --urgent --host nas "smbd stopped answering after the update"
 
 A note waits for the daily look on or after `--after`. `--urgent` is looked at now, and `--security` always pushes.
-A note is at most 4 KB. One the model can't settle stays under "Needs you".
+A note is at most 4 KB. One the model can't settle stays under "Needs you". In `hk cases` it reads `needs-claude`, and
+`claude-looked` once Claude has looked at it.
 
 ## hk and hwstat
 

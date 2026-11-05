@@ -1067,7 +1067,8 @@ class Engine:
         rows.sort(key=lambda r: (-LEVEL_ORDER.get(r["level"], 0), card_order(r["tool"]),
                                  host_rank.get(r["host"], len(host_rank)), r["first_seen"], r["id"]))
         linked = {r["case_id"] for r in rows if r["case_id"] is not None}
-        open_cases = [{**c, "needs_you": needs_you(c, linked)} for c in self.cases.briefs(open_only=True)]
+        counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in ("warn", "fail")}
+        open_cases = [{**c, "needs_you": needs_you(c, linked, counted)} for c in self.cases.briefs(open_only=True)]
         need = sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}

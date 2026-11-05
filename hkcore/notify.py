@@ -22,7 +22,8 @@ RETRY_DELAYS = (60, 120, 240, 480, 960)
 BODY_MAX = 4000    # bytes
 TITLE_MAX = 250
 # ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.
-PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3}
+PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3,
+            "proposal": 4, "prompt": 4, "agent": 3}
 LINE_MAX = 160     # characters per title line in a summary push
 LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
