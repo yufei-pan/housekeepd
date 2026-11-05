@@ -79,7 +79,8 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
-| `unit-restart` | restarts one unit: the only tool that changes anything, on your tap or by a rule you approved |
+| `unit-restart` | restarts one unit, on your tap or by a rule you approved |
+| `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
@@ -288,6 +289,45 @@ and `image`). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you
 The tool's folder and the `_lib` files go to the host as a tar and run in a temporary folder there. Tools run as
 root from the installed copy, never from your working tree, so review a new tool before you install it. Its tests
 go in `tests/test_hk_tool_<name>.py`.
+
+## Retrying a failed update
+
+When a host's daily update fails, the Updates card gives its finding a **Retry** button. The button runs
+`update-retry unit=<unit> steps=<the failed steps>`, which reruns only the steps that failed.
+
+- **`steps`** is a JSON array of the raw step names from the unit's journal, with no spaces between items, such as
+  `["app (all hosts)","demo-cli (user)"]`. `""` and `[]` both mean no step. It holds at most 10 names, each 1–120
+  characters, with no control characters. When the failed steps don't fit, there is no button, never a cut list.
+  The card finds the names in lines of three shapes: `  FAILED  <name>`, `== <name>: FAILED` and
+  `!! <name> failed`.
+- **The hand-off.** Just before `systemctl start <unit>`, `update-retry` writes `/run/housekeepd-update-only`,
+  mode 0600, through a temp file and a rename. It removes the file after the run in any case. It writes no file
+  when there are no steps, or for `apt-daily-upgrade.service` and `dnf-automatic.service`, which rerun whole.
+  The format:
+  - line 1: the unit;
+  - line 2: the epoch seconds it was written;
+  - each line after that: one step name.
+- **What a site's update script does with it** (only scripts that name their steps need this):
+  - At its start, it reads the file and deletes it.
+  - It uses the file only when line 1 is its own unit and line 2 is within 120 s of now. Otherwise it ignores the
+    file and runs every step.
+  - When it uses the file, it runs only the named steps. A step name the script doesn't have fails the run, saying
+    so.
+
+  No state outlives the one run. A retry that is cut off leaves nothing behind, so the next nightly run runs every
+  step.
+- **When there is no button.** The site's rules in `_lib/update-retry.txt` (beside `hktool.py`, shipped with every
+  tool) decide this. Blank lines and `#` lines are ignored. Hosts match in any case.
+  - `skip HOST UNIT`: no retry for that unit on that host.
+  - `skip HOST UNIT STEP`: no retry when STEP (the rest of the line) is among the failed steps.
+  - `whole HOST UNIT`: a failed run that names no step may rerun whole.
+
+  Built in: a host with the rebooting updater (`hktool.REBOOT_UPDATER`) never retries, and `update.service` with
+  no named step gets a button only with a `whole` line. A line that doesn't parse turns off the buttons, and the
+  card says which line (`update-retry-rules`).
+- `update-retry` refuses a unit that is running now, and anything the rules refuse. It reports
+  `ok <unit> ended success` or `fail <unit> ended '<result>': failed again at <steps>`, with the new run's last 40
+  journal lines.
 
 ## The watchdog
 

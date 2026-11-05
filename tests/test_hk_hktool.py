@@ -1,5 +1,6 @@
 import base64
 import io
+import json
 import os
 import signal
 import subprocess
@@ -506,3 +507,60 @@ def test_leads_to_off_limits_is_true_above_a_longer_glob():
     assert hktool.leads_to_off_limits("/srv/a", g)
     assert not hktool.leads_to_off_limits("/srv/a/c", g) and not hktool.leads_to_off_limits("/srv/pool", g)
     assert not hktool.leads_to_off_limits("/usr", g) and not hktool.leads_to_off_limits("/", [])
+
+
+# -- the update steps and the retry rules (update-retry, the Updates card) ------------------------------------
+
+def test_update_steps_keeps_raw_names_in_order_once():
+    journal = ("!! demo-cli (user) failed\n== app (all hosts): FAILED\n"
+               "\x1b[31m  FAILED  demo-cli (user)\x1b[0m\r\n  FAILED  app (all hosts)  \n"
+               "!! " + "x" * 150 + " failed\nnot a step line\n")
+    assert hktool.update_steps(journal) == ["demo-cli (user)", "app (all hosts)", "x" * 150]    # never cut
+    assert hktool.update_steps("") == [] and hktool.update_steps(None) == []
+    assert hktool.update_steps("!! a\x07b failed\n") == ["a\x07b"]    # a control character is kept, so it can refuse
+
+
+def test_steps_arg_is_canonical_and_refuses_what_it_cannot_carry():
+    assert hktool.steps_arg([]) == "[]"
+    assert hktool.steps_arg(["app (all hosts)", "démo"]) == '["app (all hosts)","démo"]'
+    assert hktool.steps_arg(["s%d" % i for i in range(10)]) is not None
+    assert hktool.steps_arg(["s%d" % i for i in range(11)]) is None    # 11 names
+    assert hktool.steps_arg(["x" * 120]) is not None
+    assert hktool.steps_arg(["x" * 121]) is None
+    assert hktool.steps_arg(["a\x1bb"]) is None and hktool.steps_arg(["a\nb"]) is None
+    assert hktool.steps_arg([""]) is None
+
+
+def test_parse_steps_accepts_empty_and_brackets_and_refuses_bad_json():
+    assert hktool.parse_steps("") == [] and hktool.parse_steps("  ") == [] and hktool.parse_steps("[]") == []
+    assert hktool.parse_steps(' [ "app (all hosts)" , "b" ] ') == ["app (all hosts)", "b"]
+    for bad, why in (("[1]", "string"), ('{"a": 1}', "array"), ("[", "JSON"), ("app", "JSON"),
+                     (json.dumps(["s%d" % i for i in range(11)]), "10"), (json.dumps(["x" * 121]), "120"),
+                     ('["a\\u001bb"]', "control"), ('[""]', "empty"), ('["a", "a"]', "twice")):
+        with pytest.raises(ValueError, match=why):
+            hktool.parse_steps(bad)
+
+
+def test_retry_rules_skip_whole_and_builtins(tmp_path):
+    f = tmp_path / "update-retry.txt"
+    f.write_text("# site rules\n\nskip vps update.service app step\nwhole Router update.service\n"
+                 "skip web1 update.service\n")
+    rules = hktool.retry_rules(str(f))
+    no = str(tmp_path / "no-updater")
+    refuse = lambda host, unit, steps: hktool.retry_refusal(rules, host, unit, steps, reboot_updater=no)
+    assert refuse("vps", "update.service", ["app step"]) is not None    # that step failed: no retry
+    assert refuse("VPS", "update.service", ["other", "app step"]) is not None
+    assert refuse("vps", "update.service", ["other"]) is None    # another step: retry
+    assert refuse("web1", "update.service", ["any"]) is not None    # the whole unit is skipped on web1
+    assert refuse("router", "update.service", []) is None    # a whole line lets it rerun whole
+    assert refuse("vps", "update.service", []) is not None    # no step and no whole line
+    assert refuse("vps", "apt-daily-upgrade.service", []) is None and refuse("vps", "dnf-automatic.service", []) is None
+    updater = tmp_path / "updater"
+    updater.write_text("#!/bin/sh\n")
+    updater.chmod(0o755)
+    assert hktool.retry_refusal([], "kvm", "update.service", ["a"], reboot_updater=str(updater)) is not None
+    assert hktool.retry_rules(str(tmp_path / "missing.txt")) == []
+    for bad in ("skip vps\n", "whole vps update.service extra\n", "maybe vps update.service\n"):
+        f.write_text(bad)
+        with pytest.raises(ValueError, match="line 1"):
+            hktool.retry_rules(str(f))

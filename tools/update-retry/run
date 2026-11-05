@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+"""Retry a failed daily update (housekeepd fix tool `update-retry`; Python 3.9), rerunning only the steps that
+failed. The Updates card's Retry button gives the unit and the raw failed steps (`steps`, a JSON array: see
+hktool.parse_steps); `steps` never reaches a shell.
+
+1. The arguments are checked (exit 2), then hktool.retry_refusal (a `fail` line: the host's update reboots it, a
+   site rule skips the unit or a failed step, or nothing may rerun whole).
+2. A unit that is running now is left alone (`fail … is running now`).
+3. With steps, the hand-off file (hktool.ONLY_FILE) is written, mode 0600 through a temp file and a rename:
+   line 1 the unit, line 2 the epoch seconds, then one step a line. The update script reads and deletes it at
+   its start, and uses it only when it names its own unit and is under 120 s old (README "Retrying a failed
+   update"). apt-daily-upgrade and dnf-automatic rerun whole: no file.
+4. `systemctl start` waits for the run (85 min at most). The file is removed afterwards in any case, so no
+   state outlives this one run: a later nightly run always runs every step.
+5. The new run's Result and failed steps, read as the Updates card reads them, make the status line."""
+import os
+import signal
+import sys
+import time
+
+import hktool
+from hktool import REBOOT_UPDATER, ONLY_FILE, Report, read_journal, run_cmd
+
+START_TIMEOUT = 85 * 60    # under the tool's 90m, so the result is still read and reported
+RUNNING = ("active", "activating", "reloading", "deactivating")
+
+
+def show(run, unit, props):
+    """{property: value} from `systemctl show -p A,B -- unit`."""
+    _, out, _ = run(["systemctl", "show", "-p", ",".join(props), "--", unit], 10)
+    values = {}
+    for line in out.splitlines():
+        k, sep, v = line.partition("=")
+        if sep:
+            values[k.strip()] = v.strip()
+    return values
+
+
+def write_handoff(path, unit, steps, now):
+    """Writes the hand-off file atomically (a 0600 temp file beside it, then a rename)."""
+    tmp = "%s.%s.tmp" % (path, os.urandom(6).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("%s\n%d\n%s" % (unit, int(now), "".join(s + "\n" for s in steps)))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+
+
+def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_file=None,
+         reboot_updater=REBOOT_UPDATER):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    params = hktool.args(argv)
+    units = {u.lower(): u for u in hktool.UPDATE_UNITS}
+    unit = units.get(str(params.get("unit", "")).strip().lower())
+    if unit is None:
+        sys.stderr.write("update-retry: need unit= one of %s\n" % ", ".join(hktool.UPDATE_UNITS))
+        return 2
+    try:
+        steps = hktool.parse_steps(params.get("steps", ""))
+    except ValueError as e:
+        sys.stderr.write("update-retry: %s\n" % e)
+        return 2
+    report = Report()
+    try:
+        why = hktool.retry_refusal(hktool.retry_rules(rules_file), hktool.host(), unit, steps, reboot_updater)
+    except (OSError, ValueError) as e:
+        why = "the retry rules can't be read: %s" % e
+    if why is None and show(run, unit, ["ActiveState"]).get("ActiveState") in RUNNING:
+        why = "%s is running now" % unit
+    if why is not None:
+        report.status("fail", why, "retry")
+        report.emit(out)
+        return 0
+    handoff = bool(steps) and unit not in hktool.WHOLE_UNITS
+    try:
+        if handoff:
+            try:
+                write_handoff(only_file, unit, steps, time.time() if now is None else now)
+            except OSError as e:
+                report.status("fail", "could not write the step hand-off %s: %s" % (only_file, e), "retry")
+                report.emit(out)
+                return 0
+        rc, _, err = run(["systemctl", "start", "--", unit], START_TIMEOUT)
+    finally:
+        if handoff:
+            remove(only_file)
+    st = show(run, unit, ["Result", "InvocationID"])
+    result = st.get("Result", "") or "unknown"
+    journal = read_journal(run, unit, st.get("InvocationID", ""))
+    lines = hktool.ANSI.sub("", journal).replace("\r", "").rstrip("\n").split("\n")[-40:]
+    if journal.strip():
+        report.log(lines, "%s, last 40 journal lines" % unit)
+    if rc == 124:
+        report.status("note", "%s is still running after %d min; the Updates card will judge it"
+                      % (unit, START_TIMEOUT // 60), "retry")
+    elif rc == 0 and result == "success":
+        report.status("ok", "%s ended success" % unit, "retry")
+    else:
+        again = hktool.update_steps(journal)
+        text = "%s ended '%s'" % (unit, hktool.cell(result, 30))
+        if again:
+            text += ": failed again at " + hktool.cell(", ".join(again), 300)
+        elif rc != 0 and result == "success":
+            text = "systemctl start %s exited %d: %s" % (unit, rc, hktool.cell(err.strip() or "no message", 200))
+        report.status("fail", text, "retry")
+    report.emit(out)
+    return 0
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))    # a stop still removes the hand-off (finally)
+    sys.exit(main())

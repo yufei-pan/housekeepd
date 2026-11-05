@@ -1,0 +1,11 @@
+title = "Retry a failed update"
+description = "Rerun a host's daily update unit, with only the steps that failed when its script reads the step hand-off, and report how it ended."
+changes = true
+auto = true
+label = "Retry the failed update steps ({unit})"
+host = "any"
+timeout = "90m"
+
+[params]
+unit = { type = "choice", choices = ["update.service", "apt-daily-upgrade.service", "dnf-automatic.service"] }
+steps = { type = "text", default = "" }

@@ -33,6 +33,7 @@ import socket
 import subprocess
 import sys
 import time
+import unicodedata
 
 INCOMPLETE = 3    # the exit when one of the tool's sources did not answer (see above)
 
@@ -585,3 +586,145 @@ def fmt_age(seconds):
     if s < 10 * 86400:
         return "%.1f d" % (int(s // 8640) / 10.0)    # floored, so 47 h is 1.9 d
     return "%d d" % (s // 86400)
+
+
+# -- the daily update's failed steps, and their retry (the Updates card and update-retry) ----------------------
+
+UPDATE_UNITS = ("update.service", "apt-daily-upgrade.service", "dnf-automatic.service")    # the units the card reads
+WHOLE_UNITS = ("apt-daily-upgrade.service", "dnf-automatic.service")    # one step each: a retry reruns them whole
+# An appliance OS that keeps its journal and unit state in tmpfs, and whose update ends with a reboot, ships this
+# updater (the KVM-over-IP one). Where it is installed, the boot time stands in for the update's last run, and a
+# failed update is never retried (a retry would reboot the host).
+REBOOT_UPDATER = "/usr/bin/pikvm-update"
+STEPS_MAX = 10    # at most this many failed steps travel in update-retry's `steps`
+STEP_MAX = 120    # characters in one step name
+# The hand-off from update-retry to the update script, for one run (see README "Retrying a failed update"):
+# line 1 the unit, line 2 the epoch seconds it was written, then one step name a line.
+ONLY_FILE = "/run/housekeepd-update-only"
+RETRY_RULES_FILE = "update-retry.txt"    # the site's retry rules, beside this file (see retry_rules)
+
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")    # a terminal colour code
+# How the update scripts name a failed step: `  FAILED  x` in a summary, `== x: FAILED` and `!! x failed`
+STEP_PATTERNS = (re.compile(r"^\s*FAILED\s+(\S.*)$"), re.compile(r"^== (.+): FAILED$"), re.compile(r"^!! (.+) failed$"))
+
+
+def update_steps(journal):
+    """The failed steps a unit's journal names, raw (ANSI colour codes removed, spaces and tabs around each name
+    trimmed, nothing cut or cleaned), in order of first appearance, each once. The update scripts name a failure
+    twice (`!! x failed` while running, `  FAILED  x` in the summary): that is one step."""
+    steps = []
+    for raw in ANSI.sub("", journal or "").replace("\r", "").split("\n"):
+        for pattern in STEP_PATTERNS:
+            m = pattern.match(raw)
+            if m:
+                step = m.group(1).strip(" \t")
+                if step and step not in steps:
+                    steps.append(step)
+                break
+    return steps
+
+
+def _steps_problem(steps):
+    """Why `steps` can't travel as update-retry's `steps` exactly, or None."""
+    if len(steps) > STEPS_MAX:
+        return "more than %d steps" % STEPS_MAX
+    for s in steps:
+        if not isinstance(s, str):
+            return "a step is not a string"
+        if not s:
+            return "a step name is empty"
+        if len(s) > STEP_MAX:
+            return "a step name is over %d characters" % STEP_MAX
+        if any(unicodedata.category(c) == "Cc" for c in s):
+            return "a step name has a control character"
+    if len(set(steps)) != len(steps):
+        return "a step is named twice"
+    return None
+
+
+def steps_arg(steps):
+    """update-retry's `steps` for these failed steps: the canonical JSON array (no spaces, UTF-8 kept), or None
+    when they can't be carried exactly (too many, too long, empty, a control character). Never a cut list."""
+    steps = list(steps)
+    if _steps_problem(steps) is not None:
+        return None
+    return json.dumps(steps, ensure_ascii=False, separators=(",", ":"))
+
+
+def parse_steps(text):
+    """The step names in update-retry's `steps`: "" or a JSON array of strings, within the bounds of steps_arg.
+    Raises ValueError with the reason."""
+    t = str(text or "").strip()
+    if not t:
+        return []
+    try:
+        steps = json.loads(t)
+    except ValueError:
+        raise ValueError("steps is not JSON: expected a JSON array of step names, such as [\"app\"]")
+    if not isinstance(steps, list):
+        raise ValueError("steps must be a JSON array of step names")
+    if any(not isinstance(s, str) for s in steps):
+        raise ValueError("each step must be a string")
+    problem = _steps_problem(steps)
+    if problem:
+        raise ValueError("steps: " + problem + " (at most %d names of 1-%d characters, no control characters)"
+                         % (STEPS_MAX, STEP_MAX))
+    return steps
+
+
+def retry_rules(path=None):
+    """The site's retry rules from update-retry.txt beside this file (or `path`); a missing file means none. Each
+    line is `skip HOST UNIT [STEP]` (no retry for that unit on that host, or only when STEP, the rest of the line,
+    is among the failed steps) or `whole HOST UNIT` (a failed run of the unit that names no step may rerun whole);
+    `#` lines and blank lines are ignored. Returns tuples ("skip", host, unit, step or None) and ("whole", host,
+    unit), hosts lower-cased. Raises ValueError naming the line for anything else, so no rule is silently lost."""
+    p = Path(path) if path is not None else Path(__file__).with_name(RETRY_RULES_FILE)
+    try:
+        with open(str(p), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return []
+    rules = []
+    for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 3)
+        verb = parts[0].lower()
+        if verb == "skip" and len(parts) >= 3:
+            rules.append(("skip", parts[1].lower(), parts[2], parts[3].strip() if len(parts) == 4 else None))
+        elif verb == "whole" and len(parts) == 3:
+            rules.append(("whole", parts[1].lower(), parts[2]))
+        else:
+            raise ValueError("%s line %d: expected `skip HOST UNIT [STEP]` or `whole HOST UNIT`" % (p.name, n))
+    return rules
+
+
+def retry_refusal(rules, host, unit, steps, reboot_updater=REBOOT_UPDATER):
+    """Why a failed run of `unit` on `host` that named `steps` gets no retry, or None when it may be retried:
+    the host's update ends with a reboot; a site rule skips the unit, or one of the failed steps; or no step was
+    named and the unit may not rerun whole (apt-daily-upgrade and dnf-automatic always may, others need a `whole`
+    rule)."""
+    if os.access(reboot_updater, os.X_OK):
+        return "this host's update ends with a reboot, so it is never retried"
+    h = str(host).lower()
+    for rule in rules:
+        if rule[0] == "skip" and rule[1] == h and rule[2] == unit:
+            if rule[3] is None:
+                return "a site rule skips retries of %s on %s" % (unit, host)
+            if rule[3] in steps:
+                return "a site rule skips retries when %s fails on %s" % (rule[3], host)
+    if not steps and unit not in WHOLE_UNITS and ("whole", h, unit) not in rules:
+        return "no failed step was named, and no site rule lets %s rerun whole on %s" % (unit, host)
+    return None
+
+
+def read_journal(run, unit, invocation):
+    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. Even
+    the invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool."""
+    if invocation:
+        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "2000", "-o", "cat", "--no-pager"], 20)
+        if rc == 0 and out.strip():
+            return out
+    rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
+    return out if rc == 0 else ""

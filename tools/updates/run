@@ -4,7 +4,9 @@ update last ran, whether it worked, which step failed, and whether a reboot is p
 
 The readers and judges take their inputs as values (Row, journal text), so the tests feed them fixtures; main()
 wires the real commands. Journal lines are untrusted: the failed-step names go into the one-line warn text
-through clean_step(), and --detail shows the journal in a log block."""
+through clean_step(), and --detail shows the journal in a log block. A failed run gets a Retry button
+(update-retry) carrying the raw step names exactly (hktool.steps_arg), or no button when they can't be carried
+exactly or hktool.retry_refusal says no."""
 from collections import namedtuple
 import os
 import re
@@ -13,12 +15,9 @@ import sys
 import time
 
 import hktool
-from hktool import Report, color, run_cmd
+from hktool import REBOOT_UPDATER, Report, color, read_journal, run_cmd
 
 STALE = 36 * 3600    # a daily job that has not run for this long counts as failed
-# An appliance OS that keeps its journal and unit state in tmpfs, and whose update ends with a reboot, ships this
-# updater (the KVM-over-IP one). Where it is installed, the boot time stands in for the update's last run.
-REBOOT_UPDATER = "/usr/bin/pikvm-update"
 # A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
 # (1.2.3.tag1-1 becomes 1.2.3-tag1-1)
 PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")
@@ -28,8 +27,7 @@ Finding = namedtuple("Finding", "level key text")
 # seconds since then (None when unknown); reboot: why a reboot is pending ("" when none).
 Row = namedtuple("Row", "label unit result when age reboot")
 
-ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-STEP_PATTERNS = (re.compile(r"^\s*FAILED\s+(\S.*)$"), re.compile(r"^== (.+): FAILED$"), re.compile(r"^!! (.+) failed$"))
+ANSI = hktool.ANSI
 WHEN = re.compile(r"^(\w{3}) (\d{4}-\d\d-\d\d) (\d\d:\d\d)(?::\d\d)?(?: ([A-Za-z][A-Za-z0-9+-]{0,7}))?(?: |$)")
 MAX_STEPS = 5
 
@@ -47,14 +45,10 @@ def failed_steps(journal):
     """The failed steps named in a unit's journal, in order of first appearance, each once. The update scripts
     name a failure twice (`!! x failed` while running, `  FAILED  x` in the summary): that is one step."""
     steps = []
-    for raw in ANSI.sub("", journal or "").replace("\r", "").split("\n"):
-        for pattern in STEP_PATTERNS:
-            m = pattern.match(raw)
-            if m:
-                step = clean_step(m.group(1))
-                if step and step not in steps:
-                    steps.append(step)
-                break
+    for raw in hktool.update_steps(journal):
+        step = clean_step(raw)
+        if step and step not in steps:
+            steps.append(step)
     return steps
 
 
@@ -168,17 +162,6 @@ def boot_time_text(now, uptime):
     return time.strftime("%a %Y-%m-%d %H:%M:%S %Z", time.localtime(now - uptime))
 
 
-def read_journal(run, unit, invocation):
-    """The unit's last run's journal text: its invocation when systemd knows the id, else its last 400 lines. Even
-    the invocation is capped (2000 lines, newest kept) so a runaway unit cannot flood the tool."""
-    if invocation:
-        rc, out, _ = run(["journalctl", "_SYSTEMD_INVOCATION_ID=" + invocation, "-n", "2000", "-o", "cat", "--no-pager"], 20)
-        if rc == 0 and out.strip():
-            return out
-    rc, out, _ = run(["journalctl", "-u", unit, "-n", "400", "-o", "cat", "--no-pager"], 20)
-    return out if rc == 0 else ""
-
-
 # -- judges ----------------------------------------------------------------------------------------------
 
 def judge_updates(rows, journals=None):
@@ -250,7 +233,27 @@ def collect(run, has, now, release, reboot_updater=REBOOT_UPDATER, uptime="/proc
     return rows
 
 
-def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, **paths):
+def retry_buttons(report, rows, journals, reboot_updater=REBOOT_UPDATER, retry_file=None):
+    """The Retry button of each failed row: update-retry with the unit and its raw failed steps, exactly. None when
+    the steps can't be carried exactly (never a cut list) or hktool.retry_refusal says no. Broken retry rules give
+    no button and a warn naming the line."""
+    failed = [r for r in rows if r.result != "success"]
+    if not failed:
+        return
+    try:
+        rules = hktool.retry_rules(retry_file)
+    except (OSError, ValueError) as e:
+        report.status("warn", "no retry buttons: %s" % e, "update-retry-rules")
+        return
+    for r in failed:
+        steps = hktool.update_steps(journals.get(r.unit, ""))
+        arg = hktool.steps_arg(steps)
+        if arg is None or hktool.retry_refusal(rules, hktool.host(), r.unit, steps, reboot_updater) is not None:
+            continue
+        report.action("Retry", "update-retry", {"unit": r.unit, "steps": arg}, "update:" + r.unit)
+
+
+def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=None, retry_file=None, **paths):
     argv = list(sys.argv[1:] if argv is None else argv)
     now = time.time() if now is None else now
     rows = collect(run, has, now, release or os.uname().release, **paths)
@@ -273,6 +276,7 @@ def main(argv=None, run=run_cmd, has=shutil.which, now=None, release=None, out=N
             journals[r.unit] = read_journal(run, r.unit, invocation)
     for f in judge_updates(rows, journals):
         report.status(f.level, f.text, f.key)
+    retry_buttons(report, rows, journals, paths.get("reboot_updater", REBOOT_UPDATER), retry_file)
     if hktool.detail(argv):
         for u, text in journals.items():
             lines = ANSI.sub("", text).replace("\r", "").rstrip("\n").split("\n")[-40:]

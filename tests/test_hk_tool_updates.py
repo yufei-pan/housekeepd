@@ -1,5 +1,6 @@
 """The Updates card tool (housekeepd/tools/updates/run): readers and judges on fixtures, one whole run."""
 import io
+import json
 import os
 import re
 import subprocess
@@ -196,10 +197,15 @@ GPU1_UNITS = {"update.service": {"Result": "exit-code", "ExecMainExitTimestamp":
 GPU1_NOW = time.mktime((2026, 11, 1, 9, 0, 0, 0, 0, -1))
 
 
-def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None):
+NO_UPDATER = str(HK / "tests" / "no-such-updater")    # no host-side file decides a test
+
+
+def go(argv, systemd, has=None, now=GPU1_NOW, release="7.2.11-arch1-1", tmp=None, reboot_updater=NO_UPDATER,
+       retry_file=None):
     out = io.StringIO()
     empty = {"boot_dir": str(tmp), "flag_dir": str(tmp)} if tmp else {}    # apt hosts read /boot and /var/run
-    rc = mod.main(argv, run=systemd, has=has or has_only("pacman"), now=now, release=release, out=out, **empty)
+    rc = mod.main(argv, run=systemd, has=has or has_only("pacman"), now=now, release=release, out=out,
+                  reboot_updater=reboot_updater, retry_file=retry_file or NO_UPDATER, **empty)
     return rc, out.getvalue()
 
 
@@ -238,7 +244,9 @@ def test_detail_shows_the_last_40_journal_lines_in_a_log_block(monkeypatch):
     rc, text = go(["--detail"], sd)
     from hkcore import blocks as hkblocks
     parsed = hkblocks.parse(text)
-    assert [f.key for f in parsed.findings] == ["update:update.service"] and not parsed.actions    # the journal made no finding
+    assert [f.key for f in parsed.findings] == ["update:update.service"]    # the journal made no finding
+    assert [(a.tool, a.args) for a in parsed.actions] == [("update-retry", {"unit": "update.service",
+                                                                            "steps": '["agent-cli (ops)"]'})]
     log = [s for s in hkblocks.segments(text) if s.kind == "log"]
     assert len(log) == 1 and log[0].body.count("\n") + 1 == 40 and log[0].body.endswith("fail [x] y")
 
@@ -351,3 +359,77 @@ def test_state_words_are_coloured():
                             mod.Row("", "d.service", "success", "", None, "")])
     assert lines == ["{{ok:update ok}} · Sun 04:01 PST", "apps · {{warn:update failed}} · Sun 04:01 PST",
                      "{{warn:update stale}} · {{warn:Sun 04:01 PST}}", "{{warn:update never ran}}"]
+
+
+# -- the Retry button (update-retry) -------------------------------------------------------------------------
+
+def actions_of(text):
+    from hkcore import blocks as hkblocks
+    return hkblocks.parse(text).actions
+
+
+def failed_run(journal, monkeypatch, **kw):
+    monkeypatch.setenv("HK_HOST", "gpu1")
+    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": journal})
+    return go([], sd, **kw)
+
+
+def test_updates_button_carries_unit_and_exact_steps(monkeypatch):
+    long = "demo-cli (user) " + "x" * 90    # over the 60 the text shows, under the 120 a step may have
+    journal = "!! app (all hosts) failed\n\x1b[31m  FAILED  %s\x1b[0m\n  FAILED  app (all hosts)\n" % long
+    rc, text = failed_run(journal, monkeypatch)
+    from hkcore.blocks import Action
+    assert actions_of(text) == [Action("Retry", "update-retry", None,
+                                       {"unit": "update.service", "steps": json.dumps(["app (all hosts)", long],
+                                                                                      separators=(",", ":"))},
+                                       "update:update.service")]
+    [status] = blocks(text)["status"]
+    assert status.startswith("warn [update:update.service] daily update failed at app (all hosts), demo-cli (user) x")
+    assert "…" in status    # the text is cut as before; the button is not
+    rc, text = failed_run("nothing useful\n", monkeypatch)    # update.service with no named step, no whole line
+    assert actions_of(text) == []
+
+
+@pytest.mark.parametrize("journal", [
+    "".join("!! s%d failed\n" % i for i in range(11)),    # more than 10 names
+    "!! " + "x" * 121 + " failed\n",    # a name over 120 characters
+    "!! a\x1bb failed\n",    # a control character (not an ANSI sequence)
+    "!! a\x07b failed\n",
+])
+def test_updates_button_absent_when_steps_cannot_be_carried_exactly(journal, monkeypatch):    # Review Focus 5
+    rc, text = failed_run(journal, monkeypatch)
+    assert rc == 0 and actions_of(text) == []
+    assert blocks(text)["status"][0].startswith("warn [update:update.service] daily update failed at ")
+
+
+def test_updates_button_absent_for_skipped_step_and_stale_findings(monkeypatch, tmp_path):
+    rules = tmp_path / "update-retry.txt"
+    rules.write_text("skip GPU1 update.service agent-cli (ops)\n")
+    rc, text = failed_run(GPU1_JOURNAL, monkeypatch, retry_file=str(rules))
+    assert actions_of(text) == [] and "update:update.service" in text
+    rules.write_text("skip gpu1 update.service other step\n")
+    rc, text = failed_run(GPU1_JOURNAL, monkeypatch, retry_file=str(rules))
+    assert len(actions_of(text)) == 1
+    updater = tmp_path / "updater"
+    updater.write_text("#!/bin/sh\n")
+    updater.chmod(0o755)
+    up = tmp_path / "uptime"
+    up.write_text("100.0 0\n")
+    monkeypatch.setenv("HK_HOST", "kvm")
+    sd = Systemd(GPU1_UNITS, {"0123456789abcdef0123456789abcdef": GPU1_JOURNAL})
+    rc, text = go([], sd, reboot_updater=str(updater))    # the rebooting updater never retries
+    assert actions_of(text) == [] and "update:update.service" in text
+    monkeypatch.setenv("HK_HOST", "vm1")
+    stale = {"update.service": {"Result": "success", "ExecMainExitTimestamp": GPU1_WHEN}}
+    rc, text = go([], Systemd(stale), now=GPU1_NOW + 3 * 86400)
+    assert "update-stale:update.service" in text and actions_of(text) == []
+    rc, text = go([], Systemd({"update.service": {"Result": "success", "ExecMainExitTimestamp": ""}}))
+    assert "update-never:update.service" in text and actions_of(text) == []
+
+
+def test_broken_retry_rules_give_no_button_and_say_so(monkeypatch, tmp_path):
+    rules = tmp_path / "update-retry.txt"
+    rules.write_text("skip gpu1\n")
+    rc, text = failed_run(GPU1_JOURNAL, monkeypatch, retry_file=str(rules))
+    assert rc == 0 and actions_of(text) == []
+    assert any(line.startswith("warn [update-retry-rules] ") and "line 1" in line for line in blocks(text)["status"][0].split("\n"))
