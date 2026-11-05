@@ -90,7 +90,7 @@ class Fake:
         self.ids = 0
         self.denials = []    # this turn's, for a result that names none
         self.tasks = []    # live background tasks
-        self.cond = threading.Condition()    # guards the six below
+        self.cond = threading.Condition()    # guards the five below
         self.messages = deque()
         self.answers = {}    # request_id -> the control_response's "response"
         self.eof = False
@@ -320,10 +320,13 @@ class Fake:
             self.stream({"type": "message_stop"})
         return id
 
-    def tool_result(self, id, content, is_error=False, parent=None):
-        self.event("user", message={"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": id, "content": content, "is_error": is_error}]},
-            parent_tool_use_id=parent)
+    def tool_result(self, id, content, is_error=None, parent=None):
+        """`is_error` is absent on a non-Bash success, as seen; `content` may be a list holding blocks with no text,
+        such as ToolSearch's tool_reference."""
+        block = {"type": "tool_result", "tool_use_id": id, "content": content}
+        if is_error is not None:
+            block["is_error"] = is_error
+        self.event("user", message={"role": "user", "content": [block]}, parent_tool_use_id=parent)
 
     def init(self):
         self.system("init", cwd=os.getcwd(), tools=TOOLS, permissionMode=self.mode)
@@ -478,7 +481,8 @@ class Fake:
             self.abort_turn(interrupt, id, parent, CUT_RUNNING, task)
         if task:
             self.task_end(task, id, "completed")
-        self.tool_result(id, step.get("output", ""), step.get("is_error", False), parent)
+        is_error = step.get("is_error", False if step["tool"] == "Bash" else None)
+        self.tool_result(id, step.get("output", ""), is_error, parent)
 
     def do_ask(self, step):
         """"description" is sent only when given: Bash and Read requests had one, a question or plan none."""
@@ -487,7 +491,7 @@ class Fake:
         id, allowed = self.prompt(ask["tool"], ask.get("input", {}), ask.get("parent"), ask.get("withdraw", False),
                                   **extra)
         if allowed is not None:
-            self.tool_result(id, step.get("output", ""), False, ask.get("parent"))
+            self.tool_result(id, step.get("output", ""), False if ask["tool"] == "Bash" else None, ask.get("parent"))
 
     def do_question(self, step):
         id, allowed = self.prompt("AskUserQuestion", {"questions": step["question"]}, requires_user_interaction=True)

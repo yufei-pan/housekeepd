@@ -118,8 +118,6 @@ def start():
                 pass
 
 
-
-
 def test_init_reports_the_mode_and_comes_again_each_turn(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[DONE, {"wait_user": True}, DONE]])
     proc = start(fake)
@@ -310,7 +308,7 @@ def test_allowing_a_plan_leaves_plan_mode_and_denying_stays(tmp_path, start):
     allowed.answer(req["request_id"], {"behavior": "allow", "updatedInput": req["request"]["input"]})
     wait_until(lambda: [e for e in allowed.of("system", "status") if e.get("permissionMode") == "default"])
     allowed.next("result")
-    assert allowed.tool_results()[0]["is_error"] is False
+    assert "is_error" not in allowed.tool_results()[0]    # absent on a non-Bash success, as seen
     assert allowed.finish() == 0
 
     after = start(fake, "--resume", SID)    # it left plan, so a resume without the flag gives the settings default
@@ -415,7 +413,7 @@ def test_an_answer_to_a_question_is_logged_as_sent(tmp_path, start):
     proc.answer(req["request_id"], {"behavior": "allow",
                                     "updatedInput": {"questions": questions, "answers": {"Which?": "a, b"}}})
     wait_until(lambda: proc.tool_results())
-    assert proc.tool_results()[0]["is_error"] is False
+    assert "is_error" not in proc.tool_results()[0]    # absent on a non-Bash success, as seen
     assert '"Which?"="a, b"' in proc.tool_results()[0]["content"]
     sent = [m for m in fake.stdin(0) if m["type"] == "control_response"]
     assert sent[0]["response"]["response"]["updatedInput"]["answers"] == {"Which?": "a, b"}

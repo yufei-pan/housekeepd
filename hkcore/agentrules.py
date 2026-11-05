@@ -35,6 +35,16 @@ SECRET_PATHS = ("/etc/shadow*", "/etc/gshadow*", "/etc/ssh/*key*", "/etc/ssl/pri
                 "/proc/*/mem")
 
 
+def _makes_rule(glob):
+    return bool(glob.strip("/*"))
+
+
+def skipped_off_limits_lines(hosts):
+    """One start-log line per off_limits entry that makes no rule, so a mangled list is seen."""
+    return ["off-limits: %s: %r makes no permission rule: it would deny every command" % (host.name, glob)
+            for host in hosts for glob in host.off_limits if not _makes_rule(glob)]
+
+
 def deny_rules(hosts, config=None):
     """What the agent may never read, in the Read form and the Bash form (`cat`, `ls` and `cd` need the second):
     housekeepd's config and token (the folders they default to, and the files `config` names when it moves them),
@@ -54,7 +64,7 @@ def deny_rules(hosts, config=None):
     for host in hosts:
         for glob in host.off_limits:
             glob = glob.rstrip("/")
-            if glob.strip("/*"):
+            if _makes_rule(glob):
                 rules["Bash(*%s*)" % glob] = rules["Read(//%s/**)" % glob.lstrip("/")] = None
     return list(rules)
 
@@ -109,7 +119,7 @@ def _timeline(lines, zone):
     return "\n".join("%s %s: %s" % (triage._local(line["ts"], zone), line["kind"], line["text"]) for line in lines)
 
 
-def first_message(case, evidence, lines, words, *, now, zone, known=()):
+def first_message(case, evidence, lines, words, *, now, zone, known):
     """A new session's first message. It carries its own quoting rule because a session resumed in a terminal has no
     system prompt from us. Only the header is ours; everything anyone else could have written is quoted, with one
     marker nobody could have guessed. The user's words, or NO_WORDS, come after the last quote. This message goes to

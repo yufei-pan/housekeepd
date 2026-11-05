@@ -36,7 +36,7 @@ LINES = [{"ts": 1000.0, "kind": "opened", "text": "TIMELINE-TEXT", "detail": "DE
 
 
 def _message(evidence="EVIDENCE-TEXT", words="look at this", case=CASE, lines=LINES):
-    return first_message(case, evidence, lines, words, now=2000.0, zone=datetime.timezone.utc)
+    return first_message(case, evidence, lines, words, now=2000.0, zone=datetime.timezone.utc, known=())
 
 
 def _outside(message):
@@ -216,7 +216,7 @@ def test_first_message_redacts_the_quoted_text_before_cutting_it():
              {"ts": 1001.0, "kind": "claude", "text": key, "detail": None}]
     evidence = "first\n" + key + "tail gk-secret-1234"
     words = dict(now=2000.0, zone=datetime.timezone.utc)
-    assert "gk-secret-1234" in first_message(case, evidence, lines, "w", **words)    # nothing known: nothing to hide
+    assert "gk-secret-1234" in first_message(case, evidence, lines, "w", **words, known=())    # nothing known: nothing to hide
     message = first_message(case, evidence, lines, "w", **words, known=("gk-secret-1234",))
     assert "gk-secret-1234" not in message and "[redacted]" in message
     assert re.search(r"\d{64}", message) is None    # no line of the key survives, in the evidence or the timeline

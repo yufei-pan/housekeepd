@@ -194,6 +194,7 @@ class CaseBook:
         self.zone = config.zone
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self.safe = None    # the engine's SafeList (it sets this): detail() shows a case's offer and entry
+        self.agent = None    # the engine's AgentRunner (it sets this): detail() shows a case's conversation
         self.clock = clock
         self._lock = threading.RLock()
         self.triage_on = bool(getattr(config, "triage_on", False))
@@ -1089,7 +1090,8 @@ class CaseBook:
         "code"} while a code is valid; `confirm_label` is the label uncut, None for a tool without one; the code only
         `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
         only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
-        whether an auto-fix holds it (`autofix_running`: the page hides the fix button then). `no_verdict` says why
+        whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
+        (`agent`: AgentRunner.view, or None with no runner). `no_verdict` says why
         there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
         are only those added since. LookupError for no such case."""
         case = self._case(case_id)
@@ -1115,7 +1117,8 @@ class CaseBook:
         return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
-                "autofix_running": self.held(case, now, running=True)}
+                "autofix_running": self.held(case, now, running=True),
+                "agent": self.agent.view(case, with_code) if self.agent is not None else None}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):

@@ -23,6 +23,7 @@ import traceback
 import urllib.parse
 
 from hkcore import toolspec
+from hkcore.agent import AgentRunner
 from hkcore.blocks import LEVEL_ORDER, buttons_for, one_line, parse, verdict_text
 from hkcore.cases import EXCERPT_MAX, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
 from hkcore.config import find_host
@@ -201,6 +202,8 @@ class Engine:
         self.safe = SafeList(store, config, self.cases, self.tools, clock=clock, debounce=DEBOUNCE_RUNS,
                              fixing=self._fixing)    # offers, approved entries and their auto-runs
         self.cases.safe = self.safe
+        self.agent = AgentRunner(store, config, hosts, self.cases, notifier, clock=clock)    # no side effect yet
+        self.cases.agent = self.agent
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self._workers = set()    # the fix and auto-fix threads: close() waits for them
         self._workers_lock = threading.Lock()
@@ -1062,7 +1065,7 @@ class Engine:
 
     # -- status --------------------------------------------------------------------------------------
 
-    def status(self, now):
+    def status(self, now, raw_prompts=False):
         rows = [r for r in self.store.open_findings()
                 if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
@@ -1120,7 +1123,8 @@ class Engine:
                 "open_cases": open_cases,
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
-                "triage_name": self.cases.triage_name}
+                "triage_name": self.cases.triage_name,
+                "agent": self.agent.status_part(raw_prompts)}
 
     def _quiet(self, row):
         """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""

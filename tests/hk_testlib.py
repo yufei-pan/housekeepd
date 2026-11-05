@@ -233,7 +233,9 @@ class FakeEngine:
         self.events = []    # (client, payload, now)
         self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
                               "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""},
-                              "triage_name": "the model"}
+                              "triage_name": "the model",
+                              "agent": {"enabled": False, "why": "no [agent] command in the config", "running": [],
+                                        "prompts": [], "limit": None, "limit_text": ""}}
         self.inventory_result = []
         self.self_result = {"pid": 1}
         self.metric_hosts_result = {}
@@ -253,7 +255,7 @@ class FakeEngine:
         with self._lock:
             self.calls.append(call)
 
-    def status(self, now):
+    def status(self, now, raw_prompts=False):
         self._call("status", now)
         return self.status_result
 

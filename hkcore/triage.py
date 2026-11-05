@@ -443,6 +443,17 @@ def messages_for(case, evidence, host_note, tools, fix_tools, marker, *, now=Non
 LAST_CALL = "no more tool runs: give your verdict now"
 
 
+def full_evidence(cases, case, now):
+    """The case's evidence (a daily look's read now), and for a capture its excerpt (the detail of its `opened` line):
+    what the triage model is told, and Claude Code too."""
+    parts = [cases.evidence_for(case, now)]
+    for line in cases.store.lines(case["id"]):
+        if line["kind"] == "opened" and line["detail"]:
+            parts += ["", "Capture excerpt:", line["detail"]]
+            break
+    return "\n".join(parts)
+
+
 class Triage:
     """Runs one triage at a time, on its own thread (`loop`). It reads cases from the CaseBook,
     runs the model's tool requests through `engine.run_now` (read-only belt tools only, never confirmed) and hands
@@ -462,14 +473,7 @@ class Triage:
         return datetime.datetime.fromtimestamp(self.clock(), zone).date()
 
     def _evidence(self, case):
-        """The case's evidence (a daily look's read now), and for a capture its excerpt (the detail of its `opened`
-        line)."""
-        parts = [self.cases.evidence_for(case, self.clock())]
-        for line in self.cases.store.lines(case["id"]):
-            if line["kind"] == "opened" and line["detail"]:
-                parts += ["", "Capture excerpt:", line["detail"]]
-                break
-        return "\n".join(parts)
+        return full_evidence(self.cases, case, self.clock())
 
     def _run_tool(self, request, case, belt_names):
         """(text for the model, output for the timeline, run id). Errors are text too, and count as a call."""

@@ -217,6 +217,15 @@ A note waits for the daily look on or after `--after`. `--urgent` is looked at n
 A note is at most 4 KB. One the model can't settle stays under "Needs you". In `hk cases` it reads `needs-claude`, and
 `claude-looked` once Claude has looked at it.
 
+## Claude Code
+
+With `[agent] command` set, any case can hold a conversation with the real Claude Code CLI, one process at a time in
+its own session. Typed words run in `typed_mode`, and everything else in the strict `default` mode. A message during
+a turn reaches Claude in that turn; one in the moment the process is closing is kept and starts `--resume` when it
+exits. A failure is a line on the case with Claude's own words, and nothing retries by itself, except that a session
+Claude no longer has starts a new one with the case's evidence again. `/api/status` says whether the agent is on, and
+why not.
+
 ## hk and hwstat
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)
@@ -401,6 +410,10 @@ Each is explained in `docs/limitations.md`.
 - `hk tell` works only on the hub, as root.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
+- A typed conversation in `auto` has only the model's judgment and the classifier against planted text.
+- The agent runs as root. Its rules narrow what it does, but they don't wall it in.
+- Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
+- Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 
 ## More
 

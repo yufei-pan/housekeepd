@@ -17,6 +17,7 @@ This is the inside view, for someone changing the code. The README covers instal
     hkcore/store.py    the SQLite history
     hkcore/web.py      the HTTP API on a unix socket, and the page's files
     hkcore/cli.py      hk and hwstat; hkcore/term.py draws for the terminal
+    hkcore/agent.py    AgentRunner: drives the Claude Code CLI, one conversation per case
     hkcore/agentrules.py  what Claude Code may do and is told: its settings, its system prompt
                        (hkcore/agent-system.md) and the daemon's messages to it
     web/               the page (plain JavaScript, no build step)
@@ -28,7 +29,8 @@ The core needs Python 3.13 and only the standard library. Everything that runs o
 
 The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (15 s), the daily
 look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
-and a pool for tool runs.
+and a pool for tool runs. The agent's tick runs every second too, and each live Claude Code process has a reader
+thread and a stderr thread.
 
 ## Tools
 
@@ -165,6 +167,34 @@ each redacted of the config's secrets and the token patterns first, then evidenc
 to Anthropic). An event whose `host` isn't a plain name (letters, digits, `.`, `_`, `-`, up to 64) is stored under
 the host `unknown` with the sent text in the case's evidence, so no header ever prints free text. It says itself that the quotes are data, because a session resumed in a
 terminal has no system prompt from us.
+
+**Running Claude Code** (`agent.py`). `AgentRunner` runs the CLI by its absolute path, with stream-json both ways,
+in `Config.agent_cwd` (made at the first spawn) and in its own process group. A case has at most one process. Typed words
+run in `typed_mode`; a look or a `tell` runs in `default`. The mode, the settings and the system prompt go on every
+spawn. A new session's first line is `first_message`; a resume sends the words alone.
+- *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
+  its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
+  under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
+  own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
+- *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
+  stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
+  session. A `tell` on a `queued` or `limited` case is held too.
+- *The reader* reads bytes up to 8 MiB a line; a longer one is dropped to its newline with one `agent` line. A line that
+  isn't a JSON object is skipped, and events are read by `.get`. An event with `parent_tool_use_id` is a subagent's: not
+  stored and not in `live`. `live` is the text block being written and the last tool with no result, begun at its
+  `tool_use` block (a short foreground command gets no `task_started`), scrubbed when `view` builds it. A tool with no
+  result by the turn's end gets its line, with `(no output: the turn ended)`.
+- *A turn's end.* A `result` with no background task and no open prompt starts a 1 s grace, timed by the clock and acted
+  on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
+  crossing `result`, which the CLI starts on at once. When the background list empties after a `result`, the grace starts
+  again, and the task's own turn cancels it. Otherwise the state is `closing` and stdin closes, after a last flush.
+- *After the exit*, in order: a session the CLI can't find starts a new one (the phrase counts only on a `--resume`
+  before any init, where nothing but the CLI can have written it), carrying every word that process was given and
+  anything held; then held words and undelivered lines start `--resume`, typed mode if any were typed; then a good last
+  result is `idle`/`ok`; then a failure line (the result's words, else stderr's last line, else how it ended) and
+  `idle`/`failed`. A new `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one.
+- *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError`); `ask`,
+  `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
 keeps the deadline and puts a running triage back in the queue.
@@ -371,7 +401,7 @@ One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` 
 `cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes`, `agent_prompts` (what Claude Code
 waits on; an answered one is kept 30 days, an open one until it is answered) and `meta`. A database from an
 older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
-store; the CaseBook never calls the engine.
+store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine.
 
 ## The watchdog
 

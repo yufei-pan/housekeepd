@@ -20,7 +20,7 @@ import zoneinfo
 
 import pytest
 
-from hk_testlib import HK, FakeNtfy, make_tool, unix_request
+from hk_testlib import HK, FakeNtfy, make_fake_claude, make_tool, unix_request
 from hkcore.config import _system_timezone
 from hkcore.store import Store
 
@@ -172,6 +172,18 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     assert event and event["text"] == "disk stall" and event["host"] == "vps", daemon.get("/api/status")
     assert daemon.ntfy.posts == []    # nothing pushed at once; the warn is digest-only
     assert "triage off (no triage_url or triage_key)" in daemon.log.read_text()
+
+
+def test_daemon_status_says_the_agent_is_enabled(daemon):
+    off = daemon.start().get("/api/status")["agent"]
+    assert off["enabled"] is False and "command" in off["why"] and off["running"] == []
+    daemon.stop()
+    fake = make_fake_claude(daemon.base / "fake", [])
+    with open(daemon.base / "hk.toml", "a") as f:
+        f.write('[agent]\ncommand = "%s"\n' % fake.path)
+    status = daemon.start().get("/api/status")
+    assert status["agent"]["enabled"] is True and status["agent"]["why"] == ""
+    assert "agent: on" in daemon.log.read_text()
 
 
 def test_daemon_survives_a_broken_tool(daemon):

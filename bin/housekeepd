@@ -18,7 +18,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside bin/, installed or in the repo
 
-from hkcore import triage, web    # noqa: E402
+from hkcore import agentrules, triage, web    # noqa: E402
 from hkcore.cases import CaseBook    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
 from hkcore.engine import Engine, tree_bytes    # noqa: E402
@@ -247,11 +247,13 @@ def main(argv=None):
     for s in servers:
         threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
 
+    engine.agent.start(stop)
     ticker = every("tick", 1, engine.tick, stop)
     # a running model request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
     triage_thread = threading.Thread(target=triager.loop, args=(stop,), name="hk-triage", daemon=True)
     triage_thread.start()
-    loops = [every("cases", 5, cases.tick, stop),
+    loops = [every("agent", 1, engine.agent.tick, stop),
+             every("cases", 5, cases.tick, stop),
              every("pump", 15, notifier.pump, stop),
              every("look", 60, cases.maybe_look, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(
@@ -259,8 +261,9 @@ def main(argv=None):
              every("thin", 3600, store.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
     log(site_layer_line(config.tools_dirs, overrides, added))
-    for line in off_limits_lines(hosts):
+    for line in off_limits_lines(hosts) + agentrules.skipped_off_limits_lines(hosts):
         log(line)
+    log("agent: %s" % (engine.agent.off_reason() or "on"))
     log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,
         ", events on %s:%d" % tuple(config.events_listen) if config.events_listen else "",
@@ -278,6 +281,7 @@ def main(argv=None):
         s.server_close()
     for t in loops + [triage_thread]:
         t.join(2)
+    engine.agent.close()
     if not finished or any(t.is_alive() for t in loops + [triage_thread]):
         log("stopped (some threads did not finish)")
         sys.stderr.flush()

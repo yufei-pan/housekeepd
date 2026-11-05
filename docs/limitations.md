@@ -77,3 +77,38 @@ don't raise these again.
   param and for merging each param's fields.
 - Revisit when: a site needs to change a single param of a public tool.
 - Approved: 2026-11-03, "Accept it (Recommended)".
+
+### A typed conversation in auto isn't guarded against planted text beyond the model's own judgment
+- Kind: known limitation.
+- What the operator sees: a typed turn that reads a planted log line has only the model's judgment and the classifier
+  in the way, and a probe saw the classifier pass `curl … | sh`. A plain `ssh host systemctl restart x` takes no tap
+  there either.
+- Why: it is what the user's terminal sessions do. Making any conversation with outside evidence strict would mean
+  many more taps.
+- Revisit when: a typed turn is seen to follow planted text.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)".
+
+### The agent runs as root, and its rules narrow it without walling it in
+- Kind: known limitation.
+- What the operator sees: the permission patterns cover what Claude usually writes, not `sh -c`, an interpreter or
+  `env -u HK_AGENT`. A determined agent could edit installed tools, read the token, or send forged page headers to the
+  socket.
+- Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
+- Revisit when: an unprivileged agent would still be useful.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)".
+
+### Turns taken in a terminal aren't on the page
+- Kind: known limitation.
+- What the operator sees: a turn run with `claude --resume` in a terminal is in Claude's session, so a later page turn
+  sees it, but the case's timeline doesn't show it.
+- Why: the page shows what housekeepd's runner saw. Reading the session file back would be a second source of truth.
+- Revisit when: terminal turns need to show on the page.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)".
+
+### Resuming in a terminal during a page turn gives the session two writers
+- Kind: known limitation.
+- What the operator sees: two processes write one session, and one branch may be missed on a later resume. The page
+  shows when a turn is running.
+- Why: housekeepd cannot stop a person resuming a session by hand.
+- Revisit when: this is seen to lose an exchange.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)".
