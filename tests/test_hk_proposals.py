@@ -112,7 +112,19 @@ def _empty_part(e):
 
 
 def _unprintable_path(e):
-    return ("mine", {**FILES, "a\nb": "x"}, (), "can't be read")
+    return ("mine", {**FILES, "a\nb": "x"}, (), "printable ASCII")
+
+
+def _lookalike_path(e):
+    return ("mine", {**FILES, "h\u0435lp.py": "x"}, (), "printable ASCII")    # a Cyrillic e
+
+
+def _space_path(e):
+    return ("mine", {**FILES, "run ": "x"}, (), "printable ASCII")
+
+
+def _hosts_name(e):
+    return ("hosts", FILES, (), "housekeepd's own")
 
 
 def _file_and_folder(e):
@@ -142,7 +154,7 @@ def _replaces_agent_tool(e):
 
 @pytest.mark.parametrize("bad", [_name_upper, _name_lib, _repo_name, _too_many_files, _too_big, _nul_text, _fffd_text,
                                  _abs_path, _dotdot, _dot_name, _backslash, _empty_part, _unprintable_path,
-                                 _file_and_folder, _no_run, _no_toml, _bad_toml, _unknown_replaces,
+                                 _lookalike_path, _space_path, _hosts_name, _file_and_folder, _no_run, _no_toml, _bad_toml, _unknown_replaces,
                                  _replaces_agent_tool])
 def test_a_bad_proposal_is_refused_with_the_reason(engine, bad):
     name, files, replaces, reason = bad(engine)
@@ -153,6 +165,28 @@ def test_a_bad_proposal_is_refused_with_the_reason(engine, bad):
     assert reason in str(e.value)
     assert copies(engine) == copies_before
     assert len(engine.store.cases(limit=100)) == cases_before and len(engine.store.proposals()) == rows_before
+
+
+HIDING = [("a carriage return", "\r"), ("an escape", "\x1b"), ("a vertical tab", "\x0b"), ("a form feed", "\x0c"),
+          ("a C1 control", "\x85"), ("a right-to-left override", "\u202e"), ("a bidi isolate", "\u2066"),
+          ("a zero-width space", "\u200b"), ("a joiner", "\u200d"), ("a BOM", "\ufeff"), ("a soft hyphen", "\u00ad"),
+          ("a line separator", "\u2028"), ("a paragraph separator", "\u2029"), ("a noncharacter", "\ufdd0"),
+          ("U+FFFF", "\uffff"), ("a lone surrogate", "\ud800")]
+
+
+@pytest.mark.parametrize("what, ch", HIDING, ids=[w for w, _ in HIDING])
+def test_text_that_can_hide_code_from_the_review_is_refused_naming_file_and_line(engine, what, ch):
+    run = "#!/usr/bin/env python3\n# nothing to see here%sprint('HIDDEN')\n" % ch
+    with pytest.raises(ValueError) as e:
+        propose(engine, files={**FILES, "run": run})
+    assert "run line 2" in str(e.value) and "can hide text" in str(e.value)
+    assert engine.store.proposals() == [] and copies(engine) == []
+
+
+def test_ordinary_text_still_goes_through(engine):
+    text = "#!/bin/sh\n\techo caf\u00e9 \u2713 \u65e5\u672c\n\n"    # tab, newline, accents and CJK are plain to the eye
+    made = propose(engine, files={**FILES, "run": text, "lib/help.txt": "caf\u00e9\n"})
+    assert {f["path"]: f["text"] for f in review_of(engine, made)["files"]}["run"] == text
 
 
 def test_propose_freezes_and_opens_a_case_that_pushes(engine):
@@ -357,6 +391,18 @@ def test_a_parent_that_isnt_a_case_is_dropped(engine):
     assert engine.store.proposal(propose(engine, parent=999)["proposal"])["parent_case"] is None
 
 
+def test_a_parent_the_user_closed_gets_no_verdict_turn_and_an_open_one_does(engine, fake):
+    cid = parent_case(engine, fake)
+    engine.cases.dismiss(cid, NOW)    # the user closed it: it's done
+    assert engine.store.case(cid)["closed"] is not None
+    made = propose(engine, parent=cid)
+    assert engine.store.proposal(made["proposal"])["parent_case"] == cid
+    engine.proposals.approve(made["proposal"], "page", NOW + 3)
+    engine.proposals.reject(propose(engine, "other", parent=cid)["proposal"], "no", "page", NOW + 3)
+    assert len(fake.spawns()) == 1    # nothing resumed it; the verdicts show on the tools' own cases
+    assert engine.store.case(made["case"])["close_reason"] == "approved"
+
+
 def test_a_newer_proposal_replaces_an_open_one(engine):
     old = propose(engine)
     new = propose(engine, files={**FILES, "extra": "x\n"})
@@ -421,6 +467,36 @@ def test_an_install_that_fails_leaves_the_old_version_and_the_proposal_open(engi
     assert sorted(p.name for p in engine.config.agent_tools_dir.iterdir()) == ["mine"]
 
 
+# -- what the review says when a file changed with no visible hunk
+
+def test_an_added_empty_file_and_a_dropped_final_newline_say_what_changed(engine):
+    approved(engine, files={**FILES, "keep": "one\ntwo\n", "gone": ""})
+    review = review_of(engine, propose(engine, files={**FILES, "keep": "one\ntwo", "empty": ""}))
+    lines = review["diff"].splitlines()
+    assert "b/empty: a new empty file" in lines
+    assert "b/keep: the final newline was removed" in lines
+    assert "a/gone: removed (it was empty)" in lines
+    review = review_of(engine, propose(engine, files={**FILES, "keep": "one\ntwo\n", "gone": "", "x": "y"}))
+    assert "b/keep: the final newline was added" not in review["diff"]    # that version had it
+
+
+def test_line_endings_only_is_said_too():
+    from hkcore.proposals import _diff
+    assert _diff({"f": "a\r\nb\r\n"}, {"f": "a\nb\n"})[0] == "b/f: only the line endings changed"
+    assert _diff({"f": "a\n"}, {"f": "a\n"}) == ("", [])
+
+
+def test_a_file_too_large_to_diff_says_so_and_is_listed_to_be_shown_whole(engine):
+    big = "".join("row %d\n" % i for i in range(2000))
+    approved(engine, files={**FILES, "big": big})
+    changed = "".join("row %d\n" % i if i % 2 else "ROW %d\n" % i for i in range(2000))
+    review = review_of(engine, propose(engine, files={**FILES, "big": changed, "lib/help.txt": "better\n"}))
+    assert "big: too large to diff (2000 lines before, 2000 now)" in review["diff"].splitlines()
+    assert "+better" in review["diff"] and "ROW" not in review["diff"]
+    assert review["undiffed"] == ["big"]
+    assert {f["path"]: f["text"] for f in review["files"]}["big"] == changed    # the whole file is in the review
+
+
 # -- the swap
 
 def test_swap_turns_off_and_runs_as_one_step(engine):
@@ -459,6 +535,24 @@ def test_swap_review_says_it_in_plain_words_with_the_diff_and_what_follows(engin
     assert "mine's are new" in follows
 
 
+def test_a_swap_of_housekeepds_own_card_says_what_stops_being_watched(engine, tmp_path):
+    make_tool(tmp_path / "tools", "housekeepd", 'title = "housekeepd"\ncard = true\nevery = "5m"\nhost = "hub"\n', RUN)
+    engine.reload_tools()
+    follows = "\n".join(review_of(engine, propose(engine, replaces=["housekeepd"]))["follows"])
+    assert "broken or tampered tool" in follows and "unless mine does the same" in follows
+    other = "\n".join(review_of(engine, propose(engine, "other", replaces=["updates"]))["follows"])
+    assert "tampered" not in other
+
+
+def test_a_swap_of_a_tool_already_off_says_that_removing_turns_it_on(engine):
+    engine.set_tool_off("updates", "noisy", "page", NOW)
+    review = review_of(engine, propose(engine, replaces=["updates"]))
+    assert review["words"][0] == "Turns off the repo tool updates and runs this instead"
+    assert review["words"][1] == ("The repo tool updates is already off (noisy): removing this tool later turns it on, "
+                                  "whatever turned it off")
+    assert not [w for w in review_of(engine, propose(engine, "other", replaces=["power"]))["words"] if "already" in w]
+
+
 def test_a_new_version_that_leaves_out_replaces_says_what_stays_off(engine):
     approved(engine, replaces=["updates"])
     made = propose(engine, files={**FILES, "extra": "x\n"})
@@ -477,6 +571,20 @@ def test_a_replaced_tool_gone_by_approval_is_passed_over(engine):
     del engine.tools["updates"]
     answer = engine.proposals.approve(made["proposal"], "page", NOW)
     assert answer["off"] == [] and engine.tools["mine"].error is None
+
+
+# -- a helper that won't run
+
+def test_a_helper_that_looks_executable_is_noted_in_the_answer_and_the_review(engine):
+    files = {**FILES, "helper.sh": "#!/bin/sh\necho hi\n", "lib/tool.py": "print(1)\n", "other.sh": "echo x\n",
+             "readme": "no\n"}
+    made = engine.proposals.propose("mine", files, [], None, "cli", NOW, ["lib/tool.py", "run", "ghost"])
+    assert len(made["notes"]) == 2
+    assert made["notes"][0].startswith("helper.sh starts with #!, but only `run` is installed executable")
+    assert "exits 126" in made["notes"][0] and "python3 helper.sh" in made["notes"][0]
+    assert made["notes"][1].startswith("lib/tool.py was sent executable")    # `run` and a path not sent are not noted
+    assert review_of(engine, made)["notes"] == made["notes"]
+    assert propose(engine)["notes"] == [] and review_of(engine, propose(engine))["notes"] == []
 
 
 # -- removal
@@ -585,6 +693,88 @@ def test_recover_after_a_crash_between_renames(engine):
     assert sorted(p.name for p in root.iterdir()) == ["mine"]
     assert not (root / "mine" / "extra").exists()
     assert engine.tools["mine"].error is None    # it reloaded
+
+
+def _crashed_approve(engine, made, steps):
+    """An Approve that got as far as `steps` of: the marker and install, the row, the swap and state; then the process died."""
+    p = engine.proposals
+    row = engine.store.proposal(made["proposal"])
+    (engine.config.proposals_dir / (".approving-%d" % row["id"])).write_text(json.dumps({"who": "page", "at": NOW + 7}))
+    p._install(row)
+    if steps >= 2:
+        engine.store.set_agent_tool(row["name"], row["digest"], "page", NOW + 7, row["case_id"], row["id"])
+    if steps >= 3:
+        engine.set_tool_off("updates", "replaced by mine", "page", NOW + 7, replaced_by="mine")
+        engine.store.update_proposal(row["id"], state="approved", decided=NOW + 7, who="page")
+
+
+@pytest.mark.parametrize("steps", [1, 2, 3])
+def test_a_crash_during_approve_is_finished_at_start(engine, steps):
+    approved(engine, replaces=["updates"])
+    engine.proposals.remove("mine", "page", NOW)    # the swap is undone: a clean start for the crash below
+    made = propose(engine, replaces=["updates"])
+    _crashed_approve(engine, made, steps)
+    engine.proposals.recover()
+    row = engine.store.proposal(made["proposal"])
+    assert row["state"] == "approved" and row["who"] == "page" and row["decided"] == NOW + 7
+    assert engine.store.agent_tool("mine")["proposal_id"] == made["proposal"]
+    assert engine.tools["updates"].off == "replaced by mine" and engine.tools["mine"].error is None
+    case = engine.store.case(made["case"])
+    assert case["closed"] is not None and case["close_reason"] == "approved"
+    assert sorted(p.name for p in engine.config.agent_tools_dir.iterdir()) == ["mine"]
+    assert [p.name for p in engine.config.proposals_dir.iterdir() if p.name.startswith(".")] == []
+    with pytest.raises(PermissionError):    # a later Reject can't undo it
+        engine.proposals.reject(made["proposal"], "", "page", NOW + 9)
+
+
+def test_a_copy_that_cant_be_frozen_leaves_no_open_proposal(engine, monkeypatch):
+    real = os.rename
+
+    def refuse(src, dst, *a, **k):
+        if os.path.basename(str(src)).startswith(".new-"):
+            raise PermissionError("read-only")
+        return real(src, dst, *a, **k)
+    monkeypatch.setattr(os, "rename", refuse)
+    with pytest.raises(ProposalRefused):
+        propose(engine)
+    assert [p["state"] for p in engine.store.proposals()] == ["replaced"] and engine.store.cases(limit=10) == []
+
+
+def test_recover_gives_back_the_old_version_and_leaves_the_proposal_open_when_the_crash_was_between_the_renames(engine):
+    approved(engine)
+    made = propose(engine, files={**FILES, "extra": "x\n"})
+    root = engine.config.agent_tools_dir
+    (engine.config.proposals_dir / (".approving-%d" % made["proposal"])).write_text('{"who": "page", "at": 1}')
+    os.rename(root / "mine", root / ".old-mine")
+    engine.proposals.recover()
+    assert sorted(p.name for p in root.iterdir()) == ["mine"] and not (root / "mine" / "extra").exists()
+    assert engine.store.proposal(made["proposal"])["state"] == "open"
+    assert engine.store.case(made["case"])["closed"] is None
+    assert not [p for p in engine.config.proposals_dir.iterdir() if p.name.startswith(".approving-")]
+
+
+def test_an_open_proposal_with_the_installed_content_is_not_approved_by_a_restart(engine):
+    approved(engine)
+    again = propose(engine)    # the very same files, proposed again: nobody tapped
+    engine.proposals.recover()
+    assert engine.store.proposal(again["proposal"])["state"] == "open"
+    assert engine.store.case(again["case"])["closed"] is None
+
+
+def test_a_half_written_marker_is_dropped(engine):
+    made = propose(engine)
+    marker = engine.config.proposals_dir / (".approving-%d" % made["proposal"])
+    marker.write_text('{"who": ')
+    engine.proposals.recover()
+    assert not marker.exists() and engine.store.proposal(made["proposal"])["state"] == "open"
+
+
+def test_a_refused_approve_leaves_no_marker(engine):
+    made = propose(engine)
+    (frozen(engine, made) / "run").write_text("#!/bin/sh\nchanged\n")
+    with pytest.raises(ProposalRefused):
+        engine.proposals.approve(made["proposal"], "page", NOW)
+    assert not [p for p in engine.config.proposals_dir.iterdir() if p.name.startswith(".approving-")]
 
 
 def test_recover_drops_what_a_crash_left_beside_a_live_tool(engine):

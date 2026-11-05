@@ -120,30 +120,45 @@ old dict and says why in the answer; the change is live from the next start. Rea
 **Proposals (`hkcore/proposals.py`).** `hk tool propose <folder>` reads the folder and refuses, by path, a symlink at any
 depth, anything but a plain file, and what isn't UTF-8. It POSTs a file map to `/api/tools/propose`, the one route with a
 512 KiB body limit. The server checks the name (`[a-z0-9][a-z0-9-]{0,40}`, and never a repo tool's), at most 32 files and
-256 KB, text with no NUL or U+FFFD, relative readable paths with no `..`, dot names, backslashes or empty parts, that
+256 KB, text with no NUL or U+FFFD and no character that can hide text from a review (any control but tab and newline, so
+a carriage return or an escape; a bidi mark or any other invisible format character; a line or paragraph separator; a
+lone surrogate; a noncharacter), refused naming the file and line, relative paths of printable ASCII (no space) with no `..`,
+dot names, backslashes or empty parts, that
 `replaces` names installed repo tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a
 400 with the reason and leaves nothing behind. A good one is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest
 0644), its digest goes in the `proposals` row, and a `tool` case opens and pushes. An open proposal of the same name goes
-to `replaced` and its case closes.
+to `replaced` and its case closes. The name `hosts` is refused: it is the core's own findings key for a whole host, so a tool's
+findings under it could never be closed. `hk tool propose` also sends which files were executable where they were; the
+answer, and the review, note each file other than `run` that was, or starts with `#!`, because only `run` is installed
+executable and a helper called directly from it exits 126 after the approval.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain words
 at the top, the facts from the parsed tool, every file, the diff against the frozen copy of the last approved proposal (never
 the installed folder, so a hand edit can't hide in it), for a swap the diff against the replaced tool's overlaid files, and
-what follows. `hk case <id>` prints it.
+what follows. A file that changed with no hunk (an added empty file, a dropped final newline, line endings only) has a
+line saying what changed. A file with over 1500 lines on either side is not diffed (difflib is quadratic): its line says so
+and `undiffed` lists it, so `hk case <case>` prints it whole. A swap of a tool that is already off says that removing the new
+tool turns it on all the same, and one of `housekeepd` says that broken and tampered tools then stop raising findings.
+`hk case <case>` prints it.
 
 **Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must match (409).
 A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked again; the old folder is
 renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one `set_tool_off(x, "replaced by <name>")`
 per replaced tool, the case's close and `reload_tools()` follow, and the tool is due at once. A failed reload says so in the
 answer, and the tool is live from the next start. A repo tool that took the name since is a 409.
-`Proposals.recover()` at start renames back a `.old-<name>` that has no `<name>`, reloads if it did, and drops every other
-`.new-*` and `.old-*`, so a crash leaves the old version in place and the proposal open. `thin()`, hourly, removes frozen
+Before the first rename a marker `.approving-<id>` (who, when) goes in the proposals folder, and it goes after the case's close.
+`Proposals.recover()` at start finishes an Approve whose marker it finds and whose installed folder is the proposal's
+(the row, the swap, the state and the close; each step repeats safely, so a crash at any point ends the same), renames back a
+`.old-<name>` that has no `<name>` (a crash before the install: the old version is in place and the proposal open), and drops
+every other `.new-*` and `.old-*`; it reloads if it changed anything. An open proposal that merely has the installed
+content, with no marker, is never approved by a restart. `thin()`, hourly, removes frozen
 copies of proposals decided over 30 days ago, except each tool's current approved one.
 
 **Reject** closes the case with the reason. Dismiss on a `tool` case means Reject; `taps` leaves it out, since a tool case is
 decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a strict turn through
 `AgentRunner.tell`, once the engine's and the CaseBook's locks are let go, so a full stdin pipe or a slow spawn can't stall
-`tick` or `status`. A decision stands whatever becomes of that turn.
+`tick` or `status`. A parent case the user closed gets no turn (closing means done; the verdict shows on the tool's own
+case); an open one does. A decision stands whatever becomes of that turn.
 
 **Remove** is decided by the `agent_tools` row, never by the live tool, so a tool folded into the repo can still be removed:
 its folder and row go and the repo tool stays. `clear_replaced_by` turns on what it replaced, and they are due at once. A

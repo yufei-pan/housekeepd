@@ -32,6 +32,7 @@ from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
 from hkcore.proposals import Proposals
 from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
+from hkcore.toolspec import HOSTS_TOOL
 
 GREY_WARN_S = 600
 DEBOUNCE_RUNS = 2
@@ -39,7 +40,6 @@ UNREACHABLE_AFTER_S = 180
 EVENT_KEEP_S = 86400
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
-HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting

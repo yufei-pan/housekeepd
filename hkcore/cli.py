@@ -1051,6 +1051,7 @@ def _proposal_lines(p):
         return []
     out = ["\nProposal %s (%s):\n" % (p.get("id"), term.safe(str(p.get("state"))))]
     out += [_indented(str(x)) for x in p.get("words") or []]
+    out += [_indented("Note: " + str(x)) for x in p.get("notes") or []]
     out += [_indented("%s: %s" % (k, json.dumps(v))) for k, v in (p.get("facts") or {}).items()]
     if p.get("follows"):
         out.append("\nWhat follows:\n")
@@ -1059,7 +1060,8 @@ def _proposal_lines(p):
         out += ["\n" + term.safe("Against the repo tool %s:" % r.get("name")) + "\n", _indented(r.get("diff") or "")]
     if p.get("diff"):
         out += ["\nAgainst the approved version:\n", _indented(p["diff"])]
-    for f in p.get("files") or [] if p.get("new") else []:
+    shown = set(p.get("undiffed") or [])    # too large to diff: shown whole
+    for f in [f for f in p.get("files") or [] if p.get("new") or f.get("path") in shown]:
         out += ["\n" + term.safe("%s (%s):" % (f.get("path"), f.get("mode"))) + "\n", _indented(f.get("text") or "")]
     if p.get("state") == "open":
         out.append("\n" + term.safe("Decide: hk tool approve %s | hk tool reject %s [reason]" % (p.get("id"), p.get("id")))
@@ -1441,11 +1443,11 @@ def _tool_words(argv):
 
 
 def _folder_files(folder):
-    """{path: text} of a proposal's folder. A symlink at any depth, anything but a plain file, and what isn't UTF-8 are
+    """({path: text}, [the paths that are executable]) of a proposal's folder. A symlink at any depth, anything but a plain file, and what isn't UTF-8 are
     refused by path (a file map can't show them), and so is a folder past the size the server would take, before it is
     all read."""
     root = os.path.abspath(folder)
-    files, total = {}, 0
+    files, executable, total = {}, [], 0
 
     def refuse(path, why):
         raise Fail(2, "%s %s" % (path, why))
@@ -1472,11 +1474,13 @@ def _folder_files(folder):
                 try:
                     with open(path, encoding="utf-8", newline="") as f:
                         files[rel] = f.read()
+                    if st.st_mode & 0o111:
+                        executable.append(rel)
                 except UnicodeDecodeError:
                     refuse(rel, "isn't UTF-8 text: binary can't be reviewed")
     except OSError as e:
         raise Fail(2, "can't read %s: %s" % (folder, e))
-    return files
+    return files, executable
 
 
 def _tool_propose(client, found, positional):
@@ -1486,13 +1490,16 @@ def _tool_propose(client, found, positional):
         raise UsageError("unexpected argument: %s" % positional[2], TOOL_USAGE)
     folder = positional[1]
     replaces = [word.strip() for value in found.get("--replaces", ()) for word in value.split(",") if word.strip()]
-    body = {"name": os.path.basename(os.path.abspath(folder)), "files": _folder_files(folder), "replaces": replaces}
+    files, executable = _folder_files(folder)
+    body = {"name": os.path.basename(os.path.abspath(folder)), "files": files, "replaces": replaces,
+            "executable": executable}
     if os.environ.get("HK_CASE", "").strip():
         body["case"] = os.environ["HK_CASE"].strip()
     answer = client.post_json("/api/tools/propose", body)
     say(json.dumps(answer) + "\n" if "--json" in found else
         "proposal %s waits for the user (case %s). Nothing runs until they approve it.\n"
-        % (answer.get("proposal"), answer.get("case")))
+        % (answer.get("proposal"), answer.get("case"))
+        + "".join(term.safe("Note: %s" % x) + "\n" for x in answer.get("notes") or ()))
     return 0
 
 

@@ -2028,6 +2028,30 @@ def test_tool_propose_sends_hk_case_and_replaces(cli_agent, tmp_path):
     assert code == 2 and "more" in err
 
 
+def test_tool_propose_sends_the_executable_files_and_prints_the_notes(cli_agent, tmp_path):
+    folder = _folder(tmp_path)
+    (folder / "helper.sh").write_text("echo x\n")
+    (folder / "helper.sh").chmod(0o755)
+    (folder / "plain.txt").write_text("x\n")
+    code, out, _ = run_hk(["tool", "propose", str(folder)], cli_agent)
+    assert code == 0 and "Note: helper.sh was sent executable, but only `run` is installed executable" in out
+    assert "plain.txt" not in out and "Note: run" not in out    # `run` is meant to be
+    case_out = run_hk(["case", "1"], cli_agent)[1]
+    assert "Note: helper.sh was sent executable" in case_out
+
+
+def test_hk_case_shows_a_file_too_large_to_diff_whole(cli_agent, tmp_path):
+    folder = _folder(tmp_path)
+    (folder / "big").write_text("".join("row %d\n" % i for i in range(2000)))
+    run_hk(["tool", "propose", str(folder)], cli_agent)
+    run_hk(["tool", "approve", "1"], cli_agent)
+    (folder / "big").write_text("".join("ROW %d\n" % i for i in range(2000)))
+    run_hk(["tool", "propose", str(folder)], cli_agent)
+    shown = run_hk(["case", "2"], cli_agent)[1]
+    assert "big: too large to diff (2000 lines before, 2000 now)" in shown
+    assert "big (0644):" in shown and "ROW 1999" in shown and "row 1999" not in shown
+
+
 def test_tool_approve_reject_rm(cli_agent, tmp_path):
     _install(cli_agent, "app")
     folder = _folder(tmp_path)

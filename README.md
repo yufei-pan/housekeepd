@@ -283,8 +283,9 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
     hk tool enable <name>    turn it back on, due at once (also: on)
     hk tool propose <folder> [--replaces TOOL]...   send a tool for review (what Claude Code runs; nothing runs until
                              you approve). Its name must be new; --replaces turns that repo tool off when approved
-    hk tool approve <id>     install exactly what was reviewed (hk case <id> shows the review)
-    hk tool reject <id> [reason...]   say no; Claude Code is told not to propose it again unless asked
+    hk tool approve <proposal>   install exactly what was reviewed (<proposal> is the proposal's number, not the
+                             case's: `hk case <case>` shows the review and says which)
+    hk tool reject <proposal> [reason...]   say no; Claude Code is told not to propose it again unless asked
     hk tool rm <name>        delete an approved tool (also: remove, delete); what it replaced turns back on
     hk run <tool> [k=v ...]  run a tool now and stream its output
     hk history <metric>      a metric's history as a sparkline

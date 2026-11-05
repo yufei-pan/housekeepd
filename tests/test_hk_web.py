@@ -221,11 +221,19 @@ def test_propose_takes_512_kb_and_others_keep_64(real_srv):
     assert (code, answer) == (413, {"error": "request body over 512 KiB"})
 
 
+def test_propose_takes_the_executable_paths_and_ignores_a_bad_list(real_srv):
+    files = {**PROPOSED, "helper": "echo x\n"}
+    code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "mine", "files": files, "executable": ["helper"]})
+    assert code == 201 and len(answer["notes"]) == 1 and answer["notes"][0].startswith("helper was sent executable")
+    code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "mine", "files": files, "executable": "helper"})
+    assert code == 201 and answer["notes"] == []
+
+
 def test_proposal_routes_answer_as_the_brief_says(real_srv):
     install_tool(real_srv, "app")
     code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "mine", "files": PROPOSED, "replaces": "app, app",
                                                          "case": None})
-    assert code == 201 and set(answer) == {"proposal", "case"}
+    assert code == 201 and set(answer) == {"proposal", "case", "notes"}
     first = answer["proposal"]
     assert real_srv.store.case(answer["case"])["kind"] == "tool"
     code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "Bad name", "files": PROPOSED})

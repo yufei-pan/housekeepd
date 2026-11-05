@@ -10,10 +10,11 @@ import re
 import shutil
 import sys
 import tempfile
+import unicodedata
 
 from hkcore import agentrules, toolspec
 from hkcore.blocks import one_line
-from hkcore.toolspec import PROPOSAL_BYTES_MAX, PROPOSAL_FILES_MAX
+from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
 
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
 REPO_NAME = "that's a repo tool: propose a new name with --replaces"
@@ -22,6 +23,9 @@ PROPOSAL_GONE = "this proposal was already decided or replaced"
 EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd be approving: propose it again"
 KEEP_S = 30 * 86400    # how long a decided proposal's frozen copy stays
 REASON_MAX = 1000
+PROPOSAL_FILES_MAX = 32
+DIFF_LINES_MAX = 1500    # a file with more lines on either side isn't diffed (difflib is quadratic): it is shown whole
+APPROVING = ".approving-"    # in the proposals folder while an Approve is between its first write and its last
 _IDENT = re.compile(r"tool:(\d+)")
 
 
@@ -30,8 +34,6 @@ class ProposalRefused(RuntimeError):
 
 
 def _check_path(path):
-    if not isinstance(path, str) or not path:
-        raise ValueError("a file's path must be text")
     if "\\" in path:
         raise ValueError("%r: a path can't hold a backslash" % path)
     if path.startswith("/"):
@@ -43,8 +45,28 @@ def _check_path(path):
         raise ValueError("%r: a path can't hold .." % path)
     if any(part.startswith(".") for part in parts):
         raise ValueError("%r: no dot names" % path)
-    if not path.isprintable() or "�" in path or any(len(part.encode()) > 255 for part in parts):
-        raise ValueError("%r: a path that can't be read can't be reviewed" % path)
+    if not all("!" <= c <= "~" for c in path) or any(len(part) > 255 for part in parts):
+        raise ValueError("%r: a path is printable ASCII (no space), so it reads as it is" % path)
+
+
+def _hides(ch):
+    """A character that can hide text from the eye in a review: a control (CR, ESC, a lone C1), an invisible format
+    character (a bidi mark, a zero-width one, a BOM), a line or paragraph separator, a lone surrogate, a noncharacter.
+    Tab and newline are the only ones a review draws as they are."""
+    if ch in "\t\n":
+        return False
+    return (unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or "\ufdd0" <= ch <= "\ufdef"
+            or ord(ch) & 0xFFFE == 0xFFFE)
+
+
+def _check_text(path, text):
+    """A file that holds a hiding character is refused, with the file and the line: `# note\rprint(...)` runs the hidden
+    line, and a page draws the carriage return as one line."""
+    for i, ch in enumerate(text):
+        if _hides(ch):
+            raise ValueError("%s line %d: U+%04X (%s) can hide text from the review, so it can't be proposed: take it "
+                             "out (line endings are plain newlines)" % (path, text.count("\n", 0, i) + 1, ord(ch),
+                                                                       unicodedata.name(ch, "no name")))
 
 
 def _check_files(files):
@@ -57,12 +79,10 @@ def _check_files(files):
         _check_path(path)
         if not isinstance(text, str):
             raise ValueError("%s: expected its text" % path)
-        try:
-            total += len(text.encode())
-        except UnicodeEncodeError:
-            raise ValueError("%s isn't UTF-8 text: binary can't be reviewed" % path)
         if "\0" in text or "�" in text:
             raise ValueError("%s isn't UTF-8 text: binary can't be reviewed" % path)
+        _check_text(path, text)    # before the encode: a lone surrogate is refused here
+        total += len(text.encode())
     if total > PROPOSAL_BYTES_MAX:
         raise ValueError("at most 256 KB of files (this has %d bytes)" % total)
     for path in files:
@@ -108,13 +128,44 @@ def _texts(folder):
     return dict(sorted(out.items()))
 
 
+def _no_hunk(path, before, after):
+    """What changed in a file whose lines are the same on both sides (a unified diff has no hunk for it)."""
+    if before is None:
+        return "b/%s: a new empty file" % path
+    if after is None:
+        return "a/%s: removed (it was empty)" % path
+    if before.endswith("\n") != after.endswith("\n"):
+        return "b/%s: the final newline %s" % (path, "was removed" if before.endswith("\n") else "was added")
+    return "b/%s: only the line endings changed" % path
+
+
 def _diff(old, new):
-    """A unified diff, file by file; `old` and `new` are {path: text}."""
-    lines = []
+    """(a unified diff, file by file; the paths of `new` it was too large to diff). `old` and `new` are {path: text}.
+    A file that changed always says so: a change with no hunk gets a line, and a file past DIFF_LINES_MAX gets one that
+    says it is shown whole."""
+    lines, whole = [], []
     for path in sorted({*old, *new}):
-        lines += difflib.unified_diff(old.get(path, "").splitlines(), new.get(path, "").splitlines(),
-                                      "a/" + path, "b/" + path, lineterm="")
-    return "\n".join(lines)
+        before, after = old.get(path), new.get(path)
+        if before == after:
+            continue
+        a, b = (before or "").splitlines(), (after or "").splitlines()
+        if max(len(a), len(b)) > DIFF_LINES_MAX:
+            lines.append("%s: too large to diff (%d lines before, %d now)" % (path, len(a), len(b)))
+            if after is not None:
+                whole.append(path)
+            continue
+        lines += list(difflib.unified_diff(a, b, "a/" + path, "b/" + path, lineterm="")) or [_no_hunk(path, before, after)]
+    return "\n".join(lines), whole
+
+
+def _exec_notes(files, executable):
+    """What the tool's author should know before the approval: only `run` is installed executable, so a helper called
+    directly fails with exit 126 once approved. A file looks executable when it was sent so or starts with `#!`."""
+    sent = set(executable)
+    return ["%s %s, but only `run` is installed executable: calling it directly from `run` exits 126 after the approval. "
+            "Call it through its interpreter (python3 %s)" % (path, "was sent executable" if path in sent else "starts with #!",
+                                                                path)
+            for path, text in sorted(files.items()) if path != "run" and (path in sent or text.startswith("#!"))]
 
 
 def _schedule(every):
@@ -140,12 +191,16 @@ class Proposals:
 
     # -- proposing ---------------------------------------------------------------------------------------------
 
-    def propose(self, name, files, replaces, parent, who, now) -> dict:
-        """Freezes the tool and opens its case: {"proposal", "case"}. ValueError with the reason for a bad proposal, which
-        leaves nothing behind. ProposalRefused when it can't be written. An open proposal of the same name is replaced."""
+    def propose(self, name, files, replaces, parent, who, now, executable=()) -> dict:
+        """Freezes the tool and opens its case: {"proposal", "case", "notes"}. `executable` is the paths that were
+        executable where they were sent from. ValueError with the reason for a bad proposal, which leaves nothing behind.
+        ProposalRefused when it can't be written. An open proposal of the same name is replaced."""
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError("a tool's name is lower-case letters, digits and dashes, at most 41: %r" % (name,))
+        if name == HOSTS_TOOL:
+            raise ValueError("%s is housekeepd's own name for what it finds about a whole host: propose another name" % name)
         _check_files(files)
+        notes = _exec_notes(files, [p for p in executable if isinstance(p, str)])
         engine = self.engine
         with engine._lock:
             live = engine.tools.get(name)
@@ -154,7 +209,7 @@ class Proposals:
             replaced = self._replaced(replaces)
             if parent is not None and self.store.case(parent) is None:
                 parent = None    # nobody to tell
-            tmp = None
+            tmp = proposal_id = None
             try:
                 root = Path(self.config.proposals_dir)
                 root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -165,10 +220,13 @@ class Proposals:
                     raise ValueError(tool.error)
                 digest = toolspec.folder_digest(tmp)
                 proposal_id = self.store.add_proposal(name=name, digest=digest, state="open", parent_case=parent,
-                                                      replaces=json.dumps(replaced), created=now, who=who, reason="")
+                                                      replaces=json.dumps(replaced), created=now, who=who, reason="",
+                                                      notes=json.dumps(notes))
                 _remove(self._frozen(proposal_id))    # a restored database can reuse an id
                 os.rename(tmp, self._frozen(proposal_id))
             except OSError as e:
+                if proposal_id is not None:    # its row was written before the copy: nothing can come of it
+                    self.store.update_proposal(proposal_id, state="replaced", decided=now)
                 raise ProposalRefused("can't freeze %s: %s" % (name, one_line(e)))
             finally:
                 if tmp is not None:
@@ -180,7 +238,7 @@ class Proposals:
             title = "Claude %s a tool: %s" % ("changed" if self.store.agent_tool(name) else "wrote", name)
             case_id = engine.cases.open_tool_case(title, "tool:%d" % proposal_id, now)
             self.store.update_proposal(proposal_id, case_id=case_id)
-        return {"proposal": proposal_id, "case": case_id}
+        return {"proposal": proposal_id, "case": case_id, "notes": notes}
 
     def _replaced(self, replaces):
         """The installed repo tools `replaces` names, each once."""
@@ -224,6 +282,11 @@ class Proposals:
         base = self._base(row, current)
         new = base is None and (current is None or current["proposal_id"] == row["id"])
         words = ["Turns off the repo tool %s and runs this instead" % x for x in replaces]
+        for x in replaces:
+            state = self.store.tool_state(x)
+            if state is not None:    # off already, by hand or by another swap: removing this tool turns it on all the same
+                words.append("The repo tool %s is already off (%s): removing this tool later turns it on, whatever "
+                             "turned it off" % (x, one_line(state["why"] or "no reason")[:200]))
         words += ["The repo tool %s stays off: this replaced it" % s["name"] for s in self.store.tool_states()
                   if s["replaced_by"] == name and s["name"] not in replaces]
         words.append("A new tool" if new else "A new version of this tool")
@@ -232,10 +295,12 @@ class Proposals:
             words.append("Its frozen copy is gone: the files can't be shown")
         texts = {path: text for path, (_, text) in here.items()}
         old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
+        diff, undiffed = ("", []) if new else _diff(old, texts)
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
+                "notes": json.loads(row["notes"] or "[]"),
                 "facts": self._facts(name, folder) if here else {},
                 "files": [{"path": path, "mode": "%04o" % mode, "text": text} for path, (mode, text) in here.items()],
-                "diff": "" if new else _diff(old, texts),
+                "diff": diff, "undiffed": undiffed,
                 "replaces": [{"name": x, "diff": self._replaced_diff(x, texts)} for x in replaces],
                 "follows": self._follows(name, replaces), "reason": row["reason"] or ""}
 
@@ -254,13 +319,16 @@ class Proposals:
             old = {path: Path(p).read_bytes().decode(errors="replace") for path, p in files.items()}
         except OSError as e:
             return "(%s can't be read: %s)" % (name, e)
-        return _diff(old, texts)
+        return _diff(old, texts)[0]
 
     def _follows(self, name, replaces):
         """What a swap sets off, as facts: each comes from how findings, baselines and the safe list already work."""
         out = []
         for x in replaces:
             out.append("%s's findings close and %s's are new: findings are kept per tool" % (x, name))
+            if x == "housekeepd":
+                out.append("housekeepd's own card is what raises a finding and a push for a broken or tampered tool: "
+                           "with it off, one stops raising either unless %s does the same (hk list still shows it)" % name)
             items = sum(1 for item in self.store.items() if item["tool"] == x)
             if items:
                 out.append("%s takes a fresh baseline: %s's %d stored items don't carry over, and what %s saw as new in "
@@ -291,22 +359,39 @@ class Proposals:
             live = engine.tools.get(name)
             if live is not None and live.layer == "repo":
                 raise ProposalRefused("a repo tool has the name %s now: propose a new name with --replaces" % name)
-            self._install(row)
-            self.store.set_agent_tool(name, row["digest"], who, now, row["case_id"], row["id"])
-            off = []
-            for x in json.loads(row["replaces"] or "[]"):
-                try:
-                    engine.set_tool_off(x, "replaced by %s" % name, who, now, replaced_by=name)
-                    off.append(x)
-                except LookupError:    # it has left since: nothing to turn off
-                    pass
-            self.store.update_proposal(row["id"], state="approved", decided=now, who=who)
-            engine.cases.close_tool_case(row["case_id"], "approved", now)
+            marker = Path(self.config.proposals_dir) / (APPROVING + str(row["id"]))
+            try:    # what says a crash from here on was an Approve: `recover` finishes it
+                marker.write_text(json.dumps({"who": who, "at": now}))
+                self._install(row)
+            except ProposalRefused:
+                _remove(marker)
+                raise
+            except OSError as e:
+                _remove(marker)
+                raise ProposalRefused("can't approve %s: %s" % (name, one_line(e)))
+            off = self._finish(row, who, now)
+            _remove(marker)
             loaded = engine.reload_tools()
             engine.due_now(name)    # a new version doesn't wait for the old one's time
         note = loaded["note"] if loaded["ok"] else "%s; %s is live from the next start" % (loaded["note"], name)
         self._tell(row, True, "", now)
         return {"tool": name, "loaded": loaded["ok"], "note": note, "off": off}
+
+    def _finish(self, row, who, now):
+        """What an approval records once the folder is in place, each step safe to repeat (`recover` repeats them):
+        the row, what it replaces turned off, the state and the case's close. The names turned off."""
+        engine = self.engine
+        self.store.set_agent_tool(row["name"], row["digest"], who, now, row["case_id"], row["id"])
+        off = []
+        for x in json.loads(row["replaces"] or "[]"):
+            try:
+                engine.set_tool_off(x, "replaced by %s" % row["name"], who, now, replaced_by=row["name"])
+                off.append(x)
+            except LookupError:    # it has left since: nothing to turn off
+                pass
+        self.store.update_proposal(row["id"], state="approved", decided=now, who=who)
+        engine.cases.close_tool_case(row["case_id"], "approved", now)
+        return off
 
     def _install(self, row):
         """Temp folder, its digest checked again, rename aside, rename in, remove the old. A crash leaves the old version
@@ -362,8 +447,10 @@ class Proposals:
         return True
 
     def _tell(self, row, approved, reason, now):
-        """The parent conversation hears the verdict in a strict turn. The decision stands whatever becomes of that."""
-        if row["parent_case"] is None:
+        """The parent conversation hears the verdict in a strict turn, if its case is still open: closing a case means it
+        is done, so none is started for one the user closed. The decision stands whatever becomes of that."""
+        parent = None if row["parent_case"] is None else self.store.case(row["parent_case"])
+        if parent is None or parent["closed"] is not None:
             return
         text = agentrules.tool_verdict_message(row["name"], approved, reason)
         try:
@@ -407,10 +494,12 @@ class Proposals:
     # -- start and thinning -----------------------------------------------------------------------------------------
 
     def recover(self):
-        """At start: a `.old-<name>` with no `<name>` is a crash between the two renames, so it goes back and the tools
-        load again; every other `.new-*` and `.old-*` goes. Logged, never fatal: the tool then just shows as broken."""
+        """At start, after a crash. An Approve that was past its renames (its marker is in the proposals folder and the
+        installed folder is the proposal's) is finished: the rest of it is recorded. A `.old-<name>` with no `<name>` is
+        a crash between the two renames, so it goes back and the proposal stays open; every other `.new-*` and `.old-*`
+        goes. The tools load again if anything changed. Logged, never fatal: the tool then just shows as broken."""
         root, frozen = Path(self.config.agent_tools_dir), Path(self.config.proposals_dir)
-        back = False
+        back = self._finish_crashed(frozen)
         try:
             names = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
             for name in names:
@@ -425,6 +514,22 @@ class Proposals:
             sys.stderr.write("housekeepd: recovering the agent tools: %s\n" % e)
         if back:
             self.engine.reload_tools()
+
+    def _finish_crashed(self, frozen):
+        """Finishes each Approve a crash cut off after its folder was in place; True if there was one."""
+        done = False
+        for marker in sorted(frozen.glob(APPROVING + "*") if frozen.is_dir() else ()):
+            try:
+                said = json.loads(marker.read_text())
+                row = self.store.proposal(int(marker.name[len(APPROVING):]))
+                if row is not None and row["state"] in ("open", "approved") and isinstance(said, dict) and \
+                        toolspec.digest_matches(Path(self.config.agent_tools_dir) / row["name"], row["digest"]):
+                    self._finish(row, said.get("who") or "recovered", said.get("at") or self.engine.clock())
+                    done = True
+            except (OSError, ValueError, TypeError) as e:    # a marker half written means the crash came before the install
+                sys.stderr.write("housekeepd: recovering an approval (%s): %s\n" % (marker.name, e))
+            _remove(marker)
+        return done
 
     def thin(self, now):
         """Removes the frozen copies of proposals decided over KEEP_S ago, except each tool's current approved one."""

@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGE
 CREATE INDEX IF NOT EXISTS agent_prompts_by_case ON agent_prompts (case_id);
 CREATE TABLE IF NOT EXISTS agent_tools (name TEXT PRIMARY KEY, digest TEXT, who TEXT, at REAL, case_id INTEGER, proposal_id INTEGER);
 CREATE TABLE IF NOT EXISTS tool_states (name TEXT PRIMARY KEY, off INTEGER, why TEXT, replaced_by TEXT, who TEXT, at REAL);
-CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY, name TEXT, digest TEXT, state TEXT, case_id INTEGER, parent_case INTEGER, replaces TEXT, created REAL, decided REAL, who TEXT, reason TEXT);
+CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY, name TEXT, digest TEXT, state TEXT, case_id INTEGER, parent_case INTEGER, replaces TEXT, created REAL, decided REAL, who TEXT, reason TEXT, notes TEXT);
 """
 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
@@ -61,6 +61,7 @@ ADDED_COLUMNS = {
               ("agent_state", "TEXT DEFAULT ''"), ("agent_continued", "INTEGER DEFAULT 0"), ("agent_held", "TEXT"),
               ("agent_why", "TEXT DEFAULT ''"), ("agent_last", "TEXT DEFAULT ''"), ("agent_resume_at", "REAL"),
               ("agent_push_result", "INTEGER DEFAULT 0")),
+    "proposals": (("notes", "TEXT"),),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"),),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
@@ -101,7 +102,7 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
 PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
                            "opened", "state", "answer", "who", "answered", "push_id"))
 PROPOSAL_FIELDS = frozenset(("name", "digest", "state", "case_id", "parent_case", "replaces", "created", "decided", "who",
-                             "reason"))
+                             "reason", "notes"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
                           "proposed_case", "proposed_run", "proposed_at", "approved_at", "approved_via",
                           "approved_device", "state", "paused_at", "pause_reason", "resumed_at", "resumed_via",

@@ -47,6 +47,7 @@ from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone
 from hkcore.cases import TEXT_MAX, TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
+from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
 from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, parse_duration
 
@@ -661,7 +662,8 @@ class _Handler(BaseHTTPRequestHandler):
         return True
 
     def _propose(self, who):
-        """{"name", "files": {path: text}, "replaces"?: [names] or "a,b", "case"?: the parent, a number or "#12"}."""
+        """{"name", "files": {path: text}, "replaces"?: [names] or "a,b", "case"?: the parent, a number or "#12",
+        "executable"?: [paths]}."""
         req = self._object(PROPOSE_BODY_MAX)
         self._run_code(who, req)
         replaces = req.get("replaces") or []
@@ -675,9 +677,11 @@ class _Handler(BaseHTTPRequestHandler):
             if m is None:
                 raise _Reply(400, "case: expected a case id")
             parent = int(m.group(1))
+        executable = req.get("executable")    # the paths that were executable where they were sent from
         srv = self.server
-        made = self._proposal_call(lambda: srv.engine.proposals.propose(req.get("name"), req.get("files"), replaces, parent,
-                                                                        who, srv.clock()))
+        made = self._proposal_call(lambda: srv.engine.proposals.propose(
+            req.get("name"), req.get("files"), replaces, parent, who, srv.clock(),
+            executable if isinstance(executable, list) else []))
         self._json(201, made)
         return True
 
@@ -709,7 +713,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(404, str(e))
         except ValueError as e:
             raise _Reply(400, str(e))
-        except RuntimeError as e:    # ProposalRefused: the copy changed, or the folder can't be written
+        except ProposalRefused as e:    # the copy changed, or the folder can't be written
             raise _Reply(409, str(e))
 
     @staticmethod

@@ -24,6 +24,7 @@ DEFAULT_EVERY = 60.0
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a `changes` tool run without `confirm`; `hk read` knows these words
+HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (its findings share the key)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
 
 _UNITS = {}
@@ -382,8 +383,7 @@ def _digest_entries(folder, rel, out):
                 _digest_entries(e.path, name + b"/", out)
 
 
-# What a proposal may hold. `hk tool propose` reads no further than this, and the server refuses past it.
-PROPOSAL_FILES_MAX = 32
+# What a proposal may hold in bytes: `hk tool propose` reads no further than this, and the server refuses past it.
 PROPOSAL_BYTES_MAX = 256 * 1024
 
 
