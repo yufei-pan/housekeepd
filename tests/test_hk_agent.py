@@ -1903,6 +1903,15 @@ def one_slot(tmp_path, fake, clock):
     r.store.close()
 
 
+def pick(runner, cid, now):
+    """What a look was before a person's look took no slot: a start nobody asked for at that moment, which takes a slot or
+    queues (a pick-up never queues, a verdict or a carry-on does), so the slot machinery still has its tests."""
+    with runner._lock:
+        proc = runner._admit(runner._case(cid), "", False, now)
+    if proc is not None:
+        runner._launch(proc, now)
+
+
 def test_stop_interrupts_closes_and_voids(runner, fake, clock):
     play(fake, [{"ask": BASH}])
     cid = runner.ask(None, "go", clock.t)
@@ -2005,7 +2014,7 @@ def test_a_second_stop_doesnt_put_the_escalation_off_or_repeat_the_line(runner, 
 def test_stop_on_queued_drops_with_a_line(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD)
-    runner.look(note(runner, clock), clock.t)
+    pick(runner, note(runner, clock), clock.t)
     cid = note(runner, clock)
     runner.tell(cid, "your tool was approved", clock.t)
     assert state(runner, cid) == "queued"
@@ -2174,10 +2183,10 @@ def test_no_words_over_the_limit_queue_oldest_first(one_slot, fake, clock, gate)
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD, GOOD)
     first, later, earlier = note(runner, clock), note(runner, clock), note(runner, clock)
-    runner.look(first, clock.t)
-    runner.look(earlier, clock.t)    # queued first, though its case is newer
+    pick(runner, first, clock.t)
+    pick(runner, earlier, clock.t)    # queued first, though its case is newer
     clock.t += 1
-    runner.look(later, clock.t)
+    pick(runner, later, clock.t)
     assert (state(runner, earlier), state(runner, later)) == ("queued", "queued")
     assert json.loads(row(runner, later)["agent_held"]) == {"text": "", "typed": False, "at": clock.t}
     runner.tick(clock.t)
@@ -2194,11 +2203,11 @@ def test_a_slot_just_freed_goes_to_the_queue_not_a_newcomer(one_slot, fake, cloc
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD, GOOD)
     first, waiting, newcomer = note(runner, clock), note(runner, clock), note(runner, clock)
-    runner.look(first, clock.t)
-    runner.look(waiting, clock.t)
+    pick(runner, first, clock.t)
+    pick(runner, waiting, clock.t)
     gate.write_text("")
     settle_only_the_close(runner, clock, first)
-    runner.look(newcomer, clock.t)
+    pick(runner, newcomer, clock.t)
     assert state(runner, newcomer) == "queued"
 
 
@@ -2220,8 +2229,8 @@ def test_a_tell_on_a_queued_case_adds_to_its_text(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
     first, cid = note(runner, clock), note(runner, clock)
-    runner.look(first, clock.t)
-    runner.look(cid, clock.t)    # no words
+    pick(runner, first, clock.t)
+    pick(runner, cid, clock.t)    # no words
     runner.tell(cid, "one", clock.t)
     runner.tell(cid, "two", clock.t + 1)
     assert json.loads(row(runner, cid)["agent_held"]) == {"text": "one\n\ntwo", "typed": False, "at": clock.t}
@@ -2240,7 +2249,7 @@ def test_a_held_tell_at_a_process_exit_goes_through_the_slots(one_slot, fake, cl
     in_closing(runner, clock, typed)
     runner.tell(typed, "a verdict", clock.t)
     busy = note(runner, clock)
-    runner.look(busy, clock.t)
+    pick(runner, busy, clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
     gate.write_text("")
     wait_until(lambda: state(runner, typed) == "queued")
@@ -2254,14 +2263,14 @@ def test_typed_words_never_queue_and_waiting_prompts_cant_starve_them(runner, fa
     play(fake, [{"ask": BASH}], [{"ask": BASH}], [{"ask": BASH}], [{"wait_file": "/nonexistent"}])
     waiting = [note(runner, clock) for _ in range(3)]
     for cid in waiting:
-        runner.look(cid, clock.t)
+        pick(runner, cid, clock.t)
     for cid in waiting:
         asked(runner, cid)
     typed = runner.ask(None, "are you there", clock.t)
     wait_until(lambda: len(fake.spawns()) == 4)
     assert state(runner, typed) == "running"
     late = note(runner, clock)
-    runner.look(late, clock.t)    # the typed one takes no slot, and the strict three fill them
+    pick(runner, late, clock.t)    # the typed one takes no slot, and the strict three fill them
     assert state(runner, late) == "queued"
 
 
@@ -2277,7 +2286,7 @@ def test_a_typed_turn_leaves_every_slot_free(one_slot, fake, clock):
 def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
-    runner.look(note(runner, clock), clock.t)
+    pick(runner, note(runner, clock), clock.t)
     wait_until(lambda: len(fake.spawns()) == 1)    # so each spawn gets its own script
     cid = note(runner, clock)
     runner.tell(cid, "the queued words", clock.t)
@@ -2296,10 +2305,10 @@ def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
 def test_typed_reply_on_a_queued_look_has_nothing_to_drop(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
-    runner.look(note(runner, clock), clock.t)
+    pick(runner, note(runner, clock), clock.t)
     wait_until(lambda: len(fake.spawns()) == 1)
     cid = note(runner, clock)
-    runner.look(cid, clock.t)
+    pick(runner, cid, clock.t)
     assert state(runner, cid) == "queued"
     runner.ask(cid, "now please", clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
@@ -2312,12 +2321,12 @@ def test_typed_reply_to_a_live_strict_process_stays_strict(one_slot, fake, clock
     runner = one_slot
     play(fake, [{"wait_message": True}, {"wait_file": str(gate)}] + GOOD)
     cid = note(runner, clock)
-    runner.look(cid, clock.t)
+    pick(runner, cid, clock.t)
     runner.ask(cid, "a reply", clock.t)
     wait_until(lambda: "a reply" in said(fake, 0))
     assert len(fake.spawns()) == 1 and fake.mode(0) == "default"
     other = note(runner, clock)
-    runner.look(other, clock.t)    # what started it decides: it still has the slot
+    pick(runner, other, clock.t)    # what started it decides: it still has the slot
     assert state(runner, other) == "queued"
 
 
@@ -2404,7 +2413,7 @@ def test_a_carry_on_goes_through_the_slots(one_slot, fake, clock, gate):
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "limited")
     busy = note(runner, clock)
-    runner.look(busy, clock.t)
+    pick(runner, busy, clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
     clock.t = reset
     runner.tick(clock.t)
@@ -3080,7 +3089,7 @@ def test_queued_keeps_its_own_text_after_restart(tmp_path, fake, clock, daemon):
     play(fake, WORKING, GOOD, GOOD)
     runner = daemon.boot(max_running=1)
     first = runner.cases.open_note("the first", now=clock.t, host="hub")
-    runner.look(first, clock.t)
+    pick(runner, first, clock.t)
     wait_until(lambda: "working" in texts(runner, first, "claude"))
     second = runner.cases.open_note("the second", now=clock.t, host="hub")
     runner.tell(second, "a verdict", clock.t)
@@ -4159,7 +4168,7 @@ def test_a_retry_that_cant_start_ends_the_episode(runner, fake, clock, monkeypat
     clock.t += 86400
     runner.look(cid, clock.t)    # a day later nobody has typed, and it is out of limit again: that is news
     settle(runner, clock, cid, "limited")
-    assert len(pushes(runner)) == 2    # the new episode's own push
+    assert len([p for p in pushes(runner) if p[1].endswith("out of limit")]) == 2    # the new episode's own push
 
 
 def test_retries_in_an_episode_add_no_lines_and_a_typed_reply_starts_a_new_one(runner, fake, clock):
@@ -4354,6 +4363,17 @@ def test_pickup_notes_are_the_open_unstarted_ones_waiting_for_claude_by_id(runne
     runner.store.update_case(closed, closed=clock.t)
     runner.store.update_case(started, agent_session="0f0f0f0f-0000-4000-8000-000000000001")
     assert [c["id"] for c in runner.store.pickup_notes()] == [first, second]
+    idle = stuck_note(runner, clock)    # nothing but a state: a failed or stopped try, which is not made again
+    runner.store.update_case(idle, agent_state="idle")
+    assert idle not in [c["id"] for c in runner.store.pickup_notes()]
+
+
+def test_urgent_and_security_notes_are_picked_up_first_then_oldest(runner, clock):
+    old = stuck_note(runner, clock)
+    urgent = stuck_note(runner, clock, urgent=True)
+    later = stuck_note(runner, clock)
+    security = stuck_note(runner, clock, security=True)
+    assert [c["id"] for c in runner.store.pickup_notes()] == [urgent, security, old, later]
 
 
 def test_note_triage_couldnt_settle_starts_a_strict_turn(runner, fake, clock):
@@ -4401,8 +4421,8 @@ def test_a_note_never_joins_the_queue_and_whats_queued_goes_first(one_slot, fake
     one, two = tmp_path / "one.go", tmp_path / "two.go"
     play(fake, [{"wait_file": str(one)}] + GOOD, [{"wait_file": str(two)}] + GOOD, GOOD)
     busy, queued = note(runner, clock), note(runner, clock)
-    runner.look(busy, clock.t)
-    runner.look(queued, clock.t)
+    pick(runner, busy, clock.t)
+    pick(runner, queued, clock.t)
     stuck = stuck_note(runner, clock)
     runner.tick(clock.t)
     assert state(runner, queued) == "queued" and state(runner, stuck) == ""
@@ -4512,7 +4532,8 @@ def test_a_failed_pick_up_isnt_retried_and_stays_under_needs_you(runner, fake, c
     more_ticks(runner, clock)
     assert len(fake.spawns()) == spawned and state(runner, cid) == "idle"
     assert len(texts(runner, cid, "agent")) == len(set(texts(runner, cid, "agent")))    # one try, one story
-    assert under_needs_you(runner, cid) and result_pushes(runner) == []
+    assert under_needs_you(runner, cid) and [p[1] for p in result_pushes(runner)] == ["hub: Claude Code is failing"]
+    assert label(runner, cid) == "for Claude Code"    # it never ran well: Claude hasn't looked
     assert (row(runner, cid)["agent_session"] == "") is (how == "cant-start")
 
 
@@ -4528,9 +4549,9 @@ def test_a_stopped_note_isnt_picked_up_again(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD)
     busy = note(runner, clock)
-    runner.look(busy, clock.t)
+    pick(runner, busy, clock.t)
     cid = stuck_note(runner, clock)
-    runner.look(cid, clock.t)    # a tap: queued, with no session yet
+    pick(runner, cid, clock.t)    # queued behind the busy one, with no session yet
     assert state(runner, cid) == "queued"
     runner.stop_turn(cid, "", clock.t)
     gate.write_text("")
@@ -4553,6 +4574,110 @@ def test_pick_ups_hold_while_the_limit_is_reached(runner, fake, clock):
     settle(runner, clock, limited)
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 3
+
+
+def test_credits_bought_lift_the_hold_before_the_reset(runner, fake, clock):
+    reset = clock.t + 86400
+    play(fake, out_of_limit(reset), [{"rate_limit": {"status": "allowed"}}] + GOOD, GOOD)
+    limited = runner.ask(None, "go", clock.t)
+    settle(runner, clock, limited, "limited")
+    cid = stuck_note(runner, clock)
+    more_ticks(runner, clock)
+    assert state(runner, cid) == "" and len(fake.spawns()) == 1    # held: out of limit until the reset
+    clock.t = row(runner, limited)["agent_resume_at"]    # the hourly try; the credits are there now
+    assert clock.t < reset
+    runner.tick(clock.t)
+    settle(runner, clock, limited)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 3
+
+
+def test_a_persons_look_starts_at_once_and_takes_no_slot_while_prompts_hold_every_slot(runner, fake, clock):
+    play(fake, [{"ask": BASH}], [{"ask": BASH}], [{"ask": BASH}], [{"wait_file": "/nonexistent"}])
+    waiting = [note(runner, clock) for _ in range(3)]
+    for cid in waiting:
+        pick(runner, cid, clock.t)
+    for cid in waiting:
+        asked(runner, cid)
+    tapped = note(runner, clock)
+    runner.look(tapped, clock.t)    # Look into it, or Ask Claude on a push
+    wait_until(lambda: len(fake.spawns()) == 4)
+    assert state(runner, tapped) == "running" and fake.mode(3) == "default"
+    assert runner._free_slots() == 0    # it took none: the three prompts still hold all of them
+    assert not runner._slot_for_a_note()
+    more = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    assert state(runner, more) == "" and len(fake.spawns()) == 4    # nobody asked for this one: it waits for a slot
+
+
+def test_a_failed_turn_nobody_typed_holds_the_next_pick_ups_for_an_hour_with_one_push(one_slot, fake, clock):
+    runner = one_slot
+    play(fake, [{"exit": 3}], GOOD, GOOD)
+    first, second, third = stuck_note(runner, clock), stuck_note(runner, clock), stuck_note(runner, clock)
+    runner.tick(clock.t)
+    settle(runner, clock, first)
+    assert row(runner, first)["agent_last"] == "failed"
+    more_ticks(runner, clock)
+    assert len(fake.spawns()) == 1 and state(runner, second) == ""    # the outage costs one note, not the backlog
+    assert [p[1] for p in result_pushes(runner)] == ["hub: Claude Code is failing"]
+    clock.t += runner.LIMIT_RETRY_S + 1    # an hour on, the next one tries
+    runner.tick(clock.t)
+    settle(runner, clock, second)
+    assert row(runner, second)["agent_last"] == "ok" and not runner._failing(clock.t)
+    settle(runner, clock, third)    # a good end lifted the hold: the next goes at once, with no hour
+    assert len(fake.spawns()) == 3 and len(result_pushes(runner)) == 1
+
+
+def test_a_good_turn_lifts_the_failing_hold_early(one_slot, fake, clock):
+    runner = one_slot
+    play(fake, [{"exit": 3}], GOOD, GOOD)
+    first, second, third = stuck_note(runner, clock), stuck_note(runner, clock), stuck_note(runner, clock)
+    runner.tick(clock.t)
+    settle(runner, clock, first)
+    assert runner._failing(clock.t)
+    runner.look(second, clock.t)    # a person's tap: never held
+    settle(runner, clock, second)
+    assert not runner._failing(clock.t)
+    settle(runner, clock, third)    # and the pick-ups go on
+    assert row(runner, third)["agent_last"] == "ok"
+
+
+def test_a_failed_turn_somebody_typed_holds_nothing(runner, fake, clock):
+    play(fake, [{"exit": 3}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and not runner._failing(clock.t)
+
+
+def test_three_pick_ups_refused_together_push_one_out_of_limit_and_a_typed_case_its_own(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, *[out_of_limit(reset) for _ in range(4)])
+    notes = [stuck_note(runner, clock) for _ in range(3)]
+    runner.tick(clock.t)
+    for cid in notes:
+        settle(runner, clock, cid, "limited")
+    assert len([p for p in pushes(runner) if p[1].endswith("out of limit")]) == 1
+    typed = runner.ask(None, "go", clock.t)
+    settle(runner, clock, typed, "limited")
+    assert len([p for p in pushes(runner) if p[1].endswith("out of limit")]) == 2
+    assert all(row(runner, cid)["agent_state"] == "limited" for cid in notes)    # each is still held, with its own time
+
+
+def test_a_queued_case_closed_meanwhile_leaves_the_queue_and_starts_nothing(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    busy, queued = note(runner, clock), note(runner, clock)
+    pick(runner, busy, clock.t)
+    runner.tell(queued, "your tool was approved", clock.t)
+    assert state(runner, queued) == "queued"
+    runner.store.update_case(queued, closed=clock.t)    # a late verdict settled it
+    stuck = stuck_note(runner, clock)
+    runner.tick(clock.t)
+    assert state(runner, queued) == "idle" and row(runner, queued)["agent_held"] is None    # out of the way
+    gate.write_text("")
+    settle(runner, clock, busy)
+    settle(runner, clock, stuck)    # nothing blocked the pick-up
+    assert [case_of(s) for s in fake.spawns()] == [busy, stuck]
 
 
 def test_no_pick_up_with_the_agent_off(tmp_path):

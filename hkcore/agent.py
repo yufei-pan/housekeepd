@@ -53,6 +53,7 @@ STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
 LIMIT_KEY = "agent_limit"    # meta: the last rate_limit_event, as JSON, so the hold survives a restart
+FAILING_KEY = "agent_failing"    # meta: when a turn nobody typed last failed; new pick-ups wait LIMIT_RETRY_S from then
 LIMIT_PUSHED_KEY = "agent_limit_pushed"    # meta: {case id: the reset value its turn's push named}
 EPOCH_MAX = 1e11    # seconds; a `resetsAt` past this isn't a time we can read
 HOLDING_STATES = ("queued", "limited")    # no process, but one is due: words wait, a no-words start has nothing to do
@@ -482,9 +483,10 @@ class AgentRunner:
 
     def look(self, case_id, now, *, push_result=False, pickup=False):
         """The no-words start: find out what happened. A live or queued turn makes it a no-op, but `push_result` (a tap on
-        a push) still counts: that turn's end pushes its result. It is kept in the row, so a restart keeps it. `pickup` is
-        `_pick_up`'s: it starts only a note still open and untouched, only into a free slot, and an urgent or security
-        note says in the row that its turn's end pushes."""
+        a push) still counts: that turn's end pushes its result. It is kept in the row, so a restart keeps it. A person's
+        look (every caller but `_pick_up`) starts at once, strict, and takes no slot: `max_running` limits only the
+        starts nobody asked for at that moment. `pickup` is `_pick_up`'s: it starts only a note still open and
+        untouched, only into a free slot, and an urgent or security note says in the row that its turn's end pushes."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)
@@ -499,7 +501,11 @@ class AgentRunner:
                 if case["urgent"] or case["security"]:
                     self.store.update_case(case_id, agent_push_result=2)
             words, typed = _words_for(case, "", False)    # what a failed spawn left waiting goes along
-            proc = self._admit(case, words, typed, now)
+            if pickup:
+                proc = self._admit(case, words, typed, now)
+            else:
+                proc = self._claim(case, words, self._mode(typed), typed=typed)
+                proc.no_words = False
         if proc is not None:
             self._launch(proc, now)
 
@@ -541,7 +547,7 @@ class AgentRunner:
     def _admit(self, case, words, typed, now):
         """Under the lock: a claimed process, or None when a no-words start has to wait its turn. Typed words never
         wait and take no slot. Someone already queued goes first, even with a slot just freed."""
-        if typed or (self._free_slots() > 0 and not self.store.agent_cases(("queued",))):
+        if typed or (self._free_slots() > 0 and not self._queued()):
             return self._claim(case, words, self._mode(typed), typed=typed)
         at = (_held_of(case) or {}).get("at", now)
         self.store.update_case(case["id"], agent_state="queued", agent_resume_at=None,
@@ -554,25 +560,53 @@ class AgentRunner:
         with self._lock:
             if self._stopping():    # or a stop landing in `tick`'s loop would claim and give back the same case forever
                 return None
-            queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
+            queued = sorted(self._queued(), key=lambda c: _held_of(c)["at"])
             if not queued or self._free_slots() <= 0:
                 return None
             words, typed = _words_for(queued[0], "", False)
             return self._claim(queued[0], words, self._mode(typed), typed=typed)
 
+    def _queued(self):
+        """Under the lock: the queued cases that are still open. One closed meanwhile (a late verdict settled the note)
+        leaves the queue, idle, so it neither holds up the others nor starts a turn on a case that is done."""
+        open_ones = []
+        for case in self.store.agent_cases(("queued",)):
+            if case["closed"] is None:
+                open_ones.append(case)
+            else:
+                self.store.update_case(case["id"], agent_state="idle", agent_held=None, agent_resume_at=None)
+        return open_ones
+
     def _slot_for_a_note(self):
         """A slot is free and nobody is queued, so `_admit` would claim: a note never joins the queue."""
         with self._lock:
-            return not self._stopping() and self._free_slots() > 0 and not self.store.agent_cases(("queued",))
+            return not self._stopping() and self._free_slots() > 0 and not self._queued()
 
+    def _failing(self, now):
+        """A turn nobody typed failed within LIMIT_RETRY_S: the next pick-ups wait, so one outage (the login gone, the
+        network) doesn't spend every waiting note's only try."""
+        stored = self.store.meta_get(FAILING_KEY)
+        return bool(stored) and now < float(stored) + self.LIMIT_RETRY_S
+
+    def _note_failure(self, proc, now):
+        """Under the lock: a turn nobody typed failed. True the first time in a while, which is when the push goes."""
+        if proc.typed:
+            return False
+        first = not self._failing(now)
+        self.store.meta_set(FAILING_KEY, repr(now))
+        return first
+
+    def _push_failing(self, case_id):
+        self._push(case_id, "Claude Code is failing", "A turn nobody typed failed. New notes wait an hour before Claude "
+                   "Code tries one; a note's own Ask Claude still starts at once. Open the case for why.")
     def _pick_up(self, now):
         """Each free slot takes the oldest note triage couldn't settle, unless the agent is off or the limit is reached;
         what is left waits for the next tick, in no queue. Only a note nothing has happened to: `agent_state` is empty.
-        A pick-up that couldn't start has no session either, and isn't tried again."""
-        notes = [note for note in self.store.pickup_notes() if not note["agent_state"]]
-        if not notes or self.limit_reached(now) or self.off_reason():
+        A pick-up that couldn't start has no session either, and isn't tried again. After a failed turn nobody typed,
+        none starts for LIMIT_RETRY_S."""
+        if not self._slot_for_a_note() or self._failing(now) or self.limit_reached(now) or self.off_reason():
             return
-        for note in notes:
+        for note in self.store.pickup_notes():
             if not self._slot_for_a_note():
                 return
             self.look(note["id"], now, pickup=True)
@@ -806,16 +840,19 @@ class AgentRunner:
         if pushed.pop(str(case_id), None) is not None:
             self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
 
-    def _claim_push(self, case_id, reset):
+    def _claim_push(self, case_id, reset, typed=True):
         """Under the lock: True once until the episode ends (typed words, a Stop or a turn that ends otherwise forget
-        it), however often the case tries again and goes `limited` once more. The reset is kept only to look at. While
-        it lasts a retry adds no line to the timeline: the episode has its one."""
+        it), however often the case tries again and goes `limited` once more. While it lasts a retry adds no line to the
+        timeline: the episode has its one. A turn nobody typed pushes only if no other case's episode already named this
+        reset: one limit, one push for the account, whoever ran into it first. Its episode is kept all the same."""
         pushed = self._episodes()
         if str(case_id) in pushed:
             return False
-        pushed[str(case_id)] = reset if reset is not None else "none"
+        named = reset if reset is not None else "none"
+        known = named in pushed.values()
+        pushed[str(case_id)] = named
         self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
-        return True
+        return typed or not known
 
     # -- prompts: the row holds what is shown, memory the raw input ------------------------------------------
 
@@ -1213,8 +1250,11 @@ class AgentRunner:
                 fields["agent_held"] = json.dumps(_with_held(_held_of(case), text, typed, self.clock()))
             self._forget_push(proc.case_id)    # nothing is tried again: the episode, if any, is over
             self.store.update_case(proc.case_id, **fields)
+            outage = self._note_failure(proc, self.clock())
         if _wants_result(case) and not proc.dropped:
             self._push_result(case, "failed")
+        elif outage:
+            self._push_failing(proc.case_id)
 
     # -- stdin ----------------------------------------------------------------------------------------------
 
@@ -1532,7 +1572,7 @@ class AgentRunner:
         if missing:
             self._say(proc, "agent", "the session is gone: starting a new one with the evidence")
         spawn = None
-        push = False
+        push = outage = False
         result_of = None    # the row and the word, when this turn's end pushes its result
         with self._lock:
             del self._procs[proc.case_id]
@@ -1555,17 +1595,22 @@ class AgentRunner:
             elif limited:
                 self.store.update_case(proc.case_id, agent_state="limited", agent_last="limited",
                                        agent_resume_at=resume_at)
-                push = self._claim_push(proc.case_id, proc.limit["resets_at"])
+                push = self._claim_push(proc.case_id, proc.limit["resets_at"], proc.typed)
             else:
                 last = "stopped" if proc.stop_at is not None else "ok" if good else "failed"
                 self.store.update_case(proc.case_id, agent_state="idle", agent_last=last, agent_push_result=0)
                 self._forget_push(proc.case_id)
+                if last == "ok" and self.store.meta_get(FAILING_KEY):
+                    self.store.meta_set(FAILING_KEY, "")    # it works again
+                outage = last == "failed" and self._note_failure(proc, now)
                 if _wants_result(case) and last != "stopped":    # a stop has said so already
                     result_of = (case, last)
         if push:
             self._push(proc.case_id, "Claude is out of limit", self._when(proc.limit["resets_at"], resume_at))
         if result_of is not None:
             self._push_result(*result_of)
+        if outage and result_of is None:    # a failure push is going out for this case already
+            self._push_failing(proc.case_id)
         if spawn is not None:
             self._launch(spawn, now)
 

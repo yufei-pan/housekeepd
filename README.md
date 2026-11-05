@@ -228,20 +228,23 @@ exits. A failure is a line on the case with Claude's own words, and nothing retr
 Claude no longer has starts a new one with the case's evidence again. `/api/status` says whether the agent is on, and
 why not.
 
-Typed words always start at once. `max_running` limits only turns no words started (a look, a tool's verdict, a note
-picked up); over it they queue, oldest first, while a note just waits for a free slot. Stop interrupts the turn and
-voids its prompts, and drops what waits for it, with a line; a
-process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later. A process past 6 hours is stopped too, with a line
-and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
+Typed words always start at once, and so does your own tap on Look into it or Ask Claude. `max_running` limits only the
+turns nobody asked for at that moment (a note picked up, a tool's verdict, a carry-on); over it they queue, oldest first,
+while a note just waits for a free slot. Stop interrupts the turn and voids its prompts, and drops what waits for it, with
+a line; a process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later. A process past 6 hours is stopped too, with
+a line and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
 tries again by itself in strict mode every hour or at the reset, whichever comes first, so credits bought mid-window
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
-A note the model couldn't settle starts a strict turn by itself, oldest first, with no daily cap: `max_running` is the
-only limit, and none starts while out of limit. It changes nothing without a tap. If Claude settles the note, that is one
-Inbox line in the digest and no push. If it needs you, its prompt pushes. If it ends with the note open, the note stays
-under "Needs you", labelled `Claude looked`, and an urgent or security note pushes the result. One try only: a pick-up
-that fails stays there too, and Ask Claude tries again.
+A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest first,
+with no daily cap: `max_running` is the only limit, and none starts while out of limit. It changes nothing without a tap.
+If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its prompt pushes. If it
+ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an urgent or security note
+pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude Code`, and Ask Claude tries
+again. After a failed turn nobody typed, no note is picked up for an hour, with one push saying so, so a login or network
+outage doesn't spend every waiting note's only try; a turn that ends well lifts it. The digest's "Needs Claude Code" counts
+only the notes Claude hasn't looked at.
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
 message telling Claude to check what finished before repeating a step, and with any words that were waiting or that

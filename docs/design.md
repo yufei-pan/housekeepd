@@ -294,10 +294,12 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   while a queued verdict's go with the reply. A case id may come as digit text: `ask`, `tell` and `look` all turn it into the
   row's id before anything looks at the process table.
 - *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed reply
-  to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, so prompts waiting
-  on strict turns can't starve the user. A no-words start over the limit, or while anyone is queued, goes `queued` with
-  `agent_held` (a look holds no text), and so do words held for a process's exit when no slot is free. `tick` starts the
-  oldest by `held.at`.
+  to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and neither does a
+  person's `look` (a tap on Look into it or Ask Claude: claimed at once, strict, `no_words` false), so prompts waiting on
+  strict turns can't starve the user. Only the starts nobody asked for at that moment take a slot: a pick-up
+  (`look(pickup=True)`), a carry-on, a tool's verdict. Such a start over the limit, or while anyone is queued, goes `queued`
+  with `agent_held`, and so do words held for a process's exit when no slot is free. `tick` starts the oldest by
+  `held.at`. A queued case that closed meanwhile (a late verdict settled the note) leaves the queue, idle (`_queued`).
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
   line names it. A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
@@ -531,13 +533,19 @@ counts a `settled` line as it does a `verdict` one, so it shows through the code
 verdict landing after that adds its line and leaves the answer.
 
 **Picking up notes** (`AgentRunner._pick_up`, last in each `tick`). A note the model couldn't settle (`Store.pickup_notes`:
-open, `needs_claude`, no session), with an empty `agent_state`, starts a strict no-words turn by itself, oldest first. There
+open, `needs_claude`, no session, an empty `agent_state`) starts a strict no-words turn by itself, urgent and security
+notes first and then oldest first. There
 is no daily cap: `max_running` is the only limit, and each free slot takes one note. The rest wait unmarked, so the queue
-never fills with notes, and whatever is queued goes first. None starts while the agent is off or `limit_reached`. The empty
+never fills with notes, and whatever is queued goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty
 `agent_state` means one try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries,
 and a Stop likewise. A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing
 without a tap. It ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt
-does; or open, under Needs you, labelled `Claude looked`. `look(pickup=True)` sets `agent_push_result` to 2 on an urgent
+does; or open, under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
+limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts only notes with no session).
+A failed turn nobody typed (`_note_failure`, in `_finish` and `_abandon`) stores its time in the `agent_failing` meta row, and
+no note is picked up for `LIMIT_RETRY_S` from it, so one outage can't spend every waiting note's only try; the first failure
+of an hour pushes "Claude Code is failing" once, a turn that ends well clears it, and a person's tap is never held. An out-of-
+limit push for a turn nobody typed is sent only if no other case's episode named the same reset: one push per limit. `look(pickup=True)` sets `agent_push_result` to 2 on an urgent
 or security note, so only that note's open end pushes its result (see Pushes and the digest). Memory holds nothing of
 this, so a restart keeps it.
 

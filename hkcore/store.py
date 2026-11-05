@@ -502,9 +502,11 @@ class Store:
         return self._dicts("SELECT * FROM cases WHERE agent_state IN (%s) ORDER BY id" % marks, tuple(states))
 
     def pickup_notes(self) -> list:
-        """The open notes waiting for Claude Code that have no session yet, oldest first."""
+        """The open notes waiting for Claude Code that nothing has happened to (no session, an empty agent_state): urgent
+        and security ones first, then oldest first. One try: a note that failed or was stopped has an agent_state."""
         return self._dicts("SELECT * FROM cases WHERE closed IS NULL AND needs_claude = 1 AND agent_session = '' "
-                           "ORDER BY id")
+                           "AND COALESCE(agent_state, '') = '' ORDER BY (COALESCE(urgent, 0) + COALESCE(security, 0) > 0) "
+                           "DESC, id")
 
     # -- host notes ------------------------------------------------------------------------------
 

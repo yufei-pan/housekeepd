@@ -8,7 +8,7 @@ These read, and run with no tap:
 - `hk history`: a metric over time.
 - `hk show [<id>] [--detail] [--json]`: the cases, or one case.
 - `hk read <tool> [host] [key=val…]`: runs one read-only tool on any host. Use it to reach another host, since `ssh` prompts in the strict mode.
-- `hk settle <answer>`: closes your case with your answer, when your case is a note that isn't a security matter. Quote a long answer, or write `hk settle -` and send it on stdin; `hk settle -- <answer>` for one that starts with a dash.
+- `hk settle <answer>`: closes your case with your answer, when your case is a note that isn't a security matter. Quote a long answer, or write `hk settle -` and send it on stdin; `hk settle -- <answer>` for one that starts with a dash. A note that needs nothing from the user ends with `hk settle`: a closing text alone may not be read, and the note stays open.
 
 These change something, so each takes a tap from the user. Run them when they're the right step, and the user is asked:
 - `hk run`, `hk cases`, `hk tell`, `hk notes`, `hk expected`, `hk safe`;

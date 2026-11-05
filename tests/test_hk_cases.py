@@ -1355,6 +1355,13 @@ def test_note_keeps_needs_claude_and_reads_claude_looked(store, book):
     brief = book.brief(store.case(cid))
     assert brief["claude_label"] == "Claude looked" and brief["needs_claude"] is True
     assert brief["agent_state"] == "idle" and needs_you(brief, set()) is True
+    for last, said in (("ok", "Claude looked"), ("stopped", "Claude looked"), ("failed", "for Claude Code"),
+                       ("limited", "for Claude Code")):    # only a turn that went, or was stopped, has looked
+        store.update_case(cid, agent_last=last)
+        assert book.brief(store.case(cid))["claude_label"] == said, last
+    assert book.digest_parts(NOW, NOW + 1)["needs_claude"] == 0    # Claude has been at it: not "Needs Claude Code"
+    store.update_case(cid, agent_session="")
+    assert book.digest_parts(NOW, NOW + 1)["needs_claude"] == 1
 
 
 def test_a_session_alone_has_no_claude_label(store, book):

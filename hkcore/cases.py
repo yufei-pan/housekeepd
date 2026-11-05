@@ -142,10 +142,11 @@ def needs_you(brief, linked, counted=()):
 
 def _claude_label(case):
     """What a case waiting for Claude Code says: it keeps needs_claude until it closes, and has looked once it has a
-    session."""
+    session and its last turn didn't fail or hit the limit."""
     if not case.get("needs_claude"):
         return ""
-    return "Claude looked" if case.get("agent_session") else "for Claude Code"
+    looked = case.get("agent_session") and case.get("agent_last") not in ("failed", "limited")
+    return "Claude looked" if looked else "for Claude Code"
 
 
 def _dismiss_refused(case):
@@ -471,7 +472,8 @@ class CaseBook:
                 if c["decided"] == "quiet" and c["kind"] in quiet and (c["decided_at"] or 0) >= since:
                     quiet[c["kind"]] += 1
             return {"look_lines": look_lines, "inbox_lines": inbox,
-                    "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]),
+                    "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]
+                                        and not c["agent_session"]),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
                                         and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}
