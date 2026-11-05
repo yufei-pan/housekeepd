@@ -1590,9 +1590,12 @@ def test_settled_note_shows_one_inbox_line_and_no_push(store, book, notifier):
     case = store.case(cid)
     assert (case["closed"], case["close_reason"]) == (NOW + 10, "settled by Claude")
     assert (case["decided"], case["decided_at"]) == ("digest", NOW + 10)
-    assert json.loads(case["verdict"]) == {"why": ["checked: all fine", "second", "third"], "settled": True}
-    lines = [(ln["kind"], ln["text"]) for ln in store.lines(cid) if ln["kind"] in ("verdict", "closed")]
-    assert lines == [("verdict", "checked: all fine\n\nsecond\nthird\nfourth"), ("closed", "settled by Claude")]
+    assert json.loads(case["verdict"]) == {"why": ["checked: all fine", "second", "third"], "settled": True, "by": "Claude"}
+    lines = [(ln["kind"], ln["text"]) for ln in store.lines(cid) if ln["kind"] in ("verdict", "settled", "closed")]
+    assert lines == [("settled", "checked: all fine\n\nsecond\nthird\nfourth"), ("closed", "settled by Claude")]
+    shown = book.detail(cid, NOW + 11)    # the page and hk read who answered, and the whole answer, from here
+    assert shown["verdict"]["by"] == "Claude" and shown["triage_name"] != "Claude"
+    assert [ln["text"] for ln in shown["lines"] if ln["kind"] == "settled"] == ["checked: all fine\n\nsecond\nthird\nfourth"]
     assert book.digest_parts(NOW, NOW + 20)["inbox_lines"] == ["is it fine?: checked: all fine"]
     assert book.digest_parts(NOW + 20, NOW + 30)["inbox_lines"] == []    # once
     book.tick(NOW + 4 * 86400)
@@ -1648,6 +1651,6 @@ def test_a_triage_verdict_that_lands_after_a_settle_keeps_claudes_answer(store, 
     store.update_case(cid, triage="running")
     book.settle_note(cid, "it was fine", NOW + 10)
     book.verdict(cid, Verdict(["the model's late why"], settled=False), None, NOW + 20)
-    assert json.loads(store.case(cid)["verdict"]) == {"why": ["it was fine"], "settled": True}
+    assert json.loads(store.case(cid)["verdict"]) == {"why": ["it was fine"], "settled": True, "by": "Claude"}
     assert book.digest_parts(NOW, NOW + 30)["inbox_lines"] == ["is it fine?: it was fine"]
     assert notifier.calls == []

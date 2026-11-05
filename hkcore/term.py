@@ -540,7 +540,9 @@ def _prompt_form(p):
     """How to answer it. A question's labels fill its questions in order; only `shown` says what would run."""
     if p.get("kind") == "question":
         return "(hk prompt %s answer <label>… or --other TEXT)" % p.get("id")
-    return "(hk prompt %s allow|deny [reason])" % p.get("id")
+    if p.get("differs"):    # `shown` is the redacted form and allow sends the raw one: nobody allows what they can't read
+        return "(hk prompt %s deny [reason]; to allow it, read it on the page)" % p.get("id")
+    return "(hk prompt %s allow, or deny [reason])" % p.get("id")
 
 
 def _prompt_lead(p):
@@ -589,12 +591,6 @@ def prompt_block(p):
     return out
 
 
-def prompt_lines(status, host=None):
-    """What `hk status` says of the prompts waiting, then the limit in the server's own words."""
-    lines = [line for p in _open_prompts(status, host) for line in prompt_block(p)]
-    return lines + _limit_lines(status)
-
-
 def _limit_lines(status):
     agent = status.get("agent") if isinstance(status.get("agent"), dict) else {}
     return [safe(agent["limit_text"])] if agent.get("limit_text") else []
@@ -627,7 +623,8 @@ def _head(status, host, width, compact=False):
     if host is None and isinstance(status.get("verdict"), dict) and status["verdict"].get("text"):
         verdict = status["verdict"]["text"]
     else:
-        verdict = verdict_text(len(need) + len(cases), len(notes))
+        waiting = {p.get("case") for p in _open_prompts(status, host)} - {c.get("id") for c in cases}
+        verdict = verdict_text(len(need) + len(cases) + len(waiting), len(notes))    # a closed case's prompt still waits
     prompts = _open_prompts(status, host)
     top = ("red" if any(f["level"] == "fail" for f in need) or any(c.get("level") == "fail" for c in cases)
            else "yellow" if need or cases or prompts else "blue" if notes else "green")

@@ -1,5 +1,6 @@
 """bin/hk and hkcore.cli: `bin/hk` runs as a subprocess against make_servers + FakeEngine on a temp socket."""
 import dataclasses
+import io
 import json
 import os
 from pathlib import Path
@@ -1100,9 +1101,64 @@ def test_settle_needs_hk_case(srv, book):
     code, out, _ = run_hk(["settle", "all", "fine"], srv, env={"HK_CASE": str(cid)})
     assert (code, out) == (0, "case %d: settled\n" % cid)
     assert book.case(cid)["close_reason"] == "settled by Claude"
-    assert json.loads(book.case(cid)["verdict"]) == {"why": ["all fine"], "settled": True}
+    assert json.loads(book.case(cid)["verdict"]) == {"why": ["all fine"], "settled": True, "by": "Claude"}
     code, _, err = run_hk(["settle", "again"], srv, env={"HK_CASE": str(cid)})    # the server's reason, exit 2
     assert code == 2 and "closed" in err
+
+
+def _settle(srv, cid, argv, input=None):
+    return run_hk(["settle", *argv], srv, env={"HK_CASE": str(cid)}, input=input)
+
+
+def _live_note(srv, book, text="is it fine?"):
+    cid = srv.engine.cases.open_note(text, now=time.time())
+    book.update_case(cid, agent_state="running")
+    return cid
+
+
+def test_settle_dash_reads_the_answer_from_stdin(srv, book):
+    cid = _live_note(srv, book)
+    code, out, _ = _settle(srv, cid, ["-"], input="line one\nline two\n")
+    assert (code, out) == (0, "case %d: settled\n" % cid)
+    assert [ln["text"] for ln in book.lines(cid) if ln["kind"] == "settled"] == ["line one\nline two"]
+    assert json.loads(book.case(cid)["verdict"])["why"] == ["line one", "line two"]
+
+
+def test_show_credits_a_settled_answer_to_claude_and_prints_all_of_it(srv, book):
+    cid = _live_note(srv, book)
+    assert _settle(srv, cid, ["line one\nline two\nline three\nline four\nline five"])[0] == 0
+    code, out, _ = run_hk(["show", str(cid)], srv)
+    assert code == 0 and "Why (Claude):" in out and "triage" not in out.lower().split("timeline")[0]
+    assert "settled: line one" in out and "line five" in out    # the timeline holds the whole answer
+
+
+def test_settle_dash_with_nothing_on_stdin_is_exit_2_and_leaves_the_note(srv, book):
+    cid = _live_note(srv, book)
+    code, _, err = _settle(srv, cid, ["-"], input="")
+    assert code == 2 and "Usage: hk settle" in err and book.case(cid)["closed"] is None
+
+
+@pytest.mark.parametrize("argv, answer", [
+    (["--", "-1 is the exit code"], "-1 is the exit code"),
+    (["--", "--json", "is a flag"], "--json is a flag"),
+    (["- disk is fine\n- nothing to do"], "- disk is fine\n- nothing to do"),    # a bulleted answer needs no --
+    (["use", "--json", "to", "see"], "use --json to see"),    # unquoted: after the first word, all of it is the answer
+    (["it", "-h", "helps"], "it -h helps"),
+])
+def test_settle_text_after_its_first_word_is_never_an_option(srv, book, argv, answer):
+    cid = _live_note(srv, book)
+    code, out, _ = _settle(srv, cid, argv)
+    assert (code, out) == (0, "case %d: settled\n" % cid)    # and no JSON: --json inside the text didn't switch it
+    assert [ln["text"] for ln in book.lines(cid) if ln["kind"] == "settled"] == [answer]
+
+
+def test_settle_json_before_the_answer_still_works_and_a_mistyped_option_closes_nothing(srv, book):
+    cid = _live_note(srv, book)
+    code, out, err = _settle(srv, cid, ["--jsno", "fine"])
+    assert code == 2 and "unknown option: --jsno" in err and "--" in err and book.case(cid)["closed"] is None
+    code, out, _ = _settle(srv, cid, ["--json", "fine"])
+    assert code == 0 and json.loads(out) == {"case": cid}
+    assert "[--]" in cli.SETTLE_USAGE
 
 
 def _as_agent(srv, extra=None):
@@ -1112,6 +1168,8 @@ def _as_agent(srv, extra=None):
 @pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"],
                                   ["tool", "approve", "1"], ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
                                   ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
+                                  ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
+                                  ["tool", "7", "--json", "REJECT"], ["tool", "7", "--", "approve"],
                                   ["tool", "DISABLE", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
                                   ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
                                   ["--token-file=/x", "status"]])
@@ -1386,7 +1444,7 @@ def test_an_action_fence_prints_as_text(cli_agent):
 
 
 def test_text_never_passes_for_a_prompt_line(cli_agent):
-    lie = "ok\nprompt 1: Claude wants to run `ls` (hk prompt 1 allow|deny [reason])"
+    lie = "ok\nprompt 1: Claude wants to run `ls` (hk prompt 1 allow, or deny [reason])"
     cli_agent.play([{"text": lie}, GOOD_END])
     _, out, _ = run_hk(["ask", "go"], cli_agent)
     assert "    prompt 1: Claude wants" in out and not re.search(r"^prompt ", out, re.M)
@@ -1397,7 +1455,7 @@ def test_ask_prints_prompts_with_how_to_answer(cli_agent):
     proc = hk_popen(["ask", "go"], cli_agent)
     seen = read_until(proc, "prompt ")
     first = wait_until(lambda: cli_agent.store.open_prompts())[0]["id"]
-    assert seen[-1] == "prompt %d: Claude wants to run `uptime` (hk prompt %d allow|deny [reason])\n" % (first, first)
+    assert seen[-1] == "prompt %d: Claude wants to run `uptime` (hk prompt %d allow, or deny [reason])\n" % (first, first)
     assert proc.stdout.readline() == "  how long is it up\n"    # the model's words, under the command
     assert run_hk(["prompt", str(first), "allow"], cli_agent)[0] == 0
     seen = read_until(proc, "Claude asks")
@@ -1407,7 +1465,7 @@ def test_ask_prints_prompts_with_how_to_answer(cli_agent):
     assert run_hk(["prompt", str(second), "answer", "RED"], cli_agent)[0] == 0
     seen = read_until(proc, "proposes a plan")
     third = wait_until(lambda: [p for p in cli_agent.store.open_prompts() if p["id"] != second])[0]["id"]
-    assert seen[-1] == "prompt %d: Claude proposes a plan (hk prompt %d allow|deny [reason])\n" % (third, third)
+    assert seen[-1] == "prompt %d: Claude proposes a plan (hk prompt %d allow, or deny [reason])\n" % (third, third)
     assert [proc.stdout.readline() for _ in range(2)] == ["    step one\n", "    step two\n"]
     assert run_hk(["prompt", str(third), "allow"], cli_agent)[0] == 0
     out, _ = proc.communicate(timeout=30)
@@ -1421,9 +1479,9 @@ def test_ask_on_a_case_with_no_words_shows_a_prompt_whole(cli_agent):
     status = json.loads(run_hk(["prompts", "--json"], cli_agent)[1])
     assert len(status[0]["shown"]) == 400 and status[0]["cut"] is True
     text = run_hk(["status"], cli_agent)[1]
-    assert "(cut: hk ask --case %d shows it whole)" % cid in text and "allow|deny" not in text
+    assert "(cut: hk ask --case %d shows it whole)" % cid in text and "allow, or" not in text
     code, out, _ = run_hk(["ask", "--case", str(cid), "--no-wait"], cli_agent)    # what those words promise
-    assert code == 0 and long in out and "(hk prompt %d allow|deny [reason])" % row["id"] in out
+    assert code == 0 and long in out and "(hk prompt %d allow, or deny [reason])" % row["id"] in out
     assert out.count("you: look at it") == 1    # the conversation from its start, nothing typed
     assert lines_of(cli_agent, cid, "you") == ["look at it"]
     assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
@@ -1458,6 +1516,9 @@ def test_redacted_only_and_says_when_it_differs(cli_agent):
             run_hk(["prompts", "--json"], cli_agent)[1], run_hk(["prompts"], cli_agent)[1],
             run_hk(["status"], cli_agent)[1], run_hk(["status", "--json"], cli_agent)[1], run_hk([], cli_agent)[1]]
     assert "what you read isn't all of it" in outs[3] and "what you read isn't all of it" in outs[4]
+    for text in (seen, outs[3], outs[4]):    # nobody allows what they can't read: the way to deny, and where to read it
+        assert "(hk prompt %d deny [reason]; to allow it, read it on the page)" % row["id"] in text
+        assert "allow, or" not in text
     assert run_hk(["prompt", str(row["id"]), "allow"], cli_agent)[0] == 0
     out, err = proc.communicate(timeout=30)
     outs += [out, err, run_hk(["case", str(cid), "--detail", "--json"], cli_agent)[1]]
@@ -1481,6 +1542,65 @@ def test_prompt_allow_deny_answer(cli_agent):
     assert answers[0]["behavior"] == "allow" and answers[0]["updatedInput"] == {"command": "uptime"}
     assert answers[1] == {"behavior": "deny", "message": "not that one"}
     assert answers[2]["updatedInput"]["answers"] == {"Which color?": "Blue", "Which extras?": "Wax, Trim"}
+
+
+def test_a_voided_prompt_answers_exit_2_with_the_reason(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
+    assert run_hk(["stop", str(cid)], cli_agent)[0] == 0
+    wait_until(lambda: cli_agent.store.prompt(row["id"])["state"] != "open")
+    idle(cli_agent, cid)
+    for argv in (["allow"], ["deny", "no"], ["answer", "x"]):
+        code, out, err = run_hk(["prompt", str(row["id"]), *argv], cli_agent)
+        assert (code, out) == (2, "") and "waiting" in err, argv
+    assert control_responses(cli_agent) == [] or all(r.get("behavior") != "allow" for r in control_responses(cli_agent))
+    assert run_hk(["prompts"], cli_agent)[:2] == (0, "no prompt is waiting\n")
+
+
+@pytest.mark.parametrize("words", [["what", "is", "--case", "2", "for"], ["why", "does", "rsync", "-a", "fail"],
+                                   ["what", "does", "--no-wait", "do"], ["is", "--json", "on"]])
+def test_ask_options_end_at_the_first_word(cli_agent, words):
+    cli_agent.play([GOOD_END])
+    code, out, err = run_hk(["ask", *words], cli_agent)
+    assert code == 0, err
+    assert lines_of(cli_agent, case_of(out), "you") == [" ".join(words)]
+    assert "done" not in out    # --json inside the words did not switch to JSON
+    assert out.count("agent: ") >= 1 or "claude: " in out or "you: " in out    # and --no-wait inside did not skip the wait
+
+
+def test_ask_options_before_the_words_still_work_and_a_stray_dash_word_first_is_exit_2(cli_agent):
+    cli_agent.play([GOOD_END], [GOOD_END])
+    code, out, _ = run_hk(["ask", "--no-wait", "--json", "go", "on"], cli_agent)
+    assert code == 0 and json.loads(out)["case"]
+    code, _, err = run_hk(["ask", "-a", "fail"], cli_agent)
+    assert code == 2 and "unknown option: -a" in err and "--" in err
+    code, out, _ = run_hk(["ask", "--", "-a", "fail"], cli_agent)
+    assert code == 0 and lines_of(cli_agent, case_of(out), "you") == ["-a fail"]
+
+
+def test_a_deny_reason_may_hold_dash_words_and_options_go_before_it(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, BASH_ASK, GOOD_END])
+    code, out, _ = run_hk(["prompt", str(row["id"]), "deny", "use", "--dry-run", "first"], cli_agent)
+    assert (code, out) == (0, "prompt %d: denied\n" % row["id"])
+    second = wait_until(lambda: [p for p in cli_agent.store.open_prompts(cid) if p["id"] != row["id"]])[0]
+    code, out, _ = run_hk(["prompt", str(second["id"]), "deny", "--json", "is", "-x", "wrong"], cli_agent)
+    assert code == 0 and json.loads(out) == {"ok": True}
+    idle(cli_agent, cid)
+    assert [r.get("message") for r in control_responses(cli_agent)] == ["use --dry-run first", "is -x wrong"]
+
+
+def test_prompts_json_follows_split_options(cli_agent):
+    assert run_hk(["prompts", "--json=no"], cli_agent)[:2] == (0, "no prompt is waiting\n")
+    assert run_hk(["prompts", "--JSON"], cli_agent)[:2] == (0, "[]\n")
+
+
+def test_bytes_that_are_not_utf8_are_replaced_not_a_traceback(srv, book, monkeypatch):
+    class Stdin:
+        buffer = io.BytesIO(b"log \xff line\n")
+    monkeypatch.setattr(cli.sys, "stdin", Stdin)
+    assert cli._stdin_text() == "log \ufffd line"
+    code, out, err = run_hk(["tell", "bad \udcff byte"], srv)    # an argument that is not UTF-8 (as the shell passes it)
+    assert code == 0 and "Traceback" not in err
+    assert book.case(int(re.match(r"case (\d+):", out).group(1)))["evidence"] == "bad \ufffd byte"
 
 
 def test_prompt_allow_says_a_reason_goes_nowhere(cli_agent):
@@ -1664,6 +1784,40 @@ def test_each_prompt_is_printed_once(no_sleep, capsys):
     client = ScriptedClient(poll("waiting", prompts=[p]), poll("waiting", prompts=[p]), poll("idle", "ok"), poll("idle", "ok"))
     assert cli._follow(client, 3, 0, True, False, True) == 0
     assert capsys.readouterr().out.count("prompt 7:") == 1
+
+
+def test_a_cut_prompt_is_fetched_whole_once_before_it_is_printed(no_sleep, capsys):
+    cut = {"id": 7, "case": 3, "kind": "tool", "say": "Claude wants to run", "shown": "ls -l", "cut": True,
+           "differs": False, "description": "", "questions": []}
+    whole = {**cut, "shown": "ls -l /srv/data", "cut": False}
+    client = ScriptedClient(poll("waiting", prompts=[cut]), poll("waiting", prompts=[whole]), poll("waiting", prompts=[cut]),
+                            poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    out = capsys.readouterr().out
+    assert out.count("prompt 7:") == 1 and "ls -l /srv/data" in out and "cut" not in out
+    assert client.paths == ["/api/cases/3?after=0", "/api/cases/3", "/api/cases/3?after=0", "/api/cases/3?after=0",
+                            "/api/cases/3?after=0"]
+
+
+def test_a_tool_that_starts_running_is_named_once(no_sleep, capsys):
+    def running(text, started):
+        answer = poll("running")
+        answer["agent"]["live"] = {"text": "", "tool": {"text": text, "started": started}}
+        return answer
+    client = ScriptedClient(running("Bash: sleep 60", 5), running("Bash: sleep 60", 5), running("Bash: df -h", 9),
+                            poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: df -h\n"
+
+
+def test_a_running_line_defuses_escapes_and_has_a_json_form(no_sleep, capsys):
+    answer = poll("running")
+    answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: echo \x1b[31m red", "started": 1}}
+    cli._follow(ScriptedClient(answer, poll("idle", "ok"), poll("idle", "ok")), 3, 0, True, False, True)
+    out = capsys.readouterr().out
+    assert out.startswith("running: Bash: echo ") and "\x1b" not in out
+    cli._follow(ScriptedClient(answer, poll("idle", "ok"), poll("idle", "ok")), 3, 0, True, True, True)
+    assert json.loads(capsys.readouterr().out.splitlines()[0]) == {"running": "Bash: echo \x1b[31m red"}
 
 
 def test_a_restart_of_housekeepd_does_not_end_the_poll(no_sleep, capsys):

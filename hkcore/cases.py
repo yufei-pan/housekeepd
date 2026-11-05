@@ -50,6 +50,7 @@ SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quie
 OFF = "triage off: no triage_url or triage_key"
 KEPT_QUIET = "kept quiet by " + MODEL
 OPEN_CASE = "Open the case to review it."    # a push body when the case has nothing to say: ntfy shows "triggered" for none
+SETTLED_BY = "Claude"    # who a settled note's verdict names: the answer is Claude's, not the triage model's
 SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
@@ -448,7 +449,7 @@ class CaseBook:
                     look_lines += ["%s: %s" % (c["host"], line) for line in (_verdict_of(c) or {}).get("digest") or []]
             inbox = []
             for c in sorted(cases, key=lambda c: (c["decided_at"] or c["opened"], c["id"])):
-                if c["kind"] != "note" or not any(ln["kind"] == "verdict" and ln["ts"] >= since
+                if c["kind"] != "note" or not any(ln["kind"] in ("verdict", "settled") and ln["ts"] >= since
                                                   for ln in self.store.lines(c["id"])):
                     continue
                 why = (_verdict_of(c) or {}).get("why") or [""]
@@ -945,7 +946,8 @@ class CaseBook:
         self.store.expire_fix_codes(case["id"], now)
 
     def settle_note(self, case_id, answer, now):
-        """Claude's answer closes the note it is working on (`hk settle`): the answer becomes the verdict, so the
+        """Claude's answer closes the note it is working on (`hk settle`): the answer becomes the verdict (`by` names
+        Claude, not the triage model; its whole text is the `settled` line), so the
         digest's Inbox shows it through the code it has, and nothing pushes. LookupError for no such case. ValueError,
         with the reason, unless it is an open note that isn't a security matter and Claude is live on it; TooLong over
         NOTE_MAX bytes."""
@@ -970,8 +972,8 @@ class CaseBook:
                 raise ValueError("Claude isn't running on case %d" % case_id)
             why = [line.strip() for line in body.splitlines() if line.strip()][:3]
             decided = {"decided": "digest", "decided_at": now} if case["decided"] is None else {}
-            self.store.update_case(case_id, verdict=json.dumps({"why": why, "settled": True}), **decided)
-            self.store.add_line(case_id, now, "verdict", body)
+            self.store.update_case(case_id, verdict=json.dumps({"why": why, "settled": True, "by": SETTLED_BY}), **decided)
+            self.store.add_line(case_id, now, "settled", body)    # the whole answer, under its own name: not triage's
             self._close(self.store.case(case_id), "settled by Claude", now)
 
     def _case_of_finding(self, finding_id):
@@ -1145,7 +1147,8 @@ class CaseBook:
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
         (`agent`: AgentRunner.view, or None with no runner). `no_verdict` says why
         there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
-        are only those added since. LookupError for no such case."""
+        are only those added since, and the prompts are cut like the status's (no `raw`): a poll is not where a
+        command is read. LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
         fix = None
@@ -1170,7 +1173,7 @@ class CaseBook:
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),
-                "agent": self.agent.view(case, with_code) if self.agent is not None else None}
+                "agent": self.agent.view(case, with_code, cut=after is not None) if self.agent is not None else None}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):

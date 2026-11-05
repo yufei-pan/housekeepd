@@ -207,17 +207,16 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   tries again at its reset or an hour on (`LIMIT_RETRY_S`), whichever is first; the reset can be days off, and the
   hourly try is how credits bought mid-window take effect with nothing typed. A reset missing, past or unreadable
   leaves the hour. Words held for the exit go first, and the resume finds out for itself. One `started` line and one
-  limit line per episode, and one push (meta `agent_limit_pushed`: typed words, a Stop, a spawn that can't start or a turn
-  that ends otherwise end it); a retry that goes `limited` again adds nothing. At `agent_resume_at`, `tick` makes the case `queued`
-  with `limit_message()` (it says the limit "may have lifted") then any held `tell`, so a carry-on goes through the
-  slots in strict mode. A typed reply starts at once and takes a held `tell` along. `limit_reached` holds until the
-  reset, or an hour from the event when there is none; a retry's `allowed` event lifts it earlier. `limit_words`
-  builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
+  limit line per episode, and one push (meta `agent_limit_pushed`: typed words, a Stop, a spawn that can't start or a
+  turn that ends otherwise end it); a retry that goes `limited` again adds nothing. At `agent_resume_at`, `tick` makes
+  the case `queued` with `limit_message()` (it says the limit "may have lifted") then any held `tell`, so a carry-on
+  goes through the slots in strict mode. A typed reply starts at once and takes a held `tell` along. `limit_reached`
+  holds until the reset, or an hour from the event when there is none; a retry's `allowed` event lifts it earlier.
+  `limit_words` builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
   `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
   limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said, naming
   its try and never calling it a reset. The status names the earliest next try of the `limited` cases, so it reads as
-  theirs do. A time
-  is `HH:MM`, with the weekday from a day ahead.
+  theirs do. A time is `HH:MM`, with the weekday from a day ahead.
 - *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
   continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
   spawns nothing, writes no line and reads no event, and a process's end leaves the row as it is. Every exit asks this
@@ -225,11 +224,11 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
   process's outbox holds, and what it was given since its last `init` or `result` (`proc.unseen`, each with whether it
-  was typed), because the CLI has no ack and the stop may have killed it before it took them. The next start sends
-  them again: a repeat is better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result`
-  arrives, unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is
-  voided, with its line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so
-  it goes `queued` with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
+  was typed), because the CLI has no ack and the stop may have killed it before it took them. The next start sends them
+  again: a repeat is better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
+  unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its
+  line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
+  with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
   memory could have answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or
   `closing` case then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict
   `--resume` goes through the slots with `restart_message(held)`, in typed mode when the words it carries were typed. If
@@ -237,11 +236,11 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop that the exit
   never got to write (`stop_turn` writes that word early for this), or a good `result` (`tick` writes `ok` when it
   closes stdin). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words came
-  after it; this comes before the no-command check, so a Stop is never reported as a failure. A good `result` resets `agent_continued`, and so do typed words; an error
-  `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own
-  text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
-  `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off
-  also pushes. A `limited` one finds out at its next try.
+  after it; this comes before the no-command check, so a Stop is never reported as a failure. A good `result` resets
+  `agent_continued`, and so do typed words; an error `result` doesn't, so a failed `--resume` that starts a new session
+  keeps its count. A `queued` case starts its own text from `tick`, and a `limited` one keeps its `agent_resume_at`.
+  With no usable `command`, `running`, `waiting`, `closing` and `queued` cases go `idle`/`failed` with a line saying
+  why, and keep their words; a turn that was cut off also pushes. A `limited` one finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
@@ -414,9 +413,11 @@ now; a deferred one waits for the first daily look on or after its date. A secur
 **Settling a note.** `POST /api/settle` `{case, answer}` (`hk settle`, CLI token only: a page caller gets 403) is
 `CaseBook.settle_note`: an open note, not security, with `agent_state` `running` or `waiting`; anything else is a 400
 with the reason, so a Stop (`closing`, at once) ends what the turn may settle. The answer, at most 4 KB and redacted,
-becomes the verdict `{"why": its first 3 lines, "settled": true}` and a `verdict` line; `decided` becomes `digest` when
-it was None, and the case closes as `settled by Claude`. So `digest_parts`' Inbox shows it through the code it has, and
-nothing pushes. A triage verdict landing after that adds its line and leaves the answer.
+becomes the verdict `{"why": its first 3 lines, "settled": true, "by": "Claude"}` and a `settled` line holding all of
+it; `decided` becomes `digest` when it was None, and the case closes as `settled by Claude`. The page and `hk show` head
+the why with `by` (the triage model's own verdicts have none) and print the `settled` line whole. `digest_parts`' Inbox
+counts a `settled` line as it does a `verdict` one, so it shows through the code it has, and nothing pushes. A triage
+verdict landing after that adds its line and leaves the answer.
 
 ## Triage
 
@@ -472,13 +473,15 @@ The first look also reviews each host's security baseline once.
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished` or `Claude
-  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to; a failed turn's body is always "open the case", since
-  `agent_push_result` is 1 when someone asked (`look(push_result=True)`, also on a turn already running or waiting; the tick
-  sets it for a process whose typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note,
-  which pushes only while the note is still open: Claude settling it is "no push". It
-  lives only in the row, so a restart keeps it and the continued turn's end pushes. It clears when it pushes. A
-  `limited`, resuming or restarting case keeps it, since its turn isn't over. A Stop or a second restart clears it with
-  no result push: the first was asked for, and the second has a push of its own. There is no digest line per turn.
+  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to. A failed
+  turn's body is always "open the case", since `agent_why` may still hold an older turn's. The column is 1 when someone
+  asked (`look(push_result=True)`, also on a turn already running or waiting; the tick sets it for a process whose
+  typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note, which pushes only while the
+  note is still open: Claude settling it is "no push". It lives only in the row, so a restart keeps it and the
+  continued turn's end pushes; a good turn a restart finds in `closing` pushes (and clears the column and the episode)
+  at that start instead. It clears when it pushes. A `limited`, resuming or restarting case keeps it, since its turn
+  isn't over. A Stop or a second restart clears it with no result push: the first was asked for, and the second has a
+  push of its own. There is no digest line per turn.
 - With `fix_buttons = "view"` every button, Allow, Deny and Ask Claude included, is a VIEW link to `#case/<id>`.
 - The digest goes once a day at `digest_at`: open warnings, what cleared since the last digest, the daily look,
   inbox answers, the notes waiting for a person, and the counts of what the model kept quiet. From the safe list
@@ -525,9 +528,12 @@ because `hk` reads those as a bad token.
 Raw commands go to page callers alone, and only in a case's detail: `GET /api/cases/<id>` adds `raw` to each prompt for
 them, and a CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. `/api/status` is polled
 by every client, so its prompts carry `shown` cut to 400 characters with `cut` true, and no `raw`; a cut prompt is a
-link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each closed
-case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has. `?after=<line id>`
-on a case returns only newer lines; a blank one means none, and anything but a line id is a 400. `QUIET` matches on the
+link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each
+closed case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has.
+`?after=<line id>` on a case returns only newer lines, and its prompts are cut like the status's (`shown` at 400
+characters, `cut`, no `raw`), since a poll is not where a command is read: whoever shows a cut prompt fetches the case
+without `after`, once per prompt id, for the whole of it. A blank `after` means none, and anything but a line id is a
+400. `QUIET` matches on the
 path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.
 
 `Engine.dismiss_case` is what the Dismiss tap calls: `cases.dismiss`, then `agent.stop_turn` out of the case's locks. So a
@@ -559,12 +565,12 @@ Its exit codes are part of its interface: 0 ok, 1 something needs you or an erro
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
 drawing, so planted escape sequences never reach the terminal.
 
-Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers
-the agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk case`'s
-two-word form taps, which is what made its prefix unsafe. `hk read` is `hk run`'s POST without `confirm`, with a second
-bare word as the host; `run_now` refuses a `changes` tool with a 409 whose message is `toolspec.CONFIRM_REQUIRED`, and
-`hk read` rewords exactly that ("<tool> changes things: use hk run"). `hk settle` needs `HK_CASE`; the server decides
-the rest.
+Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
+agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk
+case`'s two-word form taps, which is what made its prefix unsafe. `hk read` is `hk run`'s POST without `confirm`, with a
+second bare word as the host; `run_now` refuses a `changes` tool with a 409 whose message is
+`toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> changes things: use hk run"). `hk settle` needs
+`HK_CASE`; the server decides the rest.
 
 `hk ask` posts to `/api/ask`, then polls `GET /api/cases/<id>?after=<line id>` every second, each line through `term.safe`
 and never `LiveStream`, which would draw an `action` fence as a button. `after` is the highest line id seen, not the last
@@ -573,15 +579,25 @@ Claude writes can pass for a prompt. The poll ends when `agent.state` is none of
 `closing`, with one more poll for a line that landed between that answer's lines and its state. Only then does it read
 `agent.last`, since a Stop writes `stopped` at once: `ok` is exit 0, anything else 1. Housekeepd not answering is waited out
 for 60 s, since a restart carries the turn on. With `--case N` and no words nothing is posted: it prints the case from its
-start, which is how a prompt `hk status` cut is read whole. `--json` is one object per line: `{"case"}`, `{"line"}`,
-`{"prompt"}`, `{"done"}`.
+start, which is how a prompt `hk status` cut is read whole. A prompt the poll brings cut is printed from one fetch of the
+case without `after`, once per prompt id. While a command runs, one `running: <tool line>` line names it (`agent.live`,
+already redacted), once per run. `--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`,
+`{"done"}`.
 
-`term.prompt_block` draws one prompt and `term.prompt_lines` the status's, under the verdict; `say` and `limit_text` are the
-server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to
-allow a prompt shows unless all of it does: the status's `shown` is cut at 400 characters (`cut`), so that line ends by
-naming `hk ask --case N`, and the dashboard does the same for one the width clips. `hk prompt <id> answer` reads the question
-from the status and refuses any other kind of prompt, because the server would drop the answers and run the command. A label
-goes to the first question that offers it and can still take it, so two yes-or-no questions can be answered by label.
+`term.prompt_block` draws one prompt (`_head` puts them under the verdict); `say` and `limit_text` are the server's
+words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
+prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
+ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`
+differs from the raw command (`differs`: the redactor changed it, so `hk` may show `true [redacted]` where Allow would run
+something else) offers only `deny [reason]` and says to read it on the page. Typing `hk prompt <id> allow` still works.
+The reason belongs to deny, so only deny's form invites one. `hk prompt <id> answer` reads the question from the status
+and refuses any other kind of prompt, because the server would drop the answers and run the command. A label goes to the
+first question that offers it and can still take it, so two yes-or-no questions can be answered by label.
+
+Options end at the first word: in `hk ask`, and in the reason after `deny`, everything from the first word on is the text,
+so `hk ask why does rsync -a fail` and `hk prompt 7 deny use --dry-run first` keep their dashes (`split_options`'
+`words_from`); a leading unknown option is exit 2 and the message names `--`. `hk ask -`, `hk tell -` and `hk settle -`
+read stdin as bytes and replace what isn't UTF-8, as they do for an argument's bytes, so a piped log never makes a traceback.
 
 Under `HK_AGENT`, `agent_refusal` runs before anything else and exits 2 with the reason. It refuses what is the user's
 (`ask`, `prompt`, `prompts`, `tool approve`, `tool reject`) and what Claude Code's rules, which match the words as

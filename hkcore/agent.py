@@ -44,7 +44,7 @@ LIMIT_RETRY_S = 3600    # a `limited` case tries again this often, or at its res
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
 LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
 WHY_MAX = 200    # characters of `agent_why`
-SHOWN_MAX = 400    # characters of a prompt's `shown` in the status; a case's detail carries all of it
+SHOWN_MAX = 400    # characters of a prompt's `shown` in the status and in a detail polled with `after`
 PUSH_COMMAND_MAX = 240    # a command longer than this, or with a run of three spaces, goes on a push as a link
 PUSH_INPUT_KEYS = frozenset("command description timeout run_in_background".split())    # all a Bash Allow may carry
 LABEL_MAX = 200    # characters of a tool's argument on its line, Bash's command apart
@@ -324,7 +324,16 @@ class AgentRunner:
         if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
             # the turn was over, by a user's Stop or a good result, which the exit never got to write: nothing to
             # continue. Words after it start by themselves.
-            self.store.update_case(cid, agent_state="queued" if held else "idle")
+            fields = {"agent_state": "queued" if held else "idle"}
+            over = case["agent_last"] == "ok" and not held    # as `_finish` ends a good turn
+            if over:
+                fields["agent_push_result"] = 0
+            with self._lock:
+                self.store.update_case(cid, **fields)
+                if over:
+                    self._forget_push(cid)
+            if over and _wants_result(case):
+                self._push_result(case, "ok")
         elif why:
             self.cases.add_agent_line(cid, now, "agent", "can't carry on after the restart: %s" % why)
             self._gone_idle(cid)
@@ -341,8 +350,8 @@ class AgentRunner:
             words, typed = (held["text"], held["typed"]) if held else ("", False)
             with self._lock:
                 proc = self._admit(case, agentrules.restart_message(words), typed, now)
-                if proc is not None and words:
-                    proc.unseen = deque([(words, typed)])    # a second stop holds the words, not the note around them
+                if proc is not None:
+                    proc.unseen = deque([(words, typed)] if words else [])    # a second stop holds the words, not the note
             if proc is not None:
                 self._launch(proc, now)
 
@@ -1199,7 +1208,7 @@ class AgentRunner:
                     return
                 proc.outbox.popleft()
                 proc.sent.append(text)
-                proc.unseen.append((text, typed))
+                proc.unseen.append((text, typed and proc.mode != STRICT_MODE))    # a strict process stays strict
                 proc.typed = proc.typed or typed
                 if typed and proc.typed_at is None:
                     proc.typed_at = self.clock()
@@ -1286,7 +1295,10 @@ class AgentRunner:
             return
         # before the stop check: a process that took its words at a stop need not be given them again. A `result`
         # with no `init` before it is a failed --resume, which took none.
-        if kind == "system" and event.get("subtype") == "init" or kind == "result" and proc.saw_init:
+        if kind == "system" and event.get("subtype") == "init":
+            if proc.unseen:
+                proc.unseen.popleft()    # the oldest began this turn; a later one is taken only when its result says so
+        elif kind == "result" and proc.saw_init:
             proc.unseen.clear()
         if not self._stopping() or kind == "user":    # a user event: the tool the stop cut shows how it ended
             handler(proc, event)
@@ -1562,14 +1574,16 @@ class AgentRunner:
             tool["text"] = scrub.redact(clean_text(tool["text"]), known)
         return {"text": scrub.redact(clean_text(text), known), "tool": tool}
 
-    def view(self, case, with_code=False):
-        """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else."""
+    def view(self, case, with_code=False, cut=False):
+        """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else. `cut` is a detail polled with
+        `after`: its prompts are cut like the status's and carry no `raw`; whoever reads one fetches the detail whole."""
         why = self.off_reason()
         session = case.get("agent_session") or ""
         limit, limit_text = self._limit_part(case)
         resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
-                "resume_cmd": resume, "prompts": self._prompts(case["id"], with_code), "live": self._live(case["id"]),
+                "resume_cmd": resume, "prompts": self._prompts(case["id"], with_code and not cut, cut),
+                "live": self._live(case["id"]),
                 "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 

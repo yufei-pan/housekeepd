@@ -250,9 +250,11 @@ and answers 202 with the case; words are at most 16 KB. `POST /api/ask/<case>/st
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, with the command that would really run only to a page caller; `hk`
-gets the redacted form. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters (`cut`). A prompt on a closed case still counts under Needs you, once per case. Dismiss also
-stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
-stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines.
+gets the redacted form. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters (`cut`).
+A prompt on a closed case still counts under Needs you, once per case. Dismiss
+also stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
+stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
+status's are.
 
 A prompt unanswered for 20 s pushes. Allow and Deny are on the push only when it is a Bash command the push shows exactly
 as it would run: nothing hidden by the scrubber or the colour spans, plain ASCII with no control or bidi character, at
@@ -284,7 +286,7 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
     hk ask --case N [--look]   follow a case's conversation from its start; --look starts a turn with no words
     hk stop <case>           end what Claude Code is doing on a case
     hk prompts               what Claude Code waits on
-    hk prompt <id> allow|deny [reason...]   answer one
+    hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
     hk -h                    the rest
 
@@ -295,11 +297,14 @@ the daemon over its root-only socket, so it runs as root on the hub. Most comman
 once, with how to answer it from another shell. Its exit is 0 when the turn ended well and 1 when it failed, was stopped
 or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk` only ever reads the
 redacted form of a prompt, says when that isn't all of it, and shows a long command cut in `hk status` with no way to
-allow it there: `hk ask --case N` shows it whole. `hk status` and the dashboard list what waits under the verdict.
+allow it there: `hk ask --case N` shows it whole. A command whose redacted form differs from what would run offers only
+deny; read it on the page to allow it. Options go before the words (`hk ask why does rsync -a fail`). While a command
+runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tool approve` and
 `tool reject`, a verb not in lower case and an option before the verb: exit 2, with the reason. On a note it works on,
-`hk settle <answer>` (with `HK_CASE`) closes the note with its answer: one Inbox line in the digest and no push.
+`hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
+note with its answer: one Inbox line in the digest and no push.
 It is refused for a security note, for anything but a note, and when Claude isn't running on the case.
 
 ## Events from other programs

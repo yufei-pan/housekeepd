@@ -848,7 +848,7 @@ function hhmm(ts, now) {
   return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
 }
 
-const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped"]);
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled"]);
 
 function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;
@@ -943,7 +943,7 @@ function caseEls(c, now, message) {
   }
   const why = c.verdict && Array.isArray(c.verdict.why) ? c.verdict.why.map(String).filter(Boolean) : [];
   if (why.length) {
-    out.push(el("div", { class: "why" }, el("span", { class: "why-h" }, `Why (${modelName(c)}): `),
+    out.push(el("div", { class: "why" }, el("span", { class: "why-h" }, `Why (${(c.verdict && c.verdict.by) || modelName(c)}): `),
       why.map((w) => el("span", { class: "why-l" }, withDates(w)))));
   } else {
     out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict || `no why from ${modelName(c)}`}`)));

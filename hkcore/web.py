@@ -165,10 +165,7 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             status = 0
         if 0 < status < 400 and getattr(self, "command", None) == "GET":    # answered, so its path could be read
-            try:
-                path = urlsplit(self.path).path
-            except ValueError:    # a target no one can route: it is logged like any other
-                path = ""
+            path = urlsplit(self.path).path
             if path in QUIET or _QUIET_CASE.fullmatch(path):
                 return
         super().log_request(code, size)

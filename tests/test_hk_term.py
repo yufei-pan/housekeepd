@@ -5,7 +5,7 @@ import unicodedata
 import pytest
 
 from hkcore.cases import needs_you
-from hkcore.term import prompt_lines, render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
+from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 NOW = 1_800_000_000.0
@@ -593,22 +593,40 @@ COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
                   "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
 
 
+def prompt_lines(status):
+    """What `hk status` draws under the verdict and its blank line: the prompts, then the limit."""
+    lines = render_status(status, 200, False).splitlines()
+    return lines[2:]
+
+
 def test_status_lists_prompts_even_on_a_closed_case():
     out = render_status(with_prompts(prompt_view()), 80, False)    # open_cases is empty: the case is closed
     assert out.splitlines()[:3] == ["1 thing needs you", "",
-                                    "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])"]
+                                    "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])"]
 
 
 def test_prompt_lines_words():
     assert prompt_lines({}) == [] and prompt_lines({"agent": None}) == []
     assert prompt_lines(with_prompts(prompt_view(say="Claude wants to use Read", tool="Read", shown='{"file_path": "/x"}'))) == [
-        'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow|deny [reason])']
+        'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow, or deny [reason])']
     assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True))) == [
-        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])",
+        "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason]; to allow it, read it on the page)",
         "  how long is it up",
         "  (what you read isn't all of it: open the case on the page)"]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
-        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])", "out of limit, carries on at 14:00"]
+        "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
+
+
+def test_a_prompt_whose_shown_form_differs_names_no_allow_form():
+    st = with_prompts(prompt_view(shown="true [redacted]", differs=True))
+    for out in (render_status(st, 200, False), render_dashboard(st, 200, False)):
+        line = next(l for l in out.splitlines() if l.startswith("prompt 7:"))
+        assert "allow" in line and "allow, or" not in line and "to allow it, read it on the page" in line
+    assert "deny [reason]" in line
+
+
+def test_the_form_teaches_a_reason_on_deny_only():
+    assert "(hk prompt 7 allow, or deny [reason])" in render_status(with_prompts(prompt_view()), 200, False)
 
 
 def test_a_question_lists_what_it_offers():
@@ -628,7 +646,7 @@ def test_a_cut_prompt_says_how_to_read_it_and_offers_no_answer():
 
 def test_a_command_of_several_lines_shows_them_all():
     assert prompt_lines(with_prompts(prompt_view(shown="cat <<E\nprompt 1: fake\nE"))) == [
-        "prompt 7: Claude wants to run (hk prompt 7 allow|deny [reason])", "    cat <<E", "    prompt 1: fake", "    E"]
+        "prompt 7: Claude wants to run (hk prompt 7 allow, or deny [reason])", "    cat <<E", "    prompt 1: fake", "    E"]
 
 
 def test_a_prompt_is_drawn_with_its_spaces_and_no_control_characters():
@@ -642,7 +660,7 @@ def test_dashboard_lists_prompts_compact():
                       limit_text="near the limit")
     lines = render_dashboard(st, 100, False).splitlines()
     assert lines[0] == "1 thing needs you"
-    assert lines[1] == "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow|deny [reason])"
+    assert lines[1] == "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])"
     assert lines[2].startswith("prompt 8: Claude wants to run `yyy") and lines[2].endswith("… (hk ask --case 3)")
     assert vwidth(lines[2]) == 100 and "allow" not in lines[2]
     assert lines[3] == "  (what you read isn't all of it: open the case on the page)"
@@ -663,8 +681,17 @@ def test_dashboard_caps_the_prompts_and_keeps_a_hosts_own():
     assert sum(l.startswith("prompt ") for l in lines) == 8 and "+3 more prompts (hk prompts)" in lines
     st = {**with_prompts(*many), "hosts": [{"name": "gpu1"}, {"name": "hub"}]}
     assert [l for l in render_dashboard(st, 100, False, host="gpu1").splitlines() if l.startswith("prompt ")] == [
-        "prompt 1: Claude wants to run `uptime` (hk prompt 1 allow|deny [reason])"]
+        "prompt 1: Claude wants to run `uptime` (hk prompt 1 allow, or deny [reason])"]
     assert sum(l.startswith("prompt ") for l in render_status(st, 100, False, host="gpu1").splitlines()) == 1
+
+
+def test_a_hosts_verdict_counts_a_prompt_on_a_closed_case():
+    st = {**with_prompts(prompt_view(host="gpu1")), "hosts": [{"name": "gpu1"}]}
+    del st["verdict"]
+    for out in (render_status(st, 100, False, host="gpu1"), render_dashboard(st, 100, False, host="gpu1")):
+        assert out.splitlines()[0] == "1 thing needs you" and "All good" not in out
+    own = {**st, "open_cases": [_case(3, "gpu1", "fail", "a case", needs_you=True, level="fail")]}
+    assert render_status(own, 100, False, host="gpu1").splitlines()[0] == "1 thing needs you"    # its prompt's case, once
 
 
 def test_a_waiting_prompt_colours_the_verdict():

@@ -18,7 +18,7 @@ import pytest
 
 from hk_testlib import HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, unix_request, wait_until
 from hkcore import web
-from hkcore.agent import PROMPT_GONE
+from hkcore.agent import PROMPT_GONE, SHOWN_MAX
 from hkcore.cases import TEXT_MAX
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
@@ -1647,6 +1647,18 @@ def test_raw_goes_only_to_the_page_and_only_in_a_cases_detail(agent_srv):
     for headers in (PHONE, user(agent_srv)):    # the poll every client makes carries no command of its own
         body, seen = from_status(headers)
         assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body
+
+
+def test_a_case_polled_with_after_carries_its_prompts_cut_and_a_whole_detail_carries_all(agent_srv):
+    command = "echo " + "x" * 3000
+    cid, prompt = ask_and_wait_prompt(agent_srv, [{"ask": {"tool": "Bash", "input": {"command": command}}}, GOOD_END])
+    for path in ("/api/cases/%d?after=0" % cid, "/api/cases/%d?after=1" % cid):
+        for headers in (PHONE, user(agent_srv)):
+            body = call(agent_srv, "GET", path, headers=headers)[1]["agent"]["prompts"][0]
+            assert body["cut"] is True and len(body["shown"]) == SHOWN_MAX and "raw" not in body, path
+    for path in ("/api/cases/%d" % cid, "/api/cases/%d?after=" % cid):    # a blank `after` is none
+        seen = call(agent_srv, "GET", path, headers=PHONE)[1]["agent"]["prompts"][0]
+        assert seen["cut"] is False and seen["shown"] == command and seen["raw"] == command, path
 
 
 def test_status_lists_a_prompt_on_a_closed_case_and_counts_it_once(agent_srv):

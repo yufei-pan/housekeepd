@@ -5,7 +5,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
-    hk show [<id>] [--open] [--detail] [--json]    hk read <tool> [host] [key=value ...]    hk settle <answer>...
+    hk show [<id>] [--open] [--detail] [--json]    hk read <tool> [host] [key=value ...]    hk settle [--] <answer>...
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
@@ -49,7 +49,7 @@ CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] 
                "hk case <id> dismiss|noise|should-push|expected")
 CASE_USAGE = "Usage: hk case <id> [--detail] [--json]   |   hk case <id> dismiss|noise|should-push|expected [--json]"
 SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]"
-SETTLE_USAGE = "Usage: hk settle [--json] <answer>...   (with HK_CASE set)"
+SETTLE_USAGE = "Usage: hk settle [--json] [--] <answer>...   |   hk settle -   (with HK_CASE set)"
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
 SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
@@ -86,7 +86,7 @@ Commands:
   show        the cases or one case, as cases and case show them; it never taps a case:
                 hk show [<id>] [--open] [--detail] [--json]
   settle      Claude's answer to the note it works on (HK_CASE); it closes the note, and the digest shows it:
-                hk settle [--json] <answer>...
+                hk settle [--json] [--] <answer>...    (hk settle - reads stdin)
   expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
                 hk expected HOST TOOL KEY [--undo] [--json]
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
@@ -342,9 +342,11 @@ def take_color(argv, usage):
     return mode, rest
 
 
-def split_options(argv, usage, *, flags=(), valued=()):
+def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=None):
     """({'--name': True | value}, positionals). `--name=value` and `--name value` both work; names are not case
-    sensitive; anything else starting with a dash is an unknown option."""
+    sensitive; anything else starting with a dash is an unknown option. A `repeated` option keeps a list of its values.
+    With `words_from` N, the first positional after N others starts the words: from there on everything is a
+    positional, so free text keeps its dashes (`--` does the same earlier)."""
     found, positional = {}, []
     args = list(argv)
     i = 0
@@ -359,6 +361,9 @@ def split_options(argv, usage, *, flags=(), valued=()):
             continue
         if not a.startswith("-") or a == "-":    # `-` alone is stdin
             positional.append(a)
+            if words_from is not None and len(positional) > words_from:
+                positional.extend(args[i:])
+                break
             continue
         name, eq, value = a.partition("=")
         low = name.lower()
@@ -371,14 +376,18 @@ def split_options(argv, usage, *, flags=(), valued=()):
                 found[low] = True
             else:
                 found.pop(low, None)
-        elif low in valued:
+        elif low in valued or low in repeated:
             if not eq:
                 if i >= len(args):
                     raise UsageError("%s needs a value" % name, usage)
                 value, i = args[i], i + 1
-            found[low] = value
+            if low in repeated:
+                found.setdefault(low, []).append(value)
+            else:
+                found[low] = value
         else:
-            raise UsageError("unknown option: %s" % a, usage)
+            raise UsageError("unknown option: %s%s" % (a, " (put -- before words that start with a dash)"
+                                                       if words_from is not None else ""), usage)
     return found, positional
 
 
@@ -715,7 +724,8 @@ Claude Code under Needs you.
 
 TEXT            The note: the remaining words, joined by spaces. `-` alone reads the whole note from
                 stdin instead (use it for several lines or text with quotes). At most 4 KB (4096 bytes,
-                UTF-8). Put -- before words that start with a dash.
+                UTF-8). Options go before the words: from the first word on, everything is the text, dashes
+included (`hk ask why does rsync -a fail`); put -- before words that start with a dash.
 --after DATE    Deferred, the default: the note waits for the first daily look (07:30, local time) on
                 or after DATE. DATE is YYYY-MM-DD (a local date), today or tomorrow; default today
                 (the next daily look).
@@ -782,7 +792,13 @@ answer as it is. Exit: 0 done, 2 no such entry or offer, an offer already used o
 
 
 def _stdin_text():
-    return sys.stdin.read().rstrip("\n")
+    return sys.stdin.buffer.read().decode("utf-8", "replace").rstrip("\n")    # a log has bytes that aren't UTF-8
+
+
+def _utf8(text):
+    """Text for a request body: an argument's bytes that weren't UTF-8 (Python keeps them as lone surrogates) become
+    U+FFFD, as a stdin read does."""
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _case_state(c):
@@ -833,22 +849,50 @@ def cmd_show(client, argv):
     return _show_cases(client, found, positional)
 
 
+def _settle_args(argv):
+    """(--json, --help, the answer's words). Options only before the answer's first word; `--` ends them, and from the
+    first other word on everything is the answer. A word that looks like an option (`--name`) but isn't one is refused:
+    a typo mustn't close the note with itself as the answer. `-` alone is stdin; `- a bullet` is text."""
+    as_json = helped = False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        name, eq, value = a.partition("=")
+        if a == "--":
+            i += 1
+            break
+        if a in ("-h", "--help"):
+            helped = True
+        elif name.lower() == "--json":
+            try:
+                as_json = parse_bool(value) if eq else True
+            except ValueError as e:
+                raise UsageError("%s: %s" % (name, e), SETTLE_USAGE)
+        elif re.match(r"--[A-Za-z]", a):
+            raise UsageError("unknown option: %s (put -- before an answer that starts like one)" % a, SETTLE_USAGE)
+        else:
+            break
+        i += 1
+    return as_json, helped, argv[i:]
+
+
 def cmd_settle(client, argv):
-    found, words = split_options(argv, SETTLE_USAGE, flags=("--json",))
-    if found.get("--help"):
+    as_json, helped, words = _settle_args(argv)
+    if helped:
         say(SETTLE_USAGE + "\n\nClaude's answer to the note it is working on, the case in HK_CASE. It closes the note, the "
-            "digest's Inbox\nshows the answer's first line, and nothing pushes. Words are joined by spaces; put -- before "
-            "words that\nstart with a dash. At most 4 KB. Refused unless the case is an open note, not a security matter, "
-            "with\nClaude running on it. Exit: 0 settled, 2 refused with the reason, 3 housekeepd not answering.\n")
+            "digest's Inbox\nshows the answer's first line, and nothing pushes. Words are joined by spaces; `-` alone reads "
+            "the answer from stdin;\n--json only before the answer, and -- before an answer that starts with a dash. "
+            "At most 4 KB. Refused unless the case is an\nopen note, not a security matter, with Claude running on it. "
+            "Exit: 0 settled, 2 refused with the reason, 3 housekeepd not answering.\n")
         return 0
     case = os.environ.get("HK_CASE", "").strip()
     if not case.isascii() or not case.isdigit():
         raise UsageError("HK_CASE must name the case: hk settle answers only the case Claude was started on", SETTLE_USAGE)
-    answer = " ".join(words)
+    answer = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
     if not answer.strip():
         raise UsageError("the answer is needed", SETTLE_USAGE)
     reply = client.post_json("/api/settle", {"case": int(case), "answer": answer})
-    say(json.dumps(reply) + "\n" if "--json" in found else "case %s: settled\n" % reply.get("case"))
+    say(json.dumps(reply) + "\n" if as_json else "case %s: settled\n" % reply.get("case"))
     return 0
 
 
@@ -947,7 +991,7 @@ def _show_case(client, cid, as_json, detail):
     if c.get("evidence"):
         out += ["\nEvidence:\n", _indented(c["evidence"])]
     v = c.get("verdict") if isinstance(c.get("verdict"), dict) else {}
-    why = "Why (%s)" % (c.get("triage_name") or "the model")
+    why = "Why (%s)" % (v.get("by") or c.get("triage_name") or "the model")    # a settled note names Claude
     for name, key, bullet in ((why, "why", ""), ("Suggestions", "suggestions", "- "),
                               ("Digest lines", "digest", "- ")):
         items = v.get(key)
@@ -987,7 +1031,7 @@ def cmd_tell(client, argv):
     if found.get("--help"):
         say(TELL_HELP % TELL_USAGE + "\n")
         return 0
-    text = _stdin_text() if words == ["-"] else " ".join(words)
+    text = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
     if not text.strip():
         raise UsageError("the note's text is needed (the words, or - to read stdin)", TELL_USAGE)
     size = len(text.strip().encode())
@@ -1178,10 +1222,11 @@ the prompts that wait, and follows it. --look also starts a turn, with no words,
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
 once, with how to answer it from another shell. What Claude wrote is shown as text, whatever it looks like, and a prompt
-shows the redacted command, saying so when that isn't all of it: the page has the rest.
+shows the redacted command, saying so when that isn't all of it: the page has the rest. While a command runs, one
+`running:` line names it.
 --no-wait     Return once housekeepd has it.
---json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, and last {"done": {"case", "state", "last",
-              "limit_text"}}. With --no-wait, housekeepd's answer.
+--json        One JSON object per line: {"case"}, {"line"}, {"prompt"}, {"running"}, and last {"done": {"case", "state",
+              "last", "limit_text"}}. With --no-wait, housekeepd's answer.
 
 Exit: 0 the turn ended well, 1 it failed, was stopped or is out of limit (which says when it carries on), 2 refused with
 the reason, 3 housekeepd not answering, 130 Ctrl-C, which leaves the turn running."""
@@ -1191,7 +1236,7 @@ PROMPT_HELP = """%s
 Answers what Claude Code waits on; with no id, lists what waits (a long command is cut there: hk ask --case N shows it whole).
 Every allow covers that one call. The id and the verb may come in either order.
   allow            run it (also: yes). A reason goes only with deny: Claude reads it as your words.
-  deny [reason]    don't (also: no)
+  deny [reason]    don't (also: no). Options go before the reason, which keeps any dashes in it.
   answer           for a question: each label goes to the first question that offers it (any case) and can still take it;
                    each --other TEXT is free text for the next question with no answer, in question order. Quote a label
                    with spaces. Every question needs an answer.
@@ -1247,7 +1292,7 @@ def _follow(client, cid, after, wait, as_json, asked):
     """Prints what is new on the case, and with `wait` goes on until its turn ends; the exit code. `after` only ever
     moves to the highest line id seen, since a clock stepping back can reorder the lines. One more poll once the turn
     has ended: a line can land between the lines and the state of one answer."""
-    printed, ended = set(), False
+    printed, ended, running = set(), False, set()
     while True:
         case = _poll_case(client, "/api/cases/%d?after=%d" % (cid, after))
         agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
@@ -1257,7 +1302,15 @@ def _follow(client, cid, after, wait, as_json, asked):
         for p in agent.get("prompts") or []:
             if p.get("id") not in printed:
                 printed.add(p.get("id"))
+                if p.get("cut"):    # a poll with `after` carries a cut copy; the whole is fetched where it is read
+                    whole = _poll_case(client, "/api/cases/%d" % cid).get("agent")
+                    p = next((w for w in (whole or {}).get("prompts") or [] if w.get("id") == p.get("id")), p)
                 say(json.dumps({"prompt": p}) + "\n" if as_json else "".join(w + "\n" for w in term.prompt_block(p)))
+        tool = (agent.get("live") or {}).get("tool") if isinstance(agent.get("live"), dict) else None
+        if isinstance(tool, dict) and (tool.get("text"), tool.get("started")) not in running:
+            running.add((tool.get("text"), tool.get("started")))    # a long command is not a silent wait
+            first = (str(tool.get("text") or "").splitlines() or [""])[0]
+            say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")
         active = agent.get("state") in ASK_ACTIVE
         if not wait or (ended and not active):
             break
@@ -1273,12 +1326,13 @@ def _follow(client, cid, after, wait, as_json, asked):
 
 
 def cmd_ask(client, argv):
-    found, words = split_options(argv, ASK_USAGE, flags=("--no-wait", "--json", "--look"), valued=("--case",))
+    found, words = split_options(argv, ASK_USAGE, flags=("--no-wait", "--json", "--look"), valued=("--case",),
+                                 words_from=0)
     if found.get("--help"):
         say(ASK_HELP % ASK_USAGE + "\n")
         return 0
     cid = _case_id(found["--case"], ASK_USAGE) if "--case" in found else None
-    text = _stdin_text() if words == ["-"] else " ".join(words)
+    text = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
     if words and not text.strip():
         raise UsageError("the words are blank", ASK_USAGE)
     if cid is None and not words:
@@ -1349,33 +1403,6 @@ def answers_from_labels(questions, labels, others=()):
     return {q["question"]: picked[q["question"]] for q in questions}
 
 
-def _prompt_args(argv):
-    """(the --other texts, --json, --help, the words). Its own reading: --other repeats, which split_options keeps once."""
-    others, as_json, helped, words = [], False, False, []
-    args = list(argv)
-    while args:
-        a = args.pop(0)
-        name, eq, value = a.partition("=")
-        if a == "--":
-            words += args
-            break
-        if a in ("-h", "--help"):
-            helped = True
-        elif name.lower() == "--json":
-            as_json = True
-        elif name.lower() == "--other":
-            if not eq:
-                if not args:
-                    raise UsageError("--other needs a value", PROMPT_USAGE)
-                value = args.pop(0)
-            others.append(value)
-        elif a.startswith("-"):
-            raise UsageError("unknown option: %s" % a, PROMPT_USAGE)
-        else:
-            words.append(a)
-    return others, as_json, helped, words
-
-
 def _waiting_prompts(client):
     agent = client.get_json("/api/status").get("agent")
     return (agent.get("prompts") or []) if isinstance(agent, dict) else []
@@ -1403,9 +1430,21 @@ def _question_answers(client, prompt_id, labels, others):
     return answers_from_labels(row.get("questions") or [], labels, others)
 
 
+def _prompt_options(argv):
+    """(options, words) of `hk prompt`. A reason (after deny) ends the options at its first word, so it keeps its dashes;
+    answer takes its --other texts anywhere."""
+    def split(words_from):
+        return split_options(argv, PROMPT_USAGE, flags=("--json",), repeated=("--other",), words_from=words_from)
+    found, words = split(2)
+    if any(w.lower() == "answer" for w in words[:2]):
+        found, words = split(None)
+    return found, words
+
+
 def cmd_prompt(client, argv):
-    others, as_json, helped, words = _prompt_args(argv)
-    if helped:
+    found, words = _prompt_options(argv)
+    others, as_json = found.get("--other", []), "--json" in found
+    if found.get("--help"):
         say(PROMPT_HELP % PROMPT_USAGE + "\n")
         return 0
     if not words and not others:
@@ -1489,7 +1528,12 @@ def agent_refusal(argv, env):
     if verb == "tool" and len(argv) > 1:
         if argv[1].startswith("-") and argv[1] not in ("-h", "--help"):
             return "options go after the verb: hk tool <verb> ..."
-        if {w.lower() for w in argv[1:3]} & {"approve", "reject"}:    # the verb and the id, in either order
+        try:
+            rest = take_globals(list(argv))[0]    # --socket and its value go wherever they stand
+        except UsageError:
+            rest = list(argv)
+        words = [w.lower() for w in rest[1:] if not w.startswith("-")][:2]    # the verb and the id, in either order
+        if set(words) & {"approve", "reject"}:
             return "an agent approves no tool, its own or another's: that is the user's"
         if argv[1] != argv[1].lower():
             return "write the verb in lower case: hk tool %s" % argv[1].lower()

@@ -4180,3 +4180,106 @@ def test_retries_in_an_episode_add_no_lines_and_a_typed_reply_starts_a_new_one(r
     settle(runner, clock, cid, "limited")
     texts_now = [t for t in texts(runner, cid, "agent")]
     assert texts_now.count("started") == 2 and sum(t.startswith("out of limit") for t in texts_now) == 2
+
+
+# -- the second fix round: strict stays strict across a restart, a good turn caught in closing -----------------------
+
+
+def test_a_typed_reply_beside_a_strict_turns_open_prompt_stays_strict_across_a_restart(tmp_path, fake, clock, daemon):
+    play(fake, [{"ask": BASH}, {"wait_message": True}], GOOD)
+    runner = daemon.boot()
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    prompt = asked(runner, cid)
+    runner.ask(cid, "what is this about?", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) >= 1 and not runner._procs[cid].outbox)
+    assert [typed for _, typed in runner._procs[cid].unseen] == [False]    # it went to a strict process
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert runner.store.prompt(prompt["id"])["state"] == "void"
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert said(fake, 1) == [agentrules.restart_message("what is this about?")]
+    settle(runner, clock, cid)
+
+
+def test_a_tapped_looks_good_turn_caught_in_closing_by_a_restart_still_pushes_once(
+        tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), GOOD)
+    runner = daemon.boot()
+    runner.config.page_url = PAGE
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t, push_result=True)
+    in_closing(runner, clock, cid)
+    runner = daemon.boot()
+    runner.config.page_url = PAGE
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_last"] == "ok" and case["agent_push_result"] == 0
+    assert len(pushes(runner)) == 1 and last_push(runner)["title"].endswith(": Claude finished")
+    runner.look(cid, clock.t)    # a later look from the page is quiet
+    settle(runner, clock, cid)
+    assert len(pushes(runner)) == 1
+
+
+def test_a_pick_ups_good_turn_caught_in_closing_pushes_while_the_case_is_open(tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), GOOD)
+    runner = daemon.boot()
+    runner.config.page_url = PAGE
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    runner.store.update_case(cid, agent_push_result=2)
+    in_closing(runner, clock, cid)
+    runner = daemon.boot()
+    runner.config.page_url = PAGE
+    assert row(runner, cid)["agent_push_result"] == 0 and len(pushes(runner)) == 1
+
+
+def test_a_retry_that_finishes_in_closing_and_is_caught_by_a_restart_ends_the_episode(
+        tmp_path, fake, clock, daemon, gate):
+    reset = clock.t + 3 * 86400
+    play(fake, out_of_limit(reset), closing_run(gate), out_of_limit(reset))
+    runner = daemon.boot()
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = row(runner, cid)["agent_resume_at"]
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    in_closing(runner, clock, cid)
+    runner = daemon.boot()
+    assert json.loads(runner.store.meta_get(agent_module.LIMIT_PUSHED_KEY) or "{}") == {}
+    clock.t += 86400
+    runner.look(cid, clock.t)    # a day later it is out of limit again: that is news, with its lines and push
+    settle(runner, clock, cid, "limited")
+    assert len(pushes(runner)) == 1    # this daemon's first: the new episode's own
+    assert texts(runner, cid, "agent").count("started") == 2
+
+
+def test_a_second_stop_before_init_with_no_words_doesnt_hold_the_restart_note(
+        tmp_path, fake, clock, daemon, monkeypatch):
+    cid = mid_turn(daemon, fake, WORKING, GOOD)
+    unseen_init(monkeypatch)
+    runner = daemon.boot()
+    wait_until(lambda: len(fake.spawns()) == 2)
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_held"] is None
+    monkeypatch.undo()
+    runner.ask(cid, "and now?", clock.t)
+    wait_until(lambda: said(fake, 2))
+    assert said(fake, 2) == ["and now?"]
+
+
+def test_the_oldest_unseen_word_goes_at_init_and_all_at_result(tmp_path, fake, clock, daemon):
+    play(fake, [LONG_TOOL], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "first words", clock.t)
+    runner.ask(cid, "second words", clock.t)    # both inside the spawn's window
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.tools)
+    assert [text for text, _ in proc.unseen] == ["second words"]    # init took the first, not the second
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("second words")]
+    settle(runner, clock, cid)
+    assert not runner._procs.get(cid) or not runner._procs[cid].unseen
+

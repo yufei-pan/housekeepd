@@ -513,6 +513,17 @@ test("model labels come from status.triage_name", async () => {
   assert.ok(document.getElementById("need").textContent.includes("kept quiet by owl"));
 });
 
+test("a settled note names Claude, not the triage model, and shows the whole answer", async () => {
+  const answer = "line one\nline two\nline three\nline four\nline five";
+  await showCase({ ...CASE, id: 74, kind: "note", verdict: { why: ["line one", "line two", "line three"], settled: true, by: "Claude" },
+    lines: [{ ts: T - 10, kind: "settled", text: answer, detail: null, run_id: null },
+      { ts: T - 9, kind: "closed", text: "settled by Claude", detail: null, run_id: null }] });
+  assert.match(byClass(panelBody(), "why")[0].textContent, /^Why \(Claude\): line one/);
+  const tl = byClass(panelBody(), "timeline")[0];
+  assert.ok(tl.textContent.includes("settled: " + answer), tl.textContent);    // lines four and five too
+  assert.ok(!tl.textContent.includes("owl triaged"), tl.textContent);
+});
+
 test("untrusted case text is never HTML", async () => {
   const evil = '<img src=x onerror="alert(1)">';
   await showCase({ ...CASE, id: 60, kind: "security", security: 1, title: evil, evidence: evil,
