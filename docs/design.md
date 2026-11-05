@@ -716,22 +716,29 @@ Otherwise a reply box from the start (typed words may say what to do, and start 
 `queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
-`{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never `foldEl`. `liveEl` draws `live.text`
-text-only and `Running: <tool text> (age)`, the age moved by `updateAges`. A case with no `no_verdict` from the server
-draws no "No verdict yet", and `claude_label` is the only source of `for Claude Code` and `Claude looked`.
+`{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
+`foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`. A case
+with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
+Code` and `Claude looked`.
 
 `pollCase` runs by `setTimeout` every 1.5 s in `queued`, `running`, `waiting` and `closing`, and every 15 s in
-`limited`, with `after` set to the highest line id seen. It appends new lines and replaces the live and prompt regions
-only. Each new prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll
-stops listing it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with
-nothing drawn till then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case
-once, which starts the next poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A
-status poll that finds a turn on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so
-the poll starts. The reply box and the live and prompt regions belong to a per-case view (`caseViews`) and stay in the
-panel through a draw (`syncChildren`), so the draft, focus and caret are never touched; the scroll position and open
-folds (`data-fold`, by line id) are put back. New text is followed only while the reader is at the bottom of the panel
-(within 40 px): one who scrolled up to read keeps the scroll. A newer draw, another panel or a close ends the running poll: the
-panel's signal aborts, or `view.run` moved on.
+`limited`, with `after` set to the highest line id seen; a detail with `after` carries no `evidence` (up to 64 KB,
+read by nobody polling) and cut prompts. It appends new lines and replaces the live and prompt regions only. Each new
+prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing
+it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn
+till then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case once, which starts
+the next poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A status poll that
+finds a turn on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so the poll starts:
+the case is in `open_cases` with a turn state, or, for a closed case, listed in `agent.running`. Coming back to the
+page (`visibilitychange`) draws the shown case again, since a turn may have run and ended while it was away. With the
+agent off in the middle of a turn the case page keeps Stop, the live text and the prompts (`stop_turn` doesn't need
+the agent on) and offers no reply box or Look. A case opens at the bottom when a turn is going or a prompt waits. Each
+box keeps its draft in `sessionStorage` (`hk-draft:ask`, `hk-draft:case:<id>`; every access in a try/catch), so a
+reload brings it back, and a successful send clears it. The reply box and the live and prompt regions belong to a
+per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so the draft, focus and caret are
+never touched; the scroll position and open folds (`data-fold`, by line id) are put back. New text is followed only
+while the reader is at the bottom of the panel (within 40 px): one who scrolled up to read keeps the scroll. A newer
+draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
 
 ## hk and hwstat
 

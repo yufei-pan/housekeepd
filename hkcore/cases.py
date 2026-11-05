@@ -1179,8 +1179,8 @@ class CaseBook:
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
         left out of a poll, which is not where it is read). `no_verdict` says why
         there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
-        are only those added since, and the prompts are cut like the status's (no `raw`): a poll is not where a
-        command is read. LookupError for no such case."""
+        are only those added since, the prompts are cut like the status's (no `raw`), and there is no `evidence`: a poll
+        is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
         fix = None
@@ -1200,7 +1200,8 @@ class CaseBook:
             entry = self.safe.entry_of_case(case)
         safe = None if entry is None else {"entry": entry["id"], "state": entry["state"],
                                            "pause_reason": entry["pause_reason"], "words": entry["words"]}
-        row = {k: v for k, v in case.items() if k != "agent_held"}    # raw words on their way to Claude: not shown
+        left = ("agent_held",) if after is None else ("agent_held", "evidence")    # a poll reads neither
+        row = {k: v for k, v in case.items() if k not in left}    # held: raw words on their way to Claude, not shown
         return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,

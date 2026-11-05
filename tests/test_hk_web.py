@@ -1795,6 +1795,15 @@ def test_a_case_polled_with_after_carries_its_prompts_cut_and_a_whole_detail_car
         assert seen["cut"] is False and seen["shown"] == command and seen["raw"] == command, path
 
 
+def test_a_case_polled_with_after_carries_no_evidence_and_a_whole_detail_does(agent_srv):
+    cid, _ = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    agent_srv.engine.store.update_case(cid, evidence="E" * 50000)
+    for path in ("/api/cases/%d?after=0" % cid, "/api/cases/%d?after=1" % cid):
+        polled = call(agent_srv, "GET", path, headers=PHONE)[1]
+        assert "evidence" not in polled and polled["agent"]["state"] is not None and len(json.dumps(polled)) < 20000
+    assert len(call(agent_srv, "GET", "/api/cases/%d" % cid, headers=PHONE)[1]["evidence"]) == 50000
+
+
 def test_status_lists_a_prompt_on_a_closed_case_and_counts_it_once(agent_srv):
     cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
     before = call(agent_srv, "GET", "/api/status")[1]
