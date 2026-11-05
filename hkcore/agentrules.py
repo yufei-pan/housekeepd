@@ -164,7 +164,7 @@ def restart_message(held):
 
 
 def limit_message():
-    return "The usage limit that stopped your last turn has reset. Carry on from where you were."
+    return "The usage limit that stopped your last turn may have lifted. Carry on from where you were."
 
 
 def tool_verdict_message(name, approved, reason):

@@ -229,9 +229,10 @@ why not.
 Typed words always start at once. `max_running` limits only turns no words started (a look, a tool's verdict); over it
 they queue, oldest first. Stop interrupts the turn and voids its prompts, and drops what waits for it, with a line; a
 process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later. A process past 6 hours is stopped too, with a line
-and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it carries on, and
-carries on by itself in strict mode at the reset (an hour on if Claude Code names no reset). A typed reply starts it at
-once, and Stop cancels it.
+and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
+tries again by itself in strict mode every hour or at the reset, whichever comes first, so credits bought mid-window
+take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
+credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
 ## hk and hwstat
 

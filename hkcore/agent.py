@@ -35,7 +35,7 @@ PROMPT_MAX_S = 4 * 3600    # a prompt nobody answers is denied after this long
 STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM
 STOP_KILL_S = 5    # and SIGKILL this long after that
 PROCESS_MAX_S = 6 * 3600    # a process older than this is stopped
-LIMIT_RETRY_S = 3600    # out of limit with no reset ahead: try again after this long
+LIMIT_RETRY_S = 3600    # a `limited` case tries again this often, or at its reset if that comes first
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
 LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
 WHY_MAX = 200    # characters of `agent_why`
@@ -267,7 +267,6 @@ class AgentRunner:
                     term.append(proc)
             late = [(id, asked) for id, asked in self._asked.items() if now - asked["opened"] >= self.PROMPT_MAX_S]
             self._carry_on_due(now)
-            spawns = self._from_the_queue()
         for proc in over:
             self._process_too_old(proc, now)
         for proc in due:
@@ -282,7 +281,7 @@ class AgentRunner:
                              NOBODY)
             except PromptGone:    # answered in the meantime
                 pass
-        for proc in spawns:
+        while (proc := self._next_from_the_queue()) is not None:    # one at a time: a claim that fails strands no other
             self._launch(proc, now)
 
     def close(self, timeout=2.0):
@@ -400,14 +399,15 @@ class AgentRunner:
                                agent_held=json.dumps({"text": words, "typed": False, "at": at}))
         return None
 
-    def _from_the_queue(self):
-        """Under the lock: claims the oldest queued cases that fit; the caller launches them."""
-        queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
-        spawns = []
-        for case in queued[:max(0, self._free_slots())]:
-            words, typed = _words_for(case, "", False)
-            spawns.append(self._claim(case, words, self._mode(typed), typed=typed))
-        return spawns
+    def _next_from_the_queue(self):
+        """The oldest queued case, claimed, or None when there is none or no slot is free. One claim per call, and the
+        caller launches it before the next, so a store failure on a later claim can't leave an earlier one unlaunched."""
+        with self._lock:
+            queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
+            if not queued or self._free_slots() <= 0:
+                return None
+            words, typed = _words_for(queued[0], "", False)
+            return self._claim(queued[0], words, self._mode(typed), typed=typed)
 
     def _carry_on_due(self, now):
         """Under the lock: each `limited` case past its reset joins the queue, with the carry-on's words and then
@@ -433,7 +433,13 @@ class AgentRunner:
             fields = {"agent_held": None, "agent_resume_at": None}
             if proc is None:
                 fields.update(agent_state="idle", agent_last="stopped")
+            else:
+                fields["agent_state"] = "closing"
             self.store.update_case(cid, **fields)
+            if proc is not None:    # marked in the block that drops the words: a message landing between the two
+                if proc.stop_at is None:    # would be sent to the process and then voided with nothing holding it
+                    proc.stop_at = now
+                proc.close_at = None
             self._forget_push(cid)
         if proc is not None:
             self._stop_process(proc, now, "void, stopped", drop_words=True)
@@ -486,11 +492,15 @@ class AgentRunner:
 
     def _limit_of(self, event):
         """The event as we keep it, or None for a shape the stream doesn't promise. Only `status` decides anything; a
-        `rejected` elsewhere in the event (`overageStatus`, a window) is not read."""
+        `rejected` elsewhere in the event (`overageStatus`, a window) is not read. The one exception is the CLI's own: a
+        `rejected` window with `isUsingOverage` true is a turn running on bought credits, so it reads as allowed (as
+        `allowed_warning` when the overage itself is)."""
         info = event.get("rate_limit_info")
         status = info.get("status") if isinstance(info, dict) else None
         if not isinstance(status, str):
             return None
+        if status == "rejected" and info.get("isUsingOverage") is True:
+            status = "allowed_warning" if info.get("overageStatus") == "allowed_warning" else "allowed"
         reset = info.get("resetsAt")
         usable = isinstance(reset, (int, float)) and not isinstance(reset, bool) and 0 < reset < EPOCH_MAX
         kind = info.get("rateLimitType")
@@ -503,6 +513,12 @@ class AgentRunner:
             with self._lock:
                 proc.limit = limit
                 self.store.meta_set(LIMIT_KEY, json.dumps(limit))
+
+    def _retry_at(self, limit, now):
+        """When a case this limit stopped tries again: the reset if it is within LIMIT_RETRY_S, else that long from now.
+        More credits bought in the meantime take effect at the next try, with nothing typed."""
+        reset = limit["resets_at"]
+        return reset if reset is not None and now < reset <= now + self.LIMIT_RETRY_S else now + self.LIMIT_RETRY_S
 
     def _limit_until(self, limit):
         """When this limit is over: its reset, or LIMIT_RETRY_S after it was seen when the reset is missing or past."""
@@ -523,14 +539,27 @@ class AgentRunner:
         at = datetime.datetime.fromtimestamp(ts, self.config.zone)
         return at.strftime("%H:%M" if ts - self.clock() < 86400 else "%a %H:%M")
 
+    def _when(self, reset, resume_at):
+        """When Claude carries on, in words true of the case: at the reset when that is its next try; at its next try
+        when the reset is unknown or already past; both when it tries before the reset."""
+        if resume_at is None:
+            resume_at = reset
+        if resume_at is None:
+            return ""
+        if reset is not None and reset > resume_at:
+            return "tries again at %s, carries on by %s" % (self._time_words(resume_at), self._time_words(reset))
+        if reset is not None and reset == resume_at:
+            return "carries on at %s" % self._time_words(reset)
+        return "tries again at %s" % self._time_words(resume_at)
+
     def limit_words(self, limit, resume_at=None):
         """The sentence every client shows for a `limit`, built here and nowhere else."""
         if limit is None:
             return ""
         if limit["status"] != "rejected":
             return "near the limit"
-        at = resume_at if resume_at is not None else limit["resets_at"]
-        return "out of limit, carries on at %s" % self._time_words(at) if at is not None else "out of limit"
+        when = self._when(limit["resets_at"], resume_at)
+        return "out of limit, " + when if when else "out of limit"
 
     def _limit_part(self, case=None):
         """(limit, limit_text) for a status or a case: None and "" when plainly allowed, or when the last word has run
@@ -555,13 +584,13 @@ class AgentRunner:
             self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
 
     def _claim_push(self, case_id, reset):
-        """Under the lock: True once per turn and reset value. A reset that is missing has the value "none"."""
+        """Under the lock: True once until the episode ends (typed words, a Stop or a turn that ends otherwise forget
+        it), however often the case tries again and goes `limited` once more. The reset is kept only to look at."""
         stored = self.store.meta_get(LIMIT_PUSHED_KEY)
         pushed = json.loads(stored) if stored else {}
-        value = reset if reset is not None else "none"
-        if pushed.get(str(case_id)) == value:
+        if str(case_id) in pushed:
             return False
-        pushed[str(case_id)] = value
+        pushed[str(case_id)] = reset if reset is not None else "none"
         self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
         return True
 
@@ -569,8 +598,9 @@ class AgentRunner:
 
     def answer(self, *, prompt_id=None, code=None, allow, message=None, answers=None, who, now):
         """Answers an open prompt, by id or by code; returns its row. LookupError for no such prompt, PromptGone when it
-        isn't waiting, ValueError for an Allow on a question without a valid answer to each one (the prompt staying open). Only
-        `updatedInput` comes from the raw input, and `message` goes through as typed."""
+        isn't waiting, ValueError for an Allow on a question without a valid answer to each one (the prompt staying
+        open). `answers` is {question: label | [labels] | {"text": free text}}. Only `updatedInput` comes from the raw
+        input, and `message` goes through as typed."""
         row = self.store.prompt(prompt_id) if prompt_id is not None else self.store.prompt_by_code(code)
         if row is None:
             raise LookupError("no prompt %r" % (prompt_id if prompt_id is not None else code,))
@@ -607,12 +637,13 @@ class AgentRunner:
         return self._seen(value) if isinstance(value, str) else ""
 
     def _chosen(self, tool_input, answers):
-        """{question: "label, label"} in the raw words, for an Allow on a question. Clients read the redacted form, so
-        that is accepted as well as the raw one. ValueError, saying what is wrong, unless every question has an answer
-        from its options: exactly one label for a single choice, at least one for a multiple one."""
+        """{question: "label, label"} or {question: "the text"} in the raw words, for an Allow on a question. Clients
+        read the redacted form, so that is accepted as well as the raw one. ValueError, saying what is wrong, unless
+        every question has an answer: from its options (exactly one label for a single choice, at least one for a
+        multiple one), or free text, as the tool's own "Other" takes, given as `{"text": "…"}` and not empty."""
         answers = {} if answers is None else answers
         if not isinstance(answers, dict):
-            raise ValueError("answers are {question: label or [labels]}")
+            raise ValueError('answers are {question: label, [labels] or {"text": "…"}}')
         questions = _questions_of(tool_input)
         offered = {}
         for question in questions:
@@ -623,6 +654,12 @@ class AgentRunner:
             question = offered.get(words)
             if question is None:
                 raise ValueError("no question %r" % (words,))
+            if isinstance(picks, dict):
+                text = picks.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError("free text for %r must be a non-empty text" % (words,))
+                chosen[question["question"]] = text
+                continue
             labels = {}
             for label in _labels_of(question):
                 labels.setdefault(self._seen(label), label)
@@ -1157,8 +1194,7 @@ class AgentRunner:
         limited = not (good or missing or stopped) and proc.limit is not None and proc.limit["status"] == "rejected"
         resume_at = None
         if limited:
-            reset = proc.limit["resets_at"]
-            resume_at = reset if reset is not None and reset > now else now + self.LIMIT_RETRY_S
+            resume_at = self._retry_at(proc.limit, now)
             with self._lock:
                 waiting = proc.outbox or self._case(proc.case_id)["agent_held"]
             if not waiting:    # before the state, as a failure's line is. Words waiting go first, and find out
@@ -1171,6 +1207,8 @@ class AgentRunner:
         push = False
         with self._lock:
             del self._procs[proc.case_id]
+            if proc.stop_at is not None:    # a Stop that came while the lines above were written still beats both
+                missing = limited = False
             case = self._case(proc.case_id)
             held = _held_of(case)
             for text, typed in proc.outbox:
@@ -1193,7 +1231,7 @@ class AgentRunner:
                 self.store.update_case(proc.case_id, agent_state="idle", agent_last=last)
                 self._forget_push(proc.case_id)
         if push:
-            self._push(proc.case_id, "Claude is out of limit", "carries on at %s" % self._time_words(resume_at))
+            self._push(proc.case_id, "Claude is out of limit", self._when(proc.limit["resets_at"], resume_at))
         if spawn is not None:
             self._launch(spawn, now)
 

@@ -190,22 +190,32 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   `agent_held` (a look holds no text), and so do words held for a process's exit when no slot is free. `tick` starts the
   oldest by `held.at`.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
-  line names it. A live process: `stop_at` is set first, so the interrupt's error `result` is no failure, and the state
-  goes `closing`; prompts are voided through the one path that also forgets their raw input and their tool, so a
-  `control_cancel_request` and a cut `tool_result` add no line; held and unwritten words are dropped; `interrupt` goes
-  in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running (SIGTERM is the backstop). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop beats a
-  missing session and a limit. A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
+  line names it. A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
+  held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
+  interrupt's error `result` no failure; prompts are voided through the one path that also forgets their raw input and
+  their tool, so a `control_cancel_request` and a cut `tool_result` add no line; unwritten words are dropped;
+  `interrupt` goes in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running
+  (SIGTERM is the backstop). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
+  beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
+  again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. A process past 6 hours takes the same path, with a line and a push, except
   that words held for it survive, since nobody asked for them to go.
 - *Out of limit.* Each `rate_limit_event` goes to meta `agent_limit` as `{status, resets_at, kind, at}`, so a restart keeps
-  it. Only `rate_limit_info.status == "rejected"` plus a failed turn makes a case `limited`, with `agent_resume_at` at the
-  reset, or an hour on when that is missing, past or unreadable. Words held for the exit go first, and the resume finds
-  out for itself. One line, and one push per turn and reset value (meta `agent_limit_pushed`: typed words, a Stop or a
-  turn that ends otherwise forget it). At `agent_resume_at`, `tick` makes the case `queued` with `limit_message()` then
-  any held `tell`, so a carry-on goes through the slots in strict mode. A typed reply starts at once and takes a held
-  `tell` along. `limit_reached` holds until the reset, or an hour from the event when there is none. `limit_words` builds
-  the sentence for `view` and `status_part`: a limit whose time has passed shows as none, and a `limited` case always
-  says so, whatever a later event said. The time is `HH:MM`, with the weekday from a day ahead.
+  it. Only `rate_limit_info.status == "rejected"` plus a failed turn makes a case `limited`, with one exception, the
+  CLI's own: a `rejected` event with `isUsingOverage` true is a turn running on bought credits, and is kept as `allowed`
+  (as `allowed_warning` when `overageStatus` says so), so nothing says out of limit while Claude works. A `limited` case
+  tries again at its reset or an hour on (`LIMIT_RETRY_S`), whichever is first; the reset can be days off, and the
+  hourly try is how credits bought mid-window take effect with nothing typed. A reset missing, past or unreadable
+  leaves the hour. Words held for the exit go first, and the resume finds out for itself. One line each time it goes
+  `limited`, but one push per episode (meta `agent_limit_pushed`: typed words, a Stop or a turn that ends otherwise
+  end it; going `limited` again after a retry pushes nothing). At `agent_resume_at`, `tick` makes the case `queued`
+  with `limit_message()` (it says the limit "may have lifted") then any held `tell`, so a carry-on goes through the
+  slots in strict mode. A typed reply starts at once and takes a held `tell` along. `limit_reached` holds until the
+  reset, or an hour from the event when there is none; a retry's `allowed` event lifts it earlier. `limit_words`
+  builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
+  `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
+  limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said. A time
+  is `HH:MM`, with the weekday from a day ahead.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
@@ -236,21 +246,27 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
   in the runner's memory only: `raw_of`, the page's `raw`, and what an Allow sends back as `updatedInput`, whatever was
-  shown. An Allow on a question needs a valid answer to each one (exactly one label for a single choice, at least one
-  for a multiple choice), or it is refused with the words that say what is missing and the prompt stays open. Rule suggestions are ignored, so an Allow covers that one call. One `UPDATE … WHERE state='open'` decides who
-  answered; everyone after gets `PromptGone`. Questions are redacted one string at a time, and an answer is checked
-  against the options in their raw or their shown words (clients have only those), and sent in the raw ones. `say`, the
-  lead-in every client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
+  shown. An Allow on a question needs an answer to each one, or it is refused with the words that say what is missing
+  and the prompt stays open. An answer is labels from the question's options (exactly one for a single choice, at
+  least one for a multiple choice) or free text, as the tool's own "Other" takes: `answers` is `{question: "label"}`,
+  `{question: ["label", …]}` or `{question: {"text": "…"}}`, with a text that isn't empty after trimming, and the CLI
+  gets `{question: "label, label"}` or `{question: "the text"}` as typed. Rule suggestions are ignored, so an Allow
+  covers that one call. One `UPDATE … WHERE state='open'` decides who answered; everyone after gets
+  `PromptGone`. Questions are redacted one string at a time, and an answer is checked against the options in their
+  raw or their shown words (clients have only those), and sent in the raw ones. `say`, the lead-in every client shows,
+  is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
   which voids it; or 4 hours with no answer, which denies it. Each writes one `asked` line. A `result` while one is open
   keeps stdin open, and the grace starts when it ends (a subagent's prompt is the case: the main turn's tools are
   never waiting across a `result`). Stdin closed, a prompt can't be answered: a line, and the process
   is stopped (SIGTERM after 10 s, SIGKILL 5 s later), `agent_last` `stopped`, unless words are held, which still start
-  `--resume`: nobody asked for this stop, and only a user's Stop drops them. Another `control_request` subtype gets an error answer and an `agent` line, so the turn goes on.
+  `--resume`: nobody asked for this stop, and only a user's Stop drops them. Another `control_request` subtype gets an
+  error answer and an `agent` line, so the turn goes on.
 - *Blocks.* What a rule or the classifier stops never reaches the host as a prompt. A `system/permission_denied` writes
-  one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`, `stopped by a hook: …`), and the tool has no
-  `claude-tool` line. A subagent's call is named from the event's own message. A Read a rule stops has no such event: at `result`, an entry of `permission_denials` that wasn't
-  seen and had no prompt gets the same line. Since that comes after its `tool_result`, a result that starts
+  one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`, `stopped by a hook: …`),
+  and the tool has no `claude-tool` line. A subagent's call is named from the event's own message. A Read a rule stops
+  has no such event: at `result`, an entry of `permission_denials` that wasn't seen and had no prompt gets the same
+  line. Since that comes after its `tool_result`, a result that starts
   `<tool_use_error>` and says it was denied by a permission setting keeps its line back until then, and it is written
   at the turn's end if no denial names it. Any other failure shows at once.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError`); `ask`,
