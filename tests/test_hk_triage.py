@@ -550,3 +550,21 @@ def test_a_host_naming_another_host_still_drops_the_fix():
         for hs in (W_HOSTS, hosts):
             v, note = check_verdict({"why": "x", "fix": fix}, RULE, TOOLS, hs, TODAY)
             assert v.fix is None and note.startswith("fix dropped: unit-restart is for "), fix
+
+
+def test_find_tool_survives_the_dict_changing_size(tmp_path):
+    live = {"power": tool("power"), "other": tool("other")}
+    seen = []
+    real = triage._name
+
+    def changing(name):    # the walk calls this for each key: the dict changes then, as under a reload
+        seen.append(name)
+        live["new%d" % len(seen)] = tool("new")
+        return real(name)
+
+    triage._name = changing
+    try:
+        assert triage.find_tool(live, "other").name == "other"
+    finally:
+        triage._name = real
+

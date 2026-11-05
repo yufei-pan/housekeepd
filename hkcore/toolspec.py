@@ -1,16 +1,20 @@
 """Tool specs: one folder per tool with tool.toml and an executable `run` (docs/design.md, Tools).
 
 The tools come from a list of folders (`paths.tools`). A tool is the same-named subfolder of each; later folders win
-file by file, and its tool.toml merges key by key (top-level keys, so a later `[params]` replaces the whole table)."""
+file by file, and its tool.toml merges key by key (top-level keys, so a later `[params]` replaces the whole table).
+The agent layer is apart from that list: each subfolder of `paths.agent_tools` is a whole tool, nothing merged, and it
+counts only while its digest is the one the user approved."""
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 import datetime
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
 import string
+import sys
 import tomllib
 
 from hkcore.config import parse_bool, str_list
@@ -20,6 +24,7 @@ DEFAULT_EVERY = 60.0
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a `changes` tool run without `confirm`; `hk read` knows these words
+TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
 
 _UNITS = {}
 for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),
@@ -82,6 +87,8 @@ class Tool:
     layers: tuple = ()    # the tool's own folders, public first; empty means (path,). path is the first layer.
     auto: bool = False    # the safe list may run it by itself (needs changes = true)
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
+    layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
+    off: str = ""    # why it's turned off; "" means it's on
 
 
 class ArgError(ValueError):
@@ -361,6 +368,83 @@ def load_tools(tools_dirs, host_names, local=None):
     return {name: _load_one(name, layers[name], host_names, today, local) for name in sorted(layers)}
 
 
+def _digest_entries(folder, rel, out):
+    with os.scandir(folder) as it:
+        for e in it:
+            name = rel + os.fsencode(e.name)
+            out.append((name, e))
+            if e.is_dir(follow_symlinks=False):
+                _digest_entries(e.path, name + b"/", out)
+
+
+def folder_digest(path) -> str:
+    """"sha256:<hex>" over everything in the folder, sorted by relative path, dot names and `__pycache__` included: a
+    file by its path, `mode & 0o777` and bytes, a symlink by its path and target (never followed), a subfolder by its
+    path, anything else (a pipe, which is never opened) by its path. The folder's own mode and name don't count, so
+    a frozen copy and its installed copy agree. Raises OSError when the folder can't be read."""
+    entries = []
+    _digest_entries(path, b"", entries)
+    h = hashlib.sha256()
+    for name, e in sorted(entries, key=lambda item: item[0]):    # no NUL in a path, so the fields can't run together
+        if e.is_symlink():
+            h.update(b"link\0%s\0%s\0" % (name, os.fsencode(os.readlink(e.path))))
+        elif e.is_dir(follow_symlinks=False):
+            h.update(b"dir\0%s\0" % name)
+        elif e.is_file(follow_symlinks=False):
+            with open(e.path, "rb") as f:
+                body = hashlib.file_digest(f, "sha256").digest()
+            h.update(b"file\0%s\0%o\0%s" % (name, os.lstat(e.path).st_mode & 0o777, body))
+        else:
+            h.update(b"other\0%s\0" % name)
+    return "sha256:" + h.hexdigest()
+
+
+def digest_matches(path, approved) -> bool:
+    """The folder is what was approved. A folder that can't be read, or no approval at all, is not."""
+    try:
+        return approved is not None and folder_digest(path) == approved
+    except OSError:
+        return False
+
+
+def load_folder(name, folder, host_names, local=None) -> Tool:
+    """One folder as a whole tool of the agent layer."""
+    tool = _load_one(name, [Path(folder)], host_names, datetime.date.today(), local)
+    tool.layer = "agent"
+    return tool
+
+
+def load_agent_tools(folder, host_names, local, digests: dict, repo_names) -> dict[str, Tool]:
+    """One Tool per subfolder of `folder`, dot folders aside (an install in progress). A folder that isn't there gives
+    {}; one that can't be read raises OSError. A tool without its approved digest (`digests`: name -> digest) gets
+    `error = TAMPERED`. A name a repo tool has is skipped with a log line: the repo tool wins."""
+    try:
+        names = _subfolders(folder)
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    tools = {}
+    for name in sorted(names):
+        if name in repo_names:
+            sys.stderr.write("housekeepd: agent tool %s skipped: a repo tool has that name\n" % name)
+            continue
+        tool = load_folder(name, Path(folder) / name, host_names, local)
+        if not digest_matches(tool.path, digests.get(name)):
+            tool.error = TAMPERED
+        tools[name] = tool
+    return tools
+
+
+def load_all(config, host_names, local, digests: dict) -> dict[str, Tool]:
+    """The repo tools and the agent tools. Raises OSError as `load_tools` and `load_agent_tools` do."""
+    tools = load_tools(config.tools_dirs, host_names, local=local)
+    return {**tools, **load_agent_tools(config.agent_tools_dir, host_names, local, digests, tools)}
+
+
+def approved_digests(rows) -> dict:
+    """`load_all`'s digests from the store's `agent_tools()` rows."""
+    return {r["name"]: r["digest"] for r in rows}
+
+
 def _coerce(param, value, today):
     v = str(value).strip()
     t = param.type
@@ -472,5 +556,5 @@ def inventory(tools):
         "every": t.every, "timeout": t.timeout, "changes": t.changes, "hosts": t.hosts, "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
-        "error": t.error, "auto": t.auto, "label": t.label,
+        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer,
     } for _, t in sorted(tools.items())]

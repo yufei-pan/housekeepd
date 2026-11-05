@@ -256,6 +256,37 @@ class Engine:
         tools = sorted(self.tools.values(), key=lambda t: (t.order, t.name))
         return [(t, h) for t in tools if self._schedulable(t) and not t.error for h in self._hosts_of(t)]
 
+    def reload_tools(self) -> dict:
+        """Loads the tools again and updates the one shared dict in place: `{"ok", "note"}`. The update goes first and
+        the delete after it, never `clear()`, so nothing that reads the dict meanwhile finds a working tool gone. A
+        failed load keeps the old tools and says why; what it would have brought is live from the next start."""
+        try:
+            digests = toolspec.approved_digests(self.store.agent_tools())
+            fresh = toolspec.load_all(self.config, [h.name for h in self.hosts], self.here, digests)
+        except Exception as e:
+            self._log("reloading the tools", e)
+            return {"ok": False, "note": "the tools did not load, the old ones stay: %s" % one_line(e)}
+        with self._lock:
+            self.tools.update(fresh)
+            for name in [n for n in self.tools if n not in fresh]:
+                del self.tools[name]
+            for key in [k for k in self.next_due if k[0] not in fresh]:
+                del self.next_due[key]    # a tool that comes back is new again: due at once
+            try:
+                self._close_departed()
+            except Exception as e:    # the tools are live; the next start closes what is left
+                self._log("closing the findings of tools that left", e)
+        return {"ok": True, "note": "%d tools" % len(fresh)}
+
+    def _verify_agent_tool(self, tool):
+        """An agent tool runs only as it was approved. A folder that isn't makes it a broken tool, from now on."""
+        if tool.layer != "agent":
+            return
+        row = self.store.agent_tool(tool.name)
+        if not toolspec.digest_matches(tool.path, row["digest"] if row else None):
+            tool.error = toolspec.TAMPERED
+            raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
+
     def _close_departed(self):
         """Findings of a tool that left the inventory, or of a host a working tool no longer runs on, close
         silently. A broken tool keeps all its findings (its spec may be cut short before `every` or
@@ -348,7 +379,8 @@ class Engine:
         decoded into that folder on the way through (images.ImageFilter, once per run): `on_output` and the
         returned output both carry the filtered text, never the base64. Only a local tool learns the folder. A
         `run_on = "local"` tool runs here for every host, as that host (HK_HOST); a tool with an `expected` param
-        gets the host's Expected item keys in it."""
+        gets the host's Expected item keys in it. An agent tool that isn't as approved raises LookupError instead."""
+        self._verify_agent_tool(tool)
         if tool.run_on == "local" and not host.local:    # every run of it, scheduled, manual or triage's
             here = next((h for h in self.hosts if h.local), None)
             host = dataclasses.replace(here, name=host.name) if here else dataclasses.replace(host, local=True)
@@ -409,7 +441,7 @@ class Engine:
     def _tool_named(self, tool_name):
         """The installed tool by name, case-insensitively, or None."""
         return self.tools.get(tool_name) or next(
-            (t for n, t in self.tools.items() if n.lower() == str(tool_name).strip().lower()), None)
+            (t for n, t in list(self.tools.items()) if n.lower() == str(tool_name).strip().lower()), None)
 
     def tool_changes(self, tool_name):
         """True only for an installed, working tool with `changes = true` (named as run_now names it)."""
@@ -469,6 +501,8 @@ class Engine:
                 return
             here = tool.run_on == "local"    # it ran on this host: it says nothing about `host`
             with self._lock:
+                if tool.name not in self.tools:    # it left while it ran: nothing would ever close what this opens
+                    return
                 if r.unreachable and not here:
                     self._apply_unreachable(tool, host, r, now)
                     return

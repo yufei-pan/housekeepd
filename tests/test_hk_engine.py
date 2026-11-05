@@ -2,17 +2,18 @@ import dataclasses
 import json
 import os
 from pathlib import Path
+import shutil
 import threading
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, make_tool
+from hk_testlib import HOSTS_TOML, make_tool, wait_until
 from hkcore.cases import WAIT_S
 from hkcore.config import Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
 from hkcore.runner import RunResult
 from hkcore.store import Store
-from hkcore.toolspec import ArgError, load_tools
+from hkcore.toolspec import TAMPERED, ArgError, folder_digest, load_tools
 
 NOW = 1793520000.0
 HOSTS = load_hosts(HOSTS_TOML)
@@ -100,10 +101,11 @@ def make_tools(folder):
     return load_tools(folder, [h.name for h in HOSTS])
 
 
-def make_engine(tmp_path, store=None, notifier=None, tools=None, hosts=HOSTS):
+def make_engine(tmp_path, store=None, notifier=None, tools=None, hosts=HOSTS, **config):
     clock = Clock(NOW)
     config = Config(page_url=PAGE, zellij_url="https://zellij/", ntfy_url="https://ntfy/hk", timezone="UTC",
-                    out_dir=tmp_path / "out", tools_dirs=(tmp_path / "tools",))
+                    out_dir=tmp_path / "out", tools_dirs=(tmp_path / "tools",), db=tmp_path / "history.sqlite",
+                    **config)
     tools = tools if tools is not None else make_tools(tmp_path / "tools")
     store = store or Store(tmp_path / "history.sqlite")
     return Engine(store, config, hosts, tools, runner=FakeRunner(clock), notifier=notifier or FakeNotifier(),
@@ -2351,3 +2353,193 @@ def test_status_counts_a_waiting_case_on_a_note_finding_once(engine):
     s = engine.status(engine.clock.t)
     assert s["verdict"]["need_you"] == 1
     assert next(c for c in s["open_cases"] if c["id"] == warn)["needs_you"] is False
+
+
+# -- the agent layer: reload and the tamper check
+
+AGENT_CARD = 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n'
+
+
+def approved_tool(engine, name="mine", toml=AGENT_CARD):
+    """An installed agent tool with its row in the store; reload is the test's to call."""
+    folder = make_tool(engine.config.agent_tools_dir, name, toml, RUN)
+    engine.store.set_agent_tool(name, folder_digest(folder), "page", NOW, None, None)
+    return folder
+
+
+def test_reload_updates_the_one_shared_dict_in_place(engine):
+    shared = engine.tools
+    assert shared is engine.cases.tools and shared is engine.safe.tools
+    approved_tool(engine)
+    answer = engine.reload_tools()
+    assert answer["ok"] is True and isinstance(answer["note"], str)
+    assert engine.tools is shared and shared is engine.cases.tools and shared is engine.safe.tools
+    assert shared["mine"].layer == "agent" and shared["mine"].error is None and shared["power"].layer == "repo"
+    assert [i["layer"] for i in engine.inventory() if i["name"] == "mine"] == ["agent"]
+
+
+def test_reload_never_shows_an_empty_window(tmp_path):
+    class Watched(dict):
+        sizes = []
+
+        def _seen(self):
+            self.sizes.append(len(self))
+
+        def __setitem__(self, k, v):
+            super().__setitem__(k, v)
+            self._seen()
+
+        def __delitem__(self, k):
+            super().__delitem__(k)
+            self._seen()
+
+        def update(self, *a, **k):
+            super().update(*a, **k)
+            self._seen()
+
+        def pop(self, *a):
+            value = super().pop(*a)
+            self._seen()
+            return value
+
+        def clear(self):
+            super().clear()
+            self._seen()
+
+    folder = tmp_path / "tools"
+    make_tool(folder, "old", 'title = "Old"\nhost = "hub"\n', RUN)
+    make_tool(folder, "other", 'title = "Other"\nhost = "hub"\n', RUN)
+    tools = Watched(load_tools(folder, [h.name for h in HOSTS]))
+    e = make_engine(tmp_path, tools=tools)
+    # every old name leaves and a new one comes: an order that deletes first would pass through empty
+    shutil.rmtree(folder / "old")
+    shutil.rmtree(folder / "other")
+    make_tool(folder, "new", 'title = "New"\nhost = "hub"\n', RUN)
+    assert e.reload_tools()["ok"] is True
+    assert sorted(e.tools) == ["new"] and e.tools is tools
+    assert Watched.sizes and min(Watched.sizes) > 0
+    e.close()
+    e.store.close()
+
+
+def test_reload_closes_a_removed_cards_findings(engine):
+    approved_tool(engine)
+    engine.reload_tools()
+    for _ in range(DEBOUNCE_RUNS):
+        feed(engine, "mine", "hub", ["warn [disk] disk at 91%"])
+    assert [f["tool"] for f in engine.status(engine.clock.t)["findings"]] == ["mine"]
+    shutil.rmtree(engine.config.agent_tools_dir / "mine")
+    engine.store.delete_agent_tool("mine")
+    assert engine.reload_tools()["ok"] is True
+    assert "mine" not in engine.tools and engine.status(engine.clock.t)["findings"] == []
+
+
+def test_failed_reload_keeps_the_old_tools_and_says_so(engine):
+    before = dict(engine.tools)
+    shutil.move(engine.config.tools_dirs[0], engine.config.tools_dirs[0].with_name("moved"))
+    answer = engine.reload_tools()
+    assert answer["ok"] is False and "tools" in answer["note"]
+    assert engine.tools == before    # the very same objects
+    shutil.move(engine.config.tools_dirs[0].with_name("moved"), engine.config.tools_dirs[0])
+    assert engine.reload_tools()["ok"] is True
+
+
+def test_hand_edited_agent_tool_wont_run_and_shows_broken(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    engine.clock.t += 1
+    assert engine.tool_changes("mine") is False and ("mine", "hub") in {(t.name, h.name) for t, h in engine.instances()}
+    assert engine.run_now("mine", "hub", {}, False, None).exit == 0    # as approved, it runs
+    calls = len(engine.runner.calls)
+    (folder / "run").write_text(RUN + "echo more\n")
+    with pytest.raises(LookupError, match="tool mine is broken: " + TAMPERED):
+        engine.run_now("mine", "hub", {}, False, None)
+    assert len(engine.runner.calls) == calls    # the check comes before the run
+    assert engine.tools["mine"].error == TAMPERED
+    assert {"name": "mine", "error": TAMPERED} in engine.self_stats(engine.clock.t)["broken_tools"]
+    assert "mine" not in {t.name for t, _ in engine.instances()}    # scheduled instances skip it
+
+
+def test_tamper_found_by_a_scheduled_run_greys_and_stops_scheduling(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    engine.clock.t += 1
+    (folder / "extra").write_text("hand-added")
+    calls = len(engine.runner.calls)
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    assert "mine" not in {c[0] for c in engine.runner.calls[calls:]}
+    assert engine.tools["mine"].error == TAMPERED
+    assert TAMPERED in engine.store.latest("mine", "hub")["grey_reason"]
+    engine.clock.t += 3600
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    assert "mine" not in {c[0] for c in engine.runner.calls[calls:]}
+
+
+def test_an_approved_tool_whose_folder_went_away_wont_run(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    shutil.rmtree(folder)
+    with pytest.raises(LookupError, match=TAMPERED):
+        engine.run_now("mine", "hub", {}, False, None)
+
+
+def test_a_broken_agent_tool_keeps_its_findings(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    for _ in range(DEBOUNCE_RUNS):
+        feed(engine, "mine", "hub", ["warn [disk] disk at 91%"])
+    (folder / "run").write_text("edited")
+    engine.reload_tools()
+    assert engine.tools["mine"].error == TAMPERED
+    assert [f["tool"] for f in engine.status(engine.clock.t)["findings"]] == ["mine"]
+
+
+def test_a_repo_tools_run_is_not_hashed(engine):
+    (engine.config.tools_dirs[0] / "power" / "run").write_text(RUN + "echo edited\n")
+    assert engine.tools["power"].layer == "repo"
+    engine.run_now("power", "hub", {}, False, None)
+    assert engine.tools["power"].error is None
+
+
+def test_new_agent_card_is_due_at_once_after_reload(engine):
+    calls = len(engine.runner.calls)
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    assert "mine" not in {c[0] for c in engine.runner.calls[calls:]}
+    approved_tool(engine)
+    engine.reload_tools()
+    assert [c["id"] for c in engine.status(engine.clock.t)["cards"] if c["id"] == "mine"] == ["mine"]
+    for future in engine.tick(engine.clock.t):    # the clock has not moved
+        future.result(10)
+    assert "mine" in {c[0] for c in engine.runner.calls[calls:]}
+
+
+def test_a_tool_removed_and_approved_again_is_due_at_once(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    for future in engine.tick(engine.clock.t):
+        future.result(10)
+    assert engine.next_due[("mine", "hub")] > engine.clock.t
+    shutil.rmtree(folder)
+    engine.reload_tools()
+    assert ("mine", "hub") not in engine.next_due
+
+
+def test_a_run_that_ends_after_its_tool_left_opens_nothing(engine):
+    folder = approved_tool(engine)
+    engine.reload_tools()
+    engine.runner.script[("mine", "hub")] = status_block(["warn [disk] disk at 91%"])
+    engine.runner.ungated = set(engine.tools) - {"mine"}
+    engine.runner.gate = threading.Event()
+    running = engine.tick(engine.clock.t)
+    assert wait_until(lambda: any(c[0] == "mine" for c in engine.runner.calls))
+    shutil.rmtree(folder)
+    engine.store.delete_agent_tool("mine")
+    assert engine.reload_tools()["ok"] is True
+    engine.runner.gate.set()
+    for future in running:
+        future.result(10)
+    assert [r for r in engine.store.open_findings() if r["tool"] == "mine"] == []
+

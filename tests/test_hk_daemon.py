@@ -23,6 +23,7 @@ import pytest
 from hk_testlib import HK, FakeNtfy, make_fake_claude, make_tool, unix_request
 from hkcore.config import _system_timezone
 from hkcore.store import Store
+from hkcore.toolspec import TAMPERED, folder_digest
 
 DAEMON = HK / "bin" / "housekeepd"
 CALM = '#!/bin/sh\nprintf "## Calm\\n\\n\\`\\`\\`status\\nok all fine\\n\\`\\`\\`\\n"\n'
@@ -460,3 +461,37 @@ def test_digest_extras_merge_the_cases_and_the_safe_list_for_the_same_window():
                  "paused_lines": [], "autofixed_findings": [7]})
     extras = module.digest_extras(cases, safe, 100.0, 200.0)
     assert extras == {**cases.parts, **safe.parts} and asked == [(100.0, 200.0), (100.0, 200.0)]
+
+
+def test_agent_tools_load_after_the_store_opens(daemon):
+    agent = daemon.base / "db" / "agent-tools"
+    good = make_tool(agent, "mine", 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n', CALM)
+    make_tool(agent, "unapproved", 'title = "No"\ncard = true\nevery = "5m"\nhost = "hub"\n', CALM)
+    (daemon.base / "db").mkdir(exist_ok=True)
+    store = Store(daemon.base / "db" / "h.sqlite")
+    store.set_agent_tool("mine", folder_digest(good), "page", time.time(), None, None)
+    store.close()
+    daemon.start()
+    tools = {t["name"]: t for t in daemon.get("/api/tools")}
+    assert tools["mine"]["layer"] == "agent" and tools["mine"]["error"] is None    # live at the first start
+    assert tools["unapproved"]["error"] == TAMPERED
+    assert wait_for(lambda: any(c["id"] == "mine" and c["sections"][0]["markdown"]
+                                for c in daemon.get("/api/status")["cards"]), 10)
+    assert "tool unapproved is broken: " + TAMPERED in daemon.log.read_text()
+
+
+def test_the_agent_folders_are_made_at_start(daemon):
+    daemon.start()
+    for name in ("agent-tools", "proposals"):
+        assert stat.S_IMODE((daemon.base / "db" / name).stat().st_mode) == 0o700
+
+
+def test_paths_that_cant_be_made_arent_fatal(daemon):
+    (daemon.base / "a-file").write_text("in the way")
+    with open(daemon.base / "hk.toml", "a") as f:    # [paths] is the file's last table
+        f.write('agent_tools = "%s"\nproposals = "%s"\n' % (daemon.base / "a-file" / "t", daemon.base / "a-file" / "p"))
+    make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nevery = "5m"\nhost = "hub"\n', CALM)
+    daemon.start()
+    assert {t["name"] for t in daemon.get("/api/tools")} == {"calm"}
+    log = daemon.log.read_text()
+    assert str(daemon.base / "a-file" / "t") in log and str(daemon.base / "a-file" / "p") in log

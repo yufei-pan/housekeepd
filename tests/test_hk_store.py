@@ -1001,3 +1001,17 @@ def test_an_answer_and_a_void_survive_a_reopen(tmp_path):
     s = Store(tmp_path / "h.sqlite")
     assert (s.prompt(answered)["state"], s.prompt(voided)["state"]) == ("allowed", "void")
     s.close()
+
+
+def test_agent_tools_keep_who_approved_what(tmp_path):
+    store = Store(tmp_path / "h.sqlite")
+    assert store.agent_tools() == [] and store.agent_tool("b") is None and store.delete_agent_tool("b") is False
+    store.set_agent_tool("b", "sha256:1", "page", 100.0, 7, 3)
+    store.set_agent_tool("a", "sha256:2", "hk", 90.0, None, None)
+    assert store.agent_tool("b") == {"name": "b", "digest": "sha256:1", "who": "page", "at": 100.0, "case_id": 7,
+                                     "proposal_id": 3}
+    assert [r["name"] for r in store.agent_tools()] == ["a", "b"]
+    store.set_agent_tool("b", "sha256:9", "hk", 200.0, 8, 4)    # a new version takes the row's place
+    assert store.agent_tool("b")["digest"] == "sha256:9" and len(store.agent_tools()) == 2
+    assert store.delete_agent_tool("b") is True and store.agent_tool("b") is None
+    store.close()

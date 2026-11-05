@@ -36,6 +36,7 @@ thread and a stderr thread.
 
 A tool is a folder: `tool.toml`, an executable `run`, and any data files. `toolspec.load_tools()` reads every
 folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its error, so the page can show it.
+`hk list` and `/api/tools` give each tool's `layer`: `repo` (from `paths.tools`) or `agent`.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
 `host`, `user`, `run_on`, `auto`, `label` and `[params]`.
@@ -86,6 +87,36 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text.
+
+## The agent layer
+
+Tools Claude Code wrote and the user approved live in `paths.agent_tools` (by default `agent-tools` beside the
+database). That folder is not in `paths.tools`, so nothing merges: `toolspec.load_agent_tools()` loads each subfolder as
+a whole tool with `layer = "agent"`, and `_lib` stays shared from `paths.tools`. Dot folders are skipped. A folder with
+a repo tool's name is skipped with a log line, and the repo tool wins.
+
+**The digest.** `toolspec.folder_digest()` is `sha256:<hex>` over every entry below the folder, sorted by relative path,
+dot names and `__pycache__` included: a file by its path, `mode & 0o777` and bytes, a symlink by its path and target,
+a subfolder by its path. `tool_files` drops `tool.toml`, so it is not used here. The `agent_tools` table keeps each
+approved tool's digest, who approved it, when, its case and its proposal.
+
+**The tamper check.** At each load and before each run (`Engine._verify_agent_tool`, first in `_run`) an agent tool is
+hashed against its row. No row, a different digest or a folder that can't be read makes it a broken tool, "changed
+since you approved it", which the housekeepd card shows through `broken_tools`. It isn't scheduled and `hk run` is
+refused. A broken tool keeps its findings, as any broken tool does. Only the folder matching its row again brings it
+back, at the next load.
+
+**Reload.** `Engine.reload_tools()` loads outside the engine lock, then updates the one dict the engine, the CaseBook and
+the safe list share, in place under the lock: update first, delete what left after, never `clear()`, or `_auto_work`
+hitting an empty window would push and pause a safe-list entry. A new card has no due time, so it is due at once, and a
+tool that left loses its due times. `_close_departed` then closes a removed card's findings. A failed load keeps the
+old dict and says why in the answer; the change is live from the next start. Readers that walk the dict in Python
+(`_tool_named`, `triage.find_tool`) walk a `list(...)` of it.
+
+**The start order.** The store opens before the tools load, since the digests are in it. A repo tools folder that
+is missing therefore still fails the start, only after the database has been opened. `paths.agent_tools` and
+`paths.proposals` are made at start, 0700; one that can't be made is logged and isn't fatal, and there are then no agent
+tools. Neither is touched by `make install`.
 
 ## The site layer
 
@@ -610,7 +641,8 @@ Code's rule, not `hk`'s. `env -u HK_AGENT` gets past this; docs/limitations.md s
 One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` (raw metrics, 14 days) and
 `rollup` (5-minute buckets, a year), `runs`, `latest` (each card's last output), `findings`, `events`, `pushes`,
 `cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes`, `agent_prompts` (what Claude Code
-waits on; an answered one is kept 30 days, an open one until it is answered) and `meta`. A database from an
+waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests) and
+`meta`. A database from an
 older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
 store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine.
 

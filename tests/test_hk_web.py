@@ -179,7 +179,7 @@ def real_srv():
     """A real Engine (with a Store and no tools) behind make_servers."""
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     store = Store(base / "h.sqlite")
-    engine = Engine(store, Config(timezone="UTC"), load_hosts(HOSTS_TOML), {})
+    engine = Engine(store, Config(timezone="UTC", db=base / "h.sqlite"), load_hosts(HOSTS_TOML), {})
     try:
         ns, stop = serve(engine, base)
         ns.store = store
@@ -1826,3 +1826,7 @@ def test_settle_is_cli_only_and_only_a_live_non_security_note(agent_srv):
     assert store.case(note)["close_reason"] == "settled by Claude"
     status, answer = settle(note)
     assert status == 400 and "closed" in answer["error"]
+
+
+def test_real_srv_keeps_the_agent_tools_under_its_own_folder(real_srv):
+    assert real_srv.store is not None and real_srv.base in real_srv.engine.config.agent_tools_dir.parents

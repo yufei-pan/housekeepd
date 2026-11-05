@@ -25,7 +25,7 @@ from hkcore.engine import Engine, tree_bytes    # noqa: E402
 from hkcore.llm import LLM    # noqa: E402
 from hkcore.notify import Notifier    # noqa: E402
 from hkcore.store import Store    # noqa: E402
-from hkcore.toolspec import load_tools, overlay_summary    # noqa: E402
+from hkcore.toolspec import approved_digests, load_all, overlay_summary    # noqa: E402
 
 DEFAULT_CONFIG = "/etc/housekeepd/housekeepd.toml"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -194,6 +194,16 @@ def loaded(path, fn):
         raise _StartError(reason if reason.startswith(str(path)) else "%s: %s" % (path, reason))
 
 
+def make_agent_folders(config):
+    """The agent tools' and the proposals' folders. One that can't be made is logged and isn't fatal: without the first
+    there are simply no agent tools."""
+    for path in (config.agent_tools_dir, config.proposals_dir):
+        try:
+            Path(path).mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError as e:
+            log("cannot make %s: %s" % (path, e))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="housekeepd", description="The housekeeping daemon.")
     ap.add_argument("--config", default=DEFAULT_CONFIG, help="its settings (default %(default)s)")
@@ -217,12 +227,14 @@ def main(argv=None):
     try:
         loaded(config.cli_token, lambda: write_token(config.cli_token))
         here = next((h.name for h in hosts if h.local), None)
-        tools_dirs = ", ".join(map(str, config.tools_dirs))
-        tools = loaded(tools_dirs, lambda: load_tools(config.tools_dirs, [h.name for h in hosts], local=here))
-        overrides, added = loaded(tools_dirs, lambda: overlay_summary(config.tools_dirs))
         loaded(config.out_dir, lambda: Path(config.out_dir).mkdir(parents=True, exist_ok=True))
         loaded(config.db, lambda: Path(config.db).parent.mkdir(parents=True, exist_ok=True))
-        store = loaded(config.db, lambda: Store(config.db))
+        store = loaded(config.db, lambda: Store(config.db))    # first: the agent tools' digests are in it
+        make_agent_folders(config)
+        digests = loaded(config.db, lambda: approved_digests(store.agent_tools()))
+        tools_dirs = ", ".join(map(str, config.tools_dirs))
+        tools = loaded(tools_dirs, lambda: load_all(config, [h.name for h in hosts], here, digests))
+        overrides, added = loaded(tools_dirs, lambda: overlay_summary(config.tools_dirs))
     except _StartError as e:
         log(e)
         return 2

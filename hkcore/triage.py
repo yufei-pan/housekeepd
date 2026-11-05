@@ -154,7 +154,7 @@ def find_tool(tools, name):
     if not isinstance(name, str):
         return None
     want = _name(name)
-    return next((t for n, t in tools.items() if _name(n) == want), None)
+    return next((t for n, t in list(tools.items()) if _name(n) == want), None)    # a reload may land during the walk
 
 
 def _scalar_args(args):

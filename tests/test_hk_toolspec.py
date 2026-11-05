@@ -4,11 +4,14 @@ import re
 import pytest
 
 from hk_testlib import make_tool
+import os
 from pathlib import Path
+import shutil
 
-from hkcore.toolspec import (ArgError, NO_HOST, canonical_args, fix_label, inventory, load_tools as _load_tools,
-                             overlay_file, overlay_files, overlay_summary, parse_duration, present_dirs, resolve_args,
-                             tool_files)
+from hkcore.config import Config
+from hkcore.toolspec import (TAMPERED, ArgError, NO_HOST, canonical_args, fix_label, folder_digest, inventory,
+                             load_agent_tools, load_all, load_folder, load_tools as _load_tools, overlay_file,
+                             overlay_files, overlay_summary, parse_duration, present_dirs, resolve_args, tool_files)
 
 HOSTS = ["hub", "router", "vm1", "gpu1", "web1", "vps", "kvm"]
 RUN = "#!/bin/sh\necho hi\n"
@@ -380,7 +383,7 @@ def test_inventory_shape(tmp_path, power_day):
     inv = inventory(tools)
     assert [i["name"] for i in inv] == ["a-first", "power-day"]
     assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "hosts",
-                           "user", "params", "error", "auto", "label"}
+                           "user", "params", "error", "auto", "label", "layer"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
 
 
@@ -508,3 +511,132 @@ def test_inventory_lists_auto_and_label(tmp_path):
     inv = {i["name"]: i for i in inventory(load_tools(tmp_path, HOSTS))}
     assert (inv["r"]["auto"], inv["r"]["label"]) == (True, "Restart {unit}")
     assert (inv["plain"]["auto"], inv["plain"]["label"]) == (False, "")
+
+
+# -- the agent layer: the digest, the loader, the collision rule
+
+CARD = 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n'
+
+
+def test_digest_covers_tool_toml_modes_dot_names_and_symlinks(tmp_path):
+    folder = make_tool(tmp_path, "mine", CARD, RUN)
+    (folder / "sub").mkdir()
+    (folder / "sub" / "data.txt").write_text("one\n")
+    start = folder_digest(folder)
+    assert start.startswith("sha256:") and len(start) == len("sha256:") + 64
+    assert folder_digest(folder) == start
+    copy = tmp_path / "copy"
+    shutil.copytree(folder, copy, symlinks=True)
+    assert folder_digest(copy) == start    # the same tree anywhere has the same value
+
+    def changed_and_back(change, back):
+        change()
+        assert folder_digest(folder) != start
+        back()
+        assert folder_digest(folder) == start
+
+    toml = folder / "tool.toml"
+    changed_and_back(lambda: toml.write_text(CARD + "# a word\n"), lambda: toml.write_text(CARD))
+    changed_and_back(lambda: (folder / "run").chmod(0o700), lambda: (folder / "run").chmod(0o755))
+    data = folder / "sub" / "data.txt"
+    changed_and_back(lambda: data.write_text("two\n"), lambda: data.write_text("one\n"))
+    changed_and_back(lambda: data.rename(folder / "sub" / "data2.txt"),
+                     lambda: (folder / "sub" / "data2.txt").rename(data))
+    for added in (folder / ".hidden", folder / "sub" / ".hidden"):
+        changed_and_back(lambda: added.write_text("x"), added.unlink)
+    cache = folder / "__pycache__"
+    changed_and_back(cache.mkdir, cache.rmdir)
+    empty = folder / "empty"
+    changed_and_back(empty.mkdir, empty.rmdir)
+    link = folder / "link"
+    changed_and_back(lambda: link.symlink_to("run"), link.unlink)
+    link.symlink_to("run")
+    one = folder_digest(folder)
+    link.unlink()
+    link.symlink_to("tool.toml")    # a symlink counts by its target, and is never followed
+    assert folder_digest(folder) != one
+    link.unlink()
+    pipe = folder / "pipe"
+    os.mkfifo(pipe)    # never opened: reading one would hang the run
+    assert folder_digest(folder) != start
+    pipe.unlink()
+    assert folder_digest(folder) == start
+
+
+def test_digest_tells_a_file_from_its_name_and_bytes_shifted(tmp_path):
+    a = make_tool(tmp_path, "a", "x", "yz")
+    b = make_tool(tmp_path, "b", "xy", "z")
+    assert folder_digest(a) != folder_digest(b)
+
+
+def test_digest_of_a_name_that_is_not_utf8(tmp_path):
+    folder = make_tool(tmp_path, "mine", CARD, RUN)
+    start = folder_digest(folder)
+    with open(os.path.join(os.fsencode(folder), b"odd-\xff"), "w") as f:
+        f.write("x")
+    assert folder_digest(folder) != start
+
+
+def test_agent_folder_missing_is_empty(tmp_path):
+    assert load_agent_tools(tmp_path / "nothing", HOSTS, "hub", {}, ()) == {}
+    (tmp_path / "file").write_text("x")
+    assert load_agent_tools(tmp_path / "file", HOSTS, "hub", {}, ()) == {}    # a path that could not be made
+    assert load_agent_tools(tmp_path / "file" / "under", HOSTS, "hub", {}, ()) == {}
+
+
+def test_agent_tool_is_the_whole_folder_with_no_merge(tmp_path):
+    folder = make_tool(tmp_path / "agent", "mine", CARD, RUN)
+    (tmp_path / "agent" / "note.txt").write_text("a loose file is not a tool")
+    make_tool(tmp_path / "agent", ".new-mine", CARD, RUN)
+    tools = load_agent_tools(tmp_path / "agent", HOSTS, "hub", {"mine": folder_digest(folder)}, ())
+    assert list(tools) == ["mine"]    # dot folders are an install in progress
+    t = tools["mine"]
+    assert t.layers == (folder,) and t.path == folder and t.layer == "agent" and t.off == ""
+    assert t.error is None and t.card == "one" and t.every == 300.0
+    alone = load_folder("mine", folder, HOSTS, "hub")
+    assert alone.layer == "agent" and alone.layers == (folder,) and alone.error is None
+    assert load_tools(tmp_path / "agent", HOSTS)["mine"].layer == "repo"
+
+
+def test_unapproved_or_changed_agent_tool_is_broken(tmp_path):
+    agent = tmp_path / "agent"
+    good = make_tool(agent, "good", CARD, RUN)
+    edited = make_tool(agent, "edited", CARD, RUN)
+    digests = {"good": folder_digest(good), "edited": folder_digest(edited)}
+    make_tool(agent, "new", CARD, RUN)    # no row
+    (edited / "run").write_text(RUN + "echo more\n")
+    tools = load_agent_tools(agent, HOSTS, "hub", digests, ())
+    assert tools["good"].error is None
+    assert tools["edited"].error == TAMPERED and tools["new"].error == TAMPERED
+    assert TAMPERED == "changed since you approved it"
+    # approved as it is, broken for another reason: that reason shows
+    odd = make_tool(agent, "odd", 'title = "Odd"\nhost = "nowhere"\n', RUN)
+    digests["odd"] = folder_digest(odd)
+    assert "unknown host" in load_agent_tools(agent, HOSTS, "hub", digests, ())["odd"].error
+
+
+def test_repo_tool_wins_over_an_agent_folder_of_the_same_name(tmp_path, capfd):
+    repo = tmp_path / "repo"
+    theirs = make_tool(repo, "same", 'title = "Repo"\nhost = "hub"\n', RUN)
+    agent = tmp_path / "state" / "agent-tools"
+    mine = make_tool(agent, "same", 'title = "Agent"\nhost = "hub"\n', RUN)
+    only = make_tool(agent, "only", 'title = "Only"\nhost = "hub"\n', RUN)
+    digests = {"same": folder_digest(mine), "only": folder_digest(only)}
+    tools = load_all(Config(db=tmp_path / "state" / "h.sqlite", tools_dirs=(repo,)), HOSTS, "hub", digests)
+    assert sorted(tools) == ["only", "same"]
+    assert tools["same"].title == "Repo" and tools["same"].path == theirs and tools["same"].layer == "repo"
+    assert tools["only"].layer == "agent"
+    assert "same" in capfd.readouterr().err
+
+
+def test_load_all_raises_for_a_repo_folder_that_is_gone(tmp_path):
+    with pytest.raises(OSError):
+        load_all(Config(db=tmp_path / "h.sqlite", tools_dirs=(tmp_path / "gone",)), HOSTS, "hub", {})
+
+
+def test_inventory_has_a_layer(tmp_path):
+    make_tool(tmp_path / "repo", "theirs", 'title = "T"\nhost = "hub"\n', RUN)
+    make_tool(tmp_path / "agent-tools", "mine", 'title = "M"\nhost = "hub"\n', RUN)
+    config = Config(db=tmp_path / "h.sqlite", tools_dirs=(tmp_path / "repo",))
+    items = {i["name"]: i for i in inventory(load_all(config, HOSTS, "hub", {}))}
+    assert items["theirs"]["layer"] == "repo" and items["mine"]["layer"] == "agent"
