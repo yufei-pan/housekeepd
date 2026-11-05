@@ -347,6 +347,19 @@ def test_home_run_with_for_not_matching_the_button_gets_no_offer(engine):
     assert offers(engine) == []
 
 
+def test_home_run_for_a_finding_is_refused_while_an_auto_fix_runs(engine):    # R27
+    from hkcore.engine import BUSY
+    feed(engine, "host", "vps", [WARN], extra=button("app.service"))
+    sid = engine.store.add_safe_run(entry_id=1, host="vps", key="unit:app.service", started=engine.clock.t,
+                                    deadline=engine.clock.t + 600, result="checking")
+    with pytest.raises(RuntimeError, match=BUSY):
+        engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR, confirm=True)
+    assert restarts(engine) == [] and offers(engine) == []
+    engine.clock.t += 601    # past its deadline it no longer holds
+    r, _ = engine.run_from_finding("unit-restart", "vps", {"unit": "app.service"}, False, None, FOR, confirm=True)
+    assert r.exit == 0 and len(restarts(engine)) == 1
+
+
 def test_home_run_for_a_finding_still_needs_confirm(engine):    # R7: `for` never implies confirm
     feed(engine, "host", "vps", [WARN], extra=button("app.service"))
     with pytest.raises(PermissionError):

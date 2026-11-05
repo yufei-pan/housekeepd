@@ -1758,6 +1758,14 @@ def test_status_ships_the_tools_filled_label_with_each_finding_button(labelled):
                                                                     ("Card text", None)]
 
 
+def test_status_fix_label_is_not_cut(labelled):    # R28
+    unit = "u" * 120 + ".service"
+    feed(labelled, "host", "vps", ["warn [unit:app.service] x"], extra=button(unit))
+    [f] = [f for f in labelled.status(labelled.clock.t)["findings"] if f["key"] == "unit:app.service"]
+    assert f["actions"][0]["fix_label"] == "Restart " + unit
+    assert f["actions"][0]["label"] == "Restart it"
+
+
 def test_open_case_takes_its_cards_current_button(labelled):
     from hkcore.cases import FIX_CHANGED
     cid, code = app_case(labelled, unit="a.service")

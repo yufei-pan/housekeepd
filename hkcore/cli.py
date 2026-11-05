@@ -1008,7 +1008,8 @@ def _safe_action(positional):
     if len(nouns) > 1:
         raise UsageError("an id names an entry or an offer, not both", SAFE_USAGE)
     if nouns == {"offer"} and verbs[0] != "approve":
-        raise UsageError("an offer is only approved (`approve N`); pause, resume and remove take an entry's id", SAFE_USAGE)
+        raise UsageError("an offer is only approved (`approve N`); pause, resume and remove take an entry's id",
+                         SAFE_USAGE)
     if nouns == {"entry"} and verbs[0] == "approve":
         raise UsageError("approve takes an offer's id; `resume ENTRY` resumes an entry", SAFE_USAGE)
     return verbs[0], ids[0]

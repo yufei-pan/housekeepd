@@ -266,6 +266,16 @@ test("a stale run code refetches status and retries once", async () => {
   assert.match(foot.textContent, /403 .*run code/);
 });
 
+test("a fix tapped during an auto-fix shows the server's words in the run panel", async () => {
+  runs.push({ status: 409, body: { error: "an auto-fix is running for this problem" } });
+  tapFix();
+  await settle();
+  await settle();
+  const foot = document.getElementById("panel-body").descendants().find((e) => e.className.startsWith("run-foot"));
+  assert.equal(foot.className, "run-foot bad");
+  assert.equal(foot.textContent, "409 an auto-fix is running for this problem");
+});
+
 test("another 403 is shown at once, with no retry", async () => {
   posts.length = 0;
   runs.push({ status: 403, body: { error: "this device (100.64.0.7) is not in page_devices" } }, STALE);
@@ -605,6 +615,12 @@ test("safe view lists entries and offers and remove confirms once", async () => 
   assert.match(panelBody().textContent, /No auto-fixes yet/);
 });
 
+test("safe list shows an unknown via as the server sent it", async () => {
+  await showSafe({ entries: [{ ...ENTRY, approved: { via: "carrier-pigeon", device: "", at: T - 7200 } }], offers: [] });
+  assert.match(rowsOf("safe-entry")[0].textContent, /approved carrier-pigeon /);
+  assert.ok(!rowsOf("safe-entry")[0].textContent.includes("from a push"));
+});
+
 test("case page shows the offer and approves with via case", async () => {
   const lines = [...CASE.lines,
     { ts: T - 100, kind: "fix", text: "fix started: Run: unit-restart demo", detail: null, run_id: null },
@@ -644,7 +660,7 @@ test("case page resumes and removes a paused auto-fix", async () => {
   sent.length = 0;
   named(box, "Resume").click();
   await settle();
-  assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { code: "code-5" }]);
+  assert.deepEqual(sent[0], ["/api/safe/entry/4/resume", { via: "case", code: "code-5" }]);
   assert.equal(confirms.length, 0);
   await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: null });
   sent.length = 0;
@@ -652,7 +668,13 @@ test("case page resumes and removes a paused auto-fix", async () => {
   await settle();
   assert.equal(confirms.length, 1);
   assert.equal(confirms[0], `Remove this auto-fix? It will not run by itself again.\n${PAUSED.words}`);
-  assert.deepEqual(sent[0], ["/api/safe/entry/4/remove", { code: "code-5" }]);
+  assert.deepEqual(sent[0], ["/api/safe/entry/4/remove", { via: "case", code: "code-5" }]);
+  const offered = { ...OFFER, button: "Resume auto-fix", resume: true, entry: 4, host: "hub", case: 82 };
+  await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: offered });    // the timeline has the Resume
+  assert.deepEqual(buttons(byClass(panelBody(), "safe-paused")[0]).map((b) => b.textContent), ["Remove"]);
+  assert.equal(buttons(panelBody()).filter((b) => b.textContent === "Resume auto-fix").length, 1);
+  await showCase({ ...CASE, id: 82, kind: "autofix", safe, offer: { ...offered, entry: 5 } });    // another entry's
+  assert.deepEqual(buttons(byClass(panelBody(), "safe-paused")[0]).map((b) => b.textContent), ["Resume", "Remove"]);
   await showCase({ ...CASE, id: 83, safe: { ...safe, state: "active" } });
   assert.equal(byClass(panelBody(), "safe-paused").length, 0);    // an active entry needs no tap here
 });

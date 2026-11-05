@@ -1206,6 +1206,20 @@ def test_entry_verbs_need_the_run_code_from_the_page(safe_srv):
     assert get(safe_srv, "/api/safe")[1]["entries"] == []
 
 
+def test_entry_resume_records_where_the_page_tapped(safe_srv):    # the case page's paused box sends via "case"
+    o = offered(safe_srv)
+    eid = post(safe_srv, "/api/safe/" + o["code"], code=False)[1]["entry"]["id"]
+    path = "/api/safe/entry/%d/resume" % eid
+    for body, want in [({"via": "case"}, "case"), ({"via": " HOME "}, "home"), ({"via": "hk"}, "list"),
+                       ({"via": "nonsense"}, "list"), ({}, "list")]:
+        post(safe_srv, "/api/safe/entry/%d/pause" % eid)
+        assert post(safe_srv, path, body)[1]["entry"]["resumed"]["via"] == want
+    cli = {**user(safe_srv), **JSON}
+    post(safe_srv, "/api/safe/entry/%d/pause" % eid, headers=cli, code=False)
+    status, body = post(safe_srv, path, {"via": "case"}, headers=cli, code=False)
+    assert status == 200 and body["entry"]["resumed"]["via"] == "hk"    # a CLI caller is always hk
+
+
 def test_offer_approve_by_id_records_hk_for_cli(safe_srv):
     o = offered(safe_srv)
     refused = {"error": "this run changes something and needs the page's run code: reload the page"}
@@ -1289,3 +1303,17 @@ def test_fix_tap_during_an_auto_fix_is_409(safe_srv):
                               deadline=engine.clock.t + 600, result="checking")
     assert post(safe_srv, "/api/fix/" + code, code=False) == (409, {"error": BUSY})
     assert engine.store.fix_code(code)["used"] is None
+
+
+def test_run_for_a_finding_during_an_auto_fix_is_409(safe_srv):    # R27
+    from hkcore.engine import BUSY
+    from test_hk_engine import button, feed
+    engine = safe_srv.engine
+    feed(engine, "host", "vps", ["warn [unit:app.service] app.service failed"], extra=button("app.service"))
+    body = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}, "confirm": True,
+            "for": {"tool": "host", "host": "vps", "key": "unit:app.service"}, "code": safe_srv.servers[0].run_code}
+    engine.store.add_safe_run(entry_id=1, host="vps", key="unit:app.service", started=engine.clock.t,
+                              deadline=engine.clock.t + 600, result="checking")
+    status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
+    assert (status, json.loads(answer)) == (409, {"error": BUSY})
+    assert [c for c in engine.runner.calls if c[0] == "unit-restart"] == []    # nothing ran

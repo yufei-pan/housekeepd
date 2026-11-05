@@ -693,8 +693,7 @@ function offerEl(o, via, after) {
   const say = el("p", { class: "tap-say", role: "status" });
   const words = String(o.words ?? "");
   const button = typeof o.code === "string" && o.code
-    ? tapButton(String(o.button || (o.resume ? "Resume auto-fix" : "Do this automatically next time")), "tap offer-run",
-      say, async () => {
+    ? tapButton(String(o.button ?? ""), "tap offer-run", say, async () => {
         const r = await postJSON(`/api/safe/${encodeURIComponent(o.code)}`, { via });
         if (r.ok) {
           say.textContent = o.resume ? "Resumed: the auto-fix is on again."
@@ -709,13 +708,14 @@ function offerEl(o, via, after) {
 }
 
 // Pause, Resume and Remove for one entry (`id`, its rule's `words`); Remove asks once, as a destructive tap does.
-// `after(text)` runs when the server took it.
-function entryTap(id, verb, words, say, after) {
+// `after(text)` runs when the server took it. `via` says where the tap was ("case"); without it the server reads the
+// safe list.
+function entryTap(id, verb, words, say, after, via) {
   const [label, done] = { pause: ["Pause", "Paused."], resume: ["Resume", "Resumed: the auto-fix is on again."],
     remove: ["Remove", "Removed."] }[verb];
   const ask = `Remove this auto-fix? It will not run by itself again.${words ? "\n" + words : ""}`;
   return tapButton(label, "tap", say, async () => {
-    const r = await postJSON(`/api/safe/entry/${encodeURIComponent(id)}/${verb}`);
+    const r = await postJSON(`/api/safe/entry/${encodeURIComponent(id)}/${verb}`, via ? { via } : {});
     if (r.ok) {
       say.textContent = done;
       after(done);
@@ -729,7 +729,8 @@ const VIA = { push: "from a push", case: "on the case page", home: "on the home 
 
 function whoWhen(verb, w, now) {
   if (!w || typeof w !== "object") return "";
-  return `${verb} ${VIA[w.via] || "from a push"}` + (typeof w.at === "number" ? ` ${ago(now - w.at)}` : "");
+  const where = VIA[w.via] ?? String(w.via ?? "");    // an unknown via is shown as it is
+  return `${verb} ${where}`.trimEnd() + (typeof w.at === "number" ? ` ${ago(now - w.at)}` : "");
 }
 
 // One entry (E from hkcore/safelist.py): the host and the rule's words, then its state, who approved it and
@@ -930,11 +931,14 @@ function caseEls(c, now, message) {
       refreshCase(c.id, text);
       poll();
     };
+    // the timeline already offers this entry's Resume: one button for it, not two
+    const offeredResume = Boolean(c.offer && c.offer.resume && c.offer.entry === safe.entry);
     out.push(el("div", { class: "safe-paused" },
       el("p", {}, `Auto-fix paused${safe.pause_reason ? ": " + safe.pause_reason : ""}`),
       safe.words ? el("p", { class: "dim" }, withDates(String(safe.words))) : null,
-      el("div", { class: "actions" }, entryTap(safe.entry, "resume", "", say, after),
-        entryTap(safe.entry, "remove", String(safe.words ?? ""), say, after))));
+      el("div", { class: "actions" },
+        offeredResume ? null : entryTap(safe.entry, "resume", "", say, after, "case"),
+        entryTap(safe.entry, "remove", String(safe.words ?? ""), say, after, "case"))));
   }
   const offer = c.offer && typeof c.offer === "object"
     ? offerEl(c.offer, "case", (text) => { refreshCase(c.id, text); poll(); }) : null;

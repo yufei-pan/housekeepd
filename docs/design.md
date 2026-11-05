@@ -168,8 +168,10 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   may say `{"via": "case" | "home" | "list"}`). `GET /api/safe` lists the entries and the open offers (codes only to
   page callers). `POST /api/safe/entry/<id>/<verb>` pauses, resumes (`unpause`) or removes (`rm`, `delete`) an
   entry, and `POST /api/safe/offer/<id>/approve` approves an offer by id; both take the run code from a page
-  caller, and record the channel `list` for the page and `hk` for the CLI token. `/api/run`'s `for` never implies
-  `confirm`: a `changes` tool needs it either way.
+  caller, and record the channel `list` for the page (or the `via` its body says, one of the page channels above:
+  the case page's paused box sends `case`) and `hk` for the CLI token. `/api/run`'s `for` never implies `confirm`: a
+  `changes` tool needs it either way; with `for`, a run answers 409 "an auto-fix is running for this problem" while
+  the safe list fixes that finding, as a tapped fix code does.
 - **Runs.** After each card run, the engine hands the safe list every open `warn` or `fail` that run shows with its
   own buttons (`SafeList.consider`, under the engine lock). An active entry runs when one of those buttons is exactly
   its fix and the finding is a new episode: first seen after the approval (or the resume), seen twice in a row, and
@@ -218,7 +220,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
 - **Status.** Each finding in `/api/status` has `autofix`: `on` (an active entry covers it: its host, card, key and
   one of its current buttons), `paused`, or `""`, and its text ends in " (auto-fix on)" or " (auto-fix paused)", built
   once there for the page, `hk` and hwstat. Each of a finding's buttons has `fix_label`: its fix tool's `label`
-  filled in by `toolspec.fix_label`, or null when the tool has none; the page's confirm reads it.
+  filled in by `toolspec.fix_label(..., cut=False)` (each value one-lined but not cut to 80 characters, so the
+  confirm shows the whole argument; pushes and offers use the cut label), or null when the tool has none; the page's
+  confirm reads it.
 
 **Host notes.** Each host has notes, at most 8 KB, that only the user writes: on the page, with `hk notes`, or by a
 Noise or Should-have-pushed tap, which appends one line quoting the case title. The model reads them as trusted text

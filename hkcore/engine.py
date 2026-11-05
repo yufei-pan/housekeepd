@@ -893,8 +893,14 @@ class Engine:
         """A run from a finding's button on the home page (`/api/run` with `for`): (its result, an offer or None).
         The run goes ahead as run_now's would (a `changes` tool needs `confirm`: `for` never implies it). It can lead
         to an offer only when the finding ({tool, host, key}) is open, one of its card's current buttons is this very
-        fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest."""
+        fix (tool, host and canonical arguments), and the fix worked; SafeList.offer_for_fix decides the rest.
+        RuntimeError(BUSY) while an auto-fix runs or is being checked for the finding (as run_fix); nothing runs."""
         fix = self._button_fix(tool_name, host_name, raw_args, finding)
+        f_host = find_host(self.hosts, str(finding.get("host") or ""))
+        if f_host is not None:
+            with self._lock:    # as run_fix: one problem, one fix
+                if self.store.safe_busy(f_host.name, str(finding.get("key")), self.clock()) is not None:
+                    raise RuntimeError(BUSY)    # nothing runs
         r = self.run_now(tool_name, host_name, raw_args, detail, on_output, confirm=confirm)
         if fix is None or fix_result(r)[0] != "worked":
             return r, None
@@ -1052,7 +1058,8 @@ class Engine:
         for f in findings:    # the one place the suffixes are built: the page, hk and hwstat show them as sent
             for a in f["actions"]:    # the confirm's words: the fix tool's own label filled in, None without one
                 tool = self.tools.get(a["tool"])
-                a["fix_label"] = toolspec.fix_label(tool, a["tool"], a["args"]) if tool and tool.label else None
+                a["fix_label"] = (toolspec.fix_label(tool, a["tool"], a["args"], cut=False) if tool and tool.label
+                                  else None)
             f["autofix"] = self.safe.coverage(f["host"], f["tool"], f["key"], f["actions"]) if f["actions"] else ""
             if f["quiet"]:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name

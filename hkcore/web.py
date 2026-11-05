@@ -42,6 +42,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
+from hkcore.engine import BUSY
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
 from hkcore.toolspec import parse_duration
 
@@ -489,12 +490,14 @@ class _Handler(BaseHTTPRequestHandler):
             return True
         if m := _SAFE_ENTRY.fullmatch(path):
             self._method(method, "POST")
-            self._run_code(who, self._object())
+            req = self._object()
+            self._run_code(who, req)
             parts = _id_and_word(m.group(1), m.group(2))
             verb = SAFE_VERBS.get(parts[1]) if parts else None
             if verb is None:
                 raise _Reply(400, "unknown action: use pause, resume or remove with an entry's id")
-            via = "list" if page else "hk"
+            via = str(req.get("via") or "").strip().lower()    # a page says where it was tapped, as the code route's
+            via = (via if via in PAGE_VIAS else "list") if page else "hk"
             try:
                 if verb == "pause":
                     entry = safe.pause(parts[0], "paused on the page" if page else "paused with hk", now)
@@ -764,6 +767,8 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "error":
             if isinstance(value, PermissionError):
                 raise _Reply(409, "confirm required")
+            if isinstance(value, RuntimeError) and str(value) == BUSY:    # an auto-fix runs for the finding
+                raise _Reply(409, BUSY)
             if isinstance(value, LookupError):
                 raise _Reply(404, str(value))
             if isinstance(value, ValueError):

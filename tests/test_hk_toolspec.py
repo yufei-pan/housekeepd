@@ -469,6 +469,13 @@ def test_fix_label_fills_checked_args_and_cuts_long_values(tmp_path):
     assert fix_label(t, "unit-restart", {"unit": "{mode}"}) == "{literal} {mode} now"    # a value is never re-read
 
 
+def test_fix_label_uncut_keeps_the_whole_argument_on_one_line(tmp_path):    # R28: a confirm shows the whole tree
+    t = _restart_tool(tmp_path)
+    tree = ("/srv/" + "d" * 150 + "\n/more").replace("\n", " \n ")
+    assert fix_label(t, "unit-restart", {"unit": tree}, cut=False) == "Restart /srv/" + "d" * 150 + " /more"
+    assert fix_label(t, "unit-restart", {"unit": tree}).endswith("\u2026")    # pushes and offers keep the cut
+
+
 def test_fix_label_reads_a_blank_argument_as_not_given(tmp_path):
     t = _restart_tool(tmp_path)    # as resolve_args does: a blank field takes the param's default, else ""
     t.label = "[{unit}] [{mode}]"

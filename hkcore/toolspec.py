@@ -430,16 +430,16 @@ LABEL_VALUE_MAX = 80
 _LABEL_PART = re.compile(r"\{\{|\}\}|\{(\w+)\}")
 
 
-def _label_value(value):
+def _label_value(value, cut=True):
     v = " ".join(str(value).split())
-    return v if len(v) <= LABEL_VALUE_MAX else v[:LABEL_VALUE_MAX - 1] + "\u2026"
+    return v if not cut or len(v) <= LABEL_VALUE_MAX else v[:LABEL_VALUE_MAX - 1] + "\u2026"
 
 
-def fix_label(tool: Tool | None, tool_name: str, args: dict) -> str:
-    """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and cut to
-    80 characters; a missing or blank argument gives the param's default, else "", as resolve_args reads it), or
-    "Run: <tool> <values>" when there is no tool or it has no label. Values are put in as text, never formatted, so a
-    value can't steer the words."""
+def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True) -> str:
+    """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and, unless
+    `cut` is False, cut to 80 characters; a confirm passes False so it shows the whole argument; a missing or blank
+    argument gives the param's default, else "", as resolve_args reads it), or "Run: <tool> <values>" when there is
+    no tool or it has no label. Values are put in as text, never formatted, so a value can't steer the words."""
     if tool is None or not tool.label:
         return " ".join(["Run:", tool_name] + [str(v) for v in args.values() if v is not None and str(v).strip()])
     given = {str(k).strip().lower(): v for k, v in args.items() if v is not None and str(v).strip()}
@@ -452,7 +452,7 @@ def fix_label(tool: Tool | None, tool_name: str, args: dict) -> str:
         if value is None:
             p = tool.params.get(name)
             value = p.default if p and p.default is not None else ""
-        return _label_value(value)
+        return _label_value(value, cut)
     return _LABEL_PART.sub(fill, tool.label)
 
 
