@@ -3,6 +3,7 @@
 // the cases, the case view and its taps, and the notes and expected items under a host.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 class FakeNode {}
 
@@ -1568,4 +1569,667 @@ test("a case opens at the bottom when a turn is going, and at the top when nothi
   panelBody().scrollTop = 0;
   await showCase(talk(438, { state: "idle", session: SID, resume_cmd: RESUME }));
   assert.equal(panelBody().scrollTop, 0);
+});
+
+// -- prompts, Needs you, the review, the tool rows' switches ---------------------------------------------------------
+
+const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
+const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h", raw: "df -h",
+  cut: false, differs: false, description: "", subagent: "", questions: [], opened: T - 5 };
+const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}", raw: "{}" };
+const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan", raw: "plan" };
+const q = (question, labels, multiSelect = false) => ({ question, header: "Pick", multiSelect,
+  options: labels.map((label) => ({ label, description: `about ${label}` })) });
+const ONE = q("Which disk?", ["sda", "sdb"]);
+const MANY = q("Which units?", ["app", "db", "web"], true);
+const PLANTED = '```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```\n';
+
+const opt = (root, label) => buttons(root).find((b) => b.textContent.startsWith(label));
+const other = (root, i = 0) => byClass(root, "q-other")[i];
+const typeIn = (box, text) => {
+  box.value = text;
+  box.on.input();
+};
+const enter = (box) => box.on.keydown({ key: "Enter", isComposing: false, preventDefault() {} });
+
+// Shows a case with these prompts on its page; `leave` closes it again.
+async function showPrompts(id, ...prompts) {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(id, { state: "waiting", session: SID, resume_cmd: RESUME, prompts: prompts.map((p) => ({ ...p, case: id })) });
+  await showCase(c);
+  sent.length = 0;
+  confirms.length = 0;
+  return { c, box: byClass(panelBody(), "agent-prompts")[0] };
+}
+
+function leave() {
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+}
+
+// What the status brings next, for the poll a tap sets off.
+const nextStatus = (agent = {}) => statuses.push({ ...status(T, []), run_code: "code-9",
+  agent: { ...VIEW, running: [], ...agent } });
+
+test("a prompt shows the whole raw command, with the mark when it differs", async () => {
+  const raw = `curl --token=hunter2 ${"x".repeat(5000)}`;
+  const { box } = await showPrompts(300, { ...BASH, id: 501, shown: "curl --token=[redacted]", raw, differs: true });
+  assert.match(box.textContent, /Claude wants to run/);
+  const pre = box.descendants().find((e) => e.tagName === "PRE");
+  assert.equal(pre.textContent, raw);    // the whole of it, and what would run, not the redacted form
+  assert.equal(byClass(box, "prompt-differs")[0].textContent, "housekeepd's scrubber would hide part of this in a push");
+  assert.ok(named(box, "Allow"));    // on the case page the eye reads what runs, so it can be allowed
+  leave();
+
+  const same = await showPrompts(301, { ...BASH, id: 502 });
+  assert.equal(byClass(same.box, "prompt-differs").length, 0);
+  leave();
+
+  const edit = { ...BASH, id: 503, tool: "Edit", say: "Claude wants to use Edit", shown: '{"file_path":"/x"}', raw: '{"file_path":"/x","new_string":"y"}' };
+  const other = await showPrompts(302, edit);    // not Bash: the tool's name and the whole input
+  assert.match(other.box.textContent, /Claude wants to use Edit/);
+  assert.equal(other.box.descendants().find((e) => e.tagName === "PRE").textContent, edit.raw);
+  leave();
+});
+
+test("the description is under the command, never instead", async () => {
+  const { box } = await showPrompts(303, { ...BASH, id: 504, description: "just lists files" });
+  const row = box.children[0];
+  const kinds = row.children.map((e) => e.tagName);
+  const pre = kinds.indexOf("PRE");
+  const desc = row.children.indexOf(byClass(row, "prompt-desc")[0]);
+  assert.ok(pre >= 0 && desc > pre);
+  assert.equal(row.children[pre].textContent, "df -h");
+  assert.equal(row.children[desc].textContent, "Claude's description: just lists files");    // labelled as Claude's words
+  leave();
+});
+
+test("allow has no confirm and posts the run code", async () => {
+  const { box } = await showPrompts(304, { ...BASH, id: 505 });
+  nextStatus();
+  gets["/api/cases/304"] = talk(304, { state: "running", session: SID });
+  named(box, "Allow").click();
+  assert.equal(named(box, "Allow").disabled, true);    // and Deny: one answer at a time
+  assert.equal(named(box, "Deny").disabled, true);
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/505", { allow: true, code: "code-9" }]]);
+  assert.strictEqual(sent[0][1].allow, true);    // a JSON bool
+  assert.deepEqual(confirms, []);
+  assert.equal(box.children.length, 0);    // the redraw took it away
+  assert.match(panelBody().textContent, /Allowed\./);
+  leave();
+});
+
+test("deny sends the reason", async () => {
+  const { box } = await showPrompts(305, { ...BASH, id: 506 });
+  nextStatus();
+  gets["/api/cases/305"] = talk(305, { state: "running", session: SID });
+  byClass(box, "prompt-reason")[0].value = "not that disk";
+  named(box, "Deny").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/506", { allow: false, message: "not that disk", code: "code-9" }]]);
+  assert.strictEqual(sent[0][1].allow, false);
+  leave();
+
+  const bare = await showPrompts(306, { ...BASH, id: 507 });    // no reason, no message
+  nextStatus();
+  gets["/api/cases/306"] = talk(306, { state: "running", session: SID });
+  byClass(bare.box, "prompt-reason")[0].value = "   ";
+  named(bare.box, "Deny").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/507", { allow: false, code: "code-9" }]]);
+  assert.deepEqual(confirms, []);
+  leave();
+});
+
+test("a stale prompt says already answered", async () => {
+  const { box } = await showPrompts(307, { ...BASH, id: 508 });
+  const before = caseGets["/api/cases/307"];
+  nextStatus();
+  gets["/api/cases/307"] = talk(307, { state: "running", session: SID });
+  answers.push({ status: 410, body: { error: "this prompt was already answered or is no longer waiting" } });
+  named(box, "Allow").click();
+  await settle();
+  await settle();
+  assert.equal(caseGets["/api/cases/307"], before + 1);    // redrawn
+  assert.equal(box.children.length, 0);
+  assert.match(panelBody().textContent, /already answered/);
+  leave();
+
+  const refused = await showPrompts(308, { ...BASH, id: 509 });    // any other refusal: says so, and can be tapped again
+  answers.push({ status: 400, body: { error: "allow: expected true or false" } });
+  named(refused.box, "Allow").click();
+  await settle();
+  assert.match(refused.box.textContent, /400 allow: expected/);
+  assert.equal(named(refused.box, "Allow").disabled, false);
+  assert.equal(named(refused.box, "Deny").disabled, false);
+  leave();
+});
+
+test("a question's options are buttons and a multi-select sends all", async () => {
+  const lone = await showPrompts(310, { ...QUESTION, id: 510, questions: [ONE] });
+  assert.match(lone.box.textContent, /Which disk\?/);
+  assert.match(opt(lone.box, "sdb").textContent, /about sdb/);
+  assert.equal(named(lone.box, "Allow"), undefined);    // the answer is the allow
+  nextStatus();
+  gets["/api/cases/310"] = talk(310, { state: "running", session: SID });
+  opt(lone.box, "sdb").click();    // a lone single choice answers on a tap
+  assert.equal(opt(lone.box, "sda").disabled, true);    // no second answer while it goes
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/510", { allow: true, answers: { "Which disk?": "sdb" }, code: "code-9" }]]);
+  assert.deepEqual(confirms, []);
+  leave();
+
+  const multi = await showPrompts(311, { ...QUESTION, id: 511, questions: [MANY] });
+  assert.equal(named(multi.box, "Send").disabled, true);
+  opt(multi.box, "web").click();
+  opt(multi.box, "app").click();
+  opt(multi.box, "db").click();
+  opt(multi.box, "db").click();    // toggled off again
+  assert.equal(opt(multi.box, "web").attrs["aria-pressed"], "true");
+  assert.equal(opt(multi.box, "db").attrs["aria-pressed"], "false");
+  assert.deepEqual(sent, []);    // waits for Send
+  nextStatus();
+  gets["/api/cases/311"] = talk(311, { state: "running", session: SID });
+  named(multi.box, "Send").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/511", { allow: true, answers: { "Which units?": ["app", "web"] }, code: "code-9" }]]);
+  leave();
+
+  const two = await showPrompts(312, { ...QUESTION, id: 512, questions: [ONE, MANY] });
+  opt(two.box, "sda").click();    // two questions: a tap doesn't send, and Send waits for every one
+  assert.deepEqual(sent, []);
+  assert.equal(named(two.box, "Send").disabled, true);
+  opt(two.box, "sdb").click();
+  assert.equal(opt(two.box, "sda").attrs["aria-pressed"], "false");    // a single choice holds one
+  opt(two.box, "db").click();
+  assert.equal(named(two.box, "Send").disabled, false);
+  nextStatus();
+  gets["/api/cases/312"] = talk(312, { state: "running", session: SID });
+  named(two.box, "Send").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent[0][1].answers, { "Which disk?": "sdb", "Which units?": ["db"] });
+  leave();
+});
+
+test("each question has an Other box; its text is sent as {text}, and a tapped option clears it", async () => {
+  const two = await showPrompts(313, { ...QUESTION, id: 513, questions: [ONE, MANY] });
+  assert.equal(byClass(two.box, "q-other").length, 2);
+  opt(two.box, "app").click();
+  typeIn(other(two.box, 1), "only the database");    // typing clears the choice
+  assert.equal(opt(two.box, "app").attrs["aria-pressed"], "false");
+  typeIn(other(two.box, 0), "the new one");
+  opt(two.box, "sda").click();    // tapping clears the text
+  assert.equal(other(two.box, 0).value, "");
+  assert.equal(opt(two.box, "sda").attrs["aria-pressed"], "true");
+  nextStatus();
+  gets["/api/cases/313"] = talk(313, { state: "running", session: SID });
+  named(two.box, "Send").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/513", { allow: true,
+    answers: { "Which disk?": "sda", "Which units?": { text: "only the database" } }, code: "code-9" }]]);
+  leave();
+
+  const lone = await showPrompts(314, { ...QUESTION, id: 514, questions: [ONE] });    // the box also sends on Enter
+  typeIn(other(lone.box), "neither");
+  nextStatus();
+  gets["/api/cases/314"] = talk(314, { state: "running", session: SID });
+  enter(other(lone.box));
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/514", { allow: true, answers: { "Which disk?": { text: "neither" } }, code: "code-9" }]]);
+  leave();
+
+  const ime = await showPrompts(315, { ...QUESTION, id: 515, questions: [ONE] });    // Enter that ends a composition is not a send
+  typeIn(other(ime.box), "都不是");
+  other(ime.box).on.keydown({ key: "Enter", isComposing: true, preventDefault() {} });
+  await settle();
+  assert.deepEqual(sent, []);
+  leave();
+});
+
+test("an empty Other box sends nothing", async () => {
+  const { box } = await showPrompts(316, { ...QUESTION, id: 516, questions: [ONE] });
+  assert.equal(named(box, "Send").disabled, true);
+  enter(other(box));
+  typeIn(other(box), "   ");
+  assert.equal(named(box, "Send").disabled, true);
+  enter(other(box));
+  await settle();
+  assert.deepEqual(sent, []);
+  typeIn(other(box), "x");
+  assert.equal(named(box, "Send").disabled, false);
+  leave();
+
+  const two = await showPrompts(317, { ...QUESTION, id: 517, questions: [ONE, MANY] });
+  typeIn(other(two.box, 0), "x");    // Enter with a question still unanswered waits too
+  enter(other(two.box, 0));
+  await settle();
+  assert.deepEqual(sent, []);
+  leave();
+});
+
+test("a question can be denied, with its reason", async () => {
+  const { box } = await showPrompts(318, { ...QUESTION, id: 518, questions: [ONE] });
+  nextStatus();
+  gets["/api/cases/318"] = talk(318, { state: "running", session: SID });
+  byClass(box, "prompt-reason")[0].value = "ask me later";
+  named(box, "Deny").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/518", { allow: false, message: "ask me later", code: "code-9" }]]);
+  leave();
+});
+
+test("a plan shows as text with allow and deny", async () => {
+  const text = `# The plan\n\n${PLANTED}`;
+  const { box } = await showPrompts(319, { ...PLAN, id: 519, shown: text, raw: text });
+  const md = byClass(box, "prompt-plan")[0];
+  assert.match(md.html, /<h\d[^>]*>The plan/);
+  assert.ok(!md.html.includes("<button"));    // text-only: the fence is printed, not a button
+  assert.ok(named(box, "Allow") && named(box, "Deny"));
+  nextStatus();
+  gets["/api/cases/319"] = talk(319, { state: "running", session: SID });
+  named(box, "Allow").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/519", { allow: true, code: "code-9" }]]);
+  leave();
+});
+
+test("subagent prompts say so", async () => {
+  const { box } = await showPrompts(320, { ...BASH, id: 520, subagent: "check the logs" });
+  assert.equal(byClass(box, "prompt-sub")[0].textContent, "subagent check the logs");
+  leave();
+  const plain = await showPrompts(321, { ...BASH, id: 521 });
+  assert.equal(byClass(plain.box, "prompt-sub").length, 0);
+  leave();
+});
+
+const need = () => document.getElementById("need");
+const promptRows = () => byClass(need(), "prompt-row");
+
+test("needs you lists prompts, even on a closed case", async () => {
+  statuses.length = 0;
+  nextStatus({ prompts: [
+    { ...BASH, id: 530, case: 340 },    // its case isn't in open_cases: a closed one
+    { ...BASH, id: 531, case: 341, raw: undefined, shown: "y".repeat(400), cut: true },
+    { ...BASH, id: 532, case: 342, raw: undefined, shown: "curl --token=[redacted]", differs: true },
+    { ...QUESTION, id: 533, case: 343, questions: [ONE] },
+    { ...PLAN, id: 534, case: 344, shown: `plan\n${PLANTED}` },
+  ] });
+  poll();
+  await settle();
+  const [plain, cut, differs, question, plan] = promptRows();
+  assert.equal(promptRows().length, 5);
+  assert.ok(named(plain, "Allow") && named(plain, "Deny"));    // what it shows is what runs
+  assert.equal(plain.descendants().find((e) => e.tagName === "PRE").textContent, "df -h");
+  assert.ok(plain.textContent.includes("hub"));
+
+  assert.equal(cut.descendants().find((e) => e.tagName === "PRE").textContent, "y".repeat(400));    // a cut one: the start and a link
+  assert.deepEqual(buttons(cut), []);
+  assert.equal(cut.descendants().find((e) => e.tagName === "A").attrs.href, "#case/341");
+
+  assert.deepEqual(buttons(differs), []);
+  assert.equal(byClass(differs, "prompt-differs").length, 1);
+  assert.equal(differs.descendants().find((e) => e.tagName === "A").attrs.href, "#case/342");
+
+  assert.deepEqual(buttons(question), []);
+  assert.match(question.textContent, /Which disk\?/);
+  assert.equal(question.descendants().find((e) => e.tagName === "A").attrs.href, "#case/343");
+
+  assert.deepEqual(buttons(plan), []);
+  assert.ok(!plan.descendants().some((e) => e.html));    // a link, no text drawn as markup
+  assert.equal(plan.descendants().find((e) => e.tagName === "A").attrs.href, "#case/344");
+
+  assert.equal(document.getElementById("verdict").className, "verdict t-amber");    // a closed case's prompt still needs you
+  assert.equal(document.getElementById("verdict-text").textContent, "1 thing needs you");    // the server's count
+
+  // Allow from the home page, on a closed case
+  sent.length = 0;
+  confirms.length = 0;
+  nextStatus({ prompts: [] });
+  named(plain, "Allow").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/prompts/530", { allow: true, code: "code-9" }]]);
+  assert.deepEqual(confirms, []);
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+  assert.equal(promptRows().length, 0);
+});
+
+test("a stale prompt on the home page says so until the next poll", async () => {
+  statuses.length = 0;
+  nextStatus({ prompts: [{ ...BASH, id: 535, case: 345 }] });
+  poll();
+  await settle();
+  const row = promptRows()[0];
+  nextStatus({ prompts: [] });
+  answers.push({ status: 410, body: { error: "gone" } });
+  named(row, "Allow").click();
+  await settle();
+  await settle();
+  assert.equal(promptRows()[0], row);    // the redraw kept it, so the words can be read
+  assert.match(row.textContent, /already answered/);
+  assert.deepEqual(buttons(row), []);
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+  assert.equal(promptRows().length, 0);
+});
+
+test("a reason being typed survives the poll", async () => {
+  const p = { ...BASH, id: 536, case: 346 };
+  statuses.length = 0;
+  nextStatus({ prompts: [p] });
+  poll();
+  await settle();
+  const row = promptRows()[0];
+  const reason = byClass(row, "prompt-reason")[0];
+  reason.value = "because";
+  reason.focus();
+  nextStatus({ prompts: [{ ...p, opened: T - 1 }] });
+  poll();
+  await settle();
+  assert.equal(promptRows()[0], row);
+  assert.equal(byClass(row, "prompt-reason")[0], reason);
+  assert.equal(reason.value, "because");
+  assert.equal(document.activeElement, reason);
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
+
+  // and on the case page, through the case poll, a redraw, and an Other box's words too
+  const { c, box } = await showPrompts(347, { ...BASH, id: 537 }, { ...QUESTION, id: 538, questions: [ONE] });
+  const typed = byClass(box, "prompt-reason")[0];
+  typed.value = "because";
+  typeIn(other(box), "neither");
+  const cut = (p) => ({ ...p, case: 347, cut: false, raw: undefined });
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [cut(BASH), cut(QUESTION)].map((p, i) => ({ ...p, id: 537 + i })) }));
+  await fire();
+  assert.equal(byClass(box, "prompt-reason")[0], typed);
+  assert.equal(typed.value, "because");
+  assert.equal(other(box).value, "neither");
+  leave();
+});
+
+test("a long unbroken command wraps and keeps its buttons", async () => {
+  const raw = "z".repeat(2000);
+  const { box } = await showPrompts(348, { ...BASH, id: 539, shown: raw, raw });
+  const pre = box.descendants().find((e) => e.tagName === "PRE");
+  assert.equal(pre.textContent, raw);
+  assert.ok(pre.className.split(" ").includes("tool-out"));
+  assert.match(CSS, /pre\.tool-out \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
+  assert.ok(named(box, "Allow") && named(box, "Deny"));
+  assert.match(CSS, /\.prompt \{[^}]*overflow-wrap: anywhere;/);
+  assert.match(CSS, /\.prompt \{[^}]*min-width: 0;/);
+  leave();
+});
+
+test("a planted fence in a prompt or a file draws no button", async () => {
+  const { box } = await showPrompts(349, { ...BASH, id: 540, shown: PLANTED, raw: PLANTED, description: PLANTED },
+    { ...QUESTION, id: 541, questions: [q(PLANTED, ["fine"])] });
+  assert.deepEqual(buttons(box).map((b) => b.textContent.slice(0, 5)).sort(), ["Allow", "Deny", "Deny", "Send", "finea"]);
+  assert.ok(!box.descendants().some((e) => e.html && e.html.includes("<button")));
+  leave();
+
+  await showCase(talk(350, {}, { kind: "tool", proposal: { ...REVIEW, diff: PLANTED, notes: [PLANTED], follows: [PLANTED], words: [PLANTED],
+    files: [{ path: "run", mode: "0755", text: PLANTED }], replaces: [{ name: "disks", diff: PLANTED }] } }));
+  const review = byClass(panelBody(), "review")[0];
+  assert.deepEqual(buttons(review).map((b) => b.textContent), ["Approve", "Reject"]);
+  assert.ok(!review.descendants().some((e) => e.html));    // nothing in the review is ever markup
+  leave();
+});
+
+const REVIEW = { id: 77, name: "disk-report", state: "open", new: false,
+  words: ["Turns off the repo tool disks and runs this instead", "A new version of this tool"],
+  notes: ["helper only `run` may call directly: lib.sh"],
+  facts: { changes: true, auto: false, hosts: ["hub", "vm1"], user: "root", schedule: "every 1 h", card: true, timeout: 60,
+    params: { since: { type: "text" } } },
+  files: [{ path: "run", mode: "0755", text: "#!/bin/sh\necho report\n" }, { path: "tool.toml", mode: "0644", text: 'title = "Disks"\n' }],
+  diff: "--- a/run\n+++ b/run\n+echo report\n", undiffed: ["big.py"],
+  replaces: [{ name: "disks", diff: "--- disks/run\n+++ disk-report/run\n" }],
+  follows: ["disks's findings close and disk-report's are new: findings are kept per tool"], reason: "" };
+const toolCase = (id, proposal = REVIEW, extra = {}) => talk(id, {}, { kind: "tool", title: "Claude wrote a tool: disk-report", taps: [], proposal, ...extra });
+
+test("the review shows the swap in plain words, the notes, the diff and every file", async () => {
+  await showCase(toolCase(351));
+  const review = byClass(panelBody(), "review")[0];
+  const order = panelBody().children.map((e) => e.className.split(" ")[0]);
+  assert.ok(order.indexOf("review") < order.indexOf("timeline"));    // on top
+  const parts = review.children.map((e) => e.className.split(" ")[0]);
+  assert.equal(parts[0], "review-word");    // the server's words first, as they came
+  assert.equal(review.children[0].textContent, "Turns off the repo tool disks and runs this instead");
+  assert.equal(review.children[1].textContent, "A new version of this tool");
+  assert.ok(parts.indexOf("review-note") < parts.indexOf("review-facts"));
+  assert.equal(byClass(review, "review-note")[0].textContent, "Note: helper only `run` may call directly: lib.sh");
+  assert.match(byClass(review, "review-undiffed")[0].textContent, /big\.py/);
+  const facts = byClass(review, "review-facts")[0].textContent;
+  for (const fact of ["changes: yes", "auto: no", "hosts: hub, vm1", "user: root", "schedule: every 1 h", "timeout: 60", "params: since"]) {
+    assert.ok(facts.includes(fact), fact);
+  }
+  assert.match(byClass(review, "review-follows")[0].textContent, /findings close/);
+  const pres = review.descendants().filter((e) => e.tagName === "PRE").map((e) => e.textContent);
+  assert.ok(pres.includes(REVIEW.diff));
+  assert.ok(pres.includes(REVIEW.replaces[0].diff));
+  assert.match(review.textContent, /Diff against disks/);
+  const files = byClass(review, "review-file");    // every file, whole, folded by file
+  assert.deepEqual(files.map((d) => d.tagName), ["DETAILS", "DETAILS"]);
+  assert.equal(files[0].children[0].tagName, "SUMMARY");
+  assert.match(files[0].children[0].textContent, /^run/);
+  assert.equal(files[0].children[1].textContent, REVIEW.files[0].text);
+  assert.equal(files[1].children[1].textContent, REVIEW.files[1].text);
+  assert.ok(parts.indexOf("review-file") < parts.lastIndexOf("actions"));
+  leave();
+
+  await showCase(toolCase(352, { ...REVIEW, new: true, diff: "", undiffed: [], replaces: [], notes: [], follows: [], facts: {} }));    // a new tool: no empty parts
+  const plain = byClass(panelBody(), "review")[0];
+  for (const part of ["review-note", "review-undiffed", "review-facts", "review-follows"]) assert.equal(byClass(plain, part).length, 0, part);
+  assert.ok(!plain.textContent.includes("Diff"));
+  leave();
+});
+
+test("a long unbroken line in a review file or diff wraps inside 390 px", async () => {
+  const long = "q".repeat(3000);
+  await showCase(toolCase(353, { ...REVIEW, diff: long, files: [{ path: "run", mode: "0755", text: long }], replaces: [{ name: "disks", diff: long }] }));
+  const review = byClass(panelBody(), "review")[0];
+  const pres = review.descendants().filter((e) => e.tagName === "PRE");
+  assert.equal(pres.length, 3);
+  for (const pre of pres) assert.ok(pre.className.split(" ").includes("tool-out"), pre.className);    // pre-wrap, anywhere: see the rule above
+  assert.match(CSS, /pre\.tool-out \{[^}]*white-space: pre-wrap;[^}]*overflow-wrap: anywhere;/);
+  assert.match(CSS, /\.review \{[^}]*overflow-wrap: anywhere;/);
+  leave();
+});
+
+test("approve confirms once; reject sends its reason", async () => {
+  await pollWith({});
+  await showCase(toolCase(354));
+  sent.length = 0;
+  confirms.length = 0;
+  nextStatus();
+  gets["/api/cases/354"] = toolCase(354, { ...REVIEW, state: "approved" });
+  named(panelBody(), "Approve").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/proposals/77/approve", { code: "code-9" }]]);
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0], /disk-report/);
+  assert.ok(confirms[0].includes("Turns off the repo tool disks and runs this instead"));    // what the tap also does
+  let review = byClass(panelBody(), "review")[0];
+  assert.deepEqual(buttons(review), []);    // decided: nothing to tap, and it says so
+  assert.match(review.textContent, /approved/);
+  leave();
+
+  await showCase(toolCase(355));
+  sent.length = 0;
+  confirms.length = 0;
+  nextStatus();
+  gets["/api/cases/355"] = toolCase(355, { ...REVIEW, state: "rejected", reason: "too broad" });
+  byClass(panelBody(), "review-reason")[0].value = "too broad";
+  named(panelBody(), "Reject").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/proposals/77/reject", { reason: "too broad", code: "code-9" }]]);
+  assert.deepEqual(confirms, []);
+  review = byClass(panelBody(), "review")[0];
+  assert.match(review.textContent, /rejected: too broad/);
+  leave();
+
+  await showCase(toolCase(356));    // no reason: none sent. A refusal stays on screen, next to the buttons
+  sent.length = 0;
+  answers.push({ status: 409, body: { error: "the frozen copy changed since the review" } });
+  named(panelBody(), "Reject").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/proposals/77/reject", { code: "code-9" }]]);
+  review = byClass(panelBody(), "review")[0];
+  assert.match(review.textContent, /409 the frozen copy changed/);
+  assert.equal(named(review, "Reject").disabled, false);
+  leave();
+});
+
+test("a reason being typed on a review survives a redraw", async () => {
+  await pollWith({});
+  const c = toolCase(357);
+  await showCase(c);
+  const review = byClass(panelBody(), "review")[0];
+  const reason = byClass(review, "review-reason")[0];
+  reason.value = "too broad";
+  const d = byClass(review, "review-file")[0];
+  await showCase({ ...c, lines: [ln(1, "agent", "started")] });
+  assert.equal(byClass(panelBody(), "review")[0], review);
+  assert.equal(reason.value, "too broad");
+  assert.equal(byClass(panelBody(), "review-file")[0], d);
+  leave();
+});
+
+test("the review draws exactly the taps the server lists", async () => {
+  await showCase(toolCase(358, REVIEW, { taps: [] }));
+  assert.deepEqual(buttons(panelBody()).filter((b) => ["Dismiss", "Noise", "Expected", "Should have pushed"].includes(b.textContent)), []);
+  leave();
+  await showCase(toolCase(359, REVIEW, { taps: ["dismiss"] }));    // the page has no check by kind
+  assert.ok(named(panelBody(), "Dismiss"));
+  leave();
+  await showCase(talk(360, {}, { kind: "ask", taps: ["dismiss"] }));
+  assert.ok(named(panelBody(), "Dismiss"));
+  assert.equal(named(panelBody(), "Approve"), undefined);    // no proposal, no review
+  assert.equal(byClass(panelBody(), "review").length, 0);
+  leave();
+});
+
+const TOOL = { name: "app-check", title: "App check", description: "checks", changes: false, hosts: ["hub"], params: {}, error: null,
+  layer: "repo", off: null, order: 1 };
+
+async function showTools(...tools) {
+  gets["/api/tools"] = tools;
+  listeners.visibilitychange();
+  await settle();
+  await settle();
+  sent.length = 0;
+  confirms.length = 0;
+}
+
+const toolRow = (name) => document.getElementById("tools").children.find((d) => d.textContent.includes(name));
+
+test("tool rows offer turn off, turn on and remove as they should", async () => {
+  await pollWith({});
+  await showTools(TOOL, { ...TOOL, name: "agent-tool", layer: "agent" },
+    { ...TOOL, name: "off-tool", off: "replaced by agent-tool" },
+    { ...TOOL, name: "broken-tool", error: "bad toml", hosts: [] },
+    { ...TOOL, name: "no-hosts", layer: "agent", hosts: [] });
+  const repo = toolRow("app-check");
+  assert.ok(named(repo, "Turn off"));
+  assert.equal(named(repo, "Turn on"), undefined);
+  assert.equal(named(repo, "Remove"), undefined);    // a repo tool can't be removed
+  assert.ok(named(toolRow("agent-tool"), "Turn off") && named(toolRow("agent-tool"), "Remove"));
+  const off = toolRow("off-tool");
+  assert.ok(named(off, "Turn on"));
+  assert.equal(named(off, "Turn off"), undefined);
+  assert.equal(byClass(off, "tool-off")[0].textContent, "Off: replaced by agent-tool");
+  assert.equal(byClass(off, "badge").at(-1).textContent, "off");
+  assert.equal(off.descendants().find((e) => e.tagName === "FORM"), undefined);    // it can't run: no Run to refuse
+  assert.ok(named(toolRow("broken-tool"), "Turn off"));    // a broken tool or one on no host still has its switches
+  assert.ok(named(toolRow("no-hosts"), "Remove"));
+
+  // Turn off confirms once, carries the run code, and the list comes again
+  gets["/api/tools"] = [{ ...TOOL, off: "turned off" }];
+  nextStatus();
+  named(repo, "Turn off").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/tools/app-check/disable", { code: "code-9" }]]);
+  assert.equal(confirms.length, 1);
+  assert.match(confirms[0], /app-check/);
+  assert.ok(named(toolRow("app-check"), "Turn on"));    // drawn anew from the server's answer
+
+  sent.length = 0;
+  confirms.length = 0;
+  gets["/api/tools"] = [TOOL];
+  nextStatus();
+  named(toolRow("app-check"), "Turn on").click();    // no confirm
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/tools/app-check/enable", { code: "code-9" }]]);
+  assert.deepEqual(confirms, []);
+  assert.ok(named(toolRow("app-check"), "Turn off"));
+
+  await showTools({ ...TOOL, layer: "agent" });
+  gets["/api/tools"] = [];
+  nextStatus();
+  named(toolRow("app-check"), "Remove").click();    // one confirm
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/tools/app-check/remove", { code: "code-9" }]]);
+  assert.equal(confirms.length, 1);
+
+  await showTools(TOOL);
+  answers.push({ status: 404, body: { error: "no such tool" } });    // a refusal is said on the row, and can be tapped again
+  named(toolRow("app-check"), "Turn off").click();
+  await settle();
+  assert.match(toolRow("app-check").textContent, /404 no such tool/);
+  assert.equal(named(toolRow("app-check"), "Turn off").disabled, false);
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+});
+
+test("a tool's rows come again even when a load was going when it was tapped", async () => {
+  await pollWith({});
+  await showTools(TOOL);
+  gets["/api/tools"] = [{ ...TOOL, off: "turned off" }];
+  nextStatus();
+  listeners.visibilitychange();    // a load in flight
+  named(toolRow("app-check"), "Turn off").click();
+  await settle();
+  await settle();
+  await settle();
+  assert.ok(named(toolRow("app-check"), "Turn on"));
+  gets["/api/tools"] = [];
+  listeners.visibilitychange();
+  await settle();
+});
+
+test("tools off shows the server's one line", async () => {
+  const line = document.getElementById("tools-off");
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), tools_off: [{ name: "a", why: "replaced by b", since: T }],
+    tools_off_line: "Off: a (replaced by b), c (why)" });
+  poll();
+  await settle();
+  assert.equal(line.textContent, "Off: a (replaced by b), c (why)");
+  assert.equal(line.hidden, false);
+  statuses.push({ ...status(T, []), tools_off: [], tools_off_line: "" });
+  poll();
+  await settle();
+  assert.equal(line.textContent, "");
+  assert.equal(line.hidden, true);
 });

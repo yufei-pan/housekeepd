@@ -39,6 +39,7 @@ let closedCases = [];    // the cases closed in the last 24 h, from /api/cases
 let closedAt = 0;
 let openIds = new Set();    // the open case ids of the last poll: one gone means a case just closed
 const caseRowCache = new Map();    // "need:<id>" or "row:<id>" -> {sig, el}
+const promptCache = new Map();    // prompt id -> {el, linger}: Needs you's rows, so a reason being typed survives the poll
 
 // -- small helpers ------------------------------------------------------------------------------------------
 
@@ -181,13 +182,17 @@ function renderSummary(s, now) {
   const own = open.filter((c) => c.needs_you === true);    // the server counts these in the verdict
   const whyOf = new Map(open.map((c) => [c.id, c.why || ""]));
   const withWhy = (list) => list.map((f) => (whyOf.get(f.case) ? { ...f, why: whyOf.get(f.case) } : f));
+  const prompts = Array.isArray(s.agent.prompts) ? s.agent.prompts : [];    // a closed case's too
   const tone = need.some((f) => f.level === "fail") || own.some((c) => caseLevel(c) === "fail") ? "red"
-    : need.length || own.length ? "amber" : notes.length ? "blue" : "green";
+    : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
   $("verdict-text").textContent = (s.verdict && s.verdict.text) || "All good";
+  $("tools-off").textContent = String(s.tools_off_line ?? "");    // the server's line: tools that are off are never quiet
+  $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();
   const caseSeen = new Set();
-  syncChildren($("need"), [...findingEls(withWhy(need), now, seen), ...own.map((c) => cachedCase("need", c, now, caseSeen))]);
+  syncChildren($("need"), [...promptRows(prompts), ...findingEls(withWhy(need), now, seen),
+    ...own.map((c) => cachedCase("need", c, now, caseSeen))]);
   syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
   const shown = new Set([...findings.map((f) => f.case), ...own.map((c) => c.id)]);
@@ -957,7 +962,7 @@ function viewOf(cid) {
   let v = caseViews.get(cid);
   if (!v) {
     v = { cid, live: el("div", { class: "agent-live" }), prompts: el("div", { class: "agent-prompts" }), reply: null,
-      whole: new Map(), timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0 };
+      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0 };
     caseViews.set(cid, v);
   }
   return v;
@@ -1061,14 +1066,184 @@ function drawLive(view, agent, now, lost = "") {
     ...(lost ? [el("p", { class: "dim" }, `Not updating (${lost}): trying again.`)] : []));
 }
 
-// One open prompt, whole. Task 19 draws its buttons here.
-function promptEl(p) {
-  return el("div", { class: "prompt" }, el("p", { class: "prompt-say" }, String(p.say ?? "")),
-    el("pre", { class: "tool-out" }, String(p.raw ?? p.shown ?? "")));
+// A question's form: each question's options as buttons, with an Other box beside them. A typed text and a chosen option
+// are exclusive for that question. A lone single choice answers on its tap; otherwise Send waits for every question.
+// `send(answers)` posts; `changed()` says the form may have become ready. Returns the elements, `ready()` and `submit()`.
+function questionsForm(p, send, changed) {
+  const asked = Array.isArray(p.questions) ? p.questions : [];
+  const lone = asked.length === 1 && !asked[0].multiSelect;
+  const rows = asked.map((q) => ({ q, picks: new Set(), buttons: [], box: null }));
+  const answerOf = ({ q, picks, buttons, box }) => {
+    if (box.value.trim()) return { text: box.value };
+    if (!picks.size) return null;
+    const chosen = buttons.map(([label]) => label).filter((label) => picks.has(label));    // the options' order, not the taps'
+    return q.multiSelect ? chosen : chosen[0];
+  };
+  const answers = () => {
+    const out = {};
+    for (const row of rows) {
+      const answer = answerOf(row);
+      if (answer === null) return null;
+      out[row.q.question] = answer;
+    }
+    return out;
+  };
+  const ready = () => answers() !== null;
+  const submit = () => {
+    if (ready()) send(answers());
+  };
+  const draw = (row) => {
+    for (const [label, b] of row.buttons) b.setAttribute("aria-pressed", String(row.picks.has(label)));
+    changed();
+  };
+  const els = rows.map((row) => {
+    const { q } = row;
+    row.box = el("input", { type: "text", class: "q-other", placeholder: "Other", "aria-label": `Other: ${q.question}`,
+      autocomplete: "off", enterkeyhint: "send" });
+    row.box.value = "";
+    row.box.addEventListener("input", () => {
+      if (row.box.value.trim()) row.picks.clear();
+      draw(row);
+    });
+    row.box.addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.isComposing) return;    // an Enter that ends a composition picks the words, no more
+      e.preventDefault();
+      submit();
+    });
+    for (const o of Array.isArray(q.options) ? q.options : []) {
+      const label = String(o.label ?? "");
+      const b = el("button", { type: "button", class: "q-opt", "aria-pressed": "false" }, el("span", { class: "q-label" }, label),
+        o.description ? el("span", { class: "q-desc" }, String(o.description)) : null);
+      b.addEventListener("click", () => {
+        row.box.value = "";
+        if (q.multiSelect && row.picks.has(label)) row.picks.delete(label);
+        else {
+          if (!q.multiSelect) row.picks.clear();
+          row.picks.add(label);
+        }
+        draw(row);
+        if (lone) submit();
+      });
+      row.buttons.push([label, b]);
+    }
+    return el("div", { class: "q" }, q.header ? el("p", { class: "q-header dim" }, String(q.header)) : null,
+      el("p", { class: "q-text" }, String(q.question ?? "")),
+      el("div", { class: "q-opts" }, row.buttons.map(([, b]) => b)), row.box);
+  });
+  return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
+}
+
+// One open prompt. `where` is "case", where `p` is the whole one (`raw` is what would run), or "need", where `p` is the
+// status's cut copy with no `raw`: there what the eye reads is what runs only when it is neither cut nor differs, so
+// only then does it get Allow; otherwise, and for a question or a plan, it is a link to the case page. The tap on Allow
+// is the approval, so it has no confirm. Everything here is text; only a plan goes through the text-only renderer.
+function promptEl(p, where) {
+  const onCase = where === "case";
+  const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
+  const box = el("div", { class: "prompt" },
+    el("p", { class: "prompt-say" }, onCase || !p.host ? null : el("span", { class: "fhost" }, p.host), String(p.say ?? "")));
+  if (p.subagent) box.append(el("p", { class: "prompt-sub dim" }, `subagent ${p.subagent}`));
+  if (p.kind === "plan") {
+    if (onCase) {
+      const plan = el("div", { class: "md prompt-plan" });
+      plan.innerHTML = renderMarkdown(String(p.raw ?? p.shown ?? ""), { textOnly: true });
+      box.append(plan);
+    }
+  } else if (p.kind !== "question") {
+    box.append(el("pre", { class: "tool-out prompt-cmd" }, String(p.raw ?? p.shown ?? "")));
+  } else if (!onCase) {
+    for (const q of Array.isArray(p.questions) ? p.questions : []) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
+  }
+  if (p.differs) box.append(el("p", { class: "prompt-differs" }, "housekeepd's scrubber would hide part of this in a push"));
+  if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
+  if (toCase) {
+    const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
+      : "Read the whole command on the case page";
+    box.append(el("p", { class: "prompt-link" }, el("a", { href: `#case/${p.case}`, class: "caselink" }, words)));
+    return box;
+  }
+  const say = el("p", { class: "tap-say", role: "status" });
+  const taps = [];
+  let busy = false;
+  let form = null;
+  let sendTap = null;
+  const draw = () => {
+    for (const b of taps) b.disabled = busy;
+    if (form) for (const b of form.buttons) b.disabled = busy;
+    if (sendTap) sendTap.disabled = busy || !form.ready();
+  };
+  const parts = el("div", { class: "prompt-taps" });
+  const answer = async (body, done) => {
+    if (busy) return;
+    busy = true;
+    draw();
+    say.className = "tap-say";
+    say.textContent = "…";
+    const r = await postJSON(`/api/prompts/${p.id}`, body);
+    if (!r.ok && r.status !== 410) {
+      busy = false;
+      draw();
+      say.className = "tap-say bad";
+      say.textContent = r.error;
+      return;
+    }
+    const text = r.ok ? done : "already answered";
+    say.textContent = text;
+    parts.remove();    // nothing is left to tap; on Needs you the row stays for one poll, so this can be read
+    const row = onCase ? null : promptCache.get(p.id);
+    if (row) row.linger = 1;
+    refreshCase(p.case, text);
+    poll();
+  };
+  const tap = (label, cls, work) => {
+    const b = el("button", { type: "button", class: `tap ${cls}` }, label);
+    b.addEventListener("click", work);
+    taps.push(b);
+    return b;
+  };
+  if (p.kind === "question") {
+    form = questionsForm(p, (answers) => answer({ allow: true, answers }, "Sent."), draw);
+    sendTap = el("button", { type: "button", class: "tap prompt-send" }, "Send");
+    sendTap.addEventListener("click", form.submit);
+    parts.append(...form.els, el("div", { class: "actions" }, sendTap));
+  }
+  const reason = el("input", { type: "text", class: "prompt-reason", placeholder: "Reason, if you deny (optional)",
+    "aria-label": "Reason, if you deny (optional)", autocomplete: "off" });
+  reason.value = "";
+  const deny = () => {
+    const message = reason.value.trim();
+    answer({ allow: false, ...(message ? { message } : {}) }, "Denied.");
+  };
+  parts.append(reason, el("div", { class: "actions" },
+    p.kind === "question" ? null : tap("Allow", "prompt-allow", () => answer({ allow: true }, "Allowed.")),
+    tap("Deny", "prompt-deny", deny)));
+  box.append(parts, say);
+  draw();
+  return box;
+}
+
+// Needs you's rows: one element per prompt id, whatever each poll brings, so what is typed in it stays. One just answered
+// stays for one more poll, with what became of it and no taps.
+function promptRows(list) {
+  const seen = new Set(list.map((p) => p.id));
+  const out = list.map((p) => {
+    let hit = promptCache.get(p.id);
+    if (!hit) {
+      hit = { el: el("li", { class: "prompt-row" }, promptEl(p, "need")), linger: 0 };
+      promptCache.set(p.id, hit);
+    }
+    return hit.el;
+  });
+  for (const [id, hit] of [...promptCache]) {
+    if (seen.has(id)) continue;
+    if (hit.linger-- > 0) out.push(hit.el);
+    else promptCache.delete(id);
+  }
+  return out;
 }
 
 function drawPrompts(view) {
-  const els = [...view.whole.values()].map((w) => (w.el ||= promptEl(w.p)));
+  const els = [...view.whole.values()].map((w) => (w.el ||= promptEl(w.p, "case")));
   syncChildren(view.prompts, els);
 }
 
@@ -1277,6 +1452,7 @@ function caseEls(c, now, message, view) {
     out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict}`)));
   }
   const say = el("p", { class: "tap-say", role: "status" }, message || "");
+  out.push(...reviewEls(c, view));
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
   if (c.autofix_running && !closed) {    // a tap now would start a second fix for the same problem
@@ -1336,6 +1512,70 @@ function caseEls(c, now, message, view) {
   if (taps.length) out.push(el("div", { class: "actions taps" }, taps));
   out.push(say);
   return out;
+}
+
+function factText(v) {
+  if (v === true) return "yes";
+  if (v === false) return "no";
+  if (v === null || v === undefined || v === "") return "none";
+  if (typeof v !== "object") return String(v);
+  return (Array.isArray(v) ? v : Object.keys(v)).join(", ") || "none";
+}
+
+// A pre that wraps, so code never runs past a phone's edge (pre.tool-out). Set by textContent: nothing here is markup.
+function codeEl(text) {
+  return el("pre", { class: "tool-out review-pre" }, String(text));
+}
+
+// A `tool` case's review, from the server's `proposal`: its words on top, the notes, the facts, what follows, the diffs,
+// every file whole and folded by file, then Approve and Reject while it is open. The element stays while the proposal is
+// the same, so a reason being typed and an open fold survive a redraw.
+function reviewEls(c, view) {
+  const p = c.proposal;
+  if (!p) return [];
+  const sig = JSON.stringify(p);
+  if (view.review && view.review.sig === sig) return [view.review.el];
+  const words = p.words.map(String);
+  const say = el("p", { class: "tap-say", role: "status" });
+  const decided = (text) => {
+    refreshCase(c.id, text);
+    loadTools();
+    loadClosed(true).then(poll);
+  };
+  const post = (verb, body, done) => async () => {
+    const r = await postJSON(`/api/proposals/${p.id}/${verb}`, body());
+    if (r.ok || r.status === 410) decided(r.ok ? done : r.error);    // decided elsewhere: the redraw shows how
+    return r;
+  };
+  const facts = Object.entries(p.facts || {});
+  const box = el("section", { class: "review" },
+    words.map((w) => el("p", { class: "review-word" }, w)),
+    p.notes.map((n) => el("p", { class: "review-note" }, `Note: ${n}`)),
+    p.undiffed.length ? el("p", { class: "review-undiffed" }, `Too large to diff, shown whole below: ${p.undiffed.join(", ")}`) : null,
+    facts.length ? el("ul", { class: "review-facts" }, facts.map(([k, v]) => el("li", {}, `${k}: ${factText(v)}`))) : null,
+    p.follows.length ? el("ul", { class: "review-follows" }, p.follows.map((f) => el("li", {}, String(f)))) : null,
+    p.diff ? [el("h3", { class: "case-h" }, "Diff from the last approved version"), codeEl(p.diff)] : null,
+    p.replaces.filter((x) => x.diff).flatMap((x) => [el("h3", { class: "case-h" }, `Diff against ${x.name}`), codeEl(x.diff)]),
+    p.files.length ? el("h3", { class: "case-h" }, "Files") : null,
+    p.files.map((f) => el("details", { class: "review-file tl-fold", "data-fold": `file:${f.path}` },
+      el("summary", {}, `${f.path} (${f.mode})`), codeEl(f.text))));
+  if (p.state === "open") {
+    const reason = el("input", { type: "text", class: "review-reason", placeholder: "Reason, if you reject (optional)",
+      "aria-label": "Reason, if you reject (optional)", autocomplete: "off" });
+    reason.value = "";
+    const reasonBody = () => {
+      const why = reason.value.trim();
+      return why ? { reason: why } : {};
+    };
+    box.append(reason, el("div", { class: "actions" },
+      tapButton("Approve", "tap review-approve", say, post("approve", () => ({}), "Approved."),
+        [`Approve the tool ${p.name}?`, ...words].join("\n")),
+      tapButton("Reject", "tap", say, post("reject", reasonBody, "Rejected."))), say);
+  } else {
+    box.append(el("p", { class: "review-state dim" }, `This proposal is ${p.state}${p.reason ? `: ${p.reason}` : ""}`));
+  }
+  view.review = { sig, el: box };
+  return [box];
 }
 
 // A Security review's suggestions, each item with its Expected tap when it is a baseline item (cases.py).
@@ -1471,16 +1711,39 @@ function field(id, labelText, input, hint) {
 
 let fieldIds = 0;
 
+// The row's switches: Turn off (one confirm), Turn on, and Remove (one confirm) for a tool the agent layer holds; why it
+// is off, in the server's words. The list comes again after a tap, so the row shows what the server now says.
+function toolSwitches(t) {
+  const say = el("p", { class: "tap-say", role: "status" });
+  const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
+    const r = await postJSON(`/api/tools/${encodeURIComponent(t.name)}/${verb}`);
+    if (r.ok) {
+      loadTools();
+      poll();
+    }
+    return r;
+  }, ask);
+  return el("div", { class: "tool-switches" },
+    t.off ? el("p", { class: "tool-off" }, `Off: ${t.off}`) : null,
+    el("div", { class: "actions" },
+      t.off ? tap("Turn on", "enable") : tap("Turn off", "disable", `Turn off ${t.name}? It stops running, and its card and findings go, until it is turned on.`),
+      t.layer === "agent" ? tap("Remove", "remove", `Remove the tool ${t.name}? Its folder goes, and what it replaced turns on again.`) : null),
+    say);
+}
+
 function toolEl(t) {
   const d = el("details", { class: "tool" },
     el("summary", {}, el("span", { class: "tname" }, t.title || t.name),
       t.title && t.title !== t.name ? el("code", {}, t.name) : null,
-      t.changes ? el("span", { class: "badge" }, "changes") : null));
+      t.changes ? el("span", { class: "badge" }, "changes") : null,
+      t.off ? el("span", { class: "badge" }, "off") : null));
   if (t.description) d.append(el("p", { class: "tdesc" }, t.description));
+  d.append(toolSwitches(t));
   if (t.error) {
     d.append(el("p", { class: "error" }, `Broken: ${t.error}`));
     return d;
   }
+  if (t.off) return d;    // it can't run: a Run here would only be refused
   const hosts = t.hosts || [];
   if (!hosts.length) {
     d.append(el("p", { class: "dim" }, "Runs on no host."));
@@ -1535,9 +1798,13 @@ function toolEl(t) {
 }
 
 let toolsBusy = false;
+let toolsAgain = false;    // asked for while a load was going: that answer may be older than what was asked about
 
 async function loadTools() {
-  if (toolsBusy) return;
+  if (toolsBusy) {
+    toolsAgain = true;
+    return;
+  }
   toolsBusy = true;
   try {
     const res = await fetch("/api/tools", { credentials: "same-origin" });
@@ -1573,6 +1840,10 @@ async function loadTools() {
     if (!toolsAt) $("tools").replaceChildren(el("p", { class: "error" }, `Could not load the tools: ${e.message}`));
   } finally {
     toolsBusy = false;
+    if (toolsAgain) {
+      toolsAgain = false;
+      loadTools();
+    }
   }
 }
 

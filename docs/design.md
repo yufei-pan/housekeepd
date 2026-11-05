@@ -697,6 +697,24 @@ the payload itself sends must be a configured host or a plain name (letters, dig
 anything else is stored under the host `unknown` with the sent text in the case's evidence, so no header ever prints
 free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.
 
+**Prompts on the page.** `promptEl(p, where)` draws the server's `say` and never rebuilds it. On a case page `p` is the
+whole one from the detail, and a `<pre>` set as text holds `raw` (the command, or a non-Bash tool's whole input), never
+cut, with `differs`' mark; `description` goes under it, labelled as Claude's. Needs you draws the status's copy, which has
+no `raw`: what it shows is what runs only when it is neither `cut` nor `differs`, so only then is there an Allow, and a
+cut or differing prompt, a question and a plan are a link to the case. Its rows are kept by prompt id, so a reason being
+typed survives the poll, and one just answered stays for one more poll to say what became of it. The answer is `POST
+/api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
+redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
+a chosen option are exclusive. A plan is text-only markdown. Deny is on a question too, so one can be declined.
+
+**The review on the page.** `reviewEls` draws a `tool` case's `proposal` above the rest: `words`, `notes`, `undiffed`,
+`facts`, `follows`, the diffs, every file folded by file, each `<pre>` by `textContent` and wrapping (`pre.tool-out`), so
+nothing in a proposal is markup and no line runs past a phone's edge. The element stays while the proposal is the same.
+Approve confirms once, with the server's words; Reject sends an optional `reason`. The other taps are the server's `taps`
+and the page has no check by kind, which is why a tool case shows no Dismiss. `toolEl` has the switches, `POST
+/api/tools/<name>/disable|enable|remove`: Turn off and Remove confirm once, Remove only with `layer == "agent"`, and a tool
+that's off shows `off` and has no Run form. `tools_off_line` is one line under the verdict, as the server wrote it.
+
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
 `#case/<id>` opens a case and `#cases` lists them. `#safe` opens the safe list (`GET /api/safe`): each entry with

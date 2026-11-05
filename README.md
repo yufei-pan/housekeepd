@@ -153,6 +153,22 @@ home page's box and a case page's conversation part show only the reason why. Th
 during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have scrolled all
 stay.
 
+**Answering Claude on the page.** A prompt on a case page shows the whole command that would run, never cut, wrapped to
+the screen, with a mark when housekeepd's scrubber would hide part of it in a push. Claude's own description is under it,
+labelled as Claude's words. **Allow** has no confirm: the tap is the approval. **Deny** takes an optional reason. A
+question shows each option as a button (toggles when several can be chosen) and an **Other** box for typed words; typing
+clears the choice and a tap clears the text. A lone single choice answers on its tap; otherwise Send, or Enter in the box,
+waits until every question has an answer. A plan shows as text with Allow and Deny. A prompt that has gone meanwhile says
+`already answered`. **Needs you** on the home page lists every waiting prompt, a closed case's too, and has Allow and Deny
+only for a command it shows whole and as it would run: a cut one, one the scrubber changes, a question and a plan are a
+link to the case page.
+
+**Reviewing a tool.** A new tool's case page shows, on top, what it does in plain words (`Turns off the repo tool X and
+runs this instead` for a swap), notes for you, the facts, what follows, the diffs and every file in full, folded by file.
+**Approve** asks once; **Reject** takes an optional reason. A tool case has no Dismiss. The **Tools** list has **Turn off**
+(asks once) and **Turn on** on every tool's row, **Remove** (asks once) on a tool an agent wrote, and says why a tool is
+off; a tool that is off has no Run. One line under the verdict names every tool that is off.
+
 **The fix button.** When a case has a fix, its push carries one button, labelled from the fix tool's `label` and the
 argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button
 needs `page_url`: without it, pushes carry no button and no link to the case. The fix is the card's own button for

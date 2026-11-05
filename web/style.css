@@ -410,6 +410,54 @@ button.words-send { font-weight: 600; }
 .agent-resume code { background: var(--code-bg); border-radius: 4px; padding: 0 3px; font-family: var(--mono); }
 .agent-taps { margin: 8px 0; }
 .agent-live:empty, .agent-prompts:empty { display: none; }
+/* A prompt: what would run, wrapped (pre.tool-out), so a long unbroken command never pushes its buttons off a phone. */
+.prompt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  background: var(--amber-bg);
+  border-left: 3px solid var(--amber);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 8px 0;
+}
+.prompt-row { list-style: none; min-width: 0; }
+.prompt-row .prompt { margin: 0; }
+.prompt p { margin: 4px 0; }
+.prompt-say { font-weight: 600; }
+.prompt-say .fhost { margin-right: 6px; }
+.prompt-sub, .prompt-desc, .q-header { font-size: 13px; }
+.prompt-differs { color: var(--amber); font-size: 13px; }
+.prompt-plan { min-width: 0; overflow-wrap: anywhere; }
+.q { margin: 8px 0; }
+.q-text { font-weight: 500; }
+.q-opts { display: grid; gap: 6px; margin: 6px 0; }
+button.q-opt { display: block; width: 100%; text-align: left; padding: 6px 10px; overflow-wrap: anywhere; }
+button.q-opt[aria-pressed="true"] { border-color: var(--focus); background: var(--band); }
+.q-label { display: block; font-weight: 500; }
+.q-desc { display: block; font-size: 13px; color: var(--muted); }
+input.q-other, input.prompt-reason, input.review-reason {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 6px 0;
+}
+button.prompt-allow, button.prompt-send, button.review-approve { font-weight: 600; }
+/* The tool review. Its code is pre.tool-out too: every line wraps inside a phone's width. */
+.review { min-width: 0; overflow-wrap: anywhere; margin: 8px 0; }
+.review p { margin: 4px 0; }
+.review-word { font-weight: 600; }
+.review-note { color: var(--amber); }
+.review-facts, .review-follows { margin: 6px 0; padding-left: 18px; }
+.review-file > summary { overflow-wrap: anywhere; }
+.review-state { font-size: 13px; }
+.tools-off { color: var(--amber); margin: 4px 0 8px; overflow-wrap: anywhere; }
+.tool-switches { margin: 6px 0; }
+.tool-off { color: var(--amber); margin: 4px 0; overflow-wrap: anywhere; }
 .agent-live, .agent-prompts { margin: 8px 0; overflow-wrap: anywhere; }
 .running { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; }
 .running code { font-family: var(--mono); color: var(--text); background: var(--code-bg); border-radius: 4px; padding: 0 3px;
@@ -428,8 +476,6 @@ pre.tool-out {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.prompt { border-left: 3px solid var(--amber); background: var(--amber-bg); border-radius: 6px; padding: 6px 10px; margin: 4px 0; }
-.prompt-say { margin: 0 0 4px; overflow-wrap: anywhere; }
 
 /* -- notes under a host ------------------------------------------------------------------------------ */
 
@@ -502,7 +548,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .verdict { font-size: 1.35em; }
   .tform { flex-direction: column; align-items: stretch; }
   .field { min-width: 0; }
-  textarea.notes-text, textarea.words-text { font-size: 16px; }    /* iOS zooms into a field under 16 px */
+  textarea.notes-text, textarea.words-text, input.q-other, input.prompt-reason, input.review-reason { font-size: 16px; }    /* iOS zooms into a field under 16 px */
   /* Tap targets of at least 44 px on a phone. */
   button, .finding button.action, button.tap.small, button.fix-run, .shell { min-height: 44px; padding: 0 14px; }
   .shell { display: inline-flex; align-items: center; }
