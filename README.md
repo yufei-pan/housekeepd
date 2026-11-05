@@ -341,7 +341,11 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   the new run's last 40 journal lines:
   - `ok <unit> ended success`;
   - `fail <unit> ended '<result>': failed again at <steps>`;
-  - `fail systemctl start <unit> exited <N>: <message>`, when the start itself failed;
+  - `fail systemctl start <unit> exited <N>: <message>`, when systemd refused the start (a masked unit), with
+    systemctl's own message;
+  - `fail <unit> did not run: systemd skipped the start (a condition is not met)`: the unit's invocation is the
+    same after the start as before (`ConditionACPower=` on `apt-daily-upgrade.service` does this), so the previous
+    run's result and journal are never read and no offer follows;
   - `fail systemctl did not answer`, when the unit's state couldn't be read: nothing was started;
   - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
     success (a failed run gets its own text plus `; the step hand-off was not taken`);

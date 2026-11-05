@@ -19,10 +19,11 @@ class Fake:
     new run's journal; `reads`: the update script reads and deletes the hand-off file, as a site script does."""
 
     def __init__(self, only, active="inactive", result="success", journal="", start_rc=0, reads=False, show_rc=0,
-                 invocation="abc"):
+                 invocation="abc", skipped=False, err=None):
         self.only, self.active, self.result, self.journal = only, active, result, journal
         self.start_rc, self.reads, self.show_rc, self.invocation = start_rc, reads, show_rc, invocation
         self.journalctl_rc = 0
+        self.skipped, self.err, self.ran = skipped, err, False    # skipped: the start makes no new run (id unchanged)
         self.printed = ""    # what the script's only_read printed to the journal
         self.calls, self.seen = [], None    # seen: the hand-off file's text and mode when the unit started
 
@@ -31,16 +32,19 @@ class Fake:
         if argv[:2] == ["systemctl", "show"]:
             if self.show_rc:
                 return self.show_rc, "", "Failed to connect to bus"
-            props = {"ActiveState": self.active, "Result": self.result, "InvocationID": self.invocation}
+            props = {"ActiveState": self.active, "Result": self.result, "InvocationID": self.invocation if self.ran else "prev"}
             wanted = [p for i, a in enumerate(argv) if a == "-p" for p in argv[i + 1].split(",")]
             return 0, "".join("%s=%s\n" % (p, props.get(p, "")) for p in wanted), ""
         if argv[:2] == ["systemctl", "start"]:
+            self.ran = not self.skipped
             if os.path.exists(self.only):
                 self.seen = (open(self.only).read(), stat.S_IMODE(os.stat(self.only).st_mode))
                 if self.reads:    # takes the file and says so, as the site script does
                     steps = self.seen[0].splitlines()[2:]
                     self.printed = "== retry of: %s\n" % ", ".join(steps)
                     os.unlink(self.only)
+            if self.err is not None:
+                return self.start_rc, "", self.err
             return self.start_rc, "", "" if self.start_rc == 0 else "Job for update.service failed.\n"
         if argv[0] == "journalctl":
             text = self.printed + self.journal
@@ -114,6 +118,28 @@ def test_retry_fails_when_the_script_never_took_the_handoff(tmp_path):
     assert "failed again at app (all hosts); the step hand-off was not taken" in out
     rc, out = go(["unit=apt-daily-upgrade.service", steps_arg(STEPS)], Fake(only), tmp_path)    # no hand-off: no line
     assert "ok [retry] apt-daily-upgrade.service ended success" in out
+
+
+def test_retry_reports_a_start_that_made_no_new_run(tmp_path):
+    only = str(tmp_path / "update-only")
+    old = "== retry of: app (all hosts), demo-cli (user)\n!! demo-cli (user) failed\n"    # the previous run's journal
+    # a Condition* not met: rc 0, Result and journal are the previous run's
+    for result, journal in (("success", "== retry of: app (all hosts), demo-cli (user)\n"), ("exit-code", old)):
+        fake = Fake(only, result=result, journal=journal, reads=True, skipped=True)
+        rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+        assert rc == 0 and not os.path.exists(only)
+        assert "fail [retry] update.service did not run: systemd skipped the start (a condition is not met)" in out
+        assert "ok [retry]" not in out and "```log" not in out and "failed again" not in out
+        assert not any(a[0] == "journalctl" for a, _ in fake.calls)    # the old journal is never read
+    # a refused start (masked): rc != 0 with systemctl's own message
+    fake = Fake(only, start_rc=1, skipped=True, err="Failed to start update.service: Unit update.service is masked.\n")
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert ("fail [retry] systemctl start update.service exited 1: Failed to start update.service: "
+            "Unit update.service is masked.") in out
+    assert "hand-off was not taken" not in out and not any(a[0] == "journalctl" for a, _ in fake.calls)
+    fake = Fake(only, skipped=True)    # a whole unit, no hand-off: the same
+    rc, out = go(["unit=apt-daily-upgrade.service"], fake, tmp_path)
+    assert "fail [retry] apt-daily-upgrade.service did not run: systemd skipped the start" in out
 
 
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):
