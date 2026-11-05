@@ -5,7 +5,8 @@ hktool.parse_steps); `steps` never reaches a shell.
 
 1. The arguments are checked (exit 2), then hktool.retry_refusal (a `fail` line: the host's update reboots it, a
    site rule skips the unit or a failed step, or nothing may rerun whole).
-2. A unit that is running now is left alone (`fail … is running now`).
+2. A unit that is running now is left alone: a `note`, not a `fail`, since nothing failed (the Updates card
+   judges the run it finds).
 3. With steps, the hand-off file (hktool.ONLY_FILE) is written, mode 0600 through a temp file and a rename:
    line 1 the unit, line 2 the epoch seconds, then one step a line. The update script reads and deletes it at
    its start, and uses it only when it names its own unit and is under 120 s old (README "Retrying a failed
@@ -107,7 +108,10 @@ def main(argv=None, run=run_cmd, out=None, now=None, only_file=ONLY_FILE, rules_
         if state is None:
             why = "systemctl did not answer"
         elif state.get("ActiveState") in RUNNING:
-            why = "%s is running now" % unit
+            report.status("note", "%s is running now, so nothing was started; the Updates card will judge it" % unit,
+                          "retry")
+            report.emit(out)
+            return 0
     before = (state or {}).get("InvocationID", "") if why is None else ""    # the last run's id, before the start
     if why is not None:
         report.status("fail", why, "retry")

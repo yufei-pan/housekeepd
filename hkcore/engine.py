@@ -294,9 +294,13 @@ class Engine:
         try:
             with self._lock:
                 self._expire(now)
+        except Exception as e:
+            self._log("expiring findings", e)
+        try:
+            with self._lock:
                 self.safe.tick(now)    # auto-fixes past their check deadline are judged by their finding
         except Exception as e:
-            self._log("expiring findings and judging auto-fixes", e)
+            self._log("judging auto-fixes", e)
         futures = []
         for tool, host in self.instances():
             key = (tool.name, host.name)

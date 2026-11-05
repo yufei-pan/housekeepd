@@ -190,8 +190,11 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   no run for its host and key (from any entry, a `host down` one aside) started since it was first seen. That one
   rule gives once per finding, one problem one fix, and the others wait for its result. Before it runs:
   - when the entry's last run that started its tool did so within `AGAIN_S` (26 h) of the finding's first sighting,
-    the problem **came back**: it pushes "… again, N h after … ran automatically" (or "again the next night" from
-    18 h), pauses the entry and runs nothing;
+    the problem **came back** and this run shows that entry's own button for it, or no button at all: it pushes
+    "… again, N min after …" (under an hour) or "… N h after … ran automatically" (or "again the next night" from
+    18 h), pauses the entry and runs nothing. A run that shows only a *different* button for the same host, card and
+    key (the Updates card's Retry for other steps, say) is a different rule: no came-back, the entry stays active,
+    and the finding takes its normal path;
   - when its tool is missing, broken, no longer `auto`, not on that host, or its arguments no longer pass, it
     **could not run**: it pushes "auto-fix can't run: …" and pauses;
   - while a tapped fix for the same host and key is running, it waits.
@@ -200,7 +203,9 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   failed: <label> (<reason>)" at once and pauses; `worked` or `not confirmed` becomes `checking` until the check
   deadline, the tool's end plus three card runs, clamped to 5–30 minutes. The finding closing by then makes it
   `worked` (no push); still open then, it is `failed` ("… reported ok, but … is still there"), pushed and paused. An
-  unreachable host is `host down`: no run, no pause, and the next sighting tries again. A restart turns a `running`
+  unreachable host is `host down`: no run, no pause, and the next sighting tries again; a second `host down` for
+  the same entry in the same episode (the same finding) counts as a run that `failed` ("the host stopped answering
+  during the fix, twice"), pushed and paused, so a fix that cuts its own ssh session is not retried all night. A restart turns a `running`
   run into `checking` with a fresh 30-minute deadline (`judged by the finding after a restart`), so the finding
   decides it.
 - **The held push.** A `running` or `checking` run holds its host and key until its deadline (`Store.safe_hold`; a
@@ -216,8 +221,7 @@ changed". The result is a second push: worked (exit 0 and every status line `ok`
   text: the alert ends the grace, so the marked case pushes at once), and only then starts nothing when any entry's
   run that started its tool began within `AGAIN_S`: that problem had its fix for the day, and its case takes the
   normal path. When the fix works, the finding closes and the case with it, with no push and no "Resolved". On a
-  failure,
-  `CaseBook.autofix_alert` puts the failure in the finding's own undecided `rule` case (or another card's for the
+  failure, `CaseBook.autofix_alert` puts the failure in the finding's own undecided `rule` case (or another card's for the
   same host and key) as `cases.autofix`, the first line of its push body, and its deadline moves to now, so the next
   tick pushes it once; that case pushes even if its finding clears or drops to `warn` first, and closes after the push
   once the finding is gone or no longer `fail` (it lets go of the finding, so a later fail opens a case of its own).

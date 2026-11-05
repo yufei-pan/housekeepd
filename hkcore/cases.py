@@ -1030,7 +1030,7 @@ class CaseBook:
         offer = entry = None
         if self.safe is not None:
             offer = self.safe.case_offer(case_id, now, with_code)
-            entry = self.safe.entry_of_case(case, now)
+            entry = self.safe.entry_of_case(case)
         safe = None if entry is None else {"entry": entry["id"], "state": entry["state"],
                                            "pause_reason": entry["pause_reason"], "words": entry["words"]}
         return {**case, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,

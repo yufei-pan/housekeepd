@@ -1,18 +1,20 @@
 """hkcore.safelist: offers after a fix works, one-tap approval, and entries (the engine's SafeList)."""
 import dataclasses
 import datetime
+import json
 import threading
 
 import pytest
 
 from hk_testlib import make_tool
 from hkcore.cases import WAIT_S
-from hkcore.safelist import AGAIN_S, CHECK_MAX_S, CHECK_MIN_S, DAY_S
+from hkcore.safelist import AGAIN_S, CHECK_MAX_S, CHECK_MIN_S
 from hkcore.store import SAFE_RUNS_KEEP_S, Store
 from hkcore.toolspec import load_tools
 from test_hk_engine import (APP, HOSTS, LABELLED_RESTART, PAGE, RUN, button, feed, make_engine, make_tools, result,
                             wait_for)
 
+DAY_S = 86400
 WORDS = "From now on, on vps: when the host card finds `app.service failed`, Restart app.service, at most once a day."
 
 
@@ -236,7 +238,7 @@ def test_approve_stores_who_when_and_the_rule(engine):
     assert (e["state"], e["label"], e["words"], e["card"], e["finding_text"]) == (
         "active", "Restart app.service", WORDS, "host", "app.service failed")
     assert (e["resumed"], e["last_run"], e["runs"], e["cant_run"]) == (None, None, 0, None)
-    assert engine.safe.entries(engine.clock.t) == [e]
+    assert engine.safe.entries() == [e]
     assert offers(engine) == []
 
 
@@ -283,7 +285,7 @@ def test_offer_used_twice_or_expired_is_gone(engine):
         engine.safe.approve(code="forged", via="push", device="", now=engine.clock.t)
     with pytest.raises(LookupError):    # a fix code is not an offer
         engine.safe.approve(code=code2, via="push", device="", now=engine.clock.t)
-    assert engine.safe.entries(engine.clock.t) == []
+    assert engine.safe.entries() == []
 
 
 def test_pause_resume_remove(engine):
@@ -296,10 +298,10 @@ def test_pause_resume_remove(engine):
     assert r["state"] == "active" and r["resumed"] == {"via": "hk", "device": "", "at": engine.clock.t + 2}
     engine.store.add_safe_run(entry_id=e["id"], host="vps", key="unit:app.service", started=engine.clock.t,
                               result="worked")
-    assert engine.safe.entries(engine.clock.t)[0]["runs"] == 1
-    assert engine.safe.entries(engine.clock.t)[0]["last_run"]["result"] == "worked"
+    assert engine.safe.entries()[0]["runs"] == 1
+    assert engine.safe.entries()[0]["last_run"]["result"] == "worked"
     assert engine.safe.remove(e["id"], engine.clock.t) is None
-    assert engine.safe.entries(engine.clock.t) == [] and engine.store.safe_runs() == []
+    assert engine.safe.entries() == [] and engine.store.safe_runs() == []
     for verb in (lambda i: engine.safe.pause(i, "x", engine.clock.t), lambda i: engine.safe.remove(i, engine.clock.t),
                  lambda i: engine.safe.resume(i, "hk", "", engine.clock.t)):
         with pytest.raises(LookupError):
@@ -311,13 +313,13 @@ def test_cant_run_says_why_the_next_run_could_not_start(engine):
     tap(engine, code)
     e = engine.safe.approve(code=offers(engine)[0]["code"], via="push", device="", now=engine.clock.t)
     tool = engine.tools.pop("unit-restart")
-    assert "not installed" in engine.safe.entries(engine.clock.t)[0]["cant_run"]
+    assert "not installed" in engine.safe.entries()[0]["cant_run"]
     engine.tools["unit-restart"] = dataclasses.replace(tool, auto=False)
-    assert "auto" in engine.safe.entries(engine.clock.t)[0]["cant_run"]
+    assert "auto" in engine.safe.entries()[0]["cant_run"]
     engine.tools["unit-restart"] = dataclasses.replace(tool, error="bad toml")
-    assert "broken" in engine.safe.entries(engine.clock.t)[0]["cant_run"]
+    assert "broken" in engine.safe.entries()[0]["cant_run"]
     engine.tools["unit-restart"] = tool
-    assert engine.safe.entry_json(engine.store.entry(e["id"]), engine.clock.t)["cant_run"] is None
+    assert engine.safe.entry_json(engine.store.entry(e["id"]))["cant_run"] is None
 
 
 # -- the home page's run, for a finding ----------------------------------------------------------------------
@@ -447,7 +449,7 @@ def test_tool_gaining_an_optional_param_keeps_entries_matching(engine, tmp_path)
     sight(engine)    # the card's button still matches the entry: it runs by itself
     settled(engine)
     assert len(restarts(engine)) == 2 and [r["entry_id"] for r in runs(engine)] == [e["id"]]
-    assert engine.safe.entries(engine.clock.t)[0]["fix_args"] == e["fix_args"] == '{"unit":"app.service"}'
+    assert engine.safe.entries()[0]["fix_args"] == e["fix_args"] == '{"unit":"app.service"}'
 
 
 def test_safe_runs_kept_a_year(tmp_path):
@@ -564,7 +566,7 @@ def test_approved_rule_runs_once_after_two_sightings_and_digest_counts_it(engine
     [run] = runs(engine)
     assert run["result"] == "worked"
     assert engine.notifier.calls[pushes:] == []    # no fail push and no Resolved
-    e = engine.safe.entries(engine.clock.t)[0]
+    e = engine.safe.entries()[0]
     assert (e["state"], e["runs"], e["last_run"]["result"]) == ("active", 1, "worked")
 
 
@@ -614,6 +616,16 @@ def test_came_back_within_a_day_pushes_and_pauses_without_running(engine):
     assert entry["state"] == "paused" and entry["pause_reason"]
     assert runs(engine)[-1]["result"] == "came back"
     assert engine.safe.resume(eid, "case", "", engine.clock.t)["state"] == "active"
+
+
+def test_came_back_names_minutes_under_an_hour_and_hours_after(engine):
+    entry = {"label": "Restart app.service", "id": 1}
+    texts = []
+    engine.safe._alert = lambda e, row, result, why, *a, **k: texts.append(why)
+    for after in (30, 12 * 60, 3599, 3600, 3 * 3600 + 5):
+        engine.safe._came_back(entry, {"text": "app.service failed", "first_seen": 10000 + after}, {"started": 10000},
+                               [], 0)
+    assert [t.split(" again, ")[1].split(" after")[0] for t in texts] == ["1 min", "12 min", "59 min", "1 h", "3 h"]
 
 
 def test_daily_failure_on_the_next_night_pauses_even_when_later(engine):
@@ -805,6 +817,98 @@ def test_host_down_is_not_a_run(engine):
     sight(engine, WARN, times=1)    # the host is back and the finding is still there
     settled(engine)
     assert len(restarts(engine)) == 2 and [r["result"] for r in runs(engine)] == ["host down", "checking"]
+
+
+def test_a_second_host_down_in_one_episode_counts_as_a_failed_run(engine):
+    """R41: a fix that cuts its own ssh session reports `host down` every time. One is free; the second for the
+    same entry and finding is a failed run: one push, and the entry pauses."""
+    eid = add_entry(engine)
+    engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, exit=None,
+                                                           unreachable=True, reason="unreachable: no route")
+    sight(engine, WARN)
+    settled(engine)
+    assert [r["result"] for r in runs(engine)] == ["host down"] and fail_pushes(engine) == []
+    sight(engine, WARN, times=1)    # still there: the next sighting tries again
+    settled(engine)
+    assert [r["result"] for r in runs(engine)] == ["host down", "failed"]
+    assert runs(engine)[-1]["reason"] == ("auto-fix failed: Restart app.service (the host stopped answering during "
+                                          "the fix, twice)")
+    assert engine.store.entry(eid)["state"] == "paused"
+    ticks(engine, WAIT_S + 1)
+    [(i, push)] = fail_pushes(engine)
+    assert push[1] == ("vps: auto-fix failed: Restart app.service (the host stopped answering during the fix, "
+                       "twice). Auto-fix paused.")
+    sight(engine, WARN, times=2)
+    ticks(engine, 1)
+    assert len(restarts(engine)) == 2 and len(fail_pushes(engine)) == 1
+
+
+def drop_findings(e):
+    """The findings are thinned away (they are kept 30 days after they close, a safe run a year)."""
+    with e.store._lock, e.store._db:
+        e.store._db.execute("DELETE FROM findings")
+
+
+def test_tick_judges_a_run_whose_finding_is_gone_without_raising(engine):
+    """A run left checking across a long outage: its finding was thinned. Judged failed, never raises."""
+    eid = add_entry(engine)
+    sight(engine)
+    settled(engine)
+    assert [r["result"] for r in runs(engine)] == ["checking"]
+    drop_findings(engine)
+    engine.safe.tick(engine.clock.t + CHECK_MAX_S + 1)
+    [run] = runs(engine)
+    assert run["result"] == "failed" and "the finding is gone" in run["reason"]
+    assert engine.store.entry(eid)["state"] == "paused"
+    assert engine.store.safe_runs(open_only=True) == []
+
+
+def test_a_failed_run_whose_finding_is_gone_is_still_recorded(engine):
+    """run_done's failure branch: no row stays `running` with `ended` set when the finding can't be found."""
+    eid = add_entry(engine)
+    gate = gated(engine)
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    drop_findings(engine)
+    restart_script(engine, STILL)
+    gate.set()
+    settled(engine)
+    [run] = runs(engine)
+    assert run["result"] == "failed" and run["ended"] is not None
+    assert engine.store.entry(eid)["state"] == "paused"
+
+
+def test_a_worked_run_whose_finding_is_gone_worked(engine):
+    add_entry(engine)
+    gate = gated(engine)
+    sight(engine)
+    assert wait_for(lambda: len(restarts(engine)) == 1)
+    drop_findings(engine)
+    gate.set()
+    settled(engine)
+    [run] = runs(engine)
+    assert run["result"] == "worked" and run["judged"] is not None
+
+
+def test_one_bad_run_row_does_not_stop_the_others_verdicts(engine):
+    eid = add_entry(engine)
+    sight(engine)
+    settled(engine)
+    engine.store.add_safe_run(entry_id=9999, host="vps", key="k", finding_id=9999, started=1.0, deadline=2.0,
+                              result="checking")    # an orphan row older than the real one
+    with pytest.raises(Exception):
+        engine.safe.tick(engine.clock.t + CHECK_MAX_S + 1)
+    real = [r for r in runs(engine) if r["entry_id"] == eid]
+    assert real[0]["result"] == "failed"    # the finding is still open: judged still there
+
+
+def test_engine_tick_judges_auto_fixes_even_when_expiring_findings_raises(engine):
+    seen = []
+    engine._expire = lambda now: (_ for _ in ()).throw(RuntimeError("boom"))
+    engine.safe.tick = lambda now: seen.append(now)
+    engine.instances = lambda: []
+    engine.tick(engine.clock.t)
+    assert seen == [engine.clock.t]
 
 
 @pytest.mark.parametrize("change, why", [("auto", "no longer has auto = true"), ("error", "is broken: bad toml"),
@@ -1178,7 +1282,7 @@ def test_came_back_inside_the_worked_grace_pushes_once(engine):
     sight(engine, APP, times=2)    # back, 10 min after the fix, inside the grace
     ticks(engine, WAIT_S + 1)
     [(i, push)] = fail_pushes(engine)
-    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+    assert push[2].splitlines()[0] == ("app.service failed again, 16 min after Restart app.service ran automatically. "
                                        "Auto-fix paused.")
     ticks(engine, run["deadline"] - engine.clock.t + 1)
     sight(engine, APP, times=1)
@@ -1234,7 +1338,7 @@ def test_came_back_is_checked_for_every_entry_before_the_ran_today_skip(engine):
     sight(engine, APP, extra=both, times=2)    # back 10 min later, both buttons
     ticks(engine, WAIT_S + 1)
     [(i, push)] = fail_pushes(engine)
-    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+    assert push[2].splitlines()[0] == ("app.service failed again, 13 min after Restart app.service ran automatically. "
                                        "Auto-fix paused.")
     assert engine.store.entry(a)["state"] == "paused" and engine.store.entry(b)["state"] == "active"
     assert len(restarts(engine)) == 1    # B did not run either
@@ -1289,9 +1393,10 @@ def test_digest_lists_every_paused_entry_until_resumed(engine):
     assert engine.safe.digest_parts(engine.clock.t - 86400, engine.clock.t)["paused_lines"] == []
 
 
-def test_came_back_is_checked_for_an_entry_whose_button_is_not_in_the_run(engine):
-    """R16: A ran and worked; the problem comes back within the day, and that run shows only B's button. A's
-    came-back check still runs: one push with the came-back text, A pauses, and B never runs on the episode."""
+def test_a_different_button_for_the_same_finding_is_not_a_comeback(engine):
+    """R40: A ran and worked; the problem is back within the day, and that run shows only B's button (a different
+    fix for the same host, card and key). That is a different rule: no came-back, no push, A stays active, and the
+    finding takes the normal path; B does not run on the episode either (A's fix already ran today)."""
     only_b = button("app2.service")
     b = add_entry(engine, args={"unit": "app2.service"}, state="paused")
     a = add_entry(engine)
@@ -1303,15 +1408,45 @@ def test_came_back_is_checked_for_an_entry_whose_button_is_not_in_the_run(engine
     ticks(engine, 600)
     sight(engine, APP, extra=only_b, times=2)    # back 10 min later, only B's button
     ticks(engine, WAIT_S + 1)
-    [(i, push)] = fail_pushes(engine)
-    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
-                                       "Auto-fix paused.")
-    assert engine.store.entry(a)["state"] == "paused" and engine.store.entry(b)["state"] == "active"
-    for _ in range(4):    # the finding stays open past AGAIN_S: still the same episode
-        ticks(engine, AGAIN_S // 3)
-        sight(engine, APP, extra=only_b, times=2)
-        ticks(engine, 1)
-    assert len(restarts(engine)) == 1 and len(fail_pushes(engine)) == 1
+    assert not [p for _, p in fail_pushes(engine) if "Auto-fix paused" in p[2] or "automatically" in p[2]]
+    assert engine.store.entry(a)["state"] == "active" and engine.store.entry(b)["state"] == "active"
+    assert len(restarts(engine)) == 1 and [r["result"] for r in runs(engine)] == ["worked"]
+
+
+def test_another_step_of_the_same_retry_tool_is_a_different_rule(tmp_path):
+    """R40, the probe: an Updates entry approved for steps ["apt"] ran and worked; the next night a different step
+    fails and the card's Retry button is for steps ["pacman"]. No push, the entry stays active, nothing runs."""
+    from hkcore.toolspec import canonical_args
+
+    def btn(steps):
+        return ('```action\n{"label": "Retry", "tool": "update-retry", "args": {"unit": "update.service", '
+                '"steps": %s}, "for": "update:update.service"}\n```\n' % json.dumps(steps))
+
+    toml = ('title = "Retry"\nchanges = true\nauto = true\nhost = "any"\n'
+            'label = "Retry the failed update steps ({unit})"\n'
+            '[params]\nunit = { type = "text" }\nsteps = { type = "text", default = "" }\n')
+    folder = tmp_path / "tools"
+    make_tools(folder)
+    make_tool(folder, "update-retry", toml, RUN)
+    e = make_engine(tmp_path, tools=load_tools(folder, [h.name for h in HOSTS]))
+    try:
+        eid = e.store.add_entry(host="vps", tool="updates", key="update:update.service", fix_tool="update-retry",
+                                fix_args=canonical_args({"unit": "update.service", "steps": '["apt"]'}),
+                                card="Updates", finding_text="daily update failed at apt", label="Retry",
+                                approved_at=e.clock.t, approved_via="push", approved_device="", state="active")
+        sight(e, "warn [update:update.service] daily update failed at apt", tool="updates", extra=btn('["apt"]'))
+        settled(e)
+        gone(e, tool="updates")
+        assert [r["result"] for r in runs(e)] == ["worked"]
+        e.clock.t = runs(e)[0]["started"] + 23 * 3600    # the next night
+        sight(e, "warn [update:update.service] daily update failed at pacman", tool="updates",
+              extra=btn('["pacman"]'))
+        ticks(e, WAIT_S + 1)
+        assert fail_pushes(e) == [] and e.store.entry(eid)["state"] == "active"
+        assert [r["result"] for r in runs(e)] == ["worked"]
+    finally:
+        e.close()
+        e.store.close()
 
 
 def test_close_waits_for_the_auto_fix_threads(engine):
@@ -1334,7 +1469,7 @@ def test_came_back_with_no_buttons_in_the_run_still_pushes_and_pauses(engine):
     sight(engine, APP, extra="", times=2)    # back 10 min later, no buttons
     ticks(engine, WAIT_S + 1)
     [(i, push)] = fail_pushes(engine)
-    assert push[2].splitlines()[0] == ("app.service failed again, 1 h after Restart app.service ran automatically. "
+    assert push[2].splitlines()[0] == ("app.service failed again, 13 min after Restart app.service ran automatically. "
                                        "Auto-fix paused.")
     assert engine.store.entry(eid)["state"] == "paused" and runs(engine)[-1]["result"] == "came back"
     assert len(restarts(engine)) == 1

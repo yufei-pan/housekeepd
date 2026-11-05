@@ -166,9 +166,11 @@ once a day, and only one fix runs or is checked per host and key at a time, whic
 others wait, and their cases take the normal path. Its verdict comes from the finding: it worked when the finding
 clears by the check deadline, three card runs after the fix, but at least 5 and at most 30 minutes after it. A fix
 that worked sends no push. A fix that fails, a finding still there at that time, a problem that comes back within 26
-hours of the last run ("again the next night" for a daily job), or a fix that can't run (its tool is gone, broken or
+hours of the last run ("again the next night" for a daily job; a different fix button for the same problem is a
+different rule, not a comeback), or a fix that can't run (its tool is gone, broken or
 no longer `auto`) sends one push at fail priority and pauses the entry until you resume or remove it. A host that is
-down when the fix should run is no run: it is tried at the next card run that still shows the problem.
+down when the fix should run is no run: it is tried at the next card run that still shows the problem, and a
+second time down in the same episode counts as a failed run (a fix that cuts its own ssh session).
 While a fix runs or is checked, the `fail` push of that problem is held until the verdict, so it never pushes when
 the fix works, and pushes once, with the failure as its first line, when it doesn't; a `warn` gets a case of its own
 (`autofix`) for that push; either push still goes out if the problem has cleared by then. After a fix worked, the
@@ -307,6 +309,8 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   - line 1: the unit;
   - line 2: the epoch seconds it was written;
   - each line after that: one step name.
+- **The unit must be `Type=oneshot`.** `systemctl start` then waits for the run to end (85 min at most), which is when
+  `update-retry` reads the result. A unit of another type returns at once, and the result read would be the start's.
 - **What a site's update script does with it** (only scripts that name their steps need this):
   - At its start, it reads the file and deletes it.
   - It uses the file only when line 1 is its own unit and line 2 is within 120 s of now. Otherwise it ignores the
@@ -337,12 +341,13 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   no named step gets a button only with a `whole` line. A line that doesn't parse (a mistyped unit included) turns
   off the buttons, and the
   card says which line (`update-retry-rules`).
-- `update-retry` refuses a unit that is running now, and anything the rules refuse. It reports one of these, with
-  the new run's last 40 journal lines:
+- `update-retry` refuses anything the rules refuse (a `fail`) and leaves a unit that is running now alone (a `note`:
+  nothing failed, and the Updates card judges the run it finds). It reports one of these, with the new run's last
+  40 journal lines:
   - `ok <unit> ended success`;
   - `fail <unit> ended '<result>': failed again at <steps>`;
   - `fail systemctl start <unit> exited <N>: <message>`, when systemd refused the start (a masked unit), with
-    systemctl's own message;
+    systemctl's own message. It also covers a run that did happen and failed to start cleanly;
   - `fail <unit> did not run: systemd skipped the start (a condition is not met)`: the unit's invocation is the
     same after the start as before (`ConditionACPower=` on `apt-daily-upgrade.service` does this), so the previous
     run's result and journal are never read and no offer follows;
@@ -350,7 +355,9 @@ When a host's daily update fails, the Updates card gives its finding a **Retry**
   - `fail the update script did not take the step hand-off, so every step ran`, for a run that otherwise ended
     success (a failed run gets its own text plus `; the step hand-off was not taken`);
   - `note could not tell whether the step hand-off was taken`, which is not a confirmation;
-  - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run.
+  - `note <unit> is still running after 85 min`, which is not a confirmation: the Updates card judges the run;
+  - `note <unit> is running now, so nothing was started; the Updates card will judge it`: no start, no hand-off file,
+    and no pause of an approved auto-fix (the finding decides).
 
 ## The watchdog
 

@@ -1140,7 +1140,7 @@ def test_safe_code_route_approves_once(safe_srv):
     assert post(safe_srv, "/api/safe/" + o["code"], code=False) == (
         410, {"error": "this offer was already used or has expired"})
     assert post(safe_srv, "/api/safe/forged", code=False) == (404, {"error": "no such offer"})
-    assert len(safe_srv.engine.safe.entries(time.time())) == 1
+    assert len(safe_srv.engine.safe.entries()) == 1
 
 
 def test_safe_code_route_reads_via_from_the_page_only(safe_srv):
@@ -1174,7 +1174,7 @@ def test_safe_code_from_unlisted_device_is_403(safe_srv):
     stranger = {"Tailscale-User-Login": OWNER, "X-Forwarded-For": "100.64.0.77", **JSON}
     status, body = post(safe_srv, "/api/safe/" + o["code"], headers=stranger, code=False)
     assert status == 403 and "100.64.0.77" in body["error"]
-    assert safe_srv.store.fix_code(o["code"])["used"] is None and safe_srv.engine.safe.entries(time.time()) == []
+    assert safe_srv.store.fix_code(o["code"])["used"] is None and safe_srv.engine.safe.entries() == []
 
 
 def test_get_safe_hides_codes_from_cli_callers(safe_srv):
@@ -1285,7 +1285,7 @@ def test_safe_code_route_with_a_bad_body_answers_it_and_closes(safe_srv, framing
     got, closed = raw_exchange(safe_srv.sock, request)
     assert closed and got.count(b"HTTP/1.1 ") == 1
     assert got.startswith(b"HTTP/1.1 413" if framing == "big" else b"HTTP/1.1 400")
-    assert safe_srv.engine.safe.entries(safe_srv.engine.clock.t) == []    # nothing approved on a bad body
+    assert safe_srv.engine.safe.entries() == []    # nothing approved on a bad body
 
 
 def test_safe_code_route_takes_a_body_that_is_not_json(safe_srv):    # the ntfy app's button: whatever it sends

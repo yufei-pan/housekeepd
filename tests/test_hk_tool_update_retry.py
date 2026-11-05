@@ -19,10 +19,11 @@ class Fake:
     new run's journal; `reads`: the update script reads and deletes the hand-off file, as a site script does."""
 
     def __init__(self, only, active="inactive", result="success", journal="", start_rc=0, reads=False, show_rc=0,
-                 invocation="abc", skipped=False, err=None):
+                 invocation="abc", skipped=False, err=None, prev="prev", show_rc_after=0):
         self.only, self.active, self.result, self.journal = only, active, result, journal
         self.start_rc, self.reads, self.show_rc, self.invocation = start_rc, reads, show_rc, invocation
         self.journalctl_rc = 0
+        self.prev, self.show_rc_after = prev, show_rc_after    # prev: the InvocationID before any start ("" never ran)
         self.skipped, self.err, self.ran = skipped, err, False    # skipped: the start makes no new run (id unchanged)
         self.printed = ""    # what the script's only_read printed to the journal
         self.calls, self.seen = [], None    # seen: the hand-off file's text and mode when the unit started
@@ -30,9 +31,10 @@ class Fake:
     def __call__(self, argv, timeout=10):
         self.calls.append((list(argv), timeout))
         if argv[:2] == ["systemctl", "show"]:
-            if self.show_rc:
-                return self.show_rc, "", "Failed to connect to bus"
-            props = {"ActiveState": self.active, "Result": self.result, "InvocationID": self.invocation if self.ran else "prev"}
+            if self.show_rc or (self.ran and self.show_rc_after):
+                return self.show_rc or self.show_rc_after, "", "Failed to connect to bus"
+            props = {"ActiveState": self.active, "Result": self.result,
+                     "InvocationID": self.invocation if self.ran else self.prev}
             wanted = [p for i, a in enumerate(argv) if a == "-p" for p in argv[i + 1].split(",")]
             return 0, "".join("%s=%s\n" % (p, props.get(p, "")) for p in wanted), ""
         if argv[:2] == ["systemctl", "start"]:
@@ -142,6 +144,25 @@ def test_retry_reports_a_start_that_made_no_new_run(tmp_path):
     assert "fail [retry] apt-daily-upgrade.service did not run: systemd skipped the start" in out
 
 
+def test_retry_reports_the_skipped_start_of_a_unit_that_never_ran(tmp_path):
+    """No InvocationID before and none after: still no new run, a `fail`, and the (empty) journal is never read."""
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, prev="", invocation="", skipped=True, reads=True)
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and not os.path.exists(only)
+    assert "fail [retry] update.service did not run: systemd skipped the start (a condition is not met)" in out
+    assert "ok [retry]" not in out and not any(a[0] == "journalctl" for a, _ in fake.calls)
+
+
+def test_retry_fails_when_the_second_systemctl_show_fails(tmp_path):
+    """The start ran, but the unit's state afterwards can't be read: never an `ok`."""
+    only = str(tmp_path / "update-only")
+    fake = Fake(only, reads=True, show_rc_after=1)
+    rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
+    assert rc == 0 and len(fake.started()) == 1 and not os.path.exists(only)
+    assert "fail [retry]" in out and "ok [retry]" not in out
+
+
 def test_retry_does_not_start_when_systemctl_does_not_answer(tmp_path):
     only = str(tmp_path / "update-only")
     fake = Fake(only, show_rc=124)
@@ -184,7 +205,8 @@ def test_retry_refuses_a_running_unit_and_a_refused_host(tmp_path):
         fake = Fake(only, active=state)
         rc, out = go(["unit=update.service", steps_arg(STEPS)], fake, tmp_path)
         assert rc == 0 and fake.started() == [] and fake.seen is None and not os.path.exists(only)
-        assert "fail [retry] update.service is running now" in out
+        assert ("note [retry] update.service is running now, so nothing was started; the Updates card will judge "
+                "it") in out and "fail" not in out
     rules = tmp_path / "rules.txt"
     rules.write_text("skip VPS update.service demo-cli (user)\n")
     fake = Fake(only)

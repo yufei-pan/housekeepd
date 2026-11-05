@@ -1021,8 +1021,8 @@ def _left(ts):
 
 
 def _safe_entry_line(e):
-    line = "#%s %s %s %s %s: %s · approved %s via %s" % (
-        e.get("id"), e.get("state"), e.get("host"), e.get("tool"), e.get("key"), e.get("label"),
+    line = "#%s %s · %s · approved %s via %s" % (    # the rule's words, as the page shows them
+        e.get("id"), e.get("state"), e.get("words"),
         _stamp((e.get("approved") or {}).get("at")), (e.get("approved") or {}).get("via"))
     last = e.get("last_run")
     if isinstance(last, dict):
@@ -1030,7 +1030,7 @@ def _safe_entry_line(e):
         line += " · last %s %s · %d run%s" % (last.get("result"), _age_of(last.get("started")), runs,
                                               "" if runs == 1 else "s")
     else:
-        line += " · never run"
+        line += " · not run yet"
     if e.get("state") == "paused":
         line += " · paused since %s: %s" % (_stamp(e.get("paused_at")), e.get("pause_reason") or "")
     if e.get("cant_run"):

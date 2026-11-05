@@ -488,7 +488,7 @@ class _Handler(BaseHTTPRequestHandler):
         device = (self._device()[0] or "") if page else ""
         if path == "/api/safe":
             self._method(method, "GET")
-            self._json(200, {"entries": safe.entries(now), "offers": safe.offers(now, with_code=page)})
+            self._json(200, {"entries": safe.entries(), "offers": safe.offers(now, with_code=page)})
             return True
         if m := _SAFE_ENTRY.fullmatch(path):
             self._method(method, "POST")

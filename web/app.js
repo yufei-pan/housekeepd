@@ -197,7 +197,7 @@ function renderSummary(s, now) {
 // -- cases ----------------------------------------------------------------------------------------------------
 
 const KIND_LABEL = { rule: "rule", security: "security", capture: "capture", hog: "hog", detector: "detector",
-  note: "note", look: "daily look", review: "review" };
+  note: "note", look: "daily look", review: "review", autofix: "auto-fix" };
 
 // A case's colour as a finding level: the server's (cases.level_of: its finding's level, so a case, its finding
 // and its card agree). The page and the API ship together, so there is no fallback.

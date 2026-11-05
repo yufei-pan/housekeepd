@@ -26,7 +26,6 @@ from hkcore import toolspec
 from hkcore.blocks import buttons_for, one_line, parse
 from hkcore.cases import EXCERPT_MAX
 from hkcore.notify import cut_bytes
-from hkcore.store import SAFE_RUNS_KEEP_S  # noqa: F401 (the safe list's constant; the store thins by it)
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
 OFFER_GONE = "this offer was already used or has expired"
@@ -37,13 +36,13 @@ SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove
               "delete": "remove"}    # the words for an entry's action, in the page's routes and in `hk safe`
 VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
 
-DAY_S = 86400    # an entry runs at most once in any DAY_S, from its last run's start
-AGAIN_S = DAY_S + 7200    # a finding first seen within this of the entry's last run start "came back"
+AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last run start "came back" (a day, plus slack)
 NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the next night"
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
 RAN = ("running", "checking", "worked", "failed")    # results of a run whose tool started: they count for came back
 AFTER_RESTART = "judged by the finding after a restart"
 PAUSED = ". Auto-fix paused."
+HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
 
 
 def rule_words(host, card_label, finding_text, label):
@@ -191,7 +190,7 @@ class SafeList:
                 eid = entry["id"]
                 if entry["state"] != "active":
                     self._set_active(eid, via, device, now)
-            return self.entry_json(self.store.entry(eid), now)
+            return self.entry_json(self.store.entry(eid))
 
     # -- entries ---------------------------------------------------------------------------------------
 
@@ -215,7 +214,7 @@ class SafeList:
             return "the tool %s no longer has auto = true" % row["fix_tool"]
         return None
 
-    def entry_json(self, row, now):
+    def entry_json(self, row):
         runs = self.store.safe_runs(entry_id=row["id"])
         last = runs[-1] if runs else None
         return {"id": row["id"], "host": row["host"], "tool": row["tool"], "card": row["card"], "key": row["key"],
@@ -233,8 +232,8 @@ class SafeList:
                                                        "case": last["case_id"]},
                 "runs": len(runs), "cant_run": self.cant_run(row)}
 
-    def entries(self, now):
-        return [self.entry_json(r, now) for r in self.store.entries()]
+    def entries(self):
+        return [self.entry_json(r) for r in self.store.entries()]
 
     def pause(self, entry_id, reason, now):
         """Pauses the entry (one already paused keeps when and why). LookupError for no such entry."""
@@ -242,7 +241,7 @@ class SafeList:
             row = self._entry(entry_id)
             if row["state"] != "paused":
                 self.store.update_entry(row["id"], state="paused", paused_at=now, pause_reason=str(reason))
-            return self.entry_json(self.store.entry(row["id"]), now)
+            return self.entry_json(self.store.entry(row["id"]))
 
     def _set_active(self, entry_id, via, device, now):
         """Active again, with who and when; its open "Resume auto-fix" offers have nothing left to do."""
@@ -256,7 +255,7 @@ class SafeList:
             row = self._entry(entry_id)
             if row["state"] != "active":
                 self._set_active(row["id"], via, device, now)
-            return self.entry_json(self.store.entry(row["id"]), now)
+            return self.entry_json(self.store.entry(row["id"]))
 
     def remove(self, entry_id, now):
         """Deletes the entry and its run rows (its runs stay on their cases' timelines); an open offer to resume it
@@ -267,16 +266,15 @@ class SafeList:
             self.store.delete_entry(row["id"])
         return None
 
-    def entry_of_case(self, case, now=None):
+    def entry_of_case(self, case):
         """The entry (any state; an active one first, then the newest) for the case's finding (its host, card tool
         and key), or the one an auto-fix case is about (`safe:<entry>:<finding>`), as entry_json, or None."""
-        now = self.clock() if now is None else now
         if case.get("source") == "safe":
             try:
                 row = self.store.entry(int((case.get("ident") or "").split(":")[1]))
             except (IndexError, ValueError):
                 row = None
-            return None if row is None else self.entry_json(row, now)
+            return None if row is None else self.entry_json(row)
         if case.get("source") != "finding":
             return None
         tool, _, key = (case.get("ident") or "").partition("/")
@@ -284,7 +282,7 @@ class SafeList:
         if not rows:
             return None
         row = max(rows, key=lambda r: (r["state"] == "active", r["id"]))
-        return self.entry_json(row, now)
+        return self.entry_json(row)
 
     # -- runs ------------------------------------------------------------------------------------------
 
@@ -343,7 +341,9 @@ class SafeList:
                    if (e["host"], e["tool"], e["key"]) == (host.name, tool.name, key) and e["state"] == "active"]
         with self._lock():
             new = [e for e in entries if self._episode(e, row)]
-            for entry in new:    # each entry's came-back check first, its button in this run or not: any may have run
+            for entry in new:    # each entry's came-back check first (R40): its own button in this run, or none at all
+                if actions and self._button(entry, actions) is None:
+                    continue    # this run offers a different fix for the problem: a different rule
                 ran = [r for r in self.store.safe_runs(entry_id=entry["id"]) if r["result"] in RAN]
                 if ran and row["first_seen"] - ran[-1]["started"] < AGAIN_S:
                     self._came_back(entry, row, ran[-1], actions, now)
@@ -377,7 +377,8 @@ class SafeList:
         if after >= NEXT_NIGHT_S:
             why = "%s again the next night, after %s ran automatically" % (text, entry["label"])
         else:
-            why = "%s again, %d h after %s ran automatically" % (text, max(1, int(after // 3600)), entry["label"])
+            ago = "%d h" % (after // 3600) if after >= 3600 else "%d min" % max(1, after // 60)
+            why = "%s again, %s after %s ran automatically" % (text, ago, entry["label"])
         self._alert(entry, row, "came back", why, actions, now, started=now)
 
     def run_done(self, run_id, r, outcome, now):
@@ -395,18 +396,27 @@ class SafeList:
             state, reason = outcome
             run_ref = r.run_id if r is not None else None
             output = r.output if r is not None else None
+            if state == "host down" and any(
+                    r["result"] == "host down" and r["id"] != run_id and r["finding_id"] == run["finding_id"]
+                    for r in self.store.safe_runs(entry_id=run["entry_id"])):
+                # R41: a fix that cuts its own ssh session would be retried at every card run: the second time in
+                # one episode it counts as a failed run
+                state, reason = "failed", HOST_DOWN_TWICE
             if state == "host down":
                 self.store.update_safe_run(run_id, result="host down", ended=now, reason=reason, run_id=run_ref)
                 return
             if state in ("failed", "could not run"):
                 self.store.update_safe_run(run_id, ended=now, run_id=run_ref)
                 word = "auto-fix failed" if state == "failed" else "auto-fix can't run"
-                self._alert(entry, self.store.finding(run["finding_id"]), state,
-                            "%s: %s (%s)" % (word, entry["label"], reason), self._buttons_now(entry), now,
-                            run=run, output=output)
+                why = "%s: %s (%s)" % (word, entry["label"], reason)
+                finding = self.store.finding(run["finding_id"])
+                if finding is None:    # thinned away across a long outage: no case to push on, but the result stands
+                    self._end_unalerted(entry, run, state, why, now)
+                else:
+                    self._alert(entry, finding, state, why, self._buttons_now(entry), now, run=run, output=output)
                 return
             finding = self.store.finding(run["finding_id"])
-            if finding is not None and finding["closed"] is not None:    # it cleared while the tool still ran
+            if finding is None or finding["closed"] is not None:    # it cleared (or is gone) while the tool still ran
                 self.store.update_safe_run(run_id, ended=now, reason=reason, run_id=run_ref)
                 self._worked(run, now)    # the verdict is in: no wait for the check deadline
                 self._note(run["case_id"], now, "auto-fix worked: the finding cleared", output)
@@ -438,22 +448,44 @@ class SafeList:
 
     def tick(self, now):
         """Runs past their deadline are judged by their finding: closed, it worked; still open, it failed (a push,
-        and the entry pauses). Called under the engine's lock."""
+        and the entry pauses); gone altogether (thinned), it failed too. Each run is judged in its own try: one bad
+        row never stops the others, and the first error is raised once all have been judged. Called under the
+        engine's lock."""
         with self._lock():
+            first = None
             for run in self.store.safe_runs(open_only=True):
                 if run["deadline"] is None or run["deadline"] > now:
                     continue
-                entry = self.store.entry(run["entry_id"])
-                finding = self.store.finding(run["finding_id"])
-                if finding["closed"] is not None:
-                    self._worked(run, now)
-                    continue
-                text = one_line(finding["text"] or "")
-                if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)
-                    why = "auto-fix failed: %s ran, but %s is still there" % (entry["label"], text)
-                else:
-                    why = "auto-fix failed: %s reported ok, but %s is still there" % (entry["label"], text)
-                self._alert(entry, finding, "failed", why, self._buttons_now(entry), now, run=run)
+                try:
+                    self._judge(run, now)
+                except Exception as e:
+                    first = first or e
+            if first is not None:
+                raise first
+
+    def _judge(self, run, now):
+        entry = self.store.entry(run["entry_id"])
+        finding = self.store.finding(run["finding_id"])
+        if finding is None:
+            self._end_unalerted(entry, run, "failed", "auto-fix failed: %s (the finding is gone)" % entry["label"],
+                                now)
+            return
+        if finding["closed"] is not None:
+            self._worked(run, now)
+            return
+        text = one_line(finding["text"] or "")
+        if run["ended"] is None:    # the tool never reported (a restart, or a run that never came back)
+            why = "auto-fix failed: %s ran, but %s is still there" % (entry["label"], text)
+        else:
+            why = "auto-fix failed: %s reported ok, but %s is still there" % (entry["label"], text)
+        self._alert(entry, finding, "failed", why, self._buttons_now(entry), now, run=run)
+
+    def _end_unalerted(self, entry, run, result, why, now):
+        """The run's result when its finding can't be found: recorded, the entry pauses, and no push (there is no
+        finding to put the case on)."""
+        self.store.update_safe_run(run["id"], result=result, reason=why, ended=run["ended"] or now)
+        if entry["state"] == "active":
+            self.store.update_entry(entry["id"], state="paused", paused_at=now, pause_reason=why)
 
     def _buttons_now(self, entry):
         """The entry's card's current buttons for its finding (its latest output)."""

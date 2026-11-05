@@ -876,7 +876,7 @@ def test_hk_safe_lists_entries_then_offers(safe_srv):
     assert code == 0 and err == ""
     lines = out.splitlines()
     assert len(lines) == 3 and lines[1] == "offers:"
-    assert re.fullmatch(r"#%d paused vps host unit:app\.service: Restart app\.service · approved "
+    assert re.fullmatch(r"#%d paused · From now on, on vps: .*Restart app\.service, at most once a day\. · approved "
                         r"\d{4}-\d\d-\d\d \d\d:\d\d via hk · last worked 2h ago · 1 run · paused since "
                         r"\d{4}-\d\d-\d\d \d\d:\d\d: paused with hk" % eid, lines[0]), lines[0]
     assert re.fullmatch(r"#%d vps: From now on, on vps: .*Restart b\.service, at most once a day\. "
@@ -888,8 +888,8 @@ def test_hk_safe_says_why_an_entry_cant_run_and_when_it_never_ran(safe_srv):
     safe_srv.engine.tools.pop("unit-restart")
     code, out, _ = hk_safe(safe_srv, ["safe"])
     assert code == 0
-    assert out.startswith("#%d active vps host unit:app.service: Restart app.service · approved " % eid)
-    assert out.rstrip("\n").endswith(" via hk · never run · can't run: the tool unit-restart is not installed")
+    assert out.startswith("#%d active · From now on, on vps: " % eid)
+    assert out.rstrip("\n").endswith(" via hk · not run yet · can't run: the tool unit-restart is not installed")
 
 
 def test_hk_safe_json_is_the_api_answer(safe_srv):
@@ -897,7 +897,7 @@ def test_hk_safe_json_is_the_api_answer(safe_srv):
     code, out, _ = hk_safe(safe_srv, ["safe", "--json"])
     answer = json.loads(out)
     assert code == 0 and [e["id"] for e in answer["entries"]] == [eid] and answer["offers"] == []
-    assert answer["entries"][0] == safe_srv.engine.safe.entries(time.time())[0] | {"cant_run": None}
+    assert answer["entries"][0] == safe_srv.engine.safe.entries()[0] | {"cant_run": None}
     code, out, _ = hk_safe(safe_srv, ["safe", "PAUSE", "#%d" % eid, "--json"])
     assert code == 0 and json.loads(out)["entry"]["state"] == "paused"
     code, out, _ = hk_safe(safe_srv, ["safe", "rm", str(eid), "--json=yes"])
@@ -907,13 +907,13 @@ def test_hk_safe_json_is_the_api_answer(safe_srv):
 def test_hk_safe_verbs_take_either_order_and_synonyms(safe_srv):
     eid = _entry(safe_srv)
     code, out, err = hk_safe(safe_srv, ["safe", "pause", "entry", str(eid)])
-    assert code == 0 and err == "" and out.startswith("#%d paused vps " % eid)
+    assert code == 0 and err == "" and out.startswith("#%d paused · " % eid)
     assert "paused since" in out and safe_srv.store.entry(eid)["pause_reason"] == "paused with hk"
     code, out, _ = hk_safe(safe_srv, ["safe", str(eid), "UNPAUSE"])
-    assert code == 0 and out.startswith("#%d active vps " % eid)
+    assert code == 0 and out.startswith("#%d active · " % eid)
     assert safe_srv.store.entry(eid)["resumed_via"] == "hk"
     code, out, _ = hk_safe(safe_srv, ["safe", "#%d" % eid, "Resume"])
-    assert code == 0 and out.startswith("#%d active " % eid)
+    assert code == 0 and out.startswith("#%d active · " % eid)
     e = str(eid)    # the malformed lines name the live entry, so a line that slipped through would change it
     for argv in (["safe", "frobnicate", e], ["safe", e], ["safe", "pause"], ["safe", "pause", e, e],
                  ["safe", "pause", "resume", e], ["safe", "-"], ["safe", "pause", "x" + e],
@@ -955,9 +955,9 @@ def test_hk_safe_list_ls_accept_and_whitespace_arguments(safe_srv):
         code, out, err = hk_safe(safe_srv, argv)
         assert code == 0 and err == "" and ("#%d active" % eid in out or '"entries"' in out), argv
     code, out, _ = hk_safe(safe_srv, ["safe", "pause", "entry %d" % eid])
-    assert code == 0 and out.startswith("#%d paused " % eid)
+    assert code == 0 and out.startswith("#%d paused · " % eid)
     code, out, _ = hk_safe(safe_srv, ["safe", " resume #%d " % eid])
-    assert code == 0 and out.startswith("#%d active " % eid)
+    assert code == 0 and out.startswith("#%d active · " % eid)
     o = _second_offer(safe_srv)
     code, out, _ = hk_safe(safe_srv, ["safe", "accept", "offer", str(o["id"])])    # a synonym for approve
     assert code == 0 and " via hk " in out
@@ -976,14 +976,14 @@ def test_hk_safe_resume_offer_line_and_approving_it_resumes_the_entry(safe_srv):
     assert code == 0
     assert re.search(r"^#%d vps: .*\(resumes entry #%d; expires in (23h|1d)\)$" % (o["id"], eid), out, re.M), out
     code, out, err = hk_safe(safe_srv, ["safe", "approve", str(o["id"])])
-    assert code == 0 and out.startswith("#%d active " % eid), (out, err)
+    assert code == 0 and out.startswith("#%d active · " % eid), (out, err)
     assert safe_srv.store.entry(eid)["state"] == "active" and safe_srv.store.entry(eid)["resumed_via"] == "hk"
 
 
 def test_hk_safe_approve_takes_an_offer_id(safe_srv):
     o = _offer(safe_srv)
     code, out, err = hk_safe(safe_srv, ["safe", "offer", "#%d" % o["id"], "Approve"])
-    assert code == 0 and err == "" and out.startswith("#1 active vps host unit:app.service: Restart app.service")
+    assert code == 0 and err == "" and out.startswith("#1 active · From now on, on vps: ")
     assert " via hk " in out and safe_srv.store.entry(1)["approved_via"] == "hk"
     code, out, err = hk_safe(safe_srv, ["safe", "approve", str(o["id"])])    # the second time: used
     assert (code, out, err) == (2, "", "hk: this offer was already used or has expired\n")

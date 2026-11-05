@@ -54,7 +54,6 @@ ADDED_COLUMNS = {
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
     "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT")),
     "timeline": (("run_id", "INTEGER"),),
-    "safe_runs": (("judged", "REAL"),),
     "items": (("changed", "REAL"),),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
                   ("finding_tool", "TEXT"), ("finding_key", "TEXT"), ("finding_text", "TEXT"), ("card", "TEXT"),
