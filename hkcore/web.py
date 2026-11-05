@@ -48,7 +48,7 @@ from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
-from hkcore.toolspec import parse_duration
+from hkcore.toolspec import CONFIRM_REQUIRED, parse_duration
 
 BODY_MAX = 64 * 1024
 RUN_CODE_REFUSED = "this run changes something and needs the page's run code: reload the page"
@@ -499,6 +499,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._run_code(who, req)    # a page caller, like every POST that changes state
             self._json(201, self._tell(req, now))
             return True
+        if path == "/api/settle":
+            self._method(method, "POST")
+            req = self._object()
+            if who == "page":    # Claude's word on its own case: nothing on the page says this
+                raise _Reply(403, "only hk settle settles a note")
+            case, answer = self._case_of(req.get("case")), req.get("answer")
+            if case is None:
+                raise _Reply(400, "case: required")
+            if not isinstance(answer, str):
+                raise _Reply(400, "answer: required text")
+            self._agent_call(lambda: srv.engine.cases.settle_note(case, answer, now))
+            self._json(200, {"case": case})
+            return True
         return None
 
     def _safe_routes(self, method, path, who):
@@ -921,7 +934,7 @@ class _Handler(BaseHTTPRequestHandler):
         kind, value = items.get()
         if kind == "error":
             if isinstance(value, PermissionError):
-                raise _Reply(409, "confirm required")
+                raise _Reply(409, CONFIRM_REQUIRED)
             if isinstance(value, RuntimeError) and str(value) in (BUSY, FIXING):    # a fix runs for the finding
                 raise _Reply(409, str(value))
             if isinstance(value, LookupError):

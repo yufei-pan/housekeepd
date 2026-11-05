@@ -1773,3 +1773,43 @@ def test_a_request_target_urlsplit_refuses_is_a_400_and_logged_not_a_dropped_con
     err = capfd.readouterr().err
     assert "Traceback" not in err and "400" in err
     assert status_of(srv, "GET", "/api/health") == 200
+
+
+def test_settle_is_cli_only_and_only_a_live_non_security_note(agent_srv):
+    book, store = agent_srv.engine.cases, agent_srv.store
+    now = time.time()
+    note = book.open_note("is it fine?", now=now)
+    store.update_case(note, agent_state="running")
+    settle = lambda case, answer="all fine": call(agent_srv, "POST", "/api/settle", {"case": case, "answer": answer})
+
+    assert page_post(agent_srv, "/api/settle", {"case": note, "answer": "from the page"})[0] == 403
+    assert store.case(note)["closed"] is None
+
+    security = book.open_note("a door is open", security=True, now=now)
+    store.update_case(security, agent_state="running")
+    status, answer = settle(security)
+    assert status == 400 and "security" in answer["error"] and store.case(security)["closed"] is None
+
+    rule = store.add_case(host="hub", source="finding", kind="rule", title="t", ident="x", opened=now)
+    store.update_case(rule, agent_state="running")
+    status, answer = settle(rule)
+    assert status == 400 and "not a note" in answer["error"] and store.case(rule)["closed"] is None
+
+    for state in ("idle", "", "closing", "queued", "limited"):
+        idle = book.open_note("nobody is on it", now=now)
+        store.update_case(idle, agent_state=state, agent_last="stopped" if state == "closing" else "")
+        status, answer = settle(idle)
+        assert status == 400 and "isn't running" in answer["error"] and store.case(idle)["closed"] is None, state
+
+    assert settle(note, "   ")[0] == 400
+    assert settle(note, "x" * 4097)[0] == 400
+    assert call(agent_srv, "POST", "/api/settle", {"case": note})[0] == 400
+    assert call(agent_srv, "POST", "/api/settle", {"answer": "no case"})[0] == 400
+    assert settle(999999)[0] == 404
+    assert store.case(note)["closed"] is None
+
+    store.update_case(note, agent_state="waiting")
+    assert settle(str(note)) == (200, {"case": note})    # digits, as HK_CASE is; `waiting` is live too
+    assert store.case(note)["close_reason"] == "settled by Claude"
+    status, answer = settle(note)
+    assert status == 400 and "closed" in answer["error"]

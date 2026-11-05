@@ -5,6 +5,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
+    hk show [<id>] [--open] [--detail] [--json]    hk read <tool> [host] [key=value ...]    hk settle <answer>...
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
@@ -31,18 +32,22 @@ from hkcore import term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.safelist import SAFE_VERBS
+from hkcore.toolspec import CONFIRM_REQUIRED
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
+READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail] [--raw] [key=value | --key value ...]"
 HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
 CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] [--json]   |   "
                "hk case <id> dismiss|noise|should-push|expected")
 CASE_USAGE = "Usage: hk case <id> [--detail] [--json]   |   hk case <id> dismiss|noise|should-push|expected [--json]"
+SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]"
+SETTLE_USAGE = "Usage: hk settle [--json] <answer>...   (with HK_CASE set)"
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
 SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
@@ -59,6 +64,8 @@ Commands:
                 hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
               exit = the tool's exit (3: incomplete, a source did not answer), 124 timed out,
               255 host unreachable, 2 a refused argument.
+  read        run a tool that only reads, the same way; a tool that changes something is refused:
+                hk read <tool> [host] [--host H] [--detail] [--raw] [key=value | --key value ...]
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
   cases       one line per case: id, state, host, kind, age, title — the triage model's why (also: case).
@@ -70,6 +77,10 @@ Commands:
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
+  show        the cases or one case, as cases and case show them; it never taps a case:
+                hk show [<id>] [--open] [--detail] [--json]
+  settle      Claude's answer to the note it works on (HK_CASE); it closes the note, and the digest shows it:
+                hk settle [--json] <answer>...
   expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
                 hk expected HOST TOOL KEY [--undo] [--json]
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
@@ -94,11 +105,11 @@ class UsageError(Exception):
 
 
 class Fail(Exception):
-    """`hk: <message>` on stderr and this exit code."""
+    """`hk: <message>` on stderr and this exit code; `status`, when housekeepd's answer was the refusal."""
 
-    def __init__(self, code, message):
+    def __init__(self, code, message, status=None):
         super().__init__(message)
-        self.code, self.message = code, message
+        self.code, self.message, self.status = code, message, status
 
 
 # -- the daemon -------------------------------------------------------------------------------------
@@ -170,7 +181,7 @@ class Client:
             message = "housekeepd answered HTTP %d" % status
         if status in (401, 403):
             raise Fail(3, "housekeepd refused the token in %s (run as root)" % self.token_file)
-        raise Fail(2 if 400 <= status < 500 else 1, message)
+        raise Fail(2 if 400 <= status < 500 else 1, message, status)
 
     def get_json(self, path, method="GET", body=None):
         conn, resp = self.open(method, path, body)
@@ -510,8 +521,9 @@ def _kv(token):
     return (m.group(1), m.group(2)) if m else None
 
 
-def parse_run(argv):
-    """(tool, host, args, detail, raw) of `hk run`; `--key value`, `--key=value` and `key=value` are parameters."""
+def parse_run(argv, usage=RUN_USAGE, host_word=False):
+    """(tool, host, args, detail, raw) of `hk run`, or None for help; `--key value`, `--key=value` and `key=value` are
+    parameters. With `host_word`, as `hk read` has it, a second bare word is the host."""
     tool = host = None
     args, detail, raw = {}, False, False
     rest = list(argv)
@@ -530,14 +542,14 @@ def parse_run(argv):
             if low == "host":
                 if not eq:
                     if i >= len(rest):
-                        raise UsageError("--host needs a value", RUN_USAGE)
+                        raise UsageError("--host needs a value", usage)
                     value, i = rest[i], i + 1
                 host = value
             elif low in ("detail", "raw"):
                 try:
                     on = parse_bool(value) if eq else True
                 except ValueError as e:
-                    raise UsageError("--%s: %s" % (low, e), RUN_USAGE)
+                    raise UsageError("--%s: %s" % (low, e), usage)
                 if low == "detail":
                     detail = on
                 else:
@@ -552,7 +564,7 @@ def parse_run(argv):
                         value = "true"    # a flag: `--dry` is dry=true
                 args[name] = value
         elif not only_positional and a.startswith("-") and len(a) > 1:
-            raise UsageError("unknown option: %s" % a, RUN_USAGE)
+            raise UsageError("unknown option: %s" % a, usage)
         elif _kv(a):    # a tool name has no "=", so key=value may come before it
             key, value = _kv(a)
             if key.lower() == "host":
@@ -561,10 +573,12 @@ def parse_run(argv):
                 args[key] = value
         elif tool is None:
             tool = a
+        elif host_word and host is None:
+            host = a
         else:
-            raise UsageError("unexpected argument: %s (parameters are key=value)" % a, RUN_USAGE)
+            raise UsageError("unexpected argument: %s (parameters are key=value)" % a, usage)
     if tool is None:
-        raise UsageError("a tool name is needed (see: hk list)", RUN_USAGE)
+        raise UsageError("a tool name is needed (see: hk list)", usage)
     return tool, host, args, detail, raw
 
 
@@ -576,7 +590,27 @@ def cmd_run(client, argv):
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument.\n")
         return 0
     tool, host, args, detail, raw = parsed
-    payload = {"tool": tool, "args": args, "detail": detail, "confirm": True}
+    return _stream_tool(client, {"tool": tool, "args": args, "detail": detail, "confirm": True}, host, raw)
+
+
+def cmd_read(client, argv):
+    parsed = parse_run(argv, READ_USAGE, host_word=True)
+    if parsed is None:
+        say(READ_USAGE + "\n\nRuns a tool that only reads, as hk run does, and never needs a tap: it is the same request\n"
+            "with no confirmation, so a tool that changes something is refused. The word after the tool is the host.\n"
+            "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
+        return 0
+    tool, host, args, detail, raw = parsed
+    try:
+        return _stream_tool(client, {"tool": tool, "args": args, "detail": detail}, host, raw)
+    except Fail as e:
+        if e.status == 409 and e.message == CONFIRM_REQUIRED:
+            raise Fail(2, "%s changes things: use hk run" % tool) from None
+        raise
+
+
+def _stream_tool(client, payload, host, raw):
+    """POST /api/run, its output as it comes; the exit code."""
     if host:
         payload["host"] = host
     tty = sys.stdout.isatty()
@@ -768,6 +802,43 @@ def cmd_cases(client, argv):
         return 0
     if len(positional) > 1:
         return _tap_case(client, positional, "--json" in found)
+    return _show_cases(client, found, positional)
+
+
+def cmd_show(client, argv):
+    """hk show: what hk cases and hk case print, and nothing else: the two-word form that taps a case isn't here, so a
+    rule can let it through with no tap."""
+    found, positional = split_options(argv, SHOW_USAGE, flags=("--json", "--open", "--detail"))
+    if found.get("--help"):
+        say(CASES_HELP % SHOW_USAGE + "\n")
+        return 0
+    if len(positional) > 1:
+        raise UsageError("one case id at most: hk show only reads (hk case %s taps it)" % " ".join(positional),
+                         SHOW_USAGE)
+    return _show_cases(client, found, positional)
+
+
+def cmd_settle(client, argv):
+    found, words = split_options(argv, SETTLE_USAGE, flags=("--json",))
+    if found.get("--help"):
+        say(SETTLE_USAGE + "\n\nClaude's answer to the note it is working on, the case in HK_CASE. It closes the note, the "
+            "digest's Inbox\nshows the answer's first line, and nothing pushes. Words are joined by spaces; put -- before "
+            "words that\nstart with a dash. At most 4 KB. Refused unless the case is an open note, not a security matter, "
+            "with\nClaude running on it. Exit: 0 settled, 2 refused with the reason, 3 housekeepd not answering.\n")
+        return 0
+    case = os.environ.get("HK_CASE", "").strip()
+    if not case.isascii() or not case.isdigit():
+        raise UsageError("HK_CASE must name the case: hk settle answers only the case Claude was started on", SETTLE_USAGE)
+    answer = " ".join(words)
+    if not answer.strip():
+        raise UsageError("the answer is needed", SETTLE_USAGE)
+    reply = client.post_json("/api/settle", {"case": int(case), "answer": answer})
+    say(json.dumps(reply) + "\n" if "--json" in found else "case %s: settled\n" % reply.get("case"))
+    return 0
+
+
+def _show_cases(client, found, positional):
+    """The list, or the one case in `positional`."""
     if positional:
         return _show_case(client, _case_id(positional[0]), "--json" in found, "--detail" in found)
     data = client.get_json("/api/cases" + ("?open=1" if "--open" in found else ""))
@@ -1112,7 +1183,35 @@ def take_globals(argv):
 COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": "list", "run": "run",
             "history": "history", "hist": "history", "cases": "cases", "case": "cases", "tell": "tell",
             "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
-            "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe"}
+            "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
+            "show": "show", "read": "read", "settle": "settle"}
+AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
+                 "prompt": "an agent answers no prompt, its own or another's: that is the user's",
+                 "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
+
+
+def agent_refusal(argv, env):
+    """Why Claude Code's own `hk` won't run this command line (`HK_AGENT` set), or None. Its permission rules match the
+    words as written, in the one way `hk` documents, so what they'd miss is refused here: the verbs that are the user's,
+    a verb not in lower case, and an option before the verb. This narrows an agent; it doesn't wall it in."""
+    if "HK_AGENT" not in env or not argv:
+        return None
+    first = argv[0]
+    if first.partition("=")[0] in ("--socket", "--token-file"):
+        return "options go after the verb (HK_SOCKET and HK_TOKEN_FILE are already set)"
+    verb = first.lower()
+    if verb in AGENT_REFUSED:
+        return AGENT_REFUSED[verb]
+    if first != verb and (verb in COMMANDS or verb == "tool"):
+        return "write the verb in lower case: hk %s" % verb
+    if verb == "tool" and len(argv) > 1:
+        if argv[1].startswith("-") and argv[1] not in ("-h", "--help"):
+            return "options go after the verb: hk tool <verb> ..."
+        if {w.lower() for w in argv[1:3]} & {"approve", "reject"}:    # the verb and the id, in either order
+            return "an agent approves no tool, its own or another's: that is the user's"
+        if argv[1] != argv[1].lower():
+            return "write the verb in lower case: hk tool %s" % argv[1].lower()
+    return None
 
 
 def main(argv, prog="hk"):
@@ -1122,6 +1221,9 @@ def main(argv, prog="hk"):
     except (AttributeError, ValueError):
         pass
     try:
+        why = agent_refusal(argv, os.environ) if prog != "hwstat" else None    # hwstat has no verbs
+        if why:
+            raise Fail(2, why)
         argv, sock, token = take_globals(list(argv))
         client = Client(sock, token)
         if prog == "hwstat":    # hwstat's own options, whatever the first word is
@@ -1137,7 +1239,7 @@ def main(argv, prog="hk"):
             return cmd_dashboard(client, parse_dashboard(argv, prog, "hk"), "hk")
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
-                "safe": cmd_safe}[command](client, argv[1:])
+                "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

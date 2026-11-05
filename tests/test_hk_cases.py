@@ -1576,3 +1576,78 @@ def test_ask_code_ends_after_a_day(store, notifier):
     book.verdict(cid, Verdict(["why"]), None, NOW + 40)
     code = ask_code(ask_actions(notifier)[0])
     assert store.use_fix_code(code, NOW + 40 + ASK_CODE_TTL_S, kind="ask") is None
+
+
+def live_note(store, book, text="is it fine?", state="running", **kw):
+    cid = book.open_note(text, now=NOW, **kw)
+    store.update_case(cid, agent_state=state)
+    return cid
+
+
+def test_settled_note_shows_one_inbox_line_and_no_push(store, book, notifier):
+    cid = live_note(store, book)
+    book.settle_note(cid, "  checked: all fine\n\nsecond\nthird\nfourth\n", NOW + 10)
+    case = store.case(cid)
+    assert (case["closed"], case["close_reason"]) == (NOW + 10, "settled by Claude")
+    assert (case["decided"], case["decided_at"]) == ("digest", NOW + 10)
+    assert json.loads(case["verdict"]) == {"why": ["checked: all fine", "second", "third"], "settled": True}
+    lines = [(ln["kind"], ln["text"]) for ln in store.lines(cid) if ln["kind"] in ("verdict", "closed")]
+    assert lines == [("verdict", "checked: all fine\n\nsecond\nthird\nfourth"), ("closed", "settled by Claude")]
+    assert book.digest_parts(NOW, NOW + 20)["inbox_lines"] == ["is it fine?: checked: all fine"]
+    assert book.digest_parts(NOW + 20, NOW + 30)["inbox_lines"] == []    # once
+    book.tick(NOW + 4 * 86400)
+    assert notifier.calls == []
+
+
+def test_settling_keeps_a_decision_already_made(store, book, notifier):
+    cid = live_note(store, book)
+    book.verdict(cid, Verdict(["can't tell"], settled=False, push=True), None, NOW + 1)
+    pushed = store.case(cid)
+    book.settle_note(cid, "it was fine", NOW + 10)
+    assert store.case(cid)["decided"] == pushed["decided"] and store.case(cid)["decided_at"] == pushed["decided_at"]
+    assert json.loads(store.case(cid)["verdict"])["why"] == ["it was fine"]
+
+
+def test_settling_redacts_the_answer(store, book):
+    cid = live_note(store, book)
+    book.settle_note(cid, "the key is gk-test-key-1 here", NOW + 10)
+    case = store.case(cid)
+    assert "gk-test-key-1" not in case["verdict"] and not [ln for ln in store.lines(cid) if "gk-test-key-1" in ln["text"]]
+
+
+@pytest.mark.parametrize("field, value, word", [("agent_state", "idle", "isn't running"), ("agent_state", "", "isn't running"),
+                                                ("agent_state", "closing", "isn't running"),
+                                                ("security", 1, "security"), ("closed", NOW, "closed")])
+def test_settle_refuses_with_the_reason(store, book, field, value, word):
+    cid = live_note(store, book)
+    store.update_case(cid, **{field: value})
+    before = store.lines(cid)
+    with pytest.raises(ValueError, match=word):
+        book.settle_note(cid, "fine", NOW + 10)
+    assert store.lines(cid) == before and store.case(cid)["verdict"] is None
+
+
+def test_settle_refuses_what_is_no_note_and_what_has_no_answer(store, book):
+    rule, _ = open_fail(store, book)
+    store.update_case(rule, agent_state="running")
+    with pytest.raises(ValueError, match="not a note"):
+        book.settle_note(rule, "fine", NOW)
+    with pytest.raises(LookupError):
+        book.settle_note(424242, "fine", NOW)
+    cid = live_note(store, book)
+    with pytest.raises(ValueError, match="answer"):
+        book.settle_note(cid, " \n ", NOW)
+    with pytest.raises(TooLong):
+        book.settle_note(cid, "é" * 2049, NOW)
+    book.settle_note(cid, "é" * 2048, NOW)    # at most NOTE_MAX bytes
+    assert store.case(cid)["closed"] == NOW
+
+
+def test_a_triage_verdict_that_lands_after_a_settle_keeps_claudes_answer(store, book, notifier):
+    cid = live_note(store, book)
+    store.update_case(cid, triage="running")
+    book.settle_note(cid, "it was fine", NOW + 10)
+    book.verdict(cid, Verdict(["the model's late why"], settled=False), None, NOW + 20)
+    assert json.loads(store.case(cid)["verdict"]) == {"why": ["it was fine"], "settled": True}
+    assert book.digest_parts(NOW, NOW + 30)["inbox_lines"] == ["is it fine?: it was fine"]
+    assert notifier.calls == []

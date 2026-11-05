@@ -19,6 +19,7 @@ PARAM_TYPES = ("date", "int", "number", "text", "bool", "choice", "host")
 DEFAULT_EVERY = 60.0
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_ORDER = 1000
+CONFIRM_REQUIRED = "confirm required"    # a `changes` tool run without `confirm`; `hk read` knows these words
 
 _UNITS = {}
 for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),

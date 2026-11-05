@@ -438,7 +438,7 @@ class Engine:
                                                                         ", ".join(h.name for h in hosts)))
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if tool.changes and not confirm:
-            raise PermissionError("confirm required")
+            raise PermissionError(toolspec.CONFIRM_REQUIRED)
         run_id, r = self._run(tool, host, args, detail, on_output, False)
         self.apply(tool, host, run_id, r, self.clock(), scheduled=False)
         if tool.changes:

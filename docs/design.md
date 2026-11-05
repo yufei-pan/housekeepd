@@ -411,6 +411,13 @@ in every triage.
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
 now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
 
+**Settling a note.** `POST /api/settle` `{case, answer}` (`hk settle`, CLI token only: a page caller gets 403) is
+`CaseBook.settle_note`: an open note, not security, with `agent_state` `running` or `waiting`; anything else is a 400
+with the reason, so a Stop (`closing`, at once) ends what the turn may settle. The answer, at most 4 KB and redacted,
+becomes the verdict `{"why": its first 3 lines, "settled": true}` and a `verdict` line; `decided` becomes `digest` when
+it was None, and the case closes as `settled by Claude`. So `digest_parts`' Inbox shows it through the code it has, and
+nothing pushes. A triage verdict landing after that adds its line and leaves the answer.
+
 ## Triage
 
 `triage.Triage` runs one triage at a time on its own thread, rule fails and security first. Each triage is a short
@@ -551,6 +558,19 @@ Its exit codes are part of its interface: 0 ok, 1 something needs you or an erro
 3 housekeepd not answering, and for `hk run` the tool's own exit. Started as `hwstat`, it is `hk dashboard` with
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
 drawing, so planted escape sequences never reach the terminal.
+
+Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers
+the agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk case`'s
+two-word form taps, which is what made its prefix unsafe. `hk read` is `hk run`'s POST without `confirm`, with a second
+bare word as the host; `run_now` refuses a `changes` tool with a 409 whose message is `toolspec.CONFIRM_REQUIRED`, and
+`hk read` rewords exactly that ("<tool> changes things: use hk run"). `hk settle` needs `HK_CASE`; the server decides
+the rest.
+
+Under `HK_AGENT`, `agent_refusal` runs before anything else and exits 2 with the reason. It refuses what is the user's
+(`ask`, `prompt`, `prompts`, `tool approve`, `tool reject`) and what Claude Code's rules, which match the words as
+written, would miss: a verb not in lower case and an option before the verb (`--socket` or `--token-file` first, or
+any option between `tool` and its verb). `hk run` and the other verbs that take a tap are not refused: the tap is Claude
+Code's rule, not `hk`'s. `env -u HK_AGENT` gets past this; docs/limitations.md says so.
 
 ## The store
 

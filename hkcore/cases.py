@@ -823,7 +823,9 @@ class CaseBook:
                 return
             self._judge_auto_fixes(now)
             v = _as_dict(verdict)
-            self.store.update_case(case_id, triage="done", verdict=json.dumps(v) if v else case["verdict"])
+            # Claude's answer on a note it settled stays: a late verdict only adds its line
+            keep = not v or (_verdict_of(case) or {}).get("settled") is True
+            self.store.update_case(case_id, triage="done", verdict=case["verdict"] if keep else json.dumps(v))
             if v:
                 self.store.add_line(case_id, now, "verdict", "\n".join(v.get("why") or []))
             else:
@@ -940,6 +942,36 @@ class CaseBook:
         self.store.update_case(case["id"], closed=now, close_reason=reason)
         self.store.add_line(case["id"], now, "closed", reason)
         self.store.expire_fix_codes(case["id"], now)
+
+    def settle_note(self, case_id, answer, now):
+        """Claude's answer closes the note it is working on (`hk settle`): the answer becomes the verdict, so the
+        digest's Inbox shows it through the code it has, and nothing pushes. LookupError for no such case. ValueError,
+        with the reason, unless it is an open note that isn't a security matter and Claude is live on it; TooLong over
+        NOTE_MAX bytes."""
+        body = clean_text(str(answer)).strip()    # a lone surrogate can't be stored
+        if not body:
+            raise ValueError("settling needs an answer")
+        size = len(body.encode())
+        if size > NOTE_MAX:
+            raise TooLong("an answer is at most %d KB (this one is %d bytes)" % (NOTE_MAX // 1024, size))
+        body = scrub.redact(body, self.config.secrets())
+        with self._locked():
+            case = self.store.case(case_id)
+            if case is None:
+                raise LookupError("no case %d" % case_id)
+            if case["kind"] != "note":
+                raise ValueError("case %d is not a note: only a note can be settled" % case_id)
+            if case["closed"] is not None:
+                raise ValueError("case %d is already closed" % case_id)
+            if case["security"]:
+                raise ValueError("case %d is a security note: it stays open for the user" % case_id)
+            if case["agent_state"] not in ("running", "waiting"):
+                raise ValueError("Claude isn't running on case %d" % case_id)
+            why = [line.strip() for line in body.splitlines() if line.strip()][:3]
+            decided = {"decided": "digest", "decided_at": now} if case["decided"] is None else {}
+            self.store.update_case(case_id, verdict=json.dumps({"why": why, "settled": True}), **decided)
+            self.store.add_line(case_id, now, "verdict", body)
+            self._close(self.store.case(case_id), "settled by Claude", now)
 
     def _case_of_finding(self, finding_id):
         f = self.store.finding(finding_id)

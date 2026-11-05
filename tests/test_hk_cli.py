@@ -59,14 +59,15 @@ def base_env(extra=None):
 
 
 def run_hk(argv, srv=None, *, prog="hk", env=None, sock=None, token_file=None, stdin=subprocess.DEVNULL, timeout=30,
-           input=None):
-    """(exit code, stdout, stderr) of bin/hk (symlinked as `prog`) with --socket/--token-file prepended."""
+           input=None, head=True):
+    """(exit code, stdout, stderr) of bin/hk (symlinked as `prog`), with --socket/--token-file put first unless
+    `head` is False."""
     base = Path(tempfile.mkdtemp(prefix="hkp-", dir="/tmp"))
     try:
         exe = base / prog
         exe.symlink_to(HK / "bin" / "hk")
-        head = ["--socket", sock or srv.sock, "--token-file", token_file or srv.token_file]
-        r = subprocess.run([sys.executable, str(exe), *head, *argv], capture_output=True, text=True, env=base_env(env),
+        first = ["--socket", sock or srv.sock, "--token-file", token_file or srv.token_file] if head else []
+        r = subprocess.run([sys.executable, str(exe), *first, *argv], capture_output=True, text=True, env=base_env(env),
                            timeout=timeout, **({"input": input} if input is not None else {"stdin": stdin}))
         return r.returncode, r.stdout, r.stderr
     finally:
@@ -1019,3 +1020,137 @@ def test_case_state_reads_claude_looked():
     assert cli._case_state({"closed": None, "needs_claude": True, "claude_label": "for Claude Code"}) == "needs-claude"
     assert cli._case_state({"closed": 1.0, "needs_claude": True, "claude_label": "Claude looked"}) == "closed"
     assert cli._case_state({"closed": None}) == "open"
+
+
+# -- show, read, settle, and what an agent's hk refuses -----------------------------------------------
+
+def test_show_lists_and_shows_one_and_never_taps(srv, book):
+    cid = _rule_case(book)
+    code, out, _ = run_hk(["show"], srv)
+    assert code == 0 and out.startswith("%d open hub rule " % cid)
+    assert run_hk(["show", "--open", "--json"], srv)[1] == run_hk(["cases", "--open", "--json"], srv)[1]
+    code, out, _ = run_hk(["show", "#%d" % cid, "--detail"], srv)
+    assert code == 0 and out == run_hk(["case", str(cid), "--detail"], srv)[1] and out.startswith("case %d " % cid)
+    assert json.loads(run_hk(["show", str(cid), "--json"], srv)[1])["id"] == cid
+    for argv in (["show", str(cid), "dismiss"], ["show", "dismiss", str(cid)], ["show", "7", "expected"],
+                 ["show", "--", str(cid), "dismiss"]):
+        code, _, err = run_hk(argv, srv)
+        assert code == 2 and "Usage: hk show" in err, argv
+    assert book.case(cid)["closed"] is None and not [ln for ln in book.lines(cid) if ln["kind"] == "closed"]
+    code, _, err = run_hk(["show", "abc"], srv)
+    assert code == 2 and "a case id is a number" in err
+    code, out, _ = run_hk(["show", "-h"], srv)
+    assert code == 0 and out.startswith("Usage: hk show")
+
+
+def test_read_runs_a_reading_tool_with_a_host_word(srv):
+    srv.engine.runs["disk"] = FakeRun(lines=["fine\n"])
+    code, out, _ = run_hk(["read", "disk", "hub", "path=/x", "--detail"], srv)
+    assert code == 0 and out == "fine\n"
+    assert srv.engine.calls[-1] == ("run_now", "disk", "hub", {"path": "/x"}, True, False)    # no confirm
+    assert run_hk(["read", "disk", "--host", "router"], srv)[0] == 0
+    assert srv.engine.calls[-1] == ("run_now", "disk", "router", {}, False, False)
+    assert run_hk(["read", "disk"], srv)[0] == 0
+    assert srv.engine.calls[-1] == ("run_now", "disk", None, {}, False, False)
+    code, _, err = run_hk(["read", "disk", "hub", "extra"], srv)
+    assert code == 2 and "unexpected argument: extra" in err and "Usage: hk read" in err
+    code, _, err = run_hk(["read"], srv)
+    assert code == 2 and "Usage: hk read" in err
+    code, out, _ = run_hk(["read", "-h"], srv)
+    assert code == 0 and out.startswith("Usage: hk read")
+
+
+def test_read_never_sends_confirm_however_it_is_asked(srv):
+    srv.engine.runs["x"] = FakeRun(lines=["no\n"], changes=True)
+    for argv in (["read", "x", "--confirm"], ["read", "x", "confirm=true"], ["read", "x", "--confirm=yes"]):
+        code, _, err = run_hk(argv, srv)
+        assert code == 2 and "x changes things: use hk run" in err, argv
+        assert srv.engine.calls[-1][5] is False
+
+
+def test_read_of_a_changes_tool_is_reworded(srv):
+    srv.engine.runs["x"] = FakeRun(lines=["never\n"], changes=True)
+    code, out, err = run_hk(["read", "x", "hub"], srv)
+    assert (code, out) == (2, "") and err == "hk: x changes things: use hk run\n"
+    assert srv.engine.calls[-1] == ("run_now", "x", "hub", {}, False, False)
+    code, _, err = run_hk(["read", "nosuch"], srv)    # any other refusal keeps the server's words
+    assert code == 2 and "unknown tool 'nosuch'" in err
+
+
+def test_run_takes_no_host_word(srv):
+    srv.engine.runs["disk"] = FakeRun(lines=["fine\n"])
+    code, _, err = run_hk(["run", "disk", "hub"], srv)
+    assert code == 2 and "unexpected argument: hub (parameters are key=value)" in err and "Usage: hk run" in err
+    assert srv.engine.calls == []
+    assert cli.parse_run(["disk", "hub"], cli.READ_USAGE, host_word=True) == ("disk", "hub", {}, False, False)
+
+
+def test_settle_needs_hk_case(srv, book):
+    cid = srv.engine.cases.open_note("is it fine?", now=time.time())
+    book.update_case(cid, agent_state="running")
+    code, _, err = run_hk(["settle", "all", "fine"], srv)
+    assert code == 2 and "HK_CASE" in err and book.case(cid)["closed"] is None
+    code, _, err = run_hk(["settle", "fine"], srv, env={"HK_CASE": "not-a-number"})
+    assert code == 2 and "HK_CASE" in err and book.case(cid)["closed"] is None
+    code, _, err = run_hk(["settle"], srv, env={"HK_CASE": str(cid)})
+    assert code == 2 and "Usage: hk settle" in err and book.case(cid)["closed"] is None
+    code, out, _ = run_hk(["settle", "all", "fine"], srv, env={"HK_CASE": str(cid)})
+    assert (code, out) == (0, "case %d: settled\n" % cid)
+    assert book.case(cid)["close_reason"] == "settled by Claude"
+    assert json.loads(book.case(cid)["verdict"]) == {"why": ["all fine"], "settled": True}
+    code, _, err = run_hk(["settle", "again"], srv, env={"HK_CASE": str(cid)})    # the server's reason, exit 2
+    assert code == 2 and "closed" in err
+
+
+def _as_agent(srv, extra=None):
+    return {"HK_AGENT": "1", "HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **(extra or {})}
+
+
+@pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["tool", "approve", "1"],
+                                  ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
+                                  ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
+                                  ["tool", "DISABLE", "y"], ["RUN", "x"], ["Case", "1", "dismiss"], ["ASK", "x"],
+                                  ["--socket=/x", "run", "y"], ["--socket", "/x", "run", "y"],
+                                  ["--token-file=/x", "status"]])
+def test_refused_under_hk_agent(srv, argv):
+    srv.engine.runs["x"] = FakeRun(lines=["never\n"])
+    code, out, err = run_hk(argv, head=False, env=_as_agent(srv))
+    assert (code, out) == (2, "") and err.startswith("hk: ") and len(err.splitlines()) == 1
+    assert srv.engine.calls == []
+
+
+@pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["tool", "approve", "1"],
+                                  ["tool", "reject", "1"], ["RUN", "x"], ["--socket=/x", "run", "y"]])
+def test_the_same_verbs_pass_without_hk_agent(argv):
+    assert cli.agent_refusal(argv, {}) is None
+    assert cli.agent_refusal(argv, {"HK_AGENT": "1"})
+
+
+def test_what_an_agent_needs_is_not_refused():
+    env = {"HK_AGENT": "1"}
+    for argv in ([], ["status"], ["show", "7"], ["read", "x", "hub"], ["settle", "ASK", "the", "user"], ["run", "x"],
+                 ["case", "1", "dismiss"], ["tool", "propose", "./folder"], ["tool", "disable", "x"],
+                 ["tell", "ask", "--socket=/x"], ["run", "x", "--socket=/y"], ["Gpu1"], ["--no-gpu"], ["-h"]):
+        assert cli.agent_refusal(argv, env) is None, argv
+
+
+def test_refusals_say_why_and_what_to_do():
+    env = {"HK_AGENT": "1"}
+    assert "as the user" in cli.agent_refusal(["ask", "x"], env)
+    assert "answers no prompt" in cli.agent_refusal(["prompt", "1", "allow"], env)
+    assert "approves no tool" in cli.agent_refusal(["tool", "reject", "1"], env)
+    assert "hk run" in cli.agent_refusal(["RUN", "x"], env)
+    assert "after the verb" in cli.agent_refusal(["--socket=/x", "run", "y"], env)
+
+
+def test_hwstat_is_not_refused_under_hk_agent(srv):    # its own options: there is no verb to spell
+    code, out, _ = run_hk(["--socket=%s" % srv.sock, "--token-file=%s" % srv.token_file], prog="hwstat", head=False,
+                          env={"HK_AGENT": "1"})
+    assert code == 0 and out
+
+
+def test_run_under_hk_agent_is_not_refused(srv):    # the tap is Claude Code's rule, not hk's
+    srv.engine.runs["unit-restart"] = FakeRun(lines=["restarted\n"], changes=True)
+    code, out, _ = run_hk(["run", "unit-restart", "--host", "hub", "unit=smbd"], head=False, env=_as_agent(srv))
+    assert (code, out) == (0, "restarted\n")
+    assert srv.engine.calls[-1] == ("run_now", "unit-restart", "hub", {"unit": "smbd"}, False, True)

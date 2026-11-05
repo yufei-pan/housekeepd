@@ -272,6 +272,8 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
     hk history <metric>      a metric's history as a sparkline
     hk cases [--open]        one line per case, with the model's why
     hk case <id>             one case; hk case <id> dismiss|noise|should-push|expected taps it
+    hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
+    hk read <tool> [host] [k=v ...]   hk run for a tool that only reads; one that changes something is refused
     hk expected HOST TOOL KEY [--undo]   Expected (or its Undo) by item
     hk tell ...              a note for the model (see Triage)
     hk notes [HOST] [--set TEXT | --append TEXT]   the hosts' notes for the model
@@ -282,6 +284,11 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
 
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. `hk` talks to
 the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
+
+Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tool approve` and
+`tool reject`, a verb not in lower case and an option before the verb: exit 2, with the reason. On a note it works on,
+`hk settle <answer>` (with `HK_CASE`) closes the note with its answer: one Inbox line in the digest and no push.
+It is refused for a security note, for anything but a note, and when Claude isn't running on the case.
 
 ## Events from other programs
 
