@@ -237,7 +237,8 @@ take effect within the hour with nothing typed; going `limited` again says nothi
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
-message telling Claude to check what finished before repeating a step, and with any words that were waiting. Open
+message telling Claude to check what finished before repeating a step, and with any words that were waiting or that
+it may not have taken in before the stop (so a reply can reach it twice, never not at all). Open
 prompts are void, and Claude asks again. If a restart cuts the same turn off a second time, the case goes idle with a
 line and a push, and waits for you; a turn that finishes, or anything you type, starts the count again. A queued case
 starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
@@ -248,13 +249,14 @@ and answers 202 with the case; words are at most 16 KB. `POST /api/ask/<case>/st
 `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
-`/api/status` and `GET /api/cases/<id>` show the open prompts, with the command that would really run only to a page
-caller; `hk` gets the redacted form. A prompt on a closed case still counts under Needs you, once per case. Dismiss also
+`GET /api/cases/<id>` shows the open prompts whole, with the command that would really run only to a page caller; `hk`
+gets the redacted form. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters (`cut`). A prompt on a closed case still counts under Needs you, once per case. Dismiss also
 stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
 stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines.
 
 A prompt unanswered for 20 s pushes. Allow and Deny are on the push only when it is a Bash command the push shows exactly
-as it would run: nothing hidden by the scrubber or the colour spans, no control or bidi character, not too long.
+as it would run: nothing hidden by the scrubber or the colour spans, plain ASCII with no control or bidi character, at
+most 240 characters with no run of spaces, and no options beyond the command.
 Anything else is a link, "Claude is waiting", and the page shows what would run. Answering takes back a push still
 queued. Every case's push gains an Ask Claude button when the agent is on and there is room, and so does a fix's result
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes

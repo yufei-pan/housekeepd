@@ -1080,7 +1080,7 @@ class Engine:
         self.cases.dismiss(case_id, now)
         self.agent.stop_turn(case_id, "dismissed", now)
 
-    def status(self, now, raw_prompts=False):
+    def status(self, now):
         rows = [r for r in self.store.open_findings()
                 if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
         latest = {(r["tool"], r["host"]): r for r in self.store.all_latest()}
@@ -1097,7 +1097,7 @@ class Engine:
         linked = {r["case_id"] for r in rows if r["case_id"] is not None}
         counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in ("warn", "fail")}
         open_cases = [{**c, "needs_you": needs_you(c, linked, counted)} for c in self.cases.briefs(open_only=True)]
-        agent = self.agent.status_part(raw_prompts)
+        agent = self.agent.status_part()
         # a prompt on a closed case (a fix can close it while Claude's next prompt waits) is in no open case's count
         closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
         need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)

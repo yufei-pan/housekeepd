@@ -17,7 +17,7 @@ from hkcore.agent import AgentOff, AgentRunner, prompt_push
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import CaseBook
 from hkcore.config import AgentConfig, Config, load_hosts
-from hkcore.notify import BODY_MAX, Notifier
+from hkcore.notify import Notifier
 from hkcore.store import Store
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 
@@ -1026,11 +1026,28 @@ def test_view_of_a_prompt_and_the_raw_goes_only_where_asked(runner, fake, clock)
     p = asked(runner, cid)
     want = {"id": p["id"], "case": cid, "host": row(runner, cid)["host"], "kind": "tool", "tool": "Bash",
             "say": "Claude wants to run", "shown": "deploy --token=[redacted] now", "differs": True,
-            "description": "ship", "subagent": "", "questions": [], "plan": "", "opened": p["opened"]}
+            "description": "ship", "subagent": "", "questions": [], "cut": False, "opened": p["opened"]}
     assert runner.view(row(runner, cid))["prompts"] == [want]
     assert runner.status_part()["prompts"] == [want]
     assert runner.view(row(runner, cid), with_code=True)["prompts"] == [{**want, "raw": TOKEN_COMMAND}]
-    assert runner.status_part(raw_prompts=True)["prompts"] == [{**want, "raw": TOKEN_COMMAND}]
+
+
+def test_the_status_cuts_a_long_prompt_and_says_so_and_the_detail_carries_the_whole(runner, fake, clock):
+    plan = "# plan\n" + "step\n" * 4000
+    play(fake, [{"plan": plan}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    short = runner.status_part()["prompts"][0]
+    assert short["shown"] == p["shown"][:400] and short["cut"] is True and "raw" not in short and "plan" not in short
+    whole = runner.view(row(runner, cid), with_code=True)["prompts"][0]
+    assert whole["shown"] == p["shown"] == plan and whole["cut"] is False and whole["raw"] == plan
+    assert runner.view(row(runner, cid))["prompts"][0]["shown"] == plan
+    assert "raw" not in runner.view(row(runner, cid))["prompts"][0]
+    assert len(json.dumps(runner.status_part())) < 2000    # what every poll fetches stays small
+    runner.store.update_prompt(p["id"], shown="x" * 400)
+    assert runner.status_part()["prompts"][0]["cut"] is False
+    runner.store.update_prompt(p["id"], shown="x" * 401)
+    assert runner.status_part()["prompts"][0]["cut"] is True
 
 
 def test_another_tools_input_shows_as_json_and_says_its_name(runner, fake, clock):
@@ -1282,7 +1299,7 @@ def test_plan_shows_its_text_and_allow_goes_on(runner, fake, clock):
     p = asked(runner, cid)
     assert p["kind"] == "plan" and p["shown"] == PLAN and p["description"] == "" and runner.raw_of(p["id"]) == PLAN
     view = runner.view(row(runner, cid))["prompts"][0]
-    assert view["say"] == "Claude proposes a plan" and view["plan"] == PLAN
+    assert view["say"] == "Claude proposes a plan" and view["shown"] == PLAN and "plan" not in view
     runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
     settle(runner, clock, cid)
     assert responses(fake)[0]["response"]["updatedInput"]["plan"] == PLAN
@@ -1486,8 +1503,20 @@ def test_a_subagents_block_says_what_was_stopped(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     blocks = [t for t in texts(runner, cid, "agent") if "blocked" in t]
-    assert len(blocks) == 1 and blocks[0].startswith("blocked by a rule: Permission to use Bash with command ls /x")
+    assert len(blocks) == 1 and blocks[0].startswith("blocked by a rule: Bash: Permission to use Bash with command ls /x")
     assert TOKEN not in blocks[0]
+
+
+def test_a_subagents_classifier_block_keeps_the_tools_name(runner, fake, clock):
+    event = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "inner",
+             "agent_id": "x", "decision_reason_type": "classifier",
+             "message": "Permission for this action was denied by the Claude Code auto mode classifier. " + "x" * 300}
+    play(fake, [{"event": event}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    blocks = [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert len(blocks) == 1 and blocks[0].startswith("blocked by the classifier: Bash: Permission for this action")
+    assert len(blocks[0]) <= len("blocked by the classifier: Bash: ") + 200
 
 
 def test_a_hooks_deny_has_its_own_words(runner, fake, clock):
@@ -3067,20 +3096,34 @@ def test_queued_keeps_its_own_text_after_restart(tmp_path, fake, clock, daemon):
     assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "default"
 
 
-def test_held_words_go_with_the_restart_message(tmp_path, fake, clock, daemon, gate):
+def test_held_words_of_a_finished_turn_start_as_themselves_after_a_restart(tmp_path, fake, clock, daemon, gate):
+    """The turn had ended well, so nothing is continued: the words that waited for its exit are a message of their own."""
     play(fake, closing_run(gate), GOOD)
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
     in_closing(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
     runner.ask(cid, "the held words", clock.t)
     assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
     runner = daemon.boot()
+    assert state(runner, cid) == "queued" and row(runner, cid)["agent_continued"] == 0
+    runner.tick(clock.t)
     wait_until(lambda: said(fake, 1))
-    assert said(fake, 1) == [agentrules.restart_message("the held words")]
-    assert said(fake, 1)[0].endswith("the held words")
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
-    assert row(runner, cid)["agent_held"] is None
+    assert said(fake, 1) == ["the held words"]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     settle(runner, clock, cid)
+
+
+def test_a_finished_turn_in_closing_is_not_told_it_was_cut_off(tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_last"] == "ok" and case["agent_continued"] == 0
+    runner.tick(clock.t)
+    assert len(fake.spawns()) == 1 and "restarted: housekeepd restarted" not in texts(runner, cid, "agent")
 
 
 def test_limited_survives_a_restart(tmp_path, fake, clock, daemon):
@@ -3360,12 +3403,20 @@ CANT_READ = [
     "echo {{ok:rm -rf /tmp/x}}",    # the notifier shows the span's text alone
     "tool --token=" + "abcd" + "1234efgh",    # the scrubber hides the value
     "echo known-event-token-1",    # one of the config's own secrets
-    "ls‮",    # a bidi override
-    "ls​",    # zero-width
-    "ls rm x",    # a line break that isn't a control character
+    "ls\u202e",    # a bidi override
+    "ls\u200b",    # zero-width
+    "ls\u2028rm x",    # a line break that isn't a control character
     "ls\nrm x",
     "ls\trm x",
     "x" * 5000,    # over ntfy's size
+    "x" * 241,    # a collapsed notification cuts it
+    "ls" + " " * 3000 + "; rm -rf /x",    # the tail pushed out of sight
+    "ls   x",    # three spaces are enough
+    "ls" + "\u00a0" * 60 + "; rm -rf /x",    # blank characters that are not spaces
+    "ls\u3000\u3000x\u2003y",
+    "curl https://\u0430pple.example/x.sh",    # a Cyrillic letter that looks Latin
+    "rm -rf /srv/old\u3164/data",    # an invisible letter
+    "caf\u00e9",    # a non-ASCII name costs the buttons, and the page has the command
     ": %s abc %s" % (PEM_HEAD, PEM_TAIL),
 ]
 
@@ -3425,32 +3476,46 @@ def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, 
     assert len(runner.notifier.pushes) == 1    # once
 
 
-def test_a_body_exactly_at_the_limit_fits_and_a_byte_more_doesnt(runner, clock):
+def test_a_command_exactly_at_the_limit_fits_and_a_character_more_doesnt(runner, clock):
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
     runner.config.page_url = PAGE
-    assert prompt_push(prompt, "é" * (BODY_MAX // 2), False, runner.config)["buttons"] is True
-    assert prompt_push(prompt, "é" * (BODY_MAX // 2) + "x", False, runner.config)["buttons"] is False
+    for command, buttons in (("x" * 240, True), ("x" * 241, False), ("a  b", True), ("a   b", False)):
+        assert prompt_push(prompt, command, False, {"command": command}, runner.config)["buttons"] is buttons
+
+
+def test_only_a_bash_input_of_the_four_known_keys_gets_buttons(runner, fake, clock):
+    prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
+    runner.config.page_url = PAGE
+    ok = {"command": "ls", "description": "d", "timeout": 5, "run_in_background": True}
+    assert prompt_push(prompt, "ls", False, ok, runner.config)["buttons"] is True
+    for tool_input in ({**ok, "dangerouslyDisableSandbox": True}, {**ok, "sandbox": {}}, {"description": "no command"},
+                       {"command": ["ls"]}, None, "ls"):
+        assert prompt_push(prompt, "ls", False, tool_input, runner.config)["buttons"] is False
+    cid, _ = prompting(runner, fake, clock, {"tool": "Bash", "input": {"command": "ls", "dangerouslyDisableSandbox": True},
+                                              "description": "run it"})
+    push = last_push(runner)    # Allow answers with the whole input, so one that carries more is a link
+    assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and push["body"] == "run it"
 
 
 def test_the_description_is_one_line_and_cut_on_the_push(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "a\nb " + "c" * 500}
-    push = prompt_push(prompt, "ls", False, runner.config)
+    push = prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)
     assert push["body"] == "ls\n\n" + ("a b " + "c" * 500)[:200] and push["buttons"] is True
 
 
 def test_no_description_is_the_command_alone_or_the_tools_name(runner, clock):
     runner.config.page_url = PAGE
     prompt = {"host": "hub", "kind": "tool", "tool": "Bash", "description": ""}
-    assert prompt_push(prompt, "ls", False, runner.config)["body"] == "ls"
-    assert prompt_push(prompt, "ls\n", False, runner.config)["body"] == "Bash"
+    assert prompt_push(prompt, "ls", False, {"command": "ls"}, runner.config)["body"] == "ls"
+    assert prompt_push(prompt, "ls\n", False, {"command": "ls\n"}, runner.config)["body"] == "Bash"
 
 
 def test_pem_spanning_command_and_description_loses_the_buttons(runner, fake, clock):
     command = ": " + PEM_HEAD
     plain = {"host": "hub", "kind": "tool", "tool": "Bash", "description": "plain"}
     runner.config.page_url = PAGE
-    assert prompt_push(plain, command, False, runner.config)["buttons"] is True    # each half alone would pass
+    assert prompt_push(plain, command, False, {"command": command}, runner.config)["buttons"] is True    # each half alone would pass
     prompting(runner, fake, clock, bash(command, PEM_TAIL))
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["actions"] is None and PEM_HEAD not in push["body"]
@@ -3729,6 +3794,66 @@ def test_typed_turn_pushes_only_past_2_minutes(runner, fake, clock):
     assert last_push(runner)["body"] == "long" and row(runner, other)["agent_push_result"] == 0
 
 
+def test_a_quick_typed_reply_to_an_old_no_words_turn_doesnt_push(runner, fake, clock, gate):
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    clock.t += runner.TYPED_PUSH_S + 30    # the process is old, the typed words are not
+    runner.ask(cid, "a quick question", clock.t)
+    runner.tick(clock.t)
+    assert row(runner, cid)["agent_push_result"] == 0
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert not runner.notifier.pushes
+
+
+def pickup(runner, fake, clock, gate, tap=False):
+    """A pick-up of a note, column 2 (Task 16 writes it), running; the case."""
+    play(fake, [{"text": "it is fine"}, {"wait_file": str(gate)}] + GOOD)
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    wait_until(lambda: "it is fine" in texts(runner, cid, "claude"))
+    runner.store.update_case(cid, agent_push_result=2)
+    return cid
+
+
+def test_a_pickup_settled_by_claude_pushes_nothing_and_one_left_open_does(runner, fake, clock, gate):
+    cid = pickup(runner, fake, clock, gate)
+    runner.cases.dismiss(cid, clock.t)    # closed: as `hk settle` closes it
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert not runner.notifier.pushes and row(runner, cid)["agent_push_result"] == 0
+
+
+def test_a_pickup_left_open_pushes_its_result(runner, fake, clock, gate):
+    cid = pickup(runner, fake, clock, gate)
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert last_push(runner)["body"] == "it is fine" and len(runner.notifier.pushes) == 1
+
+
+def test_a_tap_on_a_pickup_that_settles_still_gets_its_push(runner, fake, clock, gate):
+    cid = pickup(runner, fake, clock, gate)
+    runner.look(cid, clock.t, push_result=True)    # someone tapped and is waiting: 1 over the 2
+    assert row(runner, cid)["agent_push_result"] == 1
+    runner.cases.dismiss(cid, clock.t)
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert len(runner.notifier.pushes) == 1
+
+
+def test_a_failed_turn_doesnt_quote_an_older_turns_words(runner, fake, clock):
+    play(fake, [{"text": "all fine, nothing to do"}] + GOOD, [{"result": "error_during_execution"}])
+    cid = look_case(runner, clock)
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid)
+    runner.look(cid, clock.t, push_result=True)
+    settle(runner, clock, cid)
+    push = last_push(runner)
+    assert push["title"].endswith(": Claude failed") and push["body"] == "open the case"
+
+
 def test_a_long_no_words_turn_doesnt_push(runner, fake, clock):
     play(fake, [{"text": "long"}] + GOOD)
     cid = look_case(runner, clock)
@@ -3748,3 +3873,310 @@ def test_a_typed_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, d
     runner = daemon.boot()
     settle(runner, clock, cid)
     assert last_push(runner)["body"] == "carried on"
+
+
+# -- the fix round: a stop's words, its cut tool, the edges the reviews found -----------------------------------------
+
+
+def unseen_init(monkeypatch):
+    """The CLI never gets to its `init`: as if the process were killed before it took what it was given."""
+    real = AgentRunner._on_event
+
+    def no_init(self, proc, event):
+        if event.get("subtype") == "init":
+            return
+        real(self, proc, event)
+    monkeypatch.setattr(AgentRunner, "_on_event", no_init)
+
+
+def test_typed_words_a_stop_kills_before_the_cli_took_them_are_sent_again_in_typed_mode(
+        tmp_path, fake, clock, daemon, monkeypatch):
+    play(fake, GOOD, WORKING, GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "first", clock.t)
+    settle(runner, clock, cid)
+    unseen_init(monkeypatch)
+    runner.ask(cid, "do X please", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    monkeypatch.undo()
+    runner = daemon.boot()    # the stop lands before the second process took the words
+    wait_until(lambda: said(fake, 2))
+    assert said(fake, 2) == [agentrules.restart_message("do X please")]
+    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "auto"    # typed words keep the mode they were typed in
+    settle(runner, clock, cid)
+
+
+def test_a_reply_during_a_long_tool_is_sent_again_after_a_stop(tmp_path, fake, clock, daemon):
+    play(fake, [LONG_TOOL], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner.ask(cid, "and also do Y", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("and also do Y")]
+    settle(runner, clock, cid)
+
+
+def test_a_verdict_the_cli_may_not_have_seen_is_sent_again_strict(tmp_path, fake, clock, daemon):
+    play(fake, [LONG_TOOL], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner.tell(cid, "the user approved your tool", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("the user approved your tool")]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+
+
+def test_words_the_cli_took_are_not_sent_again(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, GOOD)    # "go" was taken: the init and the claude text came after it
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message(None)]
+
+
+def test_two_quick_restarts_keep_the_words_and_not_the_note_around_them(tmp_path, fake, clock, daemon, monkeypatch):
+    cid = mid_turn(daemon, fake, WORKING, GOOD)
+    runner = daemon.runner
+    runner.ask(cid, "typed words", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    unseen_init(monkeypatch)    # the continuation is cut off before it took them either
+    runner = daemon.boot()
+    wait_until(lambda: len(fake.spawns()) == 2)
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_last"] == "failed"
+    held = json.loads(case["agent_held"])
+    assert held["text"] == "typed words" and held["typed"] is True
+    assert any("restarted again" in t for t in texts(runner, cid, "agent"))
+    monkeypatch.undo()
+    runner.ask(cid, "and now?", clock.t)    # the held words go with the next message
+    wait_until(lambda: said(fake, 2))
+    assert said(fake, 2) == ["typed words\n\nand now?"]
+
+
+def test_a_restart_that_cant_start_holds_the_words_too(tmp_path, fake, clock, daemon, monkeypatch):
+    cid = mid_turn(daemon, fake)
+    runner = daemon.runner
+    runner.ask(cid, "typed words", clock.t)
+    wait_until(lambda: len(runner._procs[cid].sent) == 2)
+    daemon.down()
+    monkeypatch.setattr(agent_module.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(OSError("no fork")))
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and json.loads(case["agent_held"])["text"].endswith("typed words")
+
+
+def test_the_tool_a_stop_cut_gets_its_line_when_its_result_arrives(tmp_path, fake, clock, daemon):
+    play(fake, [{"tool": "Bash", "input": {"command": "reboot"}, "seconds": 60}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner = daemon.boot()
+    got = tool_lines(runner, cid)
+    assert [ln["text"] for ln in got] == ["Bash: reboot"] and "137" in got[0]["detail"]
+    assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
+    assert [ln["kind"] for ln in lines(runner, cid) if ln["kind"] in ("agent", "claude-tool")][:3] == [
+        "agent", "claude-tool", "agent"]    # started, the cut command, restarted
+    settle(runner, clock, cid)
+
+
+def test_a_store_already_closed_takes_no_line_for_the_cut_tool_and_logs_nothing_of_it(
+        tmp_path, fake, clock, daemon, capsys):
+    play(fake, [{"tool": "Bash", "input": {"command": "reboot"}, "seconds": 60}])
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    daemon.stop.set()
+    runner.store.close()
+    runner.close()
+    assert "reading case" not in capsys.readouterr().err
+
+
+def test_an_allow_during_a_stop_is_gone_and_the_prompt_is_voided_at_the_next_start(tmp_path, fake, clock, daemon):
+    play(fake, [{"ask": BASH}, {"wait_message": True}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    prompt = asked(runner, cid)
+    daemon.stop.set()
+    for allow in (True, False):
+        with pytest.raises(agent_module.PromptGone):
+            runner.answer(prompt_id=prompt["id"], allow=allow, who="page", now=clock.t)
+    assert runner.store.prompt(prompt["id"])["state"] == "open" and responses(fake) == []
+    runner = daemon.boot()
+    assert runner.store.prompt(prompt["id"])["state"] == "void"
+    assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: void, housekeepd restarted"]
+
+
+@pytest.mark.parametrize("ask,expect", [
+    (BASH, "Claude asked to run `touch /srv/data/x`"),
+    ({"tool": "Edit", "input": {"file_path": "/etc/nginx/nginx.conf", "old_string": "a", "new_string": "b"}},
+     "Claude asked to use `Edit: /etc/nginx/nginx.conf`"),
+    ({"tool": "Read", "input": {"file_path": "/srv/data/x"}}, "Claude asked to use `Read: /srv/data/x`"),
+    ({"tool": "Write", "input": {"nothing": 1}}, "Claude asked to use `Write`")])
+def test_a_prompts_subject_is_built_once_and_the_row_gives_the_same(runner, fake, clock, ask, expect):
+    play(fake, [{"ask": ask}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    prompt = asked(runner, cid)
+    with runner._lock:
+        subject = runner._asked[prompt["id"]]["subject"]
+    assert subject == expect == runner._row_subject(runner.store.prompt(prompt["id"]))
+
+
+def test_a_question_and_a_plan_have_the_same_subject_from_the_row(runner, fake, clock):
+    play(fake, [{"question": QUESTIONS}] + GOOD, [{"plan": PLAN}] + GOOD)
+    for _ in range(2):
+        cid = runner.ask(None, "go", clock.t)
+        prompt = asked(runner, cid)
+        with runner._lock:
+            subject = runner._asked[prompt["id"]]["subject"]
+        assert subject == runner._row_subject(runner.store.prompt(prompt["id"]))
+        runner.answer(prompt_id=prompt["id"], allow=False, who="page", now=clock.t)
+        settle(runner, clock, cid)
+
+
+def test_a_restart_voids_a_non_bash_prompt_with_what_it_asked(tmp_path, fake, clock, daemon):
+    ask = {"tool": "Edit", "input": {"file_path": "/etc/nginx/nginx.conf", "old_string": "a", "new_string": "b"}}
+    play(fake, [{"ask": ask}, {"wait_message": True}], GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    runner = daemon.boot()
+    assert texts(runner, cid, "asked") == ["Claude asked to use `Edit: /etc/nginx/nginx.conf`: void, housekeepd restarted"]
+
+
+def test_a_restart_with_no_usable_command_pushes_for_a_cut_off_turn_only(tmp_path, fake, clock, daemon):
+    play(fake, WORKING)
+    runner = daemon.boot()
+    live = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, live, "claude"))
+    queued = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.store.update_case(queued, agent_state="queued", agent_held=json.dumps(
+        {"text": "a verdict", "typed": False, "at": clock.t}))
+    runner = daemon.boot(command="")
+    assert len(runner.notifier.pushes) == 1
+    args, _ = runner.notifier.pushes[0]
+    assert args[0] == "agent" and "cut off" in args[1] and "no [agent] command" in args[2]
+
+
+def test_a_users_stop_the_exit_never_wrote_beats_an_unusable_command(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake)
+    runner = daemon.runner
+    runner.stop_turn(cid, "", clock.t)
+    daemon.stop.set()
+    runner = daemon.boot(command="")
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_last"] == "stopped"
+    assert not any("can't carry on" in t for t in texts(runner, cid, "agent")) and not runner.notifier.pushes
+
+
+def test_a_store_that_fails_while_holding_a_stopped_spawns_words_does_not_raise(runner, fake, clock, capsys):
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    with runner._lock:
+        proc = runner._claim(runner.store.case(cid), "typed words", "auto", typed=True)
+    runner.store.close()
+    runner._hold_words(proc, False)
+    assert "holding case %d's words" % cid in capsys.readouterr().err
+
+
+def use(id, command):
+    return {"event": {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}]}}}
+
+
+def test_a_prompt_crossing_a_stop_is_no_block_and_no_run(runner, fake, clock, gate):
+    """The CLI wrote a can_use_tool just before it read the interrupt, then cancelled it; its error result lists it."""
+    cut = {"event": {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "The user doesn't want to proceed.", "is_error": True}]}}}
+    denied = {"event": {"type": "result", "subtype": "error_during_execution", "is_error": True,
+                        "errors": ["[ede_diagnostic]"], "terminal_reason": "aborted_tools",
+                        "permission_denials": [{"tool_name": "Bash", "tool_use_id": "t1",
+                                                "tool_input": {"command": "touch /srv/x"}}]}}
+    request = {"event": {"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "touch /srv/x"}, "tool_use_id": "t1"}}}
+    cancel = {"event": {"type": "control_cancel_request", "request_id": "r1"}}
+    play(fake, [use("t1", "touch /srv/x"), {"wait_file": str(gate)}, request, cancel, cut, denied])
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
+    runner.stop_turn(cid, "the user", clock.t)
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert not tool_lines(runner, cid)
+
+
+def test_a_claim_voids_a_prompt_row_the_last_end_could_not(runner, fake, clock):
+    play(fake, GOOD)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    stale = runner.store.add_prompt(case_id=cid, kind="tool", tool="Read", shown="{}", differs=0, description="",
+                                    subagent="", questions=None, code="stale", opened=clock.t)
+    runner.ask(cid, "go", clock.t)
+    settle(runner, clock, cid)
+    assert runner.store.prompt(stale)["state"] == "void" and runner.store.open_prompts() == []
+
+
+def test_the_status_and_a_limited_case_say_the_same_when_the_reset_is_far(runner, fake, clock):
+    reset = clock.t + 3 * 86400
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    try_at = row(runner, cid)["agent_resume_at"]
+    want = "out of limit, tries again at %s, carries on by %s" % (runner._time_words(try_at), runner._time_words(reset))
+    view, status = runner.view(row(runner, cid)), runner.status_part()
+    assert view["limit_text"] == status["limit_text"] == want
+
+
+def test_a_try_is_never_called_a_reset(runner, fake, clock):
+    reset = clock.t + 3 * 86400
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    try_at = row(runner, cid)["agent_resume_at"]
+    runner.store.meta_set(agent_module.LIMIT_KEY, json.dumps(    # another case's turn got through
+        {"status": "allowed", "resets_at": None, "kind": "five_hour", "at": clock.t}))
+    view = runner.view(row(runner, cid))
+    assert view["limit"]["resets_at"] is None
+    assert view["limit_text"] == "out of limit, tries again at %s" % runner._time_words(try_at)
+
+
+def test_a_retry_that_cant_start_ends_the_episode(runner, fake, clock, monkeypatch):
+    reset = clock.t + 3 * 86400
+    play(fake, out_of_limit(reset), out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    assert len(pushes(runner)) == 1
+    real = agent_module.subprocess.Popen
+    monkeypatch.setattr(agent_module.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(OSError("no memory")))
+    clock.t = row(runner, cid)["agent_resume_at"]
+    runner.tick(clock.t)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert json.loads(runner.store.meta_get(agent_module.LIMIT_PUSHED_KEY) or "{}") == {}
+    monkeypatch.setattr(agent_module.subprocess, "Popen", real)
+    clock.t += 86400
+    runner.look(cid, clock.t)    # a day later nobody has typed, and it is out of limit again: that is news
+    settle(runner, clock, cid, "limited")
+    assert len(pushes(runner)) == 2    # the new episode's own push
+
+
+def test_retries_in_an_episode_add_no_lines_and_a_typed_reply_starts_a_new_one(runner, fake, clock):
+    reset = clock.t + 7 * 86400
+    play(fake, *[out_of_limit(reset) for _ in range(5)])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    first = [(ln["kind"], ln["text"]) for ln in lines(runner, cid)]
+    assert sum(t == "started" for k, t in first) == 1 and sum(t.startswith("out of limit") for k, t in first) == 1
+    for _ in range(3):
+        clock.t = row(runner, cid)["agent_resume_at"]
+        runner.tick(clock.t)
+        wait_until(lambda: len(fake.spawns()) >= 1 + _ + 1)
+        settle(runner, clock, cid, "limited")
+    assert [(ln["kind"], ln["text"]) for ln in lines(runner, cid)] == first
+    assert len(pushes(runner)) == 1
+    runner.ask(cid, "try now", clock.t)
+    settle(runner, clock, cid, "limited")
+    texts_now = [t for t in texts(runner, cid, "agent")]
+    assert texts_now.count("started") == 2 and sum(t.startswith("out of limit") for t in texts_now) == 2

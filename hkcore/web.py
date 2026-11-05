@@ -165,7 +165,10 @@ class _Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             status = 0
         if 0 < status < 400 and getattr(self, "command", None) == "GET":    # answered, so its path could be read
-            path = urlsplit(self.path).path
+            try:
+                path = urlsplit(self.path).path
+            except ValueError:    # a target no one can route: it is logged like any other
+                path = ""
             if path in QUIET or _QUIET_CASE.fullmatch(path):
                 return
         super().log_request(code, size)
@@ -210,7 +213,10 @@ class _Handler(BaseHTTPRequestHandler):
             self._framing()
             if (self._chunked or self._length) and method != "POST":
                 self.close_connection = True    # its body is never read: it must not be taken for a next request
-            url = urlsplit(self.path)
+            try:
+                url = urlsplit(self.path)
+            except ValueError:
+                raise _Reply(400, "bad request target")
             self._route(method, url.path, url.query)
         except _Reply as r:
             self.close_connection = True
@@ -450,6 +456,8 @@ class _Handler(BaseHTTPRequestHandler):
             cid, verb = int(m.group(1)), m.group(2)
             if verb is None:
                 self._method(method, "GET")
+                if srv.engine.cases.store.case(cid) is None:    # the resource before its query
+                    raise _Reply(404, "no case %d" % cid)
                 after = self._after(query)
                 try:
                     self._json(200, srv.engine.cases.detail(cid, now, with_code=who == "page", after=after))
@@ -787,9 +795,9 @@ class _Handler(BaseHTTPRequestHandler):
         return {"ok": True, "changed": True, "key": key}
 
     def _status(self, who):
-        """The engine's status; a page caller also gets the run code and the prompts' raw commands. A CLI caller never
-        does: `hk status --json` prints it raw, into agents' transcripts."""
-        status = self.server.engine.status(self.server.clock(), raw_prompts=who == "page")
+        """The engine's status; a page caller also gets the run code. A prompt's command is cut here for every caller:
+        the whole of it is in the case's detail."""
+        status = self.server.engine.status(self.server.clock())
         return {**status, "run_code": self.server.run_code} if who == "page" else status
 
     @staticmethod

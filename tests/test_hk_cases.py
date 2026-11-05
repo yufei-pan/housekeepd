@@ -1515,7 +1515,7 @@ def test_ask_claude_goes_after_the_fix_and_needs_a_page(store, notifier):
     book = book_for(store, notifier)
     book.agent = AgentStub()
     cid, _ = open_fail(store, book)
-    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}
     book.verdict(cid, Verdict(["why"], fix=fix), None, NOW + 40)
     first, second = notifier.extras[-1]["actions"]
     assert "/api/fix/" in first["url"] and second["label"] == "Ask Claude"
@@ -1539,7 +1539,7 @@ def test_a_full_push_gets_no_ask_claude_and_mints_no_code(store, notifier, monke
     book = book_for(store, notifier)
     book.agent = AgentStub()
     cid, _ = open_fail(store, book)
-    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "frps.service"}}
+    fix = {"tool": "unit-restart", "host": "vps", "args": {"unit": "app.service"}}
     book.verdict(cid, Verdict(["why"], fix=fix), None, NOW + 40)
     assert len(notifier.extras[-1]["actions"]) == 1 and not ask_actions(notifier)
     assert not store._dicts("SELECT * FROM fix_codes WHERE kind='ask'")

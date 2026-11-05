@@ -517,7 +517,7 @@ def test_log_has_request_lines_but_no_headers_or_bodies(srv, capfd):
 
 
 def test_engine_crash_is_500_and_logged(srv, capfd):
-    def boom(now, raw_prompts=False):
+    def boom(now):
         raise RuntimeError("kaput")
     srv.engine.status = boom
     code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
@@ -1627,7 +1627,7 @@ def test_stop_ends_the_turn_and_an_unknown_case_is_404(agent_srv):
     assert call(agent_srv, "GET", "/api/ask/%d/stop" % cid)[0] == 405
 
 
-def test_raw_goes_only_to_the_page(agent_srv):
+def test_raw_goes_only_to_the_page_and_only_in_a_cases_detail(agent_srv):
     command = "curl -H 'x-token: %s' http://app.example/" % KNOWN_SECRET
     cid, prompt = ask_and_wait_prompt(agent_srv, [{"ask": {"tool": "Bash", "input": {"command": command}}}, GOOD_END])
 
@@ -1639,10 +1639,12 @@ def test_raw_goes_only_to_the_page(agent_srv):
         raw = unix_request(agent_srv.sock, "GET", "/api/cases/%d" % cid, headers=headers)[2]
         return raw, json.loads(raw)["agent"]["prompts"][0]
 
-    for read in (from_status, from_detail):
-        _, seen = read(PHONE)
-        assert seen["raw"] == command and seen["differs"] is True and KNOWN_SECRET not in seen["shown"]
-        body, seen = read(user(agent_srv))
+    _, seen = from_detail(PHONE)
+    assert seen["raw"] == command and seen["differs"] is True and KNOWN_SECRET not in seen["shown"]
+    body, seen = from_detail(user(agent_srv))
+    assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body
+    for headers in (PHONE, user(agent_srv)):    # the poll every client makes carries no command of its own
+        body, seen = from_status(headers)
         assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body
 
 
@@ -1755,3 +1757,19 @@ def test_a_turn_runs_on_when_its_finding_clears(agent_srv):
     assert case["agent_last"] == "ok" and case["closed"] == closed
     assert interrupts(agent_srv) == [] and agent_srv.engine.agent.status_part()["running"] == []
     assert "it was the disk" in [ln["text"] for ln in agent_srv.store.lines(cid) if ln["kind"] == "claude"]
+
+
+def test_an_unknown_case_is_404_before_its_query_is_read(agent_srv):
+    assert call(agent_srv, "GET", "/api/cases/99999?after=x")[0] == 404
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    assert call(agent_srv, "GET", "/api/cases/%d?after=x" % cid)[0] == 400
+
+
+@pytest.mark.parametrize("target", ["http://[bad/api/status", "http://a]b/api/status", "http://[::1/api/cases/1"])
+def test_a_request_target_urlsplit_refuses_is_a_400_and_logged_not_a_dropped_connection(srv, capfd, target):
+    request = b"GET %s HTTP/1.1\r\nHost: x\r\n\r\n" % target.encode()
+    got, closed = raw_exchange(srv.sock, request)
+    assert closed and got.startswith(b"HTTP/1.1 400 ") and b"bad request target" in got
+    err = capfd.readouterr().err
+    assert "Traceback" not in err and "400" in err
+    assert status_of(srv, "GET", "/api/health") == 200

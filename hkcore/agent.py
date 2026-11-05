@@ -19,18 +19,18 @@ from pathlib import Path
 import secrets
 import shlex
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
 import time
 import traceback
-import unicodedata
 import urllib.parse
 import uuid
 
 from hkcore import agentrules, scrub, triage
 from hkcore.blocks import one_line, strip_spans
-from hkcore.notify import BODY_MAX, PRIORITY, clean_text, shown_body
+from hkcore.notify import PRIORITY, clean_text, shown_body
 
 CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
@@ -45,6 +45,9 @@ STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
 TEXT_MAX = 16384    # bytes of typed words an ask takes
 LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
 WHY_MAX = 200    # characters of `agent_why`
+SHOWN_MAX = 400    # characters of a prompt's `shown` in the status; a case's detail carries all of it
+PUSH_COMMAND_MAX = 240    # a command longer than this, or with a run of three spaces, goes on a push as a link
+PUSH_INPUT_KEYS = frozenset("command description timeout run_in_background".split())    # all a Bash Allow may carry
 LABEL_MAX = 200    # characters of a tool's argument on its line, Bash's command apart
 PUSH_DESCRIPTION_MAX = 200    # characters of a prompt's description on its push
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
@@ -142,18 +145,6 @@ def _user_line(text, session):
             "session_id": session}
 
 
-def _row_subject(prompt):
-    """A prompt's `asked` line from its row, when the memory that built the first one has gone with a restart."""
-    if prompt["kind"] == "plan":
-        return "Claude proposed a plan"
-    if prompt["kind"] == "question":
-        questions = json.loads(prompt["questions"]) if prompt["questions"] else []
-        return "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
-    if prompt["tool"] == "Bash":
-        return "Claude asked to run `%s`" % prompt["shown"]
-    return "Claude asked to use `%s`" % prompt["tool"]
-
-
 def _held_of(case):
     return json.loads(case["agent_held"]) if case["agent_held"] else None
 
@@ -178,30 +169,37 @@ def _words_for(case, text, typed):
     return _joined(held["text"], text), bool(held["typed"] or typed)
 
 
-def _readable(command):
-    """No control, format (bidi, zero-width), private or unassigned character and no line break: the eye reads it as it
-    runs."""
-    return not any(unicodedata.category(c)[0] == "C" or unicodedata.category(c) in ("Zl", "Zp") for c in command)
+def _wants_result(case):
+    """`agent_push_result`: 1, someone asked for this turn's result (a tap on a push, a typed turn past TYPED_PUSH_S);
+    2, a pick-up of an urgent or security note, which pushes only while the note is open: Claude settling it is "no
+    push" (a digest line instead)."""
+    return case["agent_push_result"] == 1 or case["agent_push_result"] == 2 and case["closed"] is None
 
 
-def prompt_push(prompt, raw, requires_user, config):
+def prompt_push(prompt, raw, requires_user, tool_input, config):
     """{"title", "body", "buttons"} of a prompt's push; `prompt` is its row with the case's `host`. Allow and Deny go
-    only on a Bash prompt whose push shows exactly what would run (docs/design.md, What the user reads is what runs):
-    the body is checked whole, as the notifier will transform it, so a private key with its head in the command and its
-    tail in the description counts. Anything else is a link, and the command isn't on it. Never the command in a title:
-    a title is cut and made one line. The size comes first: `raw` can be megabytes, and the patterns would read it all."""
+    only on a Bash prompt that a collapsed notification shows whole: the command is at most PUSH_COMMAND_MAX characters
+    with no run of three spaces (a tail pushed out of sight), the input holds nothing but PUSH_INPUT_KEYS (Allow
+    answers with all of it), the command is ASCII and printable (a look-alike letter, a blank character or a bidi mark
+    would have the eye read what doesn't run; a non-ASCII filename costs the buttons), and the body is what the
+    notifier will show, checked as it will transform it, so a private key with its head in the command and its tail in
+    the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
+    is cut and made one line. The length comes first: `raw` can be megabytes, and the patterns would read it all."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
     body = "%s\n\n%s" % (raw, description) if description else raw
     if (config.page_url and prompt["kind"] == "tool" and prompt["tool"] == "Bash" and not requires_user
-            and len(body.encode(errors="replace")) <= BODY_MAX and shown_body(body, config.secrets()) == body
-            and _readable(raw)):
+            and len(raw) <= PUSH_COMMAND_MAX and "   " not in raw and raw.isascii() and raw.isprintable()
+            and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str)
+            and PUSH_INPUT_KEYS.issuperset(tool_input)
+            and shown_body(body, config.secrets()) == body):
         return {"title": "%s: Claude wants to run a command" % prompt["host"], "body": body, "buttons": True}
     return {"title": "%s: Claude is waiting" % prompt["host"], "body": description or prompt["tool"], "buttons": False}
 
 
 class _Process:
     """One spawn of the CLI. `outbox` holds (text, typed) until written; `sent` is every message it was given, so a
-    --resume that turns out to have no session can pass them on."""
+    --resume that turns out to have no session can pass them on; `unseen` is the words (text, typed) written to it
+    since its last `init` or `result`, which a stop that kills it may have cost them: they are held again."""
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
@@ -209,6 +207,7 @@ class _Process:
         self.no_words = not typed    # what started it, which never changes: a slot is taken for its whole life
         self.started = None    # when it was claimed, for PROCESS_MAX_S: set by `_claim`
         self.sent = [words]
+        self.unseen = deque([(words, typed)] if words else [])
         self.outbox = deque()
         self.write_lock = threading.RLock()
         self.popen = self.stdin = None
@@ -227,6 +226,7 @@ class _Process:
         self.termed = False
         self.limit = None    # its last rate_limit_event, as `_limit_of` reads it
         self.dropped = False    # a user's Stop: what it was given and what waits in its outbox are gone for good
+        self.typed_at = None    # when the first typed word reached it, for TYPED_PUSH_S: set by `_claim` and `_flush`
         self.long_typed = False    # a typed turn passed TYPED_PUSH_S, and its row says to push the result
 
 
@@ -315,19 +315,22 @@ class AgentRunner:
         for prompt in self.store.open_prompts():
             if self.store.answer_prompt(id=prompt["id"], state="void", answer="", who="", now=now) is not None:
                 self.cases.add_agent_line(prompt["case_id"], now, "asked",
-                                          "%s: void, housekeepd restarted" % _row_subject(prompt))
+                                          "%s: void, housekeepd restarted" % self._row_subject(prompt))
                 self._withdraw(prompt["push_id"])
 
     def _after_restart(self, case, why, now):
         """One case the last stop left with no process. Words it holds are never lost: they stay held when it goes
-        idle, and go along when it carries on."""
+        idle, and go along when it carries on, in the mode they were typed in."""
         cid, held = case["id"], _held_of(case)
-        if why:
+        if case["agent_state"] == "closing" and case["agent_last"] in ("stopped", "ok"):
+            # the turn was over, by a user's Stop or a good result, which the exit never got to write: nothing to
+            # continue. Words after it start by themselves.
+            self.store.update_case(cid, agent_state="queued" if held else "idle")
+        elif why:
             self.cases.add_agent_line(cid, now, "agent", "can't carry on after the restart: %s" % why)
             self._gone_idle(cid)
-        elif case["agent_state"] == "closing" and case["agent_last"] == "stopped":
-            # a user's Stop the exit never got to write: not a turn to continue. Words after it start by themselves.
-            self.store.update_case(cid, agent_state="queued" if held else "idle")
+            if case["agent_state"] != "queued":    # a queued case never ran: only a cut-off turn is news
+                self._push(cid, "Claude was cut off by the restart and can't carry on", why)
         elif case["agent_continued"]:
             self.cases.add_agent_line(cid, now, "agent", "housekeepd restarted again before this turn finished: it "
                                                          "stays stopped until you reply")
@@ -336,8 +339,11 @@ class AgentRunner:
         else:
             self.store.update_case(cid, agent_continued=1)    # first: a death from here on doesn't get a second go
             self.cases.add_agent_line(cid, now, "agent", "restarted: housekeepd restarted")
+            words, typed = (held["text"], held["typed"]) if held else ("", False)
             with self._lock:
-                proc = self._admit(case, agentrules.restart_message(held["text"] if held else None), False, now)
+                proc = self._admit(case, agentrules.restart_message(words), typed, now)
+                if proc is not None and words:
+                    proc.unseen = deque([(words, typed)])    # a second stop holds the words, not the note around them
             if proc is not None:
                 self._launch(proc, now)
 
@@ -354,8 +360,8 @@ class AgentRunner:
             for proc in self._procs.values():
                 if proc.stop_at is None and now - proc.started >= self.PROCESS_MAX_S:
                     over.append(proc)
-                if proc.typed and proc.stop_at is None and not proc.long_typed \
-                        and now - proc.started >= self.TYPED_PUSH_S:
+                if proc.typed_at is not None and proc.stop_at is None and not proc.long_typed \
+                        and now - proc.typed_at >= self.TYPED_PUSH_S:
                     try:    # in the row, so a turn a restart carries on still pushes
                         self.store.update_case(proc.case_id, agent_push_result=1)
                     except Exception as e:
@@ -363,8 +369,11 @@ class AgentRunner:
                     else:
                         proc.long_typed = True
                 if proc.close_at is not None and now >= proc.close_at:
+                    fields = {"agent_state": "closing"}
+                    if proc.result is not None and _good(proc.result):    # a restart before the exit has nothing to run on
+                        fields["agent_last"] = "ok"
                     try:
-                        self.store.update_case(proc.case_id, agent_state="closing")
+                        self.store.update_case(proc.case_id, **fields)
                     except Exception as e:
                         self._log("closing case %d" % proc.case_id, e)
                     else:
@@ -612,9 +621,11 @@ class AgentRunner:
             self._log("queueing a push of case %d" % case_id, e)
 
     def _push_result(self, case, last):
-        """A turn's end, for a case whose `agent_push_result` was set."""
-        self._push(case["id"], "Claude failed" if last == "failed" else "Claude finished",
-                   case["agent_why"] or "open the case", security=bool(case["kind"] == "note" and case["security"]))
+        """A turn's end, for a case `_wants_result`. A failed turn quotes nobody: `agent_why` may be an older turn's."""
+        failed = last == "failed"
+        self._push(case["id"], "Claude failed" if failed else "Claude finished",
+                   "open the case" if failed else case["agent_why"] or "open the case",
+                   security=bool(case["kind"] == "note" and case["security"]))
 
     def _push_prompts(self, now):
         """Each prompt open for PROMPT_PUSH_S with no push yet. Under the lock, where `_prompt_over` takes it out of
@@ -634,7 +645,7 @@ class AgentRunner:
         if row["push_id"] is not None or row["state"] != "open":
             return
         host = self._case(row["case_id"])["host"]
-        push = prompt_push({**row, "host": host}, asked["raw"], asked["requires_user"], self.config)
+        push = prompt_push({**row, "host": host}, asked["raw"], asked["requires_user"], asked["input"], self.config)
         page = self.config.page_url
         link = page + "#case/%d" % row["case_id"] if page else None
         # security: never held by the daily cap, and named first in a summary, where its buttons are lost
@@ -710,11 +721,10 @@ class AgentRunner:
 
     def _when(self, reset, resume_at):
         """When Claude carries on, in words true of the case: at the reset when that is its next try; at its next try
-        when the reset is unknown or already past; both when it tries before the reset."""
+        when the reset is unknown or already past; both when it tries before the reset. A limit always has one of the
+        two."""
         if resume_at is None:
             resume_at = reset
-        if resume_at is None:
-            return ""
         if reset is not None and reset > resume_at:
             return "tries again at %s, carries on by %s" % (self._time_words(resume_at), self._time_words(reset))
         if reset is not None and reset == resume_at:
@@ -727,12 +737,12 @@ class AgentRunner:
             return ""
         if limit["status"] != "rejected":
             return "near the limit"
-        when = self._when(limit["resets_at"], resume_at)
-        return "out of limit, " + when if when else "out of limit"
+        return "out of limit, " + self._when(limit["resets_at"], resume_at)
 
     def _limit_part(self, case=None):
         """(limit, limit_text) for a status or a case: None and "" when plainly allowed, or when the last word has run
-        out. A `limited` case says so whatever the last event since then was: it does wait for its own time."""
+        out. A `limited` case says so whatever the last event since then was: it does wait for its own time, and a try
+        is no reset. The status names the earliest next try of the cases waiting, so it reads as theirs do."""
         stored = self._stored_limit()
         now = self.clock()
         limit, until = None, None
@@ -742,21 +752,28 @@ class AgentRunner:
         if case is not None and case.get("agent_state") == "limited":
             until = case.get("agent_resume_at")
             if not (limit and limit["status"] == "rejected"):
-                limit = {"status": "rejected", "resets_at": until, "kind": ""}
+                limit = {"status": "rejected", "resets_at": None, "kind": ""}
+        elif case is None and limit and limit["status"] == "rejected":
+            tries = [c["agent_resume_at"] for c in self.store.agent_cases(("limited",)) if c["agent_resume_at"]]
+            until = min(tries, default=until)
         return limit, self.limit_words(limit, until)
 
-    def _forget_push(self, case_id):
-        """Under the lock."""
+    def _episodes(self):
+        """Under the lock: {case id: the reset its push named} for each case in an out-of-limit episode."""
         stored = self.store.meta_get(LIMIT_PUSHED_KEY)
-        pushed = json.loads(stored) if stored else {}
+        return json.loads(stored) if stored else {}
+
+    def _forget_push(self, case_id):
+        """Under the lock: the episode ends."""
+        pushed = self._episodes()
         if pushed.pop(str(case_id), None) is not None:
             self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
 
     def _claim_push(self, case_id, reset):
         """Under the lock: True once until the episode ends (typed words, a Stop or a turn that ends otherwise forget
-        it), however often the case tries again and goes `limited` once more. The reset is kept only to look at."""
-        stored = self.store.meta_get(LIMIT_PUSHED_KEY)
-        pushed = json.loads(stored) if stored else {}
+        it), however often the case tries again and goes `limited` once more. The reset is kept only to look at. While
+        it lasts a retry adds no line to the timeline: the episode has its one."""
+        pushed = self._episodes()
         if str(case_id) in pushed:
             return False
         pushed[str(case_id)] = reset if reset is not None else "none"
@@ -775,7 +792,9 @@ class AgentRunner:
             raise LookupError("no prompt %r" % (prompt_id if prompt_id is not None else code,))
         with self._lock:
             asked = self._asked.get(row["id"])
-        if asked is None or row["state"] != "open":
+        # while the daemon stops, an answer would go to a process about to die and leave no trace: the prompt is voided,
+        # with its line, at the next start
+        if asked is None or row["state"] != "open" or self._stopping():
             raise PromptGone(PROMPT_GONE)
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
@@ -790,6 +809,26 @@ class AgentRunner:
         outcome = "%s (%s)" % ("; ".join(picked.values()) or "allowed", who)
         return self._settle(row["id"], asked, "allowed", {"behavior": "allow", "updatedInput": updated},
                             json.dumps(picked) if picked else "", who, now, outcome)
+
+    def _subject(self, kind, tool, shown, questions, tool_input):
+        """A prompt's `asked` line lead-in, built here for the line when it opens and for the one a restart voids."""
+        if kind == "plan":
+            return "Claude proposed a plan"
+        if kind == "question":
+            return "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
+        if tool == "Bash":
+            return "Claude asked to run `%s`" % shown
+        return "Claude asked to use `%s`" % self._tool_label(tool, tool_input)
+
+    def _row_subject(self, prompt):
+        """The same from the row alone, when the memory that held the input has gone with a restart: `shown` is the
+        redacted input as JSON."""
+        try:
+            tool_input = json.loads(prompt["shown"])
+        except ValueError:
+            tool_input = None
+        return self._subject(prompt["kind"], prompt["tool"], prompt["shown"],
+                             json.loads(prompt["questions"]) if prompt["questions"] else [], tool_input)
 
     def raw_of(self, prompt_id):
         """The command, the plan or the input as JSON, from memory; None once the prompt isn't waiting."""
@@ -885,14 +924,7 @@ class AgentRunner:
         tool_use_id = request.get("tool_use_id")
         tool_use_id = tool_use_id if isinstance(tool_use_id, str) else None
         questions = self._shown_questions(tool_input) if kind == "question" else None
-        if kind == "plan":
-            subject = "Claude proposed a plan"
-        elif kind == "question":
-            subject = "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
-        elif name == "Bash":
-            subject = "Claude asked to run `%s`" % shown
-        else:
-            subject = "Claude asked to use `%s`" % self._tool_label(name, tool_input)
+        subject = self._subject(kind, tool, shown, questions, tool_input)
         description = request.get("description")
         with self._lock:
             closing = proc.stdin is None or self._case(proc.case_id)["agent_state"] == "closing"
@@ -910,6 +942,9 @@ class AgentRunner:
                 proc.prompted.add(tool_use_id)
                 proc.close_at = None
                 self.store.update_case(proc.case_id, agent_state="waiting")
+            elif proc.stop_at is not None:    # it crossed a Stop: as a prompt the Stop voided, neither a block nor a run
+                proc.prompted.add(tool_use_id)
+                proc.tools.pop(tool_use_id, None)
             first = closing and proc.stop_at is None
             if first:
                 proc.stop_at = self.clock()
@@ -982,6 +1017,8 @@ class AgentRunner:
         session = "" if fresh else case["agent_session"]
         proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words, typed)
         proc.started = self.clock()
+        proc.typed_at = proc.started if typed else None
+        self.store.void_prompts(case["id"], proc.started)    # a row the last end couldn't void: no prompt of this one yet
         self.store.update_case(case["id"], agent_state="running", agent_session=proc.session, agent_held=None,
                                agent_last="", agent_resume_at=None)
         self._procs[case["id"]] = proc    # after the write: one that fails leaves no process behind to wedge the case
@@ -1015,14 +1052,17 @@ class AgentRunner:
         start is a failure line, like one that dies at once: `ask` still answers with its case. One the daemon's stop
         caught never ran, and its words wait for the next start."""
         if self._stopping():
-            self._back_to_the_queue(proc)
+            self._hold_words(proc, False)
             return
         try:
             first = self._first_text(proc, now)
             argv = self._argv(proc)
             cwd = self.config.agent_cwd
             Path(cwd).mkdir(parents=True, exist_ok=True)
-            self._say(proc, "agent", "started")
+            with self._lock:
+                quiet = str(proc.case_id) in self._episodes()    # a retry in an out-of-limit episode: its one line is out
+            if not quiet:
+                self._say(proc, "agent", "started")
             popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      bufsize=0, cwd=cwd, env=self._env(proc), start_new_session=True)
         except Exception as e:
@@ -1050,7 +1090,7 @@ class AgentRunner:
         if caught or failure is not None:
             self._discard(proc, popen)
         if caught:
-            self._back_to_the_queue(proc)
+            self._hold_words(proc, False)
         elif failure is not None:
             self._abandon(proc, "couldn't start Claude Code: %s" % failure)
 
@@ -1066,33 +1106,34 @@ class AgentRunner:
         if proc.stderr_reader.ident is None:
             popen.stderr.close()
 
-    def _back_to_the_queue(self, proc):
-        """A spawn the daemon's stop caught never ran: its words go back in the row as `queued`, so the next start starts
-        them as what they are, a reply or a verdict, with no restart wording and no `agent_continued` spent. A user's
-        Stop in the same moment has already dropped them, and its row says so."""
-        with self._lock:
-            if self._procs.get(proc.case_id) is not proc:
-                return
-            del self._procs[proc.case_id]
-            if proc.dropped:
-                return
-            words = [*proc.sent, *(t for t, _ in proc.outbox)]
-            typed = proc.typed or any(typed for _, typed in proc.outbox)
-            fields = {"agent_state": "queued", "agent_held": json.dumps(
-                {"text": "\n\n".join(w for w in words if w), "typed": typed, "at": proc.started})}
-            if not proc.resumed:    # a new session that never began isn't kept
-                fields["agent_session"] = ""
-            self.store.update_case(proc.case_id, **fields)
-
-    def _keep_outbox(self, proc):
-        """A process the daemon's stop ended: the row stays as it is, but what never reached it goes to `agent_held`."""
-        with self._lock:
-            if proc.dropped or not proc.outbox:
-                return
-            held = _held_of(self._case(proc.case_id))
-            for text, typed in proc.outbox:
-                held = _with_held(held, text, typed, self.clock())
-            self.store.update_case(proc.case_id, agent_held=json.dumps(held))
+    def _hold_words(self, proc, began):
+        """The daemon's stop took this process. What it was given since its last `init` or `result`, which it may not
+        have taken, and whatever never reached it, go to `agent_held` with their typed flag, before anything held
+        already: the next start sends them again, and a repeat is better than a loss. A process that began leaves its
+        row as it is, for the next start to continue. One that never did (`began` False) is no turn to continue: it
+        leaves the table and its row goes back to `queued`, a new session that never began unkept, so the words start
+        as themselves. A user's Stop in the same moment has dropped them. A store that fails costs the words, never the
+        caller: this runs where a closed store is possible."""
+        try:
+            with self._lock:
+                if not began:
+                    if self._procs.get(proc.case_id) is not proc:
+                        return
+                    del self._procs[proc.case_id]
+                if proc.dropped or (began and not (proc.unseen or proc.outbox)):
+                    return
+                held = _held_of(self._case(proc.case_id))
+                words = [*proc.unseen, *proc.outbox, *([(held["text"], held["typed"])] if held else [])]
+                fields = {"agent_held": json.dumps({"text": _joined(*(w for w, _ in words)),
+                                                    "typed": any(typed for _, typed in words),
+                                                    "at": held["at"] if held else proc.started})}
+                if not began:
+                    fields["agent_state"] = "queued"
+                    if not proc.resumed:
+                        fields["agent_session"] = ""
+                self.store.update_case(proc.case_id, **fields)
+        except Exception as e:
+            self._log("holding case %d's words" % proc.case_id, e)
 
     def _abandon(self, proc, line, *, ran=False):
         """The process never ran (`ran` False: a new session never began, so it isn't kept), or its end couldn't be
@@ -1104,8 +1145,7 @@ class AgentRunner:
         process leaves the table before anything is written. While the daemon stops, nothing here applies: the next
         start decides."""
         if self._stopping():
-            if not ran:
-                self._back_to_the_queue(proc)
+            self._hold_words(proc, ran)
             return
         with self._lock:
             if self._procs.get(proc.case_id) is not proc:    # the end got further than this
@@ -1133,8 +1173,9 @@ class AgentRunner:
                 fields["agent_session"] = ""
             if text:
                 fields["agent_held"] = json.dumps(_with_held(_held_of(case), text, typed, self.clock()))
+            self._forget_push(proc.case_id)    # nothing is tried again: the episode, if any, is over
             self.store.update_case(proc.case_id, **fields)
-        if case["agent_push_result"] and not proc.dropped:
+        if _wants_result(case) and not proc.dropped:
             self._push_result(case, "failed")
 
     # -- stdin ----------------------------------------------------------------------------------------------
@@ -1159,7 +1200,10 @@ class AgentRunner:
                     return
                 proc.outbox.popleft()
                 proc.sent.append(text)
+                proc.unseen.append((text, typed))
                 proc.typed = proc.typed or typed
+                if typed and proc.typed_at is None:
+                    proc.typed_at = self.clock()
 
     def _close_stdin(self, proc):
         """Write and then close loses nothing: the CLI still takes what was queued."""
@@ -1219,9 +1263,17 @@ class AgentRunner:
             while chunk := stream.read(1 << 16):
                 proc.stderr = (proc.stderr + chunk)[-self.STDERR_KEEP:]
 
-    def _say(self, proc, kind, text, detail=None):
-        if not self._stopping():
+    def _say(self, proc, kind, text, detail=None, *, cut=False):
+        """A line on the case, none while the daemon stops, except a tool the stop cut (`cut`): that happened, and the
+        next start's story needs it. A store already closed takes no line then."""
+        stopping = self._stopping()
+        if stopping and not cut:
+            return
+        try:
             self.cases.add_agent_line(proc.case_id, self.clock(), kind, text, detail)
+        except sqlite3.ProgrammingError:
+            if not stopping:
+                raise
 
     def _on_event(self, proc, event):
         """Only what is listed here is read, by `.get`; the stream is full of other things. A subagent's events aren't
@@ -1231,7 +1283,13 @@ class AgentRunner:
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
                    "control_cancel_request": self._on_cancel,
                    "rate_limit_event": self._on_rate_limit}.get(kind) if isinstance(kind, str) else None
-        if handler is not None and not event.get("parent_tool_use_id") and not self._stopping():
+        if handler is None or event.get("parent_tool_use_id"):
+            return
+        # before the stop check: a process that took its words at a stop need not be given them again. A `result`
+        # with no `init` before it is a failed --resume, which took none.
+        if kind == "system" and event.get("subtype") == "init" or kind == "result" and proc.saw_init:
+            proc.unseen.clear()
+        if not self._stopping() or kind == "user":    # a user event: the tool the stop cut shows how it ended
             handler(proc, event)
 
     def _on_system(self, proc, event):
@@ -1244,9 +1302,10 @@ class AgentRunner:
             message = event.get("message")
             with self._lock:
                 known = id in proc.tools
+            name = name if isinstance(name, str) else "tool"
             if not known and isinstance(message, str):    # a subagent's call: its own words say what it was
-                name = self._seen(one_line(message))[:LABEL_MAX]
-            self._blocked(proc, id if isinstance(id, str) else None, name if isinstance(name, str) else "tool", by)
+                name = "%s: %s" % (name, self._seen(one_line(message))[:LABEL_MAX])
+            self._blocked(proc, id if isinstance(id, str) else None, name, by)
             return
         failed = None
         with self._lock:
@@ -1328,8 +1387,9 @@ class AgentRunner:
                     tool["output"] = output
                     continue
                 del proc.tools[id]
-                self._arm_close(proc)
-            self._say(proc, "claude-tool", tool["text"], output)
+                if not self._stopping():
+                    self._arm_close(proc)
+            self._say(proc, "claude-tool", tool["text"], output, cut=True)
 
     def _tools_end(self, proc):
         """A tool with no result by the turn's end still gets its line. So does one whose line was kept back."""
@@ -1409,7 +1469,7 @@ class AgentRunner:
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
         if self._daemon_stopping(proc, code):
-            self._keep_outbox(proc)
+            self._hold_words(proc, True)
             return
         self._void_prompts(proc)
         self._tools_end(proc)
@@ -1423,7 +1483,8 @@ class AgentRunner:
             resume_at = self._retry_at(proc.limit, now)
             with self._lock:
                 waiting = proc.outbox or self._case(proc.case_id)["agent_held"]
-            if not waiting:    # before the state, as a failure's line is. Words waiting go first, and find out
+                quiet = str(proc.case_id) in self._episodes()    # a retry: the episode has its line already
+            if not (waiting or quiet):    # before the state, as a failure's line is; words waiting go first and find out
                 self._say(proc, "agent", self.limit_words(proc.limit, resume_at))
         elif not (good or missing or stopped):    # before the state, so whoever sees `failed` finds its line
             self._say(proc, "agent", self._failure_words(proc, code))
@@ -1446,6 +1507,7 @@ class AgentRunner:
                 spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed or proc.typed,
                                     fresh=True)
                 spawn.sent = [*proc.sent, words]
+                spawn.unseen.extendleft(reversed(proc.unseen))    # the old process took none of its words
                 spawn.no_words = proc.no_words and not typed
             elif held:
                 spawn = self._admit(case, words, typed, now)
@@ -1457,7 +1519,7 @@ class AgentRunner:
                 last = "stopped" if proc.stop_at is not None else "ok" if good else "failed"
                 self.store.update_case(proc.case_id, agent_state="idle", agent_last=last, agent_push_result=0)
                 self._forget_push(proc.case_id)
-                if case["agent_push_result"] and last != "stopped":    # a stop has said so already
+                if _wants_result(case) and last != "stopped":    # a stop has said so already
                     result_of = (case, last)
         if push:
             self._push(proc.case_id, "Claude is out of limit", self._when(proc.limit["resets_at"], resume_at))
@@ -1468,15 +1530,18 @@ class AgentRunner:
 
     # -- what the page and hk read -------------------------------------------------------------------------------
 
-    def _prompts(self, case_id=None, raw=False):
-        """What every client shows of the open prompts; `raw`, for the page alone, adds what would really run."""
+    def _prompts(self, case_id=None, raw=False, cut=False):
+        """What every client shows of the open prompts. `raw`, for the page alone, adds what would really run; `cut`,
+        for the status that every client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's
+        detail carries the whole of it."""
         views = []
         for p in self.store.open_prompts(case_id):
+            over = cut and len(p["shown"]) > SHOWN_MAX
             view = {"id": p["id"], "case": p["case_id"], "host": self._case(p["case_id"])["host"], "kind": p["kind"],
-                    "tool": p["tool"], "say": _say_of(p["kind"], p["tool"]), "shown": p["shown"],
+                    "tool": p["tool"], "say": _say_of(p["kind"], p["tool"]),
+                    "shown": p["shown"][:SHOWN_MAX] if over else p["shown"], "cut": over,
                     "differs": bool(p["differs"]), "description": p["description"], "subagent": p["subagent"],
-                    "questions": json.loads(p["questions"]) if p["questions"] else [],
-                    "plan": p["shown"] if p["kind"] == "plan" else "", "opened": p["opened"]}
+                    "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"]}
             views.append({**view, "raw": self.raw_of(p["id"])} if raw else view)
         return views
 
@@ -1509,11 +1574,11 @@ class AgentRunner:
                 "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 
-    def status_part(self, raw_prompts=False):
-        """The `agent` part of the status."""
+    def status_part(self):
+        """The `agent` part of the status, which every client polls: its prompts' `shown` is cut."""
         why = self.off_reason()
         with self._lock:
             running = sorted(self._procs)
         limit, limit_text = self._limit_part()
-        return {"enabled": not why, "why": why, "running": running, "prompts": self._prompts(raw=raw_prompts),
+        return {"enabled": not why, "why": why, "running": running, "prompts": self._prompts(cut=True),
                 "limit": limit, "limit_text": limit_text}

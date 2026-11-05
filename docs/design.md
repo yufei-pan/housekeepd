@@ -206,15 +206,17 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   (as `allowed_warning` when `overageStatus` says so), so nothing says out of limit while Claude works. A `limited` case
   tries again at its reset or an hour on (`LIMIT_RETRY_S`), whichever is first; the reset can be days off, and the
   hourly try is how credits bought mid-window take effect with nothing typed. A reset missing, past or unreadable
-  leaves the hour. Words held for the exit go first, and the resume finds out for itself. One line each time it goes
-  `limited`, but one push per episode (meta `agent_limit_pushed`: typed words, a Stop or a turn that ends otherwise
-  end it; going `limited` again after a retry pushes nothing). At `agent_resume_at`, `tick` makes the case `queued`
+  leaves the hour. Words held for the exit go first, and the resume finds out for itself. One `started` line and one
+  limit line per episode, and one push (meta `agent_limit_pushed`: typed words, a Stop, a spawn that can't start or a turn
+  that ends otherwise end it); a retry that goes `limited` again adds nothing. At `agent_resume_at`, `tick` makes the case `queued`
   with `limit_message()` (it says the limit "may have lifted") then any held `tell`, so a carry-on goes through the
   slots in strict mode. A typed reply starts at once and takes a held `tell` along. `limit_reached` holds until the
   reset, or an hour from the event when there is none; a retry's `allowed` event lifts it earlier. `limit_words`
   builds the sentence for `view` and `status_part`: `carries on at T` when the reset is the next try,
   `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
-  limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said. A time
+  limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said, naming
+  its try and never calling it a reset. The status names the earliest next try of the `limited` cases, so it reads as
+  theirs do. A time
   is `HH:MM`, with the weekday from a day ahead.
 - *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
   continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
@@ -222,18 +224,24 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
   didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
-  process's outbox holds. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
-  with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
+  process's outbox holds, and what it was given since its last `init` or `result` (`proc.unseen`, each with whether it
+  was typed), because the CLI has no ack and the stop may have killed it before it took them. The next start sends
+  them again: a repeat is better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result`
+  arrives, unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is
+  voided, with its line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so
+  it goes `queued` with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
   memory could have answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or
   `closing` case then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict
-  `--resume` goes through the slots with `restart_message(held)`. If it is 1, the case goes `idle`/`failed` with a line
-  and a push, and any held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` is
-  a user's Stop that the exit never got to write: `stop_turn` writes that word early for this, and the case goes `idle`,
-  or `queued` when words came after the Stop. A good `result` resets `agent_continued`, and so do typed words; an error
+  `--resume` goes through the slots with `restart_message(held)`, in typed mode when the words it carries were typed. If
+  it is 1, the case goes `idle`/`failed` with a line and a push, and any held words stay for the next message. A
+  `closing` case whose `agent_last` is already `stopped` or `ok` is a turn that was over: a user's Stop that the exit
+  never got to write (`stop_turn` writes that word early for this), or a good `result` (`tick` writes `ok` when it
+  closes stdin). It is never continued and never told it was cut off, and it goes `idle`, or `queued` when words came
+  after it; this comes before the no-command check, so a Stop is never reported as a failure. A good `result` resets `agent_continued`, and so do typed words; an error
   `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own
   text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
-  `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a `limited` one finds
-  out at its next try.
+  `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a turn that was cut off
+  also pushes. A `limited` one finds out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
@@ -441,9 +449,12 @@ The first look also reviews each host's security baseline once.
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap, and named first in a summary, where its buttons are lost and Needs you
   answers. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
-  `requires_user_interaction`, a page URL, a body of at most `BODY_MAX` bytes, `shown_body(body) == body` for the whole
-  body (so a private key with its head in the command and its tail in the description counts), and no control, format
-  (bidi, zero-width), private-use, unassigned or line-separator character in the command. Then the title is `<host>:
+  `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
+  collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
+  `run_in_background` (Allow answers with the whole input), a command that is ASCII and printable (a look-alike letter,
+  a blank character or a bidi mark would have the eye read what doesn't run; a non-ASCII filename gets the link
+  instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
+  tail in the description counts). Then the title is `<host>:
   Claude wants to run a command` and the body the command, a blank line, and the description (one line, 200 characters).
   Otherwise the title is `<host>: Claude is waiting` and the body the description or the tool's name, with no command. A
   command is never in a title. The end of a prompt, by an answer, a cancel, a stop, its 4 h or a restart, withdraws a
@@ -454,8 +465,10 @@ The first look also reviews each host's security baseline once.
   code is minted per push and is no fix code: `case_fix_code` and `expire_fix_codes` don't see it, so it never reaches
   `detail` and outlives its case, for `ASK_CODE_TTL_S`.
 - **A turn's result** pushes (kind `agent`, body `agent_why` or "open the case", title `Claude finished` or `Claude
-  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` is set. `look(push_result=True)`
-  sets it, also on a turn already running or waiting, and the tick sets it for a typed process past `TYPED_PUSH_S`. It
+  failed`, `security` for a security note) at the turn's end when the case's `agent_push_result` says to; a failed turn's body is always "open the case", since
+  `agent_push_result` is 1 when someone asked (`look(push_result=True)`, also on a turn already running or waiting; the tick
+  sets it for a process whose typed words are `TYPED_PUSH_S` old) and 2 for a pick-up of an urgent or security note,
+  which pushes only while the note is still open: Claude settling it is "no push". It
   lives only in the row, so a restart keeps it and the continued turn's end pushes. It clears when it pushes. A
   `limited`, resuming or restarting case keeps it, since its turn isn't over. A Stop or a second restart clears it with
   no result push: the first was asked for, and the second has a push of its own. There is no digest line per turn.
@@ -502,8 +515,10 @@ what can't be read, 404 unknown, 410 used, expired or no longer waiting, 413 ove
 the reason when the agent is off. Never 401 or 403 beyond the run code and the device checks that every route has,
 because `hk` reads those as a bad token.
 
-Raw commands go to page callers alone: `/api/status` and `GET /api/cases/<id>` add `raw` to each prompt for them, and a
-CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. `need_you` adds one for each closed
+Raw commands go to page callers alone, and only in a case's detail: `GET /api/cases/<id>` adds `raw` to each prompt for
+them, and a CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. `/api/status` is polled
+by every client, so its prompts carry `shown` cut to 400 characters with `cut` true, and no `raw`; a cut prompt is a
+link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each closed
 case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has. `?after=<line id>`
 on a case returns only newer lines; a blank one means none, and anything but a line id is a 400. `QUIET` matches on the
 path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.

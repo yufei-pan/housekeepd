@@ -255,7 +255,7 @@ class FakeEngine:
         with self._lock:
             self.calls.append(call)
 
-    def status(self, now, raw_prompts=False):
+    def status(self, now):
         self._call("status", now)
         return self.status_result
 
