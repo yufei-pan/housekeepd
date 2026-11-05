@@ -58,6 +58,17 @@ look_at = "07:30"
 # vps-firewatcher = "<python3 -c 'import secrets; print(secrets.token_urlsafe(32))'>"
 # hub-firewatcher = "<python3 -c 'import secrets; print(secrets.token_urlsafe(32))'>"
 
+# Claude Code, run by the daemon so you can talk to it from the page, a push and `hk`. Off until `command` is set.
+[agent]
+# command = ""           # absolute path of the `claude` program; empty means off: no ask box, and status says why
+# cwd = ""               # where it runs; empty means the folder `agent` beside paths.db, made at the first run
+# path = []              # folders added to its PATH: a list, or one string with `:` between them
+# typed_mode = "default" # the permission mode when you typed the words; anything else always runs in default. One of
+#     default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default
+# max_running = 3        # how many run at once, at least 1
+# notes = ""             # a file appended to its system prompt
+# settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort
+
 # Where things live; the defaults match `make install` and the unit, so there is rarely a reason to set these.
 [paths]
 # socket = "/run/housekeepd/web.sock"           # the page's unix socket (tailscale serve points at it)
@@ -71,3 +82,5 @@ look_at = "07:30"
 #     refuses to start and names it
 # hosts = "/etc/housekeepd/hosts.toml"
 # web = "/usr/local/lib/housekeepd/web"
+# agent_tools = "/var/lib/housekeepd/agent-tools"  # tools Claude Code wrote and you approved; by default beside db
+# proposals = "/var/lib/housekeepd/proposals"      # frozen copies of the tools it proposed; by default beside db

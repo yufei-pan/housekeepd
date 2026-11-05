@@ -1,6 +1,6 @@
 """The history store: one SQLite file with metric history (raw samples, then 5-minute rollups), tool runs,
 the latest output per card, findings, events, the push queue, cases with their timelines, host notes, baseline
-items, one-tap fix codes and a small key-value meta table.
+items, one-tap fix codes, what Claude Code is waiting to be answered on, and a small key-value meta table.
 
 One connection behind one lock; every public method takes the lock, so the engine and the notifier can
 share a Store between threads. The engine and the notifier own the rules (what a finding's level means,
@@ -33,7 +33,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) 
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT);
+CREATE TABLE IF NOT EXISTS cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT, agent_session TEXT DEFAULT '', agent_state TEXT DEFAULT '', agent_continued INTEGER DEFAULT 0, agent_held TEXT, agent_why TEXT DEFAULT '', agent_last TEXT DEFAULT '', agent_resume_at REAL);
 CREATE INDEX IF NOT EXISTS cases_by_closed ON cases (closed);
 CREATE TABLE IF NOT EXISTS timeline (id INTEGER PRIMARY KEY, case_id INTEGER, ts REAL, kind TEXT, text TEXT, detail TEXT, run_id INTEGER);
 CREATE INDEX IF NOT EXISTS timeline_by_case ON timeline (case_id);
@@ -45,6 +45,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS safe_entries_rule ON safe_entries (host, tool,
 CREATE TABLE IF NOT EXISTS safe_runs (id INTEGER PRIMARY KEY, entry_id INTEGER, host TEXT, key TEXT, finding_id INTEGER, finding_first_seen REAL, case_id INTEGER, run_id INTEGER, started REAL, ended REAL, deadline REAL, result TEXT, reason TEXT, judged REAL);
 CREATE INDEX IF NOT EXISTS safe_runs_by_entry ON safe_runs (entry_id);
 CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
+CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGER, kind TEXT, tool TEXT, shown TEXT, differs INTEGER, description TEXT, subagent TEXT, questions TEXT, code TEXT UNIQUE, opened REAL, state TEXT DEFAULT 'open', answer TEXT, who TEXT, answered REAL, push_id INTEGER);
+CREATE INDEX IF NOT EXISTS agent_prompts_by_case ON agent_prompts (case_id);
 """
 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
@@ -52,7 +54,9 @@ CREATE INDEX IF NOT EXISTS safe_runs_by_problem ON safe_runs (host, key);
 ADDED_COLUMNS = {
     "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER")),
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
-    "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT")),
+    "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT"), ("agent_session", "TEXT DEFAULT ''"),
+              ("agent_state", "TEXT DEFAULT ''"), ("agent_continued", "INTEGER DEFAULT 0"), ("agent_held", "TEXT"),
+              ("agent_why", "TEXT DEFAULT ''"), ("agent_last", "TEXT DEFAULT ''"), ("agent_resume_at", "REAL")),
     "timeline": (("run_id", "INTEGER"),),
     "items": (("changed", "REAL"),),
     "fix_codes": (("id", "INTEGER"), ("kind", "TEXT DEFAULT 'fix'"), ("source", "TEXT DEFAULT ''"),
@@ -87,7 +91,10 @@ FINDING_FIELDS = frozenset(("level", "text", "last_seen", "seen_streak", "missin
 CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id", "event_id", "evidence", "opened",
                          "closed", "close_reason", "priority", "deadline", "triage", "tries", "verdict", "decided",
                          "decided_at", "push_id", "always_notify", "urgent", "security", "after", "sender",
-                         "needs_claude", "card", "actions", "autofix"))
+                         "needs_claude", "card", "actions", "autofix", "agent_session", "agent_state",
+                         "agent_continued", "agent_held", "agent_why", "agent_last", "agent_resume_at"))
+PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
+                           "opened", "state", "answer", "who", "answered", "push_id"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
                           "proposed_case", "proposed_run", "proposed_at", "approved_at", "approved_via",
                           "approved_device", "state", "paused_at", "pause_reason", "resumed_at", "resumed_via",
@@ -247,6 +254,7 @@ class Store:
             db.execute("DELETE FROM cases WHERE id IN (%s)" % old_cases, (gone,))
             db.execute("DELETE FROM fix_codes WHERE expires < ?", (old,))
             db.execute("DELETE FROM safe_runs WHERE started < ?", (now - SAFE_RUNS_KEEP_S,))
+            db.execute("DELETE FROM agent_prompts WHERE state != 'open' AND answered < ?", (old,))
 
     # -- runs and latest output ----------------------------------------------------------------
 
@@ -466,8 +474,21 @@ class Store:
         return self._write("INSERT INTO timeline (case_id, ts, kind, text, detail, run_id) VALUES (?, ?, ?, ?, ?, ?)",
                            (case_id, ts, kind, text, detail, run_id))
 
-    def lines(self, case_id: int) -> list:
-        return self._dicts("SELECT * FROM timeline WHERE case_id=? ORDER BY ts, id", (case_id,))
+    def lines(self, case_id: int, after=None) -> list:
+        """The case's lines in time order. With `after` (a line id), only the lines added since, in id order: a poll
+        takes the last one's id as its next `after`, so a clock stepping back can't make it fetch a line twice."""
+        if after is None:
+            return self._dicts("SELECT * FROM timeline WHERE case_id=? ORDER BY ts, id", (case_id,))
+        return self._dicts("SELECT * FROM timeline WHERE case_id=? AND id > ? ORDER BY id", (case_id, after))
+
+    def last_line_ts(self, case_id: int):
+        """The time of the case's latest line, or None when it has none."""
+        return self._query("SELECT max(ts) FROM timeline WHERE case_id=?", (case_id,))[0][0]
+
+    def agent_cases(self, states: tuple) -> list:
+        """The cases whose agent_state is in `states`, open or closed, oldest first."""
+        marks = ",".join("?" * len(states))
+        return self._dicts("SELECT * FROM cases WHERE agent_state IN (%s) ORDER BY id" % marks, tuple(states))
 
     # -- host notes ------------------------------------------------------------------------------
 
@@ -678,6 +699,50 @@ class Store:
         does not count) whose deadline is after `now`, or None: an auto-fix is at work, so a tapped fix is refused."""
         return self._query("SELECT max(deadline) FROM safe_runs WHERE host=? AND key=? AND result IN (%s) "
                            "AND deadline > ?" % ",".join("?" * len(HOLDING)), (host, key, *HOLDING, now))[0][0]
+
+    # -- what Claude Code waits on: tool prompts, questions and plans -----------------------------
+
+    def add_prompt(self, **fields) -> int:
+        """A new prompt, `open` unless `state` says otherwise; sqlite3.IntegrityError when its code is taken."""
+        _check_fields("add_prompt", fields, PROMPT_FIELDS)
+        return self._write("INSERT INTO agent_prompts (%s) VALUES (%s)"
+                           % (", ".join(fields), ", ".join("?" * len(fields))), tuple(fields.values()))
+
+    def prompt(self, prompt_id):
+        rows = self._dicts("SELECT * FROM agent_prompts WHERE id=?", (prompt_id,))
+        return rows[0] if rows else None
+
+    def prompt_by_code(self, code):
+        rows = self._dicts("SELECT * FROM agent_prompts WHERE code=?", (code,))
+        return rows[0] if rows else None
+
+    def update_prompt(self, prompt_id: int, **fields) -> None:
+        _check_fields("update_prompt", fields, PROMPT_FIELDS)
+        if fields:
+            sets = ", ".join("%s=?" % name for name in fields)
+            self._write("UPDATE agent_prompts SET %s WHERE id=?" % sets, (*fields.values(), prompt_id))
+
+    def open_prompts(self, case_id=None) -> list:
+        """The prompts still waiting, the whole store's or one case's, oldest first."""
+        where, args = ("", ()) if case_id is None else (" AND case_id=?", (case_id,))
+        return self._dicts("SELECT * FROM agent_prompts WHERE state='open'%s ORDER BY opened, id" % where, args)
+
+    def answer_prompt(self, *, id=None, code=None, state, answer, who, now):
+        """Answers the open prompt with this id (or else this code). The row goes only to the call that answered it;
+        every other call, a second tap or a stale push's, gets None."""
+        column, value = ("id", id) if id is not None else ("code", code)
+        with self._lock, self._db:
+            rows = self._db.execute("UPDATE agent_prompts SET state=?, answer=?, who=?, answered=? "
+                                    "WHERE %s=? AND state='open' RETURNING *" % column,
+                                    (state, answer, who, now, value)).fetchall()
+        return dict(rows[0]) if rows else None
+
+    def void_prompts(self, case_id: int, now: float) -> list:
+        """The case's open prompts can no longer be answered; the ids of those this call voided."""
+        with self._lock, self._db:
+            rows = self._db.execute("UPDATE agent_prompts SET state='void', answered=? "
+                                    "WHERE case_id=? AND state='open' RETURNING id", (now, case_id)).fetchall()
+        return [r[0] for r in rows]
 
     # -- meta and size -----------------------------------------------------------------------------
 

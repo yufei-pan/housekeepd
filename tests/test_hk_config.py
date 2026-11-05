@@ -329,3 +329,63 @@ def test_look_at_defaults_to_0730_and_takes_the_digest_spellings(tmp_path):
     assert load_config(write(tmp_path, "hk.toml", 'look_at = "6:45"\n')).look_at == time(6, 45)
     with pytest.raises(ValueError, match="look_at"):
         load_config(write(tmp_path, "bad.toml", 'look_at = "7.30am"\n'))
+
+
+def write_config(tmp_path, text):
+    path = tmp_path / "housekeepd.toml"
+    path.write_text(text)
+    return path
+
+
+def test_agent_defaults_mean_off():
+    a = config_mod.Config().agent
+    assert (a.command, a.cwd, a.path, a.typed_mode, a.max_running, a.notes, a.settings) == ("", "", (), "default", 3, "", "")
+
+
+def test_agent_keys_are_read_tolerantly(tmp_path):
+    c = load_config(write_config(tmp_path, '[agent]\ncommand = " /opt/claude "\ncwd = "/srv/a"\ntyped_mode = "AUTO"\n'
+                                           'path = "/a:/b"\nmax_running = 5\nnotes = "/n.md"\nsettings = "/s.json"\n'))
+    a = c.agent
+    assert (a.command, a.cwd, a.typed_mode, a.path, a.max_running, a.notes, a.settings) == (
+        "/opt/claude", "/srv/a", "auto", ("/a", "/b"), 5, "/n.md", "/s.json")
+    for word, want in (("manual", "default"), ("MANUAL", "default"), ("acceptedits", "acceptEdits"),
+                       ("accept-edits", "acceptEdits"), (" dontask ", "dontAsk"), ("Plan", "plan"),
+                       ("bypasspermissions", "bypassPermissions"), ("default", "default")):
+        assert load_config(write_config(tmp_path, '[agent]\ntyped_mode = "%s"\n' % word)).agent.typed_mode == want, word
+    for value, want in (('["/a", "/b:/c"]', ("/a", "/b", "/c")), ('" /a : :/b "', ("/a", "/b")), ('""', ()), ("[]", ())):
+        assert load_config(write_config(tmp_path, "[agent]\npath = %s\n" % value)).agent.path == want, value
+    assert load_config(write_config(tmp_path, '[agent]\nmax_running = "2"\n')).agent.max_running == 2
+
+
+@pytest.mark.parametrize("line, key", [
+    ("max_running = 0", "agent.max_running"), ("max_running = -1", "agent.max_running"),
+    ("max_running = 1.5", "agent.max_running"), ("max_running = true", "agent.max_running"),
+    ('max_running = "many"', "agent.max_running"), ('typed_mode = "yolo"', "agent.typed_mode"),
+    ("typed_mode = 3", "agent.typed_mode"), ("path = 3", "agent.path"), ("command = []", "agent.command"),
+    ("cwd = []", "agent.cwd"), ("notes = []", "agent.notes"), ("settings = []", "agent.settings"),
+])
+def test_bad_agent_value_names_its_key(tmp_path, line, key):
+    with pytest.raises(ValueError) as e:
+        load_config(write_config(tmp_path, "[agent]\n%s\n" % line))
+    assert key in str(e.value)
+
+
+def test_agent_that_is_no_table_is_named(tmp_path):
+    with pytest.raises(ValueError, match="agent: expected a table"):
+        load_config(write_config(tmp_path, 'agent = "on"\n'))
+
+
+def test_agent_paths_default_beside_the_db(tmp_path):
+    c = load_config(write_config(tmp_path, '[paths]\ndb = "%s/h.sqlite"\n' % tmp_path))
+    assert c.agent_tools_dir == tmp_path / "agent-tools"
+    assert c.proposals_dir == tmp_path / "proposals"
+    assert c.agent_cwd == tmp_path / "agent"
+    assert load_config(None).agent_tools_dir == Path("/var/lib/housekeepd/agent-tools")
+
+
+def test_agent_paths_can_be_set(tmp_path):
+    c = load_config(write_config(tmp_path, '[paths]\ndb = "/d/h.sqlite"\nagent_tools = "/t"\nproposals = "/p"\n'
+                                           '[agent]\ncwd = "/w"\n'))
+    assert (c.agent_tools_dir, c.proposals_dir, c.agent_cwd) == (Path("/t"), Path("/p"), Path("/w"))
+    with pytest.raises(ValueError, match="paths.agent_tools"):
+        load_config(write_config(tmp_path, "[paths]\nagent_tools = 3\n"))

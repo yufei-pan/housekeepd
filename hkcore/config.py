@@ -228,6 +228,42 @@ def _fix_buttons(value):
     return FIX_BUTTONS[word]
 
 
+TYPED_MODES = ("default", "auto", "acceptEdits", "plan", "dontAsk", "bypassPermissions", "manual")
+
+
+def _typed_mode(value):
+    """A permission mode in its canonical case, from any case or spacing; `manual` reads as `default`."""
+    word = re.sub(r"[-_\s]", "", str(value)).lower()
+    for mode in TYPED_MODES:
+        if word == mode.lower():
+            return "default" if mode == "manual" else mode
+    raise ValueError("expected one of %s, got %r" % (", ".join(TYPED_MODES), value))
+
+
+def _search_path(value):
+    """Folders from a list, or one string with `:` between them (a list item may hold `:` too); blanks dropped."""
+    return tuple(d.strip() for item in str_list(value) for d in item.split(":") if d.strip())
+
+
+def _at_least_one(value):
+    text = str(value).strip() if isinstance(value, (int, str)) and not isinstance(value, bool) else ""
+    if not text.isdecimal() or int(text) < 1:
+        raise ValueError("expected a whole number of at least 1, got %r" % (value,))
+    return int(text)
+
+
+@dataclass
+class AgentConfig:
+    """`[agent]`: how the daemon runs Claude Code. An empty command means it doesn't."""
+    command: str = ""
+    cwd: str = ""    # where it runs; empty means Config.agent_cwd's default
+    path: tuple = ()    # folders added to the child's PATH
+    typed_mode: str = "default"    # the permission mode of a spawn from typed words
+    max_running: int = 3
+    notes: str = ""    # a file appended to the system prompt
+    settings: str = ""    # a JSON file merged into the settings the child gets
+
+
 @dataclass
 class Config:
     user_login: str = ""
@@ -252,6 +288,22 @@ class Config:
     tools_dirs: tuple = (INSTALL_DIR / "tools",)    # later folders win file by file (toolspec.overlay_files)
     hosts_file: Path = Path("/etc/housekeepd/hosts.toml")    # beside housekeepd.toml
     web_dir: Path = INSTALL_DIR / "web"
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    agent_tools: object = None    # paths.agent_tools; read agent_tools_dir, which has the default
+    proposals: object = None    # paths.proposals; read proposals_dir, which has the default
+
+    # These three derive from `db`, so a non-standard install stays out of the real state folder.
+    @property
+    def agent_tools_dir(self):
+        return Path(self.agent_tools) if self.agent_tools else self.db.parent / "agent-tools"
+
+    @property
+    def proposals_dir(self):
+        return Path(self.proposals) if self.proposals else self.db.parent / "proposals"
+
+    @property
+    def agent_cwd(self):
+        return Path(self.agent.cwd) if self.agent.cwd else self.db.parent / "agent"
 
     @property
     def lib_dirs(self):
@@ -327,7 +379,8 @@ def load_config(path=None):
     if not isinstance(paths, dict):
         raise ValueError("%s: paths: expected a table" % path)
     for attr, key in (("socket", "socket"), ("cli_token", "cli_token"), ("db", "db"), ("out_dir", "out"),
-                      ("hosts_file", "hosts"), ("web_dir", "web")):
+                      ("hosts_file", "hosts"), ("web_dir", "web"), ("agent_tools", "agent_tools"),
+                      ("proposals", "proposals")):
         get(key, as_path, lambda v, attr=attr: setattr(c, attr, v), table=paths, prefix="paths.")
 
     def folders(v):
@@ -337,4 +390,11 @@ def load_config(path=None):
         return found
 
     get("tools", folders, lambda v: setattr(c, "tools_dirs", v), table=paths, prefix="paths.")
+    agent = data.get("agent", {})
+    if not isinstance(agent, dict):
+        raise ValueError("%s: agent: expected a table" % path)
+    for key, convert in (("command", text), ("cwd", text), ("notes", text), ("settings", text), ("path", _search_path),
+                         ("typed_mode", _typed_mode), ("max_running", _at_least_one)):
+        get(key, convert, lambda v, key=key: setattr(c.agent, key, v.strip() if isinstance(v, str) else v),
+            table=agent, prefix="agent.")
     return c

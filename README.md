@@ -24,6 +24,9 @@ housekeepd is Python and the standard library only. There is nothing to `pip ins
 - **The page:** Tailscale on the hub and on the devices you browse from. The page trusts the identity headers
   that `tailscale serve` adds, and nothing else. Without Tailscale you still have `hk` and pushes.
 - **Triage (optional):** a model behind an OpenAI-compatible API, with a key.
+- **Claude Code (optional):** the `claude` program on the hub, and its path in `[agent] command`. See
+  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `max_running`, `notes` and
+  `settings`. With no `command` it stays off.
 
 ## Install
 

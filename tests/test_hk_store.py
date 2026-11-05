@@ -805,3 +805,185 @@ def test_neutral_text_is_idempotent(tmp_path):
     once = dump(path)
     Store(path).close()
     assert dump(path) == once
+
+
+# the cases table as it shipped before the agent columns
+PRE_AGENT_CASES = """
+CREATE TABLE cases (id INTEGER PRIMARY KEY, host TEXT, source TEXT, kind TEXT, title TEXT, ident TEXT, finding_id INTEGER, event_id INTEGER, evidence TEXT, opened REAL, closed REAL, close_reason TEXT, priority INTEGER, deadline REAL, triage TEXT, tries INTEGER DEFAULT 0, verdict TEXT, decided TEXT, decided_at REAL, push_id INTEGER, always_notify INTEGER DEFAULT 0, urgent INTEGER DEFAULT 0, security INTEGER DEFAULT 0, after TEXT, sender TEXT, needs_claude INTEGER DEFAULT 0, card TEXT, actions TEXT, autofix TEXT);
+"""
+
+
+def test_old_cases_table_gains_the_agent_columns(tmp_path):
+    db = tmp_path / "old.sqlite"
+    old = sqlite3.connect(str(db))
+    old.executescript(PRE_AGENT_CASES)
+    old.execute("INSERT INTO cases (host, kind, title) VALUES ('hub', 'note', 'kept')")
+    old.commit()
+    old.close()
+    s = Store(db)
+    c = s.case(1)
+    assert c["title"] == "kept"
+    assert (c["agent_session"], c["agent_state"], c["agent_continued"], c["agent_held"], c["agent_why"], c["agent_last"],
+            c["agent_resume_at"]) == ("", "", 0, None, "", "", None)
+    s.update_case(1, agent_session="u", agent_state="running", agent_continued=1, agent_held='{"text":"x"}', agent_why="w",
+                  agent_last="ok", agent_resume_at=5.0)
+    assert s.case(1)["agent_state"] == "running" and s.case(1)["agent_resume_at"] == 5.0
+    s.close()
+    Store(tmp_path / "new.sqlite").close()
+
+    def columns(path):
+        conn = sqlite3.connect(str(path))
+        out = {t: [r[1:] for r in conn.execute("PRAGMA table_info(%s)" % t)] for t in ("cases", "agent_prompts")}
+        conn.close()
+        return out
+    assert columns(db) == columns(tmp_path / "new.sqlite")
+
+
+def test_lines_after_returns_only_newer(store):
+    cid = store.add_case(host="hub", kind="note")
+    first = store.add_line(cid, 10, "you", "one")
+    second = store.add_line(cid, 20, "claude", "two")
+    other = store.add_line(store.add_case(host="hub", kind="note"), 30, "you", "other case")
+    third = store.add_line(cid, 40, "you", "three")
+    assert other and [ln["text"] for ln in store.lines(cid)] == ["one", "two", "three"]
+    assert [ln["text"] for ln in store.lines(cid, after=first)] == ["two", "three"]
+    assert [ln["id"] for ln in store.lines(cid, after=second)] == [third]
+    assert store.lines(cid, after=third) == []
+    assert len(store.lines(cid, after=0)) == 3
+
+
+def test_lines_after_stays_in_id_order_when_the_clock_stepped_back(store):
+    # a poll takes the last line's id as its next `after`, so that id must be the highest it was given
+    cid = store.add_case(host="hub", kind="note")
+    first = store.add_line(cid, 100, "you", "one")
+    store.add_line(cid, 200, "you", "two")
+    stepped = store.add_line(cid, 150, "you", "three, the clock stepped back")
+    assert [ln["id"] for ln in store.lines(cid, after=first)][-1] == stepped
+    assert store.lines(cid, after=stepped) == []
+    assert [ln["text"] for ln in store.lines(cid)][-1] == "two"    # the whole list stays in time order
+
+
+def test_last_line_ts(store):
+    cid = store.add_case(host="hub", kind="note")
+    assert store.last_line_ts(cid) is None
+    store.add_line(cid, 200, "you", "two")
+    store.add_line(cid, 150, "you", "one")
+    assert store.last_line_ts(cid) == 200
+
+
+def prompt(store, case_id=1, code="c1", **fields):
+    return store.add_prompt(case_id=case_id, kind="tool", tool="Bash", shown="ls", differs=0, code=code, opened=NOW, **fields)
+
+
+def test_add_prompt_reads_back_open(store):
+    pid = prompt(store, description="list", subagent="sub", questions="[]", push_id=7)
+    p = store.prompt(pid)
+    assert (p["state"], p["case_id"], p["kind"], p["tool"], p["shown"], p["differs"], p["description"], p["subagent"],
+            p["questions"], p["code"], p["opened"], p["push_id"]) == (
+        "open", 1, "tool", "Bash", "ls", 0, "list", "sub", "[]", "c1", NOW, 7)
+    assert (p["answer"], p["who"], p["answered"]) == (None, None, None)
+    assert store.prompt_by_code("c1")["id"] == pid
+    assert store.prompt(999) is None and store.prompt_by_code("nope") is None
+    store.update_prompt(pid, push_id=8, shown="ls -l")
+    assert (store.prompt(pid)["push_id"], store.prompt(pid)["shown"]) == (8, "ls -l")
+    with pytest.raises(ValueError, match="bogus"):
+        store.update_prompt(pid, bogus=1)
+    with pytest.raises(ValueError, match="bogus"):
+        store.add_prompt(bogus=1)
+    with pytest.raises(sqlite3.IntegrityError):
+        prompt(store, code="c1")
+
+
+def test_open_prompts_lists_the_open_ones(store):
+    a = prompt(store, case_id=1, code="a")
+    b = prompt(store, case_id=2, code="b")
+    c = prompt(store, case_id=1, code="c")
+    store.answer_prompt(id=c, state="denied", answer="no", who="page", now=NOW)
+    assert [p["id"] for p in store.open_prompts()] == [a, b]
+    assert [p["id"] for p in store.open_prompts(1)] == [a]
+    assert store.open_prompts(case_id=3) == []
+
+
+def test_answer_prompt_answers_once(store):
+    by_id = prompt(store, code="a")
+    row = store.answer_prompt(id=by_id, state="allowed", answer="yes", who="page", now=NOW + 1)
+    assert (row["id"], row["state"], row["answer"], row["who"], row["answered"]) == (by_id, "allowed", "yes", "page", NOW + 1)
+    assert store.answer_prompt(id=by_id, state="denied", answer="no", who="push", now=NOW + 2) is None
+    assert store.answer_prompt(code="a", state="denied", answer="no", who="push", now=NOW + 2) is None
+    assert store.prompt(by_id)["state"] == "allowed" and store.prompt(by_id)["answered"] == NOW + 1
+    by_code = prompt(store, code="b")
+    assert store.answer_prompt(code="b", state="denied", answer="no", who="push", now=NOW + 3)["id"] == by_code
+    assert store.answer_prompt(code="b", state="allowed", answer="yes", who="page", now=NOW + 4) is None
+    assert store.prompt(by_code)["state"] == "denied"
+    assert store.answer_prompt(id=999, state="allowed", answer="", who="page", now=NOW) is None
+    assert store.answer_prompt(code="nope", state="allowed", answer="", who="page", now=NOW) is None
+    assert store.answer_prompt(state="allowed", answer="", who="page", now=NOW) is None
+
+
+def test_answer_prompt_has_one_winner_between_threads(store):
+    pid = prompt(store)
+    wins, start = [], threading.Barrier(8)
+
+    def tap(i):
+        start.wait()
+        row = store.answer_prompt(id=pid, state="allowed", answer=str(i), who="page", now=NOW)
+        if row:
+            wins.append(row)
+    threads = [threading.Thread(target=tap, args=(i,)) for i in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(wins) == 1 and store.prompt(pid)["answer"] == wins[0]["answer"]
+
+
+def test_void_prompts_leaves_answered_ones(store):
+    answered = prompt(store, case_id=1, code="a")
+    store.answer_prompt(id=answered, state="allowed", answer="yes", who="page", now=NOW)
+    waiting = prompt(store, case_id=1, code="b")
+    waiting2 = prompt(store, case_id=1, code="c")
+    elsewhere = prompt(store, case_id=2, code="d")
+    assert sorted(store.void_prompts(1, NOW + 5)) == [waiting, waiting2]
+    assert store.prompt(answered)["state"] == "allowed" and store.prompt(answered)["answered"] == NOW
+    assert (store.prompt(waiting)["state"], store.prompt(waiting)["answered"]) == ("void", NOW + 5)
+    assert store.prompt(elsewhere)["state"] == "open"
+    assert store.void_prompts(1, NOW + 6) == []
+    assert store.answer_prompt(id=waiting, state="allowed", answer="late", who="page", now=NOW + 7) is None
+
+
+def test_agent_cases_includes_closed(store):
+    running = store.add_case(host="hub", kind="note", agent_state="running")
+    closed = store.add_case(host="hub", kind="note", agent_state="running", closed=NOW)
+    limited = store.add_case(host="hub", kind="note", agent_state="limited")
+    store.add_case(host="hub", kind="note", agent_state="idle")
+    store.add_case(host="hub", kind="note")
+    assert [c["id"] for c in store.agent_cases(("running", "limited"))] == [running, closed, limited]
+    assert store.agent_cases(()) == []
+
+
+def test_thin_keeps_open_prompts(store):
+    old = NOW - KEEP_30D - 10
+    still_open = prompt(store, code="open")
+    store.update_prompt(still_open, opened=old)
+    old_answer = prompt(store, code="old-answer")
+    store.answer_prompt(id=old_answer, state="allowed", answer="yes", who="page", now=old)
+    old_void = prompt(store, case_id=2, code="old-void")
+    store.void_prompts(2, old)
+    fresh = prompt(store, code="fresh")
+    store.answer_prompt(id=fresh, state="denied", answer="no", who="page", now=NOW - 10)
+    store.thin(NOW)
+    assert store.prompt(still_open)["state"] == "open"
+    assert store.prompt(fresh)["state"] == "denied"
+    assert store.prompt(old_answer) is None and store.prompt(old_void) is None
+
+
+def test_an_answer_and_a_void_survive_a_reopen(tmp_path):
+    s = Store(tmp_path / "h.sqlite")
+    answered = prompt(s, case_id=1, code="a")
+    voided = prompt(s, case_id=2, code="b")
+    assert s.answer_prompt(id=answered, state="allowed", answer="yes", who="page", now=NOW)
+    assert s.void_prompts(2, NOW) == [voided]
+    s.close()
+    s = Store(tmp_path / "h.sqlite")
+    assert (s.prompt(answered)["state"], s.prompt(voided)["state"]) == ("allowed", "void")
+    s.close()

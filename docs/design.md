@@ -338,7 +338,8 @@ drawing, so planted escape sequences never reach the terminal.
 
 One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` (raw metrics, 14 days) and
 `rollup` (5-minute buckets, a year), `runs`, `latest` (each card's last output), `findings`, `events`, `pushes`,
-`cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes` and `meta`. A database from an
+`cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes`, `agent_prompts` (what Claude Code
+waits on; an answered one is kept 30 days, an open one until it is answered) and `meta`. A database from an
 older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
 store; the CaseBook never calls the engine.
 

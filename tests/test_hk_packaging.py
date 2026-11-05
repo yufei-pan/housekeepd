@@ -62,6 +62,18 @@ def test_example_config_has_the_triage_keys_and_loads():
     assert c.look_at.strftime("%H:%M") == "07:30"
 
 
+def test_example_config_documents_every_agent_key():
+    lines = (HK / "housekeepd.toml.example").read_text().splitlines()
+    assert "[agent]" in lines
+    agent = lines[lines.index("[agent]"):]
+    agent = agent[:next(i for i, ln in enumerate(agent) if ln == "[paths]")]
+    for key in ("command", "cwd", "path", "typed_mode", "max_running", "notes", "settings"):
+        assert any(ln.startswith("# %s = " % key) for ln in agent), key
+    paths = lines[lines.index("[paths]"):]
+    for key in ("agent_tools", "proposals"):
+        assert any(ln.startswith("# %s = " % key) for ln in paths), key
+
+
 def test_unit_file_keys():
     cp = configparser.ConfigParser(interpolation=None, strict=False)
     cp.optionxform = str
