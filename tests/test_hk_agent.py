@@ -311,9 +311,9 @@ def test_subagent_events_are_not_stored(runner, fake, clock):
     assert "inner" not in json.dumps(lines(runner, cid))
 
 
-def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, clock):
+def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, clock, gate):
     play(fake, [{"partial": "Hel"}, {"partial": "lo"}, {"wait_message": True}, {"text": "Hello"},
-                {"tool": "Bash", "input": {"command": "sleep 9"}, "seconds": 0.4, "task_started": True},
+                {"tool": "Bash", "input": {"command": "sleep 9"}, "until": str(gate), "task_started": True},
                 {"wait_message": True}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("text") == "Hello")
@@ -322,6 +322,7 @@ def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, c
     runner.ask(cid, "next", clock.t)
     live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
     assert live == {"text": "Bash: sleep 9", "started": began}
+    gate.write_text("")
     wait_until(lambda: lines(runner, cid, "claude-tool"))
     assert runner.view(row(runner, cid))["live"] is None    # the text ended with its line, the tool with its result
     runner.ask(cid, "end", clock.t)
@@ -352,22 +353,28 @@ def test_message_mid_turn_goes_to_stdin(runner, fake, clock):
     assert texts(runner, cid, "you") == ["one", "two"]
 
 
-def closing_run(seconds=0.6):
-    """A turn whose process stays alive that long after stdin's end."""
-    return [{"text": "x"}] + GOOD + [{"sleep": seconds}]
+@pytest.fixture
+def gate(tmp_path):
+    """The file that lets a `closing_run` process go: it stays alive, stdin closed, until a test writes this."""
+    return tmp_path / "exit.go"
+
+
+def closing_run(gate):
+    return [{"text": "x"}] + GOOD + [{"wait_file": str(gate)}]
 
 
 def in_closing(runner, clock, cid):
     settle(runner, clock, cid, "closing")
 
 
-def test_message_in_closing_is_held_and_resumes_at_exit(runner, fake, clock):
-    play(fake, closing_run(), [{"text": "y"}] + GOOD)
+def test_message_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gate):
+    play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
     runner.ask(cid, "two", clock.t)
     held = json.loads(row(runner, cid)["agent_held"])
     assert held == {"text": "two", "typed": True, "at": clock.t}
+    gate.write_text("")
     settle(runner, clock, cid)
     never_overlap(fake)
     assert len(fake.spawns()) == 2
@@ -633,13 +640,14 @@ def test_garbage_on_stdout_never_stops_the_reader(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "ok"
 
 
-def test_verdict_in_closing_is_held_and_resumes_at_exit(runner, fake, clock):
-    play(fake, closing_run(), GOOD)
+def test_verdict_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gate):
+    play(fake, closing_run(gate), GOOD)
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
     runner.tell(cid, "your tool was approved", clock.t)
     assert json.loads(row(runner, cid)["agent_held"]) == {"text": "your tool was approved", "typed": False,
                                                           "at": clock.t}
+    gate.write_text("")
     settle(runner, clock, cid)
     never_overlap(fake)
     spawns = fake.spawns()
@@ -650,14 +658,15 @@ def test_verdict_in_closing_is_held_and_resumes_at_exit(runner, fake, clock):
     assert not texts(runner, cid, "you")[1:]
 
 
-def test_two_messages_in_closing_both_reach_claude(runner, fake, clock):
-    play(fake, closing_run(), GOOD)
+def test_two_messages_in_closing_both_reach_claude(runner, fake, clock, gate):
+    play(fake, closing_run(gate), GOOD)
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
     at = clock.t
     runner.ask(cid, "typed reply", at)
     runner.tell(cid, "a verdict", at + 5)
     assert json.loads(row(runner, cid)["agent_held"]) == {"text": "typed reply\n\na verdict", "typed": True, "at": at}
+    gate.write_text("")
     settle(runner, clock, cid)
     never_overlap(fake)
     assert len(fake.spawns()) == 2
@@ -872,7 +881,7 @@ def test_reader_lines_use_the_runner_clock(runner, fake, clock):
     at = clock.t
     cid = runner.ask(None, "go", at)
     wait_until(lambda: lines(runner, cid, "claude"))
-    assert lines(runner, cid, "claude")[0]["ts"] >= at
+    assert lines(runner, cid, "claude")[0]["ts"] == at    # the clock is frozen: time.time() could not give this
     settle(runner, clock, cid)
 
 
@@ -1426,3 +1435,235 @@ def test_an_allowed_tool_after_a_result_holds_stdin_until_its_output(runner, fak
     assert proc.close_at is not None
     settle(runner, clock, cid)
     assert [ln["detail"] for ln in tool_lines(runner, cid)] == ["finished"]
+
+
+# -- fix round 1 ----------------------------------------------------------------------------------------------
+
+
+class GatedPopen:
+    """subprocess.Popen whose n-th call (1-based) waits for `gate` and then raises OSError; the others are real."""
+
+    def __init__(self, monkeypatch, fail_call):
+        self.fail_call, self.calls = fail_call, 0
+        self.in_popen, self.gate = threading.Event(), threading.Event()
+        self.real = agent_module.subprocess.Popen
+        monkeypatch.setattr(agent_module.subprocess, "Popen", self)
+
+    def __call__(self, *args, **kw):
+        self.calls += 1
+        if self.calls == self.fail_call:
+            self.in_popen.set()
+            assert self.gate.wait(10)
+            raise OSError("cannot fork")
+        return self.real(*args, **kw)
+
+
+def test_words_waiting_on_a_spawn_that_cant_start_are_held_for_the_next_message(runner, fake, clock, monkeypatch):
+    play(fake, [{"text": "ok"}] + GOOD)
+    popen = GatedPopen(monkeypatch, 1)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    first = threading.Thread(target=runner.ask, args=(cid, "one", clock.t))
+    first.start()
+    assert popen.in_popen.wait(10)
+    runner.ask(cid, "two", clock.t)
+    runner.tell(cid, "your tool was approved", clock.t)
+    popen.gate.set()
+    first.join(10)
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_last"] == "failed"
+    assert "cannot fork" in texts(runner, cid, "agent")[-1]
+    assert json.loads(row(runner, cid)["agent_held"]) == {
+        "text": "one\n\ntwo\n\nyour tool was approved", "typed": True, "at": clock.t}
+    runner.ask(cid, "three", clock.t)    # nothing retried by itself; this does, and Claude gets all of it
+    settle(runner, clock, cid)
+    assert said(fake)[0].endswith("one\n\ntwo\n\nyour tool was approved\n\nthree")
+    assert "--session-id" in fake.spawns()[0]["argv"]    # the session that never began wasn't kept
+    assert "the session is gone: starting a new one with the evidence" not in texts(runner, cid, "agent")
+    assert row(runner, cid)["agent_held"] is None and row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_held_tell_survives_a_resume_that_cant_start_and_a_look_carries_it(runner, fake, clock, gate, monkeypatch):
+    play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
+    popen = GatedPopen(monkeypatch, 2)
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "your tool was approved", clock.t)
+    gate.write_text("")
+    popen.gate.set()
+    wait_until(lambda: row(runner, cid)["agent_last"] == "failed")
+    assert state(runner, cid) == "idle" and not runner.status_part()["running"]
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "your tool was approved"
+    runner.look(cid, clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 1) == ["your tool was approved"]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert row(runner, cid)["agent_held"] is None
+
+
+def test_no_thread_to_start_the_reader_is_a_failure_and_the_process_is_ended(runner, fake, clock, monkeypatch):
+    play(fake, [{"text": "never"}] + GOOD)
+    started = []
+    real_popen, real_start = agent_module.subprocess.Popen, threading.Thread.start
+
+    def popen(*args, **kw):
+        started.append(real_popen(*args, **kw))
+        return started[-1]
+
+    def start(self):
+        if self.name.startswith("hk-agent-"):
+            raise RuntimeError("can't start new thread")
+        real_start(self)
+
+    monkeypatch.setattr(agent_module.subprocess, "Popen", popen)
+    monkeypatch.setattr(threading.Thread, "start", start)
+    cid = runner.ask(None, "go", clock.t)
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_last"] == "failed"
+    assert "can't start new thread" in texts(runner, cid, "agent")[-1]
+    assert not runner.status_part()["running"]
+    assert started[0].wait(10) is not None    # no process left behind
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "go"
+
+
+def test_look_and_tell_take_a_case_id_as_digit_text_too(runner, fake, clock):
+    play(fake, [{"wait_message": True}] + GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    runner.tell(str(cid), "a verdict", clock.t)    # a page or hk may pass text
+    runner.look(str(cid), clock.t)
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 1
+    assert said(fake)[1] == "a verdict"
+
+
+def test_close_during_a_spawn_ends_that_process_too(runner, fake, clock, monkeypatch):
+    play(fake, [{"text": "never"}] + GOOD)
+    gate, in_popen = threading.Event(), threading.Event()
+    real = agent_module.subprocess.Popen
+    made = []
+
+    def gated(*args, **kw):
+        in_popen.set()
+        assert gate.wait(10)
+        made.append(real(*args, **kw))
+        return made[-1]
+
+    monkeypatch.setattr(agent_module.subprocess, "Popen", gated)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    asking = threading.Thread(target=runner.ask, args=(cid, "one", clock.t))
+    asking.start()
+    assert in_popen.wait(10)
+    runner.close()
+    gate.set()
+    asking.join(10)
+    assert made[0].wait(10) is not None
+    assert runner._procs[cid].reader.ident is None    # and no reader was started for it
+
+
+def test_close_between_a_process_and_its_reader_does_not_raise(runner, fake, clock, monkeypatch):
+    play(fake, [{"text": "never"}] + GOOD)
+    release = threading.Event()
+    real_start = threading.Thread.start
+
+    def start(self):
+        if self.name.startswith("hk-agent-"):
+            assert release.wait(10)
+        real_start(self)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    asking = threading.Thread(target=runner.ask, args=(cid, "one", clock.t))
+    asking.start()
+    proc = wait_until(lambda: runner._procs.get(cid) if runner._procs.get(cid) and runner._procs[cid].popen else None)
+    runner.close()    # the process exists, its threads don't yet
+    release.set()
+    asking.join(10)
+    assert proc.popen.wait(10) is not None
+    proc.reader.join(10)
+    assert not proc.reader.is_alive()
+
+
+def test_a_store_that_fails_at_the_end_of_a_process_does_not_wedge_the_case(runner, fake, clock, monkeypatch, capsys):
+    play(fake, GOOD, [{"text": "again"}] + GOOD)
+    real = runner._void_prompts
+    broke = []
+
+    def failing(proc):
+        if not broke:
+            broke.append(proc)
+            raise RuntimeError("database or disk is full")
+        real(proc)
+
+    monkeypatch.setattr(runner, "_void_prompts", failing)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "idle")    # the grace passes, stdin closes, the process ends and its end fails
+    wait_until(lambda: broke and not runner._procs)
+    assert "disk is full" in capsys.readouterr().err
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_last"] == "failed"
+    runner.ask(cid, "once more", clock.t)    # and the case still answers
+    settle(runner, clock, cid)
+    assert texts(runner, cid, "claude") == ["again"]
+
+
+def test_a_store_error_on_the_oversized_line_notice_keeps_the_reader_going(runner, fake, clock, monkeypatch, capsys):
+    play(fake, [{"huge": 9 << 20}, {"text": "still reading"}] + GOOD)
+    real = runner.cases.add_agent_line
+
+    def failing(case_id, now, kind, text, detail=None):
+        if "MiB" in text:
+            raise RuntimeError("database or disk is full")
+        return real(case_id, now, kind, text, detail)
+
+    monkeypatch.setattr(runner.cases, "add_agent_line", failing)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert texts(runner, cid, "claude") == ["still reading"]
+    assert row(runner, cid)["agent_last"] == "ok"
+    assert "disk is full" in capsys.readouterr().err
+
+
+def test_a_value_error_in_a_handler_is_logged_not_swallowed(runner, fake, clock, monkeypatch, capsys):
+    play(fake, [{"text": "hello"}, {"text": "after"}] + GOOD)
+    real = runner._on_assistant
+
+    def odd(proc, event):
+        if "hello" in json.dumps(event):
+            raise ValueError("a handler's own bug")
+        real(proc, event)
+
+    monkeypatch.setattr(runner, "_on_assistant", odd)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert "a handler's own bug" in capsys.readouterr().err
+    assert texts(runner, cid, "claude") == ["after"]
+
+
+def test_a_failed_turn_followed_by_a_reply_keeps_its_line(runner, fake, clock):
+    play(fake, [{"result": "error_during_execution", "text": "the turn broke"}, {"wait_user": True}, {"text": "back"}]
+         + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].result is not None)
+    runner.ask(cid, "try again", clock.t)    # within the grace: the same process takes it
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 1
+    assert texts(runner, cid, "agent") == ["started", "the turn broke"]
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_failed_turn_with_a_reply_held_for_the_exit_keeps_its_line(runner, fake, clock, gate):
+    play(fake, [{"result": "error_during_execution", "text": "the turn broke"}, {"wait_file": str(gate)}], GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "and now?", clock.t)
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert "the turn broke" in texts(runner, cid, "agent")
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_ambient_background_tasks_do_not_hold_stdin_open(runner, fake, clock):
+    tasks = {"type": "system", "subtype": "background_tasks_changed", "tasks": [
+        {"task_id": "w1", "task_type": "monitor_ws", "description": "watch", "ambient": True}]}
+    play(fake, [{"event": tasks}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._procs[cid].result is not None)
+    assert runner._procs[cid].tasks == []
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"

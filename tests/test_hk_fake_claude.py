@@ -546,6 +546,24 @@ def test_a_tool_runs_its_time_and_reports_at_the_end(tmp_path, start):
     assert proc.of("user")[0]["parent_tool_use_id"] is None
 
 
+def test_a_tool_and_a_process_can_wait_for_a_file_instead_of_a_timer(tmp_path, start):
+    tool_gate, exit_gate = tmp_path / "tool.go", tmp_path / "exit.go"
+    fake = make_fake_claude(tmp_path / "f", [[
+        {"tool": "Bash", "input": {"command": "slow"}, "until": str(tool_gate)}, DONE, {"wait_file": str(exit_gate)}]])
+    proc = start(fake)
+    proc.say("x")
+    proc.next("system", "init")
+    wait_until(lambda: proc.blocks("tool_use"))
+    assert not proc.tool_results() and not proc.of("result")    # held as long as the file is missing
+    tool_gate.write_text("")
+    proc.next("result")
+    assert len(proc.tool_results()) == 1
+    proc.close()
+    assert proc.p.poll() is None    # stdin's end alone doesn't end it: the second file does
+    exit_gate.write_text("")
+    assert proc.finish() == 0
+
+
 def test_write_then_close_still_processes_the_message(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[{"result": "success", "text": "one"}, {"wait_user": True},
                                         {"result": "success", "text": "two"}]])

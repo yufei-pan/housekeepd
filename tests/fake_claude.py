@@ -32,7 +32,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
-         "kill_self", "ignore_term")
+         "kill_self", "ignore_term", "wait_file")
 # Words as seen in the spikes.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
@@ -457,8 +457,9 @@ class Fake:
         self.assistant({"type": "text", "text": step["text"]}, step.get("parent"))
 
     def do_tool(self, step):
-        """Optional "id" names the tool_use, for a script whose later steps refer to it. A Bash tool that runs over
-        TASK_AFTER_S seconds has a task_started (and a task_notification); "task_started": true/false forces it."""
+        """Optional "id" names the tool_use, for a script whose later steps refer to it; "until" is a file the tool
+        waits for, instead of `seconds`. A Bash tool that runs over TASK_AFTER_S seconds has a task_started (and a
+        task_notification); "task_started": true/false forces it."""
         parent, seconds = step.get("parent"), step.get("seconds", 0)
         with self.cond:
             self.busy, self.interrupted = "tool", None    # before tool_use: the host may interrupt on seeing it
@@ -472,8 +473,14 @@ class Fake:
             self.system("task_started", task_id=task, run_id="run_" + task, tool_use_id=id, task_type="local_bash",
                         is_backgrounded=False, description=step.get("input", {}).get("description", ""))
         self.cur = (id, task, parent)
+        until = step.get("until")    # a file: the tool runs until it exists (or `seconds`, 60 s when 0)
         with self.cond:
-            self.cond.wait_for(lambda: self.interrupted, seconds)
+            if until:
+                end = time.monotonic() + (seconds or 60)
+                while not self.interrupted and not os.path.exists(until) and time.monotonic() < end:
+                    self.cond.wait(0.01)
+            else:
+                self.cond.wait_for(lambda: self.interrupted, seconds)
             interrupt = self.interrupted
             self.busy, self.interrupted = None, None
         self.cur = None
@@ -587,6 +594,12 @@ class Fake:
 
     def do_sleep(self, step):
         time.sleep(step["sleep"])
+
+    def do_wait_file(self, step):
+        """Waits (60 s at most) until the file exists: a test releases the process by writing it, with no timer."""
+        end = time.monotonic() + 60
+        while not os.path.exists(step["wait_file"]) and time.monotonic() < end:
+            time.sleep(0.01)
 
     def do_exit(self, step):
         self.exit(step["exit"])

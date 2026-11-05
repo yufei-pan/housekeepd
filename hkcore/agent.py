@@ -137,12 +137,21 @@ def _with_held(held, text, typed, at):
     return {"text": "%s\n\n%s" % (held["text"], text), "typed": bool(held["typed"] or typed), "at": held["at"]}
 
 
+def _words_for(case, text, typed):
+    """(words, typed) for a spawn: what the case holds, then `text`."""
+    held = _held_of(case)
+    if not held:
+        return text, bool(typed)
+    return ("%s\n\n%s" % (held["text"], text) if text else held["text"]), bool(held["typed"] or typed)
+
+
 class _Process:
     """One spawn of the CLI. `outbox` holds (text, typed) until written; `sent` is every message it was given, so a
     --resume that turns out to have no session can pass them on."""
 
-    def __init__(self, case_id, session, mode, resumed, words):
+    def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
+        self.typed = typed    # someone typed any of its words
         self.sent = [words]
         self.outbox = deque()
         self.write_lock = threading.RLock()
@@ -256,11 +265,18 @@ class AgentRunner:
             self._signal(proc, signal.SIGTERM)
         deadline = time.monotonic() + timeout
         for proc in procs:
-            proc.reader.join(max(0.0, deadline - time.monotonic()))
+            self._join(proc.reader, max(0.0, deadline - time.monotonic()))
         for proc in procs:
             if proc.reader.is_alive():
                 self._signal(proc, signal.SIGKILL)
-                proc.reader.join(KILL_WAIT_S)
+                self._join(proc.reader, KILL_WAIT_S)
+
+    @staticmethod
+    def _join(thread, timeout):
+        try:
+            thread.join(timeout)
+        except RuntimeError:    # `_launch` hasn't started it, and will see the flag and end the process
+            pass
 
     @staticmethod
     def _signal(proc, sig):
@@ -292,8 +308,7 @@ class AgentRunner:
     def tell(self, case_id, text, now):
         """A message nobody typed, with its own text: delivered as `ask` is, but strict, and with no `you` line."""
         self._require_on()
-        self._case(case_id)
-        self._deliver(case_id, str(text), False, now)
+        self._deliver(self._case(case_id)["id"], str(text), False, now)
 
     def look(self, case_id, now, *, push_result=False):
         """The no-words start: find out what happened. A live or queued turn makes it a no-op. `push_result` is taken
@@ -301,9 +316,11 @@ class AgentRunner:
         self._require_on()
         with self._lock:
             case = self._case(case_id)
+            case_id = case["id"]    # "5" and 5 are one case
             if case_id in self._procs or case["agent_state"] in HOLDING_STATES:
                 return
-            proc = self._claim(case, "", self._mode(False))
+            words, typed = _words_for(case, "", False)    # what a failed spawn left waiting goes along
+            proc = self._claim(case, words, self._mode(typed), typed=typed)
         self._launch(proc, now)
 
     def _mode(self, typed):
@@ -319,12 +336,14 @@ class AgentRunner:
             if proc is not None and case["agent_state"] != "closing":
                 proc.close_at = None
                 proc.outbox.append((text, typed))
+                proc.typed = proc.typed or typed
                 send = proc
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
                 held = _with_held(_held_of(case), text, typed, now)
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
-                spawn = self._claim(case, text, self._mode(typed))
+                words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
+                spawn = self._claim(case, words, self._mode(typed), typed=typed)
         if send is not None:
             self._flush(send)
         if spawn is not None:
@@ -519,11 +538,11 @@ class AgentRunner:
 
     # -- a spawn ------------------------------------------------------------------------------------------
 
-    def _claim(self, case, words, mode, *, fresh=False):
+    def _claim(self, case, words, mode, *, typed=False, fresh=False):
         """Under the lock: the case is `running`, and has a process that doesn't exist yet. From here a message waits
         in its outbox. `fresh`, or no session yet: a new session."""
         session = "" if fresh else case["agent_session"]
-        proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words)
+        proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words, typed)
         self._procs[case["id"]] = proc
         self.store.update_case(case["id"], agent_state="running", agent_session=proc.session, agent_held=None,
                                agent_last="")
@@ -564,20 +583,65 @@ class AgentRunner:
             popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      bufsize=0, cwd=cwd, env=self._env(proc), start_new_session=True)
         except Exception as e:
-            self._say(proc, "agent", "couldn't start Claude Code: %s" % e)
-            with self._lock:
-                self._procs.pop(proc.case_id, None)
-                self.store.update_case(proc.case_id, agent_state="idle", agent_last="failed")
+            self._abandon(proc, "couldn't start Claude Code: %s" % e, [*proc.sent, *(t for t, _ in proc.outbox)])
             return
         name = "hk-agent-%d" % proc.case_id
         proc.reader = threading.Thread(target=self._read, args=(proc,), name=name, daemon=True)
         proc.stderr_reader = threading.Thread(target=self._read_stderr, args=(proc,), name=name, daemon=True)
+        failure = None
         with proc.write_lock:    # held until the first line is out, so nothing overtakes it; the reader's end waits too
             proc.popen, proc.stdin = popen, popen.stdin
-            proc.stderr_reader.start()
-            proc.reader.start()
-            self._write(proc, _user_line(first, proc.session))
-            self._flush(proc)
+            if self._closed.is_set():    # close() looked before this process existed
+                self._discard(proc, popen)
+                return
+            try:
+                proc.stderr_reader.start()
+                proc.reader.start()
+            except Exception as e:    # no thread to be had
+                failure = e
+            else:
+                self._write(proc, _user_line(first, proc.session))
+                self._flush(proc)
+        if failure is not None:
+            self._discard(proc, popen)
+            self._abandon(proc, "couldn't start Claude Code: %s" % failure,
+                          [*proc.sent, *(t for t, _ in proc.outbox)])
+
+    def _discard(self, proc, popen):
+        """A process nobody will read: ended, reaped, its pipes closed (a started stderr reader closes its own)."""
+        try:
+            os.killpg(popen.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        popen.wait()
+        self._drop_stdin(proc)
+        popen.stdout.close()
+        if proc.stderr_reader.ident is None:
+            popen.stderr.close()
+
+    def _abandon(self, proc, line, words, *, ran=False):
+        """The process never ran (`ran` False: a new session never began, so it isn't kept), or its end couldn't be
+        handled: the case goes `idle` and `failed`, and `words` (what Claude was given and never answered) wait in
+        `agent_held` for the next message. Nothing retries. The process leaves the table first, so a store that fails
+        here still can't wedge the case."""
+        with self._lock:
+            if self._procs.get(proc.case_id) is not proc:    # the end got further than this
+                return
+            del self._procs[proc.case_id]
+        if line:
+            try:
+                self._say(proc, "agent", line)
+            except Exception as e:
+                self._log("saying case %d's failure" % proc.case_id, e)
+        text = "\n\n".join(w for w in words if w)
+        with self._lock:
+            fields = {"agent_state": "idle", "agent_last": "failed"}
+            if not (ran or proc.resumed):
+                fields["agent_session"] = ""
+            if text:
+                fields["agent_held"] = json.dumps(_with_held(_held_of(self._case(proc.case_id)), text, proc.typed,
+                                                             self.clock()))
+            self.store.update_case(proc.case_id, **fields)
 
     # -- stdin ----------------------------------------------------------------------------------------------
 
@@ -623,29 +687,37 @@ class AgentRunner:
     def _read(self, proc):
         """Every line to its handler until the process ends. Nothing on stdout can stop this: not noise, broken text,
         an oversized line nor an event in a shape nobody expected."""
-        # readline on the unbuffered pipe itself would read one byte per call
-        with io.BufferedReader(proc.popen.stdout, 1 << 16) as stream:
-            while True:
-                raw = stream.readline(self.LINE_MAX)
-                if not raw:
-                    break
-                if len(raw) >= self.LINE_MAX and not raw.endswith(b"\n"):
-                    while raw and not raw.endswith(b"\n"):
-                        raw = stream.readline(self.LINE_MAX)
-                    self._say(proc, "agent", "dropped a line from Claude Code over %d MiB" % (self.LINE_MAX >> 20))
-                    continue
-                try:
-                    event = json.loads(raw.decode(errors="replace"))
-                    if isinstance(event, dict):
-                        self._on_event(proc, event)
-                except (ValueError, RecursionError):
-                    pass
-                except Exception as e:    # one event never ends the conversation
-                    self._log("reading case %d's stream" % proc.case_id, e)
+        try:
+            # readline on the unbuffered pipe itself would read one byte per call
+            with io.BufferedReader(proc.popen.stdout, 1 << 16) as stream:
+                while raw := stream.readline(self.LINE_MAX):
+                    self._line(proc, stream, raw)
+        except Exception as e:    # the pipe itself failed: the process is as good as gone
+            self._log("reading case %d's pipe" % proc.case_id, e)
         try:
             self._finish(proc)
         except Exception as e:
             self._log("ending case %d's process" % proc.case_id, e)
+            try:
+                self._abandon(proc, None, [t for t, _ in proc.outbox], ran=True)    # the table must not keep it
+            except Exception as e:
+                self._log("freeing case %d" % proc.case_id, e)
+
+    def _line(self, proc, stream, raw):
+        try:
+            if len(raw) >= self.LINE_MAX and not raw.endswith(b"\n"):
+                while raw and not raw.endswith(b"\n"):
+                    raw = stream.readline(self.LINE_MAX)
+                self._say(proc, "agent", "dropped a line from Claude Code over %d MiB" % (self.LINE_MAX >> 20))
+                return
+            try:
+                event = json.loads(raw.decode(errors="replace"))
+            except (ValueError, RecursionError):    # noise; only the parse is excused
+                return
+            if isinstance(event, dict):
+                self._on_event(proc, event)
+        except Exception as e:    # one event never ends the conversation
+            self._log("reading case %d's stream" % proc.case_id, e)
 
     def _read_stderr(self, proc):
         with proc.popen.stderr as stream:
@@ -673,9 +745,12 @@ class AgentRunner:
             by = "the classifier" if event.get("decision_reason_type") == "classifier" else "a rule"
             self._blocked(proc, id if isinstance(id, str) else None, event.get("tool_name"), by)
             return
+        failed = None
         with self._lock:
             if subtype == "init":    # a new turn: whatever crossed the last result is being answered
                 proc.saw_init = True
+                if proc.result is not None and not _good(proc.result) and proc.stop_at is None:
+                    failed = proc.result    # the failed turn gets its line; a stop's own result is no failure
                 proc.close_at = proc.result = None
             elif subtype == "task_started":
                 tool = proc.tools.get(event.get("tool_use_id"))
@@ -685,8 +760,12 @@ class AgentRunner:
                     proc.subagents[event["task_id"]] = event["description"]
             elif subtype == "background_tasks_changed":
                 tasks = event.get("tasks")
-                proc.tasks = tasks if isinstance(tasks, list) else []
+                # ambient ones are watchers and the like, never activity: they may not end by themselves
+                proc.tasks = [t for t in tasks if not (isinstance(t, dict) and t.get("ambient"))] \
+                    if isinstance(tasks, list) else []
                 self._arm_close(proc)
+        if failed is not None:
+            self._say(proc, "agent", result_words(failed).strip() or "the turn failed (%s)" % failed.get("subtype"))
 
     def _on_stream(self, proc, event):
         inner = event.get("event")
@@ -821,9 +900,7 @@ class AgentRunner:
         missing = self._session_missing(proc)
         stopped = proc.stop_at is not None
         good = proc.result is not None and _good(proc.result)
-        with self._lock:
-            waiting = proc.outbox or self._case(proc.case_id)["agent_held"]
-        if not (good or missing or waiting or stopped):    # before the state, so whoever sees `failed` finds its line
+        if not (good or missing or stopped):    # before the state, so whoever sees `failed` finds its line
             self._say(proc, "agent", self._failure_words(proc, code))
         if missing:
             self._say(proc, "agent", "the session is gone: starting a new one with the evidence")
@@ -838,10 +915,10 @@ class AgentRunner:
             typed = bool(held and held["typed"])
             words = held["text"] if held else ""
             if missing:
-                spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, fresh=True)
+                spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed, fresh=True)
                 spawn.sent = [*proc.sent, words]
             elif held:
-                spawn = self._claim(case, words, self._mode(typed))
+                spawn = self._claim(case, words, self._mode(typed), typed=typed)
             else:
                 last = "stopped" if stopped else "ok" if good else "failed"
                 self.store.update_case(proc.case_id, agent_state="idle", agent_last=last)

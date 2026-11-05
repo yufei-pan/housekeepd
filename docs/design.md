@@ -180,9 +180,17 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
-  session. A `tell` on a `queued` or `limited` case is held too.
+  session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
+  along (`agent_held` plus the new words). A case id may come as digit text: `ask`, `tell` and `look` all turn it into
+  the row's id before anything looks at the process table.
+- *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
+  words it was given and never answered (its own, and what reached its outbox) wait in `agent_held` for the next
+  message; nothing retries. A new session that never began isn't kept. The process leaves the table before anything is
+  written, and the same happens to a process whose end raised, so a full store can't leave a case `running`.
 - *The reader* reads bytes up to 8 MiB a line; a longer one is dropped to its newline with one `agent` line. A line that
-  isn't a JSON object is skipped, and events are read by `.get`. An event with `parent_tool_use_id` is a subagent's: not
+  isn't JSON or isn't an object is skipped, and events are read by `.get`; an error in a handler, or in a store write
+  for one line, is logged and the next line is read. `close()` also ends a process whose spawn was in flight, and its
+  reader never starts. An event with `parent_tool_use_id` is a subagent's: not
   stored and not in `live`. `live` is the text block being written and the last tool with no result, begun at its
   `tool_use` block (a short foreground command gets no `task_started`), scrubbed when `view` builds it. A tool with no
   result by the turn's end gets its line, with `(no output: the turn ended)`.
@@ -194,7 +202,9 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   before any init, where nothing but the CLI can have written it), carrying every word that process was given and
   anything held; then held words and undelivered lines start `--resume`, typed mode if any were typed; then a good last
   result is `idle`/`ok`; then a failure line (the result's words, else stderr's last line, else how it ended) and
-  `idle`/`failed`. A new `init` forgets the last result, so a crash in a later turn isn't taken for the earlier good one.
+  `idle`/`failed`; the failure line comes even when words are waiting. A new `init` forgets the last result, so a crash in
+  a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
+  stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
   in the runner's memory only: `raw_of`, the page's `raw`, and what an Allow sends back as `updatedInput`, whatever was
