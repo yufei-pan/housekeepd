@@ -697,6 +697,29 @@ output with its button (`via: "home"`). The case page shows its `offer` under th
 reads `<label> on <host>?` and the tool's description when the server sent a label (a finding button's `fix_label`,
 a case fix's label for a tool with one), else the tool, host and arguments. The page never fills a label itself.
 
+**A conversation on the page.** `#ask` above the summary is `hidden` only before the first status. `renderAsk` draws it
+from `status.agent`: with the agent off, only `why`; otherwise one box, made once so a poll never touches the draft, and
+`limit_text` as its footer. Send posts `/api/ask {text}` and sets `#case/<id>`. A case page works from the detail's own
+`agent` view (`agentEls`), so a case opened from a push link draws right before the first status: off, only `why`.
+Otherwise `Look into it` (`{case, look: true}`) while there is no session and no turn; a reply box after; Stop in
+`queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
+
+`lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
+`{textOnly: true}`, and a `claude-tool` is a fold with a `<pre>` set as text, never `foldEl`. `liveEl` draws `live.text`
+text-only and `Running: <tool text> (age)`, the age moved by `updateAges`. A case with no `no_verdict` from the server
+draws no "No verdict yet", and `claude_label` is the only source of `for Claude Code` and `Claude looked`.
+
+`pollCase` runs by `setTimeout` every 1.5 s in `queued`, `running`, `waiting` and `closing`, and every 15 s in `limited`,
+with `after` set to the highest line id seen. It appends new lines and replaces the live and prompt regions only. Each new
+prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing it:
+a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn till
+then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case once, which starts the next
+poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A status poll that finds a turn
+on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so the poll starts. The reply box and
+the live and prompt regions belong to a per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so
+the draft, focus and caret are never touched; the scroll position and open folds (`data-fold`, by line id) are put back.
+A newer draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
+
 ## hk and hwstat
 
 `hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request.

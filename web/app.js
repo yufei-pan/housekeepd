@@ -1,4 +1,4 @@
-// The page: the verdict, the findings with their fix buttons, the notes, one card per watched thing, the cases,
+// The page: the ask box, the verdict, the findings with their fix buttons, the notes, one card per watched thing, the cases,
 // the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
 // verdict on top; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
 // and the open offers) in the panel. Data comes from the same-origin JSON API
@@ -16,6 +16,8 @@ const CHART_CACHE_MS = 60000;
 const TOOLS_EVERY_MS = 600000;    // the tool list is fetched again at most this often (and when the tab shows)
 const DRAW_EVERY_MS = 250;    // a streaming run is redrawn at most this often
 const CLOSED_EVERY_MS = 60000;    // the last 24 h of closed cases is fetched again at most this often
+const CASE_POLL_MS = 1500;    // a case with a turn going is asked for what is new this often
+const CASE_LIMITED_MS = 15000;    // and one waiting out a limit this often
 const DAY_S = 86400;
 const $ = (id) => document.getElementById(id);
 
@@ -197,7 +199,7 @@ function renderSummary(s, now) {
 // -- cases ----------------------------------------------------------------------------------------------------
 
 const KIND_LABEL = { rule: "rule", security: "security", capture: "capture", hog: "hog", detector: "detector",
-  note: "note", look: "daily look", review: "review", autofix: "auto-fix" };
+  note: "note", look: "daily look", review: "review", autofix: "auto-fix", ask: "conversation", tool: "new tool" };
 
 // A case's colour as a finding level: the server's (cases.level_of: its finding's level, so a case, its finding
 // and its card agree). The page and the API ship together, so there is no fallback.
@@ -218,7 +220,7 @@ function withDates(text) {
 }
 
 function caseMeta(c) {
-  if (c.needs_claude) return "for Claude Code";
+  if (c.claude_label) return c.claude_label;    // the server's: "for Claude Code", or "Claude looked"
   return KIND_LABEL[c.kind] || String(c.kind || "case");
 }
 
@@ -365,6 +367,10 @@ function updateAges() {
   for (const span of document.querySelectorAll(".since[data-since]")) {
     const t = Number(span.dataset.since);
     if (t) span.textContent = sinceText(t, now);
+  }
+  for (const span of document.querySelectorAll(".run-age[data-started]")) {
+    const t = Number(span.dataset.started);
+    if (t) span.textContent = runAge(t, now);
   }
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
@@ -578,6 +584,8 @@ async function streamRun(box, req, signal, { quietDone = false } = {}) {
 function openPanel(title) {
   if (panelAbort) panelAbort.abort();
   panelAbort = new AbortController();
+  caseShown = null;    // whoever opens a case says so after this
+  caseView = null;
   $("panel-title").textContent = title;
   const body = $("panel-body");
   body.replaceChildren();
@@ -860,7 +868,7 @@ function lineText(ln, name) {
 // folder; one cleaned away since shows as a dim line, see the error listener below). Never a button, for any line
 // kind: what a fold holds is a record, and a planted action fence in it is text.
 function foldEl(summary, ln) {
-  const d = el("details", { class: "tl-fold" }, el("summary", {}, summary));
+  const d = el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, summary));
   if (ln.detail) {
     const body = el("div", { class: "md" });
     body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id, noButtons: true });
@@ -871,26 +879,45 @@ function foldEl(summary, ln) {
   return d;
 }
 
+// One timeline line. What Claude says, and what a person or the daemon said to it, never goes near the data blocks:
+// `you`, `asked` and `agent` are plain text, `claude` is text-only markdown, a `claude-tool` is a plain <pre>.
+function lineEl(ln, now, name) {
+  const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
+  const text = lineText(ln, name);
+  let body;
+  if (ln.kind === "you" || ln.kind === "asked" || ln.kind === "agent") {
+    body = el("span", { class: `tl-x tl-${ln.kind}` }, text);
+  } else if (ln.kind === "claude") {
+    body = el("div", { class: "md tl-claude" });
+    body.innerHTML = renderMarkdown(text, { textOnly: true });
+  } else if (ln.kind === "claude-tool") {
+    body = el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, text),
+      ln.detail === null || ln.detail === undefined
+        ? el("p", { class: "dim" }, "output no longer kept (30 days)")
+        : el("pre", { class: "tool-out" }, String(ln.detail)));
+  } else {
+    body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text));
+  }
+  return el("li", { class: `tl${tone}` }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), body);
+}
+
 // The timeline's lines; `offer`, when given, goes right under the last fix line (at the end when there is none).
 function timelineEls(lines, now, name, offer = null) {
   const out = [];
   let fixAt = -1;
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
     if (ln.kind === "tool") {    // the model's tool runs, one fold for the lot
       const group = [];
       while (i < lines.length && lines[i].kind === "tool") group.push(lines[i++]);
       i--;
-      const fold = el("details", { class: "tl-fold" },
+      const fold = el("details", { class: "tl-fold", "data-fold": ln.id === undefined ? null : `tools-${ln.id}` },
         el("summary", {}, `${name} ran ${group.length} tool${group.length === 1 ? "" : "s"}`),
         el("div", { class: "tl-tools" }, group.map((g) => foldEl(String(g.text ?? ""), g))));
       out.push(el("li", { class: "tl" }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), fold));
       continue;
     }
-    const text = lineText(ln, name);
-    out.push(el("li", { class: `tl${tone}` }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)),
-      ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text))));
+    out.push(lineEl(ln, now, name));
     if (ln.kind === "fix") fixAt = out.length;
   }
   if (offer) out.splice(fixAt < 0 ? out.length : fixAt, 0, el("li", { class: "tl tl-offer" }, offer));
@@ -898,6 +925,9 @@ function timelineEls(lines, now, name, offer = null) {
 }
 
 let caseShown = null;    // the id of the case the panel shows
+let caseView = null;    // its view, once it is drawn
+let drawSeq = 0;    // only the latest draw asked for lands
+const caseViews = new Map();    // case id -> what outlives a redraw: the reply box's draft, the live and prompt regions
 
 export async function openCase(id) {
   const cid = Number(id);
@@ -909,34 +939,286 @@ export async function openCase(id) {
   await drawCase(cid, signal);
 }
 
+function viewOf(cid) {
+  let v = caseViews.get(cid);
+  if (!v) {
+    v = { cid, live: el("div", { class: "agent-live" }), prompts: el("div", { class: "agent-prompts" }), reply: null,
+      whole: new Map(), timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0 };
+    caseViews.set(cid, v);
+  }
+  return v;
+}
+
+function foldsOpen() {
+  return new Set([...$("panel-body").querySelectorAll(".tl-fold[data-fold]")].filter((d) => d.open).map((d) => d.dataset.fold));
+}
+
+// Draws the case. A redraw keeps what the eye and the thumb are on: elements that stay aren't touched (the reply box,
+// so its draft, focus and caret), and the open folds and the scroll position come back. True when it drew. A redraw
+// that can't load leaves the page as it is: only a first draw has nothing to lose.
 async function drawCase(cid, signal, message = "") {
+  const seq = ++drawSeq;
   let c;
   try {
     const res = await fetch(`/api/cases/${cid}`, { credentials: "same-origin", cache: "no-store", signal });
     if (!res.ok) throw new Error(await errorText(res));
     c = await res.json();
   } catch (e) {
-    if (signal && signal.aborted) return;
+    if ((signal && signal.aborted) || (caseView && caseView.cid === cid)) return false;
     $("panel-body").replaceChildren(el("p", { class: "error" }, `Could not load case ${cid}: ${e.message}`));
-    return;
+    return false;
   }
-  if ((signal && signal.aborted) || caseShown !== cid) return;
+  if ((signal && signal.aborted) || caseShown !== cid || seq !== drawSeq) return false;
   const now = serverNow();
-  const closed = c.closed !== null && c.closed !== undefined;
   $("panel-title").replaceChildren(
     dotEl(caseLevel(c), c.quiet),
     el("span", { class: "case-title" }, `${c.host || "?"} · ${c.title || "case " + cid}`));
-  $("panel-body").replaceChildren(...caseEls(c, now, message));
+  const view = viewOf(cid);
+  const body = $("panel-body");
+  const top = body.scrollTop;
+  const open = caseView === view ? foldsOpen() : new Set();
+  syncChildren(body, caseEls(c, now, message, view));
+  for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
+  body.scrollTop = top;
+  caseView = view;
+  view.after = highestLine(c.lines, 0);
+  view.key = pollKey(c.agent);
+  drawLive(view, c.agent, now);
+  takePrompts(view, c.agent);
+  pollCase(cid, signal);
+  return true;
+}
+
+// -- the conversation ---------------------------------------------------------------------------------------------
+
+const TURN_STATES = new Set(["queued", "running", "waiting", "closing"]);
+
+function pollEvery(state) {
+  return TURN_STATES.has(state) ? CASE_POLL_MS : state === "limited" ? CASE_LIMITED_MS : 0;
+}
+
+// What a poll can't just append: when it changes, the case is drawn again.
+function pollKey(agent) {
+  if (!agent) return "";
+  return JSON.stringify([TURN_STATES.has(agent.state) ? "turn" : agent.state, agent.enabled, agent.session, agent.limit_text]);
+}
+
+// `after` is the highest id seen, never the last line's: a clock stepping back reorders a whole case's lines.
+function highestLine(lines, from) {
+  return Math.max(from, ...(Array.isArray(lines) ? lines : []).map((ln) => Number(ln.id) || 0));
+}
+
+// How long the running tool has been at it, moved by updateAges.
+function runAge(started, now) {
+  const age = ago(now - started);
+  return age === "just now" ? "(just started)" : `(${age.replace(" ago", "")})`;
+}
+
+// What is happening right now: the block Claude is writing, and the tool it is running. The tool line's text comes
+// from the server; both are shown as Claude's words, never as the page's own.
+function liveEl(agent, now) {
+  const live = agent && agent.live;
+  if (!live) return null;
+  const box = el("div", { class: "live" });
+  if (live.text) {
+    const words = el("div", { class: "md tl-claude" });
+    words.innerHTML = renderMarkdown(String(live.text), { textOnly: true });
+    box.append(words);
+  }
+  if (live.tool) {
+    const t = Number(live.tool.started);
+    box.append(el("p", { class: "running" }, "Running: ", el("code", {}, String(live.tool.text ?? "")), " ",
+      t ? el("span", { class: "run-age", "data-started": t }, runAge(t, now)) : null));
+  }
+  return box;
+}
+
+// Replaces the live region, only when what it says changed. `lost`: why the last poll got no answer.
+function drawLive(view, agent, now, lost = "") {
+  view.agent = agent;
+  const sig = JSON.stringify([agent && agent.live, lost]);
+  if (sig === view.liveSig) return;
+  view.liveSig = sig;
+  const box = liveEl(agent, now);
+  view.live.replaceChildren(...(box ? [box] : []),
+    ...(lost ? [el("p", { class: "dim" }, `Not updating (${lost}): trying again.`)] : []));
+}
+
+// One open prompt, whole. Task 19 draws its buttons here.
+function promptEl(p) {
+  return el("div", { class: "prompt" }, el("p", { class: "prompt-say" }, String(p.say ?? "")),
+    el("pre", { class: "tool-out" }, String(p.raw ?? p.shown ?? "")));
+}
+
+function drawPrompts(view) {
+  const els = [...view.whole.values()].map((w) => (w.el ||= promptEl(w.p)));
+  syncChildren(view.prompts, els);
+}
+
+// A whole detail's prompts are what the page shows: new ones are kept by id, and an element that stays stays.
+function takePrompts(view, agent, wanted = null) {
+  const prompts = agent && Array.isArray(agent.prompts) ? agent.prompts : [];
+  const ids = wanted || new Set(prompts.map((p) => p.id));
+  for (const id of [...view.whole.keys()]) if (!ids.has(id)) view.whole.delete(id);
+  for (const p of prompts) if (ids.has(p.id) && !view.whole.has(p.id)) view.whole.set(p.id, { p });
+  drawPrompts(view);
+}
+
+// A poll's prompts are cut and never what the page draws as a command. Each new id, cut or not, is shown from one
+// fetch of the whole case; one that fails is asked for again at the next poll, and nothing is drawn for it till then.
+async function pollPrompts(view, listed, signal) {
+  const ids = new Set(listed.map((p) => p.id));
+  let agent = null;
+  if (listed.some((p) => !view.whole.has(p.id))) {
+    try {
+      const res = await fetch(`/api/cases/${view.cid}`, { credentials: "same-origin", cache: "no-store", signal });
+      if (res.ok) agent = (await res.json()).agent;
+    } catch {
+      // the next poll asks again
+    }
+  }
+  takePrompts(view, agent, ids);
+}
+
+// While a turn is going: asks for what is new after the highest line seen, appends the lines and replaces the live and
+// prompt regions, nothing else. When the state's kind changes (the turn is over, it hit a limit, it got a session) the
+// case is drawn once, which starts the next poll if one is due. Ends when the panel's signal aborts, or a newer draw
+// has started its own.
+function pollCase(cid, signal) {
+  const view = viewOf(cid);
+  const run = ++view.run;
+  const every = pollEvery(view.agent && view.agent.state);
+  view.every = every;
+  if (!every) return;
+  const alive = () => !signal.aborted && view.run === run && caseView === view;
+  const tick = async () => {
+    if (!alive()) return;
+    let c = null;
+    let lost = "";
+    try {
+      const res = await fetch(`/api/cases/${cid}?after=${view.after}`, { credentials: "same-origin", cache: "no-store", signal });
+      if (res.ok) c = await res.json();
+      else lost = await errorText(res);
+    } catch {
+      lost = "can't reach housekeepd";
+    }
+    if (!alive()) return;
+    if (c) {
+      const now = serverNow();
+      view.timeline.append(...timelineEls(c.lines, now, modelName(c)));
+      view.after = highestLine(c.lines, view.after);
+      drawLive(view, c.agent, now);
+      await pollPrompts(view, c.agent.prompts, signal);
+      if (!alive()) return;
+      if (pollKey(c.agent) !== view.key && await drawCase(cid, signal)) return;
+    } else {
+      drawLive(view, view.agent, serverNow(), lost);
+    }
+    if (alive()) setTimeout(tick, every);
+  };
+  setTimeout(tick, every);
+}
+
+// A box for words and its Send. `send(text)` posts them; what was sent leaves the box, what was typed meanwhile stays,
+// and a refusal keeps it all and says why.
+function wordsBox(label, send) {
+  const area = el("textarea", { class: "words-text", rows: "2", "aria-label": label, placeholder: label });
+  area.value = "";
+  const say = el("p", { class: "tap-say", role: "status" });
+  const tap = tapButton("Send", "tap words-send", say, async () => {
+    const text = area.value;
+    if (!text.trim()) {
+      tap.disabled = false;
+      say.textContent = "";
+      return { ok: true };
+    }
+    const r = await send(text);
+    if (r.ok) {
+      if (area.value.startsWith(text)) area.value = area.value.slice(text.length);
+      tap.disabled = false;
+      say.textContent = "";
+    }
+    return r;
+  });
+  return el("div", { class: "words" }, area, el("div", { class: "actions" }, tap), say);
+}
+
+let askBox = null;    // made once: a poll never touches the draft
+let askFoot = null;
+
+// The home page's ask box. With the agent off it is only the reason why; the draft waits for it to come back.
+function renderAsk(s) {
+  const box = $("ask");
+  box.hidden = false;
+  const agent = s.agent;
+  if (!agent.enabled) {
+    syncChildren(box, [el("p", { class: "dim" }, String(agent.why ?? ""))]);
+    return;
+  }
+  if (!askBox) {
+    askBox = wordsBox("Ask Claude", async (text) => {
+      const r = await postJSON("/api/ask", { text });
+      if (r.ok) window.location.hash = `#case/${r.body.case}`;    // route() opens it
+      return r;
+    });
+    askFoot = el("p", { class: "ask-foot dim" });
+  }
+  askFoot.textContent = String(agent.limit_text ?? "");
+  syncChildren(box, [askBox, askFoot]);
+}
+
+// The conversation's part of a case page, from the detail's own `agent` view, so a case opened from a push link draws
+// right before the first status. `view` holds the regions and the reply box, which stay through a redraw.
+function agentEls(c, now, say, view) {
+  const a = c.agent;
+  if (!a) return [];
+  if (!a.enabled) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
+  const going = pollEvery(a.state) > 0;
+  const started = Boolean(a.session) || going;
+  const out = [view.live, view.prompts];
+  if (started) {
+    view.reply ||= wordsBox("Reply to Claude", async (text) => {
+      const r = await postJSON("/api/ask", { text, case: c.id });
+      if (r.ok) refreshCase(c.id, "");
+      return r;
+    });
+    out.push(view.reply);
+  }
+  const taps = [];
+  if (!started) {
+    taps.push(tapButton("Look into it", "tap", say, async () => {
+      const r = await postJSON("/api/ask", { case: c.id, look: true });
+      if (r.ok) {
+        say.textContent = "Claude is looking into it.";
+        refreshCase(c.id, say.textContent);
+      }
+      return r;
+    }));
+  }
+  if (going) {
+    taps.push(tapButton("Stop", "tap", say, async () => {
+      const r = await postJSON(`/api/ask/${c.id}/stop`);
+      if (r.ok) {
+        say.textContent = "Stopping.";
+        refreshCase(c.id, say.textContent);
+      }
+      return r;
+    }));
+  }
+  if (taps.length) out.push(el("div", { class: "actions agent-taps" }, taps));
+  if (a.limit_text) out.push(el("p", { class: "agent-limit" }, String(a.limit_text)));
+  if (a.resume_cmd) out.push(el("p", { class: "agent-resume dim" }, "In a terminal: ", el("code", {}, String(a.resume_cmd))));
+  return out;
 }
 
 // The case's parts top to bottom; `message` is what the last tap said (kept across the redraw after it).
-function caseEls(c, now, message) {
+function caseEls(c, now, message, view) {
   const out = [];
   const closed = c.closed !== null && c.closed !== undefined;
   const security = c.kind === "security" || !!c.security;
   const meta = [KIND_LABEL[c.kind] || c.kind, closed ? `closed: ${c.close_reason || "closed"}` : "open",
     closed ? ago(now - c.closed) : ago(now - c.opened).replace(" ago", "")];
-  if (c.needs_claude && !closed) meta.push("waits for Claude Code");
+  if (c.claude_label && !closed) meta.push(c.claude_label);
   out.push(el("p", { class: "case-meta dim" }, meta.join(" · ")));
   const evidence = el("pre", { class: "evidence" }, String(c.evidence || ""));
   if (security && c.evidence) {    // the raw item first: Expected rests on the facts, not on a summary
@@ -946,8 +1228,8 @@ function caseEls(c, now, message) {
   if (why.length) {
     out.push(el("div", { class: "why" }, el("span", { class: "why-h" }, `Why (${(c.verdict && c.verdict.by) || modelName(c)}): `),
       why.map((w) => el("span", { class: "why-l" }, withDates(w)))));
-  } else {
-    out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict || `no why from ${modelName(c)}`}`)));
+  } else if (c.no_verdict) {    // the server's reason; none means this case has no verdict to wait for
+    out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict}`)));
   }
   const say = el("p", { class: "tap-say", role: "status" }, message || "");
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
@@ -985,10 +1267,10 @@ function caseEls(c, now, message) {
   }
   const offer = c.offer && typeof c.offer === "object"
     ? offerEl(c.offer, "case", (text) => { refreshCase(c.id, text); poll(); }) : null;
-  out.push(el("h3", { class: "case-h" }, "Timeline"),
-    el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now, modelName(c), offer)));
+  view.timeline = el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now, modelName(c), offer));
+  out.push(el("h3", { class: "case-h" }, "Timeline"), view.timeline, ...agentEls(c, now, say, view));
   if (!security && c.evidence) {
-    out.push(el("details", { class: "tl-fold ev-fold" }, el("summary", {}, "Evidence"), evidence));
+    out.push(el("details", { class: "tl-fold ev-fold", "data-fold": "evidence" }, el("summary", {}, "Evidence"), evidence));
   }
   const taps = [];
   const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
@@ -1272,8 +1554,11 @@ async function poll() {
     openIds = ids;
     banner("");
     const now = serverNow();
+    renderAsk(s);
     renderSummary(s, now);
     renderCards(s);
+    const shown = caseView && (s.open_cases || []).find((c) => c && c.id === caseView.cid);
+    if (shown && !caseView.every && pollEvery(shown.agent_state)) refreshCase(caseView.cid);    // a turn started elsewhere
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
     const shell = $("shell");
     const href = s.links && safeHref(s.links.zellij);
@@ -1338,6 +1623,7 @@ $("panel").addEventListener("close", () => {
   if (panelAbort) panelAbort.abort();
   panelAbort = null;
   caseShown = null;
+  caseView = null;
   safeShown = false;
   if (/^#(case\/|safe$)/.test(String(window.location.hash || "")) && window.history && window.history.replaceState) {
     window.history.replaceState(null, "", window.location.pathname + window.location.search);    // a link opens it again

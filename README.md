@@ -142,6 +142,15 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
 
+**Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your
+words and takes you to it. A case page has **Look into it** (no words needed) until it has a conversation, then a reply
+box. Claude's text arrives as it is written, the tool it is running shows as `Running: <command> (3 min)`, and each
+finished tool is a folded line with its output on the timeline. **Stop** ends the turn, or what is queued or waiting out
+a limit; the case shows the limit in the server's words, and so does the ask box. The line `In a terminal: …` is the
+command that resumes the conversation. With the agent off, the home page's box and a case page's conversation part show only the reason why. The page
+asks for what is new every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is
+and how far you have scrolled all stay.
+
 **The fix button.** When a case has a fix, its push carries one button, labelled from the fix tool's `label` and the
 argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button
 needs `page_url`: without it, pushes carry no button and no link to the case. The fix is the card's own button for

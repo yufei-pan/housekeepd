@@ -53,6 +53,8 @@ class FakeEl extends FakeNode {
 
   remove() {
     if (!this.parent) return;
+    if (document.activeElement && this.contains(document.activeElement)) document.activeElement = null;    // blurred
+    this.parent.scrollTop = 0;    // the content shrank: a browser clamps the scroll
     this.parent.children.splice(this.parent.children.indexOf(this), 1);
     this.parent = null;
   }
@@ -130,6 +132,12 @@ globalThis.document = {
   querySelectorAll: (sel) => [...byId.values()].flatMap((e) => e.querySelectorAll(sel)),
 };
 globalThis.setInterval = (fn, ms) => intervals.push({ fn, ms });
+const pollTimers = [];    // the case poll's timers, fired by hand; any other timer is a real one
+const realSetTimeout = globalThis.setTimeout;
+globalThis.setTimeout = (fn, ms, ...rest) => {
+  if (ms === 1500 || ms === 15000) return pollTimers.push({ fn, ms });
+  return realSetTimeout(fn, ms, ...rest);
+};
 const confirms = [];    // what each window.confirm asked
 const winListeners = {};
 globalThis.window = {
@@ -141,6 +149,9 @@ globalThis.window = {
 const gets = {};    // GET url -> body (or {status, body} with `fail`), for everything but /api/status
 const sent = [];    // [url, body] of every POST but /api/run
 let safeGets = 0;    // how many times /api/safe was fetched
+const polled = [];    // every case URL fetched with `after`
+const pollAnswers = [];    // what each of those answers next: a body, or {fail: status, body}
+const caseGets = {};    // how many times each case was fetched whole, by URL
 let closedList = [];    // what /api/cases?since= answers
 const answers = [];    // what each of those POSTs answers next: {status, body}; default 200 {ok: true}
 globalThis.fetch = async (url, opts = {}) => {
@@ -151,6 +162,14 @@ globalThis.fetch = async (url, opts = {}) => {
   }
   if (url === "/api/safe") safeGets++;
   if (url.startsWith("/api/cases?")) return { ok: true, status: 200, json: async () => ({ cases: closedList }) };
+  if (url.includes("?after=")) {
+    polled.push(url);
+    const g = pollAnswers.shift();
+    if (g === "throw") throw new TypeError("network");
+    if (g && g.fail) return { ok: false, status: g.fail, statusText: "x", json: async () => g.body };
+    return { ok: true, status: 200, json: async () => g };
+  }
+  if (url.startsWith("/api/cases/")) caseGets[url] = (caseGets[url] || 0) + 1;
   if (url in gets) {
     const g = gets[url];
     if (g && g.fail) return { ok: false, status: g.fail, statusText: "Not Found", json: async () => g.body };
@@ -173,7 +192,8 @@ const settle = () => new Promise((r) => setTimeout(r, 5));
 const T = 1_800_000_000;
 
 function status(generated, findings) {
-  return { verdict: { text: "1 thing needs you" }, generated, findings, cards: [], links: {}, triage_name: "owl" };
+  return { verdict: { text: "1 thing needs you" }, generated, findings, cards: [], links: {}, triage_name: "owl",
+    agent: { enabled: true, why: "", running: [], prompts: [], limit: null, limit_text: "" } };
 }
 
 const SMBD = { tool: "host", host: "hub", key: "unit:smbd.service", level: "fail", text: "smbd.service failed",
@@ -525,7 +545,7 @@ test("a quiet finding shows the text as the status sends it", async () => {
 });
 
 test("model labels come from status.triage_name", async () => {
-  await showCase({ ...CASE, id: 71, triage_name: "the model", verdict: null, no_verdict: null,
+  await showCase({ ...CASE, id: 71, triage_name: "the model", verdict: null, no_verdict: "no why from the model",
     lines: [{ ts: T - 10, kind: "verdict", text: "x", detail: null, run_id: null }] });
   assert.equal(byClass(panelBody(), "why")[0].textContent, "No verdict yet: no why from the model");
   assert.match(byClass(panelBody(), "timeline")[0].textContent, /the model triaged/);
@@ -850,4 +870,487 @@ test("confirm text uses the tool label and description", async () => {
   named(panelBody(), cut).click();
   await settle();
   assert.deepEqual(confirms, [`Restart ${tree} on hub?\nRestarts a unit, then checks it is active.`]);
+});
+
+// -- talking to Claude Code: the ask box, the reply box, the conversation's lines, live, the poll, Stop ------------
+
+const VIEW = { enabled: true, why: "", state: "", session: "", resume_cmd: "", prompts: [], live: null, limit: null,
+  limit_text: "", resume_at: null, last: "" };
+const SID = "11111111-2222-3333-4444-555555555555";
+const RESUME = `cd /var/lib/x && claude --resume ${SID}`;
+const talk = (id, agent = {}, extra = {}) => ({ ...CASE, id, kind: "ask", source: "ask", title: "why is it slow", fix: null,
+  taps: [], verdict: null, no_verdict: null, needs_claude: false, claude_label: "", lines: [],
+  agent: { ...VIEW, ...agent }, ...extra });
+const ln = (id, kind, text, detail = null, ts = T - 10) => ({ id, ts, kind, text, detail, run_id: null });
+const area = (root) => root.descendants().find((e) => e.tagName === "TEXTAREA");
+const fire = async () => {    // the case poll's next tick
+  pollTimers.shift().fn();
+  await settle();
+};
+const answer = (c, agent = {}, lines = [], extra = {}) => ({ ...c, ...extra, lines, agent: { ...c.agent, ...agent } });
+
+async function pollWith(agent) {
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), run_code: "code-9", agent: { ...VIEW, running: [], ...agent } });
+  poll();
+  await settle();
+}
+
+test("with the agent off the ask section shows only the reason, no box and no button", async () => {
+  await pollWith({ enabled: false, why: "agent.command is not set" });
+  const ask = document.getElementById("ask");
+  assert.equal(ask.hidden, false);
+  assert.equal(ask.textContent, "agent.command is not set");
+  assert.equal(ask.children[0].className.split(" ").includes("dim"), true);
+  assert.deepEqual(buttons(ask), []);
+  assert.equal(area(ask), undefined);
+
+  await showCase(talk(200, { enabled: false, why: "agent.command is not set", session: SID, resume_cmd: RESUME, state: "idle" }));
+  const dim = byClass(panelBody(), "agent-off");
+  assert.equal(dim[0].textContent, "agent.command is not set");
+  assert.equal(area(panelBody()), undefined);
+  assert.deepEqual(buttons(panelBody()), []);
+  assert.ok(!panelBody().textContent.includes("In a terminal"));
+});
+
+test("send posts the words with the run code and opens the case", async () => {
+  await pollWith({ limit_text: "out of limit, carries on at 14:00" });
+  const ask = document.getElementById("ask");
+  assert.match(ask.textContent, /out of limit, carries on at 14:00/);
+  const box = area(ask);
+  box.value = "why is the disk full?";
+  box.focus();
+  await pollWith({ limit_text: "" });    // the 15 s poll
+  assert.equal(area(ask), box);
+  assert.equal(document.activeElement, box);
+  assert.equal(box.value, "why is the disk full?");
+  assert.ok(!ask.textContent.includes("out of limit"));
+
+  sent.length = 0;    // refused: the words stay, and it says why
+  box.value = "x".repeat(20);
+  answers.push({ status: 413, body: { error: "an ask is at most 16384 bytes" } });
+  named(ask, "Send").click();
+  await settle();
+  assert.equal(box.value, "x".repeat(20));
+  assert.match(ask.textContent, /413 an ask is at most/);
+  assert.equal(named(ask, "Send").disabled, false);
+
+  sent.length = 0;
+  box.value = "why is the disk full?";
+  window.location.hash = "";
+  answers.push({ status: 202, body: { case: 201 } });
+  named(ask, "Send").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/ask", { text: "why is the disk full?", code: "code-9" }]]);
+  assert.equal(window.location.hash, "#case/201");
+  assert.equal(box.value, "");
+  assert.equal(named(ask, "Send").disabled, false);
+
+  sent.length = 0;
+  box.value = "   \n";    // no words: nothing to send
+  named(ask, "Send").click();
+  await settle();
+  assert.deepEqual(sent, []);
+});
+
+test("look into it appears only before there is a session", async () => {
+  const c = talk(202, {}, { kind: "rule", source: "finding" });
+  await showCase(c);
+  assert.deepEqual(buttons(panelBody()).map((b) => b.textContent), ["Look into it"]);
+  assert.equal(area(panelBody()), undefined);
+  sent.length = 0;
+  gets["/api/cases/202"] = answer(c, { state: "running", session: SID, resume_cmd: RESUME });
+  named(panelBody(), "Look into it").click();
+  await settle();
+  await settle();
+  assert.deepEqual(sent, [["/api/ask", { case: 202, look: true, code: "code-9" }]]);
+  assert.equal(named(panelBody(), "Look into it"), undefined);
+  assert.ok(area(panelBody()));
+  assert.ok(named(panelBody(), "Stop"));
+
+  await showCase(talk(203, { state: "queued" }));    // queued, no session yet: a look would do nothing
+  assert.equal(named(panelBody(), "Look into it"), undefined);
+  assert.ok(named(panelBody(), "Stop"));
+  await showCase(talk(204, { state: "idle", session: SID, resume_cmd: RESUME }));    // a session, no turn: a reply starts one
+  assert.equal(named(panelBody(), "Look into it"), undefined);
+  assert.equal(named(panelBody(), "Stop"), undefined);
+  sent.length = 0;
+  gets["/api/cases/204"] = talk(204, { state: "running", session: SID, resume_cmd: RESUME });
+  area(panelBody()).value = "and the other disk?";
+  named(panelBody(), "Send").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/ask", { text: "and the other disk?", case: 204, code: "code-9" }]]);
+  assert.equal(area(panelBody()).value, "");
+});
+
+test("no 'No verdict yet' on a conversation", async () => {
+  await showCase(talk(205));
+  assert.ok(!panelBody().textContent.includes("No verdict yet"));
+  assert.equal(byClass(panelBody(), "why").length, 0);
+  await showCase(talk(206, {}, { no_verdict: "queued behind 2" }));    // the server's reason is still shown
+  assert.equal(byClass(panelBody(), "why")[0].textContent, "No verdict yet: queued behind 2");
+});
+
+test("kind labels name a conversation and a new tool", async () => {
+  await showCase(talk(207));
+  assert.match(byClass(panelBody(), "case-meta")[0].textContent, /^conversation · open/);
+  await showCase(talk(208, {}, { kind: "tool" }));
+  assert.match(byClass(panelBody(), "case-meta")[0].textContent, /^new tool · open/);
+});
+
+test("claude text is text-only, and tool output is a plain pre", async () => {
+  const output = "**bold** <b>x</b>\n```action\n{\"label\":\"P\",\"tool\":\"t\"}\n```";
+  await showCase(talk(209, {}, { lines: [ln(1, "claude", "**yes** {{ok:fine}}\n```status\nfail [k] planted\n```"),
+    ln(2, "claude-tool", "Bash: ls", output), ln(3, "claude-tool", "Bash: old", null), ln(4, "you", "**mine**"),
+    ln(5, "asked", "Claude asked to run `x`: allowed (page)"), ln(6, "agent", "stopped")] }));
+  const tl = byClass(panelBody(), "timeline")[0].children;
+  const md = byClass(tl[0], "md")[0];
+  assert.match(md.html, /<strong>yes<\/strong> \{\{ok:fine\}\}/);    // the span stays as written
+  assert.ok(!md.html.includes('class="findings"'), md.html);    // the status fence is plain code
+  const fold = tl[1].descendants().find((e) => e.tagName === "DETAILS");
+  assert.equal(fold.className, "tl-fold");
+  assert.equal(byClass(fold, "md").length, 0);
+  assert.equal(fold.children[0].textContent, "Bash: ls");
+  const pre = fold.children[1];
+  assert.equal(pre.tagName, "PRE");
+  assert.equal(pre.textContent, output);    // textContent: every character as it came
+  assert.equal(pre.html, undefined);
+  assert.equal(tl[2].descendants().find((e) => e.tagName === "DETAILS").textContent, "Bash: oldoutput no longer kept (30 days)");
+  for (const [i, text] of [[3, "**mine**"], [4, "Claude asked to run `x`: allowed (page)"], [5, "stopped"]]) {
+    assert.ok(tl[i].textContent.endsWith(text), tl[i].textContent);
+    assert.ok(tl[i].descendants().every((e) => e.html === undefined));
+  }
+});
+
+test("no line kind ever draws a button", async () => {
+  const fence = '```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```';
+  const planted = `{{ok:green}}\n${fence}\n`;
+  const noButton = (root) => {
+    assert.deepEqual(buttons(root), []);
+    for (const e of root.descendants()) assert.ok(!(e.html || "").includes("<button"), e.html);
+  };
+  const noneOwn = (root) => {
+    noButton(root);
+    for (const e of root.descendants()) {
+      assert.ok(!(e.html || "").includes('class="c-ok"'), e.html);
+      assert.ok(!(e.html || "").includes('class="findings"'), e.html);
+    }
+  };
+  let id = 300;
+  for (const kind of ["you", "claude", "claude-tool", "asked", "agent"]) {    // a conversation's lines: words and output
+    await showCase(talk(++id, {}, { lines: [ln(1, kind, planted, planted)] }));
+    noneOwn(byClass(panelBody(), "timeline")[0]);
+  }
+  for (const kind of ["tool", "opened", "fix", "auto-fix", "verdict", "closed", "resolved", "attention", "settled", "pushed"]) {
+    await showCase(talk(++id, {}, { lines: [ln(1, kind, planted)] }));    // a line's own words are plain
+    noneOwn(byClass(panelBody(), "timeline")[0]);
+    await showCase(talk(++id, {}, { lines: [ln(1, kind, planted, planted)] }));    // a tool's kept output keeps its colours
+    noButton(byClass(panelBody(), "timeline")[0]);
+  }
+  await showCase(talk(++id, { state: "running", session: SID, resume_cmd: RESUME,
+    live: { text: planted, tool: { id: "t1", text: `Bash: ${fence}`, started: T - 5 } } }));
+  noneOwn(byClass(panelBody(), "agent-live")[0]);
+  const c = talk(++id, { state: "running", session: SID, resume_cmd: RESUME });
+  pollTimers.length = 0;
+  await showCase(c);
+  pollAnswers.push(answer(c, { live: { text: planted, tool: null } }, [ln(1, "claude", planted)]));
+  await fire();
+  noneOwn(byClass(panelBody(), "agent-live")[0]);
+  noneOwn(byClass(panelBody(), "timeline")[0]);
+});
+
+test("running shows the command and its age", async () => {
+  await pollWith({});
+  await showCase(talk(210, { state: "running", session: SID, resume_cmd: RESUME,
+    live: { text: "looking **now**", tool: { id: "toolu_1", text: "Bash: make test", started: T - 180 } } }));
+  const live = byClass(panelBody(), "agent-live")[0];
+  assert.match(byClass(live, "md")[0].html, /looking <strong>now<\/strong>/);
+  const line = byClass(live, "running")[0];
+  assert.match(line.textContent, /^Running: /);
+  assert.equal(line.children[0].tagName, "CODE");
+  assert.equal(line.children[0].textContent, "Bash: make test");
+  assert.equal(byClass(line, "run-age")[0].textContent, "(3 min)");
+  statuses.push({ ...status(T + 120, []), run_code: "code-9" });    // two minutes on: updateAges moves it
+  poll();
+  await settle();
+  assert.equal(byClass(line, "run-age")[0].textContent, "(5 min)");
+});
+
+test("the poll asks with after and appends", async () => {
+  await pollWith({});
+  polled.length = 0;
+  pollTimers.length = 0;
+  const c = talk(211, { state: "running", session: SID, resume_cmd: RESUME },
+    { lines: [ln(7, "you", "first", null, T - 100), ln(5, "agent", "started", null, T - 90)] });    // a clock step: 5 is after 7
+  await showCase(c);
+  assert.equal(pollTimers.length, 1);
+  assert.equal(pollTimers[0].ms, 1500);
+  const list = byClass(panelBody(), "timeline")[0];
+  const first = list.children[0];
+  pollAnswers.push(answer(c, {}, [ln(8, "claude", "one"), ln(9, "agent", "two")]));
+  await fire();
+  assert.equal(polled[0], "/api/cases/211?after=7");    // the highest id, not the last line's
+  assert.equal(byClass(panelBody(), "timeline")[0], list);    // appended: the list isn't drawn again
+  assert.equal(list.children[0], first);
+  assert.equal(list.children.length, 4);
+  assert.match(list.children[3].textContent, /two$/);
+  assert.equal(pollTimers[0].ms, 1500);
+  pollAnswers.push(answer(c, { live: { text: "stream", tool: null } }, []));
+  await fire();
+  assert.equal(polled[1], "/api/cases/211?after=9");
+  assert.match(byClass(panelBody(), "agent-live")[0].textContent, /stream/);
+  pollAnswers.push(answer(c, { live: null }, [ln(4, "claude", "stepped back")]));
+  await fire();
+  assert.equal(polled[2], "/api/cases/211?after=9");    // a lower id never lowers it
+  assert.equal(byClass(panelBody(), "agent-live")[0].children.length, 0);
+});
+
+test("the poll keeps the draft, the focus and the scroll through redraws", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(212, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude-tool", "Bash: ls", "out")] });
+  await showCase(c);
+  const box = area(panelBody());
+  box.value = "half typed";
+  box.focus();
+  panelBody().scrollTop = 500;
+  pollAnswers.push(answer(c, { live: { text: "more", tool: null } }, [ln(2, "claude", "new")]));
+  await fire();
+  assert.equal(area(panelBody()), box);
+  assert.equal(document.activeElement, box);
+  assert.equal(panelBody().scrollTop, 500);
+  assert.equal(box.value, "half typed");
+
+  const fold = byClass(panelBody(), "timeline")[0].children[0].descendants().find((e) => e.tagName === "DETAILS");
+  fold.open = true;    // the turn ends: one full draw, and what the eye is on stays
+  const whole = caseGets["/api/cases/212"];
+  gets["/api/cases/212"] = answer(c, { state: "idle", live: null }, [ln(1, "claude-tool", "Bash: ls", "out"), ln(2, "claude", "new"), ln(3, "claude", "done")]);
+  pollAnswers.push(answer(c, { state: "idle", live: null }, [ln(3, "claude", "done")]));
+  await fire();
+  await settle();
+  assert.equal(caseGets["/api/cases/212"], whole + 1);
+  assert.equal(pollTimers.length, 0);    // and the poll is over
+  assert.equal(named(panelBody(), "Stop"), undefined);
+  assert.equal(area(panelBody()), box);
+  assert.equal(box.isConnected, true);
+  assert.equal(document.activeElement, box);
+  assert.equal(box.value, "half typed");
+  assert.equal(panelBody().scrollTop, 500);
+  const tl = byClass(panelBody(), "timeline")[0];
+  assert.equal(tl.children.length, 3);
+  assert.equal(tl.children[0].descendants().find((e) => e.tagName === "DETAILS").open, true);
+});
+
+test("a redraw that can't load keeps the page and tries again", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(213, { state: "running", session: SID, resume_cmd: RESUME });
+  await showCase(c);
+  const box = area(panelBody());
+  box.value = "draft";
+  pollAnswers.push("throw");
+  await fire();
+  assert.match(byClass(panelBody(), "agent-live")[0].textContent, /trying again/);
+  pollAnswers.push({ fail: 500, body: { error: "boom" } });
+  await fire();
+  assert.match(byClass(panelBody(), "agent-live")[0].textContent, /500 boom.*trying again/);
+  pollAnswers.push(answer(c, {}, []));
+  await fire();
+  assert.ok(!byClass(panelBody(), "agent-live")[0].textContent.includes("trying again"));
+  gets["/api/cases/213"] = { fail: 500, body: { error: "boom" } };    // the final draw fails: nothing is lost
+  pollAnswers.push(answer(c, { state: "idle" }, []));
+  await fire();
+  assert.equal(area(panelBody()), box);
+  assert.equal(byClass(panelBody(), "error").length, 0);
+  assert.equal(pollTimers.length, 1);
+  gets["/api/cases/213"] = answer(c, { state: "idle" }, []);
+  pollAnswers.push(answer(c, { state: "idle" }, []));
+  await fire();
+  await settle();
+  assert.equal(pollTimers.length, 0);
+  assert.equal(named(panelBody(), "Stop"), undefined);
+});
+
+test("the poll stops when the panel closes", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  polled.length = 0;
+  await showCase(talk(214, { state: "waiting", session: SID, resume_cmd: RESUME }));
+  assert.equal(pollTimers.length, 1);
+  document.getElementById("panel-close").click();
+  await fire();
+  assert.deepEqual(polled, []);
+  assert.equal(pollTimers.length, 0);
+
+  await showCase(talk(215, { state: "running", session: SID, resume_cmd: RESUME }));    // another case takes over too
+  pollTimers.length = 1;
+  const stale = pollTimers[0];
+  await showCase(talk(216, { state: "running", session: SID, resume_cmd: RESUME }));
+  pollAnswers.push(answer(talk(216, { state: "running", session: SID, resume_cmd: RESUME })));
+  stale.fn();
+  await settle();
+  assert.deepEqual(polled, []);    // the first case's timer asks nothing
+  document.getElementById("panel-close").click();
+  pollAnswers.length = 0;
+});
+
+test("a limited case polls every 15 s, and a change of state draws again", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  polled.length = 0;
+  const running = talk(217, { state: "running", session: SID, resume_cmd: RESUME });
+  await showCase(running);
+  const limited = answer(running, { state: "limited", limit_text: "out of limit, carries on at 14:00" });
+  gets["/api/cases/217"] = limited;
+  pollAnswers.push(limited);
+  await fire();
+  await settle();
+  assert.deepEqual(pollTimers.map((t) => t.ms), [15000]);
+  assert.match(byClass(panelBody(), "agent-limit")[0].textContent, /carries on at 14:00/);
+  gets["/api/cases/217"] = running;
+  pollAnswers.push(running);
+  await fire();
+  await settle();
+  assert.deepEqual(pollTimers.map((t) => t.ms), [1500]);
+  assert.equal(byClass(panelBody(), "agent-limit").length, 0);
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a queued case gains its resume line when its session starts", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const queued = talk(218, { state: "queued" });
+  await showCase(queued);
+  assert.ok(!panelBody().textContent.includes("In a terminal"));
+  const running = answer(queued, { state: "running", session: SID, resume_cmd: RESUME });
+  gets["/api/cases/218"] = running;
+  pollAnswers.push(running);
+  await fire();
+  await settle();
+  assert.ok(panelBody().textContent.includes(`In a terminal: ${RESUME}`));
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a turn started elsewhere starts the poll", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const idle = talk(219, { state: "idle", session: SID, resume_cmd: RESUME });
+  await showCase(idle);
+  assert.equal(pollTimers.length, 0);
+  const running = answer(idle, { state: "running" });
+  gets["/api/cases/219"] = running;
+  statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [{ ...idle, needs_you: false, agent_state: "running" }] });
+  poll();
+  await settle();
+  await settle();
+  assert.equal(pollTimers.length, 1);
+  assert.ok(named(panelBody(), "Stop"));
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a new prompt is shown whole from one fetch and kept until it is gone", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(220, { state: "running", session: SID, resume_cmd: RESUME });
+  await showCase(c);
+  const region = byClass(panelBody(), "agent-prompts")[0];
+  const raw = "x".repeat(1000);
+  const cut = { id: 41, kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "x".repeat(400), cut: true };
+  const short = { id: 42, kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "ls", cut: false };
+  const whole41 = { ...cut, shown: raw, raw, cut: false };
+  const before = caseGets["/api/cases/220"];
+  gets["/api/cases/220"] = answer(c, { state: "waiting", prompts: [whole41] });
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [cut] }));
+  await fire();
+  assert.equal(caseGets["/api/cases/220"], before + 1);
+  assert.equal(region.children.length, 1);
+  assert.ok(region.textContent.includes(raw));    // the whole of it, never the poll's copy
+  const row = region.children[0];
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [cut] }));
+  await fire();
+  assert.equal(caseGets["/api/cases/220"], before + 1);    // once per prompt id
+  assert.equal(region.children[0], row);    // and the same element, so what is typed in it stays
+  gets["/api/cases/220"] = answer(c, { state: "waiting", prompts: [whole41, { ...short, raw: "ls" }] });
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [cut, short] }));    // not cut: fetched all the same
+  await fire();
+  assert.equal(caseGets["/api/cases/220"], before + 2);
+  assert.equal(region.children.length, 2);
+  assert.equal(region.children[0], row);
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [short] }));
+  await fire();
+  assert.equal(caseGets["/api/cases/220"], before + 2);
+  assert.equal(region.children.length, 1);
+  assert.ok(region.textContent.includes("ls") && !region.textContent.includes(raw));
+
+  gets["/api/cases/220"] = { fail: 500, body: { error: "boom" } };    // a fetch that fails is tried again, and draws no cut copy
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [{ ...cut, id: 43 }] }));
+  await fire();
+  assert.equal(region.children.length, 0);
+  gets["/api/cases/220"] = answer(c, { state: "waiting", prompts: [{ ...whole41, id: 43 }] });
+  pollAnswers.push(answer(c, { state: "waiting", prompts: [{ ...cut, id: 43 }] }));
+  await fire();
+  assert.ok(region.textContent.includes(raw));
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("stop posts the run code", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  for (const state of ["running", "waiting", "closing"]) {
+    await showCase(talk(221, { state, session: SID, resume_cmd: RESUME }));
+    assert.ok(named(panelBody(), "Stop"), state);
+  }
+  sent.length = 0;
+  confirms.length = 0;
+  gets["/api/cases/221"] = talk(221, { state: "closing", session: SID, resume_cmd: RESUME });
+  named(panelBody(), "Stop").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/ask/221/stop", { code: "code-9" }]]);
+  assert.deepEqual(confirms, []);
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("the resume line is what the server built", async () => {
+  await showCase(talk(222, { state: "idle", session: SID, resume_cmd: RESUME }));
+  const line = byClass(panelBody(), "agent-resume")[0];
+  assert.equal(line.textContent, `In a terminal: ${RESUME}`);
+  assert.equal(line.children[0].tagName, "CODE");
+  await showCase(talk(223));
+  assert.equal(byClass(panelBody(), "agent-resume").length, 0);
+});
+
+test("a limited case shows the server's limit_text and offers Stop", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  await showCase(talk(224, { state: "limited", session: SID, resume_cmd: RESUME,
+    limit: { status: "rejected" }, limit_text: "out of limit, carries on at 14:00" }));
+  assert.equal(byClass(panelBody(), "agent-limit")[0].textContent, "out of limit, carries on at 14:00");
+  assert.ok(named(panelBody(), "Stop"));
+  document.getElementById("panel-close").click();
+  pollTimers.length = 0;
+});
+
+test("a note reads Claude looked", async () => {
+  const note = talk(225, { state: "idle", session: SID, resume_cmd: RESUME },
+    { kind: "note", needs_claude: true, claude_label: "Claude looked", needs_you: true });
+  statuses.length = 0;
+  statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [note] });
+  poll();
+  await settle();
+  const row = document.getElementById("need").children[0];
+  assert.match(row.textContent, /Claude looked/);
+  assert.ok(!row.textContent.includes("for Claude Code"));
+  await showCase(note);
+  assert.equal(byClass(panelBody(), "case-meta")[0].textContent.split(" · ").at(-1), "Claude looked");
+  const failed = { ...note, id: 226, claude_label: "for Claude Code" };
+  statuses.push({ ...status(T, []), run_code: "code-9", open_cases: [failed] });
+  poll();
+  await settle();
+  assert.match(document.getElementById("need").children[0].textContent, /for Claude Code/);
+  await pollWith({});
 });

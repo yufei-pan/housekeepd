@@ -64,6 +64,12 @@ def test_innerhtml_only_takes_renderer_output():
         assert re.fullmatch(r"\s*(renderMarkdown|renderChart)\(.*\)\s*|\s*\"\"\s*", rhs, re.S), rhs
 
 
+def test_ask_section_is_hidden_until_the_first_status_and_above_the_summary():
+    html = (WEB / "index.html").read_text()
+    ask = html.index('<section id="ask" class="ask" hidden>')
+    assert ask < html.index('class="summary"')
+
+
 def test_page_references_only_local_files():
     for name in FILES:
         text = _without_comments(name, (WEB / name).read_text())

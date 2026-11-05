@@ -349,7 +349,7 @@ li.tl { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 1
 .tl-t { font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tl-x { overflow-wrap: anywhere; white-space: pre-line; }
 li.tl.c-fail .tl-x { color: var(--red); }
-details.tl-fold > summary { cursor: pointer; color: var(--text); list-style: none; }
+details.tl-fold > summary { cursor: pointer; color: var(--text); list-style: none; overflow-wrap: anywhere; }
 details.tl-fold > summary::-webkit-details-marker { display: none; }
 details.tl-fold > summary::before { content: "\25B8  "; color: var(--muted); }
 details.tl-fold[open] > summary::before { content: "\25BE  "; }
@@ -385,6 +385,50 @@ li.safe-entry .actions { margin-top: 4px; }
 .safe-meta, .safe-cant { font-size: 13px; }
 li.safe-offer-row { display: grid; gap: 2px; }
 .img-gone { display: block; font-size: 13px; font-style: italic; margin: 4px 0; }
+
+/* -- talking to Claude Code: the ask box, the reply box, what is live ---------------------------------- */
+
+.ask { margin: 10px 0 4px; }
+.words { margin: 10px 0 6px; }
+.words .actions { margin-top: 6px; }
+textarea.words-text {
+  display: block;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+button.words-send { font-weight: 600; }
+.ask-foot, .agent-limit, .agent-off, .agent-resume { font-size: 13px; margin: 6px 0; overflow-wrap: anywhere; }
+.ask-foot:empty { display: none; }
+.agent-limit { color: var(--amber); }
+.agent-resume code { background: var(--code-bg); border-radius: 4px; padding: 0 3px; font-family: var(--mono); }
+.agent-taps { margin: 8px 0; }
+.agent-live:empty, .agent-prompts:empty { display: none; }
+.agent-live, .agent-prompts { margin: 8px 0; overflow-wrap: anywhere; }
+.running { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; }
+.running code { font-family: var(--mono); color: var(--text); background: var(--code-bg); border-radius: 4px; padding: 0 3px; }
+.tl-claude { min-width: 0; overflow-wrap: anywhere; }
+.tl-claude > :first-child { margin-top: 0; }
+.tl-claude > :last-child { margin-bottom: 0; }
+.tl-you { font-weight: 600; }
+.tl-asked, .tl-agent { color: var(--muted); }
+pre.tool-out {
+  font: 13px/1.4 var(--mono);
+  background: var(--code-bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.prompt { border-left: 3px solid var(--amber); background: var(--amber-bg); border-radius: 6px; padding: 6px 10px; margin: 4px 0; }
+.prompt-say { margin: 0 0 4px; overflow-wrap: anywhere; }
 
 /* -- notes under a host ------------------------------------------------------------------------------ */
 
@@ -457,7 +501,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .verdict { font-size: 1.35em; }
   .tform { flex-direction: column; align-items: stretch; }
   .field { min-width: 0; }
-  textarea.notes-text { font-size: 16px; }    /* iOS zooms into a field under 16 px */
+  textarea.notes-text, textarea.words-text { font-size: 16px; }    /* iOS zooms into a field under 16 px */
   /* Tap targets of at least 44 px on a phone. */
   button, .finding button.action, button.tap.small, button.fix-run, .shell { min-height: 44px; padding: 0 14px; }
   .shell { display: inline-flex; align-items: center; }
