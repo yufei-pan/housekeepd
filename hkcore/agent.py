@@ -31,6 +31,7 @@ from hkcore.blocks import one_line, strip_spans
 from hkcore.notify import PRIORITY, clean_text
 
 CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process
+STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
 PROMPT_MAX_S = 4 * 3600    # a prompt nobody answers is denied after this long
 STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM
 STOP_KILL_S = 5    # and SIGKILL this long after that
@@ -135,6 +136,18 @@ def _user_line(text, session):
             "session_id": session}
 
 
+def _row_subject(prompt):
+    """A prompt's `asked` line from its row, when the memory that built the first one has gone with a restart."""
+    if prompt["kind"] == "plan":
+        return "Claude proposed a plan"
+    if prompt["kind"] == "question":
+        questions = json.loads(prompt["questions"]) if prompt["questions"] else []
+        return "Claude asked `%s`" % " / ".join(q["question"] for q in questions)
+    if prompt["tool"] == "Bash":
+        return "Claude asked to run `%s`" % prompt["shown"]
+    return "Claude asked to use `%s`" % prompt["tool"]
+
+
 def _held_of(case):
     return json.loads(case["agent_held"]) if case["agent_held"] else None
 
@@ -186,10 +199,12 @@ class _Process:
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
         self.limit = None    # its last rate_limit_event, as `_limit_of` reads it
+        self.dropped = False    # a user's Stop: what it was given and what waits in its outbox are gone for good
 
 
 class AgentRunner:
     CLOSE_GRACE_S = CLOSE_GRACE_S
+    STOP_WAIT_S = STOP_WAIT_S
     STDERR_KEEP = STDERR_KEEP
     LINE_MAX = LINE_MAX
     PROMPT_MAX_S = PROMPT_MAX_S
@@ -242,14 +257,64 @@ class AgentRunner:
     # -- the daemon's calls -----------------------------------------------------------------------------
 
     def start(self, stop):
-        """Called once the web servers are up, since Claude's `hk` needs the socket."""
+        """Called once the web sockets listen, since Claude's `hk` needs them, and before anything is served, so this
+        runs alone. Picks up what the last stop left: no prompt from then can be answered; each turn it cut off continues
+        once. A `queued` or `limited` case needs nothing here: `tick` starts them as it always does. A failure costs that
+        case its continuation, never the daemon its start."""
         self._stop = stop
+        now = self.clock()
+        try:
+            self._void_old_prompts(now)
+            why = self.off_reason()
+            for case in self.store.agent_cases(("running", "waiting", "closing", *(("queued",) if why else ()))):
+                try:
+                    self._after_restart(case, why, now)
+                except Exception as e:
+                    self._log("continuing case %d" % case["id"], e)
+        except Exception as e:
+            self._log("picking up after a restart", e)
+
+    def _gone_idle(self, case_id):
+        with self._lock:
+            self.store.update_case(case_id, agent_state="idle", agent_last="failed", agent_resume_at=None)
+            self._forget_push(case_id)
+
+    def _void_old_prompts(self, now):
+        """Whatever case holds them: only this daemon's memory can answer a prompt, and it has none of these."""
+        for prompt in self.store.open_prompts():
+            if self.store.answer_prompt(id=prompt["id"], state="void", answer="", who="", now=now) is not None:
+                self.cases.add_agent_line(prompt["case_id"], now, "asked",
+                                          "%s: void, housekeepd restarted" % _row_subject(prompt))
+
+    def _after_restart(self, case, why, now):
+        """One case the last stop left with no process. Words it holds are never lost: they stay held when it goes
+        idle, and go along when it carries on."""
+        cid, held = case["id"], _held_of(case)
+        if why:
+            self.cases.add_agent_line(cid, now, "agent", "can't carry on after the restart: %s" % why)
+            self._gone_idle(cid)
+        elif case["agent_state"] == "closing" and case["agent_last"] == "stopped":
+            # a user's Stop the exit never got to write: not a turn to continue. Words after it start by themselves.
+            self.store.update_case(cid, agent_state="queued" if held else "idle")
+        elif case["agent_continued"]:
+            self.cases.add_agent_line(cid, now, "agent", "housekeepd restarted again before this turn finished: it "
+                                                         "stays stopped until you reply")
+            self._gone_idle(cid)
+            self._push(cid, "Claude was cut off by a second restart", "open the case to carry on")
+        else:
+            self.store.update_case(cid, agent_continued=1)    # first: a death from here on doesn't get a second go
+            self.cases.add_agent_line(cid, now, "agent", "restarted: housekeepd restarted")
+            with self._lock:
+                proc = self._admit(case, agentrules.restart_message(held["text"] if held else None), False, now)
+            if proc is not None:
+                self._launch(proc, now)
 
     def tick(self, now):
         """Closes stdin of every process whose grace ran out, stops one past its 6 hours, ends a stopped one that won't
         go, denies a prompt nobody answered, and starts what waits for a slot: a `limited` case at its reset becomes a
-        queued one, so one queue decides who is next."""
-        if self._closed.is_set():
+        queued one, so one queue decides who is next. A store that fails on one process costs only that process its
+        close, which the next tick tries again; nothing else in this tick waits on it."""
+        if self._stopping():
             return
         due, term, kill, over = [], [], [], []
         with self._lock:
@@ -257,36 +322,46 @@ class AgentRunner:
                 if proc.stop_at is None and now - proc.started >= self.PROCESS_MAX_S:
                     over.append(proc)
                 if proc.close_at is not None and now >= proc.close_at:
-                    proc.close_at = None
-                    self.store.update_case(proc.case_id, agent_state="closing")
-                    due.append(proc)
+                    try:
+                        self.store.update_case(proc.case_id, agent_state="closing")
+                    except Exception as e:
+                        self._log("closing case %d" % proc.case_id, e)
+                    else:
+                        proc.close_at = None
+                        due.append(proc)
                 if proc.stop_at is not None and now >= proc.stop_at + self.STOP_TERM_S + self.STOP_KILL_S:
                     kill.append(proc)
                 elif proc.stop_at is not None and now >= proc.stop_at + self.STOP_TERM_S and not proc.termed:
                     proc.termed = True
                     term.append(proc)
             late = [(id, asked) for id, asked in self._asked.items() if now - asked["opened"] >= self.PROMPT_MAX_S]
-            self._carry_on_due(now)
-        for proc in over:
-            self._process_too_old(proc, now)
         for proc in due:
             self._close_stdin(proc)
         for proc in term:
             self._signal(proc, signal.SIGTERM)
         for proc in kill:
             self._signal(proc, signal.SIGKILL)
+        for proc in over:
+            self._process_too_old(proc, now)
         for id, asked in late:
             try:
                 self._settle(id, asked, "denied", {"behavior": "deny", "message": NOBODY}, NOBODY, "nobody", now,
                              NOBODY)
             except PromptGone:    # answered in the meantime
                 pass
+        with self._lock:
+            self._carry_on_due(now)
         while (proc := self._next_from_the_queue()) is not None:    # one at a time: a claim that fails strands no other
             self._launch(proc, now)
 
+    def _stopping(self):
+        """The daemon's stop event is set, or `close()` was called. From here nothing spawns and no line is written; a
+        process's end leaves its row as it is, for the next start. The words are the one thing still written, when a
+        spawn or a message they were meant for can't happen now."""
+        return self._closed.is_set() or (self._stop is not None and self._stop.is_set())
+
     def close(self, timeout=2.0):
-        """Ends the live processes and waits for their readers; nothing is written to the store from here on, so each
-        case keeps the state it had."""
+        """Ends the live processes and waits for their readers; each case keeps the state it had."""
         self._closed.set()
         with self._lock:
             procs = [p for p in self._procs.values() if p.popen is not None]
@@ -364,12 +439,13 @@ class AgentRunner:
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
         wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case starts now and
         takes what was queued along: a look holds no words, and a verdict's are never lost. The test is the process,
-        not the row: a row can outlive its process."""
+        not the row: a row can outlive its process. While the daemon stops, a live process is about to die with
+        whatever is written to it, so the words are held for the restart; a spawn keeps its words the same way."""
         send = spawn = None
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
-            if proc is not None and case["agent_state"] != "closing":
+            if proc is not None and case["agent_state"] != "closing" and not self._stopping():
                 proc.close_at = None
                 proc.outbox.append((text, typed))
                 send = proc
@@ -403,6 +479,8 @@ class AgentRunner:
         """The oldest queued case, claimed, or None when there is none or no slot is free. One claim per call, and the
         caller launches it before the next, so a store failure on a later claim can't leave an earlier one unlaunched."""
         with self._lock:
+            if self._stopping():    # or a stop landing in `tick`'s loop would claim and give back the same case forever
+                return None
             queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
             if not queued or self._free_slots() <= 0:
                 return None
@@ -433,16 +511,17 @@ class AgentRunner:
             fields = {"agent_held": None, "agent_resume_at": None}
             if proc is None:
                 fields.update(agent_state="idle", agent_last="stopped")
-            else:
-                fields["agent_state"] = "closing"
+            else:    # `stopped` now as well as at the exit: a daemon stopping first writes nothing at the exit
+                fields.update(agent_state="closing", agent_last="stopped")
             self.store.update_case(cid, **fields)
             if proc is not None:    # marked in the block that drops the words: a message landing between the two
                 if proc.stop_at is None:    # would be sent to the process and then voided with nothing holding it
                     proc.stop_at = now
                 proc.close_at = None
+                proc.dropped = True    # and the process may exit before _stop_process clears its outbox
             self._forget_push(cid)
         if proc is not None:
-            self._stop_process(proc, now, "void, stopped", drop_words=True)
+            self._stop_process(proc, now, "void, stopped")
         said = "stopped: %s" % why if why else "stopped"
         dropped = "dropped what was waiting: %s" % held["text"] if held and held["text"] else ""
         if proc is None or first:
@@ -450,7 +529,7 @@ class AgentRunner:
         elif dropped:
             self.cases.add_agent_line(cid, now, "agent", dropped)
 
-    def _stop_process(self, proc, now, outcome, *, drop_words=False):
+    def _stop_process(self, proc, now, outcome):
         """`stop_at` first: the interrupt's own error result is no failure. The state is `closing`, so a message from
         here on is held for a `--resume` at exit. An interrupt, and stdin's end once the interrupt's `result` comes
         (`_on_result`), or at once when no turn is running: a prompt open at stdin's end alone would be denied and
@@ -463,7 +542,7 @@ class AgentRunner:
                 self.store.update_case(proc.case_id, agent_state="closing")
         self._void_prompts(proc, outcome)
         with proc.write_lock:
-            if drop_words:
+            if proc.dropped:
                 proc.outbox.clear()
             if proc.stdin is not None:
                 self._write(proc, {"type": "control_request", "request_id": "int-%d" % next(self._interrupts),
@@ -841,7 +920,11 @@ class AgentRunner:
 
     def _launch(self, proc, now):
         """Starts the claimed process and writes its first line, then whatever came meanwhile. A process that can't
-        start is a failure line, like one that dies at once: `ask` still answers with its case."""
+        start is a failure line, like one that dies at once: `ask` still answers with its case. One the daemon's stop
+        caught never ran, and its words wait for the next start."""
+        if self._stopping():
+            self._back_to_the_queue(proc)
+            return
         try:
             first = self._first_text(proc, now)
             argv = self._argv(proc)
@@ -859,22 +942,24 @@ class AgentRunner:
         failure = None
         with proc.write_lock:    # held until the first line is out, so nothing overtakes it; the reader's end waits too
             proc.popen, proc.stdin = popen, popen.stdin
-            if self._closed.is_set():    # close() looked before this process existed
-                self._discard(proc, popen)
-                return
-            try:
-                proc.stderr_reader.start()
-                proc.reader.start()
-            except Exception as e:    # no thread to be had
-                failure = e
-            else:
-                if proc.stop_at is None:
-                    self._write(proc, _user_line(first, proc.session))
-                    self._flush(proc)
-                else:    # a Stop came during the Popen: no message, so it has nothing to do but leave
-                    self._drop_stdin(proc)
-        if failure is not None:
+            caught = self._stopping()    # and close() may have looked before this process existed
+            if not caught:
+                try:
+                    proc.stderr_reader.start()
+                    proc.reader.start()
+                except Exception as e:    # no thread to be had
+                    failure = e
+                else:
+                    if proc.stop_at is None:
+                        self._write(proc, _user_line(first, proc.session))
+                        self._flush(proc)
+                    else:    # a Stop came during the Popen: no message, so it has nothing to do but leave
+                        self._drop_stdin(proc)
+        if caught or failure is not None:
             self._discard(proc, popen)
+        if caught:
+            self._back_to_the_queue(proc)
+        elif failure is not None:
             self._abandon(proc, "couldn't start Claude Code: %s" % failure)
 
     def _discard(self, proc, popen):
@@ -889,6 +974,34 @@ class AgentRunner:
         if proc.stderr_reader.ident is None:
             popen.stderr.close()
 
+    def _back_to_the_queue(self, proc):
+        """A spawn the daemon's stop caught never ran: its words go back in the row as `queued`, so the next start starts
+        them as what they are, a reply or a verdict, with no restart wording and no `agent_continued` spent. A user's
+        Stop in the same moment has already dropped them, and its row says so."""
+        with self._lock:
+            if self._procs.get(proc.case_id) is not proc:
+                return
+            del self._procs[proc.case_id]
+            if proc.dropped:
+                return
+            words = [*proc.sent, *(t for t, _ in proc.outbox)]
+            typed = proc.typed or any(typed for _, typed in proc.outbox)
+            fields = {"agent_state": "queued", "agent_held": json.dumps(
+                {"text": "\n\n".join(w for w in words if w), "typed": typed, "at": proc.started})}
+            if not proc.resumed:    # a new session that never began isn't kept
+                fields["agent_session"] = ""
+            self.store.update_case(proc.case_id, **fields)
+
+    def _keep_outbox(self, proc):
+        """A process the daemon's stop ended: the row stays as it is, but what never reached it goes to `agent_held`."""
+        with self._lock:
+            if proc.dropped or not proc.outbox:
+                return
+            held = _held_of(self._case(proc.case_id))
+            for text, typed in proc.outbox:
+                held = _with_held(held, text, typed, self.clock())
+            self.store.update_case(proc.case_id, agent_held=json.dumps(held))
+
     def _abandon(self, proc, line, *, ran=False):
         """The process never ran (`ran` False: a new session never began, so it isn't kept), or its end couldn't be
         handled (`ran`): the case goes `idle` and `failed`, its prompts are void, and the words Claude was given and
@@ -896,7 +1009,12 @@ class AgentRunner:
         message. Nothing retries. The line and the prompts come first, while the process is still in the table, so a
         message meanwhile lands in its outbox; then one lock block takes the process out, reads the words and writes
         the row, so none can be lost or overwrite a new spawn. A store that fails still can't wedge the case: the
-        process leaves the table before anything is written."""
+        process leaves the table before anything is written. While the daemon stops, nothing here applies: the next
+        start decides."""
+        if self._stopping():
+            if not ran:
+                self._back_to_the_queue(proc)
+            return
         with self._lock:
             if self._procs.get(proc.case_id) is not proc:    # the end got further than this
                 return
@@ -912,9 +1030,10 @@ class AgentRunner:
             del self._procs[proc.case_id]
             for id in [id for id, asked in self._asked.items() if asked["proc"] is proc]:
                 del self._asked[id]    # even when the store couldn't void the row: nothing can answer for it now
-            given = [] if ran else proc.sent
-            words = [*given, *(t for t, _ in proc.outbox)]
-            typed = (not ran and proc.typed) or any(typed for _, typed in proc.outbox)
+            given = [] if ran or proc.dropped else proc.sent
+            outbox = [] if proc.dropped else list(proc.outbox)
+            words = [*given, *(t for t, _ in outbox)]
+            typed = bool(given and proc.typed) or any(typed for _, typed in outbox)
             text = "\n\n".join(w for w in words if w)
             fields = {"agent_state": "idle", "agent_last": "failed"}
             if not (ran or proc.resumed):
@@ -1007,7 +1126,7 @@ class AgentRunner:
                 proc.stderr = (proc.stderr + chunk)[-self.STDERR_KEEP:]
 
     def _say(self, proc, kind, text, detail=None):
-        if not self._closed.is_set():
+        if not self._stopping():
             self.cases.add_agent_line(proc.case_id, self.clock(), kind, text, detail)
 
     def _on_event(self, proc, event):
@@ -1018,7 +1137,7 @@ class AgentRunner:
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
                    "control_cancel_request": self._on_cancel,
                    "rate_limit_event": self._on_rate_limit}.get(kind) if isinstance(kind, str) else None
-        if handler is not None and not event.get("parent_tool_use_id") and not self._closed.is_set():
+        if handler is not None and not event.get("parent_tool_use_id") and not self._stopping():
             handler(proc, event)
 
     def _on_system(self, proc, event):
@@ -1136,6 +1255,8 @@ class AgentRunner:
             stopping = proc.stop_at is not None
         if stopping:    # the interrupt has been answered: nothing is left for stdin to carry but its end
             self._close_stdin(proc)
+        if _good(event):    # the turn is done: the next restart may continue a new one. An error result isn't.
+            self.store.update_case(proc.case_id, agent_continued=0)
 
     def _arm_close(self, proc):
         """Under the lock: the grace starts when a turn has ended and nothing can still need stdin; a background task
@@ -1176,14 +1297,25 @@ class AgentRunner:
         lines = [ln for ln in proc.stderr.decode(errors="replace").splitlines() if ln.strip()]
         return lines[-1] if lines else "Claude Code exited with code %s and no result" % code
 
+    def _daemon_stopping(self, proc, code):
+        """Whether the daemon is stopping, asked before anything else on every exit. The unit's SIGTERM can reach
+        the child a moment before the daemon's stop event is set, so a process that didn't end by itself gets
+        STOP_WAIT_S for the event to show. Ending by itself is a `result` followed by the exit stdin's end gives (0, or 1
+        after an error result): the code only buys the wait, and decides nothing."""
+        if self._stop is not None and not (proc.result is not None and code in (0, 1)):
+            self._stop.wait(self.STOP_WAIT_S)
+        return self._stopping()
+
     def _finish(self, proc):
         """The process is gone. Held words and whatever never got through start `--resume`; a good or stopped turn goes
         idle; a failed one the limit refused waits for its reset; a session that isn't there starts over once with the
-        evidence and every word it was given; anything else is a failure line, and nothing retries by itself."""
+        evidence and every word it was given; anything else is a failure line, and nothing retries by itself. While the
+        daemon stops, none of that: the row stays for the next start, which continues the turn."""
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
-        if self._closed.is_set():
+        if self._daemon_stopping(proc, code):
+            self._keep_outbox(proc)
             return
         self._void_prompts(proc)
         self._tools_end(proc)
@@ -1211,7 +1343,7 @@ class AgentRunner:
                 missing = limited = False
             case = self._case(proc.case_id)
             held = _held_of(case)
-            for text, typed in proc.outbox:
+            for text, typed in () if proc.dropped else proc.outbox:
                 held = _with_held(held, text, typed, now)
             typed = bool(held and held["typed"])
             words = held["text"] if held else ""

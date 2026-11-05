@@ -216,6 +216,24 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   `tries again at T, carries on by R` when a retry comes first, `tries again at T` when there is no reset to name. A
   limit whose time has passed shows as none, and a `limited` case always says so, whatever a later event said. A time
   is `HH:MM`, with the weekday from a day ahead.
+- *Restart.* `start(stop)` runs after the sockets listen and before anything is served, so it runs alone, and a
+  continued turn's `hk` waits in the backlog for a moment. While the stop event is set, or after `close()`, the runner
+  spawns nothing, writes no line and reads no event, and a process's end leaves the row as it is. Every exit asks this
+  first, before the held words: the unit's SIGTERM can reach the child just before the daemon sees it, so a process that
+  didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
+  the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
+  process's outbox holds. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
+  with its words. At the next start every open prompt row is void, whatever its case's state: only the old daemon's
+  memory could have answered it, and a stale row keeps the next turn's stdin from closing. Each `running`, `waiting` or
+  `closing` case then goes one of three ways. If `agent_continued` is 0, it is set to 1 before the spawn, and a strict
+  `--resume` goes through the slots with `restart_message(held)`. If it is 1, the case goes `idle`/`failed` with a line
+  and a push, and any held words stay for the next message. A `closing` case whose `agent_last` is already `stopped` is
+  a user's Stop that the exit never got to write: `stop_turn` writes that word early for this, and the case goes `idle`,
+  or `queued` when words came after the Stop. A good `result` resets `agent_continued`, and so do typed words; an error
+  `result` doesn't, so a failed `--resume` that starts a new session keeps its count. A `queued` case starts its own
+  text from `tick`, and a `limited` one keeps its `agent_resume_at`. With no usable `command`, `running`, `waiting`,
+  `closing` and `queued` cases go `idle`/`failed` with a line saying why, and keep their words; a `limited` one finds
+  out at its next try.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
   in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending

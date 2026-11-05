@@ -1703,7 +1703,8 @@ def test_close_during_a_spawn_ends_that_process_too(runner, fake, clock, monkeyp
     gate.set()
     asking.join(10)
     assert made[0].wait(10) is not None
-    assert runner._procs[cid].reader.ident is None    # and no reader was started for it
+    assert cid not in runner._procs and state(runner, cid) == "queued"    # its words wait for the next start
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "one"
 
 
 def test_close_between_a_process_and_its_reader_does_not_raise(runner, fake, clock, monkeypatch):
@@ -2843,3 +2844,502 @@ def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, m
     assert state(runner, cid) == "idle"
     with pytest.raises(agent_module.PromptGone):
         runner.answer(prompt_id=1, allow=True, who="page", now=clock.t)
+
+
+# -- a restart: what the daemon's stop leaves, and what the next start does with it ---------------------------------
+
+
+WORKING = [{"text": "working"}, {"wait_message": True}]    # a turn in the middle of something, until it is killed
+
+
+class Booted:
+    """Daemons one after another on the same store file: `boot()` is a start, `down()` the stop event then `close()`."""
+
+    def __init__(self, tmp_path, fake, clock):
+        self.tmp_path, self.fake, self.clock = tmp_path, fake, clock
+        self.runner = None
+
+    def boot(self, command=None, **agent):
+        self.down()
+        self.stop = threading.Event()
+        self.runner = make_runner(self.tmp_path, self.fake.path if command is None else command, self.clock, **agent)
+        self.runner.cases.agent = self.runner
+        self.runner.start(self.stop)
+        return self.runner
+
+    def down(self):
+        if self.runner is not None:
+            self.stop.set()
+            self.runner.close()
+            self.runner.store.close()
+            self.runner = None
+
+
+@pytest.fixture
+def daemon(tmp_path, fake, clock):
+    booted = Booted(tmp_path, fake, clock)
+    yield booted
+    booted.down()
+
+
+def mid_turn(daemon, fake, *more, words="go"):
+    """A first start with a typed turn in the middle of something; the case."""
+    play(fake, WORKING, *more)
+    runner = daemon.boot()
+    cid = runner.ask(None, words, daemon.clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    return cid
+
+
+def reader_of(runner, cid):
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.reader is not None and proc.reader.ident)
+    return proc
+
+
+def test_stop_event_leaves_the_state_running(tmp_path, fake, clock, daemon, gate):
+    play(fake, [{"text": "working"}, {"wait_file": str(gate)}, {"kill_self": 15}])
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    proc = reader_of(runner, cid)
+    before = [(ln["kind"], ln["text"]) for ln in lines(runner, cid)]
+    daemon.stop.set()
+    gate.write_text("")
+    proc.reader.join(5)
+    assert not proc.reader.is_alive()
+    assert state(runner, cid) == "running" and row(runner, cid)["agent_last"] == ""
+    assert [(ln["kind"], ln["text"]) for ln in lines(runner, cid)] == before
+
+
+def test_child_killed_just_before_stop_keeps_running_state(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake)
+    runner = daemon.runner
+    proc = reader_of(runner, cid)
+    before = len(lines(runner, cid))
+    setter = threading.Timer(0.2, daemon.stop.set)
+    os.killpg(proc.popen.pid, 15)    # the unit's cgroup gets there first
+    setter.start()
+    proc.reader.join(5)
+    setter.join()
+    assert not proc.reader.is_alive()
+    assert state(runner, cid) == "running" and row(runner, cid)["agent_last"] == ""
+    assert len(lines(runner, cid)) == before    # no failure line
+
+
+def test_a_death_with_no_stop_is_still_a_failure_after_the_wait(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake)
+    runner = daemon.runner
+    runner.STOP_WAIT_S = 0.05
+    os.killpg(reader_of(runner, cid).popen.pid, 15)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert row(runner, cid)["agent_last"] == "failed"
+    assert "Claude Code exited with code 143 and no result" in texts(runner, cid, "agent")
+
+
+def test_restart_continues_once_in_strict_mode(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, [{"text": "carried on"}] + GOOD)
+    session = row(daemon.runner, cid)["agent_session"]
+    runner = daemon.boot()
+    assert row(runner, cid)["agent_continued"] == 1
+    wait_until(lambda: len(fake.spawns()) == 2)
+    argv = fake.spawns()[1]["argv"]
+    assert flag(argv, "--resume") == session and flag(argv, "--permission-mode") == "default"
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message(None)]
+    assert "restarted: housekeepd restarted" in texts(runner, cid, "agent")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+
+
+def test_continued_is_written_before_the_spawn(tmp_path, fake, clock, daemon, monkeypatch):
+    cid = mid_turn(daemon, fake)
+    daemon.down()
+
+    def cannot(*args, **kw):
+        raise OSError("cannot fork")
+    monkeypatch.setattr(agent_module.subprocess, "Popen", cannot)
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_continued"] == 1 and case["agent_state"] == "idle" and case["agent_last"] == "failed"
+    assert json.loads(case["agent_held"])["text"] == agentrules.restart_message(None)
+
+
+def test_second_interruption_goes_idle_with_a_push(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, WORKING)
+    runner = daemon.boot()
+    wait_until(lambda: texts(runner, cid, "claude").count("working") == 2)
+    assert not runner.notifier.pushes
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_last"] == "failed" and case["agent_continued"] == 1
+    assert len(fake.spawns()) == 2 and not runner._procs
+    assert any("restarted again" in t for t in texts(runner, cid, "agent"))
+    assert len(runner.notifier.pushes) == 1 and "restart" in runner.notifier.pushes[0][0][1]
+
+
+def test_a_result_resets_continued(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, GOOD)
+    runner = daemon.boot()
+    assert row(runner, cid)["agent_continued"] == 1
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_continued"] == 0
+
+
+def test_a_failed_restart_resume_keeps_continued(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, [], WORKING)
+    daemon.down()
+    fake.forget_sessions()
+    runner = daemon.boot()
+    wait_until(lambda: texts(runner, cid, "claude").count("working") == 2)
+    spawns = fake.spawns()
+    assert len(spawns) == 3 and "--resume" in spawns[1]["argv"] and "--session-id" in spawns[2]["argv"]
+    assert row(runner, cid)["agent_continued"] == 1    # the resume's error result is not a good one
+    assert agentrules.restart_message(None) in said(fake, 2)[0]
+    runner = daemon.boot()
+    assert state(runner, cid) == "idle" and len(fake.spawns()) == 3
+
+
+def test_typed_words_reset_continued(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, WORKING, WORKING)
+    runner = daemon.boot()
+    wait_until(lambda: texts(runner, cid, "claude").count("working") == 2)
+    assert row(runner, cid)["agent_continued"] == 1
+    runner.ask(cid, "and this", clock.t)
+    assert row(runner, cid)["agent_continued"] == 0
+    runner = daemon.boot()    # interrupted again, but someone typed in between: it continues
+    wait_until(lambda: len(fake.spawns()) == 3)
+    assert row(runner, cid)["agent_continued"] == 1
+
+
+def test_prompts_are_void_after_a_restart(tmp_path, fake, clock, daemon):
+    request = prompt_event("r1", "t1", "touch /srv/data/x")
+    play(fake, [request, {"wait_message": True}], [prompt_event("r2", "t2", "touch /srv/data/x"), *GOOD])
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner.store.open_prompts(cid))
+    assert state(runner, cid) == "waiting"
+    runner = daemon.boot()
+    assert runner.store.prompt(1)["state"] == "void"
+    assert any("touch /srv/data/x" in t and "void" in t for t in texts(runner, cid, "asked"))
+    with pytest.raises(agent_module.PromptGone):
+        runner.answer(prompt_id=1, allow=True, who="page", now=clock.t)
+    wait_until(lambda: runner.store.prompt(2) and runner.store.prompt(2)["state"] == "open")    # it asks again
+    runner.answer(prompt_id=2, allow=True, who="page", now=clock.t)
+    settle(runner, clock, cid)
+
+
+def test_a_prompt_row_on_any_case_is_void_after_a_restart(tmp_path, fake, clock, daemon):
+    play(fake)
+    runner = daemon.boot()
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.store.update_case(cid, agent_state="idle")
+    runner.store.add_prompt(case_id=cid, kind="tool", tool="Read", shown="{}", differs=0, description="", subagent="",
+                            questions=None, code="c1", opened=clock.t)
+    runner = daemon.boot()
+    assert runner.store.open_prompts() == [] and state(runner, cid) == "idle"
+    assert texts(runner, cid, "asked") == ["Claude asked to use `Read`: void, housekeepd restarted"]
+
+
+def test_queued_keeps_its_own_text_after_restart(tmp_path, fake, clock, daemon):
+    play(fake, WORKING, GOOD, GOOD)
+    runner = daemon.boot(max_running=1)
+    first = runner.cases.open_note("the first", now=clock.t, host="hub")
+    runner.look(first, clock.t)
+    wait_until(lambda: "working" in texts(runner, first, "claude"))
+    second = runner.cases.open_note("the second", now=clock.t, host="hub")
+    runner.tell(second, "a verdict", clock.t)
+    assert state(runner, second) == "queued"
+    clock.t += 1
+    runner = daemon.boot(max_running=1)
+    assert len(fake.spawns()) == 1 and state(runner, second) == "queued" and state(runner, first) == "queued"
+    settle(runner, clock, second)    # the older goes first, and the restarted turn waits its turn behind it
+    assert "a verdict" in said(fake, 1)[0] and "restarted" not in said(fake, 1)[0]
+    assert "--session-id" in fake.spawns()[1]["argv"] and row(runner, second)["agent_continued"] == 0
+    settle(runner, clock, first)
+    assert said(fake, 2) == [agentrules.restart_message(None)]
+    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "default"
+
+
+def test_held_words_go_with_the_restart_message(tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "the held words", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("the held words")]
+    assert said(fake, 1)[0].endswith("the held words")
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert row(runner, cid)["agent_held"] is None
+    settle(runner, clock, cid)
+
+
+def test_limited_survives_a_restart(tmp_path, fake, clock, daemon):
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset), GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    resume_at = row(runner, cid)["agent_resume_at"]
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "limited" and case["agent_resume_at"] == resume_at and case["agent_continued"] == 0
+    assert len(fake.spawns()) == 1
+    runner.tick(clock.t)
+    assert state(runner, cid) == "limited"
+    clock.t = reset
+    runner.tick(clock.t)
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.limit_message()]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    settle(runner, clock, cid)
+
+
+def test_restart_with_no_command_goes_idle_with_a_line(tmp_path, fake, clock, daemon):
+    play(fake, WORKING)
+    runner = daemon.boot()
+    live = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, live, "claude"))
+    queued = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.store.update_case(queued, agent_state="queued", agent_held=json.dumps(
+        {"text": "a verdict", "typed": False, "at": clock.t}))
+    runner = daemon.boot(command="")
+    assert state(runner, live) == "idle" and state(runner, queued) == "idle"
+    for cid in (live, queued):
+        assert row(runner, cid)["agent_last"] == "failed"
+        assert any("no [agent] command in the config" in t for t in texts(runner, cid, "agent"))
+    assert json.loads(row(runner, queued)["agent_held"])["text"] == "a verdict"    # the words aren't lost
+    assert len(fake.spawns()) == 1
+
+
+def test_no_store_write_after_close(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake)
+    runner = daemon.runner
+    wrote = []
+    real = runner.store._write
+
+    def spying(*args, **kw):
+        wrote.append(args)
+        return real(*args, **kw)
+    runner.store._write = spying
+    proc = reader_of(runner, cid)
+    runner.close()
+    proc.reader.join(5)
+    assert not proc.reader.is_alive() and wrote == []
+    assert state(runner, cid) == "running"
+
+
+# -- a stop reaches every exit before anything is spawned ---------------------------------------------------------
+
+
+def test_a_closing_process_with_held_words_does_not_spawn_during_a_stop(tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "held words", clock.t)
+    proc = reader_of(runner, cid)
+    daemon.stop.set()
+    gate.write_text("")
+    proc.reader.join(5)
+    assert len(fake.spawns()) == 1 and state(runner, cid) == "closing"
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "held words"
+
+
+def test_a_good_result_killed_just_before_stop_does_not_spawn(tmp_path, fake, clock, daemon, gate):
+    play(fake, closing_run(gate), GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "held words", clock.t)
+    proc = reader_of(runner, cid)
+    setter = threading.Timer(0.2, daemon.stop.set)
+    os.killpg(proc.popen.pid, 15)
+    setter.start()
+    proc.reader.join(5)
+    setter.join()
+    assert len(fake.spawns()) == 1 and state(runner, cid) == "closing"
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "held words"
+
+
+def test_a_word_reaching_a_dead_process_during_the_wait_is_kept(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, GOOD)
+    runner = daemon.runner
+    proc = reader_of(runner, cid)
+    os.killpg(proc.popen.pid, 15)
+    wait_until(lambda: proc.stdin is None)
+    runner.ask(cid, "too late", clock.t)    # the process is gone, and the wait has it still in the table
+    daemon.stop.set()
+    proc.reader.join(5)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "too late"
+    assert state(runner, cid) == "running"
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("too late")]
+
+
+def test_a_message_during_a_stop_is_held_not_written(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, GOOD)
+    runner = daemon.runner
+    daemon.stop.set()
+    runner.ask(cid, "while it stops", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"]) == {"text": "while it stops", "typed": True, "at": clock.t}
+    assert len(said(fake, 0)) == 1    # only the first message reached the process
+    runner = daemon.boot()
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.restart_message("while it stops")]
+
+
+def test_words_of_a_spawn_caught_by_the_stop_wait_for_the_next_start(tmp_path, fake, clock, daemon, monkeypatch):
+    play(fake, GOOD, GOOD)
+    real = agent_module.subprocess.Popen
+    in_popen, gate, made = threading.Event(), threading.Event(), []
+
+    def gated(*args, **kw):
+        in_popen.set()
+        assert gate.wait(10)
+        made.append(real(*args, **kw))
+        return made[-1]
+    monkeypatch.setattr(agent_module.subprocess, "Popen", gated)
+    runner = daemon.boot()
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    asking = threading.Thread(target=runner.ask, args=(cid, "typed words", clock.t))
+    asking.start()
+    assert in_popen.wait(10)
+    daemon.stop.set()
+    gate.set()
+    asking.join(10)
+    assert made[0].wait(10) is not None
+    case = row(runner, cid)
+    assert cid not in runner._procs and case["agent_state"] == "queued" and case["agent_session"] == ""
+    assert json.loads(case["agent_held"])["text"] == "typed words" and json.loads(case["agent_held"])["typed"] is True
+    monkeypatch.setattr(agent_module.subprocess, "Popen", real)
+    before = len(fake.spawns())    # the discarded process may or may not have got as far as its log
+    runner = daemon.boot()
+    runner.tick(clock.t)
+    wait_until(lambda: said(fake, before))
+    assert "typed words" in said(fake, before)[0] and "restarted" not in said(fake, before)[0]
+    assert "--session-id" in fake.spawns()[before]["argv"]
+    assert flag(fake.spawns()[before]["argv"], "--permission-mode") == "auto"
+
+
+def test_tick_during_a_stop_claims_nothing(tmp_path, fake, clock, daemon):
+    play(fake, GOOD)
+    runner = daemon.boot()
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(cid, "a verdict", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    settle(runner, clock, cid)
+    runner.store.update_case(cid, agent_state="queued", agent_held=json.dumps(
+        {"text": "queued words", "typed": False, "at": clock.t}))
+    daemon.stop.set()
+    runner.tick(clock.t)
+    assert state(runner, cid) == "queued" and json.loads(row(runner, cid)["agent_held"])["text"] == "queued words"
+    assert len(fake.spawns()) == 1
+
+
+def test_a_claim_that_loses_the_race_with_the_stop_goes_back_to_the_queue(tmp_path, fake, clock, daemon, monkeypatch):
+    """The stop lands between `tick`'s check and its launch: a queued case's words go back, and a carried-on one's."""
+    play(fake)
+    runner = daemon.boot()
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.store.update_case(cid, agent_state="queued", agent_held=json.dumps(
+        {"text": "queued words", "typed": False, "at": clock.t}))
+    real = runner._launch
+
+    def stop_first(proc, now):
+        daemon.stop.set()
+        real(proc, now)
+    monkeypatch.setattr(runner, "_launch", stop_first)
+    runner.tick(clock.t)
+    assert cid not in runner._procs and state(runner, cid) == "queued" and len(fake.spawns()) == 0
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "queued words"
+
+
+def test_a_user_stop_just_before_the_daemons_is_not_continued(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake)
+    runner = daemon.runner
+    runner.stop_turn(cid, "", clock.t)
+    daemon.stop.set()
+    runner = daemon.boot()
+    case = row(runner, cid)
+    assert case["agent_state"] == "idle" and case["agent_last"] == "stopped" and len(fake.spawns()) == 1
+
+
+def test_words_after_a_user_stop_start_as_themselves_after_a_restart(tmp_path, fake, clock, daemon):
+    cid = mid_turn(daemon, fake, GOOD)
+    runner = daemon.runner
+    runner.stop_turn(cid, "", clock.t)
+    runner.ask(cid, "new intent", clock.t)
+    daemon.stop.set()
+    runner = daemon.boot()
+    assert state(runner, cid) == "queued"
+    runner.tick(clock.t)
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == ["new intent"]
+    settle(runner, clock, cid)
+
+
+# -- the two edges the reviews left ----------------------------------------------------------------------------------
+
+
+def test_a_store_failure_at_the_close_loses_no_process(runner, fake, clock, monkeypatch):
+    play(fake, GOOD, GOOD)
+    first = runner.ask(None, "one", clock.t)
+    second = runner.ask(None, "two", clock.t)
+    wait_until(lambda: all(runner._procs.get(c) is None or runner._procs[c].result for c in (first, second)))
+    FailOnce(runner, monkeypatch, lambda f: f.get("agent_state") == "closing")
+    clock.t += runner.CLOSE_GRACE_S + 0.5
+    runner.tick(clock.t)    # one of the two fails its write; the other closes all the same
+    wait_until(lambda: sum(state(runner, c) == "idle" for c in (first, second)) == 1)
+    runner.tick(clock.t)    # the first tries again
+    wait_until(lambda: all(state(runner, c) == "idle" for c in (first, second)))
+
+
+def test_a_store_failure_at_the_carry_on_still_signals(runner, fake, clock, monkeypatch):
+    play(fake, WORKING)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    proc = reader_of(runner, cid)
+    proc.stop_at = clock.t
+    clock.t += runner.STOP_TERM_S
+    monkeypatch.setattr(runner, "_carry_on_due", lambda now: (_ for _ in ()).throw(sqlite3.OperationalError("full")))
+    with pytest.raises(sqlite3.OperationalError):
+        runner.tick(clock.t)
+    assert proc.termed
+    proc.reader.join(5)
+    assert not proc.reader.is_alive() and fake.signals(0) == [15]
+
+
+def test_words_typed_before_a_stop_never_resume_when_the_process_exits_in_the_gap(runner, fake, clock, monkeypatch):
+    play(fake, WORKING)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    proc = reader_of(runner, cid)
+    proc.outbox.append(("typed before the stop", True))    # written by nobody yet
+    real = runner._stop_process
+
+    def exits_first(p, *args, **kw):    # the process ends between stop_turn's lock block and this
+        os.killpg(p.popen.pid, 9)
+        p.reader.join(5)
+        real(p, *args, **kw)
+    monkeypatch.setattr(runner, "_stop_process", exits_first)
+    runner.stop_turn(cid, "", clock.t)
+    wait_until(lambda: state(runner, cid) == "idle")
+    case = row(runner, cid)
+    assert case["agent_last"] == "stopped" and case["agent_held"] is None and len(fake.spawns()) == 1
+
+
+def test_a_stop_during_a_spawn_that_cant_start_holds_nothing(runner, fake, clock, monkeypatch):
+    popen = GatedPopen(monkeypatch, 1)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    asking = threading.Thread(target=runner.ask, args=(cid, "dropped by the stop", clock.t))
+    asking.start()
+    assert popen.in_popen.wait(10)
+    runner.stop_turn(cid, "", clock.t)
+    popen.gate.set()
+    asking.join(10)
+    assert row(runner, cid)["agent_held"] is None and state(runner, cid) == "idle"

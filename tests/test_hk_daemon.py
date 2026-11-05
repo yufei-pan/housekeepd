@@ -244,6 +244,52 @@ def test_daemon_exits_cleanly_on_sigterm_and_kills_tools(daemon):
     assert daemon.proc.wait(10) == 0
 
 
+def test_sigterm_mid_turn_continues_after_the_next_start(daemon):
+    """A real SIGTERM: the child, in its own group, is ended within the grace, the row stays `running`, the exit is
+    clean, and the next start continues the turn with --resume in strict mode."""
+    fake = make_fake_claude(daemon.base / "fake", [[{"text": "working"}, {"wait_message": True}],
+                                                   [{"text": "working again"}, {"wait_message": True}]])
+    with open(daemon.base / "hk.toml", "a") as f:
+        f.write('[agent]\ncommand = "%s"\n' % fake.path)
+    (daemon.base / "db").mkdir(exist_ok=True)
+    store = Store(daemon.base / "db" / "h.sqlite")
+    cid = store.add_case(source="note", host="hub", kind="note", ident="n1", title="a note", opened=time.time(),
+                         agent_state="queued",
+                         agent_held=json.dumps({"text": "look at this", "typed": False, "at": time.time()}))
+    store.close()
+
+    def case():
+        store = Store(daemon.base / "db" / "h.sqlite")
+        try:
+            return store.case(cid), [(ln["kind"], ln["text"]) for ln in store.lines(cid)]
+        finally:
+            store.close()
+
+    daemon.start()
+    assert wait_for(lambda: ("claude", "working") in case()[1], 10), daemon.log.read_text()
+    t = time.monotonic()
+    daemon.proc.send_signal(signal.SIGTERM)
+    assert daemon.proc.wait(10) == 0
+    assert time.monotonic() - t < 10
+    assert fake.signals(0) == [15]
+    row, seen = case()
+    session = row["agent_session"]
+    assert row["agent_state"] == "running" and row["agent_last"] == "" and session
+    assert [line for line in seen if line[0] == "agent"] == [("agent", "started")]    # no failure line
+
+    daemon.start()
+    assert wait_for(lambda: ("claude", "working again") in case()[1], 10), daemon.log.read_text()
+    argv = fake.spawns()[1]["argv"]
+    assert argv[argv.index("--resume") + 1] == session
+    assert argv[argv.index("--permission-mode") + 1] == "default"
+    assert case()[0]["agent_continued"] == 1
+    assert ("agent", "restarted: housekeepd restarted") in case()[1]
+    daemon.proc.send_signal(signal.SIGTERM)
+    assert daemon.proc.wait(10) == 0
+    log = daemon.log.read_text()
+    assert "Traceback" not in log and "some threads did not finish" not in log
+
+
 def test_daemon_bad_config_exits_with_the_reason(tmp_path):
     cfg = tmp_path / "hk.toml"
     cfg.write_text('digest_at = "25:00"\n')

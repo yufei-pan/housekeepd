@@ -244,10 +244,10 @@ def main(argv=None):
         log("cannot listen: %s" % e)
         engine.close()
         return 1
+    # the sockets listen already, so a continued turn's `hk` waits in the backlog for the threads below
+    engine.agent.start(stop)
     for s in servers:
         threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
-
-    engine.agent.start(stop)
     ticker = every("tick", 1, engine.tick, stop)
     # a running model request is abandoned at stop (the thread is a daemon); its case is requeued at the next start
     triage_thread = threading.Thread(target=triager.loop, args=(stop,), name="hk-triage", daemon=True)
