@@ -65,7 +65,7 @@ look_at = "07:30"
 # path = []              # folders added to its PATH: a list, or one string with `:` between them
 # typed_mode = "default" # the permission mode when you typed the words; anything else always runs in default. One of
 #     default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default
-# max_running = 3        # how many run at once, at least 1
+# max_running = 3        # how many turns no words started run at once, at least 1; typed words never wait
 # notes = ""             # a file appended to its system prompt
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
 #     permissions.allow, ask and deny are added to the core's rules; any other key is taken from this file

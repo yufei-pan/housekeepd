@@ -181,8 +181,31 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
-  along (`agent_held` plus the new words). A case id may come as digit text: `ask`, `tell` and `look` all turn it into
-  the row's id before anything looks at the process table.
+  along (`agent_held` plus the new words), with one exception: a typed reply on a `queued` case takes the place of what
+  was queued, with a line naming it. A case id may come as digit text: `ask`, `tell` and `look` all turn it into the
+  row's id before anything looks at the process table.
+- *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed reply
+  to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, so prompts waiting
+  on strict turns can't starve the user. A no-words start over the limit, or while anyone is queued, goes `queued` with
+  `agent_held` (a look holds no text), and so do words held for a process's exit when no slot is free. `tick` starts the
+  oldest by `held.at`.
+- *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
+  line names it. A live process: `stop_at` is set first, so the interrupt's error `result` is no failure, and the state
+  goes `closing`; prompts are voided through the one path that also forgets their raw input and their tool, so a
+  `control_cancel_request` and a cut `tool_result` add no line; held and unwritten words are dropped; `interrupt` goes
+  in, then stdin closes. `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop beats a
+  missing session and a limit. A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
+  during the `Popen` sends no first message. A process past 6 hours takes the same path, with a line and a push, except
+  that words held for it survive, since nobody asked for them to go.
+- *Out of limit.* Each `rate_limit_event` goes to meta `agent_limit` as `{status, resets_at, kind, at}`, so a restart keeps
+  it. Only `rate_limit_info.status == "rejected"` plus a failed turn makes a case `limited`, with `agent_resume_at` at the
+  reset, or an hour on when that is missing, past or unreadable. Words held for the exit go first, and the resume finds
+  out for itself. One line, and one push per turn and reset value (meta `agent_limit_pushed`: typed words, a Stop or a
+  turn that ends otherwise forget it). At `agent_resume_at`, `tick` makes the case `queued` with `limit_message()` then
+  any held `tell`, so a carry-on goes through the slots in strict mode. A typed reply starts at once and takes a held
+  `tell` along. `limit_reached` holds until the reset, or an hour from the event when there is none. `limit_words` builds
+  the sentence for `view` and `status_part`: a limit whose time has passed shows as none, and a `limited` case always
+  says so, whatever a later event said. The time is `HH:MM`, with the weekday from a day ahead.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
   words it was given and never answered (its own, and what reached its outbox) wait in `agent_held` for the next
   message; nothing retries. A new session that never began isn't kept. The process leaves the table before anything is
@@ -198,10 +221,11 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
   crossing `result`, which the CLI starts on at once. When the background list empties after a `result`, the grace starts
   again, and the task's own turn cancels it. Otherwise the state is `closing` and stdin closes, after a last flush.
-- *After the exit*, in order: a session the CLI can't find starts a new one (the phrase counts only on a `--resume`
-  before any init, where nothing but the CLI can have written it), carrying every word that process was given and
-  anything held; then held words and undelivered lines start `--resume`, typed mode if any were typed; then a good last
-  result is `idle`/`ok`; then a failure line (the result's words, else stderr's last line, else how it ended) and
+- *After the exit*, in order: a session the CLI can't find starts a new one, unless the process was stopped (the phrase
+  counts only on a `--resume` before any init, where nothing but the CLI can have written it), carrying every word that
+  process was given and anything held; then held words and undelivered lines start `--resume`, typed mode if any were
+  typed, through the slots if not; then a stop is `idle`/`stopped`, and a good last result `idle`/`ok`; then a turn the
+  limit refused is `limited`; then a failure line (the result's words, else stderr's last line, else how it ended) and
   `idle`/`failed`; the failure line comes even when words are waiting. A new `init` forgets the last result, so a crash in
   a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
@@ -216,7 +240,7 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   which voids it; or 4 hours with no answer, which denies it. Each writes one `asked` line. A `result` while one is open
   keeps stdin open, and the grace starts when it ends. Stdin closed, a prompt can't be answered: a line, and the process
   is stopped (SIGTERM after 10 s, SIGKILL 5 s later), `agent_last` `stopped`, unless words are held, which still start
-  `--resume`. Another `control_request` subtype gets an error answer and an `agent` line, so the turn goes on.
+  `--resume`: nobody asked for this stop, and only a user's Stop drops them. Another `control_request` subtype gets an error answer and an `agent` line, so the turn goes on.
 - *Blocks.* What a rule or the classifier stops never reaches the host as a prompt. A `system/permission_denied` writes
   one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`), and the tool has no
   `claude-tool` line. A Read a rule stops has no such event: at `result`, an entry of `permission_denials` that wasn't

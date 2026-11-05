@@ -1,5 +1,6 @@
 """AgentRunner against the fake claude (tests/fake_claude.py): one conversation per case, its lines, its turn's edges.
 Deadlines move by the test clock and runner.tick; a real child is waited for with wait_until, never a fixed sleep."""
+import datetime
 import json
 import os
 import shlex
@@ -1667,3 +1668,682 @@ def test_ambient_background_tasks_do_not_hold_stdin_open(runner, fake, clock):
     assert runner._procs[cid].tasks == []
     settle(runner, clock, cid)
     assert row(runner, cid)["agent_last"] == "ok"
+
+
+# -- stop, slots, the 6 h limit, out of limit -------------------------------------------------------------------------
+
+LONG_TOOL = {"tool": "Bash", "input": {"command": "sleep 60"}, "seconds": 60, "output": "never"}
+WONT_GO = [{"ignore_term": True}, {"text": "in"}, {"sleep": 30}]
+OUT = {"result": "success", "text": "You've hit your limit", "is_error": True}
+
+
+def stuck(runner, cid):
+    wait_until(lambda: "in" in texts(runner, cid, "claude"))
+
+
+def interrupts(fake, n=0):
+    return [line for line in fake.stdin(n) if line.get("request", {}).get("subtype") == "interrupt"]
+
+
+def exits(fake, n=0):
+    return fake._field("exit", n)
+
+
+def pushes(runner):
+    return [args for args, _ in runner.notifier.pushes]
+
+
+def out_of_limit(reset=None, **info):
+    limit = {"status": "rejected", **({"resetsAt": reset} if reset is not None else {}), **info}
+    return [{"rate_limit": limit}, OUT]
+
+
+def hhmm(runner, ts):
+    return datetime.datetime.fromtimestamp(ts, runner.config.zone).strftime("%H:%M")
+
+
+def case_of(spawn):
+    return int(spawn["env"]["HK_CASE"])
+
+
+def note(runner, clock, words="a note"):
+    return runner.cases.open_note(words, now=clock.t, host="hub")
+
+
+@pytest.fixture
+def one_slot(tmp_path, fake, clock):
+    r = make_runner(tmp_path, fake.path, clock, max_running=1)
+    r.cases.agent = r
+    yield r
+    r.close()
+    r.store.close()
+
+
+def test_stop_interrupts_closes_and_voids(runner, fake, clock):
+    play(fake, [{"ask": BASH}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert runner.raw_of(p["id"])
+    runner.stop_turn(cid, "the user", clock.t)
+    assert runner.store.prompt(p["id"])["state"] == "void"
+    assert runner.raw_of(p["id"]) is None    # at once, not at the cancel or the exit
+    assert state(runner, cid) == "closing"
+    settle(runner, clock, cid)
+    assert len(interrupts(fake)) == 1
+    assert interrupts(fake)[0]["request_id"].startswith("int-")
+    assert exits(fake)    # stdin's end let it leave
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_stop_with_a_prompt_open_adds_no_second_line(runner, fake, clock):
+    play(fake, [{"ask": BASH}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    runner.stop_turn(cid, "the user", clock.t)
+    settle(runner, clock, cid)
+    assert exits(fake) == [1]    # the error result's, and no failure
+    assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: void, stopped"]
+    assert texts(runner, cid, "agent") == ["started", "stopped: the user"]
+    assert not tool_lines(runner, cid)    # it never ran
+    assert row(runner, cid)["agent_last"] == "stopped"
+    assert not runner._asked
+    clock.t += runner.PROMPT_MAX_S + 1    # nothing is left to deny
+    runner.tick(clock.t)
+    assert runner.store.prompt(p["id"])["state"] == "void"
+    assert len(responses(fake)) == 0
+
+
+def test_stop_cuts_a_running_tool_and_shows_it(runner, fake, clock):
+    play(fake, [LONG_TOOL])
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._live(cid))
+    runner.stop_turn(cid, "", clock.t)
+    settle(runner, clock, cid)
+    got = tool_lines(runner, cid)
+    assert [ln["text"] for ln in got] == ["Bash: sleep 60"]
+    assert "stopped while running" in got[0]["detail"]
+    assert texts(runner, cid, "agent") == ["started", "stopped"]
+
+
+def test_stop_escalates_to_term_then_kill(runner, fake, clock):
+    play(fake, WONT_GO)
+    cid = runner.ask(None, "go", clock.t)
+    stuck(runner, cid)
+    start = clock.t
+    runner.stop_turn(cid, "the user", start)
+    wait_until(lambda: exits(fake) == [] and interrupts(fake))
+    runner.tick(start + runner.STOP_TERM_S - 1)
+    assert not fake.signals(0)
+    runner.tick(start + runner.STOP_TERM_S)
+    wait_until(lambda: fake.signals(0) == [15])
+    runner.tick(start + runner.STOP_TERM_S + 1)
+    assert fake.signals(0) == [15]    # once
+    assert state(runner, cid) == "closing"
+    runner.tick(start + runner.STOP_TERM_S + runner.STOP_KILL_S)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_second_stop_doesnt_put_the_escalation_off_or_repeat_the_line(runner, fake, clock):
+    play(fake, WONT_GO)
+    cid = runner.ask(None, "go", clock.t)
+    stuck(runner, cid)
+    start = clock.t
+    runner.stop_turn(cid, "the user", start)
+    runner.stop_turn(cid, "the user", start + 9)
+    assert len([t for t in texts(runner, cid, "agent") if t.startswith("stopped")]) == 1
+    runner.tick(start + runner.STOP_TERM_S)
+    wait_until(lambda: fake.signals(0) == [15])
+
+
+def test_stop_on_queued_drops_with_a_line(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD)
+    runner.look(note(runner, clock), clock.t)
+    cid = note(runner, clock)
+    runner.tell(cid, "your tool was approved", clock.t)
+    assert state(runner, cid) == "queued"
+    runner.stop_turn(cid, "the user", clock.t)
+    case = row(runner, cid)
+    assert (case["agent_state"], case["agent_held"], case["agent_last"]) == ("idle", None, "stopped")
+    assert texts(runner, cid, "agent") == ["stopped: the user; dropped what was waiting: your tool was approved"]
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    assert state(runner, cid) == "idle"
+
+
+def test_stop_on_nothing_does_nothing(runner, clock):
+    cid = note(runner, clock)
+    runner.stop_turn(cid, "dismissed", clock.t)
+    assert not texts(runner, cid, "agent")
+    assert row(runner, cid)["agent_last"] == ""
+
+
+def test_stop_in_closing_still_ends_the_process(runner, fake, clock, gate):
+    play(fake, [{"ignore_term": True}] + closing_run(gate))    # nothing writes the gate
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    start = clock.t
+    runner.stop_turn(cid, "the user", start)
+    assert not interrupts(fake)    # stdin has closed
+    runner.tick(start + runner.STOP_TERM_S)
+    wait_until(lambda: fake.signals(0) == [15])
+    runner.tick(start + runner.STOP_TERM_S + runner.STOP_KILL_S)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_stop_with_held_words_drops_them_and_says_so(runner, fake, clock, gate):
+    play(fake, closing_run(gate))
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "two", clock.t)
+    runner.stop_turn(cid, "the user", clock.t)
+    assert row(runner, cid)["agent_held"] is None
+    assert texts(runner, cid, "agent")[-1] == "stopped: the user; dropped what was waiting: two"
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 1
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_message_after_a_stop_is_kept_for_a_resume(runner, fake, clock, gate):
+    play(fake, closing_run(gate), GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.stop_turn(cid, "the user", clock.t)
+    runner.ask(cid, "actually, this", clock.t)
+    gate.write_text("")
+    settle(runner, clock, cid)
+    never_overlap(fake)
+    assert said(fake, 1) == ["actually, this"]
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def stop_during_popen(runner, monkeypatch, cid, clock):
+    real = agent_module.subprocess.Popen
+
+    def popen(*args, **kw):
+        runner.stop_turn(cid, "the user", clock.t)
+        return real(*args, **kw)
+    monkeypatch.setattr(agent_module.subprocess, "Popen", popen)
+
+
+def test_stop_during_the_spawn_sends_nothing_and_ends_it(runner, fake, clock, monkeypatch):
+    play(fake, GOOD)
+    cid = note(runner, clock)
+    stop_during_popen(runner, monkeypatch, cid, clock)
+    runner.look(cid, clock.t)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert not fake.stdin(0)
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_stop_beats_a_session_that_turns_out_missing(runner, fake, clock, monkeypatch):
+    play(fake, GOOD, [])
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    fake.forget_sessions()
+    stop_during_popen(runner, monkeypatch, cid, clock)
+    runner.look(cid, clock.t)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert len(fake.spawns()) == 2
+    assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_no_words_over_the_limit_queue_oldest_first(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD, GOOD)
+    first, later, earlier = note(runner, clock), note(runner, clock), note(runner, clock)
+    runner.look(first, clock.t)
+    runner.look(earlier, clock.t)    # queued first, though its case is newer
+    clock.t += 1
+    runner.look(later, clock.t)
+    assert (state(runner, earlier), state(runner, later)) == ("queued", "queued")
+    assert json.loads(row(runner, later)["agent_held"]) == {"text": "", "typed": False, "at": clock.t}
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    gate.write_text("")
+    settle(runner, clock, first)
+    settle(runner, clock, earlier)
+    settle(runner, clock, later)
+    assert [case_of(s) for s in fake.spawns()] == [first, earlier, later]
+    assert said(fake, 1)[0].endswith(NO_WORDS)
+
+
+def test_a_slot_just_freed_goes_to_the_queue_not_a_newcomer(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD, GOOD)
+    first, waiting, newcomer = note(runner, clock), note(runner, clock), note(runner, clock)
+    runner.look(first, clock.t)
+    runner.look(waiting, clock.t)
+    gate.write_text("")
+    settle_only_the_close(runner, clock, first)
+    runner.look(newcomer, clock.t)
+    assert state(runner, newcomer) == "queued"
+
+
+def settle_only_the_close(runner, clock, cid):
+    """Past the grace and until the process is gone, with the tick's queue held back."""
+    real = runner._from_the_queue
+    runner._from_the_queue = lambda: []
+    try:
+        def gone():
+            clock.t += runner.CLOSE_GRACE_S + 0.5
+            runner.tick(clock.t)
+            return cid not in runner._procs
+        wait_until(gone)
+    finally:
+        runner._from_the_queue = real
+
+
+def test_a_tell_on_a_queued_case_adds_to_its_text(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    first, cid = note(runner, clock), note(runner, clock)
+    runner.look(first, clock.t)
+    runner.look(cid, clock.t)    # no words
+    runner.tell(cid, "one", clock.t)
+    runner.tell(cid, "two", clock.t + 1)
+    assert json.loads(row(runner, cid)["agent_held"]) == {"text": "one\n\ntwo", "typed": False, "at": clock.t}
+    gate.write_text("")
+    settle(runner, clock, first)
+    settle(runner, clock, cid)
+    assert said(fake, 1)[0].endswith("one\n\ntwo")
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+
+
+def test_a_held_tell_at_a_process_exit_goes_through_the_slots(one_slot, fake, clock, gate):
+    runner = one_slot
+    busy_gate = gate.with_name("busy.go")
+    play(fake, closing_run(gate), [{"wait_file": str(busy_gate)}] + GOOD, GOOD)
+    typed = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, typed)
+    runner.tell(typed, "a verdict", clock.t)
+    busy = note(runner, clock)
+    runner.look(busy, clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    gate.write_text("")
+    wait_until(lambda: state(runner, typed) == "queued")
+    busy_gate.write_text("")
+    settle(runner, clock, busy)
+    settle(runner, clock, typed)
+    assert said(fake, 2) == ["a verdict"]
+
+
+def test_typed_words_never_queue_and_waiting_prompts_cant_starve_them(runner, fake, clock):
+    play(fake, [{"ask": BASH}], [{"ask": BASH}], [{"ask": BASH}], [{"wait_file": "/nonexistent"}])
+    waiting = [note(runner, clock) for _ in range(3)]
+    for cid in waiting:
+        runner.look(cid, clock.t)
+    for cid in waiting:
+        asked(runner, cid)
+    typed = runner.ask(None, "are you there", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 4)
+    assert state(runner, typed) == "running"
+    late = note(runner, clock)
+    runner.look(late, clock.t)    # the typed one takes no slot, and the strict three fill them
+    assert state(runner, late) == "queued"
+
+
+def test_a_typed_turn_leaves_every_slot_free(one_slot, fake, clock):
+    runner = one_slot
+    play(fake, [{"wait_file": "/nonexistent"}], GOOD)
+    runner.ask(None, "typed", clock.t)
+    cid = note(runner, clock)
+    runner.look(cid, clock.t)
+    assert state(runner, cid) == "running"
+
+
+def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    runner.look(note(runner, clock), clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)    # so each spawn gets its own script
+    cid = note(runner, clock)
+    runner.tell(cid, "the queued words", clock.t)
+    assert state(runner, cid) == "queued"
+    runner.ask(cid, "now please", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert state(runner, cid) == "running"
+    assert row(runner, cid)["agent_held"] is None
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1)[0].endswith("now please")
+    assert "the queued words\n\n" not in said(fake, 1)[0]
+    assert "dropped what was queued: the queued words" in texts(runner, cid, "agent")[0]
+
+
+def test_typed_reply_to_a_live_strict_process_stays_strict(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_message": True}, {"wait_file": str(gate)}] + GOOD)
+    cid = note(runner, clock)
+    runner.look(cid, clock.t)
+    runner.ask(cid, "a reply", clock.t)
+    wait_until(lambda: "a reply" in said(fake, 0))
+    assert len(fake.spawns()) == 1 and fake.mode(0) == "default"
+    other = note(runner, clock)
+    runner.look(other, clock.t)    # what started it decides: it still has the slot
+    assert state(runner, other) == "queued"
+
+
+def test_a_typed_turn_that_starts_over_still_takes_no_slot(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, GOOD, [], [{"wait_file": str(gate)}] + GOOD, GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    fake.forget_sessions()
+    runner.ask(cid, "two", clock.t)    # no session: a new one, with these words
+    wait_until(lambda: len(fake.spawns()) == 3)
+    other = note(runner, clock)
+    runner.look(other, clock.t)
+    assert state(runner, other) == "running"
+
+
+def test_process_over_6h_is_stopped_with_a_line_and_a_push(runner, fake, clock):
+    play(fake, [LONG_TOOL])
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner._live(cid))
+    start = clock.t
+    runner.tick(start + runner.PROCESS_MAX_S - 1)
+    assert not interrupts(fake) and state(runner, cid) == "running"
+    runner.tick(start + runner.PROCESS_MAX_S)
+    assert "stopped: it ran for 6 hours" in texts(runner, cid, "agent")
+    runner.tick(start + runner.PROCESS_MAX_S + 1)
+    assert [p[:2] for p in pushes(runner)] == [("agent", "hub: Claude was stopped after 6 hours")]
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert row(runner, cid)["agent_last"] == "stopped"
+    assert len(interrupts(fake)) == 1
+
+
+def test_words_held_when_6h_runs_out_still_start_a_resume(runner, fake, clock, gate):
+    play(fake, closing_run(gate), GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "two", clock.t)
+    clock.t += runner.PROCESS_MAX_S
+    runner.tick(clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "two"
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert said(fake, 1) == ["two"]
+
+
+def test_rate_limit_goes_limited_with_one_push_and_the_time(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    case = row(runner, cid)
+    assert (case["agent_last"], case["agent_resume_at"]) == ("limited", reset)
+    words = "out of limit, carries on at %s" % hhmm(runner, reset)
+    assert texts(runner, cid, "agent") == ["started", words]    # and no failure line
+    assert pushes(runner) == [("agent", "hub: Claude is out of limit", "carries on at %s" % hhmm(runner, reset), 3)]
+    assert runner.notifier.pushes[0][1]["case_id"] == cid
+    assert runner.limit_reached(clock.t) and not runner.limit_reached(reset)
+
+
+def test_limited_carries_on_strict_at_the_reset(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset - 1
+    runner.tick(clock.t)
+    assert len(fake.spawns()) == 1 and state(runner, cid) == "limited"
+    clock.t = reset
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert "--resume" in fake.spawns()[1]["argv"]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert row(runner, cid)["agent_resume_at"] is None
+    settle(runner, clock, cid)
+    assert said(fake, 1) == [agentrules.limit_message()]
+    assert row(runner, cid)["agent_last"] == "ok"
+    never_overlap(fake)
+
+
+def test_a_carry_on_goes_through_the_slots(one_slot, fake, clock, gate):
+    runner = one_slot
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), [{"wait_file": str(gate)}] + GOOD, GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    busy = note(runner, clock)
+    runner.look(busy, clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    clock.t = reset
+    runner.tick(clock.t)
+    assert state(runner, cid) == "queued" and len(fake.spawns()) == 2
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == agentrules.limit_message()
+    gate.write_text("")
+    settle(runner, clock, busy)
+    settle(runner, clock, cid)
+    assert said(fake, 2) == [agentrules.limit_message()]
+
+
+def test_typed_reply_while_limited_starts_at_once(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.ask(cid, "try now", clock.t)
+    assert row(runner, cid)["agent_resume_at"] is None
+    settle(runner, clock, cid)
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+    assert said(fake, 1) == ["try now"]
+    clock.t = reset + 1
+    runner.tick(clock.t)
+    assert len(fake.spawns()) == 2
+
+
+def test_a_tell_held_while_limited_goes_with_a_typed_reply(runner, fake, clock):
+    play(fake, out_of_limit(clock.t + 3600), GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.tell(cid, "a verdict", clock.t)
+    runner.ask(cid, "try now", clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 1) == ["a verdict\n\ntry now"]
+
+
+def test_still_limited_at_the_reset_doesnt_push_again_for_the_same_reset(runner, fake, clock):
+    reset = clock.t + 3600
+    later = clock.t + 90000
+    play(fake, out_of_limit(reset), out_of_limit(reset), out_of_limit(later))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset
+    runner.tick(clock.t)
+    settle(runner, clock, cid, "limited")
+    assert len(fake.spawns()) == 2
+    assert len(pushes(runner)) == 1
+    resume = row(runner, cid)["agent_resume_at"]    # that reset has passed: an hour on
+    assert reset + runner.LIMIT_RETRY_S <= resume <= clock.t + runner.LIMIT_RETRY_S
+    clock.t = resume
+    runner.tick(clock.t)
+    settle(runner, clock, cid, "limited")
+    assert row(runner, cid)["agent_resume_at"] == later
+    assert len(pushes(runner)) == 2    # a new reset
+
+
+def test_a_new_typed_turn_pushes_for_the_same_reset(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.ask(cid, "again", clock.t)
+    settle(runner, clock, cid, "limited")
+    assert len(pushes(runner)) == 2
+
+
+@pytest.mark.parametrize("reset", [None, "soon", True, 1e15])
+def test_missing_reset_retries_in_an_hour(runner, fake, clock, reset):
+    start = clock.t
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    resume = row(runner, cid)["agent_resume_at"]
+    assert start + runner.LIMIT_RETRY_S <= resume <= clock.t + runner.LIMIT_RETRY_S
+    assert hhmm(runner, resume) in texts(runner, cid, "agent")[-1]
+    assert runner.limit_reached(clock.t)    # pick-ups hold for that hour too
+    assert not runner.limit_reached(start + runner.LIMIT_RETRY_S + 3600)
+
+
+def test_a_reset_already_past_retries_in_an_hour(runner, fake, clock):
+    play(fake, out_of_limit(clock.t - 10))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    assert row(runner, cid)["agent_resume_at"] > clock.t + 3000
+
+
+def test_allowed_warning_never_limits(runner, fake, clock):
+    play(fake, [{"rate_limit": {"status": "allowed_warning"}}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+    assert not runner.limit_reached(clock.t) and not pushes(runner)
+
+
+def test_failure_without_a_rejected_event_is_an_ordinary_failure(runner, fake, clock):
+    play(fake, [{"rate_limit": {"status": "allowed_warning"}}, OUT])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed"
+    assert OUT["text"] in texts(runner, cid, "agent")
+
+
+def test_a_good_turn_after_a_rejected_event_is_good(runner, fake, clock):
+    play(fake, [{"rate_limit": {"status": "rejected", "resetsAt": clock.t + 60}}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_rejected_overage_alone_is_not_limited(runner, fake, clock):
+    play(fake, [{"rate_limit": {"status": "allowed", "overageStatus": "rejected",
+                                "five_hour": {"status": "rejected"}}}, OUT])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed"
+    assert not runner.limit_reached(clock.t)
+    assert runner.status_part()["limit"] is None
+
+
+def test_a_failed_turn_with_a_held_reply_resumes_before_it_is_limited(runner, fake, clock, gate):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset) + [{"wait_file": str(gate)}], out_of_limit(reset))
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "two", clock.t)
+    gate.write_text("")
+    settle(runner, clock, cid, "limited")
+    assert said(fake, 1) == ["two"]
+    assert len(pushes(runner)) == 1
+    assert len([t for t in texts(runner, cid, "agent") if t.startswith("out of limit")]) == 1
+
+
+def test_limit_shows_in_status_when_not_plainly_allowed(runner, fake, clock):
+    reset = clock.t + 600
+    play(fake, [{"rate_limit": {"status": "allowed_warning", "resetsAt": reset}}] + GOOD,
+         [{"rate_limit": {"status": "allowed"}}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: runner.status_part()["limit"])
+    assert runner.status_part()["limit"] == {"status": "allowed_warning", "resets_at": reset, "kind": "five_hour"}
+    assert runner.status_part()["limit_text"] == "near the limit"
+    settle(runner, clock, cid)
+    runner.ask(cid, "more", clock.t)
+    settle(runner, clock, cid)
+    assert runner.status_part()["limit"] is None
+    assert runner.status_part()["limit_text"] == ""
+
+
+def test_stop_while_limited_cancels_the_carry_on(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.tell(cid, "a verdict", clock.t)
+    runner.stop_turn(cid, "the user", clock.t)
+    case = row(runner, cid)
+    assert (case["agent_state"], case["agent_resume_at"], case["agent_held"]) == ("idle", None, None)
+    assert case["agent_last"] == "stopped"
+    assert texts(runner, cid, "agent")[-1] == "stopped: the user; dropped what was waiting: a verdict"
+    clock.t = reset + 1
+    runner.tick(clock.t)
+    assert len(fake.spawns()) == 1
+
+
+def test_tell_while_limited_goes_with_the_carry_on(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.tell(cid, "your tool was approved", clock.t)
+    runner.tick(clock.t)
+    assert len(fake.spawns()) == 1 and state(runner, cid) == "limited"
+    clock.t = reset
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 2
+    assert said(fake, 1) == [agentrules.limit_message() + "\n\nyour tool was approved"]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+
+
+def test_limit_text_is_built_once_for_view_and_status(runner, fake, clock):
+    assert runner.status_part()["limit_text"] == ""
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    assert runner.view(row(runner, cid))["limit_text"] == ""
+    settle(runner, clock, cid, "limited")
+    want = "out of limit, carries on at %s" % hhmm(runner, reset)
+    view, status = runner.view(row(runner, cid)), runner.status_part()
+    assert view["limit_text"] == status["limit_text"] == want
+    assert view["limit"] == status["limit"] == {"status": "rejected", "resets_at": reset, "kind": "five_hour"}
+    assert view["resume_at"] == reset
+    assert runner.limit_words(None, None) == ""
+    assert runner.limit_words({"status": "odd", "resets_at": None, "kind": ""}, None) == "near the limit"
+
+
+def test_limit_words_use_the_resume_time_and_the_configs_zone(tmp_path, fake, clock):
+    runner = make_runner(tmp_path, fake.path, clock)
+    runner.config.timezone = "Asia/Tokyo"
+    try:
+        limit = {"status": "rejected", "resets_at": 1_003_600.0, "kind": ""}
+        # 1_003_600 is 14:46 UTC, 1970-01-12: 23:46 in Tokyo
+        assert runner.limit_words(limit, None) == "out of limit, carries on at 23:46"
+        assert runner.limit_words(limit, 1_003_660.0) == "out of limit, carries on at 23:47"
+    finally:
+        runner.store.close()
+
+
+def test_a_reset_days_away_names_the_day(runner, clock):
+    far = clock.t + 3 * 86400
+    words = runner.limit_words({"status": "rejected", "resets_at": far, "kind": "seven_day"}, None)
+    day = datetime.datetime.fromtimestamp(far, runner.config.zone).strftime("%a")
+    assert words == "out of limit, carries on at %s %s" % (day, hhmm(runner, far))
+
+
+def test_a_limit_past_its_reset_stops_showing_but_a_limited_case_still_says_so(runner, fake, clock):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset))
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset + 1    # not ticked yet
+    assert runner.status_part()["limit"] is None and runner.status_part()["limit_text"] == ""
+    assert runner.view(row(runner, cid))["limit_text"].startswith("out of limit")
+
+
+def test_the_limit_survives_a_new_runner(tmp_path, fake, clock):
+    first = make_runner(tmp_path, fake.path, clock)
+    first.cases.agent = first
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset))
+    cid = first.ask(None, "go", clock.t)
+    settle(first, clock, cid, "limited")
+    first.close()
+    second = AgentRunner(first.store, first.config, first.hosts, first.cases, first.notifier, clock=clock)
+    assert second.limit_reached(clock.t)
+    assert second.status_part()["limit"]["status"] == "rejected"
+    first.store.close()

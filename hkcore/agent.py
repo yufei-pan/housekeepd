@@ -10,7 +10,9 @@ Locks: the engine's, the CaseBook's, this runner's, the store's, in that order. 
 only memory and the store are touched, never the CaseBook, a pipe or Popen. Each process has its own write lock, which
 is never taken while holding this runner's: they meet only when the process is gone, in `_finish`."""
 from collections import deque
+import datetime
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -26,12 +28,14 @@ import uuid
 
 from hkcore import agentrules, scrub, triage
 from hkcore.blocks import one_line, strip_spans
-from hkcore.notify import clean_text
+from hkcore.notify import PRIORITY, clean_text
 
 CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process
 PROMPT_MAX_S = 4 * 3600    # a prompt nobody answers is denied after this long
 STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM
 STOP_KILL_S = 5    # and SIGKILL this long after that
+PROCESS_MAX_S = 6 * 3600    # a process older than this is stopped
+LIMIT_RETRY_S = 3600    # out of limit with no reset ahead: try again after this long
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
 LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
 WHY_MAX = 200    # characters of `agent_why`
@@ -39,6 +43,9 @@ LABEL_MAX = 200    # characters of a tool's argument on its line, Bash's command
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
+LIMIT_KEY = "agent_limit"    # meta: the last rate_limit_event, as JSON, so the hold survives a restart
+LIMIT_PUSHED_KEY = "agent_limit_pushed"    # meta: {case id: the reset value its turn's push named}
+EPOCH_MAX = 1e11    # seconds; a `resetsAt` past this isn't a time we can read
 HOLDING_STATES = ("queued", "limited")    # no process, but one is due: words wait, a no-words start has nothing to do
 LABEL_FIELDS = ("file_path", "path", "pattern", "query", "url", "description", "prompt")
 NO_OUTPUT = "(no output: the turn ended)"
@@ -130,11 +137,16 @@ def _held_of(case):
     return json.loads(case["agent_held"]) if case["agent_held"] else None
 
 
+def _joined(*words):
+    """Messages, each after a blank line. A queued look holds no words, and that adds no gap."""
+    return "\n\n".join(w for w in words if w)
+
+
 def _with_held(held, text, typed, at):
     """`agent_held` after one more message: appended after a blank line, typed if any was, `at` the first's."""
     if not held:
         return {"text": text, "typed": bool(typed), "at": at}
-    return {"text": "%s\n\n%s" % (held["text"], text), "typed": bool(held["typed"] or typed), "at": held["at"]}
+    return {"text": _joined(held["text"], text), "typed": bool(held["typed"] or typed), "at": held["at"]}
 
 
 def _words_for(case, text, typed):
@@ -142,7 +154,7 @@ def _words_for(case, text, typed):
     held = _held_of(case)
     if not held:
         return text, bool(typed)
-    return ("%s\n\n%s" % (held["text"], text) if text else held["text"]), bool(held["typed"] or typed)
+    return _joined(held["text"], text), bool(held["typed"] or typed)
 
 
 class _Process:
@@ -152,6 +164,8 @@ class _Process:
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
         self.typed = typed    # someone typed any of its words
+        self.no_words = not typed    # what started it, which never changes: a slot is taken for its whole life
+        self.started = None    # when it was claimed, for PROCESS_MAX_S: set by `_claim`
         self.sent = [words]
         self.outbox = deque()
         self.write_lock = threading.RLock()
@@ -170,6 +184,7 @@ class _Process:
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
+        self.limit = None    # its last rate_limit_event, as `_limit_of` reads it
 
 
 class AgentRunner:
@@ -179,6 +194,8 @@ class AgentRunner:
     PROMPT_MAX_S = PROMPT_MAX_S
     STOP_TERM_S = STOP_TERM_S
     STOP_KILL_S = STOP_KILL_S
+    PROCESS_MAX_S = PROCESS_MAX_S
+    LIMIT_RETRY_S = LIMIT_RETRY_S
 
     def __init__(self, store, config, hosts, cases, notifier=None, *, clock=time.time):
         self.store, self.config, self.hosts, self.cases = store, config, list(hosts), cases
@@ -186,6 +203,7 @@ class AgentRunner:
         self._lock = threading.RLock()
         self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case
         self._asked = {}    # prompt id -> what only memory holds of an open prompt: the raw input above all
+        self._interrupts = itertools.count(1)
         self._stop = None    # the daemon's stop event, from start()
         self._closed = threading.Event()
 
@@ -227,11 +245,16 @@ class AgentRunner:
         self._stop = stop
 
     def tick(self, now):
-        """Closes stdin of every process whose grace ran out, ends a stopped one that won't go, and denies a prompt
-        nobody answered."""
-        due, term, kill = [], [], []
+        """Closes stdin of every process whose grace ran out, stops one past its 6 hours, ends a stopped one that won't
+        go, denies a prompt nobody answered, and starts what waits for a slot: a `limited` case at its reset becomes a
+        queued one, so one queue decides who is next."""
+        if self._closed.is_set():
+            return
+        due, term, kill, over = [], [], [], []
         with self._lock:
             for proc in self._procs.values():
+                if proc.stop_at is None and now - proc.started >= self.PROCESS_MAX_S:
+                    over.append(proc)
                 if proc.close_at is not None and now >= proc.close_at:
                     proc.close_at = None
                     self.store.update_case(proc.case_id, agent_state="closing")
@@ -242,6 +265,10 @@ class AgentRunner:
                     proc.termed = True
                     term.append(proc)
             late = [(id, asked) for id, asked in self._asked.items() if now - asked["opened"] >= self.PROMPT_MAX_S]
+            self._carry_on_due(now)
+            spawns = self._from_the_queue()
+        for proc in over:
+            self._process_too_old(proc, now)
         for proc in due:
             self._close_stdin(proc)
         for proc in term:
@@ -254,6 +281,8 @@ class AgentRunner:
                              NOBODY)
             except PromptGone:    # answered in the meantime
                 pass
+        for proc in spawns:
+            self._launch(proc, now)
 
     def close(self, timeout=2.0):
         """Ends the live processes and waits for their readers; nothing is written to the store from here on, so each
@@ -280,6 +309,8 @@ class AgentRunner:
 
     @staticmethod
     def _signal(proc, sig):
+        if proc.popen is None:    # its Popen is still running; `_launch` sees stop_at and closes it
+            return
         try:
             os.killpg(proc.popen.pid, sig)
         except OSError:    # it has gone
@@ -302,6 +333,8 @@ class AgentRunner:
         cid = self._case(case_id)["id"] if case_id is not None else self.cases.open_ask(text, now)
         self.cases.add_agent_line(cid, now, "you", text)
         self.store.update_case(cid, agent_continued=0)
+        with self._lock:    # someone typed: the next time this case is out of limit is worth a push of its own
+            self._forget_push(cid)
         self._deliver(cid, text, True, now)
         return cid
 
@@ -320,16 +353,18 @@ class AgentRunner:
             if case_id in self._procs or case["agent_state"] in HOLDING_STATES:
                 return
             words, typed = _words_for(case, "", False)    # what a failed spawn left waiting goes along
-            proc = self._claim(case, words, self._mode(typed), typed=typed)
-        self._launch(proc, now)
+            proc = self._admit(case, words, typed, now)
+        if proc is not None:
+            self._launch(proc, now)
 
     def _mode(self, typed):
         return self.config.agent.typed_mode if typed else STRICT_MODE
 
     def _deliver(self, case_id, text, typed, now):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
-        wait there); otherwise a spawn. The test is the process, not the row: a row can outlive its process."""
-        send = spawn = None
+        wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case takes the place
+        of what was queued. The test is the process, not the row: a row can outlive its process."""
+        send = spawn = dropped = None
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
@@ -342,12 +377,196 @@ class AgentRunner:
                 held = _with_held(_held_of(case), text, typed, now)
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
+                if typed and case["agent_state"] == "queued":
+                    dropped = (_held_of(case) or {}).get("text")
+                    case = {**case, "agent_held": None}
                 words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
-                spawn = self._claim(case, words, self._mode(typed), typed=typed)
+                spawn = self._admit(case, words, typed, now)
+        if dropped:
+            self.cases.add_agent_line(case_id, now, "agent", "your reply went first; dropped what was queued: %s"
+                                      % dropped)
         if send is not None:
             self._flush(send)
         if spawn is not None:
             self._launch(spawn, now)
+
+    # -- slots ---------------------------------------------------------------------------------------------
+
+    def _free_slots(self):
+        return self.config.agent.max_running - sum(p.no_words for p in self._procs.values())
+
+    def _admit(self, case, words, typed, now):
+        """Under the lock: a claimed process, or None when a no-words start has to wait its turn. Typed words never
+        wait and take no slot. Someone already queued goes first, even with a slot just freed."""
+        if typed or (self._free_slots() > 0 and not self.store.agent_cases(("queued",))):
+            return self._claim(case, words, self._mode(typed), typed=typed)
+        at = (_held_of(case) or {}).get("at", now)
+        self.store.update_case(case["id"], agent_state="queued", agent_resume_at=None,
+                               agent_held=json.dumps({"text": words, "typed": False, "at": at}))
+        return None
+
+    def _from_the_queue(self):
+        """Under the lock: claims the oldest queued cases that fit; the caller launches them."""
+        queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
+        spawns = []
+        for case in queued[:max(0, self._free_slots())]:
+            words, typed = _words_for(case, "", False)
+            spawns.append(self._claim(case, words, self._mode(typed), typed=typed))
+        return spawns
+
+    def _carry_on_due(self, now):
+        """Under the lock: each `limited` case past its reset joins the queue, with the carry-on's words and then
+        whatever was told to it meanwhile."""
+        for case in self.store.agent_cases(("limited",)):
+            if now >= case["agent_resume_at"]:
+                held = _held_of(case) or {"text": "", "at": now}
+                self.store.update_case(case["id"], agent_state="queued", agent_resume_at=None, agent_held=json.dumps(
+                    {"text": _joined(agentrules.limit_message(), held["text"]), "typed": False, "at": held["at"]}))
+
+    # -- stopping ------------------------------------------------------------------------------------------
+
+    def stop_turn(self, case_id, why, now):
+        """Ends what the case is doing, and drops what waits for it, saying so. Nothing going on: nothing to do. Under
+        no lock: it writes to the process and the CaseBook."""
+        with self._lock:
+            case = self._case(case_id)
+            cid, held = case["id"], _held_of(case)
+            proc = self._procs.get(cid)
+            first = proc is not None and proc.stop_at is None
+            if proc is None and case["agent_state"] in ("", "idle"):
+                return
+            fields = {"agent_held": None, "agent_resume_at": None}
+            if proc is None:
+                fields.update(agent_state="idle", agent_last="stopped")
+            self.store.update_case(cid, **fields)
+            self._forget_push(cid)
+        if proc is not None:
+            self._stop_process(proc, now, "void, stopped", drop_words=True)
+        said = "stopped: %s" % why if why else "stopped"
+        dropped = "dropped what was waiting: %s" % held["text"] if held and held["text"] else ""
+        if proc is None or first:
+            self.cases.add_agent_line(cid, now, "agent", "%s; %s" % (said, dropped) if dropped else said)
+        elif dropped:
+            self.cases.add_agent_line(cid, now, "agent", dropped)
+
+    def _stop_process(self, proc, now, outcome, *, drop_words=False):
+        """`stop_at` first: the interrupt's own error result is no failure. The state is `closing`, so a message from
+        here on is held for a `--resume` at exit. An interrupt, then stdin's end: a prompt open at stdin's end alone
+        would be denied and the model would go on. `tick` escalates from `stop_at`."""
+        with self._lock:
+            if proc.stop_at is None:
+                proc.stop_at = now
+            proc.close_at = None
+            if self._procs.get(proc.case_id) is proc:
+                self.store.update_case(proc.case_id, agent_state="closing")
+        self._void_prompts(proc, outcome)
+        with proc.write_lock:
+            if drop_words:
+                proc.outbox.clear()
+            if proc.stdin is not None:
+                self._write(proc, {"type": "control_request", "request_id": "int-%d" % next(self._interrupts),
+                                   "request": {"subtype": "interrupt"}})
+            self._close_stdin(proc)
+
+    def _process_too_old(self, proc, now):
+        """Words waiting for it survive this: unlike a user's Stop, nobody asked for them to go."""
+        self._stop_process(proc, now, "void, stopped after 6 hours")
+        self._say(proc, "agent", "stopped: it ran for 6 hours")
+        self._push(proc.case_id, "Claude was stopped after 6 hours", "open the case to carry on")
+
+    def _push(self, case_id, title, body):
+        """A push about a conversation. A failure here costs only the push."""
+        if self.notifier is None:
+            return
+        page = self.config.page_url
+        try:
+            self.notifier.queue("agent", "%s: %s" % (self._case(case_id)["host"], title), body, PRIORITY["agent"],
+                                click=page + "#case/%d" % case_id if page else None, case_id=case_id)
+        except Exception as e:
+            self._log("queueing a push of case %d" % case_id, e)
+
+    # -- out of limit: what the last rate_limit_event said, kept in meta -------------------------------------
+
+    def _limit_of(self, event):
+        """The event as we keep it, or None for a shape the stream doesn't promise. Only `status` decides anything; a
+        `rejected` elsewhere in the event (`overageStatus`, a window) is not read."""
+        info = event.get("rate_limit_info")
+        status = info.get("status") if isinstance(info, dict) else None
+        if not isinstance(status, str):
+            return None
+        reset = info.get("resetsAt")
+        usable = isinstance(reset, (int, float)) and not isinstance(reset, bool) and 0 < reset < EPOCH_MAX
+        kind = info.get("rateLimitType")
+        return {"status": self._seen(one_line(status))[:LABEL_MAX], "resets_at": reset if usable else None,
+                "kind": self._seen(one_line(kind))[:LABEL_MAX] if isinstance(kind, str) else "", "at": self.clock()}
+
+    def _on_rate_limit(self, proc, event):
+        limit = self._limit_of(event)
+        if limit is not None:
+            with self._lock:
+                proc.limit = limit
+                self.store.meta_set(LIMIT_KEY, json.dumps(limit))
+
+    def _limit_until(self, limit):
+        """When this limit is over: its reset, or LIMIT_RETRY_S after it was seen when the reset is missing or past."""
+        reset = limit["resets_at"]
+        return reset if reset is not None and reset > limit["at"] else limit["at"] + self.LIMIT_RETRY_S
+
+    def _stored_limit(self):
+        stored = self.store.meta_get(LIMIT_KEY)
+        return json.loads(stored) if stored else None
+
+    def limit_reached(self, now):
+        """The last rate_limit_event said `rejected`, and that limit isn't over yet. What holds the pick-ups."""
+        limit = self._stored_limit()
+        return bool(limit and limit["status"] == "rejected" and now < self._limit_until(limit))
+
+    def _time_words(self, ts):
+        """HH:MM in the config's timezone, with the weekday when it is a day or more away (a weekly limit)."""
+        at = datetime.datetime.fromtimestamp(ts, self.config.zone)
+        return at.strftime("%H:%M" if ts - self.clock() < 86400 else "%a %H:%M")
+
+    def limit_words(self, limit, resume_at=None):
+        """The sentence every client shows for a `limit`, built here and nowhere else."""
+        if limit is None:
+            return ""
+        if limit["status"] != "rejected":
+            return "near the limit"
+        at = resume_at if resume_at is not None else limit["resets_at"]
+        return "out of limit, carries on at %s" % self._time_words(at) if at is not None else "out of limit"
+
+    def _limit_part(self, case=None):
+        """(limit, limit_text) for a status or a case: None and "" when plainly allowed, or when the last word has run
+        out. A `limited` case says so whatever the last event since then was: it does wait for its own time."""
+        stored = self._stored_limit()
+        now = self.clock()
+        limit, until = None, None
+        if stored and stored["status"] != "allowed" and now < self._limit_until(stored):
+            limit = {k: stored[k] for k in ("status", "resets_at", "kind")}
+            until = self._limit_until(stored)
+        if case is not None and case.get("agent_state") == "limited":
+            until = case.get("agent_resume_at")
+            if not (limit and limit["status"] == "rejected"):
+                limit = {"status": "rejected", "resets_at": until, "kind": ""}
+        return limit, self.limit_words(limit, until)
+
+    def _forget_push(self, case_id):
+        """Under the lock."""
+        stored = self.store.meta_get(LIMIT_PUSHED_KEY)
+        pushed = json.loads(stored) if stored else {}
+        if pushed.pop(str(case_id), None) is not None:
+            self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
+
+    def _claim_push(self, case_id, reset):
+        """Under the lock: True once per turn and reset value. A reset that is missing has the value "none"."""
+        stored = self.store.meta_get(LIMIT_PUSHED_KEY)
+        pushed = json.loads(stored) if stored else {}
+        value = reset if reset is not None else "none"
+        if pushed.get(str(case_id)) == value:
+            return False
+        pushed[str(case_id)] = value
+        self.store.meta_set(LIMIT_PUSHED_KEY, json.dumps(pushed))
+        return True
 
     # -- prompts: the row holds what is shown, memory the raw input ------------------------------------------
 
@@ -473,9 +692,10 @@ class AgentRunner:
                 proc.prompted.add(tool_use_id)
                 proc.close_at = None
                 self.store.update_case(proc.case_id, agent_state="waiting")
-            else:
+            first = closing and proc.stop_at is None
+            if first:
                 proc.stop_at = self.clock()
-        if closing:
+        if first:
             self._say(proc, "agent", "Claude Code asked about %s after its input closed: stopping it" % tool)
 
     def _shown_questions(self, tool_input):
@@ -507,8 +727,10 @@ class AgentRunner:
                 self._asked.pop(id, None)
                 self._arm_close(proc)
 
-    def _void_prompts(self, proc):
-        """The process is gone, and nothing can answer for it now."""
+    def _void_prompts(self, proc, outcome="void, the process ended"):
+        """The process is gone or going, and nothing can answer for it now. The prompt leaves memory here, so `raw_of`
+        stops at once and a later cancel request has nothing to say; the tool leaves too, so its cut result has no
+        line."""
         voided = self.store.void_prompts(proc.case_id, self.clock())
         for id in voided:
             with self._lock:
@@ -516,7 +738,7 @@ class AgentRunner:
                 if asked is not None:
                     proc.tools.pop(asked["tool_use_id"], None)
             if asked is not None:
-                self._prompt_over(id, asked, "void, the process ended")
+                self._prompt_over(id, asked, outcome)
 
     def _blocked(self, proc, id, tool, by="a rule"):
         """One `agent` line per tool_use id for what a rule or the classifier stopped; no claude-tool line."""
@@ -543,9 +765,10 @@ class AgentRunner:
         in its outbox. `fresh`, or no session yet: a new session."""
         session = "" if fresh else case["agent_session"]
         proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words, typed)
+        proc.started = self.clock()
         self._procs[case["id"]] = proc
         self.store.update_case(case["id"], agent_state="running", agent_session=proc.session, agent_held=None,
-                               agent_last="")
+                               agent_last="", agent_resume_at=None)
         return proc
 
     def _first_text(self, proc, now):
@@ -600,8 +823,11 @@ class AgentRunner:
             except Exception as e:    # no thread to be had
                 failure = e
             else:
-                self._write(proc, _user_line(first, proc.session))
-                self._flush(proc)
+                if proc.stop_at is None:
+                    self._write(proc, _user_line(first, proc.session))
+                    self._flush(proc)
+                else:    # a Stop came during the Popen: no message, so it has nothing to do but leave
+                    self._drop_stdin(proc)
         if failure is not None:
             self._discard(proc, popen)
             self._abandon(proc, "couldn't start Claude Code: %s" % failure,
@@ -734,7 +960,8 @@ class AgentRunner:
         kind = event.get("type")
         handler = {"system": self._on_system, "stream_event": self._on_stream, "assistant": self._on_assistant,
                    "user": self._on_user, "result": self._on_result, "control_request": self._on_control,
-                   "control_cancel_request": self._on_cancel}.get(kind) if isinstance(kind, str) else None
+                   "control_cancel_request": self._on_cancel,
+                   "rate_limit_event": self._on_rate_limit}.get(kind) if isinstance(kind, str) else None
         if handler is not None and not event.get("parent_tool_use_id") and not self._closed.is_set():
             handler(proc, event)
 
@@ -887,9 +1114,9 @@ class AgentRunner:
         return lines[-1] if lines else "Claude Code exited with code %s and no result" % code
 
     def _finish(self, proc):
-        """The process is gone. Held words and whatever never got through start `--resume`; a good turn goes idle; a
-        session that isn't there starts over once with the evidence and every word it was given; anything else is a
-        failure line, and nothing retries by itself."""
+        """The process is gone. Held words and whatever never got through start `--resume`; a good or stopped turn goes
+        idle; a failed one the limit refused waits for its reset; a session that isn't there starts over once with the
+        evidence and every word it was given; anything else is a failure line, and nothing retries by itself."""
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
         self._drop_stdin(proc)    # from here no one flushes this outbox, and a message still reaches it until below
@@ -897,15 +1124,25 @@ class AgentRunner:
             return
         self._void_prompts(proc)
         self._tools_end(proc)
-        missing = self._session_missing(proc)
+        now = self.clock()
         stopped = proc.stop_at is not None
+        missing = not stopped and self._session_missing(proc)
         good = proc.result is not None and _good(proc.result)
-        if not (good or missing or stopped):    # before the state, so whoever sees `failed` finds its line
+        limited = not (good or missing or stopped) and proc.limit is not None and proc.limit["status"] == "rejected"
+        resume_at = None
+        if limited:
+            reset = proc.limit["resets_at"]
+            resume_at = reset if reset is not None and reset > now else now + self.LIMIT_RETRY_S
+            with self._lock:
+                waiting = proc.outbox or self._case(proc.case_id)["agent_held"]
+            if not waiting:    # before the state, as a failure's line is. Words waiting go first, and find out
+                self._say(proc, "agent", self.limit_words(proc.limit, resume_at))
+        elif not (good or missing or stopped):    # before the state, so whoever sees `failed` finds its line
             self._say(proc, "agent", self._failure_words(proc, code))
         if missing:
             self._say(proc, "agent", "the session is gone: starting a new one with the evidence")
-        now = self.clock()
         spawn = None
+        push = False
         with self._lock:
             del self._procs[proc.case_id]
             case = self._case(proc.case_id)
@@ -917,11 +1154,19 @@ class AgentRunner:
             if missing:
                 spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed, fresh=True)
                 spawn.sent = [*proc.sent, words]
+                spawn.typed, spawn.no_words = typed or proc.typed, proc.no_words and not typed
             elif held:
-                spawn = self._claim(case, words, self._mode(typed), typed=typed)
+                spawn = self._admit(case, words, typed, now)
+            elif limited:
+                self.store.update_case(proc.case_id, agent_state="limited", agent_last="limited",
+                                       agent_resume_at=resume_at)
+                push = self._claim_push(proc.case_id, proc.limit["resets_at"])
             else:
-                last = "stopped" if stopped else "ok" if good else "failed"
+                last = "stopped" if proc.stop_at is not None else "ok" if good else "failed"
                 self.store.update_case(proc.case_id, agent_state="idle", agent_last=last)
+                self._forget_push(proc.case_id)
+        if push:
+            self._push(proc.case_id, "Claude is out of limit", "carries on at %s" % self._time_words(resume_at))
         if spawn is not None:
             self._launch(spawn, now)
 
@@ -959,10 +1204,11 @@ class AgentRunner:
         """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else."""
         why = self.off_reason()
         session = case.get("agent_session") or ""
+        limit, limit_text = self._limit_part(case)
         resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
                 "resume_cmd": resume, "prompts": self._prompts(case["id"], with_code), "live": self._live(case["id"]),
-                "limit": None, "limit_text": "", "resume_at": case.get("agent_resume_at"),
+                "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 
     def status_part(self, raw_prompts=False):
@@ -970,5 +1216,6 @@ class AgentRunner:
         why = self.off_reason()
         with self._lock:
             running = sorted(self._procs)
+        limit, limit_text = self._limit_part()
         return {"enabled": not why, "why": why, "running": running, "prompts": self._prompts(raw=raw_prompts),
-                "limit": None, "limit_text": ""}
+                "limit": limit, "limit_text": limit_text}
