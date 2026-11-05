@@ -742,7 +742,7 @@ def test_tell_while_limited_or_queued_is_held(runner, fake, clock):
     assert not fake.spawns()
 
 
-def test_look_is_a_no_op_on_a_live_or_queued_turn(runner, fake, clock):
+def test_look_is_a_no_op_on_a_live_or_limited_turn(runner, fake, clock):
     play(fake, [{"wait_message": True}] + GOOD)
     cid = runner.ask(None, "one", clock.t)
     runner.look(cid, clock.t)
@@ -751,9 +751,25 @@ def test_look_is_a_no_op_on_a_live_or_queued_turn(runner, fake, clock):
     assert len(fake.spawns()) == 1
     assert said(fake) == [said(fake)[0], "two"]
     other = runner.cases.open_note("a note", now=clock.t, host="hub")
-    runner.store.update_case(other, agent_state="queued")
+    runner.store.update_case(other, agent_state="limited", agent_resume_at=clock.t + 99)
     runner.look(other, clock.t)
-    assert len(fake.spawns()) == 1 and state(runner, other) == "queued"
+    assert len(fake.spawns()) == 1 and state(runner, other) == "limited"
+
+
+def test_a_persons_look_on_a_queued_case_starts_it_now_with_what_it_holds(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    busy, queued = note(runner, clock), note(runner, clock)
+    pick(runner, busy, clock.t)
+    runner.tell(queued, "your tool was approved", clock.t)
+    assert state(runner, queued) == "queued"    # the one slot is taken
+    runner.look(queued, clock.t, push_result=True)    # a tap: Look into it, or Ask Claude on a push
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert state(runner, queued) in ("running", "idle") and fake.mode(1) == "default"
+    assert "your tool was approved" in said(fake, 1)[0]    # what it held went along
+    gate.write_text("")
+    settle(runner, clock, queued)
+    assert row(runner, queued)["agent_last"] == "ok" and row(runner, queued)["agent_held"] is None
 
 
 def test_ask_with_no_words_is_refused_and_starts_nothing(runner, fake, clock):
@@ -4628,6 +4644,61 @@ def test_a_failed_turn_nobody_typed_holds_the_next_pick_ups_for_an_hour_with_one
     assert len(fake.spawns()) == 3 and len(result_pushes(runner)) == 1
 
 
+def test_a_command_that_cant_exec_spends_one_note_a_tick_not_the_backlog(tmp_path, clock):
+    cli = tmp_path / "claude"
+    cli.write_text("#!/nonexistent/interpreter\n")    # a broken CLI update: the file is there, the exec fails at once
+    cli.chmod(0o755)
+    runner = make_runner(tmp_path, str(cli), clock)
+    try:
+        notes = [stuck_note(runner, clock) for _ in range(10)]
+        runner.tick(clock.t)
+        failed = [c for c in notes if row(runner, c)["agent_last"] == "failed"]
+        assert len(failed) == 1 and len(runner.store.pickup_notes()) == 9
+        more_ticks(runner, clock)
+        assert len([c for c in notes if state(runner, c) == ""]) == 9
+        assert [p[1] for p in result_pushes(runner)] == ["hub: Claude Code is failing"]
+    finally:
+        runner.close()
+        runner.store.close()
+
+
+def test_a_long_outage_pushes_once_and_spends_one_note_an_hour(tmp_path, fake, clock):
+    runner = make_runner(tmp_path, fake.path, clock, max_running=3)
+    runner.cases.agent = runner
+    try:
+        play(fake, *[[{"exit": 3}] for _ in range(4)], GOOD, GOOD)
+        notes = [stuck_note(runner, clock) for _ in range(6)]
+        runner.tick(clock.t)    # before anything is known: three slots take three notes at once
+        for cid in notes[:3]:
+            settle(runner, clock, cid)
+        assert len(fake.spawns()) == 3
+        clock.t += runner.LIMIT_RETRY_S + 1    # an hour on: one note tries, though three slots are free
+        runner.tick(clock.t)
+        wait_until(lambda: len(fake.spawns()) == 4)
+        runner.tick(clock.t)    # and no second while it runs
+        assert len(fake.spawns()) == 4 and state(runner, notes[4]) == ""
+        settle(runner, clock, notes[3])
+        more_ticks(runner, clock)
+        assert len(fake.spawns()) == 4    # it failed too: another hour
+        clock.t += runner.LIMIT_RETRY_S + 1
+        runner.tick(clock.t)
+        settle(runner, clock, notes[4])    # it works again
+        assert row(runner, notes[4])["agent_last"] == "ok" and not runner.store.meta_get("agent_failing")
+        settle(runner, clock, notes[5])    # the hold is lifted for good: the next goes at once
+        assert [p[1] for p in result_pushes(runner)] == ["hub: Claude Code is failing"]    # once, for the whole outage
+    finally:
+        runner.close()
+        runner.store.close()
+
+
+def test_an_idle_daemon_reads_no_rule_files(runner, monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "off_reason", lambda: calls.append(1) or "")
+    for _ in range(5):
+        runner.tick(1000.0)
+    assert calls == []
+
+
 def test_a_good_turn_lifts_the_failing_hold_early(one_slot, fake, clock):
     runner = one_slot
     play(fake, [{"exit": 3}], GOOD, GOOD)
@@ -4663,21 +4734,31 @@ def test_three_pick_ups_refused_together_push_one_out_of_limit_and_a_typed_case_
     assert all(row(runner, cid)["agent_state"] == "limited" for cid in notes)    # each is still held, with its own time
 
 
-def test_a_queued_case_closed_meanwhile_leaves_the_queue_and_starts_nothing(one_slot, fake, clock, gate):
+def test_a_typed_question_that_went_limited_carries_on_though_its_case_closed_meanwhile(runner, fake, clock):
+    reset = clock.t + 1800
+    play(fake, out_of_limit(reset), GOOD)
+    cid = note(runner, clock)
+    runner.ask(cid, "why did this happen, please find out", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.store.update_case(cid, closed=clock.t)    # the finding cleared: a closed case's turn goes on
+    clock.t = row(runner, cid)["agent_resume_at"]
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok" and len(fake.spawns()) == 2
+    assert runner.store.meta_get("agent_limit_pushed") in ("", "{}", None)    # its episode isn't left behind
+
+
+def test_a_queued_verdict_on_a_closed_parent_still_starts_when_a_slot_frees(one_slot, fake, clock, gate):
     runner = one_slot
     play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
     busy, queued = note(runner, clock), note(runner, clock)
     pick(runner, busy, clock.t)
     runner.tell(queued, "your tool was approved", clock.t)
-    assert state(runner, queued) == "queued"
-    runner.store.update_case(queued, closed=clock.t)    # a late verdict settled it
-    stuck = stuck_note(runner, clock)
-    runner.tick(clock.t)
-    assert state(runner, queued) == "idle" and row(runner, queued)["agent_held"] is None    # out of the way
+    runner.store.update_case(queued, closed=clock.t)
     gate.write_text("")
     settle(runner, clock, busy)
-    settle(runner, clock, stuck)    # nothing blocked the pick-up
-    assert [case_of(s) for s in fake.spawns()] == [busy, stuck]
+    settle(runner, clock, queued)
+    assert [case_of(s) for s in fake.spawns()] == [busy, queued]
 
 
 def test_no_pick_up_with_the_agent_off(tmp_path):

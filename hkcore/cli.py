@@ -1443,9 +1443,9 @@ def _tool_words(argv):
 
 
 def _folder_files(folder):
-    """({path: text}, [the paths that are executable]) of a proposal's folder. A symlink at any depth, anything but a plain file, and what isn't UTF-8 are
-    refused by path (a file map can't show them), and so is a folder past the size the server would take, before it is
-    all read."""
+    """({path: text}, [the paths that are executable]) of a proposal's folder. A symlink at any depth, anything but a
+    plain file, and what isn't UTF-8 are refused by path (a file map can't show them), and so is a folder past the size
+    the server would take, before it is all read."""
     root = os.path.abspath(folder)
     files, executable, total = {}, [], 0
 

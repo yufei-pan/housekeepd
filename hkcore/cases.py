@@ -472,8 +472,8 @@ class CaseBook:
                 if c["decided"] == "quiet" and c["kind"] in quiet and (c["decided_at"] or 0) >= since:
                     quiet[c["kind"]] += 1
             return {"look_lines": look_lines, "inbox_lines": inbox,
-                    "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]
-                                        and not c["agent_session"]),
+                    "needs_claude": sum(1 for c in cases
+                                        if c["closed"] is None and _claude_label(c) == "for Claude Code"),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
                                         and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}

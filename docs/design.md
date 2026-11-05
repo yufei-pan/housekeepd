@@ -94,8 +94,10 @@ on the page and in the terminal; pushes and the digest get the bare text.
   `log` and `action` alike), `{{level:text}}` stays as written, and with no `runId` there are no images. Links stay,
   through `safeHref`.
 - `{runId, noButtons: true}`, for a timeline fold, whatever the line's kind: an `action` fence is plain code and
-  draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay.
-  A button comes only from a tool run's own output and from the fields the server sends.
+  draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay, and a
+  `chart` fence is drawn (`foldEl` fills it, as a card's is). A button comes only from a tool run's own output and from
+  the fields the server sends. One fold is raw text instead: a capture's excerpt (an `opened` line with a detail) is log
+  lines from outside that no tool shaped, so it is a `<pre>` set as text, like a `claude-tool`'s.
 
 ## The agent layer
 
@@ -126,42 +128,47 @@ tool that left loses its due times. `_close_departed` then closes a removed card
 old dict and says why in the answer; the change is live from the next start. Readers that walk the dict in Python
 (`_tool_named`, `triage.find_tool`) walk a `list(...)` of it.
 
-**Proposals (`hkcore/proposals.py`).** `hk tool propose <folder>` reads the folder and refuses, by path, a symlink at any
-depth, anything but a plain file, and what isn't UTF-8. It POSTs a file map to `/api/tools/propose`, the one route with a
-512 KiB body limit. The server checks the name (`[a-z0-9][a-z0-9-]{0,40}`, and never a repo tool's), at most 32 files and
-256 KB, text with no NUL or U+FFFD and no character that can hide text from a review (any control but tab and newline, so
-a carriage return or an escape; a bidi mark or any other invisible format character; a line or paragraph separator; a
-lone surrogate; a noncharacter), refused naming the file and line, relative paths of printable ASCII (no space) with no `..`,
-dot names, backslashes or empty parts, that
-`replaces` names installed repo tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a
-400 with the reason and leaves nothing behind. A good one is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest
-0644), its digest goes in the `proposals` row, and a `tool` case opens and pushes. An open proposal of the same name goes
-to `replaced` and its case closes. The name `hosts` is refused: it is the core's own findings key for a whole host, so a tool's
-findings under it could never be closed. `hk tool propose` also sends which files were executable where they were; the
-answer, and the review, note each file other than `run` that was, or starts with `#!`, because only `run` is installed
-executable and a helper called directly from it exits 126 after the approval.
+**Proposals (`hkcore/proposals.py`).** `hk tool propose <folder>` reads the folder and refuses, by path, a symlink at
+any depth, anything but a plain file, and what isn't UTF-8. It POSTs a file map to `/api/tools/propose`, the one route
+with a 512 KiB body limit. The server checks the name (`[a-z0-9][a-z0-9-]{0,40}`, and never a repo tool's), at most 32
+files and 256 KB, files of printable ASCII plus tab and newline (anything else is refused naming the file and line,
+and a tool that needs other text writes an escape: this closes a carriage return, a bidi mark, an invisible or
+look-alike letter in one rule), a coding cookie (PEP 263: line one or two) that is utf-8 or ascii (`# coding: utf-7`
+makes a plain-ASCII comment read as code), relative paths of printable ASCII (no space), at most 16 folders deep, with
+no `..`, dot names, backslashes or empty parts, that `replaces` names installed repo tools, and that a `run` and a
+`tool.toml` load through `load_folder`. A bad proposal is a 400 with the reason and leaves nothing behind. A good one
+is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest 0644), its digest goes in the `proposals` row, and a
+`tool` case opens and pushes. An open proposal of the same name goes to `replaced` and its case closes. The name
+`hosts` is refused: it is the core's own findings key for a whole host, so a tool's findings under it could never be
+closed. `hk tool propose` also sends which files were executable where they were; the answer, and the review, note
+each file other than `run` that was, or starts with `#!`, because only `run` is installed executable and a helper
+called directly from it exits 126 after the approval.
 
-**The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain words
-at the top, the facts from the parsed tool, every file, the diff against the frozen copy of the last approved proposal (never
-the installed folder, so a hand edit can't hide in it), for a swap the diff against the replaced tool's overlaid files, and
-what follows. A file that changed with no hunk (an added empty file, a dropped final newline, line endings only) has a
-line saying what changed. A file with over 1500 lines on either side is not diffed (difflib is quadratic): its line says so
-and `undiffed` lists it, so `hk case <case>` prints it whole. A swap of a tool that is already off says that removing the new
-tool turns it on all the same, and one of `housekeepd` says that broken and tampered tools then stop raising findings.
-`hk case <case>` prints it.
+**The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
+words at the top, the facts from the parsed tool, every file, the diff against the frozen copy of the last approved
+proposal (never the installed folder, so a hand edit can't hide in it), for a swap the diff against the replaced
+tool's overlaid files, and what follows. A file that changed with no hunk (an added empty file, a dropped final
+newline, line endings only) has a line saying what changed. What the two versions share at the head and the tail is
+taken off first (three lines of context stay), so one changed line in a long file still shows. When more than 1500
+lines still differ the file is not diffed (difflib is quadratic): its line says so and `undiffed` lists it, so `hk
+case <case>` prints it whole; a swap's files too large to diff against the replaced tool are listed too. A swap of a
+tool that is already off (not by this tool's own swap) says that removing the new tool turns it on all the same, and
+one of `housekeepd` says that broken and tampered tools then stop raising findings. `hk case <case>` prints it.
 
-**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must match (409).
-A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked again; the old folder is
-renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one `set_tool_off(x, "replaced by <name>")`
-per replaced tool, the case's close and `reload_tools()` follow, and the tool is due at once. A failed reload says so in the
-answer, and the tool is live from the next start. A repo tool that took the name since is a 409.
-Before the first rename a marker `.approving-<id>` (who, when) goes in the proposals folder, and it goes after the case's close.
-`Proposals.recover()` at start finishes an Approve whose marker it finds and whose installed folder is the proposal's
-(the row, the swap, the state and the close; each step repeats safely, so a crash at any point ends the same), renames back a
-`.old-<name>` that has no `<name>` (a crash before the install: the old version is in place and the proposal open), and drops
-every other `.new-*` and `.old-*`; it reloads if it changed anything. An open proposal that merely has the installed
-content, with no marker, is never approved by a restart. `thin()`, hourly, removes frozen
-copies of proposals decided over 30 days ago, except each tool's current approved one.
+**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must
+match (409). A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
+again; the old folder is renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one
+`set_tool_off(x, "replaced by <name>")` per replaced tool, the case's close and `reload_tools()` follow, and the tool
+is due at once. A failed reload says so in the answer, and the tool is live from the next start. A repo tool that took
+the name since is a 409. Before the first rename a marker `.approving-<id>` (who, when) goes in the proposals folder,
+and it goes after the case's close. `Proposals.recover()` at start finishes an Approve whose marker it finds and whose
+installed folder is the proposal's (the row, the swap, the state and the close; each step repeats safely, so a crash
+at any point ends the same, and the daemon tells the parent conversation once the agent has started, as a live Approve
+does; a crash after the marker went but before the telling loses only that telling), renames back a `.old-<name>` that
+has no `<name>` (a crash before the install: the old version is in place and the proposal open), and drops every other
+`.new-*` and `.old-*`; it reloads if it changed anything. An open proposal that merely has the installed content, with
+no marker, is never approved by a restart. `thin()`, hourly, removes frozen copies of proposals decided over 30 days
+ago, except each tool's current approved one.
 
 **Reject** closes the case with the reason. Dismiss on a `tool` case means Reject; `taps` leaves it out, since a tool case is
 decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a strict turn through
@@ -296,19 +303,20 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
   own write lock, held across the first line, so nothing overtakes it. A line leaves the outbox only once written.
-- *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
+- - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
-  along (`agent_held` plus the new words): a typed reply on a `queued` case starts now, and a queued look has no words,
-  while a queued verdict's go with the reply. A case id may come as digit text: `ask`, `tell` and `look` all turn it into the
-  row's id before anything looks at the process table.
-- *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed reply
-  to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and neither does a
-  person's `look` (a tap on Look into it or Ask Claude: claimed at once, strict, `no_words` false), so prompts waiting on
-  strict turns can't starve the user. Only the starts nobody asked for at that moment take a slot: a pick-up
-  (`look(pickup=True)`), a carry-on, a tool's verdict. Such a start over the limit, or while anyone is queued, goes `queued`
-  with `agent_held`, and so do words held for a process's exit when no slot is free. `tick` starts the oldest by
-  `held.at`. A queued case that closed meanwhile (a late verdict settled the note) leaves the queue, idle (`_queued`).
+  along (`agent_held` plus the new words): a typed reply on a `queued` case starts now, and a queued verdict's words
+  go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
+  A case id may come as digit text: `ask`, `tell` and `look` all turn it into the row's id before anything looks at
+  the process table.
+- - *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed
+  reply to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and
+  neither does a person's `look` (a tap on Look into it or Ask Claude: claimed at once, strict, `no_words` false), so
+  prompts waiting on strict turns can't starve the user. Only the starts nobody asked for at that moment take a slot:
+  a pick-up (`look(pickup=True)`), a carry-on, a tool's verdict. Such a start over the limit, or while anyone is
+  queued, goes `queued` with `agent_held`, and so do words held for a process's exit when no slot is free. `tick`
+  starts the oldest by `held.at`. A queued case that closed meanwhile still starts: a turn on a closed case goes on.
 - *Stop* (`stop_turn`, called under no lock). `queued` or `limited`: `idle`, `stopped`, what it held is dropped, and the
   line names it. A live process: `stop_at` is set and the state goes `closing` in the same lock block that drops the
   held words, so a message landing meanwhile is held for the resume, not sent and then voided; `stop_at` makes the
@@ -541,22 +549,24 @@ the why with `by` (the triage model's own verdicts have none) and print the `set
 counts a `settled` line as it does a `verdict` one, so it shows through the code it has, and nothing pushes. A triage
 verdict landing after that adds its line and leaves the answer.
 
-**Picking up notes** (`AgentRunner._pick_up`, last in each `tick`). A note the model couldn't settle (`Store.pickup_notes`:
-open, `needs_claude`, no session, an empty `agent_state`) starts a strict no-words turn by itself, urgent and security
-notes first and then oldest first. There
-is no daily cap: `max_running` is the only limit, and each free slot takes one note. The rest wait unmarked, so the queue
-never fills with notes, and whatever is queued goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty
-`agent_state` means one try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries,
-and a Stop likewise. A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing
-without a tap. It ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt
-does; or open, under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
-limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts only notes with no session).
-A failed turn nobody typed (`_note_failure`, in `_finish` and `_abandon`) stores its time in the `agent_failing` meta row, and
-no note is picked up for `LIMIT_RETRY_S` from it, so one outage can't spend every waiting note's only try; the first failure
-of an hour pushes "Claude Code is failing" once, a turn that ends well clears it, and a person's tap is never held. An out-of-
-limit push for a turn nobody typed is sent only if no other case's episode named the same reset: one push per limit. `look(pickup=True)` sets `agent_push_result` to 2 on an urgent
-or security note, so only that note's open end pushes its result (see Pushes and the digest). Memory holds nothing of
-this, so a restart keeps it.
+**Picking up notes** (`AgentRunner._pick_up`, last in each `tick`). A note the model couldn't settle
+(`Store.pickup_notes`: open, `needs_claude`, no session, an empty `agent_state`) starts a strict no-words turn by
+itself, urgent and security notes first and then oldest first. There is no daily cap: `max_running` is the only limit,
+and each free slot takes one note. The rest wait unmarked, so the queue never fills with notes, and whatever is queued
+goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty `agent_state` means one
+try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries, and a Stop likewise.
+A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing without a tap. It
+ends one of three ways: `hk settle`, one Inbox line and no push; a prompt, which pushes as any prompt does; or open,
+under Needs you, labelled `Claude looked` (`claude_label`: a session, and a last turn that didn't fail or hit the
+limit; a failed one reads `for Claude Code`, and the digest's "Needs Claude Code" counts the notes that label says, a
+failed pick-up's included). A failed turn nobody typed (`_note_failure`, in `_finish` and `_abandon`) stores its time
+in the `agent_failing` meta row, and no note is picked up for `LIMIT_RETRY_S` from it (checked again before each note,
+since a spawn that can't start fails at once), so one outage can't spend every waiting note's only try; then they go
+one at a time, none while one runs, so a long outage spends a note an hour. The row stays until a turn ends well: the
+first failure pushes "Claude Code is failing" once for the whole outage, and a person's tap is never held. An out-of-
+limit push for a turn nobody typed is sent only if no other case's episode named the same reset: one push per limit.
+`look(pickup=True)` sets `agent_push_result` to 2 on an urgent or security note, so only that note's open end pushes
+its result (see Pushes and the digest). Memory holds nothing of this, so a restart keeps it.
 
 ## Triage
 
@@ -701,24 +711,27 @@ a case fix's label for a tool with one), else the tool, host and arguments. The 
 from `status.agent`: with the agent off, only `why`; otherwise one box, made once so a poll never touches the draft, and
 `limit_text` as its footer. Send posts `/api/ask {text}` and sets `#case/<id>`. A case page works from the detail's own
 `agent` view (`agentEls`), so a case opened from a push link draws right before the first status: off, only `why`.
-Otherwise `Look into it` (`{case, look: true}`) while there is no session and no turn; a reply box after; Stop in
+Otherwise a reply box from the start (typed words may say what to do, and start a conversation in `typed_mode`), with
+`Look into it` (`{case, look: true}`) beside it while there is no session and no turn; Stop in
 `queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
-`{textOnly: true}`, and a `claude-tool` is a fold with a `<pre>` set as text, never `foldEl`. `liveEl` draws `live.text`
+`{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never `foldEl`. `liveEl` draws `live.text`
 text-only and `Running: <tool text> (age)`, the age moved by `updateAges`. A case with no `no_verdict` from the server
 draws no "No verdict yet", and `claude_label` is the only source of `for Claude Code` and `Claude looked`.
 
-`pollCase` runs by `setTimeout` every 1.5 s in `queued`, `running`, `waiting` and `closing`, and every 15 s in `limited`,
-with `after` set to the highest line id seen. It appends new lines and replaces the live and prompt regions only. Each new
-prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll stops listing it:
-a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with nothing drawn till
-then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case once, which starts the next
-poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A status poll that finds a turn
-on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so the poll starts. The reply box and
-the live and prompt regions belong to a per-case view (`caseViews`) and stay in the panel through a draw (`syncChildren`), so
-the draft, focus and caret are never touched; the scroll position and open folds (`data-fold`, by line id) are put back.
-A newer draw, another panel or a close ends the running poll: the panel's signal aborts, or `view.run` moved on.
+`pollCase` runs by `setTimeout` every 1.5 s in `queued`, `running`, `waiting` and `closing`, and every 15 s in
+`limited`, with `after` set to the highest line id seen. It appends new lines and replaces the live and prompt regions
+only. Each new prompt id, cut or not, is shown from one fetch of the case without `after`, kept by id until the poll
+stops listing it: a poll's own copy is never drawn as a command, and a fetch that fails is tried at the next poll with
+nothing drawn till then. When the state's kind, the session, `enabled` or `limit_text` changes, it draws the case
+once, which starts the next poll if one is due, and a draw that fails leaves the page as it is and the poll goes on. A
+status poll that finds a turn on the shown case with no case poll running (a push's tap, `hk ask`) draws it too, so
+the poll starts. The reply box and the live and prompt regions belong to a per-case view (`caseViews`) and stay in the
+panel through a draw (`syncChildren`), so the draft, focus and caret are never touched; the scroll position and open
+folds (`data-fold`, by line id) are put back. New text is followed only while the reader is at the bottom of the panel
+(within 40 px): one who scrolled up to read keeps the scroll. A newer draw, another panel or a close ends the running poll: the
+panel's signal aborts, or `view.run` moved on.
 
 ## hk and hwstat
 

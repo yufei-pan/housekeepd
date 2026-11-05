@@ -143,13 +143,15 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
 
 **Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your
-words and takes you to it. A case page has **Look into it** (no words needed) until it has a conversation, then a reply
-box. Claude's text arrives as it is written, the tool it is running shows as `Running: <command> (3 min)`, and each
-finished tool is a folded line with its output on the timeline. **Stop** ends the turn, or what is queued or waiting out
-a limit; the case shows the limit in the server's words, and so does the ask box. The line `In a terminal: …` is the
-command that resumes the conversation. With the agent off, the home page's box and a case page's conversation part show only the reason why. The page
-asks for what is new every 1.5 s during a turn (every 15 s out of limit), and what you are typing, where the cursor is
-and how far you have scrolled all stay.
+words and takes you to it. A case page has a reply box from the start (words that say what to do start the
+conversation), with **Look into it** (no words needed) beside it until there is one. Claude's text arrives as it is
+written, and the page follows it only while you are at the bottom: scroll up to read and it stays put. The tool it is
+running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with its output on the timeline.
+**Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's words, and so
+does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent off, the
+home page's box and a case page's conversation part show only the reason why. The page asks for what is new every 1.5 s
+during a turn (every 15 s out of limit), and what you are typing, where the cursor is and how far you have scrolled all
+stay.
 
 **The fix button.** When a case has a fix, its push carries one button, labelled from the fix tool's `label` and the
 argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button
@@ -246,14 +248,15 @@ tries again by itself in strict mode every hour or at the reset, whichever comes
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
-A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest first,
-with no daily cap: `max_running` is the only limit, and none starts while out of limit. It changes nothing without a tap.
-If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its prompt pushes. If it
-ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an urgent or security note
-pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude Code`, and Ask Claude tries
-again. After a failed turn nobody typed, no note is picked up for an hour, with one push saying so, so a login or network
-outage doesn't spend every waiting note's only try; a turn that ends well lifts it. The digest's "Needs Claude Code" counts
-only the notes Claude hasn't looked at.
+A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest
+first, with no daily cap: `max_running` is the only limit, and none starts while out of limit. It changes nothing
+without a tap. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
+prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
+urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
+Code`, and Ask Claude tries again. After a failed turn nobody typed, no note is picked up for an hour, with one push
+saying so, so a login or network outage doesn't spend every waiting note's only try; after that hour one note tries at
+a time until a turn ends well, so a long outage costs a note an hour and one push. The digest's "Needs Claude Code"
+counts the notes labelled `for Claude Code`, not those Claude looked at.
 
 Restarting housekeepd doesn't lose a turn. A turn it cut off carries on once by itself, in the strict mode, with a
 message telling Claude to check what finished before repeating a step, and with any words that were waiting or that

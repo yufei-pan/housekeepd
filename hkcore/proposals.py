@@ -2,6 +2,7 @@
 installs it. Approving can swap out repo tools as one step; removing the tool turns them back on. Every change holds the
 engine's lock, and the parent conversation is told only after it and the CaseBook's lock are let go: a full stdin pipe or
 a slow spawn must not stall the engine's tick."""
+import codecs
 import difflib
 import json
 import os
@@ -24,9 +25,12 @@ EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd 
 KEEP_S = 30 * 86400    # how long a decided proposal's frozen copy stays
 REASON_MAX = 1000
 PROPOSAL_FILES_MAX = 32
-DIFF_LINES_MAX = 1500    # a file with more lines on either side isn't diffed (difflib is quadratic): it is shown whole
+PATH_DEPTH_MAX = 16    # a deeper tree overflows the recursion of a copy or a digest, which would be a 500
+DIFF_LINES_MAX = 1500    # more lines than this differing: not diffed (difflib is quadratic), shown whole
 APPROVING = ".approving-"    # in the proposals folder while an Approve is between its first write and its last
+_HUNK = re.compile(r"@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@")
 _IDENT = re.compile(r"tool:(\d+)")
+_CODING = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)", re.ASCII)    # PEP 263's own pattern
 
 
 class ProposalRefused(RuntimeError):
@@ -39,6 +43,8 @@ def _check_path(path):
     if path.startswith("/"):
         raise ValueError("%r: a path must be relative" % path)
     parts = path.split("/")
+    if len(parts) > PATH_DEPTH_MAX:
+        raise ValueError("%r: a path is at most %d folders deep" % (path, PATH_DEPTH_MAX))
     if "" in parts:
         raise ValueError("%r: a path can't have an empty part" % path)
     if ".." in parts:
@@ -49,24 +55,29 @@ def _check_path(path):
         raise ValueError("%r: a path is printable ASCII (no space), so it reads as it is" % path)
 
 
-def _hides(ch):
-    """A character that can hide text from the eye in a review: a control (CR, ESC, a lone C1), an invisible format
-    character (a bidi mark, a zero-width one, a BOM), a line or paragraph separator, a lone surrogate, a noncharacter.
-    Tab and newline are the only ones a review draws as they are."""
-    if ch in "\t\n":
-        return False
-    return (unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Zl", "Zp") or "\ufdd0" <= ch <= "\ufdef"
-            or ord(ch) & 0xFFFE == 0xFFFE)
-
-
 def _check_text(path, text):
-    """A file that holds a hiding character is refused, with the file and the line: `# note\rprint(...)` runs the hidden
-    line, and a page draws the carriage return as one line."""
+    """A proposed tool's files are printable ASCII plus tab and newline, so what the review draws is what runs: no
+    carriage return, escape, bidi mark, invisible or look-alike letter. A tool that needs other text writes an escape
+    (a Python `\\u00b0`). The same goes for a coding cookie (PEP 263, on line one or two): only utf-8 or ascii, since
+    `# coding: utf-7` makes a plain-ASCII comment read as code. Refused naming the file and line."""
     for i, ch in enumerate(text):
-        if _hides(ch):
-            raise ValueError("%s line %d: U+%04X (%s) can hide text from the review, so it can't be proposed: take it "
-                             "out (line endings are plain newlines)" % (path, text.count("\n", 0, i) + 1, ord(ch),
-                                                                       unicodedata.name(ch, "no name")))
+        if ch not in "\t\n" and not " " <= ch <= "~":
+            name = unicodedata.name(ch, "a control character")
+            raise ValueError("%s line %d: U+%04X (%s) isn't printable ASCII, so the review can't show it as it runs: "
+                             "write it as an escape" % (path, text.count("\n", 0, i) + 1, ord(ch), name))
+    for n, line in enumerate(text.split("\n", 2)[:2], 1):
+        cookie = _CODING.match(line)
+        if cookie and _codec(cookie.group(1)) not in ("utf-8", "ascii"):
+            raise ValueError("%s line %d: the coding cookie %s changes how Python reads the file, so the review can't "
+                             "show what runs: use utf-8 or ascii, and write other text as an escape"
+                             % (path, n, cookie.group(1)))
+
+
+def _codec(name):
+    try:
+        return codecs.lookup(name).name
+    except LookupError:
+        return name
 
 
 def _check_files(files):
@@ -139,33 +150,69 @@ def _no_hunk(path, before, after):
     return "b/%s: only the line endings changed" % path
 
 
+def _trimmed(a, b):
+    """(a, b, n): the lines of two versions with what they share at the head and the tail taken off, three lines kept
+    each side as context; the hunks of a diff of them number their lines n too low."""
+    head = 0
+    while head < min(len(a), len(b)) and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    head, tail = max(head - 3, 0), max(tail - 3, 0)
+    return a[head:len(a) - tail], b[head:len(b) - tail], head
+
+
+def _hunk_at(line, n):
+    """A hunk header with its line numbers `n` higher."""
+    m = _HUNK.fullmatch(line)
+    return line if m is None or not n else "@@ -%d%s +%d%s @@" % (int(m[1]) + n, m[2] or "", int(m[3]) + n, m[4] or "")
+
+
 def _diff(old, new):
     """(a unified diff, file by file; the paths of `new` it was too large to diff). `old` and `new` are {path: text}.
-    A file that changed always says so: a change with no hunk gets a line, and a file past DIFF_LINES_MAX gets one that
-    says it is shown whole."""
+    A file that changed always says so: a change with no hunk gets a line, and a file with more than DIFF_LINES_MAX lines
+    differing (the shared head and tail don't count, so one changed line in a long file still shows) gets one that says
+    it is shown whole."""
     lines, whole = [], []
     for path in sorted({*old, *new}):
         before, after = old.get(path), new.get(path)
         if before == after:
             continue
         a, b = (before or "").splitlines(), (after or "").splitlines()
-        if max(len(a), len(b)) > DIFF_LINES_MAX:
+        ta, tb, n = _trimmed(a, b)
+        if max(len(ta), len(tb)) > DIFF_LINES_MAX:
             lines.append("%s: too large to diff (%d lines before, %d now)" % (path, len(a), len(b)))
             if after is not None:
                 whole.append(path)
             continue
-        lines += list(difflib.unified_diff(a, b, "a/" + path, "b/" + path, lineterm="")) or [_no_hunk(path, before, after)]
+        hunks = [_hunk_at(x, n) for x in difflib.unified_diff(ta, tb, "a/" + path, "b/" + path, lineterm="")]
+        lines += hunks or [_no_hunk(path, before, after)]
     return "\n".join(lines), whole
+
+
+def _interpreter(text):
+    """The program a `#!` line names (`env python3` is python3), or None."""
+    words = text.split("\n", 1)[0][2:].split() if text.startswith("#!") else []
+    if words and os.path.basename(words[0]) == "env" and len(words) > 1:
+        return words[1]
+    return os.path.basename(words[0]) if words else None
 
 
 def _exec_notes(files, executable):
     """What the tool's author should know before the approval: only `run` is installed executable, so a helper called
     directly fails with exit 126 once approved. A file looks executable when it was sent so or starts with `#!`."""
     sent = set(executable)
-    return ["%s %s, but only `run` is installed executable: calling it directly from `run` exits 126 after the approval. "
-            "Call it through its interpreter (python3 %s)" % (path, "was sent executable" if path in sent else "starts with #!",
-                                                                path)
-            for path, text in sorted(files.items()) if path != "run" and (path in sent or text.startswith("#!"))]
+    out = []
+    for path, text in sorted(files.items()):
+        if path == "run" or not (path in sent or text.startswith("#!")):
+            continue
+        how = _interpreter(text)
+        out.append("%s %s, but only `run` is installed executable: calling it directly from `run` exits 126 after the "
+                   "approval. Call it through its interpreter%s"
+                   % (path, "was sent executable" if path in sent else "starts with #!",
+                      " (%s %s)" % (how, path) if how else ""))
+    return out
 
 
 def _schedule(every):
@@ -198,7 +245,8 @@ class Proposals:
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError("a tool's name is lower-case letters, digits and dashes, at most 41: %r" % (name,))
         if name == HOSTS_TOOL:
-            raise ValueError("%s is housekeepd's own name for what it finds about a whole host: propose another name" % name)
+            raise ValueError("%s is housekeepd's own name for what it finds about a whole host: propose another name"
+                             % name)
         _check_files(files)
         notes = _exec_notes(files, [p for p in executable if isinstance(p, str)])
         engine = self.engine
@@ -215,7 +263,10 @@ class Proposals:
                 root.mkdir(mode=0o700, parents=True, exist_ok=True)
                 tmp = tempfile.mkdtemp(prefix=".new-", dir=root)    # 0700
                 self._write(tmp, files)
-                tool = self._load(name, tmp)
+                try:
+                    tool = self._load(name, tmp)
+                except RecursionError:    # a deeply nested tool.toml
+                    raise ValueError("tool.toml is nested too deeply to read")
                 if tool.error:
                     raise ValueError(tool.error)
                 digest = toolspec.folder_digest(tmp)
@@ -284,7 +335,8 @@ class Proposals:
         words = ["Turns off the repo tool %s and runs this instead" % x for x in replaces]
         for x in replaces:
             state = self.store.tool_state(x)
-            if state is not None:    # off already, by hand or by another swap: removing this tool turns it on all the same
+            # off already, by hand or by another tool's swap (not this tool's own): removing this tool turns it on too
+            if state is not None and state["replaced_by"] != name:
                 words.append("The repo tool %s is already off (%s): removing this tool later turns it on, whatever "
                              "turned it off" % (x, one_line(state["why"] or "no reason")[:200]))
         words += ["The repo tool %s stays off: this replaced it" % s["name"] for s in self.store.tool_states()
@@ -296,12 +348,14 @@ class Proposals:
         texts = {path: text for path, (_, text) in here.items()}
         old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
         diff, undiffed = ("", []) if new else _diff(old, texts)
+        against = {x: self._replaced_diff(x, texts) for x in replaces}
+        undiffed += [p for _, whole in against.values() for p in whole if p not in undiffed]
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
                 "notes": json.loads(row["notes"] or "[]"),
                 "facts": self._facts(name, folder) if here else {},
                 "files": [{"path": path, "mode": "%04o" % mode, "text": text} for path, (mode, text) in here.items()],
                 "diff": diff, "undiffed": undiffed,
-                "replaces": [{"name": x, "diff": self._replaced_diff(x, texts)} for x in replaces],
+                "replaces": [{"name": x, "diff": d} for x, (d, _) in against.items()],
                 "follows": self._follows(name, replaces), "reason": row["reason"] or ""}
 
     def _facts(self, name, folder):
@@ -311,15 +365,16 @@ class Proposals:
                 "params": toolspec.inventory({name: tool})[0]["params"]}
 
     def _replaced_diff(self, name, texts):
+        """(the diff against an installed repo tool, the proposal's files too large to diff)."""
         tool = self.engine.tools.get(name)
         if tool is None:
-            return ""
+            return "", []
         try:
             files = toolspec.overlay_files(tool.layers or (tool.path,))
             old = {path: Path(p).read_bytes().decode(errors="replace") for path, p in files.items()}
         except OSError as e:
-            return "(%s can't be read: %s)" % (name, e)
-        return _diff(old, texts)[0]
+            return "(%s can't be read: %s)" % (name, e), []
+        return _diff(old, texts)
 
     def _follows(self, name, replaces):
         """What a swap sets off, as facts: each comes from how findings, baselines and the safe list already work."""
@@ -328,7 +383,8 @@ class Proposals:
             out.append("%s's findings close and %s's are new: findings are kept per tool" % (x, name))
             if x == "housekeepd":
                 out.append("housekeepd's own card is what raises a finding and a push for a broken or tampered tool: "
-                           "with it off, one stops raising either unless %s does the same (hk list still shows it)" % name)
+                           "with it off, one stops raising either unless %s does the same (hk list still shows it)"
+                           % name)
             items = sum(1 for item in self.store.items() if item["tool"] == x)
             if items:
                 out.append("%s takes a fresh baseline: %s's %d stored items don't carry over, and what %s saw as new in "
@@ -497,9 +553,11 @@ class Proposals:
         """At start, after a crash. An Approve that was past its renames (its marker is in the proposals folder and the
         installed folder is the proposal's) is finished: the rest of it is recorded. A `.old-<name>` with no `<name>` is
         a crash between the two renames, so it goes back and the proposal stays open; every other `.new-*` and `.old-*`
-        goes. The tools load again if anything changed. Logged, never fatal: the tool then just shows as broken."""
+        goes. The tools load again if anything changed. Logged, never fatal: the tool then just shows as broken. The
+        rows of the Approves it finished: `tell_approved` tells their parents once the agent runs."""
         root, frozen = Path(self.config.agent_tools_dir), Path(self.config.proposals_dir)
-        back = self._finish_crashed(frozen)
+        finished = self._finish_crashed(frozen)
+        back = bool(finished)
         try:
             names = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
             for name in names:
@@ -514,10 +572,17 @@ class Proposals:
             sys.stderr.write("housekeepd: recovering the agent tools: %s\n" % e)
         if back:
             self.engine.reload_tools()
+        return finished
+
+    def tell_approved(self, rows, now):
+        """The parents of Approves `recover` finished hear it, as a live Approve's do. Not in `recover`: the agent isn't
+        started then."""
+        for row in rows:
+            self._tell(row, True, "", now)
 
     def _finish_crashed(self, frozen):
-        """Finishes each Approve a crash cut off after its folder was in place; True if there was one."""
-        done = False
+        """Finishes each Approve a crash cut off after its folder was in place; the rows of those."""
+        done = []
         for marker in sorted(frozen.glob(APPROVING + "*") if frozen.is_dir() else ()):
             try:
                 said = json.loads(marker.read_text())
@@ -525,8 +590,8 @@ class Proposals:
                 if row is not None and row["state"] in ("open", "approved") and isinstance(said, dict) and \
                         toolspec.digest_matches(Path(self.config.agent_tools_dir) / row["name"], row["digest"]):
                     self._finish(row, said.get("who") or "recovered", said.get("at") or self.engine.clock())
-                    done = True
-            except (OSError, ValueError, TypeError) as e:    # a marker half written means the crash came before the install
+                    done.append(row)
+            except (OSError, ValueError, TypeError) as e:    # a half-written marker: the crash came before the install
                 sys.stderr.write("housekeepd: recovering an approval (%s): %s\n" % (marker.name, e))
             _remove(marker)
         return done

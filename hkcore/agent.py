@@ -53,10 +53,11 @@ STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
 LIMIT_KEY = "agent_limit"    # meta: the last rate_limit_event, as JSON, so the hold survives a restart
-FAILING_KEY = "agent_failing"    # meta: when a turn nobody typed last failed; new pick-ups wait LIMIT_RETRY_S from then
+FAILING_KEY = "agent_failing"    # meta: when a turn nobody typed last failed, until one ends well: pick-ups wait
+# LIMIT_RETRY_S from then, and then go one at a time
 LIMIT_PUSHED_KEY = "agent_limit_pushed"    # meta: {case id: the reset value its turn's push named}
 EPOCH_MAX = 1e11    # seconds; a `resetsAt` past this isn't a time we can read
-HOLDING_STATES = ("queued", "limited")    # no process, but one is due: words wait, a no-words start has nothing to do
+HOLDING_STATES = ("queued", "limited")    # no process, but one is due: untyped words wait
 LABEL_FIELDS = ("file_path", "path", "pattern", "query", "url", "description", "prompt")
 NO_OUTPUT = "(no output: the turn ended)"
 PROMPT_GONE = "this prompt was already answered or is no longer waiting"
@@ -150,7 +151,7 @@ def _held_of(case):
 
 
 def _joined(*words):
-    """Messages, each after a blank line. A queued look holds no words, and that adds no gap."""
+    """Messages, each after a blank line; an empty one adds no gap."""
     return "\n\n".join(w for w in words if w)
 
 
@@ -482,18 +483,19 @@ class AgentRunner:
         self._deliver(self._case(case_id)["id"], str(text), False, now)
 
     def look(self, case_id, now, *, push_result=False, pickup=False):
-        """The no-words start: find out what happened. A live or queued turn makes it a no-op, but `push_result` (a tap on
-        a push) still counts: that turn's end pushes its result. It is kept in the row, so a restart keeps it. A person's
-        look (every caller but `_pick_up`) starts at once, strict, and takes no slot: `max_running` limits only the
-        starts nobody asked for at that moment. `pickup` is `_pick_up`'s: it starts only a note still open and
-        untouched, only into a free slot, and an urgent or security note says in the row that its turn's end pushes."""
+        """The no-words start: find out what happened. A live turn, or a case waiting for the limit to lift, makes it a
+        no-op, but `push_result` (a tap on a push) still counts: that turn's end pushes its result. It is kept in the
+        row, so a restart keeps it. A person's look (every caller but `_pick_up`) starts at once, strict, and takes no slot:
+        `max_running` limits only the starts nobody asked for at that moment. A case queued for a slot starts now, with
+        what it holds. `pickup` is `_pick_up`'s: it starts only a note still open and untouched, only into a free slot,
+        and an urgent or security note says in the row that its turn's end pushes."""
         self._require_on()
         with self._lock:
             case = self._case(case_id)
             case_id = case["id"]    # "5" and 5 are one case
             if push_result:
                 self.store.update_case(case_id, agent_push_result=1)
-            if case_id in self._procs or case["agent_state"] in HOLDING_STATES:
+            if case_id in self._procs or case["agent_state"] == "limited":
                 return
             if pickup:
                 if case["closed"] is not None or case["agent_state"] or not self._slot_for_a_note():
@@ -515,8 +517,8 @@ class AgentRunner:
     def _deliver(self, case_id, text, typed, now):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
         wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case starts now and
-        takes what was queued along: a look holds no words, and a verdict's are never lost. The test is the process,
-        not the row: a row can outlive its process. While the daemon stops, a live process is about to die with
+        takes what was queued along, so a verdict's words are never lost. The test is the process, not the row: a row
+        can outlive its process. While the daemon stops, a live process is about to die with
         whatever is written to it, so the words are held for the restart; a spawn keeps its words the same way."""
         send = spawn = None
         with self._lock:
@@ -547,7 +549,7 @@ class AgentRunner:
     def _admit(self, case, words, typed, now):
         """Under the lock: a claimed process, or None when a no-words start has to wait its turn. Typed words never
         wait and take no slot. Someone already queued goes first, even with a slot just freed."""
-        if typed or (self._free_slots() > 0 and not self._queued()):
+        if typed or (self._free_slots() > 0 and not self.store.agent_cases(("queued",))):
             return self._claim(case, words, self._mode(typed), typed=typed)
         at = (_held_of(case) or {}).get("at", now)
         self.store.update_case(case["id"], agent_state="queued", agent_resume_at=None,
@@ -560,27 +562,16 @@ class AgentRunner:
         with self._lock:
             if self._stopping():    # or a stop landing in `tick`'s loop would claim and give back the same case forever
                 return None
-            queued = sorted(self._queued(), key=lambda c: _held_of(c)["at"])
+            queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
             if not queued or self._free_slots() <= 0:
                 return None
             words, typed = _words_for(queued[0], "", False)
             return self._claim(queued[0], words, self._mode(typed), typed=typed)
 
-    def _queued(self):
-        """Under the lock: the queued cases that are still open. One closed meanwhile (a late verdict settled the note)
-        leaves the queue, idle, so it neither holds up the others nor starts a turn on a case that is done."""
-        open_ones = []
-        for case in self.store.agent_cases(("queued",)):
-            if case["closed"] is None:
-                open_ones.append(case)
-            else:
-                self.store.update_case(case["id"], agent_state="idle", agent_held=None, agent_resume_at=None)
-        return open_ones
-
     def _slot_for_a_note(self):
         """A slot is free and nobody is queued, so `_admit` would claim: a note never joins the queue."""
         with self._lock:
-            return not self._stopping() and self._free_slots() > 0 and not self._queued()
+            return not self._stopping() and self._free_slots() > 0 and not self.store.agent_cases(("queued",))
 
     def _failing(self, now):
         """A turn nobody typed failed within LIMIT_RETRY_S: the next pick-ups wait, so one outage (the login gone, the
@@ -589,27 +580,38 @@ class AgentRunner:
         return bool(stored) and now < float(stored) + self.LIMIT_RETRY_S
 
     def _note_failure(self, proc, now):
-        """Under the lock: a turn nobody typed failed. True the first time in a while, which is when the push goes."""
+        """Under the lock: a turn nobody typed failed. True the first time in an outage (the row stays until a turn ends
+        well), which is when the push goes."""
         if proc.typed:
             return False
-        first = not self._failing(now)
+        first = not self.store.meta_get(FAILING_KEY)
         self.store.meta_set(FAILING_KEY, repr(now))
         return first
 
     def _push_failing(self, case_id):
         self._push(case_id, "Claude Code is failing", "A turn nobody typed failed. New notes wait an hour before Claude "
                    "Code tries one; a note's own Ask Claude still starts at once. Open the case for why.")
+
     def _pick_up(self, now):
         """Each free slot takes the oldest note triage couldn't settle, unless the agent is off or the limit is reached;
         what is left waits for the next tick, in no queue. Only a note nothing has happened to: `agent_state` is empty.
         A pick-up that couldn't start has no session either, and isn't tried again. After a failed turn nobody typed,
-        none starts for LIMIT_RETRY_S."""
-        if not self._slot_for_a_note() or self._failing(now) or self.limit_reached(now) or self.off_reason():
+        none starts for LIMIT_RETRY_S, and then one at a time (never a second while that one runs) until a turn ends
+        well: a long outage spends a note an hour."""
+        notes = self.store.pickup_notes()    # first: an idle daemon has nothing else to read
+        if not notes or not self._slot_for_a_note() or self._failing(now) or self.limit_reached(now) \
+                or self.off_reason():
             return
-        for note in self.store.pickup_notes():
-            if not self._slot_for_a_note():
+        probing = bool(self.store.meta_get(FAILING_KEY))
+        with self._lock:
+            if probing and any(p.no_words for p in self._procs.values()):
+                return
+        for note in notes:
+            if not self._slot_for_a_note() or self._failing(now):    # a spawn that can't start fails in `look` itself
                 return
             self.look(note["id"], now, pickup=True)
+            if probing:
+                return
 
     def _carry_on_due(self, now):
         """Under the lock: each `limited` case past its reset joins the queue, with the carry-on's words and then

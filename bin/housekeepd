@@ -246,7 +246,7 @@ def main(argv=None):
     engine = Engine(store, config, hosts, tools, notifier=notifier, cases=cases,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
                          "PATH": PATH})
-    engine.proposals.recover()    # what a crash left between two renames, before anything runs
+    recovered = engine.proposals.recover()    # what a crash left between two renames, before anything runs
     # triage off (no url or no key): every case pushes by the rules after the wait, without a why
     llm = LLM(config.triage_url, config.triage_key, config.triage_model, timeout=triage.REQUEST_TIMEOUT_S) \
         if config.triage_on else None
@@ -259,6 +259,7 @@ def main(argv=None):
         return 1
     # the sockets listen already, so a continued turn's `hk` waits in the backlog for the threads below
     engine.agent.start(stop)
+    engine.proposals.tell_approved(recovered, engine.clock())    # an Approve a crash cut short
     for s in servers:
         threading.Thread(target=s.serve_forever, name="hk-web", daemon=True).start()
     ticker = every("tick", 1, engine.tick, stop)

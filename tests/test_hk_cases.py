@@ -1359,8 +1359,9 @@ def test_note_keeps_needs_claude_and_reads_claude_looked(store, book):
                        ("limited", "for Claude Code")):    # only a turn that went, or was stopped, has looked
         store.update_case(cid, agent_last=last)
         assert book.brief(store.case(cid))["claude_label"] == said, last
-    assert book.digest_parts(NOW, NOW + 1)["needs_claude"] == 0    # Claude has been at it: not "Needs Claude Code"
-    store.update_case(cid, agent_session="")
+        # the digest counts what the label says is waiting for Claude Code, and nothing Claude has looked at
+        assert book.digest_parts(NOW, NOW + 1)["needs_claude"] == (said == "for Claude Code"), last
+    store.update_case(cid, agent_session="", agent_last="")
     assert book.digest_parts(NOW, NOW + 1)["needs_claude"] == 1
 
 
