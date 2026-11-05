@@ -113,25 +113,39 @@ def _output_of(content):
     return "\n".join(b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str))
 
 
-def _say_of(kind, tool):
-    """The lead-in every client shows above a prompt, built here and nowhere else."""
+def _say_of(kind, tool, here):
+    """The lead-in every client shows above a prompt, built here and nowhere else. A command runs on `here`, the host
+    the daemon is on, whatever host the case is about."""
     if kind == "question":
         return "Claude asks"
     if kind == "plan":
         return "Claude proposes a plan"
-    return "Claude wants to run" if tool == "Bash" else "Claude wants to use %s" % tool
+    return "Claude wants to run on %s" % here if tool == "Bash" else "Claude wants to use %s" % tool
 
 
 def _raw_of(kind, tool, tool_input):
     """What the user reads for this input, before any redaction: the command, the plan, or the input as JSON. A Bash
     input with a key beyond PUSH_INPUT_KEYS (`dangerouslyDisableSandbox`) is read as JSON whole, since Allow answers
-    with all of it."""
+    with all of it. Another tool's input is one `key: value` line each, and a value of several lines on its own lines
+    under its key, indented: an Edit's old and new text, a Write's content, with real line breaks."""
     fields = tool_input if isinstance(tool_input, dict) else {}
     if tool == "Bash":
         field = fields.get("command") if PUSH_INPUT_KEYS.issuperset(fields) else None
     else:
         field = fields.get("plan") if kind == "plan" else None
-    return field if isinstance(field, str) else json.dumps(tool_input, ensure_ascii=False)
+    if isinstance(field, str):
+        return field
+    if kind == "tool" and tool != "Bash" and fields:
+        return "\n".join(_key_lines(key, value) for key, value in fields.items())
+    return json.dumps(tool_input, ensure_ascii=False)
+
+
+def _key_lines(key, value):
+    if not isinstance(value, str):
+        return "%s: %s" % (key, json.dumps(value, ensure_ascii=False))
+    if "\n" not in value:
+        return "%s: %s" % (key, value)
+    return "%s:\n%s" % (key, "\n".join("    " + line for line in value.split("\n")))
 
 
 _NOT_PLAIN = re.compile(r"[^\n -~]")
@@ -203,13 +217,14 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
     is cut and made one line. The length comes first: `raw` can be megabytes, and the patterns would read it all."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
+    here = prompt.get("here") or prompt["host"]
     body = "%s\n\n%s" % (raw, description) if description else raw
     if (config.page_url and prompt["kind"] == "tool" and prompt["tool"] == "Bash" and not requires_user
             and len(raw) <= PUSH_COMMAND_MAX and "   " not in raw and raw.isascii() and raw.isprintable()
             and isinstance(tool_input, dict) and isinstance(tool_input.get("command"), str)
             and PUSH_INPUT_KEYS.issuperset(tool_input)
             and shown_body(body, config.secrets()) == body):
-        return {"title": "%s: Claude wants to run a command" % prompt["host"], "body": body, "buttons": True}
+        return {"title": "%s: %s" % (prompt["host"], _say_of("tool", "Bash", here)), "body": body, "buttons": True}
     return {"title": "%s: Claude is waiting" % prompt["host"], "body": description or prompt["tool"], "buttons": False}
 
 
@@ -263,6 +278,7 @@ class AgentRunner:
 
     def __init__(self, store, config, hosts, cases, notifier=None, *, clock=time.time):
         self.store, self.config, self.hosts, self.cases = store, config, list(hosts), cases
+        self._here = next((h.name for h in self.hosts if h.local), None) or "housekeepd"    # where a command runs
         self.notifier, self.clock = notifier, clock
         self._lock = threading.RLock()
         self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case
@@ -734,7 +750,7 @@ class AgentRunner:
         if row["push_id"] is not None or row["state"] != "open":
             return
         host = self._case(row["case_id"])["host"]
-        push = prompt_push({**row, "host": host}, asked["raw"], asked["requires_user"], asked["input"], self.config)
+        push = prompt_push({**row, "host": host, "here": self._here}, asked["raw"], asked["requires_user"], asked["input"], self.config)
         page = self.config.page_url
         link = page + "#case/%d" % row["case_id"] if page else None
         # security: never held by the daily cap, and named first in a summary, where its buttons are lost
@@ -914,11 +930,11 @@ class AgentRunner:
 
     def _row_subject(self, prompt):
         """The same from the row alone, when the memory that held the input has gone with a restart: `shown` is the
-        redacted input as JSON."""
+        redacted input, as JSON or as `key: value` lines."""
         try:
             tool_input = json.loads(prompt["shown"])
-        except ValueError:
-            tool_input = None
+        except ValueError:    # another tool's `key: value` lines: a top-level one names what it works on
+            tool_input = dict(line.split(": ", 1) for line in prompt["shown"].split("\n") if ": " in line)
         return self._subject(prompt["kind"], prompt["tool"], prompt["shown"],
                              json.loads(prompt["questions"]) if prompt["questions"] else [], tool_input)
 
@@ -1650,7 +1666,7 @@ class AgentRunner:
             shown = drawn[0]
             over = cut and len(shown) > SHOWN_MAX
             view = {"id": p["id"], "case": p["case_id"], "host": self._case(p["case_id"])["host"], "kind": p["kind"],
-                    "tool": p["tool"], "say": _say_of(p["kind"], p["tool"]),
+                    "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
                     "shown": shown[:SHOWN_MAX] if over else shown, "cut": over,
                     "differs": bool(p["differs"]), "description": p["description"], "subagent": p["subagent"],
                     "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],

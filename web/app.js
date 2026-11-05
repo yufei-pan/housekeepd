@@ -1068,8 +1068,9 @@ function drawLive(view, agent, now, lost = "") {
 
 // A question's form: each question's options as buttons, with an Other box beside them. A typed text and a chosen option
 // are exclusive for that question. A lone single choice answers on its tap; otherwise Send waits for every question.
-// `send(answers)` posts; `changed()` says the form may have become ready. Returns the elements, `ready()` and `submit()`.
-function questionsForm(p, send, changed) {
+// `send(answers)` posts; `changed()` says the form may have become ready; `warn(text)` says what is missing when Send is
+// tapped too early. Returns the elements, `ready()` and `submit()`.
+function questionsForm(p, send, changed, warn) {
   const asked = p.questions;
   const lone = asked.length === 1 && !asked[0].multiSelect;
   const rows = asked.map((q) => ({ q, picks: new Set(), buttons: [], box: null }));
@@ -1090,7 +1091,13 @@ function questionsForm(p, send, changed) {
   };
   const ready = () => answers() !== null;
   const submit = () => {
-    if (ready()) send(answers());
+    if (ready()) {
+      send(answers());
+      return;
+    }
+    const left = rows.find((row) => answerOf(row) === null);
+    warn(`Still to answer: ${left.q.question} Pick an option, or type your own.`);
+    left.box.focus();
   };
   const draw = (row) => {
     for (const [label, b] of row.buttons) b.setAttribute("aria-pressed", String(row.picks.has(label)));
@@ -1144,8 +1151,7 @@ const INERT_MS = 600;    // a prompt that is new, or has moved, takes no tap for
 function promptEl(p, where) {
   const onCase = where === "case";
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
-  const box = el("div", { class: "prompt" },
-    el("p", { class: "prompt-say" }, onCase || !p.host ? null : el("span", { class: "fhost" }, p.host), String(p.say ?? "")));
+  const box = el("div", { class: "prompt" }, el("p", { class: "prompt-say" }, String(p.say ?? "")));
   if (p.subagent) box.append(el("p", { class: "prompt-sub dim" }, `subagent ${p.subagent}`));
   if (p.kind === "plan") {
     if (onCase) {
@@ -1154,12 +1160,12 @@ function promptEl(p, where) {
       box.append(plan);
     }
   } else if (p.kind !== "question") {
-    box.append(el("pre", { class: "tool-out" }, String(p.raw ?? p.shown ?? "")));
+    box.append(el("pre", { class: "tool-out" }, `${p.raw ?? p.shown ?? ""}${p.cut ? "…" : ""}`));
   } else if (!onCase) {
     for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
   }
   if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
-  if (p.differs) box.append(el("p", { class: "prompt-differs" }, "housekeepd's scrubber would hide part of this in a push"));
+  if (p.differs) box.append(el("p", { class: "prompt-differs" }, "Part of this looks like a secret, so a push would hide it"));
   if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
   if (!onCase) {    // every row leads to its case, a plain one too, so there is always a way to why
     const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
@@ -1179,7 +1185,7 @@ function promptEl(p, where) {
     const locked = busy || inert;
     for (const b of taps) b.disabled = locked;
     if (form) for (const b of form.buttons) b.disabled = locked;
-    if (sendTap) sendTap.disabled = locked || !form.ready();
+    if (sendTap) sendTap.disabled = locked;
   };
   box.arm = () => {
     inert = true;
@@ -1220,8 +1226,11 @@ function promptEl(p, where) {
     return b;
   };
   if (p.kind === "question") {
-    form = questionsForm(p, (answers) => answer({ allow: true, answers }, "Sent."), draw);
-    sendTap = el("button", { type: "button", class: "tap prompt-send" }, "Send");
+    form = questionsForm(p, (answers) => answer({ allow: true, answers }, "Sent."), draw, (text) => {
+      say.className = "tap-say bad";
+      say.textContent = text;
+    });
+    sendTap = el("button", { type: "button", class: "tap prompt-send" }, "Send answers");
     sendTap.addEventListener("click", form.submit);
     parts.append(...form.els, el("div", { class: "actions" }, sendTap));
   }
@@ -1233,7 +1242,7 @@ function promptEl(p, where) {
   };
   parts.append(reason, el("div", { class: "actions" },
     p.kind === "question" ? null : tap("Allow", "prompt-allow", () => answer({ allow: true }, "Allowed.")),
-    tap("Deny", "prompt-deny", deny)));
+    tap(p.kind === "question" ? "Don't answer" : "Deny", "prompt-deny", deny)));
   box.append(parts, say);
   draw();
   return box;
@@ -1373,7 +1382,9 @@ function wordsBox(label, send, key) {
     const text = area.value;
     if (!text.trim()) {
       tap.disabled = false;
-      say.textContent = "";
+      say.className = "tap-say bad";
+      say.textContent = "Type your words first.";
+      area.focus();
       return { ok: true };
     }
     const r = await send(text);
@@ -1543,22 +1554,17 @@ function caseEls(c, now, message, view) {
   return out;
 }
 
-function factText(v) {
-  if (v === true) return "yes";
-  if (v === false) return "no";
-  if (v === null || v === undefined || v === "") return "none";
-  if (typeof v !== "object") return String(v);
-  return (Array.isArray(v) ? v : Object.keys(v)).join(", ") || "none";
-}
+// A diff's added and removed lines (not its ---/+++ headers) keep their colour on every row they wrap to.
+const diffKind = (line) => (/^\+(?!\+\+)/.test(line) ? " add" : /^-(?!--)/.test(line) ? " del" : "");
 
 // A pre that wraps, so code never runs past a phone's edge (pre.tool-out), a line at a time with its number in the
 // margin (style.css), so a wrap and a newline never draw alike. Set by text: nothing here is markup, and the pre's text
 // is `text` exactly.
-function codeEl(text) {
+function codeEl(text, diff = false) {
   const lines = String(text).split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();    // the text ended with its newline
   return el("pre", { class: "tool-out review-pre" }, lines.map((line, i) =>
-    el("span", { class: "ln", "data-n": String(i + 1) }, i < lines.length - 1 || String(text).endsWith("\n") ? `${line}\n` : line)));
+    el("span", { class: `ln${diff ? diffKind(line) : ""}`, "data-n": String(i + 1) }, i < lines.length - 1 || String(text).endsWith("\n") ? `${line}\n` : line)));
 }
 
 // A `tool` case's review, from the server's `proposal`: its words on top, the notes, the facts, what follows, the diffs,
@@ -1581,15 +1587,15 @@ function reviewEls(c, view) {
     if (r.ok || r.status === 410) decided(r.ok ? done(r.body) : r.error);    // decided elsewhere: the redraw shows how
     return r;
   };
-  const facts = Object.entries(p.facts);
+  const facts = p.facts_words;
   const box = el("section", { class: "review" },
     words.map((w) => el("p", { class: "review-word" }, w)),
     p.notes.map((n) => el("p", { class: "review-note" }, `Note: ${n}`)),
     p.undiffed.length ? el("p", { class: "review-undiffed" }, `Too large to diff, shown whole below: ${p.undiffed.join(", ")}`) : null,
-    facts.length ? el("ul", { class: "review-facts" }, facts.map(([k, v]) => el("li", {}, `${k}: ${factText(v)}`))) : null,
+    facts.length ? el("ul", { class: "review-facts" }, facts.map((f) => el("li", { class: f.warn ? "review-warn" : "" }, String(f.text)))) : null,
     p.follows.length ? el("ul", { class: "review-follows" }, p.follows.map((f) => el("li", {}, String(f)))) : null,
-    p.diff ? [el("h3", { class: "case-h" }, "Diff from the last approved version"), codeEl(p.diff)] : null,
-    p.replaces.filter((x) => x.diff).flatMap((x) => [el("h3", { class: "case-h" }, `Diff against ${x.name}`), codeEl(x.diff)]),
+    p.diff ? [el("h3", { class: "case-h" }, "Diff from the last approved version"), codeEl(p.diff, true)] : null,
+    p.replaces.filter((x) => x.diff).flatMap((x) => [el("h3", { class: "case-h" }, `Diff against ${x.name}`), codeEl(x.diff, true)]),
     p.files.length ? el("h3", { class: "case-h" }, "Files") : null,
     p.files.map((f) => el("details", { class: "review-file tl-fold", "data-fold": `file:${f.path}` },
       el("summary", {}, `${f.path} (${f.mode})`), codeEl(f.text))));

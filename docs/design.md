@@ -139,8 +139,8 @@ in a space (a shell's backslash and space reads differently from a backslash), n
 over 20 blank lines (padding that pushes code out of sight), a coding cookie (PEP 263: line one or two) that is utf-8
 or ascii (`# coding: utf-7` makes a plain-ASCII comment read as code), relative paths of printable ASCII (no space),
 at most 15 folders deep, with no `..`, dot names, backslashes or empty parts, that `replaces` names installed repo
-tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a 400 with the reason and leaves nothing behind. A good one
-is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest 0644), its digest goes in the `proposals` row, and a
+tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a 400 with the reason and
+leaves nothing behind. A good one is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest 0644), its digest goes in the `proposals` row, and a
 `tool` case opens and pushes. An open proposal of the same name goes to `replaced` and its case closes. The name
 `hosts` is refused: it is the core's own findings key for a whole host, so a tool's findings under it could never be
 closed. `hk tool propose` also sends which files were executable where they were; the answer, and the review, note
@@ -150,7 +150,8 @@ called directly from it exits 126 after the approval, and each top-level file th
 folder first on its path.
 
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
-words at the top, the facts from the parsed tool, every file, the diff against the frozen copy of the last approved
+words at the top, the facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
+page and `hk`, with `warn` on what acts on the hosts), every file, the diff against the frozen copy of the last approved
 proposal (never the installed folder, so a hand edit can't hide in it), for a swap the diff against the replaced
 tool's overlaid files, and what follows. A file that changed with no hunk (an added empty file, a dropped final
 newline, line endings only) has a line saying what changed. What the two versions share at the head and the tail is
@@ -617,7 +618,7 @@ The first look also reviews each host's security baseline once.
   a blank character or a bidi mark would have the eye read what doesn't run; a non-ASCII filename gets the link
   instead), and `shown_body(body) == body` for the whole body (so a private key with its head in the command and its
   tail in the description counts). Then the title is `<host>:
-  Claude wants to run a command` and the body the command, a blank line, and the description (one line, 200 characters).
+  Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the command, a blank line, and the description (one line, 200 characters).
   Otherwise the title is `<host>: Claude is waiting` and the body the description or the tool's name, with no command. A
   command is never in a title. The end of a prompt, by an answer, a cancel, a stop, its 4 h or a restart, withdraws a
   push still queued; a tap on one already sent is a 410. The tick queues under the lock that takes the prompt out of
@@ -686,7 +687,9 @@ printable ASCII and newline as they are, anything else, a tab too, as a Python e
 bidi mark, an invisible character or a look-alike letter can't make a command read differently from what runs. `mark`
 carries the server's sentence saying so, and is empty when nothing was escaped. The page and `hk` show both as sent; Allow
 stays, since the eye now reads what runs. A Bash input with a key beyond `command`, `description`, `timeout` and
-`run_in_background` (`dangerouslyDisableSandbox`) is read as its JSON whole, since Allow answers with all of it. `/api/status` is polled
+`run_in_background` (`dangerouslyDisableSandbox`) is read as its JSON whole, since Allow answers with all of it. Another tool's input is `key: value` lines, a value of several lines indented under its key
+with real line breaks (an Edit's old and new text, a Write's content). `say` names where a Bash command runs: `Claude wants
+to run on <here>`, the host the daemon is on, never the case's host. `/api/status` is polled
 by every client, so its prompts carry `shown` cut to 400 characters with `cut` true, and no `raw`; a cut prompt is a
 link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each
 closed case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has.
@@ -721,7 +724,7 @@ redraws. A question sends `answers` of `{question: label | [labels] | {"text": t
 a chosen option are exclusive. A plan is text-only markdown. Deny is on a question too, so one can be declined.
 
 **The review on the page.** `reviewEls` draws a `tool` case's `proposal` above the rest: `words`, `notes`, `undiffed`,
-`facts`, `follows`, the diffs, every file folded by file, each `<pre>` by `textContent` and wrapping (`pre.tool-out`), so
+`facts_words` (amber where `warn`), `follows`, the diffs (added and removed lines coloured, on every wrapped row), every file folded by file, each `<pre>` by `textContent` and wrapping (`pre.tool-out`), so
 nothing in a proposal is markup and no line runs past a phone's edge. The element stays while the proposal is the same.
 Every `<pre>` of code is drawn a line at a time with its number in the margin, so a wrap and a newline never look alike.
 Approve confirms once, with the server's words, and says the server's `note` when the tools did not load (`loaded`

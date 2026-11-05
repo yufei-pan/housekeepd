@@ -343,7 +343,7 @@ pre.evidence {
   overflow-wrap: anywhere;
 }
 .fix-row { margin: 10px 0 6px; }
-button.fix-run { border: 2px solid var(--amber); font-weight: 600; min-height: 40px; }
+button.fix-run, button.prompt-allow, button.review-approve { border: 2px solid var(--amber); font-weight: 600; min-height: 40px; }
 ul.timeline { list-style: none; padding: 0; margin: 0; display: grid; gap: 3px; }
 li.tl { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
 .tl-t { font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -355,7 +355,7 @@ details.tl-fold > summary::before { content: "\25B8  "; color: var(--muted); }
 details.tl-fold[open] > summary::before { content: "\25BE  "; }
 .tl-fold .md img { width: auto; max-height: 160px; }
 details.tl-fold > .md, details.tl-fold > .dim { margin: 4px 0 6px; }
-.tl-tools { display: grid; gap: 2px; margin: 4px 0 4px 14px; }
+.tl-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 4px 14px; }
 .ev-fold { margin-top: 12px; }
 .ev-fold > summary { color: var(--muted); font-size: 13px; }
 .actions.taps { margin-top: 16px; }
@@ -424,7 +424,6 @@ button.words-send { font-weight: 600; }
 .prompt-row .prompt { margin: 0; }
 .prompt p { margin: 4px 0; }
 .prompt-say { font-weight: 600; }
-.prompt-say .fhost { margin-right: 6px; }
 .prompt-sub, .prompt-desc, .q-header { font-size: 13px; }
 .prompt-differs, .prompt-mark { color: var(--amber); font-size: 13px; }
 .prompt-plan { min-width: 0; overflow-wrap: anywhere; }
@@ -432,7 +431,7 @@ button.words-send { font-weight: 600; }
 .q-text { font-weight: 500; }
 .q-opts { display: grid; gap: 6px; margin: 6px 0; }
 button.q-opt { display: block; width: 100%; text-align: left; padding: 6px 10px; overflow-wrap: anywhere; }
-button.q-opt[aria-pressed="true"] { border-color: var(--focus); background: var(--band); }
+button.q-opt[aria-pressed="true"] { border-color: var(--focus); background: var(--blue-bg); }
 .q-label { display: block; font-weight: 500; }
 .q-desc { display: block; font-size: 13px; color: var(--muted); }
 input.q-other, input.prompt-reason, input.review-reason {
@@ -446,12 +445,15 @@ input.q-other, input.prompt-reason, input.review-reason {
   padding: 8px 10px;
   margin: 6px 0;
 }
-button.prompt-allow, button.prompt-send, button.review-approve { font-weight: 600; }
+button.prompt-send { font-weight: 600; }
+.prompt-taps .actions, .review > .actions { gap: 20px; }    /* room between Allow and Deny: a thumb lands on one */
 /* The tool review. Its code is pre.tool-out too: every line wraps inside a phone's width. */
 .review { min-width: 0; overflow-wrap: anywhere; margin: 8px 0; }
 .review p { margin: 4px 0; }
 .review-word { font-weight: 600; }
-.review-note { color: var(--amber); }
+.review-note, .review-warn { color: var(--amber); }
+pre.review-pre .ln.add { color: var(--green); }
+pre.review-pre .ln.del { color: var(--red); }
 .review-facts, .review-follows { margin: 6px 0; padding-left: 18px; }
 .review-file > summary { overflow-wrap: anywhere; }
 /* A review's code, a line at a time with its number in the margin: a wrap and a newline never draw alike. */
@@ -459,14 +461,14 @@ pre.review-pre .ln { display: block; position: relative; padding-left: 3.4em; mi
 pre.review-pre .ln::before { content: attr(data-n); position: absolute; left: 0; width: 2.8em; text-align: right;
   color: var(--muted); user-select: none; }
 .review-state { font-size: 13px; }
-.tools-off { color: var(--amber); margin: 4px 0 8px; overflow-wrap: anywhere; }
+.tools-off { color: var(--muted); margin: 4px 0 8px; overflow-wrap: anywhere; }
 .tool-switches { margin: 6px 0; }
 .tool-off { color: var(--amber); margin: 4px 0; overflow-wrap: anywhere; }
 .agent-live, .agent-prompts { margin: 8px 0; overflow-wrap: anywhere; }
 .running { margin: 4px 0; color: var(--muted); overflow-wrap: anywhere; }
 .running code { font-family: var(--mono); color: var(--text); background: var(--code-bg); border-radius: 4px; padding: 0 3px;
   white-space: pre-wrap; overflow-wrap: anywhere; }
-.tl-claude { min-width: 0; overflow-wrap: anywhere; }
+.tl-claude, .prompt-plan { min-width: 0; overflow-wrap: anywhere; font-size: 1em; }
 .tl-claude > :first-child { margin-top: 0; }
 .tl-claude > :last-child { margin-bottom: 0; }
 .tl-you { font-weight: 600; }

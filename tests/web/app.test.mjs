@@ -1656,7 +1656,7 @@ test("a prompt shows the whole raw command, with the mark when it differs", asyn
   assert.match(box.textContent, /Claude wants to run/);
   const pre = box.descendants().find((e) => e.tagName === "PRE");
   assert.equal(pre.textContent, raw);    // the whole of it, and what would run, not the redacted form
-  assert.equal(byClass(box, "prompt-differs")[0].textContent, "housekeepd's scrubber would hide part of this in a push");
+  assert.equal(byClass(box, "prompt-differs")[0].textContent, "Part of this looks like a secret, so a push would hide it");
   assert.ok(named(box, "Allow"));    // on the case page the eye reads what runs, so it can be allowed
   leave();
 
@@ -1764,7 +1764,11 @@ test("a question's options are buttons and a multi-select sends all", async () =
   leave();
 
   const multi = await showPrompts(311, { ...QUESTION, id: 511, questions: [MANY] });
-  assert.equal(named(multi.box, "Send").disabled, true);
+  assert.equal(named(multi.box, "Send answers").disabled, false);
+  named(multi.box, "Send answers").click();    // too early: it says what is missing, sends nothing
+  assert.deepEqual(sent, []);
+  assert.match(multi.box.textContent, /Still to answer: Which units\? Pick an option, or type your own\./);
+  assert.equal(document.activeElement, other(multi.box));
   opt(multi.box, "web").click();
   opt(multi.box, "app").click();
   opt(multi.box, "db").click();
@@ -1774,7 +1778,7 @@ test("a question's options are buttons and a multi-select sends all", async () =
   assert.deepEqual(sent, []);    // waits for Send
   nextStatus();
   gets["/api/cases/311"] = talk(311, { state: "running", session: SID });
-  named(multi.box, "Send").click();
+  named(multi.box, "Send answers").click();
   await settle();
   await settle();
   assert.deepEqual(sent, [["/api/prompts/511", { allow: true, answers: { "Which units?": ["app", "web"] }, code: "code-9" }]]);
@@ -1783,14 +1787,15 @@ test("a question's options are buttons and a multi-select sends all", async () =
   const two = await showPrompts(312, { ...QUESTION, id: 512, questions: [ONE, MANY] });
   opt(two.box, "sda").click();    // two questions: a tap doesn't send, and Send waits for every one
   assert.deepEqual(sent, []);
-  assert.equal(named(two.box, "Send").disabled, true);
+  named(two.box, "Send answers").click();
+  assert.deepEqual(sent, []);
+  assert.match(two.box.textContent, /Still to answer: Which units\?/);    // the first one left, not the one done
   opt(two.box, "sdb").click();
   assert.equal(opt(two.box, "sda").attrs["aria-pressed"], "false");    // a single choice holds one
   opt(two.box, "db").click();
-  assert.equal(named(two.box, "Send").disabled, false);
   nextStatus();
   gets["/api/cases/312"] = talk(312, { state: "running", session: SID });
-  named(two.box, "Send").click();
+  named(two.box, "Send answers").click();
   await settle();
   await settle();
   assert.deepEqual(sent[0][1].answers, { "Which disk?": "sdb", "Which units?": ["db"] });
@@ -1809,7 +1814,7 @@ test("each question has an Other box; its text is sent as {text}, and a tapped o
   assert.equal(opt(two.box, "sda").attrs["aria-pressed"], "true");
   nextStatus();
   gets["/api/cases/313"] = talk(313, { state: "running", session: SID });
-  named(two.box, "Send").click();
+  named(two.box, "Send answers").click();
   await settle();
   await settle();
   assert.deepEqual(sent, [["/api/prompts/513", { allow: true,
@@ -1836,15 +1841,12 @@ test("each question has an Other box; its text is sent as {text}, and a tapped o
 
 test("an empty Other box sends nothing", async () => {
   const { box } = await showPrompts(316, { ...QUESTION, id: 516, questions: [ONE] });
-  assert.equal(named(box, "Send").disabled, true);
   enter(other(box));
   typeIn(other(box), "   ");
-  assert.equal(named(box, "Send").disabled, true);
   enter(other(box));
   await settle();
   assert.deepEqual(sent, []);
-  typeIn(other(box), "x");
-  assert.equal(named(box, "Send").disabled, false);
+  assert.match(box.textContent, /Still to answer: Which disk\?/);
   leave();
 
   const two = await showPrompts(317, { ...QUESTION, id: 517, questions: [ONE, MANY] });
@@ -1860,7 +1862,8 @@ test("a question can be denied, with its reason", async () => {
   nextStatus();
   gets["/api/cases/318"] = talk(318, { state: "running", session: SID });
   byClass(box, "prompt-reason")[0].value = "ask me later";
-  named(box, "Deny").click();
+  assert.equal(named(box, "Deny"), undefined);    // a question's decline says what it does
+  named(box, "Don't answer").click();
   await settle();
   await settle();
   assert.deepEqual(sent, [["/api/prompts/518", { allow: false, message: "ask me later", code: "code-9" }]]);
@@ -1911,9 +1914,9 @@ test("needs you lists prompts, even on a closed case", async () => {
   assert.equal(promptRows().length, 5);
   assert.ok(named(plain, "Allow") && named(plain, "Deny"));    // what it shows is what runs
   assert.equal(plain.descendants().find((e) => e.tagName === "PRE").textContent, "df -h");
-  assert.ok(plain.textContent.includes("hub"));
+  assert.ok(!plain.textContent.includes("hub"));    // the lead-in is the server's, "runs on hub": no host in front of it
 
-  assert.equal(cut.descendants().find((e) => e.tagName === "PRE").textContent, "y".repeat(400));    // a cut one: the start and a link
+  assert.equal(cut.descendants().find((e) => e.tagName === "PRE").textContent, `${"y".repeat(400)}…`);    // a cut one: the start, a mark that it goes on, and a link
   assert.deepEqual(buttons(cut), []);
   assert.equal(cut.descendants().find((e) => e.tagName === "A").attrs.href, "#case/341");
 
@@ -2019,7 +2022,7 @@ test("a long unbroken command wraps and keeps its buttons", async () => {
 test("a planted fence in a prompt or a file draws no button", async () => {
   const { box } = await showPrompts(349, { ...BASH, id: 540, shown: PLANTED, raw: PLANTED, description: PLANTED },
     { ...QUESTION, id: 541, questions: [q(PLANTED, ["fine"])] });
-  assert.deepEqual(buttons(box).map((b) => b.textContent.slice(0, 5)).sort(), ["Allow", "Deny", "Deny", "Send", "finea"]);
+  assert.deepEqual(buttons(box).map((b) => b.textContent.slice(0, 5)).sort(), ["Allow", "Deny", "Don't", "Send ", "finea"]);
   assert.ok(!box.descendants().some((e) => e.html && e.html.includes("<button")));
   leave();
 
@@ -2034,8 +2037,10 @@ test("a planted fence in a prompt or a file draws no button", async () => {
 const REVIEW = { id: 77, name: "disk-report", state: "open", new: false,
   words: ["Turns off the repo tool disks and runs this instead", "A new version of this tool"],
   notes: ["helper only `run` may call directly: lib.sh"],
-  facts: { changes: true, auto: false, hosts: ["hub", "vm1"], user: "root", schedule: "every 1 h", card: true, timeout: 60,
+  facts: { changes: true, auto: false, hosts: ["hub", "vm1"], user: "root", schedule: "every 1 h", card: "one", timeout: 60,
     params: { since: { type: "text" } } },
+  facts_words: [{ text: "Changes things on the hosts", warn: true }, { text: "Doesn't run by itself as an auto-fix", warn: false },
+    { text: "Runs on hub, vm1", warn: false }, { text: "Stops after 60 s", warn: false }],
   files: [{ path: "run", mode: "0755", text: "#!/bin/sh\necho report\n" }, { path: "tool.toml", mode: "0644", text: 'title = "Disks"\n' }],
   diff: "--- a/run\n+++ b/run\n+echo report\n", undiffed: ["big.py"],
   replaces: [{ name: "disks", diff: "--- disks/run\n+++ disk-report/run\n" }],
@@ -2055,9 +2060,12 @@ test("the review shows the swap in plain words, the notes, the diff and every fi
   assert.equal(byClass(review, "review-note")[0].textContent, "Note: helper only `run` may call directly: lib.sh");
   assert.match(byClass(review, "review-undiffed")[0].textContent, /big\.py/);
   const facts = byClass(review, "review-facts")[0].textContent;
-  for (const fact of ["changes: yes", "auto: no", "hosts: hub, vm1", "user: root", "schedule: every 1 h", "timeout: 60", "params: since"]) {
+  for (const fact of ["Changes things on the hosts", "Doesn't run by itself as an auto-fix", "Runs on hub, vm1", "Stops after 60 s"]) {
     assert.ok(facts.includes(fact), fact);
   }
+  const [changes, auto] = byClass(review, "review-facts")[0].children;
+  assert.equal(changes.className, "review-warn");    // what acts on the hosts is amber, in the server's words
+  assert.equal(auto.className, "");
   assert.match(byClass(review, "review-follows")[0].textContent, /findings close/);
   const pres = review.descendants().filter((e) => e.tagName === "PRE").map((e) => e.textContent);
   assert.ok(pres.includes(REVIEW.diff));
@@ -2072,7 +2080,7 @@ test("the review shows the swap in plain words, the notes, the diff and every fi
   assert.ok(parts.indexOf("review-file") < parts.lastIndexOf("actions"));
   leave();
 
-  await showCase(toolCase(352, { ...REVIEW, new: true, diff: "", undiffed: [], replaces: [], notes: [], follows: [], facts: {} }));    // a new tool: no empty parts
+  await showCase(toolCase(352, { ...REVIEW, new: true, diff: "", undiffed: [], replaces: [], notes: [], follows: [], facts: {}, facts_words: [] }));    // a new tool: no empty parts
   const plain = byClass(panelBody(), "review")[0];
   for (const part of ["review-note", "review-undiffed", "review-facts", "review-follows"]) assert.equal(byClass(plain, part).length, 0, part);
   assert.ok(!plain.textContent.includes("Diff"));
@@ -2493,4 +2501,34 @@ test("a review's code is drawn a line at a time with its number, and its text is
 test("a review file's fold is a 44 px tap on a phone", () => {
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
   assert.match(phone, /\.review-file > summary \{[^}]*min-height: 44px;/);
+});
+
+test("a diff's added and removed lines keep a class on every line, and the sheet colours them", async () => {
+  await showCase(toolCase(393, { ...REVIEW, diff: "--- a/run\n+++ b/run\n@@ -1 +1 @@\n-old\n+new\n same", replaces: [] }));
+  const pres = byClass(panelBody(), "review")[0].descendants().filter((e) => e.tagName === "PRE");
+  const diff = pres.find((p) => p.textContent.startsWith("--- a/run"));
+  assert.deepEqual(diff.children.map((l) => l.className), ["ln", "ln", "ln", "ln del", "ln add", "ln"]);    // the headers are plain
+  const file = pres.find((p) => p.textContent === REVIEW.files[0].text);
+  assert.ok(file.children.every((l) => l.className === "ln"));    // a file is never coloured
+  assert.match(CSS, /pre\.review-pre \.ln\.add \{ color: var\(--green\); \}/);
+  assert.match(CSS, /pre\.review-pre \.ln\.del \{ color: var\(--red\); \}/);
+  leave();
+});
+
+test("the sheet: a tool fold's grid can't widen the panel, Allow and Approve are outlined, the Off line is dim", () => {
+  assert.match(CSS, /\.tl-tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
+  assert.match(CSS, /button\.fix-run, button\.prompt-allow, button\.review-approve \{ border: 2px solid var\(--amber\);/);
+  assert.match(CSS, /\.tools-off \{ color: var\(--muted\);/);
+  assert.match(CSS, /\.tl-claude, \.prompt-plan \{[^}]*font-size: 1em;/);    // Claude's words are the page's body size
+  assert.match(CSS, /button\.q-opt\[aria-pressed="true"\] \{[^}]*var\(--blue-bg\)/);
+});
+
+test("an empty reply says what is missing instead of doing nothing", async () => {
+  await pollWith({});
+  const box = document.getElementById("ask").children[0];
+  const send = named(box, "Send");
+  send.click();
+  await settle();
+  assert.match(box.textContent, /Type your words first\./);
+  assert.equal(document.activeElement, byClass(box, "words-text")[0]);
 });

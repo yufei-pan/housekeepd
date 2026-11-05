@@ -1459,7 +1459,7 @@ def test_ask_prints_prompts_with_how_to_answer(cli_agent):
     proc = hk_popen(["ask", "go"], cli_agent)
     seen = read_until(proc, "prompt ")
     first = wait_until(lambda: cli_agent.store.open_prompts())[0]["id"]
-    assert seen[-1] == "prompt %d: Claude wants to run `uptime` (hk prompt %d allow, or deny [reason])\n" % (first, first)
+    assert seen[-1] == "prompt %d: Claude wants to run on hub `uptime` (hk prompt %d allow, or deny [reason])\n" % (first, first)
     assert proc.stdout.readline() == "  how long is it up\n"    # the model's words, under the command
     assert run_hk(["prompt", str(first), "allow"], cli_agent)[0] == 0
     seen = read_until(proc, "Claude asks")
@@ -1705,7 +1705,7 @@ def test_prompts_lists_what_waits(cli_agent):
     assert run_hk(["prompts", "--json"], cli_agent)[:2] == (0, "[]\n")
     cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
     code, out, _ = run_hk(["prompts"], cli_agent)
-    assert code == 0 and out.startswith("prompt %d: Claude wants to run `uptime` " % row["id"])
+    assert code == 0 and out.startswith("prompt %d: Claude wants to run on hub `uptime` " % row["id"])
     assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
     idle(cli_agent, cid)
 

@@ -247,6 +247,27 @@ def _exec_notes(files, executable):
     return out
 
 
+def fact_words(facts):
+    """The review's facts as sentences, [{"text", "warn"}], built once for the page and `hk`: a bare `auto: no` or
+    `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked."""
+    if not facts:
+        return []
+    card = {"": "Has no card", "one": "Has one card", "per-host": "Has a card for each host"}
+    hosts = facts["hosts"]
+    params = facts["params"]
+    return [
+        {"text": "Changes things on the hosts" if facts["changes"] else "Only reads", "warn": bool(facts["changes"])},
+        {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
+         else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])},
+        {"text": "Runs on %s" % ", ".join(hosts) if hosts else "Runs on no host", "warn": False},
+        {"text": "Runs as %s" % (facts["user"] or "the daemon's user"), "warn": facts["user"] == "root"},
+        {"text": "Runs %s" % ("only when someone runs it" if facts["schedule"] == "only when run"
+                              else facts["schedule"]), "warn": False},
+        {"text": card.get(facts["card"], "Card: %s" % facts["card"]), "warn": False},
+        {"text": "Stops after %g s" % facts["timeout"], "warn": False},
+        {"text": "Takes %s" % ", ".join(params) if params else "Takes no parameters", "warn": False}]
+
+
 def _schedule(every):
     if every is None:
         return "only when run"
@@ -380,11 +401,12 @@ class Proposals:
         texts = {path: text for path, (_, text) in here.items()}
         old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
         diff, undiffed = ("", []) if new else _diff(old, texts)
+        facts = self._facts(name, folder) if here else {}
         against = {x: self._replaced_diff(x, texts) for x in replaces}
         undiffed += [p for _, whole in against.values() for p in whole if p not in undiffed]
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
                 "notes": json.loads(row["notes"] or "[]"),
-                "facts": self._facts(name, folder) if here else {},
+                "facts": facts, "facts_words": fact_words(facts),
                 "files": [{"path": path, "mode": "%04o" % mode, "text": text} for path, (mode, text) in here.items()],
                 "diff": diff, "undiffed": undiffed,
                 "replaces": [{"name": x, "diff": d} for x, (d, _) in against.items()],

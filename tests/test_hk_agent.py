@@ -1042,7 +1042,7 @@ def test_view_of_a_prompt_and_the_raw_goes_only_where_asked(runner, fake, clock)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
     want = {"id": p["id"], "case": cid, "host": row(runner, cid)["host"], "kind": "tool", "tool": "Bash",
-            "say": "Claude wants to run", "shown": "deploy --token=[redacted] now", "differs": True,
+            "say": "Claude wants to run on hub", "shown": "deploy --token=[redacted] now", "differs": True,
             "description": "ship", "subagent": "", "questions": [], "cut": False, "opened": p["opened"], "mark": ""}
     assert runner.view(row(runner, cid))["prompts"] == [want]
     assert runner.status_part()["prompts"] == [want]
@@ -1118,14 +1118,47 @@ def test_the_status_cuts_a_long_prompt_and_says_so_and_the_detail_carries_the_wh
     assert runner.status_part()["prompts"][0]["cut"] is True
 
 
-def test_another_tools_input_shows_as_json_and_says_its_name(runner, fake, clock):
-    tool_input = {"file_path": "/srv/data/x", "content": "password = hunter2hunter2"}
+def test_another_tools_input_shows_as_lines_and_says_its_name(runner, fake, clock):
+    tool_input = {"file_path": "/srv/data/x", "content": "run --token=%s\nsecond\n\nlast" % TOKEN}
     play(fake, [{"ask": {"tool": "Write", "input": tool_input}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert json.loads(runner.raw_of(p["id"])) == tool_input
+    assert runner.raw_of(p["id"]) == "file_path: /srv/data/x\ncontent:\n    run --token=%s\n    second\n    \n    last" % TOKEN
     assert "hunter2hunter2" not in p["shown"] and "/srv/data/x" in p["shown"] and p["differs"] == 1
     assert runner.view(row(runner, cid))["prompts"][0]["say"] == "Claude wants to use Write"
+
+
+def test_an_edit_reads_as_old_and_new_text_with_real_line_breaks(runner, fake, clock):
+    tool_input = {"file_path": "/etc/app/app.conf", "old_string": "workers = 4\nlog_level = info",
+                  "new_string": "workers = 8\n\tlog_level = debug", "replace_all": False}
+    play(fake, [{"ask": {"tool": "Edit", "input": tool_input}, "output": "edited"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
+    assert got["raw"] == ("file_path: /etc/app/app.conf\nold_string:\n    workers = 4\n    log_level = info\n"
+                          "new_string:\n    workers = 8\n    \\tlog_level = debug\nreplace_all: false")    # a tab is an escape
+    assert got["mark"] == agent_module.ESCAPED_MARK
+    assert agent_module._raw_of("tool", "Edit", {}) == "{}"
+    runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    settle(runner, clock, cid)
+    assert "Edit: /etc/app/app.conf" in "\n".join(texts(runner, cid, "asked"))
+    assert responses(fake)[0]["response"]["updatedInput"] == tool_input    # Allow answers with the input as sent
+
+
+def test_a_restart_names_what_another_tool_worked_on(runner, fake, clock):
+    play(fake, [{"ask": {"tool": "Write", "input": {"file_path": "/srv/data/x", "content": "a\nb"}}}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert runner._row_subject(runner.store.prompt(p["id"])) == "Claude asked to use `Write: /srv/data/x`"
+
+
+def test_a_command_says_it_runs_on_the_host_the_daemon_is_on_whatever_the_case_is_about(runner, fake, clock):
+    play(fake, [{"ask": BASH}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    runner.store.update_case(cid, host="vm1")
+    got = runner.status_part()["prompts"][0]
+    assert got["host"] == "vm1" and got["say"] == "Claude wants to run on hub"
 
 
 def test_allow_sends_the_raw_input(runner, fake, clock):
@@ -3550,7 +3583,7 @@ def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, cloc
 def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, fake, clock):
     cid, prompt = prompting(runner, fake, clock)
     push = last_push(runner)
-    assert (push["kind"], push["title"], push["priority"]) == ("prompt", "hub: Claude wants to run a command", 4)
+    assert (push["kind"], push["title"], push["priority"]) == ("prompt", "hub: Claude wants to run on hub", 4)
     assert push["body"] == "touch /srv/data/x\n\nmake it"
     assert push["actions"] == [
         {"label": "Allow", "url": PAGE + "api/prompt/%s/allow" % prompt["code"], "method": "POST"},
@@ -3706,7 +3739,7 @@ def test_prompt_push_is_not_held_by_the_daily_cap_and_a_summary_names_it(runner,
     clock.t += runner.PROMPT_PUSH_S
     runner.tick(clock.t)
     notifier.pump(clock.t)
-    assert [s["title"] for s in sent] == ["hub: Claude wants to run a command"]
+    assert [s["title"] for s in sent] == ["hub: Claude wants to run on hub"]
     assert [a["label"] for a in sent[0]["actions"]] == ["Allow", "Deny"]
     runner.answer(prompt_id=prompt["id"], allow=True, who="page", now=clock.t)
     settle(runner, clock, cid)
@@ -3728,7 +3761,7 @@ def test_prompt_push_is_not_held_by_the_daily_cap_and_a_summary_names_it(runner,
     notifier.pump(clock.t)
     summary = sent[-1]
     assert summary["title"] == "housekeepd: 2 more alerts" and summary["actions"] is None
-    assert summary["body"].splitlines()[0] == "hub: Claude wants to run a command"
+    assert summary["body"].splitlines()[0] == "hub: Claude wants to run on hub"
 
 
 def test_view_buttons_are_links_to_the_case(runner, fake, clock):

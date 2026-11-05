@@ -1052,7 +1052,7 @@ def _proposal_lines(p):
     out = ["\nProposal %s (%s):\n" % (p.get("id"), term.safe(str(p.get("state"))))]
     out += [_indented(str(x)) for x in p.get("words") or []]
     out += [_indented("Note: " + str(x)) for x in p.get("notes") or []]
-    out += [_indented("%s: %s" % (k, json.dumps(v))) for k, v in (p.get("facts") or {}).items()]
+    out += [_indented(str(f.get("text"))) for f in p.get("facts_words") or [] if isinstance(f, dict)]
     if p.get("follows"):
         out.append("\nWhat follows:\n")
         out += [_indented("- " + str(x)) for x in p["follows"]]
