@@ -69,6 +69,16 @@ def test_make_install_stages_the_layout(tmp_path):
     assert not log.exists()    # DESTDIR set: no reload, no restart
 
 
+def test_the_system_prompt_file_ships(tmp_path):
+    dest = tmp_path / "root"
+    env, _ = _env(tmp_path)
+    r = _make(dest, env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    core = dest / "usr/local/lib/housekeepd/hkcore"
+    assert (core / "agentrules.py").is_file()
+    assert (core / "agent-system.md").read_bytes() == (HK / "hkcore" / "agent-system.md").read_bytes()
+
+
 def test_make_install_keeps_existing_config_and_drops_removed_files(tmp_path):
     dest = tmp_path / "root"
     env, log = _env(tmp_path)

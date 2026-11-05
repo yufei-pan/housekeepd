@@ -17,6 +17,8 @@ This is the inside view, for someone changing the code. The README covers instal
     hkcore/store.py    the SQLite history
     hkcore/web.py      the HTTP API on a unix socket, and the page's files
     hkcore/cli.py      hk and hwstat; hkcore/term.py draws for the terminal
+    hkcore/agentrules.py  what Claude Code may do and is told: its settings, its system prompt
+                       (hkcore/agent-system.md) and the daemon's messages to it
     web/               the page (plain JavaScript, no build step)
     tools/             the public tools; tools/_lib/hktool.py is their helper
     watchdog/          hk-watchdog, which runs on another host
@@ -147,6 +149,17 @@ redacts each before it is stored and cuts `detail` to 16 KB, head and tail. `bri
 Claude's last text, not the model's why. A waiting prompt counts under Needs you once: not again when its case's warn
 or fail finding is already counted, and whatever the case's triage state. A note keeps `needs_claude` until it closes,
 and reads `Claude looked` instead of `for Claude Code` once it has a session.
+
+**What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh: `ask` from `hk`'s own
+command table, every word and synonym whose command isn't a read (a new verb asks without being listed), plus the
+`hk tool` verbs that take a tap; `allow` for the read verbs and system paths, without the home folder; `deny` for
+housekeepd's config and token and each host's `off_limits`, in both the Bash and the Read form. The site's `settings`
+file is joined to these: its rule lists are added, and its other keys are kept. A settings file that can't be read,
+or whose shape could lose the core's rules, raises `RulesError` rather than running without them. The
+system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
+message has a header of ours and quotes everything else (title, evidence, verdict, timeline) under one fresh marker,
+each of evidence and timeline cut to 16 KB. It says itself that the quotes are data, because a session resumed in a
+terminal has no system prompt from us.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
 keeps the deadline and puts a running triage back in the queue.

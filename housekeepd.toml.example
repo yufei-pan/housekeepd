@@ -67,7 +67,8 @@ look_at = "07:30"
 #     default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default
 # max_running = 3        # how many run at once, at least 1
 # notes = ""             # a file appended to its system prompt
-# settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort
+# settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
+#     permissions.allow, ask and deny are added to the core's rules; any other key is taken from this file
 
 # Where things live; the defaults match `make install` and the unit, so there is rarely a reason to set these.
 [paths]
