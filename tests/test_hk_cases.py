@@ -1246,6 +1246,19 @@ def test_open_ask_stores_a_lone_surrogate(store, book):
     assert "\ud83d" not in "".join(ln["text"] for ln in store.lines(cid))
 
 
+def test_open_note_stores_a_lone_surrogate(store, book):
+    cid = book.open_note("disk \ud83d is odd", now=NOW, host=HOSTS[0].name, sender="hk \ud83d")    # `hk tell` argv
+    case = store.case(cid)
+    assert "\ufffd" in case["title"] and "\ufffd" in case["evidence"] and "\ud83d" not in case["sender"]
+    assert "\ud83d" not in "".join(ln["text"] for ln in store.lines(cid))
+
+
+def test_open_tool_case_stores_a_lone_surrogate(store, book):
+    cid = book.open_tool_case("Claude wrote a tool: \ud83d", "tool:1", NOW)
+    assert "\ufffd" in store.case(cid)["title"]
+    assert "\ud83d" not in "".join(ln["text"] for ln in store.lines(cid))
+
+
 def test_ask_needs_text(book):
     with pytest.raises(ValueError):
         book.open_ask("  \n ", NOW)

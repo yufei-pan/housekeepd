@@ -275,7 +275,7 @@ class CaseBook:
         host when not given. Security implies urgent. An urgent note is queued now (priority 1) and pushes by
         decide() at the latest WAIT_S from now; `after` is ignored for it. A deferred one waits for the daily look
         on or after `after` (a local date; today when None)."""
-        body = str(text).strip()
+        body = clean_text(str(text)).strip()    # a lone surrogate can't be stored
         if not body:
             raise ValueError("a note needs text")
         size = len(body.encode())
@@ -292,7 +292,7 @@ class CaseBook:
             name = h.name
         urgent = bool(urgent or security)
         title = one_line(body.splitlines()[0])[:NOTE_TITLE]
-        sender = one_line(str(sender or ""))[:60]
+        sender = one_line(clean_text(str(sender or "")))[:60]
         if urgent:
             fields = {"priority": P_URGENT, "deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"}
             when = "security, urgent" if security else "urgent"
@@ -329,6 +329,7 @@ class CaseBook:
 
     def open_tool_case(self, title, ident, now):
         """The case of a tool Claude wrote; returns its id. No triage, and due at once: the next tick pushes it."""
+        title = clean_text(title)    # a lone surrogate can't be stored
         with self._lock:
             cid = self.store.add_case(host=self._home_host(), source="agent", kind="tool", title=title, ident=ident,
                                       opened=now, deadline=now, triage="off")

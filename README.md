@@ -256,8 +256,8 @@ the token is one of `[tokens]` in `housekeepd.toml` and its key names the client
     {"title": "smbd crashed", "host": "nas", "body": "…", "excerpt": "…the log lines…", "always_notify": false}
 
 Only `title` is required. `host` defaults to the client's name, and `always_notify` to true. A `host` you send
-should be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64 characters); anything else is
-stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
+should be a configured host, your own client name (kept as it is), or a plain name (letters, digits, `.`, `_`, `-`,
+up to 64 characters); anything else is stored under the host `unknown`, with the text you sent in the case's evidence, and the event is still accepted.
 firewatcher (a journal watcher) speaks this.
 
 ## Writing a tool
