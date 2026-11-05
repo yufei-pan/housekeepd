@@ -1,10 +1,13 @@
 """The web page (housekeepd/web): its renderer tests under node, its CSP-clean markup, and the page served
 through make_servers with a FakeEngine on a temp socket. No real daemon, no real hosts."""
+import http.client
 import json
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import threading
 
@@ -289,3 +292,72 @@ def test_the_page_has_the_cases_section_and_no_text_under_13px():
         for size in re.findall(r"font(?:-size)?:\s*([^;]+)", body):
             px = re.search(r"(?<![\w.(])(\d+(?:\.\d+)?)px", size)
             assert not px or float(px.group(1)) >= 13, (selector.strip(), size)
+
+
+# -- the fixture the browser check runs against (tests/page_fixture.py) ----------------------------------------
+
+def _fixture_call(port, method, path, body=None, headers=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path, None if body is None else json.dumps(body),
+                     {**({"Content-Type": "application/json"} if body is not None else {}), **(headers or {})})
+        answer = conn.getresponse()
+        return answer.status, answer.read()
+    finally:
+        conn.close()
+
+
+def test_page_fixture_starts_and_serves_its_cases():
+    page = "http://browser.example:8000/"
+    proc = subprocess.Popen([sys.executable, str(HK / "tests" / "page_fixture.py"), "--port", "0", "--page-url", page],
+                            stdout=subprocess.PIPE, text=True)
+    try:
+        url = proc.stdout.readline().strip()    # printed once everything is seeded
+        port = int(re.fullmatch(r"http://127\.0\.0\.1:(\d+)/", url).group(1))
+        assert _fixture_call(port, "GET", "/")[0] == 200
+        code, body = _fixture_call(port, "GET", "/api/status")
+        status = json.loads(body)
+        assert code == 200
+
+        prompts = status["agent"]["prompts"]
+        assert sorted(p["kind"] for p in prompts) == ["plan", "question", "tool", "tool", "tool"]
+        assert all("raw" not in p for p in prompts)
+        assert [p["differs"] for p in prompts if p["kind"] == "tool"].count(True) == 1
+        long = [p for p in prompts if p["cut"] and p["kind"] == "tool"]
+        assert len(long) == 1 and len(long[0]["shown"]) < 2000
+        code, body = _fixture_call(port, "GET", "/api/cases/%d" % long[0]["case"])
+        whole = json.loads(body)["agent"]["prompts"][0]
+        assert code == 200 and len(whole["raw"]) == 2000 and " " not in whole["raw"]
+
+        kinds = {c["kind"] for c in status["open_cases"]}
+        assert {"ask", "tool"} <= kinds and any(c["kind"] not in ("ask", "tool") for c in status["open_cases"])
+        details = {c["id"]: json.loads(_fixture_call(port, "GET", "/api/cases/%d" % c["id"])[1])
+                   for c in status["open_cases"]}
+        planted = [d for d in details.values() if d["kind"] == "ask" and len(d["lines"]) > 5]
+        assert len(planted) == 1
+        for kind in ("you", "claude", "claude-tool", "asked", "agent"):
+            line = next(ln for ln in planted[0]["lines"] if ln["kind"] == kind)
+            assert "```action" in line["text"] and "{{ok:" in line["text"], kind
+        finding = next(d for d in details.values() if d.get("source") == "finding")
+        assert any(ln["kind"] == "tool" and "```action" in ln["detail"] for ln in finding["lines"])
+        running = [d for d in details.values() if d["agent"] and d["agent"]["live"]]
+        assert len(running) == 1 and "```action" in running[0]["agent"]["live"]["text"]
+        assert running[0]["agent"]["live"]["tool"]
+        review = next(d for d in details.values() if d["kind"] == "tool")["proposal"]
+        assert [x["name"] for x in review["replaces"]]
+        assert status["tools_off"]
+
+        ask = {"text": "hello", "code": status["run_code"]}
+        assert _fixture_call(port, "POST", "/api/ask", ask, {"Origin": page.rstrip("/")})[0] == 202
+        assert _fixture_call(port, "POST", "/api/ask", ask, {"Origin": "http://elsewhere.example"})[0] == 403
+
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=20) == 0
+    finally:
+        proc.terminate()    # a failed test still lets it stop its fakes
+        try:
+            proc.wait(timeout=20)
+        finally:
+            proc.kill()
+            proc.wait()
+            proc.stdout.close()
