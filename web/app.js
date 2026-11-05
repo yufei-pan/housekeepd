@@ -1139,15 +1139,15 @@ function questionsForm(p, send, changed, warn) {
   return { els, ready, submit, buttons: rows.flatMap((row) => row.buttons.map(([, b]) => b)) };
 }
 
-const LONG_PROMPT = 1000;    // a command longer than this doesn't fit a phone's screen with its Allow: it opens at its head
-const INERT_MS = 600;    // a prompt that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
+// a prompt that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
+const INERT_MS = 600;
 
 // One open prompt. `where` is "case", where `p` is the whole one (`raw` is what would run), or "need", where `p` is the
 // status's cut copy with no `raw`: there what the eye reads is what runs only when it is neither cut nor differs, so
 // only then does it get Allow; otherwise, and for a question or a plan, it is a link to the case page. What is drawn is
-// the server's text and its `mark`, as sent: a character the eye can't read as it runs is already an escape in it. The tap
-// on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the text-only
-// renderer. `box.arm()` makes its taps inert for INERT_MS.
+// the server's text and its `mark`, as sent: a character the eye can't read as it runs is already an escape in it.
+// The tap on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the
+// text-only renderer. `box.arm()` makes its taps inert for INERT_MS.
 function promptEl(p, where) {
   const onCase = where === "case";
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
@@ -1160,12 +1160,16 @@ function promptEl(p, where) {
       box.append(plan);
     }
   } else if (p.kind !== "question") {
-    box.append(el("pre", { class: "tool-out" }, `${p.raw ?? p.shown ?? ""}${p.cut ? "…" : ""}`));
+    const code = `${p.raw ?? p.shown ?? ""}${p.cut ? "…" : ""}`;
+    // several lines get their numbers, as in the review: a wrap and a newline must not draw alike
+    box.append(code.includes("\n") ? codeEl(code) : el("pre", { class: "tool-out" }, code));
   } else if (!onCase) {
     for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
   }
   if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
-  if (p.differs) box.append(el("p", { class: "prompt-differs" }, "Part of this looks like a secret, so a push would hide it"));
+  if (p.differs) {
+    box.append(el("p", { class: "prompt-differs" }, "Part of this looks like a secret, so a push would hide it"));
+  }
   if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
   if (!onCase) {    // every row leads to its case, a plain one too, so there is always a way to why
     const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
@@ -1340,9 +1344,14 @@ function pollCase(cid, signal) {
       const known = new Set(view.whole.keys());
       await pollPrompts(view, c.agent.prompts, signal);
       if (!alive()) return;
-      const long = [...view.whole].find(([id, w]) => !known.has(id) && String(w.p.raw ?? w.p.shown ?? "").length > LONG_PROMPT);
-      if (follow && long) long[1].el.scrollIntoView?.({ block: "start" });    // a long command is read from its head, not from Allow
-      else if (follow) panel.scrollTop = panel.scrollHeight;
+      if (follow) {
+        panel.scrollTop = panel.scrollHeight;
+        // a new prompt whose head is then above the panel's top is read from its head, not from Allow; measured,
+        // since a command's length in characters says nothing of its height (blank lines, a heredoc)
+        const top = panel.getBoundingClientRect().top;
+        const cut = [...view.whole].find(([id, w]) => !known.has(id) && w.el.getBoundingClientRect().top < top);
+        if (cut) cut[1].el.scrollIntoView?.({ block: "start" });
+      }
       if (pollKey(c.agent) !== view.key && await drawCase(cid, signal)) return;
     } else {
       drawLive(view, view.agent, serverNow(), lost);
@@ -1554,8 +1563,15 @@ function caseEls(c, now, message, view) {
   return out;
 }
 
-// A diff's added and removed lines (not its ---/+++ headers) keep their colour on every row they wrap to.
-const diffKind = (line) => (/^\+(?!\+\+)/.test(line) ? " add" : /^-(?!--)/.test(line) ? " del" : "");
+// A diff's added and removed lines keep their colour on every row they wrap to; a file's `---`/`+++` header pair, which
+// is followed by a hunk's `@@` (a content line never starts so), has none. A line that only starts `+++` or `---` is
+// code: `++os.system(...)` added is `+++os.system(...)`.
+const diffKinds = (lines) => lines.map((line, i) => {
+  const next = lines[i + 1] ?? "";
+  const header = (line.startsWith("---") && next.startsWith("+++") && (lines[i + 2] ?? "").startsWith("@@"))
+    || (line.startsWith("+++") && (lines[i - 1] ?? "").startsWith("---") && next.startsWith("@@"));
+  return header ? "" : line.startsWith("+") ? " add" : line.startsWith("-") ? " del" : "";
+});
 
 // A pre that wraps, so code never runs past a phone's edge (pre.tool-out), a line at a time with its number in the
 // margin (style.css), so a wrap and a newline never draw alike. Set by text: nothing here is markup, and the pre's text
@@ -1563,8 +1579,10 @@ const diffKind = (line) => (/^\+(?!\+\+)/.test(line) ? " add" : /^-(?!--)/.test(
 function codeEl(text, diff = false) {
   const lines = String(text).split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();    // the text ended with its newline
+  const kinds = diff ? diffKinds(lines) : [];
   return el("pre", { class: "tool-out review-pre" }, lines.map((line, i) =>
-    el("span", { class: `ln${diff ? diffKind(line) : ""}`, "data-n": String(i + 1) }, i < lines.length - 1 || String(text).endsWith("\n") ? `${line}\n` : line)));
+    el("span", { class: `ln${kinds[i] ?? ""}`, "data-n": String(i + 1) },
+      i < lines.length - 1 || String(text).endsWith("\n") ? `${line}\n` : line)));
 }
 
 // A `tool` case's review, from the server's `proposal`: its words on top, the notes, the facts, what follows, the diffs,
@@ -1591,14 +1609,17 @@ function reviewEls(c, view) {
   const box = el("section", { class: "review" },
     words.map((w) => el("p", { class: "review-word" }, w)),
     p.notes.map((n) => el("p", { class: "review-note" }, `Note: ${n}`)),
-    p.undiffed.length ? el("p", { class: "review-undiffed" }, `Too large to diff, shown whole below: ${p.undiffed.join(", ")}`) : null,
-    facts.length ? el("ul", { class: "review-facts" }, facts.map((f) => el("li", { class: f.warn ? "review-warn" : "" }, String(f.text)))) : null,
+    p.undiffed.length
+      ? el("p", { class: "review-undiffed" }, `Too large to diff, shown whole below: ${p.undiffed.join(", ")}`) : null,
+    facts.length ? el("ul", { class: "review-facts" },
+      facts.map((f) => el("li", { class: f.warn ? "review-warn" : "" }, String(f.text)))) : null,
     p.follows.length ? el("ul", { class: "review-follows" }, p.follows.map((f) => el("li", {}, String(f)))) : null,
     p.diff ? [el("h3", { class: "case-h" }, "Diff from the last approved version"), codeEl(p.diff, true)] : null,
-    p.replaces.filter((x) => x.diff).flatMap((x) => [el("h3", { class: "case-h" }, `Diff against ${x.name}`), codeEl(x.diff, true)]),
+    p.replaces.filter((x) => x.diff).flatMap((x) => [el("h3", { class: "case-h" }, `Diff against ${x.name}`),
+      codeEl(x.diff, true)]),
     p.files.length ? el("h3", { class: "case-h" }, "Files") : null,
     p.files.map((f) => el("details", { class: "review-file tl-fold", "data-fold": `file:${f.path}` },
-      el("summary", {}, `${f.path} (${f.mode})`), codeEl(f.text))));
+      el("summary", {}, `${f.path} (${f.mode}, ${f.lines} line${f.lines === 1 ? "" : "s"})`), codeEl(f.text))));
   if (p.state === "open") {
     const reason = el("input", { type: "text", class: "review-reason", placeholder: "Reason, if you reject (optional)",
       "aria-label": "Reason, if you reject (optional)", autocomplete: "off" });
@@ -1607,7 +1628,8 @@ function reviewEls(c, view) {
       return why ? { reason: why } : {};
     };
     box.append(reason, el("div", { class: "actions" },
-      tapButton("Approve", "tap review-approve", say, post("approve", () => ({}), (b) => (b.loaded === false ? `Approved, but ${b.note}` : "Approved.")),
+      tapButton("Approve", "tap review-approve", say,
+        post("approve", () => ({}), (b) => (b.loaded === false ? `Approved, but ${b.note}` : "Approved.")),
         [`Approve the tool ${p.name}?`, ...words].join("\n")),
       tapButton("Reject", "tap", say, post("reject", reasonBody, () => "Rejected."))), say);
   } else {
@@ -1757,17 +1779,22 @@ function toolSwitches(t) {
   const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/tools/${encodeURIComponent(t.name)}/${verb}`);
     if (r.ok) {
-      if (r.body.loaded === false) say.textContent = `Done, but ${r.body.note}`;    // the tools didn't load: the server says why
+      if (r.body.loaded === false) say.textContent = `Done, but ${r.body.note}`;    // not loaded: the server says why
       loadTools();
       poll();
     }
     return r;
   }, ask);
+  const back = () => (t.replaces.length ? `, and ${t.replaces.join(", ")} turns on again` : "");
   return el("div", { class: "tool-switches" },
     t.off ? el("p", { class: "tool-off" }, `Off: ${t.off}`) : null,
     el("div", { class: "actions" },
-      t.off ? tap("Turn on", "enable") : tap("Turn off", "disable", `Turn off ${t.name}? It stops running, and its card and findings go, until it is turned on.`),
-      t.layer === "agent" ? tap("Remove", "remove", `Remove the tool ${t.name}? Its folder goes${t.replaces.length ? `, and ${t.replaces.join(", ")} turns on again` : ""}.`) : null),
+      t.off ? tap("Turn on", "enable")
+        : tap("Turn off", "disable",
+          `Turn off ${t.name}? It stops running, and its card and findings go, until it is turned on.`),
+      t.layer === "agent"
+        ? tap("Remove", "remove", `Remove the tool ${t.name}? Its folder goes${back()}.`)
+        : null),
     say);
 }
 

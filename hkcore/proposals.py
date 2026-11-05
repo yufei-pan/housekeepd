@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unicodedata
 
-from hkcore import agentrules, toolspec
+from hkcore import agentrules, toolspec, triage
 from hkcore.blocks import one_line
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
 
@@ -32,6 +32,11 @@ DIFF_LINES_MAX = 1500    # more lines than this differing: not diffed (difflib i
 APPROVING = ".approving-"    # in the proposals folder while an Approve is between its first write and its last
 _HUNK = re.compile(r"@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@")
 _IDENT = re.compile(r"tool:(\d+)")
+# Standard-library modules a 3.9 host has and this daemon's Python (3.13, whose `sys.stdlib_module_names` is the rest)
+# does not: removed in 3.10 to 3.13. A tool runs on the watched hosts, so a file named like one still replaces it there.
+_STDLIB_GONE = frozenset("""aifc asynchat asyncore audioop binhex cgi cgitb chunk crypt distutils formatter imghdr imp
+    lib2to3 mailcap msilib nis nntplib ossaudiodev parser pipes smtpd sndhdr spwd sunau symbol telnetlib uu
+    xdrlib""".split())
 _CODING = re.compile(r"[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)", re.ASCII)    # PEP 263's own pattern
 
 
@@ -71,7 +76,10 @@ def _check_text(path, text):
             raise ValueError("%s line %d: U+%04X (%s) isn't printable ASCII, so the review can't show it as it runs: "
                              "write it as an escape" % (path, text.count("\n", 0, i) + 1, ord(ch), name))
     blanks = 0
-    for n, line in enumerate(text.split("\n"), 1):
+    lines = text.split("\n")
+    if lines[-1] == "":    # the piece after the last newline is not a line
+        lines.pop()
+    for n, line in enumerate(lines, 1):
         if line.endswith(" "):
             raise ValueError("%s line %d: it ends in a space, which the review can't show: remove it" % (path, n))
         if len(line) > LINE_MAX:
@@ -93,6 +101,11 @@ def _codec(name):
         return codecs.lookup(name).name
     except LookupError:
         return name
+
+
+def _line_count(text):
+    """How many lines a file has: the fold's summary says it, so padding is seen before the fold is opened."""
+    return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
 def _check_files(files):
@@ -224,7 +237,7 @@ def _runs_by_name(files):
         if top.endswith(".py") and stem in ("sitecustomize", "usercustomize"):
             out.append("%s runs when any Python in this tool starts, though `run` never names it" % top)
         elif (top.endswith(".py") or any(path.startswith(top + "/") for path in files)) \
-                and stem in sys.stdlib_module_names:
+                and (stem in sys.stdlib_module_names or stem in _STDLIB_GONE):
             out.append("%s is named like the standard library's %s module: any Python in this tool that imports "
                        "%s gets this file instead" % (top, stem, stem))
     return out
@@ -247,25 +260,43 @@ def _exec_notes(files, executable):
     return out
 
 
+def _where(facts):
+    """Where the tool's runs happen, from what the server knows: its hosts (`any` is not a list of letters), or, for a
+    `run_on = "local"` tool, this host, once for each of them."""
+    hosts = facts["hosts"]
+    names = "any host" if hosts == "any" else ", ".join(hosts) if hosts else "no host"
+    if facts["run_on"] == "local" and hosts:
+        return "%s, once for each of: %s" % (facts["here"] or "this host", names)
+    return names
+
+
 def fact_words(facts):
     """The review's facts as sentences, [{"text", "warn"}], built once for the page and `hk`: a bare `auto: no` or
-    `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked."""
+    `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked: a
+    tool that is scheduled runs by itself as soon as it is approved, and one on triage's belt is run by Claude with no
+    tap, so neither says "only reads" in the server's voice, since `changes = false` is the tool's own word that
+    nothing checks."""
     if not facts:
         return []
     card = {"": "Has no card", "one": "Has one card", "per-host": "Has a card for each host"}
-    hosts = facts["hosts"]
     params = facts["params"]
-    return [
-        {"text": "Changes things on the hosts" if facts["changes"] else "Only reads", "warn": bool(facts["changes"])},
-        {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
-         else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])},
-        {"text": "Runs on %s" % ", ".join(hosts) if hosts else "Runs on no host", "warn": False},
-        {"text": "Runs as %s" % (facts["user"] or "the daemon's user"), "warn": facts["user"] == "root"},
-        {"text": "Runs %s" % ("only when someone runs it" if facts["schedule"] == "only when run"
-                              else facts["schedule"]), "warn": False},
-        {"text": card.get(facts["card"], "Card: %s" % facts["card"]), "warn": False},
-        {"text": "Stops after %g s" % facts["timeout"], "warn": False},
-        {"text": "Takes %s" % ", ".join(params) if params else "Takes no parameters", "warn": False}]
+    user = facts["user"] or "the daemon's user"
+    where = _where(facts)
+    out = [{"text": "Changes things on the hosts" if facts["changes"]
+            else "Says it only reads; housekeepd can't check that", "warn": True},
+           {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
+            else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])}]
+    if facts["scheduled"]:
+        out.append({"text": "Runs by itself %s as %s on %s" % (facts["schedule"], user, where), "warn": True})
+    else:
+        out += [{"text": "Runs on %s" % where, "warn": False},
+                {"text": "Runs as %s" % user, "warn": facts["user"] == "root"},
+                {"text": "Runs only when someone runs it", "warn": False}]
+    if facts["belt"]:
+        out.append({"text": "On triage's belt: Claude can run it with no tap", "warn": True})
+    return out + [{"text": card.get(facts["card"], "Card: %s" % facts["card"]), "warn": False},
+                  {"text": "Stops after %g s" % facts["timeout"], "warn": False},
+                  {"text": "Takes %s" % ", ".join(params) if params else "Takes no parameters", "warn": False}]
 
 
 def _schedule(every):
@@ -407,7 +438,8 @@ class Proposals:
         return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
                 "notes": json.loads(row["notes"] or "[]"),
                 "facts": facts, "facts_words": fact_words(facts),
-                "files": [{"path": path, "mode": "%04o" % mode, "text": text} for path, (mode, text) in here.items()],
+                "files": [{"path": path, "mode": "%04o" % mode, "lines": _line_count(text), "text": text}
+                          for path, (mode, text) in here.items()],
                 "diff": diff, "undiffed": undiffed,
                 "replaces": [{"name": x, "diff": d} for x, (d, _) in against.items()],
                 "follows": self._follows(name, replaces), "reason": row["reason"] or ""}
@@ -415,8 +447,9 @@ class Proposals:
     def _facts(self, name, folder):
         tool = self._load(name, folder)
         return {"changes": tool.changes, "auto": tool.auto, "hosts": tool.hosts, "user": tool.user,
-                "schedule": _schedule(tool.every), "card": tool.card, "timeout": tool.timeout,
-                "params": toolspec.inventory({name: tool})[0]["params"]}
+                "run_on": tool.run_on, "here": self.engine.here, "schedule": _schedule(tool.every),
+                "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({name: tool})),
+                "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({name: tool})[0]["params"]}
 
     def _replaced_diff(self, name, texts):
         """(the diff against an installed repo tool, the proposal's files too large to diff)."""

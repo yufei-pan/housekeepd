@@ -1054,7 +1054,9 @@ SHOWN_AS = [("a bidi override", "echo safe \u202e\u2066; rm -rf /srv/data \u2069
             ("a tab", "ls\trm x", "ls\\trm x"), ("an escape", "echo \x1b[2J", "echo \\x1b[2J"),
             ("a zero-width space", "curl https://good.example\u200b.evil.test/x", "curl https://good.example\\u200b.evil.test/x"),
             ("a look-alike letter", "curl https://\u0430pple.example/x", "curl https://\\u0430pple.example/x"),
-            ("an astral character", "echo \U0001f600", "echo \\U0001f600")]
+            ("an astral character", "echo \U0001f600", "echo \\U0001f600"),
+            ("a space after a backslash", "echo Would run: \\ \ntouch x", "echo Would run: \\\\x20\ntouch x"),
+            ("spaces before a newline and at the end", "ls  \n\nls   ", "ls\\x20\\x20\n\nls\\x20\\x20\\x20")]
 
 
 @pytest.mark.parametrize("what, command, drawn", SHOWN_AS, ids=[w for w, _, _ in SHOWN_AS])
@@ -1073,7 +1075,7 @@ def test_what_runs_is_drawn_with_escapes_and_a_mark_everywhere(runner, fake, clo
 
 
 def test_a_plain_command_gets_no_escapes_and_no_mark(runner, fake, clock):
-    command = "echo a\\nb\nls ~ \"x\""    # a backslash and a newline are plain
+    command = "echo a\\nb\nls ~ \"x\" y\n\n  indented"    # a backslash, a newline and spaces inside a line are plain
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
@@ -1123,9 +1125,10 @@ def test_another_tools_input_shows_as_lines_and_says_its_name(runner, fake, cloc
     play(fake, [{"ask": {"tool": "Write", "input": tool_input}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert runner.raw_of(p["id"]) == "file_path: /srv/data/x\ncontent:\n    run --token=%s\n    second\n    \n    last" % TOKEN
+    assert runner.raw_of(p["id"]) == (
+        "file_path: /srv/data/x\ncontent:\n    run --token=%s\n    second\n\n    last" % TOKEN)
     assert "hunter2hunter2" not in p["shown"] and "/srv/data/x" in p["shown"] and p["differs"] == 1
-    assert runner.view(row(runner, cid))["prompts"][0]["say"] == "Claude wants to use Write"
+    assert runner.view(row(runner, cid))["prompts"][0]["say"] == "Claude wants to use Write on hub"
 
 
 def test_an_edit_reads_as_old_and_new_text_with_real_line_breaks(runner, fake, clock):
@@ -1159,6 +1162,16 @@ def test_a_command_says_it_runs_on_the_host_the_daemon_is_on_whatever_the_case_i
     runner.store.update_case(cid, host="vm1")
     got = runner.status_part()["prompts"][0]
     assert got["host"] == "vm1" and got["say"] == "Claude wants to run on hub"
+
+
+def test_an_edit_or_a_write_says_where_it_happens_too(runner, fake, clock):
+    edit = {"file_path": "/etc/app/app.conf", "old_string": "a", "new_string": "b"}
+    play(fake, [{"ask": {"tool": "Edit", "input": edit}}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    runner.store.update_case(cid, host="vm1")
+    got = runner.status_part()["prompts"][0]
+    assert got["host"] == "vm1" and got["say"] == "Claude wants to use Edit on hub"    # the file is the daemon host's
 
 
 def test_allow_sends_the_raw_input(runner, fake, clock):

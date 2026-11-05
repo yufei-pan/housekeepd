@@ -243,6 +243,10 @@ def test_text_that_reads_differently_from_what_runs_is_refused(engine, what, tex
 def test_the_limits_themselves_go_through(engine):
     text = "#!/bin/sh\necho " + "x" * 495 + "\n" + "\n" * 20 + "echo tail\n"    # a 500-character line, 20 blank lines
     propose(engine, files={**FILES, "run": text})
+    propose(engine, name="other", files={**FILES, "run": "echo ok\n" + "\n" * 20})    # no 21st blank line at the end
+    with pytest.raises(ValueError) as e:
+        propose(engine, name="third", files={**FILES, "run": "echo ok\n" + "\n" * 21})
+    assert "run line 22" in str(e.value) and "over 20 blank lines" in str(e.value)
 
 
 def test_a_deep_path_or_a_deep_toml_is_refused_not_a_crash(engine):
@@ -281,12 +285,44 @@ def test_review_has_every_file_and_the_facts(engine):
     assert review["name"] == "mine" and review["state"] == "open" and review["new"] is True
     assert {f["path"]: (f["mode"], f["text"]) for f in review["files"]} == {
         "run": ("0755", RUN), "tool.toml": ("0644", toml), "lib/help.txt": ("0644", "some help\n")}
+    assert {f["path"]: f["lines"] for f in review["files"]} == {"run": 2, "tool.toml": 8, "lib/help.txt": 1}
     facts = review["facts"]
     assert facts["changes"] is False and facts["auto"] is False and facts["hosts"] == ["hub"] and facts["user"] == "root"
     assert facts["schedule"] == "every 5 min" and facts["card"] == "one" and facts["timeout"] == 45
     assert facts["params"]["unit"]["default"] == "x"
     assert review["diff"] == "" and review["replaces"] == [] and review["follows"] == [] and review["reason"] == ""
     assert review["words"] == ["A new tool"]
+
+
+def _words(engine, toml):
+    review = review_of(engine, propose(engine, files={**FILES, "tool.toml": toml}))
+    return {f["text"]: f["warn"] for f in review["facts_words"]}
+
+
+def test_a_scheduled_tool_that_says_it_only_reads_is_not_called_harmless(engine):
+    got = _words(engine, 'title = "Mine"\ncard = true\nevery = "1h"\nhost = "hub"\n')    # changes defaults to false
+    assert got["Says it only reads; housekeepd can't check that"] is True    # the tool's word, in amber
+    assert got["Runs by itself every 1 h as root on hub"] is True    # after Approve, with no tap
+    assert got["On triage's belt: Claude can run it with no tap"] is True
+    assert not any(t.startswith(("Only reads", "Runs on ", "Runs every")) for t in got)
+
+
+def test_a_tool_that_changes_things_or_has_no_schedule_says_when_it_runs(engine):
+    got = _words(engine, 'title = "Mine"\nevery = "1h"\nhost = "hub"\nchanges = true\n')
+    assert got["Changes things on the hosts"] is True and got["Runs only when someone runs it"] is False
+    assert got["Runs on hub"] is False and got["Runs as root"] is True
+    assert not any("by itself every" in t or "belt" in t for t in got)    # a tap runs it, and triage never does
+    got = _words(engine, 'title = "Mine"\nhost = "hub"\n')    # reads, never scheduled, no card: nothing runs it unasked
+    assert got["Runs only when someone runs it"] is False and not any("belt" in t for t in got)
+
+
+def test_where_it_runs_follows_run_on_and_any(engine):
+    got = _words(engine, 'title = "Mine"\nevery = "1h"\nhost = ["hub", "vm1"]\nrun_on = "local"\n')
+    assert "Runs by itself every 1 h as root on hub, once for each of: hub, vm1" in got
+    got = _words(engine, 'title = "Mine"\nevery = "1 day"\nhost = "any"\n')
+    assert "Runs by itself every 1 d as root on any host" in got    # not "a, n, y"
+    got = _words(engine, 'title = "Mine"\nhost = "all"\nrun_on = "local"\n')
+    assert any(t.startswith("Runs on hub, once for each of: hub, ") for t in got)
 
 
 def test_review_is_none_for_any_other_case_and_detail_carries_it(engine):
@@ -708,11 +744,12 @@ def test_a_helper_is_told_its_own_interpreter(engine):
 
 def test_a_file_that_runs_by_name_is_noted(engine):
     files = {**FILES, "sitecustomize.py": "x = 1\n", "json.py": "x = 1\n", "helper/__init__.py": "x = 1\n",
-             "string/__init__.py": "x = 1\n", "mine.py": "x = 1\n", "os": "data\n", "lib/json.py": "x = 1\n"}
+             "string/__init__.py": "x = 1\n", "mine.py": "x = 1\n", "os": "data\n", "lib/json.py": "x = 1\n",
+             "pipes.py": "x = 1\n", "imp/__init__.py": "x = 1\n"}    # gone since 3.9: a watched host still has them
     made = propose(engine, files=files)
-    assert [n.split(" ")[0] for n in made["notes"]] == ["json.py", "sitecustomize.py", "string"]
-    assert "runs when any Python in this tool starts" in made["notes"][1]
-    assert "standard library's json module" in made["notes"][0]
+    assert [n.split(" ")[0] for n in made["notes"]] == ["imp", "json.py", "pipes.py", "sitecustomize.py", "string"]
+    assert "runs when any Python in this tool starts" in made["notes"][3]
+    assert "standard library's json module" in made["notes"][1]
     assert review_of(engine, made)["notes"] == made["notes"]
 
 

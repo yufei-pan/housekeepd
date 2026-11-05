@@ -1292,7 +1292,8 @@ class Engine:
     # -- delegates -----------------------------------------------------------------------------------
 
     def inventory(self):
-        """The tool list, each tool with the names of the tools it has turned off (`replaces`: removing it turns them on)."""
+        """The tool list, each tool with the names of the tools it has turned off (`replaces`: removing it turns them
+        on)."""
         states = self.store.tool_states()
         return [{**t, "replaces": sorted(s["name"] for s in states if s["replaced_by"] == t["name"])}
                 for t in toolspec.inventory(self.tools)]

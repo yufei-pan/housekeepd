@@ -154,9 +154,10 @@ during a turn (every 15 s out of limit), and what you are typing, where the curs
 stay.
 
 **Answering Claude on the page.** A prompt on a case page shows the whole command that would run, never cut, wrapped to
-the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the host the daemon is
-on, whatever host the case is about. An Edit or a Write shows its path and its old and new text or its content, with real
-line breaks. Claude's own description is under it,
+the screen, with a mark when part of it looks like a secret and a push would hide it. It says where it runs: the
+host the daemon is on, whatever host the case is about, for an Edit or a Write too. A command of several lines has
+its line numbers in the margin, so a wrap and a newline never draw alike. An Edit or a Write shows its path and its
+old and new text or its content, with real line breaks. Claude's own description is under it,
 labelled as Claude's words. **Allow** has no confirm: the tap is the approval. **Deny** takes an optional reason. A
 question shows each option as a button (toggles when several can be chosen) and an **Other** box for typed words; typing
 clears the choice and a tap clears the text. A lone single choice answers on its tap; otherwise Send, or Enter in the box,
@@ -166,7 +167,10 @@ only for a command it shows whole and as it would run: a cut one, one the scrubb
 link to the case page.
 
 **Reviewing a tool.** A new tool's case page shows, on top, what it does in plain words (`Turns off the repo tool X and
-runs this instead` for a swap), notes for you, the facts in words (`Doesn't run by itself as an auto-fix`, `Stops after 30 s`), what follows, the diffs and every file in full, folded by file.
+runs this instead` for a swap), notes for you, the facts in words (`Says it only reads; housekeepd can't check
+that`, `Runs by itself every 1 h as root on <hosts>` for a tool that is scheduled, `Stops after 30 s`; amber for what acts
+on the hosts with no tap, and for a tool on triage's belt), what follows, the diffs and every file in full, folded by
+file, each fold giving its line count.
 **Approve** asks once; **Reject** takes an optional reason. A tool case has no Dismiss. The **Tools** list has **Turn off**
 (asks once) and **Turn on** on every tool's row, **Remove** (asks once) on a tool an agent wrote, and says why a tool is
 off; a tool that is off has no Run. One line under the verdict names every tool that is off.
@@ -291,8 +295,10 @@ and answers 202 with the case; words are at most 16 KB. `POST /api/ask/<case>/st
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, with the command that would really run only to a page caller; `hk`
-gets the redacted form. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) is shown
-as an escape such as `\u202e`, with a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut to 400 characters (`cut`).
+gets the redacted form. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a
+space that ends a line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with
+a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut
+to 400 characters (`cut`).
 A prompt on a closed case still counts under Needs you, once per case. Dismiss
 also stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
 stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the

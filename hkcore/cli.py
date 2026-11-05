@@ -1062,7 +1062,9 @@ def _proposal_lines(p):
         out += ["\nAgainst the approved version:\n", _indented(p["diff"])]
     shown = set(p.get("undiffed") or [])    # too large to diff: shown whole
     for f in [f for f in p.get("files") or [] if p.get("new") or f.get("path") in shown]:
-        out += ["\n" + term.safe("%s (%s):" % (f.get("path"), f.get("mode"))) + "\n", _indented(f.get("text") or "")]
+        size = ", %s lines" % f["lines"] if isinstance(f.get("lines"), int) else ""
+        out += ["\n" + term.safe("%s (%s%s):" % (f.get("path"), f.get("mode"), size)) + "\n",
+                _indented(f.get("text") or "")]
     if p.get("state") == "open":
         out.append("\n" + term.safe("Decide: hk tool approve %s | hk tool reject %s [reason]" % (p.get("id"), p.get("id")))
                    + "\n")

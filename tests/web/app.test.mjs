@@ -113,6 +113,8 @@ class FakeEl extends FakeNode {
   focus() { globalThis.document.activeElement = this; }
 
   scrollIntoView(opts) { (globalThis.scrolledTo ||= []).push([this, opts]); }
+
+  getBoundingClientRect() { return { top: globalThis.topOf ? globalThis.topOf(this) : 0 }; }    // a test says where
 }
 
 const byId = new Map();
@@ -2041,7 +2043,8 @@ const REVIEW = { id: 77, name: "disk-report", state: "open", new: false,
     params: { since: { type: "text" } } },
   facts_words: [{ text: "Changes things on the hosts", warn: true }, { text: "Doesn't run by itself as an auto-fix", warn: false },
     { text: "Runs on hub, vm1", warn: false }, { text: "Stops after 60 s", warn: false }],
-  files: [{ path: "run", mode: "0755", text: "#!/bin/sh\necho report\n" }, { path: "tool.toml", mode: "0644", text: 'title = "Disks"\n' }],
+  files: [{ path: "run", mode: "0755", lines: 2, text: "#!/bin/sh\necho report\n" },
+    { path: "tool.toml", mode: "0644", lines: 1, text: 'title = "Disks"\n' }],
   diff: "--- a/run\n+++ b/run\n+echo report\n", undiffed: ["big.py"],
   replaces: [{ name: "disks", diff: "--- disks/run\n+++ disk-report/run\n" }],
   follows: ["disks's findings close and disk-report's are new: findings are kept per tool"], reason: "" };
@@ -2284,7 +2287,8 @@ test("tools off shows the server's one line", async () => {
 
 // -- what the server drew, a prompt that takes no tap for a moment, and the notes of a load that failed --------------
 
-const MARK = "Not printable ASCII (a tab, a bidi mark, a look-alike letter) is shown as an escape such as \\u202e.";
+const MARK = "Not printable ASCII (a tab, a bidi mark, a look-alike letter) or a space at a line's end is shown as an "
+  + "escape such as \\u202e or \\x20.";
 const ESCAPED = "echo safe \\u202e\\u2066; rm -rf /srv/data \\u2069";
 
 test("a command the server drew with escapes shows as sent, with its mark, on the case page and on Needs you", async () => {
@@ -2309,6 +2313,18 @@ test("a command the server drew with escapes shows as sent, with its mark, on th
   await settle();
   const plain = await showPrompts(382, { ...BASH, id: 601, mark: "" });
   assert.equal(byClass(plain.box, "prompt-mark").length, 0);
+  leave();
+});
+
+test("a command of several lines is drawn a line at a time with numbers, its text as sent", async () => {
+  const command = "echo a dry run, this only prints the command:\nrm -rf /srv/data\n";
+  const { box } = await showPrompts(397, { ...BASH, id: 603, shown: command, raw: command });
+  const pre = box.descendants().find((e) => e.tagName === "PRE");
+  assert.equal(pre.textContent, command);
+  assert.deepEqual(pre.children.map((l) => l.attrs["data-n"]), ["1", "2"]);
+  leave();
+  const one = await showPrompts(398, { ...BASH, id: 604, shown: "ls", raw: "ls" });
+  assert.equal(one.box.descendants().find((e) => e.tagName === "PRE").children.length, 0);    // one line has no numbers
   leave();
 });
 
@@ -2394,22 +2410,22 @@ test("on Needs you a prompt that moves up under the thumb takes no tap for a mom
   await settle();
 });
 
-test("a long command that arrives while following is read from its head, a short one follows to the bottom", async () => {
+test("a prompt with its head above the panel is read from its head, one that fits follows to the bottom", async () => {
   await pollWith({});
   pollTimers.length = 0;
   const c = talk(388, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
   await showCase(c);
   const waiting = (p) => ({ state: "waiting", prompts: [{ ...p, case: 388 }] });
   globalThis.scrolledTo = [];
-  const long = "x".repeat(1500);
+  const padded = `rm -rf /srv/data${"\n".repeat(60)}echo ok`;    // 84 characters, and taller than the screen
+  globalThis.topOf = (e) => (e.className === "prompt" ? -741 : 0);    // the page then has its head above the panel's top
   scrolls(panelBody(), 1500);    // at the bottom
-  gets["/api/cases/388"] = answer(c, waiting({ ...BASH, id: 630, shown: long, raw: long }));
-  pollAnswers.push(answer(c, waiting({ ...BASH, id: 630, shown: long, raw: undefined, cut: true })));
+  gets["/api/cases/388"] = answer(c, waiting({ ...BASH, id: 630, shown: padded, raw: padded }));
+  pollAnswers.push(answer(c, waiting({ ...BASH, id: 630, shown: padded, raw: undefined, cut: true })));
   await fire();
   assert.equal(globalThis.scrolledTo.length, 1);
   assert.deepEqual(globalThis.scrolledTo[0][1], { block: "start" });    // its head, with the lead-in
   assert.equal(globalThis.scrolledTo[0][0], byClass(panelBody(), "agent-prompts")[0].children[0]);
-  assert.equal(panelBody().scrollTop, 1500);    // not pushed down to Allow
   leave();
 
   await pollWith({});
@@ -2417,12 +2433,14 @@ test("a long command that arrives while following is read from its head, a short
   const d = talk(389, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "claude", "one")] });
   await showCase(d);
   globalThis.scrolledTo = [];
+  globalThis.topOf = (e) => (e.className === "prompt" ? 300 : 0);    // it fits: its head is on screen
   scrolls(panelBody(), 1500);
   gets["/api/cases/389"] = answer(d, { state: "waiting", prompts: [{ ...BASH, id: 631, case: 389 }] });
   pollAnswers.push(answer(d, { state: "waiting", prompts: [{ ...BASH, id: 631, case: 389, raw: undefined }] }));
   await fire();
   assert.equal(globalThis.scrolledTo.length, 0);
-  assert.equal(panelBody().scrollTop, 2000);    // short: to the bottom, as before
+  assert.equal(panelBody().scrollTop, 2000);    // to the bottom, as before
+  globalThis.topOf = undefined;
   leave();
 });
 
@@ -2498,6 +2516,13 @@ test("a review's code is drawn a line at a time with its number, and its text is
   leave();
 });
 
+test("a file's fold says its line count", async () => {
+  await showCase(toolCase(399, REVIEW));
+  const summaries = byClass(panelBody(), "review-file").map((d) => d.children[0].textContent);
+  assert.deepEqual(summaries, ["run (0755, 2 lines)", "tool.toml (0644, 1 line)"]);
+  leave();
+});
+
 test("a review file's fold is a 44 px tap on a phone", () => {
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
   assert.match(phone, /\.review-file > summary \{[^}]*min-height: 44px;/);
@@ -2515,9 +2540,21 @@ test("a diff's added and removed lines keep a class on every line, and the sheet
   leave();
 });
 
+test("a diff line that only starts +++ or --- is code and coloured, a file's header pair is not", async () => {
+  const diff = ["--- a/run", "+++ b/run", "@@ -1,3 +1,3 @@", "---flag", "+++os.system('x')", " same", "-- note",
+    "++len('x')", "--- a/two", "+++ b/two", "@@ -1 +1 @@", "-old", "+new"].join("\n");
+  await showCase(toolCase(396, { ...REVIEW, diff, replaces: [] }));
+  const pre = byClass(panelBody(), "review")[0].descendants()
+    .find((e) => e.tagName === "PRE" && e.textContent.startsWith("--- a/run"));
+  assert.deepEqual(pre.children.map((l) => l.className),
+    ["ln", "ln", "ln", "ln del", "ln add", "ln", "ln del", "ln add", "ln", "ln", "ln", "ln del", "ln add"]);
+  leave();
+});
+
 test("the sheet: a tool fold's grid can't widen the panel, Allow and Approve are outlined, the Off line is dim", () => {
   assert.match(CSS, /\.tl-tools \{[^}]*grid-template-columns: minmax\(0, 1fr\);/);
-  assert.match(CSS, /button\.fix-run, button\.prompt-allow, button\.review-approve \{ border: 2px solid var\(--amber\);/);
+  assert.match(CSS,
+    /button\.fix-run, button\.prompt-allow, button\.review-approve \{\s*border: 2px solid var\(--amber\);/);
   assert.match(CSS, /\.tools-off \{ color: var\(--muted\);/);
   assert.match(CSS, /\.tl-claude, \.prompt-plan \{[^}]*font-size: 1em;/);    // Claude's words are the page's body size
   assert.match(CSS, /button\.q-opt\[aria-pressed="true"\] \{[^}]*var\(--blue-bg\)/);

@@ -114,13 +114,13 @@ def _output_of(content):
 
 
 def _say_of(kind, tool, here):
-    """The lead-in every client shows above a prompt, built here and nowhere else. A command runs on `here`, the host
-    the daemon is on, whatever host the case is about."""
+    """The lead-in every client shows above a prompt, built here and nowhere else. A command, an Edit and a Write all
+    happen on `here`, the host the daemon is on, whatever host the case is about."""
     if kind == "question":
         return "Claude asks"
     if kind == "plan":
         return "Claude proposes a plan"
-    return "Claude wants to run on %s" % here if tool == "Bash" else "Claude wants to use %s" % tool
+    return "Claude wants to run on %s" % here if tool == "Bash" else "Claude wants to use %s on %s" % (tool, here)
 
 
 def _raw_of(kind, tool, tool_input):
@@ -145,17 +145,19 @@ def _key_lines(key, value):
         return "%s: %s" % (key, json.dumps(value, ensure_ascii=False))
     if "\n" not in value:
         return "%s: %s" % (key, value)
-    return "%s:\n%s" % (key, "\n".join("    " + line for line in value.split("\n")))
+    return "%s:\n%s" % (key, "\n".join("    " + line if line else line for line in value.split("\n")))
 
 
-_NOT_PLAIN = re.compile(r"[^\n -~]")
-ESCAPED_MARK = "Not printable ASCII (a tab, a bidi mark, a look-alike letter) is shown as an escape such as \\u202e."
+_NOT_PLAIN = re.compile(r"[^\n -~]| (?= *(?:\n|\Z))")    # anything but printable ASCII, and a space at a line's end
+ESCAPED_MARK = ("Not printable ASCII (a tab, a bidi mark, a look-alike letter) or a space at a line's end is shown as an "
+                "escape such as \\u202e or \\x20.")
 
 
 def visible(text):
     """`text` as every client draws what would run: printable ASCII and newline as they are, anything else (a tab too)
-    as a Python escape (`\\t`, `\\x1b`, `\\u202e`). Built here once; the page and hk show it as sent."""
-    return _NOT_PLAIN.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
+    as a Python escape (`\\t`, `\\x1b`, `\\u202e`), and so is a space that ends a line, `\\x20`: after a backslash it
+    makes `echo \\ ` and the next line two commands that read as one. Built here once; the page and hk show it as sent."""
+    return _NOT_PLAIN.sub(lambda m: "\\x20" if m.group() == " " else m.group().encode("unicode_escape").decode(), text)
 
 
 def _questions_of(tool_input):
@@ -750,7 +752,8 @@ class AgentRunner:
         if row["push_id"] is not None or row["state"] != "open":
             return
         host = self._case(row["case_id"])["host"]
-        push = prompt_push({**row, "host": host, "here": self._here}, asked["raw"], asked["requires_user"], asked["input"], self.config)
+        push = prompt_push({**row, "host": host, "here": self._here}, asked["raw"], asked["requires_user"],
+                           asked["input"], self.config)
         page = self.config.page_url
         link = page + "#case/%d" % row["case_id"] if page else None
         # security: never held by the daily cap, and named first in a summary, where its buttons are lost

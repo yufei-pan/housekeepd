@@ -2049,7 +2049,7 @@ def test_hk_case_shows_a_file_too_large_to_diff_whole(cli_agent, tmp_path):
     run_hk(["tool", "propose", str(folder)], cli_agent)
     shown = run_hk(["case", "2"], cli_agent)[1]
     assert "big: too large to diff (2000 lines before, 2000 now)" in shown
-    assert "big (0644):" in shown and "ROW 1999" in shown and "row 1999" not in shown
+    assert "big (0644, 2000 lines):" in shown and "ROW 1999" in shown and "row 1999" not in shown
 
 
 def test_tool_approve_reject_rm(cli_agent, tmp_path):
