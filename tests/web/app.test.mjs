@@ -2613,3 +2613,26 @@ test("an empty reply says what is missing instead of doing nothing", async () =>
   assert.match(box.textContent, /Type your words first\./);
   assert.equal(document.activeElement, byClass(box, "words-text")[0]);
 });
+
+test("the logo's light follows the verdict, and goes grey when the page can't tell", async () => {
+  const icon = document.getElementById("icon");
+  const brand = document.getElementById("brand-icon");
+  const says = async (findings, tone) => {
+    statuses.push(status(T + 700, findings));
+    poll();
+    await settle();
+    assert.equal(document.getElementById("verdict").className, `verdict t-${tone}`);
+    assert.equal(icon.getAttribute("href"), `/static/icon-${tone}.svg`);
+    assert.equal(brand.getAttribute("src"), `/static/icon-${tone}.svg`);
+  };
+  await says([SMBD], "red");
+  await says([{ ...SMBD, level: "warn" }], "amber");
+  await says([NOTE], "blue");
+  await says([], "green");
+  statuses.push(null);    // a status that can't be read: the last colour would be a claim nobody can back
+  poll();
+  await settle();
+  assert.equal(icon.getAttribute("href"), "/static/icon-grey.svg");
+  assert.equal(brand.getAttribute("src"), "/static/icon-grey.svg");
+  await says([], "green");    // and it comes back
+});

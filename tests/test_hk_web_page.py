@@ -372,3 +372,15 @@ def test_page_fixture_starts_and_serves_its_cases():
             proc.kill()
             proc.wait()
             proc.stdout.close()
+
+
+def test_every_logo_the_page_can_ask_for_is_there_and_can_run_nothing():
+    """A missing icon is a broken image in the header and a blank tab; an SVG is served as is, so it stays plain."""
+    html = (WEB / "index.html").read_text()
+    assert 'id="icon"' in html and 'href="/static/icon-grey.svg"' in html    # no claim before the first status
+    assert 'src="/static/icon-grey.svg"' in html and 'href="/static/apple-touch-icon.png"' in html
+    for tone in ("green", "amber", "red", "blue", "grey"):
+        svg = (WEB / f"icon-{tone}.svg").read_text()
+        assert svg.startswith("<svg ") and re.search(r"<script|<foreignObject|\son[a-z]+\s*=|href=", svg, re.I) is None
+    png = (WEB / "apple-touch-icon.png").read_bytes()
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and int.from_bytes(png[16:20], "big") == 180

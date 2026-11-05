@@ -83,6 +83,7 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
   padding: 10px 16px;
 }
 .brand { font-weight: 600; letter-spacing: 0.01em; }
+.brand-icon { width: 20px; height: 20px; display: block; flex: none; }
 .fresh { color: var(--muted); font-size: 13px; margin-right: auto; }
 .shell, .toplink {
   border: 1px solid var(--line);

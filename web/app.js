@@ -174,6 +174,13 @@ function findingEls(list, now, seen) {
   });
 }
 
+// The logo's light in the tab and the header says what the verdict says, and grey when this page can't tell.
+function setIcon(tone) {
+  const href = `/static/icon-${tone}.svg`;
+  if ($("icon").getAttribute("href") !== href) $("icon").setAttribute("href", href);
+  if ($("brand-icon").getAttribute("src") !== href) $("brand-icon").setAttribute("src", href);
+}
+
 function renderSummary(s, now) {
   const findings = s.findings || [];
   const need = findings.filter((f) => f.level === "warn" || f.level === "fail");
@@ -186,6 +193,7 @@ function renderSummary(s, now) {
   const tone = need.some((f) => f.level === "fail") || own.some((c) => caseLevel(c) === "fail") ? "red"
     : need.length || own.length || prompts.length ? "amber" : notes.length ? "blue" : "green";
   $("verdict").className = `verdict t-${tone}`;
+  setIcon(tone);
   $("verdict-text").textContent = (s.verdict && s.verdict.text) || "All good";
   $("tools-off").textContent = String(s.tools_off_line ?? "");    // the server's line: tools that are off are never quiet
   $("tools-off").hidden = !s.tools_off_line;
@@ -381,6 +389,7 @@ function updateAges() {
   if (lastStatus) {
     const late = Date.now() - lastAt > 2 * POLL_MS + 5000;
     $("fresh").textContent = late ? `last update ${ago((Date.now() - lastAt) / 1000)}` : "";
+    if (late) setIcon("grey");
   }
 }
 
@@ -1967,6 +1976,7 @@ async function poll() {
   } catch (e) {
     const age = lastStatus ? ` Showing what it said ${ago((Date.now() - lastAt) / 1000)}.` : "";
     banner(`Status unavailable (${e.message}).${age}`);
+    setIcon("grey");
     if (!lastStatus) $("verdict-text").textContent = "No status";
   } finally {
     polling = false;
