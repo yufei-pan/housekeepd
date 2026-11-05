@@ -24,6 +24,7 @@ import re
 import shutil
 import signal
 import socket
+import stat
 import sys
 import time
 from dataclasses import dataclass, field
@@ -34,7 +35,7 @@ from hkcore import term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.safelist import SAFE_VERBS
-from hkcore.toolspec import CONFIRM_REQUIRED
+from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
@@ -58,7 +59,10 @@ ASK_USAGE = "Usage: hk ask [--case N] [--no-wait] [--json] TEXT... | -   |   hk 
 STOP_USAGE = "Usage: hk stop <case> [--json]"
 PROMPT_USAGE = ("Usage: hk prompts [--json]   |   hk prompt <id> allow|deny [reason...] [--json]   |   "
                 "hk prompt <id> answer [<label>...] [--other TEXT]... [--json]")
-TOOL_USAGE = "Usage: hk tool disable|off <name> [--json] [reason...]   |   hk tool enable|on <name> [--json]"
+TOOL_USAGE = ("Usage: hk tool propose <folder> [--replaces TOOL]... [--json]   |   hk tool approve <id> [--json]   |   "
+              "hk tool reject <id> [--json] [reason...]\n"
+              "       hk tool rm|remove|delete <name> [--json]   |   hk tool disable|off <name> [--json] [reason...]   |   "
+              "hk tool enable|on <name> [--json]")
 NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
@@ -111,6 +115,13 @@ Commands:
               the verdict's next line and every digest say so. Enable brings it back, due at once:
                 hk tool disable <name> [reason...]  (also: off)
                 hk tool enable <name>               (also: on)
+              and the tools Claude Code writes, which run only once you approve them:
+                hk tool propose <folder> [--replaces TOOL]...   send a folder for review (--replaces: approving turns that
+                                                                repo tool off and runs this instead)
+                hk tool approve <id>                exactly what was reviewed goes live
+                hk tool reject <id> [reason...]
+                hk tool rm <name>                   delete an approved tool (also: remove, delete); what it replaced
+                                                    turns back on
 
 Global options (anywhere): --socket PATH ($HK_SOCKET, default %s)
                            --token-file PATH ($HK_TOKEN_FILE, default %s)""" % (DEFAULT_SOCKET, DEFAULT_TOKEN)
@@ -1008,6 +1019,7 @@ def _show_case(client, cid, as_json, detail):
             out += [_indented(bullet + str(x)) for x in items]
     if c.get("no_verdict") and not (isinstance(v.get("why"), list) and v["why"]):
         out.append("\n" + term.safe("No verdict yet: %s" % c["no_verdict"]) + "\n")
+    out += _proposal_lines(c.get("proposal"))
     fix = c.get("fix") if isinstance(c.get("fix"), dict) else None
     if fix and fix.get("label"):
         out.append("\n" + term.safe("Fix: %s (one tap on the page or the push)" % fix["label"]) + "\n")
@@ -1031,6 +1043,30 @@ def _show_case(client, cid, as_json, detail):
         out.append("\n" + term.safe("Taps: hk case %s %s" % (c.get("id"), " | ".join(taps))) + "\n")
     say("".join(out))
     return 0
+
+
+def _proposal_lines(p):
+    """A tool case's review for a person in a terminal: the diff, or every file for a new tool. --json has them all."""
+    if not isinstance(p, dict):
+        return []
+    out = ["\nProposal %s (%s):\n" % (p.get("id"), term.safe(str(p.get("state"))))]
+    out += [_indented(str(x)) for x in p.get("words") or []]
+    out += [_indented("%s: %s" % (k, json.dumps(v))) for k, v in (p.get("facts") or {}).items()]
+    if p.get("follows"):
+        out.append("\nWhat follows:\n")
+        out += [_indented("- " + str(x)) for x in p["follows"]]
+    for r in p.get("replaces") or []:
+        out += ["\n" + term.safe("Against the repo tool %s:" % r.get("name")) + "\n", _indented(r.get("diff") or "")]
+    if p.get("diff"):
+        out += ["\nAgainst the approved version:\n", _indented(p["diff"])]
+    for f in p.get("files") or [] if p.get("new") else []:
+        out += ["\n" + term.safe("%s (%s):" % (f.get("path"), f.get("mode"))) + "\n", _indented(f.get("text") or "")]
+    if p.get("state") == "open":
+        out.append("\n" + term.safe("Decide: hk tool approve %s | hk tool reject %s [reason]" % (p.get("id"), p.get("id")))
+                   + "\n")
+    if p.get("reason"):
+        out.append(term.safe("Reason: %s" % p["reason"]) + "\n")
+    return out
 
 
 def cmd_tell(client, argv):
@@ -1389,23 +1425,135 @@ def cmd_stop(client, argv):
 
 
 # Each `hk tool` verb, lower case: True when it takes a tap under HK_AGENT (the agent's ask rules are built from this).
-TOOL_VERBS = {"disable": True, "off": True, "enable": True, "on": True}
+TOOL_VERBS = {"propose": False, "approve": True, "reject": True, "rm": True, "remove": True, "delete": True,
+              "disable": True, "off": True, "enable": True, "on": True}
 _TOOL_OFF = ("disable", "off")
+_TOOL_REMOVE = ("rm", "remove", "delete")
+_TOOL_OPTIONS = {"flags": ("--json",), "repeated": ("--replaces",), "words_from": 2}
+
+
+def _tool_words(argv):
+    """The positionals after `hk tool`, read as cmd_tool reads them: the verb and the name, in either order, then words."""
+    found, positional = split_options(argv, TOOL_USAGE, **_TOOL_OPTIONS)
+    if len(positional) > 1 and positional[0].lower() not in TOOL_VERBS and positional[1].lower() in TOOL_VERBS:
+        positional[:2] = [positional[1], positional[0]]
+    return found, positional
+
+
+def _folder_files(folder):
+    """{path: text} of a proposal's folder. A symlink at any depth, anything but a plain file, and what isn't UTF-8 are
+    refused by path (a file map can't show them), and so is a folder past the size the server would take, before it is
+    all read."""
+    root = os.path.abspath(folder)
+    files, total = {}, 0
+
+    def refuse(path, why):
+        raise Fail(2, "%s %s" % (path, why))
+
+    try:
+        if os.path.islink(root):
+            refuse(root, "is a symlink: propose the folder itself")
+        if not os.path.isdir(root):
+            refuse(root, "is not a folder")
+        for base, dirs, names in os.walk(root):
+            for name in sorted(dirs + names):
+                path = os.path.join(base, name)
+                rel = os.path.relpath(path, root)
+                st = os.lstat(path)
+                if stat.S_ISLNK(st.st_mode):
+                    refuse(rel, "is a symlink: a file map can't show it")
+                if stat.S_ISDIR(st.st_mode):
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    refuse(rel, "is not a plain file")
+                total += st.st_size
+                if total > PROPOSAL_BYTES_MAX:
+                    refuse(folder, "holds over 256 KB")
+                try:
+                    with open(path, encoding="utf-8", newline="") as f:
+                        files[rel] = f.read()
+                except UnicodeDecodeError:
+                    refuse(rel, "isn't UTF-8 text: binary can't be reviewed")
+    except OSError as e:
+        raise Fail(2, "can't read %s: %s" % (folder, e))
+    return files
+
+
+def _tool_propose(client, found, positional):
+    if len(positional) < 2:
+        raise UsageError("hk tool propose needs a folder", TOOL_USAGE)
+    if len(positional) > 2:
+        raise UsageError("unexpected argument: %s" % positional[2], TOOL_USAGE)
+    folder = positional[1]
+    replaces = [word.strip() for value in found.get("--replaces", ()) for word in value.split(",") if word.strip()]
+    body = {"name": os.path.basename(os.path.abspath(folder)), "files": _folder_files(folder), "replaces": replaces}
+    if os.environ.get("HK_CASE", "").strip():
+        body["case"] = os.environ["HK_CASE"].strip()
+    answer = client.post_json("/api/tools/propose", body)
+    say(json.dumps(answer) + "\n" if "--json" in found else
+        "proposal %s waits for the user (case %s). Nothing runs until they approve it.\n"
+        % (answer.get("proposal"), answer.get("case")))
+    return 0
+
+
+def _tool_decide(client, word, found, positional):
+    if len(positional) < 2:
+        raise UsageError("a proposal's id is needed", TOOL_USAGE)
+    m = re.fullmatch(r"\s*#?(\d{1,12})\s*", positional[1])
+    if not m:
+        raise UsageError("a proposal's id is a number (got: %s)" % positional[1], TOOL_USAGE)
+    pid = int(m.group(1))
+    words = positional[2:]
+    if words and word == "approve":
+        raise UsageError("unexpected argument: %s" % words[0], TOOL_USAGE)
+    answer = client.post_json("/api/proposals/%d/%s" % (pid, word), {"reason": " ".join(words)} if words else {})
+    if "--json" in found:
+        say(json.dumps(answer) + "\n")
+    elif word == "reject":
+        say(term.safe("proposal %d rejected: %s" % (pid, answer.get("tool"))) + "\n")
+    else:
+        off = "".join("; %s is off" % x for x in answer.get("off") or ())
+        live = "is installed" if answer.get("loaded") else "is installed, not live yet: %s" % answer.get("note")
+        say(term.safe("%s %s%s" % (answer.get("tool"), live, off)) + "\n")
+    return 0
+
+
+def _tool_remove(client, found, positional):
+    if len(positional) < 2:
+        raise UsageError("a tool's name is needed", TOOL_USAGE)
+    if len(positional) > 2:
+        raise UsageError("unexpected argument: %s" % positional[2], TOOL_USAGE)
+    answer = client.post_json("/api/tools/%s/remove" % quote(positional[1], safe=""), {})
+    if "--json" in found:
+        say(json.dumps(answer) + "\n")
+    else:
+        on = "".join("; %s is on" % x for x in answer.get("on") or ())
+        say(term.safe("%s is removed%s" % (answer.get("tool"), on)) + "\n")
+    return 0
 
 
 def cmd_tool(client, argv):
-    found, positional = split_options(argv, TOOL_USAGE, flags=("--json",), words_from=2)
+    found, positional = _tool_words(argv)
     if found.get("--help"):
-        say(TOOL_USAGE + "\n\nA tool that's off stops running and has no card, and its findings close; a repo tool's "
+        say(TOOL_USAGE + "\n\nProposing changes nothing: the folder is frozen as sent and a case opens for the user. "
+            "Approving installs\nexactly that copy, and with --replaces turns those repo tools off as one step. Removing "
+            "an approved tool\nturns back on what it replaced; a repo tool is not removed, only turned off.\n\n"
+            "A tool that's off stops running and has no card, and its findings close; a repo tool's "
             "folder stays.\nThe verdict's next line and every digest say it's off. Enable brings it back, due at once, "
             "and works\nfor a name no longer installed. Exit: 0 done or nothing to do, 2 no such tool, 3 housekeepd not "
             "answering.\nThe verb and the name may come in either order; off again with new words replaces the reason.\n")
         return 0
-    if len(positional) > 1 and positional[0].lower() not in TOOL_VERBS and positional[1].lower() in TOOL_VERBS:
-        positional[:2] = [positional[1], positional[0]]    # `hk tool app off`: the verb and the name, either order
     word = positional[0].lower() if positional else ""
     if word not in TOOL_VERBS:
         raise UsageError("hk tool <verb> <name>: the verb is one of %s" % ", ".join(TOOL_VERBS), TOOL_USAGE)
+    if word == "propose":
+        return _tool_propose(client, found, positional)
+    if found.get("--replaces"):
+        raise UsageError("--replaces goes with hk tool propose", TOOL_USAGE)
+    if word in ("approve", "reject"):
+        return _tool_decide(client, word, found, positional)
+    if word in _TOOL_REMOVE:
+        return _tool_remove(client, found, positional)
     if len(positional) < 2:
         raise UsageError("a tool's name is needed", TOOL_USAGE)
     name, words = positional[1], positional[2:]
@@ -1595,10 +1743,16 @@ def agent_refusal(argv, env):
             rest = take_globals(list(argv))[0]    # --socket and its value go wherever they stand
         except UsageError:
             rest = list(argv)
-        words = [w.lower() for w in rest[1:] if not w.startswith("-")][:2]    # the verb and the id, in either order
-        if set(words) & {"approve", "reject"}:
+        try:    # as cmd_tool will read them: `hk tool 7 --replaces x approve` has the verb third
+            as_written = split_options(rest[1:], TOOL_USAGE, **_TOOL_OPTIONS)[1]
+        except UsageError:    # cmd_tool won't run it either
+            as_written = [w for w in rest[1:] if not w.startswith("-")]
+        words = [w.lower() for w in as_written[:2]]
+        verb_first = bool(words) and words[0] in TOOL_VERBS
+        name_first = len(words) > 1 and not verb_first and words[1] in TOOL_VERBS
+        if (verb_first and words[0] in ("approve", "reject")) or (name_first and words[1] in ("approve", "reject")):
             return "an agent approves no tool, its own or another's: that is the user's"
-        if len(words) > 1 and words[0] not in TOOL_VERBS and words[0] != "propose" and words[1] in TOOL_VERBS:
+        if name_first:
             return "the verb comes first for an agent: hk tool <verb> <name>"    # its permission rules match so
         if argv[1] != argv[1].lower():
             return "write the verb in lower case: hk tool %s" % argv[1].lower()

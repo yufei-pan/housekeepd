@@ -51,6 +51,7 @@ from hkcore.safelist import OFFER_GONE, SAFE_VERBS
 from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, parse_duration
 
 BODY_MAX = 64 * 1024
+PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text, as JSON
 RUN_CODE_REFUSED = "this run changes something and needs the page's run code: reload the page"
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413
 HEALTH_STALE_S = 120
@@ -79,6 +80,9 @@ _PROMPT = re.compile(r"/api/prompts/(\d+)")
 _PROMPT_CODE = re.compile(r"/api/prompt/([^/]+)/([^/]+)")
 _TOOL_VERB = re.compile(r"/api/tools/([^/]+)/([^/]+)")
 TOOL_OFF_VERBS = {"disable": True, "off": True, "enable": False, "on": False}    # the word in the path: is it turning off?
+TOOL_REMOVE_VERBS = ("remove", "rm", "delete")
+_PROPOSAL_VERB = re.compile(r"/api/proposals/(\d{1,18})/([^/]+)")
+_CASE_REF = re.compile(r"\s*#?(\d{1,12})\s*")
 _ID_DIGITS = 12    # no case or prompt has a longer id (and sqlite and int() refuse what is far longer)
 ASK_GONE = "this button was already used or has expired"
 # What a page caller may say it approved or resumed from. Any other value reads as "push" on the code route and as
@@ -327,9 +331,9 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _body(self):
+    def _body(self, limit=BODY_MAX):
         self._body_read = True
-        too_big = _Reply(413, "request body over 64 KiB")
+        too_big = _Reply(413, "request body over %d KiB" % (limit // 1024))
         if self._chunked:
             data, total = b"", 0
             while True:
@@ -342,24 +346,24 @@ class _Handler(BaseHTTPRequestHandler):
                 if size == 0:
                     while self.rfile.readline(1024).strip():    # trailers
                         pass
-                    if total > BODY_MAX:
+                    if total > limit:
                         raise too_big
                     return data
                 total += size
                 if total > DISCARD_MAX:
                     raise too_big
-                piece = self.rfile.read(size)    # past BODY_MAX: read on and dropped, so the 413 is seen
-                if total <= BODY_MAX:
+                piece = self.rfile.read(size)    # past the limit: read on and dropped, so the 413 is seen
+                if total <= limit:
                     data += piece
                 self.rfile.readline(1024)
-        if self._length > BODY_MAX:
+        if self._length > limit:
             self._body_read = False
             self._drain()
             raise too_big
         return self.rfile.read(self._length)
 
-    def _read_json(self):
-        raw = self._body()
+    def _read_json(self, limit=BODY_MAX):
+        raw = self._body(limit)
         try:
             return _clean(json.loads(raw))
         except (ValueError, RecursionError) as e:
@@ -624,7 +628,14 @@ class _Handler(BaseHTTPRequestHandler):
         raise _Reply(404, "not found")
 
     def _tool_routes(self, method, path, who):
-        """Turning a tool off and on; None when `path` is neither."""
+        """Proposing and deciding on a tool, removing it, turning it off and on; None when `path` is none of them."""
+        if path == "/api/tools/propose":
+            self._method(method, "POST")
+            return self._propose(who)
+        m = _PROPOSAL_VERB.fullmatch(path)
+        if m is not None:
+            self._method(method, "POST")
+            return self._proposal_verb(int(m.group(1)), unquote(m.group(2)).strip().lower(), who)
         m = _TOOL_VERB.fullmatch(path)
         if m is None:
             return None
@@ -632,9 +643,13 @@ class _Handler(BaseHTTPRequestHandler):
         req = self._object()
         self._run_code(who, req)
         name, engine, now = unquote(m.group(1)), self.server.engine, self.server.clock()
-        off = TOOL_OFF_VERBS.get(unquote(m.group(2)).strip().lower())
+        word = unquote(m.group(2)).strip().lower()
+        if word in TOOL_REMOVE_VERBS:
+            self._json(200, self._proposal_call(lambda: engine.proposals.remove(name, who, now)))
+            return True
+        off = TOOL_OFF_VERBS.get(word)
         if off is None:
-            raise _Reply(400, "unknown action: use disable or enable")
+            raise _Reply(400, "unknown action: use disable, enable or remove")
         why = req.get("why")
         if why is not None and not isinstance(why, str):
             raise _Reply(400, "why: expected text")
@@ -644,6 +659,58 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(404, str(e))
         self._json(200, {"ok": True, "changed": changed})
         return True
+
+    def _propose(self, who):
+        """{"name", "files": {path: text}, "replaces"?: [names] or "a,b", "case"?: the parent, a number or "#12"}."""
+        req = self._object(PROPOSE_BODY_MAX)
+        self._run_code(who, req)
+        replaces = req.get("replaces") or []
+        if isinstance(replaces, str):
+            replaces = [word.strip() for word in replaces.split(",") if word.strip()]
+        if not isinstance(replaces, list):
+            raise _Reply(400, "replaces: expected a list of tool names")
+        parent = req.get("case")
+        if parent is not None:
+            m = _CASE_REF.fullmatch(str(parent))
+            if m is None:
+                raise _Reply(400, "case: expected a case id")
+            parent = int(m.group(1))
+        srv = self.server
+        made = self._proposal_call(lambda: srv.engine.proposals.propose(req.get("name"), req.get("files"), replaces, parent,
+                                                                        who, srv.clock()))
+        self._json(201, made)
+        return True
+
+    def _proposal_verb(self, proposal_id, word, who):
+        req = self._object()
+        self._run_code(who, req)
+        srv = self.server
+        proposals, now = srv.engine.proposals, srv.clock()
+        if word == "approve":
+            answer = self._proposal_call(lambda: proposals.approve(proposal_id, who, now))
+        elif word == "reject":
+            reason = req.get("reason")
+            if reason is not None and not isinstance(reason, str):
+                raise _Reply(400, "reason: expected text")
+            answer = self._proposal_call(lambda: proposals.reject(proposal_id, reason, who, now))
+        else:
+            raise _Reply(400, "unknown action: use approve or reject")
+        self._json(200, answer)
+        return True
+
+    @staticmethod
+    def _proposal_call(call):
+        """The Proposals call, its refusals as their answers."""
+        try:
+            return call()
+        except PermissionError as e:    # PROPOSAL_GONE
+            raise _Reply(410, str(e))
+        except LookupError as e:
+            raise _Reply(404, str(e))
+        except ValueError as e:
+            raise _Reply(400, str(e))
+        except RuntimeError as e:    # ProposalRefused: the copy changed, or the folder can't be written
+            raise _Reply(409, str(e))
 
     @staticmethod
     def _agent_call(call):
@@ -777,9 +844,9 @@ class _Handler(BaseHTTPRequestHandler):
         if who == "page" and (not isinstance(code, str) or not _same(code, self.server.run_code)):
             raise _Reply(403, RUN_CODE_REFUSED)
 
-    def _object(self):
+    def _object(self, limit=BODY_MAX):
         """The JSON object of the body; an empty body is {}."""
-        raw = self._body()
+        raw = self._body(limit)
         if not raw.strip():
             return {}
         try:

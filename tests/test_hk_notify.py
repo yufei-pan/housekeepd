@@ -870,3 +870,10 @@ def test_digest_has_one_line_per_tool_off_and_never_cuts_them():
                           {}, 0, PAGE)
     assert "Off: a: b c (since 2026-11-02)" in late.splitlines()
     assert "Off:" not in digest_text(GOOD, {}, 0, PAGE)[1]
+
+
+def test_monday_digest_names_agent_tools_and_other_days_dont():
+    line = "Only on this machine: a, b"
+    _, body = digest_text(GOOD, {}, 0, PAGE, extras={"agent_tools_line": line})
+    assert line in body
+    assert "Only on this machine" not in digest_text(GOOD, {}, 0, PAGE, extras={"agent_tools_line": ""})[1]

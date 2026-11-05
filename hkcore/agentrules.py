@@ -168,7 +168,7 @@ def limit_message():
 
 def tool_verdict_message(name, approved, reason):
     """What the agent is told when the user decides on a tool it proposed."""
-    said = " They said: %s" % reason if reason else ""
+    said = " They said: %s." % reason.rstrip(". ") if reason else ""
     if approved:
         return "The user approved your tool %s, and it is installed.%s" % (name, said)
     return "The user rejected your tool %s.%s Don't propose it again unless asked." % (name, said)

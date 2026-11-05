@@ -29,6 +29,7 @@ from hkcore.cases import EXCERPT_MAX, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREAC
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
+from hkcore.proposals import Proposals
 from hkcore.runner import RunResult, run_tool
 from hkcore.safelist import SafeList
 
@@ -206,6 +207,7 @@ class Engine:
         self.cases.safe = self.safe
         self.agent = AgentRunner(store, config, hosts, self.cases, notifier, clock=clock)    # no side effect yet
         self.cases.agent = self.agent
+        self.proposals = self.cases.proposals = Proposals(self)    # no side effect yet
         self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
         self._workers = set()    # the fix and auto-fix threads: close() waits for them
         self._workers_lock = threading.Lock()
@@ -330,14 +332,16 @@ class Engine:
                 return False
             self.store.clear_tool_off(row["name"])
             self._apply_tool_states()
-            for tool, host in self.instances():
-                if tool.name == row["name"]:
-                    key = (tool.name, host.name)
-                    self.next_due[key] = 0
-                    if key in self._running:
-                        self._rerun.add(key)
+            self.due_now(row["name"])
             self._close_departed()
             return True
+
+    def due_now(self, name):
+        """Each instance of the tool is due now, and one still running runs again when it ends."""
+        with self._lock:
+            for tool, host in self.instances():
+                if tool.name == name:
+                    self._run_soon(tool.name, host.name)
 
     def _verify_agent_tool(self, tool):
         """An agent tool runs only as it was approved. A folder that isn't makes it a broken tool, from now on."""
@@ -1178,9 +1182,10 @@ class Engine:
 
     def dismiss_case(self, case_id, now):
         """Dismiss: the case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later
-        (a finding's case refuses here, with ValueError, and its turn goes on). The stop is out of the case's locks: it
-        writes to a process."""
-        self.cases.dismiss(case_id, now)
+        (a finding's case refuses here, with ValueError, and its turn goes on). A tool case with an open proposal is a
+        Reject, and its parent is told. The stop and the telling are out of the case's locks: they write to a process."""
+        if not self.proposals.reject_case(case_id, "dismissed", now):
+            self.cases.dismiss(case_id, now)
         self.agent.stop_turn(case_id, "dismissed", now)
 
     def status(self, now):

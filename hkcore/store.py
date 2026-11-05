@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS agent_prompts (id INTEGER PRIMARY KEY, case_id INTEGE
 CREATE INDEX IF NOT EXISTS agent_prompts_by_case ON agent_prompts (case_id);
 CREATE TABLE IF NOT EXISTS agent_tools (name TEXT PRIMARY KEY, digest TEXT, who TEXT, at REAL, case_id INTEGER, proposal_id INTEGER);
 CREATE TABLE IF NOT EXISTS tool_states (name TEXT PRIMARY KEY, off INTEGER, why TEXT, replaced_by TEXT, who TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY, name TEXT, digest TEXT, state TEXT, case_id INTEGER, parent_case INTEGER, replaces TEXT, created REAL, decided REAL, who TEXT, reason TEXT);
 """
 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
@@ -99,6 +100,8 @@ CASE_FIELDS = frozenset(("host", "source", "kind", "title", "ident", "finding_id
                          "agent_push_result"))
 PROMPT_FIELDS = frozenset(("case_id", "kind", "tool", "shown", "differs", "description", "subagent", "questions", "code",
                            "opened", "state", "answer", "who", "answered", "push_id"))
+PROPOSAL_FIELDS = frozenset(("name", "digest", "state", "case_id", "parent_case", "replaces", "created", "decided", "who",
+                             "reason"))
 ENTRY_FIELDS = frozenset(("host", "tool", "key", "fix_tool", "fix_args", "card", "finding_text", "label",
                           "proposed_case", "proposed_run", "proposed_at", "approved_at", "approved_via",
                           "approved_device", "state", "paused_at", "pause_reason", "resumed_at", "resumed_via",
@@ -748,6 +751,29 @@ class Store:
         with self._lock, self._db:
             return sorted(row[0] for row in self._db.execute("DELETE FROM tool_states WHERE replaced_by=? RETURNING name",
                                                              (name,)).fetchall())
+
+    # -- the tools Claude Code proposed -------------------------------------------------------------
+
+    def add_proposal(self, **fields) -> int:
+        _check_fields("add_proposal", fields, PROPOSAL_FIELDS)
+        return self._write("INSERT INTO proposals (%s) VALUES (%s)"
+                           % (", ".join(fields), ", ".join("?" * len(fields))), tuple(fields.values()))
+
+    def proposal(self, proposal_id):
+        rows = self._dicts("SELECT * FROM proposals WHERE id=?", (proposal_id,))
+        return rows[0] if rows else None
+
+    def proposals(self, name=None, state=None) -> list:
+        """Oldest first, of this name and in this state when given."""
+        wanted = {key: value for key, value in (("name", name), ("state", state)) if value is not None}
+        where = " WHERE " + " AND ".join("%s=?" % key for key in wanted) if wanted else ""
+        return self._dicts("SELECT * FROM proposals%s ORDER BY id" % where, tuple(wanted.values()))
+
+    def update_proposal(self, proposal_id: int, **fields) -> None:
+        _check_fields("update_proposal", fields, PROPOSAL_FIELDS)
+        if fields:
+            sets = ", ".join("%s=?" % name for name in fields)
+            self._write("UPDATE proposals SET %s WHERE id=?" % sets, (*fields.values(), proposal_id))
 
     # -- what Claude Code waits on: tool prompts, questions and plans -----------------------------
 

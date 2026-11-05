@@ -198,6 +198,7 @@ class CaseBook:
         self.outer = threading.RLock()    # the engine's lock once an Engine uses this book (it sets this)
         self.safe = None    # the engine's SafeList (it sets this): detail() shows a case's offer and entry
         self.agent = None    # the engine's AgentRunner (it sets this): detail() shows a case's conversation
+        self.proposals = None    # the engine's Proposals (it sets this): detail() shows a tool case's review
         self.clock = clock
         self._lock = threading.RLock()
         self.triage_on = bool(getattr(config, "triage_on", False))
@@ -339,6 +340,16 @@ class CaseBook:
             self.store.add_line(cid, now, "opened", title)
         return cid
 
+    def close_tool_case(self, case_id, reason, now):
+        """The proposal behind a tool case was decided: it closes with no push."""
+        with self._locked():
+            case = self.store.case(case_id)
+            if case is None or case["closed"] is not None:
+                return
+            if case["decided"] is None:
+                self.store.update_case(case_id, decided="none", decided_at=now)
+            self._close(self.store.case(case_id), clean_text(reason), now)
+
     def add_agent_line(self, case_id, now, kind, text, detail=None):
         """One line of a conversation; returns its id. A lone surrogate (a stream-json escape can carry one) becomes
         U+FFFD first, since it can't be stored. Everything is redacted before it is stored, and before `detail` is
@@ -433,7 +444,8 @@ class CaseBook:
         - `inbox_lines`: `<title>: <why's first line>` per note answered since then, open or closed;
         - `needs_claude`: open cases waiting for Claude Code;
         - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
-        - `look_pending`: a daily look, review or due note is still queued or triaging."""
+        - `look_pending`: a daily look, review or due note is still queued or triaging;
+        - `agent_tools_line`: on a local Monday, the agent tools no repo tool has folded in; else "". """
         with self._lock:
             rows = {c["id"]: c for c in self.store.cases(since=since, limit=1000000)}
             for c in self.store.cases(open_only=True, limit=1000000):
@@ -460,9 +472,16 @@ class CaseBook:
                     quiet[c["kind"]] += 1
             return {"look_lines": look_lines, "inbox_lines": inbox,
                     "needs_claude": sum(1 for c in cases if c["closed"] is None and c["needs_claude"]),
-                    "quiet": quiet,
+                    "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
                                         and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}
+
+    def _agent_tools_line(self, now):
+        if datetime.datetime.fromtimestamp(now, self.zone).weekday() != 0:
+            return ""
+        names = [r["name"] for r in self.store.agent_tools()
+                 if getattr(self.tools.get(r["name"]), "layer", "agent") == "agent"]
+        return "Only on this machine: " + ", ".join(names) if names else ""
 
     # -- the safe list's auto-fixes ---------------------------------------------------------------------
 
@@ -1148,7 +1167,8 @@ class CaseBook:
         `with_code`, for the page), its open safe-list offer (`offer`, the code likewise
         only `with_code`), the entry for its finding (`safe`: {"entry", "state", "pause_reason", "words"}) and
         whether an auto-fix holds it (`autofix_running`: the page hides the fix button then), and its conversation
-        (`agent`: AgentRunner.view, or None with no runner). `no_verdict` says why
+        (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
+        left out of a poll, which is not where it is read). `no_verdict` says why
         there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
         are only those added since, and the prompts are cut like the status's (no `raw`): a poll is not where a
         command is read. LookupError for no such case."""
@@ -1176,7 +1196,9 @@ class CaseBook:
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),
-                "agent": self.agent.view(case, with_code, cut=after is not None) if self.agent is not None else None}
+                "agent": self.agent.view(case, with_code, cut=after is not None) if self.agent is not None else None,
+                **({} if after is not None else
+                   {"proposal": self.proposals.review(case) if self.proposals is not None else None})}
 
     def expectable_item(self, case):
         """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):
@@ -1190,12 +1212,12 @@ class CaseBook:
 
     def taps(self, case):
         """The taps this case takes now, in the order the page shows them: noise and should-push where triage
-        decides, expected where expectable_item() finds an item, dismiss where dismiss() allows it.
-        The page and hk show exactly these, so neither repeats the rules."""
+        decides, expected where expectable_item() finds an item, dismiss where dismiss() allows it, but never for a tool
+        case, which has Approve and Reject. The page and hk show exactly these, so neither repeats the rules."""
         out = ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_item(case) is not None:
             out.append("expected")
-        if _dismiss_refused(case) is None:
+        if case["kind"] != "tool" and _dismiss_refused(case) is None:
             out.append("dismiss")
         return out
 

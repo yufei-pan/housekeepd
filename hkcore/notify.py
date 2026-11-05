@@ -196,6 +196,8 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     for off in status.get("tools_off") or ():
         since = datetime.datetime.fromtimestamp(off["since"], zone).strftime("%Y-%m-%d")
         tail.append(scrub_push(_oneline("Off: %s: %s (since %s)" % (off["name"], off["why"], since)), known)[:300])
+    if extras.get("agent_tools_line"):
+        tail.append(scrub_push(_oneline(extras["agent_tools_line"]), known)[:300])
     if extras.get("needs_claude"):
         tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
     quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")

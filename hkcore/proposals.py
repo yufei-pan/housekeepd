@@ -1,0 +1,434 @@
+"""Tools Claude Code wrote: a proposal is frozen as sent, the user reviews exactly that copy, and only approving it
+installs it. Approving can swap out repo tools as one step; removing the tool turns them back on. Every change holds the
+engine's lock, and the parent conversation is told only after it and the CaseBook's lock are let go: a full stdin pipe or
+a slow spawn must not stall the engine's tick."""
+import difflib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+from hkcore import agentrules, toolspec
+from hkcore.blocks import one_line
+from hkcore.toolspec import PROPOSAL_BYTES_MAX, PROPOSAL_FILES_MAX
+
+NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
+REPO_NAME = "that's a repo tool: propose a new name with --replaces"
+REPO_REMOVE = "that's a repo tool: hk tool disable turns it off"
+PROPOSAL_GONE = "this proposal was already decided or replaced"
+EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd be approving: propose it again"
+KEEP_S = 30 * 86400    # how long a decided proposal's frozen copy stays
+REASON_MAX = 1000
+_IDENT = re.compile(r"tool:(\d+)")
+
+
+class ProposalRefused(RuntimeError):
+    """It can't be done now, though nothing was wrong with the asking; the text says why. The web answers 409."""
+
+
+def _check_path(path):
+    if not isinstance(path, str) or not path:
+        raise ValueError("a file's path must be text")
+    if "\\" in path:
+        raise ValueError("%r: a path can't hold a backslash" % path)
+    if path.startswith("/"):
+        raise ValueError("%r: a path must be relative" % path)
+    parts = path.split("/")
+    if "" in parts:
+        raise ValueError("%r: a path can't have an empty part" % path)
+    if ".." in parts:
+        raise ValueError("%r: a path can't hold .." % path)
+    if any(part.startswith(".") for part in parts):
+        raise ValueError("%r: no dot names" % path)
+    if not path.isprintable() or "�" in path or any(len(part.encode()) > 255 for part in parts):
+        raise ValueError("%r: a path that can't be read can't be reviewed" % path)
+
+
+def _check_files(files):
+    if not isinstance(files, dict):
+        raise ValueError("files: expected a map of path to text")
+    if len(files) > PROPOSAL_FILES_MAX:
+        raise ValueError("at most %d files (this has %d)" % (PROPOSAL_FILES_MAX, len(files)))
+    total = 0
+    for path, text in files.items():
+        _check_path(path)
+        if not isinstance(text, str):
+            raise ValueError("%s: expected its text" % path)
+        try:
+            total += len(text.encode())
+        except UnicodeEncodeError:
+            raise ValueError("%s isn't UTF-8 text: binary can't be reviewed" % path)
+        if "\0" in text or "�" in text:
+            raise ValueError("%s isn't UTF-8 text: binary can't be reviewed" % path)
+    if total > PROPOSAL_BYTES_MAX:
+        raise ValueError("at most 256 KB of files (this has %d bytes)" % total)
+    for path in files:
+        parts = path.split("/")
+        for i in range(1, len(parts)):
+            if "/".join(parts[:i]) in files:
+                raise ValueError("%s is both a file and a folder" % "/".join(parts[:i]))
+
+
+def _set_modes(folder):
+    """P15: `run` 0755 and the rest 0644, whatever the umask, so a frozen copy and its installed copy have one digest."""
+    for base, dirs, names in os.walk(folder):
+        for name in dirs:
+            os.chmod(os.path.join(base, name), 0o755)
+        for name in names:
+            os.chmod(os.path.join(base, name), 0o644)
+    run = os.path.join(folder, "run")
+    if os.path.exists(run):    # with none, the load refuses it
+        os.chmod(run, 0o755)
+
+
+def _remove(path):
+    """A folder or a file gone, and fine if it never was."""
+    if os.path.isdir(path) and not os.path.islink(path):
+        shutil.rmtree(path)
+    elif os.path.lexists(path):
+        os.remove(path)
+
+
+def _texts(folder):
+    """{relative path: (mode, text)} of everything in the folder: what's there, dot names included. No follow."""
+    out = {}
+    for base, _, names in os.walk(folder):
+        for name in names:
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, folder)
+            try:
+                mode = os.lstat(path).st_mode & 0o777
+                text = "-> " + os.readlink(path) if os.path.islink(path) else Path(path).read_bytes().decode(errors="replace")
+            except OSError as e:
+                mode, text = 0, "(can't be read: %s)" % e
+            out[rel] = (mode, text)
+    return dict(sorted(out.items()))
+
+
+def _diff(old, new):
+    """A unified diff, file by file; `old` and `new` are {path: text}."""
+    lines = []
+    for path in sorted({*old, *new}):
+        lines += difflib.unified_diff(old.get(path, "").splitlines(), new.get(path, "").splitlines(),
+                                      "a/" + path, "b/" + path, lineterm="")
+    return "\n".join(lines)
+
+
+def _schedule(every):
+    if every is None:
+        return "only when run"
+    for size, unit in ((86400, "d"), (3600, "h"), (60, "min")):
+        if every >= size and every % size == 0:
+            return "every %d %s" % (every // size, unit)
+    return "every %g s" % every
+
+
+class Proposals:
+    def __init__(self, engine):
+        self.engine = engine
+        self.store, self.config = engine.store, engine.config
+
+    def _frozen(self, proposal_id):
+        return Path(self.config.proposals_dir) / str(proposal_id)
+
+    def _load(self, name, folder):
+        engine = self.engine
+        return toolspec.load_folder(name, folder, [h.name for h in engine.hosts], engine.here)
+
+    # -- proposing ---------------------------------------------------------------------------------------------
+
+    def propose(self, name, files, replaces, parent, who, now) -> dict:
+        """Freezes the tool and opens its case: {"proposal", "case"}. ValueError with the reason for a bad proposal, which
+        leaves nothing behind. ProposalRefused when it can't be written. An open proposal of the same name is replaced."""
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise ValueError("a tool's name is lower-case letters, digits and dashes, at most 41: %r" % (name,))
+        _check_files(files)
+        engine = self.engine
+        with engine._lock:
+            live = engine.tools.get(name)
+            if live is not None and live.layer == "repo":
+                raise ValueError(REPO_NAME)
+            replaced = self._replaced(replaces)
+            if parent is not None and self.store.case(parent) is None:
+                parent = None    # nobody to tell
+            tmp = None
+            try:
+                root = Path(self.config.proposals_dir)
+                root.mkdir(mode=0o700, parents=True, exist_ok=True)
+                tmp = tempfile.mkdtemp(prefix=".new-", dir=root)    # 0700
+                self._write(tmp, files)
+                tool = self._load(name, tmp)
+                if tool.error:
+                    raise ValueError(tool.error)
+                digest = toolspec.folder_digest(tmp)
+                proposal_id = self.store.add_proposal(name=name, digest=digest, state="open", parent_case=parent,
+                                                      replaces=json.dumps(replaced), created=now, who=who, reason="")
+                _remove(self._frozen(proposal_id))    # a restored database can reuse an id
+                os.rename(tmp, self._frozen(proposal_id))
+            except OSError as e:
+                raise ProposalRefused("can't freeze %s: %s" % (name, one_line(e)))
+            finally:
+                if tmp is not None:
+                    shutil.rmtree(tmp, ignore_errors=True)
+            for older in self.store.proposals(name=name, state="open"):
+                if older["id"] != proposal_id:
+                    self.store.update_proposal(older["id"], state="replaced", decided=now)
+                    self.engine.cases.close_tool_case(older["case_id"], "replaced by a newer proposal", now)
+            title = "Claude %s a tool: %s" % ("changed" if self.store.agent_tool(name) else "wrote", name)
+            case_id = engine.cases.open_tool_case(title, "tool:%d" % proposal_id, now)
+            self.store.update_proposal(proposal_id, case_id=case_id)
+        return {"proposal": proposal_id, "case": case_id}
+
+    def _replaced(self, replaces):
+        """The installed repo tools `replaces` names, each once."""
+        names = []
+        for raw in replaces or ():
+            tool = self.engine._tool_named(raw) if isinstance(raw, str) else None
+            if tool is None or tool.layer != "repo":
+                raise ValueError("--replaces %s: not an installed repo tool" % one_line(str(raw))[:80])
+            if tool.name not in names:
+                names.append(tool.name)
+        return names
+
+    @staticmethod
+    def _write(folder, files):
+        for path, text in files.items():
+            target = os.path.join(folder, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "wb") as f:
+                f.write(text.encode())
+        _set_modes(folder)
+
+    # -- the review ----------------------------------------------------------------------------------------------
+
+    def _base(self, row, current):
+        """The approved proposal this one changes, or None for a name with no approved tool."""
+        if current is None:
+            return None
+        earlier = [p for p in self.store.proposals(name=row["name"], state="approved") if p["id"] < row["id"]]
+        return earlier[-1] if earlier else None
+
+    def review(self, case) -> dict | None:
+        """What the user decides on, read from the frozen copy, so what is shown is what the digest covers. None for any
+        other case. Under no lock: a diff can take a moment."""
+        m = _IDENT.fullmatch(case.get("ident") or "") if case.get("kind") == "tool" else None
+        row = self.store.proposal(int(m.group(1))) if m else None
+        if row is None:
+            return None
+        name, folder = row["name"], self._frozen(row["id"])
+        replaces = json.loads(row["replaces"] or "[]")
+        current = self.store.agent_tool(name)
+        base = self._base(row, current)
+        new = base is None and (current is None or current["proposal_id"] == row["id"])
+        words = ["Turns off the repo tool %s and runs this instead" % x for x in replaces]
+        words += ["The repo tool %s stays off: this replaced it" % s["name"] for s in self.store.tool_states()
+                  if s["replaced_by"] == name and s["name"] not in replaces]
+        words.append("A new tool" if new else "A new version of this tool")
+        here = _texts(folder)
+        if not here:
+            words.append("Its frozen copy is gone: the files can't be shown")
+        texts = {path: text for path, (_, text) in here.items()}
+        old = {} if base is None else {p: t for p, (_, t) in _texts(self._frozen(base["id"])).items()}
+        return {"id": row["id"], "name": name, "state": row["state"], "new": new, "words": words,
+                "facts": self._facts(name, folder) if here else {},
+                "files": [{"path": path, "mode": "%04o" % mode, "text": text} for path, (mode, text) in here.items()],
+                "diff": "" if new else _diff(old, texts),
+                "replaces": [{"name": x, "diff": self._replaced_diff(x, texts)} for x in replaces],
+                "follows": self._follows(name, replaces), "reason": row["reason"] or ""}
+
+    def _facts(self, name, folder):
+        tool = self._load(name, folder)
+        return {"changes": tool.changes, "auto": tool.auto, "hosts": tool.hosts, "user": tool.user,
+                "schedule": _schedule(tool.every), "card": tool.card, "timeout": tool.timeout,
+                "params": toolspec.inventory({name: tool})[0]["params"]}
+
+    def _replaced_diff(self, name, texts):
+        tool = self.engine.tools.get(name)
+        if tool is None:
+            return ""
+        try:
+            files = toolspec.overlay_files(tool.layers or (tool.path,))
+            old = {path: Path(p).read_bytes().decode(errors="replace") for path, p in files.items()}
+        except OSError as e:
+            return "(%s can't be read: %s)" % (name, e)
+        return _diff(old, texts)
+
+    def _follows(self, name, replaces):
+        """What a swap sets off, as facts: each comes from how findings, baselines and the safe list already work."""
+        out = []
+        for x in replaces:
+            out.append("%s's findings close and %s's are new: findings are kept per tool" % (x, name))
+            items = sum(1 for item in self.store.items() if item["tool"] == x)
+            if items:
+                out.append("%s takes a fresh baseline: %s's %d stored items don't carry over, and what %s saw as new in "
+                           "its last minutes goes into that baseline" % (name, x, items, x))
+            out += ['The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
+                    % (entry["label"], entry["host"], x) for entry in self.store.entries()
+                    if x in (entry["tool"], entry["fix_tool"])]
+        return out
+
+    # -- deciding ------------------------------------------------------------------------------------------------
+
+    def _open(self, proposal_id):
+        row = self.store.proposal(proposal_id)
+        if row is None:
+            raise LookupError("no proposal %r" % (proposal_id,))
+        if row["state"] != "open":
+            raise PermissionError(PROPOSAL_GONE)
+        return row
+
+    def approve(self, proposal_id, who, now) -> dict:
+        """Installs exactly the frozen copy, turns off what it replaces, and reloads: {tool, loaded, note, off}.
+        LookupError for no such proposal, PermissionError(PROPOSAL_GONE) for one already decided, ProposalRefused when
+        its copy changed, a repo tool took the name or the folder can't be written; those three leave it open."""
+        engine = self.engine
+        with engine._lock:
+            row = self._open(proposal_id)
+            name = row["name"]
+            live = engine.tools.get(name)
+            if live is not None and live.layer == "repo":
+                raise ProposalRefused("a repo tool has the name %s now: propose a new name with --replaces" % name)
+            self._install(row)
+            self.store.set_agent_tool(name, row["digest"], who, now, row["case_id"], row["id"])
+            off = []
+            for x in json.loads(row["replaces"] or "[]"):
+                try:
+                    engine.set_tool_off(x, "replaced by %s" % name, who, now, replaced_by=name)
+                    off.append(x)
+                except LookupError:    # it has left since: nothing to turn off
+                    pass
+            self.store.update_proposal(row["id"], state="approved", decided=now, who=who)
+            engine.cases.close_tool_case(row["case_id"], "approved", now)
+            loaded = engine.reload_tools()
+            engine.due_now(name)    # a new version doesn't wait for the old one's time
+        note = loaded["note"] if loaded["ok"] else "%s; %s is live from the next start" % (loaded["note"], name)
+        self._tell(row, True, "", now)
+        return {"tool": name, "loaded": loaded["ok"], "note": note, "off": off}
+
+    def _install(self, row):
+        """Temp folder, its digest checked again, rename aside, rename in, remove the old. A crash leaves the old version
+        for `recover`, and an error puts it back."""
+        name = row["name"]
+        root = Path(self.config.agent_tools_dir)
+        fresh, old, live = root / (".new-" + name), root / (".old-" + name), root / name
+        if not toolspec.digest_matches(self._frozen(row["id"]), row["digest"]):
+            raise ProposalRefused(EDITED)
+        try:
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _remove(fresh)
+            _remove(old)
+            shutil.copytree(self._frozen(row["id"]), fresh, symlinks=True)
+            _set_modes(fresh)
+            if not toolspec.digest_matches(fresh, row["digest"]):
+                raise ProposalRefused(EDITED)
+            had = os.path.lexists(live)
+            if had:
+                os.rename(live, old)
+            try:
+                os.rename(fresh, live)
+            except OSError:
+                if had:
+                    os.rename(old, live)
+                raise
+        except OSError as e:
+            raise ProposalRefused("can't install %s: %s" % (name, one_line(e)))
+        finally:
+            shutil.rmtree(fresh, ignore_errors=True)
+        shutil.rmtree(old, ignore_errors=True)
+
+    def reject(self, proposal_id, reason, who, now) -> dict:
+        """Closes the case with the reason and tells the parent not to propose it again. The errors are `approve`'s
+        first two."""
+        reason = one_line(reason or "")[:REASON_MAX]
+        with self.engine._lock:
+            row = self._open(proposal_id)
+            self.store.update_proposal(row["id"], state="rejected", decided=now, who=who, reason=reason)
+            self.engine.cases.close_tool_case(row["case_id"], "rejected: %s" % reason if reason else "rejected", now)
+        self._tell(row, False, reason, now)
+        return {"proposal": row["id"], "tool": row["name"]}
+
+    def reject_case(self, case_id, reason, now) -> bool:
+        """Dismiss on a tool case: a Reject of its open proposal. False when the case has none."""
+        open_row = next((p for p in self.store.proposals(state="open") if p["case_id"] == case_id), None)
+        if open_row is None:
+            return False
+        try:
+            self.reject(open_row["id"], reason, "dismiss", now)
+        except PermissionError:    # decided in between: the case is closed, and that's what was asked
+            pass
+        return True
+
+    def _tell(self, row, approved, reason, now):
+        """The parent conversation hears the verdict in a strict turn. The decision stands whatever becomes of that."""
+        if row["parent_case"] is None:
+            return
+        text = agentrules.tool_verdict_message(row["name"], approved, reason)
+        try:
+            self.engine.agent.tell(row["parent_case"], text, now)
+        except Exception as e:    # Claude Code can't be run now, say
+            sys.stderr.write("housekeepd: telling case %s about tool %s: %s\n" % (row["parent_case"], row["name"], e))
+
+    # -- removing ------------------------------------------------------------------------------------------------
+
+    def remove(self, name, who, now) -> dict:
+        """Decided by the approval's row, never by the live tool: a tool folded into the repo is still removable. Deletes
+        the folder and the row and turns on what it replaced: {tool, on, loaded, note}. A folder with no row (a crash, a
+        hand) goes too. ValueError for a repo tool; LookupError for no such tool; ProposalRefused when the folder can't be
+        deleted."""
+        name = str(name).strip().lower()
+        engine = self.engine
+        with engine._lock:
+            folder = Path(self.config.agent_tools_dir) / name
+            row = self.store.agent_tool(name)
+            live = engine.tools.get(name)
+            repo = live is not None and live.layer == "repo"
+            if row is None and repo:
+                raise ValueError(REPO_REMOVE)
+            if row is None and not (NAME.fullmatch(name) and os.path.lexists(folder)):
+                raise LookupError("no agent tool %s" % one_line(name)[:80])
+            try:
+                _remove(folder)
+            except OSError as e:
+                raise ProposalRefused("can't delete %s: %s" % (name, one_line(e)))
+            self.store.delete_agent_tool(name)
+            on = self.store.clear_replaced_by(name)
+            if not repo:    # with a repo tool of this name, an off row is that tool's
+                self.store.clear_tool_off(name)
+            loaded = engine.reload_tools()
+            if not loaded["ok"]:
+                engine._apply_tool_states()    # the rows hold whatever the load did
+            for x in on:
+                engine.due_now(x)
+        return {"tool": name, "on": on, "loaded": loaded["ok"], "note": loaded["note"]}
+
+    # -- start and thinning -----------------------------------------------------------------------------------------
+
+    def recover(self):
+        """At start: a `.old-<name>` with no `<name>` is a crash between the two renames, so it goes back and the tools
+        load again; every other `.new-*` and `.old-*` goes. Logged, never fatal: the tool then just shows as broken."""
+        root, frozen = Path(self.config.agent_tools_dir), Path(self.config.proposals_dir)
+        back = False
+        try:
+            names = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
+            for name in names:
+                if name.startswith(".old-") and not os.path.lexists(root / name[len(".old-"):]):
+                    os.rename(root / name, root / name[len(".old-"):])
+                    back = True
+                elif name.startswith((".old-", ".new-")):
+                    _remove(root / name)
+            for path in frozen.glob(".new-*") if frozen.is_dir() else ():
+                _remove(path)
+        except OSError as e:
+            sys.stderr.write("housekeepd: recovering the agent tools: %s\n" % e)
+        if back:
+            self.engine.reload_tools()
+
+    def thin(self, now):
+        """Removes the frozen copies of proposals decided over KEEP_S ago, except each tool's current approved one."""
+        keep = {r["proposal_id"] for r in self.store.agent_tools()}
+        for row in self.store.proposals():
+            if row["decided"] is not None and row["decided"] < now - KEEP_S and row["id"] not in keep:
+                shutil.rmtree(self._frozen(row["id"]), ignore_errors=True)

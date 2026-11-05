@@ -1028,3 +1028,20 @@ def test_tool_states(tmp_path):
     assert store.clear_replaced_by("c") == ["a", "d"] and store.clear_replaced_by("c") == []
     assert store.clear_tool_off("b") is True and store.tool_states() == []
     store.close()
+
+
+def test_proposals(tmp_path):
+    store = Store(tmp_path / "h.sqlite")
+    try:
+        one = store.add_proposal(name="a", digest="d", state="open", replaces="[]", created=1.0, who="cli", reason="")
+        two = store.add_proposal(name="b", digest="e", state="open", replaces="[]", created=2.0, who="cli", reason="")
+        assert store.proposal(one)["name"] == "a" and store.proposal(99) is None
+        store.update_proposal(one, state="approved", decided=3.0)
+        assert [p["id"] for p in store.proposals()] == [one, two]
+        assert [p["id"] for p in store.proposals(name="a")] == [one]
+        assert [p["id"] for p in store.proposals(state="open")] == [two]
+        assert store.proposals(name="a", state="open") == []
+        with pytest.raises(ValueError):
+            store.update_proposal(one, nope=1)
+    finally:
+        store.close()

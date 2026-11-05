@@ -189,6 +189,15 @@ def test_daemon_status_says_the_agent_is_enabled(daemon):
     assert "agent: on" in daemon.log.read_text()
 
 
+def test_a_crash_between_an_approves_renames_is_undone_at_start(daemon):
+    root = daemon.base / "db" / "agent-tools"
+    old = make_tool(root, ".old-mine", 'title = "Mine"\nevery = "1h"\n', "#!/bin/sh\necho hi\n")
+    (root / ".new-mine").mkdir()
+    daemon.start()
+    assert (root / "mine" / "run").is_file()
+    assert not old.exists() and not (root / ".new-mine").exists()
+
+
 def test_daemon_survives_a_broken_tool(daemon):
     make_tool(daemon.tools, "calm", 'title = "Calm"\ncard = true\nhost = "hub"\n', CALM)
     make_tool(daemon.tools, "bad", 'title = "Bad\ncard = true\n', CALM)    # invalid TOML

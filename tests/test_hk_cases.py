@@ -1654,3 +1654,22 @@ def test_a_triage_verdict_that_lands_after_a_settle_keeps_claudes_answer(store, 
     assert json.loads(store.case(cid)["verdict"]) == {"why": ["it was fine"], "settled": True, "by": "Claude"}
     assert book.digest_parts(NOW, NOW + 30)["inbox_lines"] == ["is it fine?: it was fine"]
     assert notifier.calls == []
+
+
+def test_taps_of_a_tool_case_leave_out_dismiss(store, book):
+    cid = book.open_tool_case("Claude wrote a tool: mine", "tool:1", NOW)
+    assert "dismiss" not in book.taps(store.case(cid))
+    assert "dismiss" not in book.detail(cid, NOW)["taps"]
+    book.dismiss(cid, NOW)    # it still closes: Engine.dismiss_case makes it a Reject first
+    assert store.case(cid)["closed"] == NOW and store.case(cid)["close_reason"] == "dismissed"
+
+
+def test_agent_tools_line_is_only_on_a_local_monday(store, book):
+    sunday, monday = 1793520000.0, 1793520000.0 + 86400    # 2026-11-01 is a Sunday
+    assert datetime.datetime.fromtimestamp(monday, datetime.timezone.utc).weekday() == 0
+    assert book.digest_parts(0, monday)["agent_tools_line"] == ""    # none yet
+    store.set_agent_tool("b", "sha256:x", "page", NOW, None, None)
+    store.set_agent_tool("a", "sha256:x", "page", NOW, None, None)
+    assert book.digest_parts(0, monday)["agent_tools_line"] == "Only on this machine: a, b"
+    assert book.digest_parts(0, sunday)["agent_tools_line"] == ""
+    assert book.digest_parts(0, monday + 86400)["agent_tools_line"] == ""

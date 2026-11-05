@@ -1242,9 +1242,10 @@ def cli_agent():
     (base / "web").mkdir()
     (base / "out").mkdir()
     (base / "db").mkdir()
+    (base / "tools").mkdir()
     config = Config(db=base / "db" / "h.sqlite", user_login="owner@example.com", socket=base / "run" / "web.sock",
                     cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out", events_listen=None,
-                    timezone="UTC", tokens={"vps": SECRET_TOKEN},
+                    timezone="UTC", tokens={"vps": SECRET_TOKEN}, tools_dirs=(base / "tools",),
                     agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
     config.cli_token.write_text(TOKEN + "\n")
     store = Store(config.db)
@@ -1945,6 +1946,115 @@ def test_tool_list_shows_off_and_layer(srv):
     assert re.fullmatch(r"mine \(agent\) +reads +hub +T", lines[1])
     assert re.fullmatch(r"gone +off: replaced by mine", lines[2])
     assert re.fullmatch(r"both +off: x", lines[3])
+
+
+def _folder(base, name="mine"):
+    folder = base / "src" / name
+    make_tool(base / "src", name, 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n', "#!/bin/sh\necho hi\n")
+    return folder
+
+
+def test_tool_propose_refuses_symlinks_and_binary(cli_agent, tmp_path):
+    folder = _folder(tmp_path)
+    (folder / "deep").mkdir()
+    (folder / "deep" / "link").symlink_to("/etc/hostname")
+    code, _, err = run_hk(["tool", "propose", str(folder)], cli_agent)
+    assert code == 2 and "deep/link" in err and "symlink" in err
+    (folder / "deep" / "link").unlink()
+    (folder / "deep" / "dirlink").symlink_to("/etc")
+    code, _, err = run_hk(["tool", "propose", str(folder)], cli_agent)
+    assert code == 2 and "deep/dirlink" in err and "symlink" in err
+    (folder / "deep" / "dirlink").unlink()
+    (folder / "deep" / "blob").write_bytes(b"\xff\xfe\x00")
+    code, _, err = run_hk(["tool", "propose", str(folder)], cli_agent)
+    assert code == 2 and "deep/blob" in err and "UTF-8" in err
+    (folder / "deep" / "blob").unlink()
+    os.mkfifo(folder / "deep" / "pipe")    # a pipe is never opened: this would hang
+    code, _, err = run_hk(["tool", "propose", str(folder)], cli_agent)
+    assert code == 2 and "deep/pipe" in err
+    (folder / "deep" / "pipe").unlink()
+    (folder / "big").write_text("x" * (257 * 1024))
+    code, _, err = run_hk(["tool", "propose", str(folder)], cli_agent)
+    assert code == 2 and "256 KB" in err
+    (folder / "big").unlink()
+    alias = tmp_path / "alias"
+    alias.symlink_to(folder)
+    code, _, err = run_hk(["tool", "propose", str(alias)], cli_agent)
+    assert code == 2 and "symlink" in err
+    code, _, err = run_hk(["tool", "propose", str(tmp_path / "nothing")], cli_agent)
+    assert code == 2 and "nothing" in err
+    assert cli_agent.store.proposals() == []
+
+
+def test_tool_propose_sends_hk_case_and_replaces(cli_agent, tmp_path):
+    _install(cli_agent, "app")
+    _install(cli_agent, "web")
+    _install(cli_agent, "other")
+    parent = cli_agent.engine.cases.open_ask("x", 1.0)
+    folder = _folder(tmp_path)
+    code, out, _ = run_hk(["tool", "propose", str(folder), "--replaces", "app,web", "--replaces=other"], cli_agent,
+                          env={"HK_CASE": str(parent)})
+    assert code == 0 and "proposal 1" in out and "waits for the user" in out
+    row = cli_agent.store.proposal(1)
+    assert row["name"] == "mine" and row["parent_case"] == parent and json.loads(row["replaces"]) == ["app", "web", "other"]
+    code, out, _ = run_hk(["tool", "propose", str(folder) + "/", "--json"], cli_agent, head=True)
+    assert code == 0 and json.loads(out)["proposal"] == 2
+    assert cli_agent.store.proposal(2)["parent_case"] is None
+    code, _, err = run_hk(["tool", "propose", str(folder), "--replaces", "nope"], cli_agent)
+    assert code == 2 and "nope" in err
+    code, _, err = run_hk(["tool", "off", "app", "--replaces", "x"], cli_agent)
+    assert code == 2 and "--replaces" in err
+    code, _, err = run_hk(["tool", "propose"], cli_agent)
+    assert code == 2 and "folder" in err
+    code, _, err = run_hk(["tool", "propose", str(folder), "more"], cli_agent)
+    assert code == 2 and "more" in err
+
+
+def test_tool_approve_reject_rm(cli_agent, tmp_path):
+    _install(cli_agent, "app")
+    folder = _folder(tmp_path)
+    run_hk(["tool", "propose", str(folder), "--replaces", "app"], cli_agent)
+    shown = run_hk(["case", "1"], cli_agent)[1]
+    assert "Turns off the repo tool app and runs this instead" in shown and "+++ b/tool.toml" in shown
+    assert "tool approve 1" in shown and "Taps:" not in shown
+    code, out, _ = run_hk(["tool", "approve", "#1"], cli_agent)
+    assert code == 0 and "mine is installed" in out and "app is off" in out
+    code, _, err = run_hk(["tool", "1", "approve"], cli_agent)    # either order, and it is gone now
+    assert code == 2 and "already decided" in err
+    other = _folder(tmp_path, "two")
+    run_hk(["tool", "propose", str(other)], cli_agent)
+    code, out, _ = run_hk(["tool", "reject", "2", "too", "--broad", "for", "me"], cli_agent)
+    assert code == 0 and "rejected" in out
+    assert cli_agent.store.proposal(2)["reason"] == "too --broad for me"
+    code, out, _ = run_hk(["tool", "rm", "mine"], cli_agent)
+    assert code == 0 and "mine is removed" in out and "app is on" in out
+    assert cli_agent.store.agent_tool("mine") is None
+    for verb in ("remove", "delete"):
+        code, _, err = run_hk(["tool", verb, "mine"], cli_agent)
+        assert code == 2 and "mine" in err
+    code, _, err = run_hk(["tool", "rm", "app"], cli_agent)
+    assert code == 2 and "hk tool disable" in err
+    code, _, err = run_hk(["tool", "approve", "x"], cli_agent)
+    assert code == 2 and "number" in err
+
+
+def test_tool_approve_is_refused_under_hk_agent(cli_agent, tmp_path):
+    run_hk(["tool", "propose", str(_folder(tmp_path))], cli_agent)
+    for argv in (["tool", "approve", "1"], ["tool", "1", "approve"], ["tool", "reject", "1"], ["tool", "1", "Reject"],
+                 ["tool", "1", "--replaces", "x", "approve"], ["tool", "1", "--replaces=x", "reject", "no"],
+                 ["tool", "1", "--json", "approve"], ["tool", "1", "--", "approve"]):
+        code, _, err = run_hk(argv, head=False, env=_as_agent(cli_agent))
+        assert code == 2 and "approves no tool" in err, argv
+    assert cli_agent.store.proposal(1)["state"] == "open"
+
+
+def test_what_a_tool_verb_means_under_hk_agent():
+    env = {"HK_AGENT": "1"}
+    for argv in (["tool", "propose", "./approve"], ["tool", "propose", "approve"], ["tool", "propose", "x", "--replaces", "approve"],
+                 ["tool", "rm", "x"], ["tool", "remove", "x"], ["tool", "delete", "x"], ["tool", "off", "x", "approve", "it"]):
+        assert cli.agent_refusal(argv, env) is None, argv
+    for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"]):
+        assert "verb comes first" in cli.agent_refusal(argv, env), argv
 
 
 @pytest.mark.parametrize("argv, rest, sock", [

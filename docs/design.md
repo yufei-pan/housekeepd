@@ -116,6 +116,41 @@ tool that left loses its due times. `_close_departed` then closes a removed card
 old dict and says why in the answer; the change is live from the next start. Readers that walk the dict in Python
 (`_tool_named`, `triage.find_tool`) walk a `list(...)` of it.
 
+**Proposals (`hkcore/proposals.py`).** `hk tool propose <folder>` reads the folder and refuses, by path, a symlink at any
+depth, anything but a plain file, and what isn't UTF-8. It POSTs a file map to `/api/tools/propose`, the one route with a
+512 KiB body limit. The server checks the name (`[a-z0-9][a-z0-9-]{0,40}`, and never a repo tool's), at most 32 files and
+256 KB, text with no NUL or U+FFFD, relative readable paths with no `..`, dot names, backslashes or empty parts, that
+`replaces` names installed repo tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a
+400 with the reason and leaves nothing behind. A good one is frozen in `paths.proposals/<id>` (0700, `run` 0755, the rest
+0644), its digest goes in the `proposals` row, and a `tool` case opens and pushes. An open proposal of the same name goes
+to `replaced` and its case closes.
+
+**The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain words
+at the top, the facts from the parsed tool, every file, the diff against the frozen copy of the last approved proposal (never
+the installed folder, so a hand edit can't hide in it), for a swap the diff against the replaced tool's overlaid files, and
+what follows. `hk case <id>` prints it.
+
+**Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must match (409).
+A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked again; the old folder is
+renamed to `.old-<name>`, the new one renamed in, and the old removed. The row, one `set_tool_off(x, "replaced by <name>")`
+per replaced tool, the case's close and `reload_tools()` follow, and the tool is due at once. A failed reload says so in the
+answer, and the tool is live from the next start. A repo tool that took the name since is a 409.
+`Proposals.recover()` at start renames back a `.old-<name>` that has no `<name>`, reloads if it did, and drops every other
+`.new-*` and `.old-*`, so a crash leaves the old version in place and the proposal open. `thin()`, hourly, removes frozen
+copies of proposals decided over 30 days ago, except each tool's current approved one.
+
+**Reject** closes the case with the reason. Dismiss on a `tool` case means Reject; `taps` leaves it out, since a tool case is
+decided by Approve and Reject. After either decision the parent conversation (`HK_CASE`, sent as `case`) gets a strict turn through
+`AgentRunner.tell`, once the engine's and the CaseBook's locks are let go, so a full stdin pipe or a slow spawn can't stall
+`tick` or `status`. A decision stands whatever becomes of that turn.
+
+**Remove** is decided by the `agent_tools` row, never by the live tool, so a tool folded into the repo can still be removed:
+its folder and row go and the repo tool stays. `clear_replaced_by` turns on what it replaced, and they are due at once. A
+tool that was off loses its own row, unless a repo tool of that name owns the row now. A tool turned off by hand stays off.
+A new version proposed without `--replaces` leaves what the earlier one replaced off, and its review says so. A folder
+nobody approved (a crash, a hand) is removed too. With no row and no such folder: a repo tool is a 400 pointing at
+`hk tool disable`, anything else a 404. On a local Monday the digest names the agent tools, `Only on this machine: a, b`.
+
 **Off is a state, not a file.** A row in `tool_states` (name, why, `replaced_by`, who, when) turns a tool off, a repo or an
 agent one; the folder stays, and `make install` leaves the row alone. `Engine._apply_tool_states()` sets each `Tool.off`
 from the rows at every load, to `replaced by Y` or the why. A tool that's off isn't scheduled, has no card, isn't on
@@ -665,8 +700,8 @@ Code's rule, not `hk`'s. `env -u HK_AGENT` gets past this; docs/limitations.md s
 One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` (raw metrics, 14 days) and
 `rollup` (5-minute buckets, a year), `runs`, `latest` (each card's last output), `findings`, `events`, `pushes`,
 `cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes`, `agent_prompts` (what Claude Code
-waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests) and
-`meta`. A database from an
+waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests),
+`tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay) and `meta`. A database from an
 older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
 store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine.
 

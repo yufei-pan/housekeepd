@@ -23,6 +23,7 @@ from hkcore.agent import PROMPT_GONE, SHOWN_MAX
 from hkcore.cases import TEXT_MAX
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
+from hkcore.proposals import PROPOSAL_GONE
 from hkcore.store import Store
 from hkcore.toolspec import ArgError, load_tools
 
@@ -180,7 +181,9 @@ def real_srv():
     """A real Engine (with a Store and no tools) behind make_servers."""
     base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))
     store = Store(base / "h.sqlite")
-    engine = Engine(store, Config(timezone="UTC", db=base / "h.sqlite"), load_hosts(HOSTS_TOML), {})
+    (base / "tools").mkdir()
+    engine = Engine(store, Config(timezone="UTC", db=base / "h.sqlite", tools_dirs=(base / "tools",)),
+                    load_hosts(HOSTS_TOML), {})
     try:
         ns, stop = serve(engine, base)
         ns.store = store
@@ -198,6 +201,65 @@ def install_tool(ns, name, toml='title = "T"\ncard = true\nevery = "5m"\nhost = 
     folder = ns.base / "tools"
     make_tool(folder, name, toml, "#!/bin/sh\necho hi\n")
     ns.engine.tools[name] = load_tools(folder, ["hub"])[name]
+
+
+PROPOSED = {"run": "#!/bin/sh\necho hi\n", "tool.toml": 'title = "T"\ncard = true\nevery = "5m"\nhost = "hub"\n'}
+
+
+def tool_post(srv, path, body, headers=None):
+    code, _, answer = unix_request(srv.sock, "POST", path, body, user(srv) if headers is None else headers)
+    return code, json.loads(answer) if answer else None
+
+
+def test_propose_takes_512_kb_and_others_keep_64(real_srv):
+    big = {"name": "mine", "files": {**PROPOSED, "data": "x" * (300 * 1024)}}
+    code, answer = tool_post(real_srv, "/api/tools/propose", big)
+    assert code == 400 and "256 KB" in answer["error"]    # read, and refused for its files, not for its body
+    code, answer = tool_post(real_srv, "/api/tell", {"text": "x" * (300 * 1024)})
+    assert (code, answer) == (413, {"error": "request body over 64 KiB"})
+    code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "mine", "files": {"x": "x" * (600 * 1024)}})
+    assert (code, answer) == (413, {"error": "request body over 512 KiB"})
+
+
+def test_proposal_routes_answer_as_the_brief_says(real_srv):
+    install_tool(real_srv, "app")
+    code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "mine", "files": PROPOSED, "replaces": "app, app",
+                                                         "case": None})
+    assert code == 201 and set(answer) == {"proposal", "case"}
+    first = answer["proposal"]
+    assert real_srv.store.case(answer["case"])["kind"] == "tool"
+    code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "Bad name", "files": PROPOSED})
+    assert code == 400 and "name" in answer["error"]
+    for body in ({"name": "x", "files": "nope"}, {"name": 3, "files": PROPOSED}, {"name": "x", "files": PROPOSED, "case": "y"},
+                 {"name": "x", "files": PROPOSED, "replaces": 3}):
+        assert tool_post(real_srv, "/api/tools/propose", body)[0] == 400, body
+    assert tool_post(real_srv, "/api/proposals/999/approve", {})[0] == 404
+    assert tool_post(real_srv, "/api/proposals/%d/flip" % first, {})[0] == 400
+    (real_srv.engine.config.proposals_dir / str(first) / "extra").write_text("x")
+    code, answer = tool_post(real_srv, "/api/proposals/%d/APPROVE" % first, {})
+    assert code == 409 and "changed" in answer["error"]
+    (real_srv.engine.config.proposals_dir / str(first) / "extra").unlink()
+    code, answer = tool_post(real_srv, "/api/proposals/%d/approve" % first, {})
+    assert code == 200 and answer["tool"] == "mine" and answer["loaded"] is True
+    code, answer = tool_post(real_srv, "/api/proposals/%d/approve" % first, {})
+    assert code == 410 and answer["error"] == PROPOSAL_GONE
+    code, answer = tool_post(real_srv, "/api/tools/propose", {"name": "two", "files": PROPOSED, "case": "#12"})
+    second = answer["proposal"]
+    assert code == 201 and real_srv.store.proposal(second)["parent_case"] is None    # no such case
+    assert tool_post(real_srv, "/api/proposals/%d/reject" % second, {"reason": 3})[0] == 400
+    code, answer = tool_post(real_srv, "/api/proposals/%d/reject" % second, {"reason": "no"})
+    assert code == 200 and real_srv.store.proposal(second)["reason"] == "no"
+    assert tool_post(real_srv, "/api/tools/nope/remove", {})[0] == 404
+    assert tool_post(real_srv, "/api/tools/..%2F..%2Fetc/remove", {})[0] == 404
+    code, answer = tool_post(real_srv, "/api/tools/mine/RM", {})
+    assert code == 200 and answer["tool"] == "mine"
+
+
+def test_proposal_routes_need_the_run_code_from_the_page(real_srv):
+    for path in ("/api/tools/propose", "/api/proposals/1/approve", "/api/proposals/1/reject", "/api/tools/mine/remove"):
+        code, answer = tool_post(real_srv, path, {"name": "mine", "files": PROPOSED}, NTFY_LIKE)
+        assert (code, answer["error"]) == (403, web.RUN_CODE_REFUSED), path
+    assert real_srv.store.proposals() == []
 
 
 def test_off_run_is_409(real_srv):

@@ -382,6 +382,11 @@ def _digest_entries(folder, rel, out):
                 _digest_entries(e.path, name + b"/", out)
 
 
+# What a proposal may hold. `hk tool propose` reads no further than this, and the server refuses past it.
+PROPOSAL_FILES_MAX = 32
+PROPOSAL_BYTES_MAX = 256 * 1024
+
+
 def folder_digest(path) -> str:
     """"sha256:<hex>" over everything in the folder, sorted by relative path, dot names and `__pycache__` included: a
     file by its path, `mode & 0o777` and bytes, a symlink by its path and target (never followed), a subfolder by its

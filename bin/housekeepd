@@ -246,6 +246,7 @@ def main(argv=None):
     engine = Engine(store, config, hosts, tools, notifier=notifier, cases=cases,
                     env={"HK_SOCKET": str(config.socket), "HK_TOKEN_FILE": str(config.cli_token), "HOME": "/root",
                          "PATH": PATH})
+    engine.proposals.recover()    # what a crash left between two renames, before anything runs
     # triage off (no url or no key): every case pushes by the rules after the wait, without a why
     llm = LLM(config.triage_url, config.triage_key, config.triage_model, timeout=triage.REQUEST_TIMEOUT_S) \
         if config.triage_on else None
@@ -271,6 +272,7 @@ def main(argv=None):
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(
                  cases, engine.safe, store.last_created("digest") or now - 86400, now)), stop),
              every("thin", 3600, store.thin, stop),
+             every("thin-proposals", 3600, engine.proposals.thin, stop),
              every("clean-out", 3600, lambda now: clean_out(config.out_dir, store, now), stop)]
     log(site_layer_line(config.tools_dirs, overrides, added))
     for line in off_limits_lines(hosts) + agentrules.skipped_off_limits_lines(hosts):
