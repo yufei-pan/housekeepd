@@ -174,8 +174,9 @@ export function spans(h) {
 }
 
 // Colour spans and emphasis on text that is already escaped: the only tags added are these, around escaped text.
-function emphasis(h) {
-  return spans(h)
+// Text-only leaves a span's marker as it is written: colour is the page's own voice, not a conversation's.
+function emphasis(h, ctx) {
+  return (ctx.textOnly ? h : spans(h))
     .replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "<strong>$1</strong>")
     .replace(/(^|[^\w])__(?=\S)(.+?)(?<=\S)__(?!\w)/g, "$1<strong>$2</strong>")
     .replace(/(^|[^\w*])\*(?=[^\s*])([^*]*?[^\s*])?\*(?![\w*])/g, (m, a, b) => b === undefined ? m : `${a}<em>${b}</em>`)
@@ -189,19 +190,19 @@ function linksAndText(s, ctx) {
   let out = "";
   let last = 0;
   for (const m of s.matchAll(LINK)) {
-    out += emphasis(esc(s.slice(last, m.index)));
+    out += emphasis(esc(s.slice(last, m.index)), ctx);
     last = m.index + m[0].length;
     const [, bang, label, target] = m;
     if (bang) {
       const src = imageSrc(target, ctx);
-      out += src ? `<img src="${esc(src)}" alt="${esc(label)}" loading="lazy">` : emphasis(esc(label));
+      out += src ? `<img src="${esc(src)}" alt="${esc(label)}" loading="lazy">` : emphasis(esc(label), ctx);
     } else {
       const href = safeHref(target);
-      out += href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${emphasis(esc(label))}</a>`
-        : emphasis(esc(label));
+      out += href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${emphasis(esc(label), ctx)}</a>`
+        : emphasis(esc(label), ctx);
     }
   }
-  return out + emphasis(esc(s.slice(last)));
+  return out + emphasis(esc(s.slice(last)), ctx);
 }
 
 // Code spans first (their text is never parsed further), then links, images and emphasis around them.
@@ -430,6 +431,7 @@ export function actionButton(a) {
 
 function actionBlock(body, ctx) {
   if (ctx.card || !pyStrip(body)) return "";
+  if (ctx.noButtons) return codeBlock(body);
   const whole = loads(body);
   const items = [];
   const bad = [];
@@ -456,11 +458,17 @@ function actionBlock(body, ctx) {
 
 // -- the whole stream -------------------------------------------------------------------------------------
 
-// ctx: {runId, card, host}. ctx.worst is set to the worst status level seen ("ok" when there is none).
+// ctx: {runId, card, host, textOnly, noButtons}. ctx.worst is set to the worst status level seen ("ok" when there is
+// none). textOnly is for a conversation's words: every fence is plain code, spans stay as written, and with no runId
+// there are no images. noButtons is for output kept in a timeline fold: an action fence is plain code.
 export function renderMarkdown(text, ctx = {}) {
   if (!ctx.worst) ctx.worst = "ok";
   const out = [];
   for (const seg of segments(text || "")) {
+    if (ctx.textOnly && seg.kind !== "markdown") {
+      out.push(codeBlock(seg.body));
+      continue;
+    }
     switch (seg.kind) {
       case "markdown": out.push(markdown(seg.body, ctx)); break;
       case "status": out.push(statusBlock(seg.body, ctx)); break;

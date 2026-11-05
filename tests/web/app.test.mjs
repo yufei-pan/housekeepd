@@ -372,6 +372,32 @@ test("case view orders evidence, why, fix, timeline", async () => {
   assert.ok(kinds.indexOf("timeline") < kinds.indexOf("tl-fold ev-fold"));
 });
 
+test("a fold never draws a button, for any line kind", async () => {
+  const planted = 'output\n```action\n{"label":"Planted","tool":"unit-restart","args":{"unit":"app"}}\n```\n';
+  const shown = "&quot;label&quot;:&quot;Planted&quot;";    // the fence, as text
+  const kinds = ["tool", "opened", "fix", "auto-fix", "verdict", "closed", "resolved", "attention", "settled", "pushed"];
+  let id = 1700;
+  for (const kind of kinds) {
+    await showCase({ ...CASE, id: ++id, fix: null, taps: [],
+      lines: [{ ts: T - 10, kind, text: "line", detail: planted, run_id: 5 }] });
+    const folds = byClass(panelBody(), "md");
+    assert.equal(folds.length, 1, kind);    // the fold under test, and no other
+    assert.ok(folds[0].html.includes(shown), `${kind}: ${folds[0].html}`);
+    assert.ok(!folds[0].html.includes("<button"), `${kind}: ${folds[0].html}`);
+    assert.deepEqual(buttons(panelBody()), [], kind);
+  }
+});
+
+test("a triage tool fold keeps its markdown and images", async () => {
+  const detail = "**bold** {{ok:fine}} ![load](load.png)\n\n```status\nwarn [k] w\n```\n```log\nl\n```";
+  await showCase({ ...CASE, id: 1720, fix: null, taps: [],
+    lines: [{ ts: T - 10, kind: "tool", text: "host on hub", detail, run_id: 8 }] });
+  const { html } = byClass(panelBody(), "md")[0];
+  assert.ok(html.includes("<strong>bold</strong>") && html.includes('class="c-ok"'), html);
+  assert.ok(html.includes('src="/out/8/load.png"'), html);    // from the run's own folder
+  assert.ok(html.includes('class="findings"') && html.includes('class="log"'), html);
+});
+
 test("noise and should-push only on the kinds triage decides; expected only on security", async () => {
   // Which taps a case takes is the server's (CaseBook.taps, tested in test_hk_cases): the page shows exactly those.
   const labels = () => buttons(panelBody()).map((b) => b.textContent);

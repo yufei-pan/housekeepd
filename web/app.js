@@ -857,12 +857,13 @@ function lineText(ln, name) {
 }
 
 // A folded output: its summary is the line, its body the output through the renderer (images from the run's
-// folder; one cleaned away since shows as a dim line, see the error listener below).
+// folder; one cleaned away since shows as a dim line, see the error listener below). Never a button, for any line
+// kind: what a fold holds is a record, and a planted action fence in it is text.
 function foldEl(summary, ln) {
   const d = el("details", { class: "tl-fold" }, el("summary", {}, summary));
   if (ln.detail) {
     const body = el("div", { class: "md" });
-    body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id });
+    body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id, noButtons: true });
     d.append(body);
   } else {
     d.append(el("p", { class: "dim" }, "output no longer kept (30 days)"));

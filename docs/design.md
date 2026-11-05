@@ -88,6 +88,15 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text.
 
+`renderMarkdown` has two narrower readings, for text that must not look like the page's own:
+
+- `{textOnly: true}`, for what Claude says in a conversation: every fence is plain code (`status`, `metrics`, `chart`,
+  `log` and `action` alike), `{{level:text}}` stays as written, and with no `runId` there are no images. Links stay,
+  through `safeHref`.
+- `{runId, noButtons: true}`, for a timeline fold, whatever the line's kind: an `action` fence is plain code and
+  draws no button, even when a planted one sits in triage's tool output. Markdown, images and the other blocks stay.
+  A button comes only from a tool run's own output and from the fields the server sends.
+
 ## The agent layer
 
 Tools Claude Code wrote and the user approved live in `paths.agent_tools` (by default `agent-tools` beside the

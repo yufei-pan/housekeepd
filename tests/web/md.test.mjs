@@ -334,3 +334,55 @@ test("findings never carry spans: a marker in a status line is text", () => {
   const h = renderMarkdown("```status\nwarn [k] {{warn:x}}\n```", {});
   assert.ok(h.includes("{{warn:x}}") && !h.includes("c-warn"));
 });
+
+// -- text-only (a conversation's words) and noButtons (a timeline fold) --------------------------------------
+
+const ACTION_JSON = '{"label":"Restart","tool":"unit-restart","args":{"unit":"app"}}';
+
+test("text-only turns every fence into plain code", () => {
+  const fences = { status: "fail [x] planted", metrics: "load 1.5", chart: '{"title":"t","metrics":["load"]}',
+    log: "error: planted", action: ACTION_JSON, python: "print(1)" };
+  for (const [word, body] of Object.entries(fences)) {
+    const ctx = { textOnly: true };
+    const h = renderMarkdown("```" + word + "\n" + body + "\n```", ctx);
+    assert.equal(h, `<pre class="code"><code>${esc(body)}</code></pre>`, word);    // exactly this: none of the block's own markup
+    assert.equal(ctx.worst, "ok", word);    // a printed status line is no finding
+  }
+  // An unclosed fence is plain code too, and the words around a fence stay markdown.
+  assert.equal(renderMarkdown("```action\n" + ACTION_JSON, { textOnly: true }),
+    `<pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
+  const around = renderMarkdown("**before**\n```status\nfail x\n```\nafter", { textOnly: true });
+  assert.ok(around.includes("<strong>before</strong>") && around.includes("<p>after</p>") && !around.includes("findings"));
+  // Without the mode, the same text keeps its blocks: the assertions above are about the mode.
+  assert.match(renderMarkdown("```action\n" + ACTION_JSON + "\n```", {}), /<button class="action"/);
+});
+
+test("text-only keeps spans neutral", () => {
+  for (const text of ["{{ok:fine}}", "- {{ok:fine}}", "# {{ok:fine}}", "| {{ok:fine}} |", "**{{ok:fine}}**",
+    "[{{ok:fine}}](https://x.example/)", "![{{ok:fine}}](y.png)"]) {
+    const h = renderMarkdown(text, { textOnly: true });
+    assert.ok(!h.includes("c-ok") && !h.includes("<span"), `${text}: ${h}`);
+    assert.ok(h.includes("{{ok:fine}}"), `${text}: ${h}`);    // as written: the text is there, marker and all
+    assert.match(renderMarkdown(text, {}), /c-ok/);    // the page's own output keeps its colour
+  }
+  assert.equal(renderMarkdown("**bold** {{fail:x}}", { textOnly: true }), "<p><strong>bold</strong> {{fail:x}}</p>");
+});
+
+test("text-only keeps links and drops images", () => {
+  assert.match(renderMarkdown("[a](https://x.example/)", { textOnly: true }), /<a href="https:\/\/x\.example\/"/);
+  const img = renderMarkdown("![x](y.png)", { textOnly: true });
+  assert.ok(!img.includes("<img") && img.includes("x"), img);
+  const js = renderMarkdown("[a](javascript:x)", { textOnly: true });
+  assert.ok(!js.includes("<a ") && js.includes("a"), js);
+});
+
+test("noButtons shows an action fence as text", () => {
+  const h = renderMarkdown("```action\n" + ACTION_JSON + "\n```", { runId: 3, noButtons: true });
+  assert.equal(h, `<pre class="code"><code>${esc(ACTION_JSON)}</code></pre>`);
+  assert.ok(!h.includes("<button") && unesc(h).includes(ACTION_JSON), h);
+  // Everything else is as ever: markdown, images, spans and the other blocks.
+  const rest = renderMarkdown("**b** {{ok:fine}} ![x](y.png)\n\n```status\nwarn [k] w\n```\n```log\nl\n```", { runId: 3, noButtons: true });
+  assert.ok(rest.includes("<strong>b</strong>") && rest.includes('class="c-ok"') && rest.includes('src="/out/3/y.png"'), rest);
+  assert.ok(rest.includes('class="findings"') && rest.includes('class="log"'), rest);
+  assert.equal(renderMarkdown("```action\n\n```", { noButtons: true }), "");    // an empty fence stays nothing
+});
