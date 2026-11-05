@@ -1678,3 +1678,86 @@ def test_an_auto_fix_being_checked_does_not_count_as_worked_when_its_card_goes_o
     engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
     assert runs(engine)[0]["result"] == "unchecked" and engine.store.entry(eid)["state"] == "active"
     assert engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"] == []
+
+
+# -- a tool turned off: the fix round after the re-review ---------------------------------------------------------
+
+def test_a_run_ended_unchecked_still_counts_as_run_today_when_its_card_comes_back(engine):
+    eid = add_entry(engine)
+    sight(engine, WARN)
+    assert wait_for(lambda: runs(engine) and runs(engine)[0]["result"] == "checking")
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    assert runs(engine)[0]["result"] == "unchecked"
+    engine.set_tool_on("host", engine.clock.t)
+    engine.clock.t += 600
+    sight(engine, WARN)
+    ticks(engine, WAIT_S + 1)
+    assert len(restarts(engine)) == 1    # at most once a day
+    assert [r["result"] for r in runs(engine)] == ["unchecked", "came back"]
+    assert engine.store.entry(eid)["state"] == "paused"
+    assert len(fail_pushes(engine)) == 1
+
+
+def test_an_auto_fix_still_running_when_its_card_goes_off_does_not_end_worked(engine):
+    from hkcore import notify
+    eid = add_entry(engine)
+    gate = threading.Event()
+    engine.runner.gate = gate
+    engine.runner.ungated = set(engine.tools) - {"unit-restart"}
+    sight(engine, WARN)
+    assert wait_for(lambda: runs(engine) and runs(engine)[0]["result"] == "running")
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    gate.set()
+    assert wait_for(lambda: runs(engine)[0]["result"] != "running")
+    assert runs(engine)[0]["result"] == "unchecked" and engine.store.entry(eid)["state"] == "active"
+    assert engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"] == []
+    assert runs(engine)[0]["reason"] == "its card was turned off"
+    _, body = notify.digest_text(engine.status(engine.clock.t), {}, 0, "https://page/",
+                                 cleared=engine.store.closed_findings(0),
+                                 extras=engine.safe.digest_parts(0, engine.clock.t + 1))
+    assert "Fixed automatically" not in body
+
+
+def test_a_run_that_never_reported_and_whose_card_went_off_is_judged_unchecked(engine):
+    add_entry(engine)
+    sight(engine, WARN)
+    assert wait_for(lambda: runs(engine) and runs(engine)[0]["result"] == "checking")
+    run = runs(engine)[0]
+    engine.store.update_safe_run(run["id"], result="running", ended=None, deadline=engine.clock.t + 1)
+    row = engine.store.finding(run["finding_id"])
+    engine.store.close_finding(row["id"], engine.clock.t, off="noisy")    # closed with the safe list not told
+    engine.clock.t += 5
+    engine.safe.tick(engine.clock.t)
+    assert runs(engine)[0]["result"] == "unchecked"
+
+
+def test_an_undecided_auto_fix_case_whose_card_goes_off_closes_as_off_not_cleared(engine):
+    add_entry(engine)
+    engine.set_tool_off("unit-restart", "bad", "cli", engine.clock.t)
+    sight(engine, APP)    # can't run: the case waits out WAIT_S, undecided
+    [case] = engine.store.cases(open_only=True, limit=10)
+    assert case["decided"] is None
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)
+    ticks(engine, WAIT_S + 1)
+    case = engine.store.case(case["id"])
+    assert case["closed"] is not None and case["close_reason"] == "pushed; its tool is off: noisy"
+    assert len(fail_pushes(engine)) == 1    # the failure still pushes
+
+
+def test_the_digest_reads_why_a_finding_closed_not_whether_its_tool_is_off_now(engine):
+    from hkcore import notify
+
+    def body():
+        return notify.digest_text(engine.status(engine.clock.t), {}, 0, "https://page/",
+                                  cleared=engine.store.closed_findings(0))[1]
+    new_case(engine)
+    engine.set_tool_off("host", "noisy", "cli", engine.clock.t)    # closes it: nothing cured
+    engine.set_tool_on("host", engine.clock.t)
+    engine.clock.t += 60
+    sight(engine, APP)    # a new finding, open again
+    text = body()
+    assert "Cleared since" not in text and "fail vps: app.service failed" in text    # open, and not also Cleared
+    gone(engine)    # a real cure of the new one
+    engine.set_tool_off("host", "noisy again", "cli", engine.clock.t)
+    text = body()
+    assert "Cleared since the last digest:" in text and "lasted" in text    # the cure stays, whatever the tool is now

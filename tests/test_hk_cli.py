@@ -1592,6 +1592,14 @@ def test_a_deny_reason_may_hold_dash_words_and_options_go_before_it(cli_agent):
     assert [r.get("message") for r in control_responses(cli_agent)] == ["use --dry-run first", "is -x wrong"]
 
 
+def test_a_deny_reason_may_say_socket(cli_agent):
+    cid, row = start_prompt(cli_agent, [BASH_ASK, GOOD_END])
+    code, out, _ = run_hk(["prompt", str(row["id"]), "deny", "do", "not", "--socket", "that"], cli_agent)
+    assert (code, out) == (0, "prompt %d: denied\n" % row["id"])
+    idle(cli_agent, cid)
+    assert [r.get("message") for r in control_responses(cli_agent)] == ["do not --socket that"]
+
+
 def test_prompts_json_follows_split_options(cli_agent):
     assert run_hk(["prompts", "--json=no"], cli_agent)[:2] == (0, "no prompt is waiting\n")
     assert run_hk(["prompts", "--JSON"], cli_agent)[:2] == (0, "[]\n")
@@ -1823,6 +1831,16 @@ def test_a_tool_whose_start_time_moves_is_still_named_once(no_sleep, capsys):
     client = ScriptedClient(running(5), running(7.5), running(9), quiet, running(20), poll("idle", "ok"),
                             poll("idle", "ok"))
     assert cli._follow(client, 3, 0, True, False, True) == 0    # task_started moves `started` once the tool runs long
+    assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: sleep 60\n"
+
+
+def test_two_calls_with_the_same_words_are_each_named(no_sleep, capsys):
+    def running(call):
+        answer = poll("running")
+        answer["agent"]["live"] = {"text": "", "tool": {"text": "Bash: sleep 60", "started": 1, "id": call}}
+        return answer
+    client = ScriptedClient(running("t1"), running("t1"), running("t2"), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0    # no poll found the gap between them
     assert capsys.readouterr().out == "running: Bash: sleep 60\nrunning: Bash: sleep 60\n"
 
 
@@ -2070,8 +2088,17 @@ def test_what_a_tool_verb_means_under_hk_agent():
      ["settle", "--json", "not", "--socket", "that"], "b"),
     (["settle", "-x", "--socket", "x"], ["settle", "-x", "--socket", "x"], None),
     (["status", "vm1", "--socket", "b"], ["status", "vm1"], "b"),
-    (["tell", "x", "--socket", "b"], ["tell", "x"], "b")])
-def test_for_ask_and_settle_the_global_options_end_at_the_first_word(argv, rest, sock, monkeypatch):
+    (["tell", "x", "--socket", "b"], ["tell", "x"], "b"),
+    (["prompt", "1", "deny", "not", "--socket", "that"], ["prompt", "1", "deny", "not", "--socket", "that"], None),
+    (["--socket", "a", "prompt", "--json", "--socket", "b", "1", "deny", "no", "--token-file", "t"],
+     ["prompt", "--json", "1", "deny", "no", "--token-file", "t"], "b"),
+    (["prompt", "deny", "1", "x", "--socket", "c"], ["prompt", "deny", "1", "x", "--socket", "c"], None),
+    (["prompt", "1", "deny", "--socket", "b"], ["prompt", "1", "deny"], "b"),
+    (["prompts", "--socket", "b"], ["prompts"], "b"),
+    (["prompt", "1", "answer", "x", "--socket", "b"], ["prompt", "1", "answer", "x"], "b"),
+    (["prompt", "--other", "--socket", "1", "answer", "--socket", "b"],
+     ["prompt", "--other", "--socket", "1", "answer"], "b")])
+def test_for_ask_settle_and_a_prompts_reason_the_global_options_end_at_the_first_word(argv, rest, sock, monkeypatch):
     monkeypatch.delenv("HK_SOCKET", raising=False)
     got, found, _ = cli.take_globals(argv)
     assert got == rest and found == (sock or cli.DEFAULT_SOCKET)

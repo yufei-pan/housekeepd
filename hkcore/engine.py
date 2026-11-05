@@ -1082,14 +1082,15 @@ class Engine:
         """Closes the finding and its case (every close goes through here), after its "Resolved" push when
         it was pushed and `resolve` (a finding that departed or expired closes silently). A push that cannot be
         queued leaves it open, so the next run tries again. `off` (the reason) says the finding's tool was turned off:
-        nothing got better, and the case, the digest and an auto-fix being checked do not call it fixed. True when it
-        closed."""
+        nothing got better, the close is marked on its row (`closed_off`), and the case, the digest and an auto-fix
+        being checked or running do not call it fixed. True when it closed."""
         if resolve and row["pushed"] and not self._resolve(row, row["tool"], row["host"], row["text"],
                                                            row["first_seen"]):
             return False
-        self.store.close_finding(row["id"], now)
+        self.store.close_finding(row["id"], now, off=off)
         try:
-            self.safe.finding_closed(row, now, off=bool(off))    # an auto-fix being checked for it worked: before its case closes
+            # an auto-fix being checked for it worked (or, `off`, was not checked): before its case closes
+            self.safe.finding_closed(row, now, off=bool(off))
         except Exception as e:
             self._log("the safe list on closing finding %d" % row["id"], e)
         try:

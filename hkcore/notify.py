@@ -206,8 +206,6 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     # `autofixed_findings`: the ids of `autofix_lines`, in order. A finding with a fixed line leaves "Cleared" only
     # while that line is shown.
     ids = list(extras.get("autofixed_findings") or ())
-    off_names = {o["name"] for o in status.get("tools_off") or ()}
-    cleared = [c for c in cleared if c.get("tool") not in off_names]    # closing because a tool went off cured nothing
     gone = [(c.get("id"), scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200]
              + " (first seen %s, lasted %s)" % (datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
                                                 _lasted(c["closed"] - c["first_seen"]))) for c in cleared]

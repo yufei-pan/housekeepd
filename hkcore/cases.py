@@ -770,7 +770,13 @@ class CaseBook:
         elif self._spent(case):
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
             still = f is not None and f["closed"] is None    # open at warn: finding_changed's reason
-            self._close(case, "pushed; no longer fail" if still else "pushed; the problem cleared", now)
+            if still:
+                reason = "pushed; no longer fail"
+            elif f is not None and f.get("closed_off"):    # its tool was turned off: nothing got better
+                reason = "pushed; its tool is off: %s" % f["closed_off"]
+            else:
+                reason = "pushed; the problem cleared"
+            self._close(case, reason, now)
             if still and f["case_id"] == case["id"]:
                 self.store.set_finding_case(f["id"], None)    # a later fail opens a case of its own and pushes
 
@@ -1011,8 +1017,9 @@ class CaseBook:
         with self._locked():
             for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
                 if other["source"] == "safe" and other["finding_id"] == finding_id and other["decided"] is not None:
-                    self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)  # a failure still unpushed stays:
-                    # the auto-fix failed whatever became of the finding, so it pushes (and settles, see _settle)
+                    # a failure still unpushed stays: the auto-fix failed whatever became of the finding, so it
+                    # pushes (and settles, see _settle)
+                    self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)
             case, _ = self._case_of_finding(finding_id)
             if case is None:
                 return

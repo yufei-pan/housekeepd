@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, scheduled INTEGER, started REAL, ended REAL, exit INTEGER, timed_out INTEGER, unreachable INTEGER, wall_s REAL, cpu_s REAL, maxrss_kb INTEGER, reason TEXT);
 CREATE INDEX IF NOT EXISTS runs_by_time ON runs (started);
 CREATE TABLE IF NOT EXISTS latest (tool TEXT, host TEXT, run_id INTEGER, output TEXT, updated REAL, grey_since REAL, grey_reason TEXT, PRIMARY KEY (tool, host));
-CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER, kind TEXT DEFAULT '', hold REAL, case_id INTEGER);
+CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER, kind TEXT DEFAULT '', hold REAL, case_id INTEGER, closed_off TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
 CREATE TABLE IF NOT EXISTS pushes (id INTEGER PRIMARY KEY, created REAL, kind TEXT, title TEXT, body TEXT, priority INTEGER, status TEXT, attempts INTEGER DEFAULT 0, next_try REAL, sent REAL, error TEXT, click TEXT, actions TEXT, security INTEGER DEFAULT 0, case_id INTEGER);
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS proposals (id INTEGER PRIMARY KEY, name TEXT, digest 
 # Columns added after the first schema; CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so Store adds the
 # ones a table lacks. A new column goes in both places: here and in the table's CREATE above.
 ADDED_COLUMNS = {
-    "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER")),
+    "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER"), ("closed_off", "TEXT")),
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
     "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT"), ("agent_session", "TEXT DEFAULT ''"),
               ("agent_state", "TEXT DEFAULT ''"), ("agent_continued", "INTEGER DEFAULT 0"), ("agent_held", "TEXT"),
@@ -348,13 +348,16 @@ class Store:
             self._write("UPDATE findings SET %s WHERE id=?" % sets, (*fields.values(), finding_id))
 
     def closed_findings(self, since: float, levels=("warn", "fail")) -> list:
-        """Findings at one of `levels` that closed at or after `since`, oldest close first."""
+        """Findings at one of `levels` that closed at or after `since`, oldest close first. One closed because its
+        tool was turned off (`closed_off`) cleared nothing, so it is not here."""
         marks = ",".join("?" * len(levels))
-        return self._dicts("SELECT * FROM findings WHERE closed IS NOT NULL AND closed >= ? AND level IN (%s) "
-                           "ORDER BY closed, id" % marks, (since, *levels))
+        return self._dicts("SELECT * FROM findings WHERE closed IS NOT NULL AND closed >= ? AND closed_off IS NULL "
+                           "AND level IN (%s) ORDER BY closed, id" % marks, (since, *levels))
 
-    def close_finding(self, finding_id: int, now: float) -> None:
-        self._write("UPDATE findings SET closed=? WHERE id=? AND closed IS NULL", (now, finding_id))
+    def close_finding(self, finding_id: int, now: float, off: str = "") -> None:
+        """Closes it. `off` (the reason) marks the close as "its tool was turned off": nothing got better."""
+        self._write("UPDATE findings SET closed=?, closed_off=? WHERE id=? AND closed IS NULL",
+                    (now, off or None, finding_id))
 
     def set_pushed(self, finding_id: int, value: int, push_id=None) -> None:
         """The pushed flag, and the id of the fail push that set it (None when it clears)."""

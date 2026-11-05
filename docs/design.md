@@ -96,7 +96,8 @@ a whole tool with `layer = "agent"`, and `_lib` stays shared from `paths.tools`.
 folder with a repo tool's name is skipped with a log line, and the repo tool wins. An approved tool is loaded from its
 row as well as from the folder listing, so one whose folder was deleted by hand, or whose whole `agent-tools` folder is
 gone, is a broken tool, never a quiet departure; deleting its row (`hk tool rm`) is what removes it. A folder that
-can't be listed is logged, and the start goes on with its approved tools broken.
+can't be listed is logged, and the start goes on: each approved tool loads from its own folder as usual, and is broken
+only if that can't be read either.
 
 **The digest.** `toolspec.folder_digest()` is `sha256:<hex>` over every entry below the folder, sorted by relative path,
 dot names and `__pycache__` included: a file by its path, `mode & 0o777` and bytes, a symlink by its path and target,
@@ -156,14 +157,19 @@ agent one; the folder stays, and `make install` leaves the row alone. `Engine._a
 from the rows at every load, to `replaced by Y` or the why. A tool that's off isn't scheduled, has no card, isn't on
 triage's belt or among its fixes, and `broken_tools` skips it; a run that ends after it went off opens nothing;
 `_close_departed` closes its findings silently, before the rule that lets a broken tool keep them. Nothing got better,
-so their cases close as "its tool is off: <why>" (never "resolved" or "the finding cleared"), the digest leaves them out
-of "Cleared", an auto-fix being checked for one ends "unchecked" instead of worked, and an open security item is new
-again when the tool comes back (its `seen` mark goes). A card's fix button for an off tool is dropped everywhere
-(`Engine._actions`, the safe list's alert), so it can't shadow the model's fix; `run_now` raises
-`ToolOff`, a `LookupError` that `/api/run` answers with 409, so a tapped fix fails with those words; a safe-list entry
-naming it hits "can't run", which pushes and pauses. `hk tool disable <name> [reason...]` or `POST
-/api/tools/<name>/disable` turns it off (`off` too, any case; the verb and the name come in either order), with one reason kept: disabling it
-again with new words replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on` deletes the row, installed or not, and makes the tool due at once.
+so their cases close as "its tool is off: <why>" (an undecided auto-fix case too, never "the problem cleared"), and an
+open security item is new again when the tool comes back (its `seen` mark goes). The close is marked on the finding's
+row (`closed_off`, holding the reason), and everything reads that mark, not whether the tool is off now: the digest
+leaves such a finding out of "Cleared" however the tool has changed since, and an auto-fix running or being checked
+for one ends "unchecked" instead of worked (it counts as having run, for "at most once a day"). A card's fix button for
+an off tool is dropped from the findings, the cases and the safe list's alert (`Engine._actions`), so it can't shadow
+the model's fix; a run's own output still draws it, and a tap there gets `/api/run`'s 409 with the reason. `run_now`
+raises `ToolOff`, a `LookupError` that `/api/run` answers with 409, so a tapped fix fails with those words; a
+safe-list entry naming it hits "can't run", which pushes and pauses. `hk tool disable <name> [reason...]` turns it off
+(`off` too, any case; `hk` takes the verb and the name in either order, an agent's rules want the verb first), and so
+does `POST /api/tools/<name>/disable` (the name is in the path). One reason is kept: disabling it again with new words
+replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on`
+deletes the row, installed or not, and makes the tool due at once.
 
 **It is never quiet.** `status` builds `tools_off` (name, why, since) and `tools_off_line`, `Off: a (replaced by b), c
 (why)`, from the rows and never from a tool, so turning off the `housekeepd` card can't hide it. `hk` shows that line
@@ -621,8 +627,9 @@ by every client, so its prompts carry `shown` cut to 400 characters with `cut` t
 link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each
 closed case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has.
 `?after=<line id>` on a case returns only newer lines, and its prompts are cut like the status's (`shown` at 400
-characters, `cut`, no `raw`), since a poll is not where a command is read: whoever shows a cut prompt fetches the case
-without `after`, once per prompt id, for the whole of it. A blank `after` means none, and anything but a line id is a
+characters, `cut`, no `raw`), since a poll is not where a command is read: whoever shows a prompt on the page fetches
+the case without `after`, once per new prompt id, cut or not, for the whole of it (`hk` never gets `raw`, so it needs
+the fetch only for a cut one). A blank `after` means none, and anything but a line id is a
 400. `QUIET` matches on the
 path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.
 

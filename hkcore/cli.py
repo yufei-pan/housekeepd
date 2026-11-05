@@ -1357,9 +1357,9 @@ def _follow(client, cid, after, wait, as_json, asked):
         tool = (agent.get("live") or {}).get("tool") if isinstance(agent.get("live"), dict) else None
         if not isinstance(tool, dict):
             running = None    # nothing runs: the next tool is named again
-        elif tool.get("text") != running:    # `started` is no key: task_started moves it while the tool runs
-            running = tool.get("text")    # a long command is not a silent wait
-            first = (str(running or "").splitlines() or [""])[0]
+        elif (tool.get("id") or tool.get("text")) != running:    # the call's id; `started` is no key: it moves
+            running = tool.get("id") or tool.get("text")    # while the tool runs. A long command is not a silent wait
+            first = (str(tool.get("text") or "").splitlines() or [""])[0]
             say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")
         active = agent.get("state") in ASK_ACTIVE
         if not wait or (ended and not active):
@@ -1676,11 +1676,14 @@ FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "-h", "-
 
 def take_globals(argv):
     """(argv without --socket/--token-file, socket, token file). For `ask` and `settle` they are taken only before the
-    words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that."""
+    words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that. `hk prompt`
+    does the same for a reason: it starts at the third word (after the id and the verb), unless that is `answer`, whose
+    words take options anywhere."""
     sock = os.environ.get("HK_SOCKET") or DEFAULT_SOCKET
     token = os.environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
     rest = []
     verb, seen = None, False
+    words = []    # `hk prompt`: its words so far (the id and the verb come first, then a reason)
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -1701,6 +1704,15 @@ def take_globals(argv):
             continue
         if not seen and not a.startswith("-"):
             seen, verb = True, COMMANDS.get(a.lower())
+        elif verb == "prompt":
+            if name.lower() == "--other" and not eq and i < len(argv):
+                rest.append(a)    # its value is no word
+                a, i = argv[i], i + 1
+            elif not a.startswith("-") or a == "-":
+                words.append(a.lower())
+                if len(words) > 2 and "answer" not in words[:2]:
+                    rest.extend(argv[i - 1:])    # a reason: it starts here
+                    break
         elif verb in FREE_TEXT_OPTIONS and name.lower() not in FREE_TEXT_OPTIONS[verb]:
             rest.extend(argv[i - 1:])    # the first word: the text starts here
             break

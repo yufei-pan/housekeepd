@@ -1570,8 +1570,8 @@ class AgentRunner:
             text = proc.live_text
             # a prompt waiting for one of its tools blocks the turn: nothing is running, whatever comes next
             blocked = any(a["proc"] is proc and a["tool_use_id"] in proc.tools for a in self._asked.values())
-            going = [t for t in proc.tools.values() if "output" not in t]
-            tool = dict(going[-1]) if going and not blocked else None
+            going = [(k, t) for k, t in proc.tools.items() if "output" not in t]
+            tool = {**going[-1][1], "id": going[-1][0]} if going and not blocked else None    # the id names the call
         if not text and tool is None:
             return None
         known = self.config.secrets()

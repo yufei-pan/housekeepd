@@ -428,8 +428,9 @@ def load_agent_tools(folder, host_names, local, digests: dict, repo_names) -> di
     """One Tool per subfolder of `folder` (not `.*` or `_*`) and per approved name in `digests` (name -> digest): a
     tool whose folder was deleted comes back broken, never quietly gone, with its findings kept; `hk tool rm` ends it by
     deleting the row. A folder that isn't there lists nothing, and one that can't be read is logged and lists nothing:
-    its approved tools are then broken, and the start goes on. A tool without its approved digest gets
-    `error = TAMPERED`. A name a repo tool has is skipped with a log line: the repo tool wins."""
+    the start goes on, and each approved tool loads from its own folder as usual (broken only if that can't be read).
+    A tool without its approved digest gets `error = TAMPERED`. A name a repo tool has is skipped with a log line: the
+    repo tool wins."""
     try:
         names = [n for n in _subfolders(folder) if not n.startswith("_")]
     except (FileNotFoundError, NotADirectoryError):

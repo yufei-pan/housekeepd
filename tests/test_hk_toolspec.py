@@ -594,7 +594,7 @@ def test_an_approved_tool_with_no_folder_comes_back_broken_never_gone(tmp_path):
         assert list(tools) == ["mine"] and tools["mine"].error == TAMPERED
 
 
-def test_an_agent_folder_that_cannot_be_listed_is_logged_and_its_tools_come_back_broken(tmp_path, monkeypatch, capsys):
+def test_an_unlistable_agent_folder_is_logged_and_its_approved_tools_still_load(tmp_path, monkeypatch, capsys):
     folder = make_tool(tmp_path / "agent", "mine", CARD, RUN)
     digests = {"mine": folder_digest(folder)}
 

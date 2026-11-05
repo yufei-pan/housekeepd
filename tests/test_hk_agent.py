@@ -330,7 +330,7 @@ def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, c
     began = clock.t
     runner.ask(cid, "next", clock.t)
     live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
-    assert live == {"text": "Bash: sleep 9", "started": began}
+    assert live.pop("id") and live == {"text": "Bash: sleep 9", "started": began}    # the call's id names it
     gate.write_text("")
     wait_until(lambda: lines(runner, cid, "claude-tool"))
     assert runner.view(row(runner, cid))["live"] is None    # the text ended with its line, the tool with its result

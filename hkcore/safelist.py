@@ -39,7 +39,8 @@ VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label on
 AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last run start "came back" (a day, plus slack)
 NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the next night"
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
-RAN = ("running", "checking", "worked", "failed")    # results of a run whose tool started: they count for came back
+# results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
+RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"
 PAUSED = ". Auto-fix paused."
 HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
@@ -418,6 +419,9 @@ class SafeList:
                     self._alert(entry, finding, state, why, self._buttons_now(entry), now, run=run, output=output)
                 return
             finding = self.store.finding(run["finding_id"])
+            if finding is not None and finding["closed_off"]:    # its card was turned off while the tool ran
+                self._unchecked(run, now, ended=now, run_id=run_ref)
+                return
             if finding is None or finding["closed"] is not None:    # it cleared (or is gone) while the tool still ran
                 self.store.update_safe_run(run_id, ended=now, reason=reason, run_id=run_ref)
                 self._worked(run, now)    # the verdict is in: no wait for the check deadline
@@ -438,12 +442,16 @@ class SafeList:
             for run in self.store.safe_runs(host=row["host"], key=row["ident"], open_only=True):
                 if run["finding_id"] == row["id"] and run["result"] == "checking":
                     if off:
-                        self.store.update_safe_run(run["id"], result="unchecked", judged=now,
-                                                   reason="its card was turned off")
-                        self._note(run["case_id"], now, "auto-fix not checked: its card was turned off")
+                        self._unchecked(run, now)
                     else:
                         self._worked(run, now)
                         self._note(run["case_id"], now, "auto-fix worked: the finding cleared")
+
+    def _unchecked(self, run, now, **fields):
+        """The finding closed because its card was turned off: nothing says the fix worked, so the run ends unchecked
+        (never counted worked, never in the digest's fixed lines)."""
+        self.store.update_safe_run(run["id"], result="unchecked", judged=now, reason="its card was turned off", **fields)
+        self._note(run["case_id"], now, "auto-fix not checked: its card was turned off")
 
     def _worked(self, run, now):
         """The run worked. Its host and key stay held until the verdict time plus the largest check window among
@@ -477,6 +485,9 @@ class SafeList:
         if finding is None:
             self._end_unalerted(entry, run, "failed", "auto-fix failed: %s (the finding is gone)" % entry["label"],
                                 now)
+            return
+        if finding["closed_off"]:    # its card was turned off: a run that never reported isn't a cure either
+            self._unchecked(run, now)
             return
         if finding["closed"] is not None:
             self._worked(run, now)
