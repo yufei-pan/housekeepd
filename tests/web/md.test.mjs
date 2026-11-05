@@ -386,3 +386,32 @@ test("noButtons shows an action fence as text", () => {
   assert.ok(rest.includes('class="findings"') && rest.includes('class="log"'), rest);
   assert.equal(renderMarkdown("```action\n\n```", { noButtons: true }), "");    // an empty fence stays nothing
 });
+
+// Fence forms that open an action block in the page's own mode must never draw a button in text-only mode or in a fold.
+const FENCE_FORMS = {
+  "a longer fence": "````action\n" + ACTION_JSON + "\n````",
+  "a tilde fence": "~~~action\n" + ACTION_JSON + "\n~~~",
+  "a longer tilde fence": "~~~~action\n" + ACTION_JSON + "\n~~~~",
+  "CR line ends": "```action\r" + ACTION_JSON + "\r```",
+  "CRLF line ends": "```action\r\n" + ACTION_JSON + "\r\n```",
+  "upper case": "```ACTION\n" + ACTION_JSON + "\n```",
+  "mixed case": "```Action\n" + ACTION_JSON + "\n```",
+  "an indented fence": "   ```action\n   " + ACTION_JSON + "\n   ```",
+  "an unclosed fence": "```action\n" + ACTION_JSON,
+  "a fence inside text": "**x**\n\n```action\n" + ACTION_JSON + "\n```\n\nafter",
+  "a fence in a quote": "> ```action\n> " + ACTION_JSON + "\n> ```",
+  "a fence in a list": "- item\n  ```action\n  " + ACTION_JSON + "\n  ```",
+};
+
+test("no fence form draws a button in text-only mode or in a fold, and each does in the page's own mode", () => {
+  for (const [what, text] of Object.entries(FENCE_FORMS)) {
+    if (!/quote|list/.test(what)) assert.match(renderMarkdown(text, { runId: 3 }), /<button/, `${what}: a control`);
+    for (const ctx of [{ textOnly: true }, { runId: 3, noButtons: true }, { textOnly: true, runId: 3 }]) {
+      const h = renderMarkdown(text, ctx);
+      assert.ok(!h.includes("<button") && !h.includes("data-action") && !h.includes('class="actions"'), `${what}: ${h}`);
+      onlyOwnTags(h);
+    }
+    const plain = renderMarkdown(text, { textOnly: true });
+    assert.ok(!plain.includes("<span") && !plain.includes("<img") && !plain.includes("findings"), `${what}: ${plain}`);
+  }
+});

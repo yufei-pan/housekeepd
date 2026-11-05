@@ -872,6 +872,7 @@ function foldEl(summary, ln) {
   if (ln.detail) {
     const body = el("div", { class: "md" });
     body.innerHTML = renderMarkdown(String(ln.detail), { runId: ln.run_id, noButtons: true });
+    fillCharts(body);    // a chart fence in a tool's kept output is drawn, not left at "loading chart…"
     d.append(body);
   } else {
     d.append(el("p", { class: "dim" }, "output no longer kept (30 days)"));
@@ -879,8 +880,18 @@ function foldEl(summary, ln) {
   return d;
 }
 
+// A fold whose body is raw text: a <pre> by textContent, so every character is as it came and nothing is markup.
+function plainFold(ln, text) {
+  return el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, text),
+    ln.detail === null || ln.detail === undefined
+      ? el("p", { class: "dim" }, "output no longer kept (30 days)")
+      : el("pre", { class: "tool-out" }, String(ln.detail)));
+}
+
 // One timeline line. What Claude says, and what a person or the daemon said to it, never goes near the data blocks:
-// `you`, `asked` and `agent` are plain text, `claude` is text-only markdown, a `claude-tool` is a plain <pre>.
+// `you`, `asked` and `agent` are plain text, `claude` is text-only markdown, a `claude-tool` is a plain <pre>. So is
+// the excerpt of a capture (an `opened` line with a detail): log lines from outside, which no tool shaped. A triage
+// tool's output keeps its markdown and colours.
 function lineEl(ln, now, name) {
   const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
   const text = lineText(ln, name);
@@ -890,11 +901,8 @@ function lineEl(ln, now, name) {
   } else if (ln.kind === "claude") {
     body = el("div", { class: "md tl-claude" });
     body.innerHTML = renderMarkdown(text, { textOnly: true });
-  } else if (ln.kind === "claude-tool") {
-    body = el("details", { class: "tl-fold", "data-fold": ln.id }, el("summary", {}, text),
-      ln.detail === null || ln.detail === undefined
-        ? el("p", { class: "dim" }, "output no longer kept (30 days)")
-        : el("pre", { class: "tool-out" }, String(ln.detail)));
+  } else if (ln.kind === "claude-tool" || (ln.kind === "opened" && ln.detail)) {
+    body = plainFold(ln, text);
   } else {
     body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text));
   }
@@ -928,6 +936,12 @@ let caseShown = null;    // the id of the case the panel shows
 let caseView = null;    // its view, once it is drawn
 let drawSeq = 0;    // only the latest draw asked for lands
 const caseViews = new Map();    // case id -> what outlives a redraw: the reply box's draft, the live and prompt regions
+
+// The reader is at the bottom of the panel (a little short of it counts), so new text should be followed. One who has
+// scrolled up is reading something: the scroll stays where it is.
+function atBottom(panel) {
+  return panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 40;
+}
 
 export async function openCase(id) {
   const cid = Number(id);
@@ -976,10 +990,14 @@ async function drawCase(cid, signal, message = "") {
   const view = viewOf(cid);
   const body = $("panel-body");
   const top = body.scrollTop;
+  const follow = caseView === view && atBottom(body);
   const open = caseView === view ? foldsOpen() : new Set();
   syncChildren(body, caseEls(c, now, message, view));
   for (const d of body.querySelectorAll(".tl-fold[data-fold]")) if (open.has(d.dataset.fold)) d.open = true;
-  body.scrollTop = top;
+  // A case opened with a turn going or a prompt waiting starts at the bottom, where the reply and the answer are, so
+  // that following new text works; any other case opens at the top.
+  const busy = pollEvery(c.agent.state) > 0 || c.agent.prompts.length > 0;
+  body.scrollTop = follow || (caseView !== view && busy) ? body.scrollHeight : top;
   caseView = view;
   view.after = highestLine(c.lines, 0);
   view.key = pollKey(c.agent);
@@ -999,7 +1017,6 @@ function pollEvery(state) {
 
 // What a poll can't just append: when it changes, the case is drawn again.
 function pollKey(agent) {
-  if (!agent) return "";
   return JSON.stringify([TURN_STATES.has(agent.state) ? "turn" : agent.state, agent.enabled, agent.session, agent.limit_text]);
 }
 
@@ -1017,7 +1034,7 @@ function runAge(started, now) {
 // What is happening right now: the block Claude is writing, and the tool it is running. The tool line's text comes
 // from the server; both are shown as Claude's words, never as the page's own.
 function liveEl(agent, now) {
-  const live = agent && agent.live;
+  const live = agent.live;
   if (!live) return null;
   const box = el("div", { class: "live" });
   if (live.text) {
@@ -1028,7 +1045,7 @@ function liveEl(agent, now) {
   if (live.tool) {
     const t = Number(live.tool.started);
     box.append(el("p", { class: "running" }, "Running: ", el("code", {}, String(live.tool.text ?? "")), " ",
-      t ? el("span", { class: "run-age", "data-started": t }, runAge(t, now)) : null));
+      el("span", { class: "run-age", "data-started": t }, runAge(t, now))));
   }
   return box;
 }
@@ -1087,7 +1104,7 @@ async function pollPrompts(view, listed, signal) {
 function pollCase(cid, signal) {
   const view = viewOf(cid);
   const run = ++view.run;
-  const every = pollEvery(view.agent && view.agent.state);
+  const every = pollEvery(view.agent.state);
   view.every = every;
   if (!every) return;
   const alive = () => !signal.aborted && view.run === run && caseView === view;
@@ -1105,11 +1122,14 @@ function pollCase(cid, signal) {
     if (!alive()) return;
     if (c) {
       const now = serverNow();
+      const panel = $("panel-body");
+      const follow = atBottom(panel);
       view.timeline.append(...timelineEls(c.lines, now, modelName(c)));
       view.after = highestLine(c.lines, view.after);
       drawLive(view, c.agent, now);
       await pollPrompts(view, c.agent.prompts, signal);
       if (!alive()) return;
+      if (follow) panel.scrollTop = panel.scrollHeight;
       if (pollKey(c.agent) !== view.key && await drawCase(cid, signal)) return;
     } else {
       drawLive(view, view.agent, serverNow(), lost);
@@ -1119,11 +1139,31 @@ function pollCase(cid, signal) {
   setTimeout(tick, every);
 }
 
+// A draft is kept per box in sessionStorage (this tab only), and goes when its words are sent. Storage can be missing
+// or refuse (a private window): the box then just works without it.
+function draftGet(key) {
+  try {
+    return sessionStorage.getItem(key) || "";
+  } catch {
+    return "";
+  }
+}
+
+function draftSet(key, text) {
+  try {
+    if (text) sessionStorage.setItem(key, text);
+    else sessionStorage.removeItem(key);
+  } catch {
+    // no draft kept
+  }
+}
+
 // A box for words and its Send. `send(text)` posts them; what was sent leaves the box, what was typed meanwhile stays,
 // and a refusal keeps it all and says why.
-function wordsBox(label, send) {
+function wordsBox(label, send, key) {
   const area = el("textarea", { class: "words-text", rows: "2", "aria-label": label, placeholder: label });
-  area.value = "";
+  area.value = draftGet(key);    // a reloaded page comes back with what was being typed
+  area.addEventListener("input", () => draftSet(key, area.value));
   const say = el("p", { class: "tap-say", role: "status" });
   const tap = tapButton("Send", "tap words-send", say, async () => {
     const text = area.value;
@@ -1135,6 +1175,7 @@ function wordsBox(label, send) {
     const r = await send(text);
     if (r.ok) {
       if (area.value.startsWith(text)) area.value = area.value.slice(text.length);
+      draftSet(key, area.value);
       tap.disabled = false;
       say.textContent = "";
     }
@@ -1160,7 +1201,7 @@ function renderAsk(s) {
       const r = await postJSON("/api/ask", { text });
       if (r.ok) window.location.hash = `#case/${r.body.case}`;    // route() opens it
       return r;
-    });
+    }, "hk-draft:ask");
     askFoot = el("p", { class: "ask-foot dim" });
   }
   askFoot.textContent = String(agent.limit_text ?? "");
@@ -1171,21 +1212,25 @@ function renderAsk(s) {
 // right before the first status. `view` holds the regions and the reply box, which stay through a redraw.
 function agentEls(c, now, say, view) {
   const a = c.agent;
-  if (!a) return [];
-  if (!a.enabled) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
   const going = pollEvery(a.state) > 0;
   const started = Boolean(a.session) || going;
+  // With the agent off nothing new starts (no reply box, no Look), but a turn still going can be watched and stopped.
+  if (!a.enabled && !going) return [el("p", { class: "dim agent-off" }, String(a.why ?? ""))];
   const out = [view.live, view.prompts];
-  if (started) {
+  if (a.enabled) {
+    // A reply box from the start: the words may say what to do, and start a conversation (in the typed mode). Look
+    // into it, with no words, is beside it until there is one.
     view.reply ||= wordsBox("Reply to Claude", async (text) => {
       const r = await postJSON("/api/ask", { text, case: c.id });
       if (r.ok) refreshCase(c.id, "");
       return r;
-    });
+    }, `hk-draft:case:${c.id}`);
     out.push(view.reply);
+  } else {
+    out.push(el("p", { class: "dim agent-off" }, String(a.why ?? "")));
   }
   const taps = [];
-  if (!started) {
+  if (a.enabled && !started) {
     taps.push(tapButton("Look into it", "tap", say, async () => {
       const r = await postJSON("/api/ask", { case: c.id, look: true });
       if (r.ok) {
@@ -1558,7 +1603,9 @@ async function poll() {
     renderSummary(s, now);
     renderCards(s);
     const shown = caseView && (s.open_cases || []).find((c) => c && c.id === caseView.cid);
-    if (shown && !caseView.every && pollEvery(shown.agent_state)) refreshCase(caseView.cid);    // a turn started elsewhere
+    // a turn started elsewhere; a closed case isn't in open_cases, but the runner lists its process
+    const going = shown ? pollEvery(shown.agent_state) > 0 : caseView && s.agent.running.includes(caseView.cid);
+    if (going && !caseView.every) refreshCase(caseView.cid);
     if (safeShown && $("panel").open && panelAbort) drawSafe(panelAbort.signal, safeSay ? safeSay.textContent : "", true);
     const shell = $("shell");
     const href = s.links && safeHref(s.links.zellij);
@@ -1636,6 +1683,7 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     poll();
     loadTools();
+    if (caseView) refreshCase(caseView.cid);    // a turn may have run and ended while the page was away
   }
 });
 
