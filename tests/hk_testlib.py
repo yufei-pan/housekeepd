@@ -293,6 +293,9 @@ class FakeEngine:
             raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
         self.notes_result["notes"][name] = text
 
+    def dismiss_case(self, case_id, now):
+        self.cases.dismiss(case_id, now)
+
     def mark_expected(self, case_id, now):
         self._call("mark_expected", case_id)
         if case_id not in self.expectable:

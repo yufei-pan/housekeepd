@@ -241,6 +241,16 @@ line and a push, and waits for you; a turn that finishes, or anything you type, 
 starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
 own steps.
 
+Everything here goes through the API. `POST /api/ask` takes `{text, case?}` or `{case, look: true}`, the no-words start,
+and answers 202 with the case; words are at most 16 KB. `POST /api/ask/<case>/stop` stops a turn.
+`POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
+each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
+`POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
+`/api/status` and `GET /api/cases/<id>` show the open prompts, with the command that would really run only to a page
+caller; `hk` gets the redacted form. A prompt on a closed case still counts under Needs you, once per case. Dismiss also
+stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
+stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines.
+
 ## hk and hwstat
 
     hk                       the dashboard (also --watch, --no-gpu, --no-ai, --no-bak, [user@]host)

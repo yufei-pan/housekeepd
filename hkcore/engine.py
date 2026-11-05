@@ -1065,6 +1065,13 @@ class Engine:
 
     # -- status --------------------------------------------------------------------------------------
 
+    def dismiss_case(self, case_id, now):
+        """Dismiss: the case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later
+        (a finding's case refuses here, with ValueError, and its turn goes on). The stop is out of the case's locks: it
+        writes to a process."""
+        self.cases.dismiss(case_id, now)
+        self.agent.stop_turn(case_id, "dismissed", now)
+
     def status(self, now, raw_prompts=False):
         rows = [r for r in self.store.open_findings()
                 if (r["expires"] is None or r["expires"] > now) and not self._held(r, now)]
@@ -1082,7 +1089,11 @@ class Engine:
         linked = {r["case_id"] for r in rows if r["case_id"] is not None}
         counted = {r["case_id"] for r in rows if r["case_id"] is not None and r["level"] in ("warn", "fail")}
         open_cases = [{**c, "needs_you": needs_you(c, linked, counted)} for c in self.cases.briefs(open_only=True)]
-        need = sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
+        agent = self.agent.status_part(raw_prompts)
+        # a prompt on a closed case (a fix can close it while Claude's next prompt waits) is in no open case's count
+        closed_waiting = {p["case"] for p in agent["prompts"]} - {c["id"] for c in open_cases}
+        need = (sum(r["level"] in ("warn", "fail") for r in rows) + sum(c["needs_you"] for c in open_cases)
+                + len(closed_waiting))
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}
         findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
@@ -1124,7 +1135,7 @@ class Engine:
                 "hosts": [{"name": h.name, "address": h.address, "aliases": list(h.aliases)} for h in self.hosts],
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
                 "triage_name": self.cases.triage_name,
-                "agent": self.agent.status_part(raw_prompts)}
+                "agent": agent}
 
     def _quiet(self, row):
         """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""

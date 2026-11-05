@@ -467,6 +467,29 @@ something must also carry the **run code**: a secret made at each start that onl
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
+**Talking to Claude Code** (`_agent_routes`). What needs the run code from a page: `POST /api/ask` (`{text, case?}`, or
+`{case, look: true}`; 202 `{case}`; `case` an int or digit text; words win over `look`), `POST /api/ask/<case>/stop`, and
+`POST /api/prompts/<id>` (`{allow, message?, answers?}`). That last one is what a fake ntfy button would aim at, a small
+integer and a body of its choosing, so it needs the code, and `allow` must be a JSON bool: `{"allow": "false"}` is a 400,
+never an Allow by its truth. `answers` goes to `AgentRunner.answer` untouched, and its `ValueError` is the 400's words. A
+push's buttons carry a one-time code instead, and read and ignore their body: `POST /api/ask/<code>` (a code of kind `ask`
+in `fix_codes`, issued only in pushes and never in `detail`, one look at its case; with the agent off it answers 503 and
+the code is kept) and `POST /api/prompt/<code>/allow|deny`, whose word in the path is the whole answer. Refusals: 400 for
+what can't be read, 404 unknown, 410 used, expired or no longer waiting, 413 over `TEXT_MAX` (16 KB, in bytes), 503 with
+the reason when the agent is off. Never 401 or 403 beyond the run code and the device checks that every route has,
+because `hk` reads those as a bad token.
+
+Raw commands go to page callers alone: `/api/status` and `GET /api/cases/<id>` add `raw` to each prompt for them, and a
+CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. `need_you` adds one for each closed
+case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has. `?after=<line id>`
+on a case returns only newer lines; a blank one means none, and anything but a line id is a 400. `QUIET` matches on the
+path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.
+
+`Engine.dismiss_case` is what the Dismiss tap calls: `cases.dismiss`, then `agent.stop_turn` out of the case's locks. So a
+Dismiss during a turn interrupts it and voids its prompts, and one on a `queued` or `limited` case cancels it, so a closed
+case can't spawn later. A finding's case refuses Dismiss and its turn goes on, and a finding that clears closes the
+case and leaves its turn running.
+
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`
 the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);

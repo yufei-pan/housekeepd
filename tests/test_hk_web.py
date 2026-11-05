@@ -16,9 +16,10 @@ from unittest.mock import ANY
 
 import pytest
 
-from hk_testlib import HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, unix_request
+from hk_testlib import HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, unix_request, wait_until
 from hkcore import web
-from hkcore.config import Config, load_hosts
+from hkcore.agent import PROMPT_GONE, TEXT_MAX
+from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import Store
 from hkcore.toolspec import ArgError
@@ -508,15 +509,15 @@ def test_chunked_request_bodies_are_read_with_the_same_limit(srv):
 
 
 def test_log_has_request_lines_but_no_headers_or_bodies(srv, capfd):
-    unix_request(srv.sock, "GET", "/api/status?x=1", headers=user(srv))
+    unix_request(srv.sock, "GET", "/api/tools?x=1", headers=user(srv))
     unix_request(srv.sock, "POST", "/api/events", body={"title": "secret-title"}, headers=VPS)
     err = capfd.readouterr().err
-    assert '"GET /api/status?x=1 HTTP/1.1" 200' in err and '"POST /api/events HTTP/1.1" 202' in err
+    assert '"GET /api/tools?x=1 HTTP/1.1" 200' in err and '"POST /api/events HTTP/1.1" 202' in err
     assert "unix" in err and srv.token not in err and "t-vps" not in err and "secret-title" not in err
 
 
 def test_engine_crash_is_500_and_logged(srv, capfd):
-    def boom(now):
+    def boom(now, raw_prompts=False):
         raise RuntimeError("kaput")
     srv.engine.status = boom
     code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
@@ -717,9 +718,9 @@ def test_quiet_successful_health_and_status_polls(srv, capfd):
     srv.engine.last_tick = time.time() - 500
     unix_request(srv.sock, "GET", "/api/health")    # 503
     lines = capfd.readouterr().err.splitlines()
-    assert [line.split('"')[1] for line in lines] == ["GET /api/health?verbose=1 HTTP/1.1", "GET /api/status HTTP/1.1",
-                                                      "GET /api/tools HTTP/1.1", "GET /api/health HTTP/1.1"]
-    assert lines[1].endswith(" 403 -") and lines[3].endswith(" 503 -")
+    assert [line.split('"')[1] for line in lines] == ["GET /api/status HTTP/1.1", "GET /api/tools HTTP/1.1",
+                                                      "GET /api/health HTTP/1.1"]
+    assert lines[0].endswith(" 403 -") and lines[2].endswith(" 503 -")
 
 
 def test_http_server_errors_are_logged_once(srv, capfd):
@@ -778,15 +779,6 @@ def test_loopback_listener_caps_its_connections(srv):
         for c in held:
             c.close()
     assert wait_until(lambda: srv.servers[1].active == 0)
-
-
-def wait_until(check, timeout=5):
-    deadline = time.monotonic() + timeout
-    while not check():
-        if time.monotonic() > deadline:
-            return False
-        time.sleep(0.02)
-    return True
 
 
 @pytest.mark.parametrize("path", ["unix", "tcp"])
@@ -1332,3 +1324,434 @@ def test_run_for_a_finding_during_an_auto_fix_is_409(safe_srv):    # R27
     status, _, answer = unix_request(safe_srv.sock, "POST", "/api/run", json.dumps(body).encode(), NTFY_LIKE)
     assert (status, json.loads(answer)) == (409, {"error": BUSY})
     assert [c for c in engine.runner.calls if c[0] == "unit-restart"] == []    # nothing ran
+
+
+# -- the agent's routes, against a real Engine and the fake claude ------------------------------------------------
+
+KNOWN_SECRET = "known-event-token-1"
+BASH_ASK = {"ask": {"tool": "Bash", "input": {"command": "uptime"}, "description": "how long is it up"}}
+GOOD_END = {"result": "success", "text": "done"}
+ONE_QUESTION = [{"question": "Which color?", "header": "Color", "multiSelect": False,
+                 "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": "cold"}]}]
+
+
+@pytest.fixture
+def agent_srv():
+    """A real Engine behind `serve`, its [agent] command a fake claude and every path under a temp folder. `play(*runs)`
+    scripts the fake, one list of steps per spawn. The clock is the real one: a child is waited for with wait_until."""
+    base = Path(tempfile.mkdtemp(prefix="hka-", dir="/tmp"))
+    fake = make_fake_claude(base / "fake", [])
+    config = Config(db=base / "db" / "h.sqlite", socket=base / "agent.sock", cli_token=base / "agent.token",
+                    timezone="UTC", tokens={"vps": KNOWN_SECRET},
+                    agent=AgentConfig(command=fake.path, path=("/opt/hk-test-bin",), typed_mode="auto"))
+    config.db.parent.mkdir()
+    store = Store(config.db)
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {})
+    engine.agent.CLOSE_GRACE_S = 0
+    try:
+        ns, stop = serve(engine, base)
+        ns.store, ns.fake = store, fake
+        ns.play = lambda *runs: make_fake_claude(fake.dir, list(runs))
+        try:
+            yield ns
+        finally:
+            stop()
+    finally:
+        engine.agent.close()
+        engine.close()
+        store.close()
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def call(srv, method, path, body=None, headers=None):
+    """(status, the JSON answer) as the CLI token."""
+    status, _, raw = unix_request(srv.sock, method, path, body=body, headers=headers or user(srv))
+    return status, json.loads(raw) if raw else None
+
+
+def run_code_of(srv):
+    return call(srv, "GET", "/api/status", headers=PHONE)[1]["run_code"]
+
+
+def page_post(srv, path, body=None):
+    """A POST as the page: the phone's headers, with the run code."""
+    return call(srv, "POST", path, {**(body or {}), "code": run_code_of(srv)}, NTFY_LIKE)
+
+
+def ask_and_wait_prompt(srv, *runs, text="look at it"):
+    """Starts a turn that gets to a prompt; (case id, the prompt's row)."""
+    srv.play(*runs)
+    status, answer = call(srv, "POST", "/api/ask", {"text": text})
+    assert status == 202, answer
+    cid = answer["case"]
+    prompts = wait_until(lambda: srv.store.open_prompts(cid))
+    return cid, prompts[0]
+
+
+def turn_ends(srv, cid):
+    def done():
+        srv.engine.agent.tick(time.time())
+        return srv.store.case(cid)["agent_state"] == "idle"
+    wait_until(done)
+
+
+def control_responses(srv):
+    return [line["response"]["response"] for line in srv.fake.stdin() if line.get("type") == "control_response"]
+
+
+def interrupts(srv):
+    return [line for line in srv.fake.stdin()
+            if line.get("type") == "control_request" and line["request"]["subtype"] == "interrupt"]
+
+
+def test_ask_opens_a_case_and_is_202(agent_srv):
+    agent_srv.play([{"text": "hello"}, GOOD_END], [{"text": "again"}, GOOD_END], [GOOD_END])
+    status, answer = call(agent_srv, "POST", "/api/ask", {"text": "why is it slow?"})
+    assert status == 202
+    cid = answer["case"]
+    case = agent_srv.store.case(cid)
+    assert (case["kind"], case["source"]) == ("ask", "ask")
+    assert [ln["text"] for ln in agent_srv.store.lines(cid) if ln["kind"] == "you"] == ["why is it slow?"]
+    turn_ends(agent_srv, cid)
+    assert (call(agent_srv, "POST", "/api/ask", {"text": "and now?", "case": str(cid)})[1]) == {"case": cid}    # digits
+    turn_ends(agent_srv, cid)
+    assert [ln["text"] for ln in agent_srv.store.lines(cid) if ln["kind"] == "claude"] == ["hello", "again"]
+    assert call(agent_srv, "POST", "/api/ask", {"text": "more", "case": cid, "look": True})[1] == {"case": cid}
+    turn_ends(agent_srv, cid)    # an int is one too; and words win over a look
+    assert [ln["text"] for ln in agent_srv.store.lines(cid) if ln["kind"] == "you"][-1] == "more"
+
+
+@pytest.mark.parametrize("body, want", [
+    ({}, 400), ({"text": "   "}, 400), ({"text": 5}, 400), ({"look": False}, 400), ({"look": True}, 400),
+    ({"look": "perhaps", "case": 1}, 400),
+    ({"text": "x", "case": "abc"}, 400), ({"text": "x", "case": True}, 400), ({"text": "x", "case": 1.5}, 400),
+    ({"text": "x", "case": ""}, 400),
+    ({"text": "x", "case": 999}, 404), ({"text": "x", "case": "999"}, 404), ({"look": True, "case": 999}, 404),
+    ({"text": "x", "case": 10 ** 30}, 404), ({"text": "x", "case": "9" * 5000}, 404), ({"text": "x", "case": 0}, 404),
+    ({"text": "x", "case": -1}, 404)])
+def test_ask_refuses_what_it_cant_read(agent_srv, body, want):
+    status, answer = call(agent_srv, "POST", "/api/ask", body)
+    assert status == want and answer["error"]
+    assert agent_srv.store.cases() == [] and agent_srv.fake.spawns() == []    # a bad `case` is never a new case
+
+
+def test_every_new_page_post_needs_the_run_code(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    routes = [("/api/ask", {"text": "x"}), ("/api/ask/%d/stop" % cid, {}), ("/api/prompts/%d" % prompt["id"], {"allow": False})]
+    for path, body in routes:
+        status, answer = call(agent_srv, "POST", path, body, NTFY_LIKE)
+        assert status == 403 and "run code" in answer["error"], path
+        status, _ = call(agent_srv, "POST", path, {**body, "code": "not-it"}, NTFY_LIKE)
+        assert status == 403, path
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open" and len(agent_srv.store.cases()) == 1
+    for path, body in routes:    # the CLI token needs none; the stop has voided the prompt by the time it is answered
+        assert call(agent_srv, "POST", path, body)[0] != 403, path
+
+
+def test_fake_ntfy_button_cant_answer_a_prompt_by_id(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    status, _ = call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {"allow": True}, NTFY_LIKE)
+    assert status == 403
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open" and control_responses(agent_srv) == []
+
+
+@pytest.mark.parametrize("allow", ["false", "true", "no", 0, 1, None, [], {}])
+def test_allow_must_be_a_json_bool(agent_srv, allow):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    status, answer = page_post(agent_srv, "/api/prompts/%d" % prompt["id"], {"allow": allow})
+    assert status == 400 and "allow" in answer["error"]
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open" and control_responses(agent_srv) == []
+
+
+def test_no_allow_is_400(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    assert call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {})[0] == 400
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open"
+
+
+def test_prompt_by_id_answers_and_records_who(agent_srv):
+    agent_srv.play([BASH_ASK, BASH_ASK, GOOD_END])
+    cid = call(agent_srv, "POST", "/api/ask", {"text": "go"})[1]["case"]
+    first = wait_until(lambda: agent_srv.store.open_prompts(cid))[0]
+    assert page_post(agent_srv, "/api/prompts/%d" % first["id"], {"allow": True}) == (200, {"ok": True})
+    assert agent_srv.store.prompt(first["id"])["who"] == "page"
+    second = wait_until(lambda: agent_srv.store.open_prompts(cid))[0]
+    status, answer = call(agent_srv, "POST", "/api/prompts/%d" % second["id"], {"allow": False, "message": "not that"})
+    assert (status, answer) == (200, {"ok": True})
+    row = agent_srv.store.prompt(second["id"])
+    assert (row["state"], row["who"], row["answer"]) == ("denied", "hk", "not that")
+    gone = call(agent_srv, "POST", "/api/prompts/%d" % second["id"], {"allow": True})
+    assert gone == (410, {"error": PROMPT_GONE})
+    assert call(agent_srv, "POST", "/api/prompts/99999", {"allow": True})[0] == 404
+    assert call(agent_srv, "POST", "/api/prompts/%s" % ("9" * 40), {"allow": True})[0] == 404
+    assert call(agent_srv, "GET", "/api/prompts/%d" % second["id"])[0] == 405
+
+
+def test_message_must_be_text(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    assert call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {"allow": False, "message": 5})[0] == 400
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open"
+
+
+def test_answers_pass_through_and_a_bad_one_is_400_with_its_words(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [{"question": ONE_QUESTION}, GOOD_END])
+    path = "/api/prompts/%d" % prompt["id"]
+    for bad, words in (({"Which color?": "Green"}, "not among the options"), ({}, "no answer for"),
+                       ("Red", "answers are"), ({"Which color?": {"text": "  "}}, "non-empty")):
+        status, answer = page_post(agent_srv, path, {"allow": True, "answers": bad})
+        assert status == 400 and words in answer["error"], bad
+        assert agent_srv.store.prompt(prompt["id"])["state"] == "open"
+    assert page_post(agent_srv, path, {"allow": True, "answers": {"Which color?": {"text": "Teal"}}}) == (200, {"ok": True})
+    said = wait_until(lambda: control_responses(agent_srv))[0]
+    assert said["updatedInput"]["answers"] == {"Which color?": "Teal"}
+
+
+def test_prompt_code_route_ignores_its_body_and_is_one_time(agent_srv):
+    agent_srv.play([BASH_ASK, BASH_ASK, GOOD_END])
+    cid = call(agent_srv, "POST", "/api/ask", {"text": "go"})[1]["case"]
+    prompt = wait_until(lambda: agent_srv.store.open_prompts(cid))[0]
+    code = prompt["code"]
+    status, answer = call(agent_srv, "POST", "/api/prompt/%s/allow" % code, {"allow": False, "message": "no"}, NTFY_LIKE)
+    assert (status, answer) == (200, {"ok": True})
+    row = agent_srv.store.prompt(prompt["id"])
+    assert (row["state"], row["who"]) == ("allowed", "push")
+    said = wait_until(lambda: control_responses(agent_srv))
+    assert [r["behavior"] for r in said] == ["allow"]
+    assert call(agent_srv, "POST", "/api/prompt/%s/allow" % code, {}, NTFY_LIKE) == (410, {"error": PROMPT_GONE})
+    assert call(agent_srv, "POST", "/api/prompt/%s/deny" % code, {}, NTFY_LIKE) == (410, {"error": PROMPT_GONE})
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "allowed"
+    assert call(agent_srv, "POST", "/api/prompt/nope/allow", {}, NTFY_LIKE)[0] == 404
+    assert call(agent_srv, "POST", "/api/prompt/%s/maybe" % code, {}, NTFY_LIKE)[0] == 404
+    second = wait_until(lambda: agent_srv.store.open_prompts(cid))[0]
+    status, _, _ = unix_request(agent_srv.sock, "POST", "/api/prompt/%s/DENY" % second["code"], body=b"not json {",
+                                headers=NTFY_LIKE)    # a word's case doesn't matter, and the body is never parsed
+    assert status == 200
+    row = agent_srv.store.prompt(second["id"])
+    assert (row["state"], row["who"]) == ("denied", "push")
+
+
+def test_a_stale_push_after_the_process_died_is_410(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    assert call(agent_srv, "POST", "/api/ask/%d/stop" % cid, {}) == (200, {"ok": True})
+    assert call(agent_srv, "POST", "/api/prompt/%s/allow" % prompt["code"], {}, NTFY_LIKE) == (410, {"error": PROMPT_GONE})
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "void" and control_responses(agent_srv) == []
+
+
+def test_prompt_code_from_an_unlisted_device_is_403(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    stranger = {**NTFY_LIKE, "X-Forwarded-For": "100.64.0.77"}
+    status, answer = call(agent_srv, "POST", "/api/prompt/%s/allow" % prompt["code"], {}, stranger)
+    assert status == 403 and "100.64.0.77" in answer["error"]
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open"
+
+
+def ask_code(srv, cid, code="ask-code-1", expires=None, kind="ask"):
+    now = time.time()
+    srv.store.add_fix_code(code, cid, "", "", {}, "", now, now + 86400 if expires is None else expires, kind=kind)
+    return code
+
+
+def test_ask_code_is_one_time_and_never_in_detail(agent_srv):
+    agent_srv.play([GOOD_END])
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    code = ask_code(agent_srv, cid)
+    expired = ask_code(agent_srv, cid, "ask-code-old", expires=time.time() - 1)
+    for headers in (PHONE, user(agent_srv)):
+        for path in ("/api/cases/%d" % cid, "/api/cases", "/api/status"):
+            assert code.encode() not in unix_request(agent_srv.sock, "GET", path, headers=headers)[2]
+    assert call(agent_srv, "POST", "/api/ask/nope", {}, NTFY_LIKE)[0] == 404
+    status, answer = call(agent_srv, "POST", "/api/ask/" + expired, {"text": "ignored"}, NTFY_LIKE)
+    assert status == 410 and answer["error"]
+    assert agent_srv.fake.spawns() == []
+    status, _, raw = unix_request(agent_srv.sock, "POST", "/api/ask/" + code, body=b"not json {", headers=NTFY_LIKE)
+    assert (status, json.loads(raw)) == (202, {"case": cid})    # no words: its body is read and ignored
+    assert call(agent_srv, "POST", "/api/ask/" + code, {}, NTFY_LIKE)[0] == 410
+    turn_ends(agent_srv, cid)
+    assert len(agent_srv.fake.spawns()) == 1
+    assert not [ln for ln in agent_srv.store.lines(cid) if ln["kind"] == "you"]
+
+
+def test_another_kind_of_code_is_no_ask_code(agent_srv):
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    code = ask_code(agent_srv, cid, "fix-code-1", kind="fix")
+    assert call(agent_srv, "POST", "/api/ask/" + code, {}, NTFY_LIKE)[0] == 404
+    assert agent_srv.store.fix_code(code)["used"] is None and agent_srv.fake.spawns() == []
+
+
+def test_text_over_16_kb_is_413(agent_srv):
+    agent_srv.play([GOOD_END])
+    status, answer = call(agent_srv, "POST", "/api/ask", {"text": "é" * (TEXT_MAX // 2 + 1)})    # bytes, not characters
+    assert status == 413 and answer["error"]
+    assert agent_srv.store.cases() == []
+    status, answer = call(agent_srv, "POST", "/api/ask", {"text": "é" * (TEXT_MAX // 2)})
+    assert status == 202
+    turn_ends(agent_srv, answer["case"])
+
+
+def test_agent_off_is_503_with_the_reason(agent_srv):
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    code = ask_code(agent_srv, cid)
+    os.unlink(agent_srv.fake.path)
+    for path, body in (("/api/ask", {"text": "x"}), ("/api/ask", {"case": cid, "look": True}), ("/api/ask/" + code, {})):
+        status, answer = call(agent_srv, "POST", path, body)
+        assert status == 503 and "not an executable" in answer["error"], path
+    assert agent_srv.store.fix_code(code)["used"] is None    # the button still works once the agent is back
+    assert len(agent_srv.store.cases()) == 1
+    status = call(agent_srv, "GET", "/api/status")[1]
+    assert status["agent"]["enabled"] is False and "not an executable" in status["agent"]["why"]
+    assert call(agent_srv, "POST", "/api/ask/%d/stop" % cid, {}) == (200, {"ok": True})    # nothing to stop: still fine
+
+
+def test_look_twice_starts_one_turn(agent_srv):
+    gate = agent_srv.base / "gate"
+    agent_srv.play([{"wait_file": str(gate)}, GOOD_END])
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    assert call(agent_srv, "POST", "/api/ask", {"case": str(cid), "look": True}) == (202, {"case": cid})
+    assert page_post(agent_srv, "/api/ask", {"case": cid, "look": True}) == (202, {"case": cid})
+    wait_until(lambda: agent_srv.fake.spawns())
+    gate.touch()
+    turn_ends(agent_srv, cid)
+    assert len(agent_srv.fake.spawns()) == 1
+    assert len([line for line in agent_srv.fake.stdin() if line.get("type") == "user"]) == 1
+
+
+def test_stop_ends_the_turn_and_an_unknown_case_is_404(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    assert page_post(agent_srv, "/api/ask/%d/stop" % cid) == (200, {"ok": True})
+    wait_until(lambda: interrupts(agent_srv))
+    turn_ends(agent_srv, cid)
+    assert agent_srv.store.case(cid)["agent_last"] == "stopped"
+    assert call(agent_srv, "POST", "/api/ask/%d/stop" % cid, {}) == (200, {"ok": True})    # again: nothing to do
+    assert call(agent_srv, "POST", "/api/ask/99999/stop", {})[0] == 404
+    assert call(agent_srv, "POST", "/api/ask/%s/stop" % ("9" * 40), {})[0] == 404
+    assert call(agent_srv, "GET", "/api/ask/%d/stop" % cid)[0] == 405
+
+
+def test_raw_goes_only_to_the_page(agent_srv):
+    command = "curl -H 'x-token: %s' http://app.example/" % KNOWN_SECRET
+    cid, prompt = ask_and_wait_prompt(agent_srv, [{"ask": {"tool": "Bash", "input": {"command": command}}}, GOOD_END])
+
+    def from_status(headers):
+        raw = unix_request(agent_srv.sock, "GET", "/api/status", headers=headers)[2]
+        return raw, json.loads(raw)["agent"]["prompts"][0]
+
+    def from_detail(headers):
+        raw = unix_request(agent_srv.sock, "GET", "/api/cases/%d" % cid, headers=headers)[2]
+        return raw, json.loads(raw)["agent"]["prompts"][0]
+
+    for read in (from_status, from_detail):
+        _, seen = read(PHONE)
+        assert seen["raw"] == command and seen["differs"] is True and KNOWN_SECRET not in seen["shown"]
+        body, seen = read(user(agent_srv))
+        assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body
+
+
+def test_status_lists_a_prompt_on_a_closed_case_and_counts_it_once(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    before = call(agent_srv, "GET", "/api/status")[1]
+    assert before["verdict"]["need_you"] == 1    # open and waiting: the case's own count
+    agent_srv.engine.cases.dismiss(cid, time.time())    # the book alone: as a fix closing the case while Claude waits
+    status = call(agent_srv, "GET", "/api/status")[1]
+    assert [p["id"] for p in status["agent"]["prompts"]] == [prompt["id"]]
+    assert status["open_cases"] == [] and status["verdict"]["need_you"] == 1
+    agent_srv.store.add_prompt(case_id=cid, kind="tool", tool="Bash", shown="ls", differs=0, description="",
+                               subagent="", code="second-prompt", opened=time.time())
+    status = call(agent_srv, "GET", "/api/status")[1]
+    assert len(status["agent"]["prompts"]) == 2 and status["verdict"]["need_you"] == 1    # one per such case
+
+
+def test_quiet_matches_on_the_path(agent_srv, capfd):
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    auth = user(agent_srv)
+    capfd.readouterr()
+    for path in ("/api/cases/%d?after=5" % cid, "/api/cases/%d" % cid, "/api/status?x=1", "/api/health?x=1", "/api/self?x=1"):
+        assert unix_request(agent_srv.sock, "GET", path, headers=auth)[0] == 200, path
+    assert capfd.readouterr().err == ""
+    assert unix_request(agent_srv.sock, "GET", "/api/cases/99999", headers=auth)[0] == 404
+    assert unix_request(agent_srv.sock, "GET", "/api/cases/%d?after=x" % cid, headers=auth)[0] == 400
+    assert unix_request(agent_srv.sock, "POST", "/api/cases/%d/dismiss" % cid, body={}, headers=auth)[0] == 200
+    assert unix_request(agent_srv.sock, "GET", "/api/cases", headers=auth)[0] == 200    # the list isn't the poll
+    lines = capfd.readouterr().err.splitlines()
+    assert [line.split('"')[1] for line in lines] == [
+        "GET /api/cases/99999 HTTP/1.1", "GET /api/cases/%d?after=x HTTP/1.1" % cid,
+        "POST /api/cases/%d/dismiss HTTP/1.1" % cid, "GET /api/cases HTTP/1.1"]
+
+
+def test_after_must_be_a_number(agent_srv):
+    cid = agent_srv.engine.cases.open_ask("the case", time.time())
+    agent_srv.engine.cases.add_agent_line(cid, time.time(), "agent", "one")
+    lines = call(agent_srv, "GET", "/api/cases/%d" % cid)[1]["lines"]
+    assert len(lines) >= 2
+    newest = lines[-1]["id"]
+    assert call(agent_srv, "GET", "/api/cases/%d?after=%d" % (cid, newest))[1]["lines"] == []
+    assert [ln["id"] for ln in call(agent_srv, "GET", "/api/cases/%d?after=%d" % (cid, lines[-2]["id"]))[1]["lines"]] == [newest]
+    assert len(call(agent_srv, "GET", "/api/cases/%d?after=" % cid)[1]["lines"]) == len(lines)    # blank: none given
+    for bad in ("x", "-1", "1.5", "9" * 40, "%D9%A3"):
+        status, answer = call(agent_srv, "GET", "/api/cases/%d?after=%s" % (cid, bad))
+        assert status == 400 and "after" in answer["error"], bad
+
+
+def test_dismiss_while_a_prompt_waits_stops_and_voids(agent_srv):
+    cid, prompt = ask_and_wait_prompt(agent_srv, [BASH_ASK, GOOD_END])
+    assert page_post(agent_srv, "/api/cases/%d/dismiss" % cid) == (200, {"ok": True})
+    assert agent_srv.store.case(cid)["closed"] is not None
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "void"
+    assert page_post(agent_srv, "/api/prompts/%d" % prompt["id"], {"allow": True}) == (410, {"error": PROMPT_GONE})
+    wait_until(lambda: interrupts(agent_srv))
+    turn_ends(agent_srv, cid)
+    assert control_responses(agent_srv) == []
+    assert agent_srv.store.case(cid)["agent_last"] == "stopped"
+    assert any("stopped: dismissed" in ln["text"] for ln in agent_srv.store.lines(cid) if ln["kind"] == "agent")
+
+
+@pytest.mark.parametrize("state", ["queued", "limited"])
+def test_dismiss_on_a_waiting_turn_stops_it_so_a_closed_case_cant_spawn(agent_srv, state):
+    agent_srv.play([GOOD_END])
+    now = time.time()
+    cid = agent_srv.engine.cases.open_ask("the case", now)
+    agent_srv.store.update_case(cid, agent_state=state, agent_resume_at=now - 1 if state == "limited" else None,
+                                agent_held=json.dumps({"text": "go on", "typed": False, "at": now}))
+    assert page_post(agent_srv, "/api/cases/%d/dismiss" % cid) == (200, {"ok": True})
+    case = agent_srv.store.case(cid)
+    assert case["closed"] is not None and (case["agent_state"], case["agent_held"]) == ("idle", None)
+    agent_srv.engine.agent.tick(time.time() + 7200)
+    assert agent_srv.fake.spawns() == [] and agent_srv.store.case(cid)["agent_state"] == "idle"
+
+
+def finding_case(srv, now):
+    """(finding id, case id): an open rule fail's case."""
+    fid = srv.store.upsert_finding("app", "hub", "unit:app.service", key="unit:app.service", level="fail",
+                                   text="app.service failed", now=now, seen_streak=1, missing_streak=0, expires=None)
+    cid = srv.engine.cases.open_for_finding(srv.store.finding(fid), "rule", now)
+    return fid, cid
+
+
+def test_dismiss_refused_leaves_the_turn_running(agent_srv):
+    gate = agent_srv.base / "gate"
+    agent_srv.play([{"wait_file": str(gate)}, GOOD_END])
+    _, cid = finding_case(agent_srv, time.time())
+    assert call(agent_srv, "POST", "/api/ask", {"case": cid, "text": "why?"})[0] == 202
+    wait_until(lambda: agent_srv.fake.spawns())
+    assert call(agent_srv, "POST", "/api/cases/%d/dismiss" % cid, {})[0] == 400
+    assert interrupts(agent_srv) == [] and agent_srv.store.case(cid)["closed"] is None
+    gate.touch()
+    turn_ends(agent_srv, cid)
+    assert agent_srv.store.case(cid)["agent_last"] == "ok"
+
+
+def test_a_turn_runs_on_when_its_finding_clears(agent_srv):
+    gate = agent_srv.base / "gate"
+    agent_srv.play([{"wait_file": str(gate)}, {"text": "it was the disk"}, GOOD_END])
+    now = time.time()
+    fid, cid = finding_case(agent_srv, now)
+    assert call(agent_srv, "POST", "/api/ask", {"case": cid, "text": "why?"})[0] == 202
+    wait_until(lambda: agent_srv.fake.spawns())
+    agent_srv.engine.cases.finding_closed(fid, now + 1)
+    closed = agent_srv.store.case(cid)["closed"]
+    assert closed is not None and agent_srv.store.case(cid)["agent_state"] == "running"
+    gate.touch()
+    turn_ends(agent_srv, cid)
+    case = agent_srv.store.case(cid)
+    assert case["agent_last"] == "ok" and case["closed"] == closed
+    assert interrupts(agent_srv) == [] and agent_srv.engine.agent.status_part()["running"] == []
+    assert "it was the disk" in [ln["text"] for ln in agent_srv.store.lines(cid) if ln["kind"] == "claude"]

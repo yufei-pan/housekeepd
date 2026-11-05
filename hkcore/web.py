@@ -19,7 +19,10 @@ Those header checks only stop browsers: another client (the ntfy app's HTTP acti
 or `Sec-Fetch-Site`. So a page run of a tool that changes something must also carry the run code, a secret
 made once per daemon start that only `/api/status` hands out (to page callers only): a request can only have it by reading it from
 us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
-housekeepd issued for exactly one proposed fix (cases.py): it runs that fix once, and nothing else."""
+housekeepd issued for exactly one proposed fix (cases.py): it runs that fix once, and nothing else. A push's Ask Claude,
+Allow and Deny work the same way (`/api/ask/<code>`, `/api/prompt/<code>/allow|deny`) and read nothing from their body.
+Every other route that talks to Claude Code carries the run code from a page, since `allow` on a small integer id is
+exactly what a fake button would send."""
 import datetime
 import email.errors
 import hmac
@@ -40,6 +43,7 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from hkcore.agent import PROMPT_GONE, TEXT_MAX, AgentOff, PromptGone
 from hkcore.cases import TooLong, parse_after, teach_verb
 from hkcore.config import parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
@@ -51,7 +55,7 @@ RUN_CODE_REFUSED = "this run changes something and needs the page's run code: re
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413
 HEALTH_STALE_S = 120
 TCP_MAX_CONNECTIONS = 16    # the loopback listener: more at once are closed straight away
-QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged
+QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged, whatever the query
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 IDLE_S = 60    # a connection that sends nothing for this long is closed
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -68,6 +72,13 @@ _NOTES = re.compile(r"/api/notes/([^/]+)")
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
 _SAFE_ENTRY = re.compile(r"/api/safe/entry/([^/]+)/([^/]+)")    # the id and the verb, in either order
 _SAFE_OFFER = re.compile(r"/api/safe/offer/([^/]+)/([^/]+)")
+_QUIET_CASE = re.compile(r"/api/cases/\d+")    # the case page's poll
+_ASK_STOP = re.compile(r"/api/ask/(\d+)/stop")
+_ASK_CODE = re.compile(r"/api/ask/([^/]+)")
+_PROMPT = re.compile(r"/api/prompts/(\d+)")
+_PROMPT_CODE = re.compile(r"/api/prompt/([^/]+)/([^/]+)")
+_ID_DIGITS = 12    # no case or prompt has a longer id (and sqlite and int() refuse what is far longer)
+ASK_GONE = "this button was already used or has expired"
 # What a page caller may say it approved or resumed from. Any other value reads as "push" on the code route and as
 # "list" on the entry route; the offer-by-id route always records "list".
 PAGE_VIAS = ("case", "home", "list")
@@ -153,8 +164,10 @@ class _Handler(BaseHTTPRequestHandler):
             status = int(code)
         except (TypeError, ValueError):
             status = 0
-        if 0 < status < 400 and getattr(self, "command", None) == "GET" and self.path in QUIET:
-            return
+        if 0 < status < 400 and getattr(self, "command", None) == "GET":    # answered, so its path could be read
+            path = urlsplit(self.path).path
+            if path in QUIET or _QUIET_CASE.fullmatch(path):
+                return
         super().log_request(code, size)
 
     def send_error(self, code, message=None, explain=None):
@@ -388,6 +401,8 @@ class _Handler(BaseHTTPRequestHandler):
         routed = self._case_routes(method, path, query, who)
         if routed is None:
             routed = self._safe_routes(method, path, who)
+        if routed is None:
+            routed = self._agent_routes(method, path, who)
         if routed is not None:
             return routed
         self._method(method, "GET")
@@ -435,8 +450,9 @@ class _Handler(BaseHTTPRequestHandler):
             cid, verb = int(m.group(1)), m.group(2)
             if verb is None:
                 self._method(method, "GET")
+                after = self._after(query)
                 try:
-                    self._json(200, srv.engine.cases.detail(cid, now, with_code=who == "page"))
+                    self._json(200, srv.engine.cases.detail(cid, now, with_code=who == "page", after=after))
                 except LookupError as e:
                     raise _Reply(404, str(e))
                 return True
@@ -535,6 +551,135 @@ class _Handler(BaseHTTPRequestHandler):
             return self._approve(code=unquote(m.group(1)), via=via, device=device, now=now)
         return None
 
+    def _agent_routes(self, method, path, who):
+        """Talking to Claude Code: an ask, its stop, and the answer to a prompt; None when `path` is none of them."""
+        if path != "/api/ask" and not path.startswith(("/api/ask/", "/api/prompts/", "/api/prompt/")):
+            return None
+        now = self.server.clock()
+        agent = self.server.engine.agent
+        if path == "/api/ask":
+            self._method(method, "POST")
+            req = self._object()
+            self._run_code(who, req)
+            self._json(202, {"case": self._ask(req, now)})
+            return True
+        if m := _ASK_STOP.fullmatch(path):
+            self._method(method, "POST")
+            self._run_code(who, self._object())
+            case = self._id_of(m.group(1), "case")
+            self._agent_call(lambda: agent.stop_turn(case, "", now))
+            self._json(200, {"ok": True})
+            return True
+        if m := _ASK_CODE.fullmatch(path):
+            self._method(method, "POST")
+            self._body()    # the ntfy app's `{}`: read so it is never taken for a next request, and never looked at
+            self._json(202, {"case": self._ask_by_code(unquote(m.group(1)), now)})
+            return True
+        if m := _PROMPT.fullmatch(path):
+            self._method(method, "POST")
+            req = self._object()
+            self._run_code(who, req)
+            allow, message = req.get("allow"), req.get("message")
+            if not isinstance(allow, bool):    # never by truth: `{"allow": "false"}` is not an Allow
+                raise _Reply(400, "allow: expected true or false")
+            if message is not None and not isinstance(message, str):
+                raise _Reply(400, "message: expected text")
+            prompt = self._id_of(m.group(1), "prompt")
+            self._agent_call(lambda: agent.answer(prompt_id=prompt, allow=allow, message=message,
+                                                  answers=req.get("answers"), who="page" if who == "page" else "hk",
+                                                  now=now))
+            self._json(200, {"ok": True})
+            return True
+        if m := _PROMPT_CODE.fullmatch(path):
+            self._method(method, "POST")
+            self._body()    # like /api/fix/: the word in the path is the whole answer
+            word = unquote(m.group(2)).strip().lower()
+            if word not in ("allow", "deny"):
+                raise _Reply(404, "not found")
+            self._agent_call(lambda: agent.answer(code=unquote(m.group(1)), allow=word == "allow", who="push", now=now))
+            self._json(200, {"ok": True})
+            return True
+        raise _Reply(404, "not found")
+
+    @staticmethod
+    def _agent_call(call):
+        """The AgentRunner's call, its refusals as their answers. Never 401 or 403: `hk` reads those as a bad token."""
+        try:
+            return call()
+        except AgentOff as e:
+            raise _Reply(503, str(e))
+        except PromptGone:
+            raise _Reply(410, PROMPT_GONE)
+        except LookupError as e:
+            raise _Reply(404, str(e))
+        except ValueError as e:
+            raise _Reply(400, str(e))
+
+    @staticmethod
+    def _id_of(digits, what):
+        if len(digits) > _ID_DIGITS:
+            raise _Reply(404, "no such %s" % what)
+        return int(digits)
+
+    def _ask(self, req, now):
+        """{"text", "case"?}: typed words, on a case or a new one. {"case", "look": true}: the no-words start. The case
+        id, in either case; words win when a request has both."""
+        text, case = req.get("text"), self._case_of(req.get("case"))
+        if text is not None and not isinstance(text, str):
+            raise _Reply(400, "text: expected text")
+        try:
+            look = parse_bool(req.get("look", False))
+        except ValueError as e:
+            raise _Reply(400, "look: %s" % e)
+        if text is not None and len(text.encode()) > TEXT_MAX:
+            raise _Reply(413, "an ask is at most %d bytes" % TEXT_MAX)
+        agent = self.server.engine.agent
+        if look and not (text or "").strip():
+            if case is None:
+                raise _Reply(400, "look: needs a case")
+            self._agent_call(lambda: agent.look(case, now))
+            return case
+        if text is None:
+            raise _Reply(400, "text: required, or look with a case")
+        return self._agent_call(lambda: agent.ask(case, text, now))
+
+    def _case_of(self, value):
+        """A request's `case`: an int or digit text; None when it names none. An id no case can have is a 404, as an
+        unknown one is (sqlite refuses an int that big)."""
+        if value is None:
+            return None
+        if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
+            return self._id_of(value.strip(), "case")
+        if isinstance(value, int) and not isinstance(value, bool):
+            self._id_of(str(abs(value)), "case")
+            return value
+        raise _Reply(400, "case: expected a case's number")
+
+    def _ask_by_code(self, code, now):
+        """A push's Ask Claude: one look at the case the code was issued for. With the agent off the code is kept, so
+        the button works once it is back."""
+        engine = self.server.engine
+        known = engine.store.fix_code(code)
+        if known is None or known["kind"] != "ask":
+            raise _Reply(404, "no such code")
+        reason = engine.agent.off_reason()
+        if reason:
+            raise _Reply(503, reason)
+        row = engine.store.use_fix_code(code, now, kind="ask")
+        if row is None:
+            raise _Reply(410, ASK_GONE)
+        self._agent_call(lambda: engine.agent.look(row["case_id"], now, push_result=True))
+        return row["case_id"]
+
+    def _after(self, query):
+        """The `after` of a case's poll: a line id, or None when there is none. Anything else is 400."""
+        text = (parse_qs(query, keep_blank_values=True).get("after") or [""])[0].strip()
+        if not text:
+            return None
+        if not (text.isascii() and text.isdigit() and len(text) <= 18):
+            raise _Reply(400, "after: expected a line's id")
+        return int(text)
+
     def _approve(self, *, code=None, offer_id=None, via, device, now):
         try:
             entry = self.server.engine.safe.approve(code=code, offer_id=offer_id, via=via, device=device, now=now)
@@ -611,7 +756,7 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(404, "no case %d" % cid)
         try:
             if word == "dismiss":
-                engine.cases.dismiss(cid, now)
+                engine.dismiss_case(cid, now)
                 return {"ok": True}
             if word in ("expected", "expect"):
                 engine.mark_expected(cid, now)
@@ -642,9 +787,9 @@ class _Handler(BaseHTTPRequestHandler):
         return {"ok": True, "changed": True, "key": key}
 
     def _status(self, who):
-        """The engine's status; a page caller also gets the run code. A CLI caller never does: `hk status
-        --json` prints it raw, into agents' transcripts."""
-        status = self.server.engine.status(self.server.clock())
+        """The engine's status; a page caller also gets the run code and the prompts' raw commands. A CLI caller never
+        does: `hk status --json` prints it raw, into agents' transcripts."""
+        status = self.server.engine.status(self.server.clock(), raw_prompts=who == "page")
         return {**status, "run_code": self.server.run_code} if who == "page" else status
 
     @staticmethod
