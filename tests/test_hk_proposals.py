@@ -12,7 +12,8 @@ from hkcore.agentrules import tool_verdict_message
 from hkcore.config import AgentConfig
 from hkcore.proposals import PROPOSAL_GONE, ProposalRefused
 from hkcore.toolspec import ToolOff, folder_digest
-from test_hk_engine import NOW, RUN, make_engine
+from hkcore.cases import WAIT_S
+from test_hk_engine import COCKPIT, HTTP, NC, NOW, RUN, SEC, feed, feed_kind, make_engine, sec_cases
 
 CARD = 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n'
 FILES = {"run": RUN, "tool.toml": CARD, "lib/help.txt": "some help\n"}
@@ -303,17 +304,20 @@ def test_a_scheduled_tool_that_says_it_only_reads_is_not_called_harmless(engine)
     got = _words(engine, 'title = "Mine"\ncard = true\nevery = "1h"\nhost = "hub"\n')    # changes defaults to false
     assert got["Says it only reads; housekeepd can't check that"] is True    # the tool's word, in amber
     assert got["Runs by itself every 1 h as root on hub"] is True    # after Approve, with no tap
-    assert got["On triage's belt: Claude can run it with no tap"] is True
+    assert got["On triage's belt: the triage model can run it with no tap"] is True    # the triage model's, not Claude's
+    assert got["Claude can run it with no tap through `hk read`"] is True    # a strict turn's, for any read tool
     assert not any(t.startswith(("Only reads", "Runs on ", "Runs every")) for t in got)
 
 
 def test_a_tool_that_changes_things_or_has_no_schedule_says_when_it_runs(engine):
     got = _words(engine, 'title = "Mine"\nevery = "1h"\nhost = "hub"\nchanges = true\n')
-    assert got["Changes things on the hosts"] is True and got["Runs only when someone runs it"] is False
+    assert got["Changes things on the hosts"] is True and got["Has no schedule"] is False
     assert got["Runs on hub"] is False and got["Runs as root"] is True
-    assert not any("by itself every" in t or "belt" in t for t in got)    # a tap runs it, and triage never does
-    got = _words(engine, 'title = "Mine"\nhost = "hub"\n')    # reads, never scheduled, no card: nothing runs it unasked
-    assert got["Runs only when someone runs it"] is False and not any("belt" in t for t in got)
+    assert not any("by itself every" in t or "belt" in t or "hk read" in t for t in got)    # a tap, and never triage
+    got = _words(engine, 'title = "Mine"\nhost = "hub"\n')    # reads, never scheduled, no card: not on triage's belt
+    assert got["Has no schedule"] is False and not any("belt" in t for t in got)
+    assert got["Claude can run it with no tap through `hk read`"] is True    # still: no schedule is not "nobody runs it"
+    assert not any("only when someone" in t for t in got)
 
 
 def test_where_it_runs_follows_run_on_and_any(engine):
@@ -670,6 +674,123 @@ def test_swap_review_says_it_in_plain_words_with_the_diff_and_what_follows(engin
     assert "fresh baseline" in follows
     assert "Restart the app" in follows and "can't run" in follows
     assert "mine's are new" in follows
+
+
+def _sec_card(name="sec2"):
+    return {**FILES, "tool.toml": 'title = "Sec2"\ncard = true\nevery = "5m"\nhost = "hub"\n'}
+
+
+def _pushed_new_listener(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])
+    engine.clock.t += WAIT_S + 1
+    engine.cases.tick(engine.clock.t)
+    assert [c[0] for c in engine.notifier.calls] == ["security"]
+    return sec_cases(engine)[0]
+
+
+def test_a_swap_of_the_security_tool_leaves_its_unreviewed_case_open_and_the_review_names_it(engine):
+    case = _pushed_new_listener(engine)
+    engine.clock.t += 3 * 86400    # three days on, nobody has looked
+    made = propose(engine, "sec2", files=_sec_card(), replaces=["security"])
+    follows = "\n".join(review_of(engine, made)["follows"])
+    assert "nc listens on 0.0.0.0 port 4444/tcp" in follows and "stays open under Needs you" in follows
+    assert "in its last minutes" not in follows    # the old words, which a three-day-old case made false
+    pushes = len(engine.notifier.calls)
+    engine.proposals.approve(made["proposal"], "page", engine.clock.t)
+    assert engine.store.case(case["id"])["closed"] is None
+    assert [c["id"] for c in engine.status(engine.clock.t)["open_cases"] if c["needs_you"] and c["kind"] == "security"] \
+        == [case["id"]]
+    assert engine.status(engine.clock.t)["verdict"]["need_you"] == 1
+    assert [l["text"] for l in engine.store.lines(case["id"]) if l["kind"] == "off"] == [
+        "its tool is off (replaced by sec2): nobody has reviewed this, so it stays open until you do"]
+    assert len(engine.notifier.calls) == pushes    # it already pushed
+    for _ in range(3):    # the new tool's first runs take the baseline, the open item in it: nothing new, nothing pushes
+        feed_kind(engine, "sec2", "hub", "status security known=hide", [COCKPIT, HTTP, NC])
+    assert len(engine.notifier.calls) == pushes and engine.store.case(case["id"])["closed"] is None
+    assert engine.status(engine.clock.t)["verdict"]["need_you"] == 1    # not "All good"
+    assert "dismiss" in engine.cases.taps(engine.store.case(case["id"]))    # and a tap ends it
+    engine.cases.dismiss(case["id"], engine.clock.t)
+    assert engine.store.case(case["id"])["close_reason"] == "dismissed"
+    assert engine.status(engine.clock.t)["verdict"]["need_you"] == 0
+
+
+def test_a_swap_of_the_security_tool_pushes_a_case_that_had_not_pushed_yet(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])
+    for _ in range(2):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])    # the case opens, inside its wait
+    case = sec_cases(engine)[0]
+    assert case["decided"] is None and engine.notifier.calls == []
+    approved(engine, "sec2", _sec_card(), replaces=["security"])
+    assert [(c[0], "its tool went off" in c[1]) for c in engine.notifier.calls] == [("security", True)]
+    case = engine.store.case(case["id"])
+    assert case["closed"] is None and case["decided"] == "push"    # pushed, and still open under Needs you
+
+
+def test_a_tool_turned_off_keeps_its_security_case_and_it_comes_back_with_the_tool(engine):
+    case = _pushed_new_listener(engine)
+    engine.set_tool_off("security", "noisy", "cli", engine.clock.t)
+    assert engine.store.case(case["id"])["closed"] is None
+    engine.set_tool_on("security", engine.clock.t)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP, NC])
+    assert [c["id"] for c in sec_cases(engine) if c["closed"] is None] == [case["id"]]    # the one case, not a second
+    assert len(engine.notifier.calls) == 1
+
+
+def test_a_swap_of_a_card_pauses_the_safe_list_entry_that_watches_it(engine):
+    entry = engine.store.add_entry(host="hub", tool="host", key="unit:app.service", fix_tool="unit-restart",
+                                   fix_args='{"unit":"app.service"}', card="hub", finding_text="app.service failed",
+                                   label="Restart app.service", proposed_case=None, proposed_run=None,
+                                   proposed_at=NOW, approved_at=NOW, approved_via="page", approved_device="",
+                                   state="active")
+    made = propose(engine, "host2", files={**FILES, "tool.toml": 'title = "H2"\ncard = "per-host"\nhost = "all"\n'},
+                   replaces=["host"])
+    follows = "\n".join(review_of(engine, made)["follows"])
+    assert 'is for the card host: it pauses at the swap ("the card host is off")' in follows
+    assert "can't run" not in follows    # that is the fix tool's path
+    engine.proposals.approve(made["proposal"], "page", NOW + 1)
+    row = engine.store.entry(entry)
+    assert row["state"] == "paused" and row["pause_reason"] == "the card host is off: replaced by host2"
+    lines = engine.safe.digest_parts(NOW, NOW + 60)["paused_lines"]
+    assert len(lines) == 1 and lines[0].endswith("(the card host is off: replaced by host2)")
+
+
+def test_a_swap_of_a_fix_tool_says_the_buttons_go(engine):
+    follows = "\n".join(review_of(engine, propose(engine, replaces=["unit-restart"]))["follows"])
+    assert "unit-restart is a fix tool" in follows and "card button that names it disappears" in follows
+    assert "unit-restart's findings close" not in follows    # a fix tool has none
+
+
+def test_a_swap_of_a_tool_on_triages_belt_says_it_leaves_it(engine, tmp_path):
+    make_tool(tmp_path / "tools", "journal", 'title = "Journal"\nhost = "any"\n', RUN)
+    engine.reload_tools()
+    follows = "\n".join(review_of(engine, propose(engine, replaces=["journal"]))["follows"])
+    assert "journal is on triage's belt, which it leaves" in follows and "(journal is on it with no card)" in follows
+    follows = "\n".join(review_of(engine, propose(engine, replaces=["updates"]))["follows"])
+    assert "updates is on triage's belt" in follows and "no card)" not in follows
+    assert "belt" not in "\n".join(review_of(engine, propose(engine, replaces=["unit-restart"]))["follows"])
+
+
+def test_removing_a_tool_with_an_open_failure_never_reads_as_the_problem_cured(engine):
+    from hkcore import notify
+    approved(engine)
+    line = "fail [x] something is really wrong"
+    feed(engine, "mine", "hub", [line])
+    feed(engine, "mine", "hub", [line])
+    engine.clock.t += WAIT_S + 1
+    engine.cases.tick(engine.clock.t)
+    [case] = [c for c in engine.store.cases(limit=10) if c["kind"] == "rule"]
+    pushes = len(engine.notifier.calls)
+    engine.proposals.remove("mine", "page", engine.clock.t)
+    case = engine.store.case(case["id"])
+    assert case["closed"] is not None and case["close_reason"] == "its tool is off: removed"
+    assert "the finding cleared" not in [l["text"] for l in engine.store.lines(case["id"])]
+    assert len(engine.notifier.calls) == pushes    # no Resolved push
+    _, body = notify.digest_text(engine.status(engine.clock.t), {}, 0, "https://page/",
+                                 cleared=engine.store.closed_findings(0))
+    assert "Cleared since" not in body and "something is really wrong" not in body
 
 
 def test_a_swap_of_housekeepds_own_card_says_what_stops_being_watched(engine, tmp_path):

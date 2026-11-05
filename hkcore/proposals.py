@@ -118,8 +118,6 @@ def _check_files(files):
         _check_path(path)
         if not isinstance(text, str):
             raise ValueError("%s: expected its text" % path)
-        if "\0" in text or "�" in text:
-            raise ValueError("%s isn't UTF-8 text: binary can't be reviewed" % path)
         _check_text(path, text)    # before the encode: a lone surrogate is refused here
         total += len(text.encode())
     if total > PROPOSAL_BYTES_MAX:
@@ -272,10 +270,10 @@ def _where(facts):
 
 def fact_words(facts):
     """The review's facts as sentences, [{"text", "warn"}], built once for the page and `hk`: a bare `auto: no` or
-    `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked: a
-    tool that is scheduled runs by itself as soon as it is approved, and one on triage's belt is run by Claude with no
-    tap, so neither says "only reads" in the server's voice, since `changes = false` is the tool's own word that
-    nothing checks."""
+    `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked,
+    and who: a tool that is scheduled runs by itself as soon as it is approved; one that says it only reads
+    (`changes = false`, the tool's own word, which nothing checks) can be run by Claude through `hk read` with no tap
+    in any strict turn; and one on triage's belt is run by the triage model with no tap."""
     if not facts:
         return []
     card = {"": "Has no card", "one": "Has one card", "per-host": "Has a card for each host"}
@@ -286,15 +284,17 @@ def fact_words(facts):
             else "Says it only reads; housekeepd can't check that", "warn": True},
            {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
             else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])}]
+    if not facts["changes"]:
+        out.append({"text": "Claude can run it with no tap through `hk read`", "warn": True})
     if facts["scheduled"]:
         out.append({"text": "Runs by itself %s as %s on %s" % (facts["schedule"], user, where), "warn": True})
     else:
         out += [{"text": "Runs on %s" % where, "warn": False},
                 {"text": "Runs as %s" % user, "warn": facts["user"] == "root"},
-                {"text": "Runs only when someone runs it", "warn": False}]
+                {"text": "Has no schedule", "warn": False}]
     if facts["belt"]:
-        out.append({"text": "On triage's belt: Claude can run it with no tap", "warn": True})
-    return out + [{"text": card.get(facts["card"], "Card: %s" % facts["card"]), "warn": False},
+        out.append({"text": "On triage's belt: the triage model can run it with no tap", "warn": True})
+    return out + [{"text": card[facts["card"]], "warn": False},
                   {"text": "Stops after %g s" % facts["timeout"], "warn": False},
                   {"text": "Takes %s" % ", ".join(params) if params else "Takes no parameters", "warn": False}]
 
@@ -464,21 +464,41 @@ class Proposals:
         return _diff(old, texts)
 
     def _follows(self, name, replaces):
-        """What a swap sets off, as facts: each comes from how findings, baselines and the safe list already work."""
+        """What a swap sets off, as facts: each comes from how findings, baselines, buttons, the belt and the safe list
+        already work."""
         out = []
+        engine = self.engine
         for x in replaces:
-            out.append("%s's findings close and %s's are new: findings are kept per tool" % (x, name))
+            old = engine.tools.get(x)
+            if old is not None and old.changes:
+                out.append("%s is a fix tool: it has no findings of its own, and every card button that names it "
+                           "disappears (a button for a tool that is off isn't shown) until a card offers %s"
+                           % (x, name))
+            else:
+                out.append("%s's findings close and %s's are new: findings are kept per tool" % (x, name))
             if x == "housekeepd":
                 out.append("housekeepd's own card is what raises a finding and a push for a broken or tampered tool: "
                            "with it off, one stops raising either unless %s does the same (hk list still shows it)"
                            % name)
             items = sum(1 for item in self.store.items() if item["tool"] == x)
             if items:
-                out.append("%s takes a fresh baseline: %s's %d stored items don't carry over, and what %s saw as new in "
-                           "its last minutes goes into that baseline" % (name, x, items, x))
-            out += ['The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
-                    % (entry["label"], entry["host"], x) for entry in self.store.entries()
-                    if x in (entry["tool"], entry["fix_tool"])]
+                out.append("%s takes a fresh baseline: %s's %d stored items don't carry over, and whatever %s sees on "
+                           "its first run, new or not, goes into that baseline" % (name, x, items, name))
+            out += ["%s has a security finding still open on %s (%s): its case stays open under Needs you, since "
+                    "nobody has reviewed it, and %s will not raise it again" % (x, row["host"], row["text"], name)
+                    for row in self.store.open_findings() if row["tool"] == x and row["kind"] == "security"]
+            if old is not None and triage.belt({x: old}):
+                out.append("%s is on triage's belt, which it leaves; %s joins the belt only with a card and "
+                           "changes = false%s" % (x, name, "" if x not in triage.BELT_EXTRA else
+                                                  " (%s is on it with no card)" % x))
+            for entry in self.store.entries():
+                if x == entry["tool"]:
+                    out.append('The safe-list entry "%s" on %s is for the card %s: it pauses at the swap ("the card '
+                               '%s is off"), and stays paused until you resume it'
+                               % (entry["label"], entry["host"], x, x))
+                if x == entry["fix_tool"]:
+                    out.append('The safe-list entry "%s" on %s names %s: it hits "can\'t run", which pushes and pauses'
+                               % (entry["label"], entry["host"], x))
         return out
 
     # -- deciding ------------------------------------------------------------------------------------------------

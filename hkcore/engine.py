@@ -304,7 +304,8 @@ class Engine:
 
     def set_tool_off(self, name, why, who, now, replaced_by="") -> bool:
         """Turns an installed tool off: True when that changed anything. LookupError for one that isn't installed. A
-        tool already off keeps its date; a new reason replaces the old, and a replacement takes over from it."""
+        tool already off keeps its date; a new reason replaces the old, and a replacement takes over from it. A
+        swap pauses the safe-list entries of the card (turned off alone, its entries wait for it to come back)."""
         with self._lock:
             tool = self._tool_named(name)
             if tool is None:
@@ -320,6 +321,10 @@ class Engine:
             self.store.set_tool_off(tool.name, reason or OFF_NO_WHY, replaced_by, who, now)
             self._apply_tool_states()
             self._close_departed()
+            if replaced_by:    # the new tool's findings are its own, so the rule would sit dead as active
+                for entry in self.store.entries():
+                    if entry["tool"] == tool.name and entry["state"] == "active":
+                        self.safe.pause(entry["id"], "the card %s is off: %s" % (tool.name, tool.off), now)
             return True
 
     def set_tool_on(self, name, now) -> bool:
@@ -353,9 +358,9 @@ class Engine:
             raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
 
     def _close_departed(self):
-        """Findings of a tool that left the inventory or is off, or of a host a working tool no longer runs on, close
-        silently. A broken tool keeps all its findings (its spec may be cut short before `every` or
-        `host`) until it is fixed and runs again."""
+        """Findings of a tool that left the inventory (removed) or is off, or of a host a working tool no longer runs
+        on, close silently; the first two are marked as the tool going, which cures nothing. A broken tool keeps all
+        its findings (its spec may be cut short before `every` or `host`) until it is fixed and runs again."""
         names = {h.name for h in self.hosts}
         now = self.clock()
         for row in self.store.open_findings():
@@ -370,7 +375,7 @@ class Engine:
                 keep = bool(tool.error) or (self._schedulable(tool) and
                                             row["host"] in {h.name for h in self._hosts_of(tool)})
             if not keep:
-                off = tool.off if tool is not None and row["tool"] != HOSTS_TOOL else ""
+                off = "" if row["tool"] == HOSTS_TOOL else "removed" if tool is None else tool.off
                 if off and row["kind"] == "security":    # it has not been new once since: its next sighting is
                     self.store.delete_item(row["tool"], row["host"], row["ident"], state="seen")
                 self._close(row, now, resolve=False, off=off)
@@ -1009,7 +1014,7 @@ class Engine:
         page = self.config.page_url
         if offer is None or not page:
             return None
-        if getattr(self.config, "fix_buttons", "http") == "view":
+        if self.config.fix_buttons == "view":
             return [{"label": offer["button"], "url": page + "#case/%d" % cid, "method": "VIEW"}]
         return [{"label": offer["button"], "url": urllib.parse.urljoin(page, "api/safe/" + offer["code"]),
                  "method": "POST"}]

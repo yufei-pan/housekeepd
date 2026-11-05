@@ -238,7 +238,6 @@ class _Process:
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
-        self.typed = typed    # someone typed any of the words in `sent`
         self.no_words = not typed    # what started it, which never changes: a slot is taken for its whole life
         self.started = None    # when it was claimed, for PROCESS_MAX_S: set by `_claim`
         self.sent = [words]
@@ -249,6 +248,7 @@ class _Process:
         self.reader = self.stderr_reader = None
         self.stderr = b""
         self.close_at = None    # when stdin closes, if nothing new happens first
+        self.closed_at = None    # when `tick` closed it after a turn: the CLI has STOP_TERM_S to exit, then it is ended
         self.saw_init = False
         self.result = None    # the last result, until a new turn starts
         self.tasks = []    # background tasks, from the last background_tasks_changed
@@ -261,7 +261,7 @@ class _Process:
         self.termed = False
         self.limit = None    # its last rate_limit_event, as `_limit_of` reads it
         self.dropped = False    # a user's Stop: what it was given and what waits in its outbox are gone for good
-        self.typed_at = None    # when the first typed word reached it, for TYPED_PUSH_S: set by `_claim` and `_flush`
+        self.typed_at = None    # when the first typed word reached it (None: nobody typed any): `_claim` and `_flush`
         self.long_typed = False    # a typed turn passed TYPED_PUSH_S, and its row says to push the result
 
 
@@ -395,13 +395,13 @@ class AgentRunner:
 
     def tick(self, now):
         """Closes stdin of every process whose grace ran out, stops one past its 6 hours, ends a stopped one that won't
-        go, denies a prompt nobody answered, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
+        go and a finished one that stays after stdin closed, denies a prompt nobody answered, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
         and starts what waits for a slot: a `limited` case at its reset becomes a queued one, so one queue decides who is
         next, and a slot the queue leaves free picks up a note. A store that fails on one process costs only that
         process its close, which the next tick tries again; nothing else in this tick waits on it."""
         if self._stopping():
             return
-        due, term, kill, over = [], [], [], []
+        due, term, kill, over, lingering = [], [], [], [], []
         with self._lock:
             for proc in self._procs.values():
                 if proc.stop_at is None and now - proc.started >= self.PROCESS_MAX_S:
@@ -423,16 +423,28 @@ class AgentRunner:
                     except Exception as e:
                         self._log("closing case %d" % proc.case_id, e)
                     else:
-                        proc.close_at = None
+                        proc.close_at, proc.closed_at = None, now
                         due.append(proc)
                 if proc.stop_at is not None and now >= proc.stop_at + self.STOP_TERM_S + self.STOP_KILL_S:
                     kill.append(proc)
                 elif proc.stop_at is not None and now >= proc.stop_at + self.STOP_TERM_S and not proc.termed:
                     proc.termed = True
                     term.append(proc)
+                if proc.stop_at is None and proc.closed_at is not None and proc.result is not None:
+                    # a good turn's CLI that won't leave once stdin is closed (a hook or a plugin's server holds it): its
+                    # result stands and held words start a --resume at the exit, so this is no Stop
+                    if now >= proc.closed_at + self.STOP_TERM_S + self.STOP_KILL_S:
+                        kill.append(proc)
+                    elif now >= proc.closed_at + self.STOP_TERM_S and not proc.termed:
+                        proc.termed = True
+                        term.append(proc)
+                        lingering.append(proc)
             late = [(id, asked) for id, asked in self._asked.items() if now - asked["opened"] >= self.PROMPT_MAX_S]
         for proc in due:
             self._close_stdin(proc)
+        for proc in lingering:
+            self._say(proc, "agent", "Claude Code was still running %d s after its turn ended: ended it"
+                      % self.STOP_TERM_S)
         for proc in term:
             self._signal(proc, signal.SIGTERM)
         for proc in kill:
@@ -616,7 +628,7 @@ class AgentRunner:
     def _note_failure(self, proc, now):
         """Under the lock: a turn nobody typed failed. True the first time in an outage (the row stays until a turn ends
         well), which is when the push goes."""
-        if proc.typed:
+        if proc.typed_at is not None:
             return False
         first = not self.store.meta_get(FAILING_KEY)
         self.store.meta_set(FAILING_KEY, repr(now))
@@ -1001,13 +1013,15 @@ class AgentRunner:
         if row is None:
             raise PromptGone(PROMPT_GONE)
         proc = asked["proc"]
-        if state == "denied":
-            with self._lock:
-                proc.tools.pop(asked["tool_use_id"], None)
-        self._prompt_over(id, asked, outcome)
-        with proc.write_lock:
-            self._write(proc, {"type": "control_response", "response": {
-                "subtype": "success", "request_id": asked["request_id"], "response": response}})
+        try:
+            if state == "denied":
+                with self._lock:
+                    proc.tools.pop(asked["tool_use_id"], None)
+            self._prompt_over(id, asked, outcome)
+        finally:    # a store that fails on the line or the state must not leave Claude waiting for this answer
+            with proc.write_lock:
+                self._write(proc, {"type": "control_response", "response": {
+                    "subtype": "success", "request_id": asked["request_id"], "response": response}})
         with self._lock:
             self._arm_close(proc)
         return row
@@ -1016,9 +1030,13 @@ class AgentRunner:
         """Memory forgets it, its `asked` line, a push still queued is withdrawn, and the case goes back to `running` when
         nothing else waits."""
         proc = asked["proc"]
-        self._say(proc, "asked", "%s: %s" % (asked["subject"], outcome))
         with self._lock:
             self._asked.pop(id, None)
+        try:
+            self._say(proc, "asked", "%s: %s" % (asked["subject"], outcome))
+        except Exception as e:    # the line is the story's, not the answer's: the state below still has to follow
+            self._log("the asked line of prompt %d" % id, e)
+        with self._lock:
             self._withdraw(self.store.prompt(id)["push_id"])
             if self._procs.get(proc.case_id) is proc and not self.store.open_prompts(proc.case_id) \
                     and self._case(proc.case_id)["agent_state"] == "waiting":
@@ -1278,7 +1296,7 @@ class AgentRunner:
             given = [] if ran or proc.dropped else proc.sent
             outbox = [] if proc.dropped else list(proc.outbox)
             words = [*given, *(t for t, _ in outbox)]
-            typed = bool(given and proc.typed) or any(typed for _, typed in outbox)
+            typed = bool(given and proc.typed_at is not None) or any(typed for _, typed in outbox)
             text = "\n\n".join(w for w in words if w)
             fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0}
             if not (ran or proc.resumed):
@@ -1316,7 +1334,6 @@ class AgentRunner:
                 proc.outbox.popleft()
                 proc.sent.append(text)
                 proc.unseen.append((text, typed and proc.mode != STRICT_MODE))    # a strict process stays strict
-                proc.typed = proc.typed or typed
                 if typed and proc.typed_at is None:
                     proc.typed_at = self.clock()
 
@@ -1479,15 +1496,16 @@ class AgentRunner:
         return ""
 
     def _tool_label(self, name, tool_input):
-        """`Bash: <command>`, `<Tool>: <what it works on>` cut after redaction, or the tool's name."""
+        """`Bash: <command>`, `<Tool>: <what it works on>` cut after redaction, or the tool's name; what is shown goes
+        through `visible`, so a bidi mark or a look-alike reads as the escape it is in the only record of what ran."""
         name = name if isinstance(name, str) else "tool"
         fields = tool_input if isinstance(tool_input, dict) else {}
         if name == "Bash" and isinstance(fields.get("command"), str):
-            return "Bash: %s" % fields["command"]
+            return "Bash: %s" % visible(fields["command"])
         for field in LABEL_FIELDS:
             value = fields.get(field)
             if isinstance(value, str) and value:
-                return "%s: %s" % (name, scrub.redact(clean_text(value), self.config.secrets())[:LABEL_MAX])
+                return "%s: %s" % (name, visible(scrub.redact(clean_text(value), self.config.secrets())[:LABEL_MAX]))
         return name
 
     def _on_user(self, proc, event):
@@ -1518,11 +1536,17 @@ class AgentRunner:
             self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
 
     def _on_result(self, proc, event):
-        self._denials(proc, event)
-        self._tools_end(proc)
-        with self._lock:
+        with self._lock:    # first: a store that fails on a line below must not lose the result, or stdin never closes
             proc.result = event
             proc.live_text = ""
+            if proc.closed_at is not None:    # a turn that crossed the close: its exit is waited for from here
+                proc.closed_at, proc.termed = self.clock(), False
+        try:
+            self._denials(proc, event)
+            self._tools_end(proc)
+        except Exception as e:
+            self._log("the lines of a result", e)
+        with self._lock:
             self._arm_close(proc)
             stopping = proc.stop_at is not None
         if stopping:    # the interrupt has been answered: nothing is left for stdin to carry but its end
@@ -1544,7 +1568,18 @@ class AgentRunner:
         request = event.get("request") if isinstance(event.get("request"), dict) else {}
         subtype = request.get("subtype")
         if subtype == "can_use_tool":
-            self._open_prompt(proc, event.get("request_id"), request)
+            try:
+                self._open_prompt(proc, event.get("request_id"), request)
+            except Exception as e:    # a prompt that was never recorded can't be answered by anyone: deny it, or it hangs
+                self._log("opening a prompt", e)
+                with self._lock:
+                    recorded = any(a["proc"] is proc and a["request_id"] == event.get("request_id")
+                                   for a in self._asked.values())
+                if not recorded:
+                    with proc.write_lock:
+                        self._write(proc, {"type": "control_response", "response": {
+                            "subtype": "success", "request_id": event.get("request_id"),
+                            "response": {"behavior": "deny", "message": "housekeepd could not record this request"}}})
             return
         self._say(proc, "agent", "refused a request from Claude Code: %s" % (subtype,))
         with proc.write_lock:
@@ -1622,7 +1657,7 @@ class AgentRunner:
             typed = bool(held and held["typed"])
             words = held["text"] if held else ""
             if missing:
-                spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed or proc.typed,
+                spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed or proc.typed_at is not None,
                                     fresh=True)
                 spawn.sent = [*proc.sent, words]
                 spawn.unseen.extendleft(reversed(proc.unseen))    # the old process took none of its words
@@ -1632,7 +1667,7 @@ class AgentRunner:
             elif limited:
                 self.store.update_case(proc.case_id, agent_state="limited", agent_last="limited",
                                        agent_resume_at=resume_at)
-                push = self._claim_push(proc.case_id, proc.limit["resets_at"], proc.typed)
+                push = self._claim_push(proc.case_id, proc.limit["resets_at"], proc.typed_at is not None)
             else:
                 last = "stopped" if proc.stop_at is not None else "ok" if good else "failed"
                 self.store.update_case(proc.case_id, agent_state="idle", agent_last=last, agent_push_result=0)

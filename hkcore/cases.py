@@ -149,9 +149,10 @@ def _claude_label(case):
     return "Claude looked" if looked else "for Claude Code"
 
 
-def _dismiss_refused(case):
-    """Why Dismiss is refused for this case, or None when it may be dismissed."""
-    if case["source"] == "finding":
+def _dismiss_refused(case, orphan=False):
+    """Why Dismiss is refused for this case, or None when it may be dismissed. `orphan`: its finding closed because
+    its tool went off, so nothing will ever close the case but a tap."""
+    if case["source"] == "finding" and not orphan:
         return "a %s case closes when its finding clears; it cannot be dismissed" % case["kind"]
     if case["closed"] is not None:
         return "the case is closed"
@@ -535,6 +536,11 @@ class CaseBook:
             return None
         return f
 
+    def _off_orphan(self, case):
+        """An open case whose finding closed because its tool went off (a security case's, finding_closed)."""
+        f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+        return bool(f and f["closed"] is not None and f["closed_off"] and f["case_id"] == case["id"])
+
     def _gone(self, case):
         """The security case's finding, when it cleared before the case pushed (it still pushes, once), else None."""
         f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
@@ -591,7 +597,8 @@ class CaseBook:
             f = self.store.finding(case["finding_id"])
             text = f["text"] if f and case["source"] == "finding" else case["title"]
             if case["kind"] == "security" and self._gone(case) is not None:
-                text += ", gone again after %d min" % max(1, round((f["closed"] - f["first_seen"]) / 60.0))
+                text += ", %s after %d min" % ("its tool went off" if f["closed_off"] else "gone again",
+                                                max(1, round((f["closed"] - f["first_seen"]) / 60.0)))
             since = datetime.datetime.fromtimestamp(f["first_seen"] if f else case["opened"],
                                                     self.zone).strftime("%H:%M")
             lines.append("%s · since %s" % (case.get("card") or (f or {}).get("tool") or "", since))
@@ -604,7 +611,7 @@ class CaseBook:
         fix = None if self._spent(case) else self._ensure_fix(case, verdict, now)    # no button that dies at once
         actions = None
         if fix is not None and page:
-            if getattr(self.config, "fix_buttons", "http") == "view":
+            if self.config.fix_buttons == "view":
                 actions = [{"label": "Open case", "url": page + "#case/%d" % case["id"], "method": "VIEW"}]
             else:    # joined onto page_url, so a page under a path keeps it
                 actions = [{"label": fix["label"], "url": urllib.parse.urljoin(page, "api/fix/" + fix["code"]),
@@ -630,7 +637,7 @@ class CaseBook:
         page = self.config.page_url
         if not page or self.agent is None or self.agent.off_reason():
             return None
-        if getattr(self.config, "fix_buttons", "http") == "view":
+        if self.config.fix_buttons == "view":
             return {"label": ASK_LABEL, "url": page + "#case/%d" % case["id"], "method": "VIEW"}
         code = secrets.token_urlsafe(16)
         self.store.add_fix_code(code, case["id"], "", case["host"], {}, ASK_LABEL, now, now + ASK_CODE_TTL_S, kind="ask")
@@ -767,7 +774,7 @@ class CaseBook:
             self._close(case, "settled" if case["verdict"] else "no verdict coming", now)
         elif case["kind"] == "hog" and case["decided"] == "quiet":
             self._close(case, KEPT_QUIET, now)
-        elif case["kind"] == "security" and self._gone(case) is not None:
+        elif case["kind"] == "security" and self._gone(case) is not None and not self._off_orphan(case):
             self._close(case, "pushed; the item was gone again", now)
         elif self._spent(case):
             f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
@@ -1015,7 +1022,8 @@ class CaseBook:
         no push and no Resolved. An undecided security case whose finding cleared (`gone`: not one
         that departed or expired) pushes now instead, once, saying it is gone again; when its push cannot be
         queued it stays open and the next tick pushes it. `off` (the reason): its tool was turned off, which cures
-        nothing: its case closes with those words, never as resolved."""
+        nothing: its case closes with those words, never as resolved, except a security case, which stays open
+        (`_left_open`)."""
         with self._locked():
             for other in self.store.cases(open_only=True, limit=1000000):    # an auto-fix's case about it
                 if other["source"] == "safe" and other["finding_id"] == finding_id and other["decided"] is not None:
@@ -1024,6 +1032,9 @@ class CaseBook:
                     self._close(self.store.case(other["id"]), "its tool is off: %s" % off if off else "resolved", now)
             case, _ = self._case_of_finding(finding_id)
             if case is None:
+                return
+            if off and case["kind"] == "security" and case["source"] == "finding":
+                self._left_open(case, off, now)
                 return
             if case["decided"] is None and gone and case["kind"] == "security" and case["source"] == "finding":
                 v = _verdict_of(case)
@@ -1041,6 +1052,17 @@ class CaseBook:
             if off:
                 reason = "its tool is off: %s" % off    # nothing got better; a closed line says why
             self._close(self.store.case(case["id"]), reason, now)
+
+    def _left_open(self, case, off, now):
+        """A security case whose tool went off stays open under Needs you, with a line saying so: nothing cleared the
+        finding and nobody has reviewed it, so a swap or a switch must not hide a login or a listener. One that has
+        not pushed yet pushes now, as for an item that went (a push that cannot be queued is retried at the next
+        tick). Only a tap ends it: Dismiss, or Expected where the item is still known."""
+        if case["decided"] is None:
+            v = _verdict_of(case)
+            self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
+        self.store.add_line(case["id"], now, "off", "its tool is off (%s): nobody has reviewed this, so it stays open "
+                                                    "until you do" % off)
 
     def finding_changed(self, finding_id, level, now):
         """A finding was seen at `level`. A rule case whose finding is no longer `fail` closes and lets go of the
@@ -1094,7 +1116,7 @@ class CaseBook:
             case = self._case(case_id)
             if case["closed"] is not None and case["source"] != "finding":
                 return
-            refused = _dismiss_refused(case)
+            refused = _dismiss_refused(case, self._off_orphan(case))
             if refused:
                 raise ValueError(refused)
             self.store.add_line(case_id, now, "dismissed", "dismissed by the user")
@@ -1227,7 +1249,7 @@ class CaseBook:
         out = ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_item(case) is not None:
             out.append("expected")
-        if case["kind"] != "tool" and _dismiss_refused(case) is None:
+        if case["kind"] != "tool" and _dismiss_refused(case, self._off_orphan(case)) is None:
             out.append("dismiss")
         return out
 

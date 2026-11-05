@@ -2752,7 +2752,7 @@ def test_enable_clears_the_row_of_a_tool_that_is_no_longer_installed(engine):
     assert engine.store.tool_states() == []
 
 
-def test_a_security_item_new_before_the_tool_went_off_is_new_again_after_it_comes_back(tmp_path):
+def test_a_security_item_new_before_the_tool_went_off_is_new_again_on_its_still_open_case(tmp_path):
     e = make_engine(tmp_path)
     try:
         info = "status security known=hide"
@@ -2765,15 +2765,18 @@ def test_a_security_item_new_before_the_tool_went_off_is_new_again_after_it_come
         e.cases.tick(e.clock.t)
         first = [c for c in e.notifier.calls if c[0] == "security"]
         assert len(first) == 1
+        case = sec_cases(e)[0]
         e.set_tool_off("security", "noisy", "cli", e.clock.t)
         assert e.store.item("security", "vps", "setuid:/tmp/evil") is None    # it has not been seen since
+        assert e.store.case(case["id"])["closed"] is None    # and nobody has reviewed it: the case stays
         e.set_tool_on("security", e.clock.t)
         for _ in range(3):
             feed_kind(e, "security", "vps", info, [base, new])
         assert "setuid:/tmp/evil" in open_idents(e)
         e.clock.t += WAIT_S + 1
         e.cases.tick(e.clock.t)
-        assert len([c for c in e.notifier.calls if c[0] == "security"]) == 2    # the second push
+        assert len([c for c in e.notifier.calls if c[0] == "security"]) == 1    # the open case already pushed it
+        assert [c["id"] for c in sec_cases(e) if c["closed"] is None] == [case["id"]]    # one case, not a second
     finally:
         e.close()
         e.store.close()

@@ -256,6 +256,20 @@ def test_claude_tool_is_not_the_tool_kind(runner, fake, clock):
     assert not lines(runner, cid, "tool")
 
 
+def test_a_tool_line_and_the_running_line_draw_what_ran_with_escapes(runner, fake, clock, gate):
+    """A rule-allowed or auto-mode command is never prompted: its line is the only record of it."""
+    bidi = "echo safe \u202e; rm -rf /srv/data \u2069"
+    play(fake, [{"tool": "Bash", "input": {"command": bidi}, "until": str(gate), "task_started": True},
+                {"tool": "Read", "input": {"file_path": "/srv/\u0430pple"}, "output": "x"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    live = wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("tool"))
+    assert live["text"] == "Bash: echo safe \\u202e; rm -rf /srv/data \\u2069"
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert [ln["text"] for ln in lines(runner, cid, "claude-tool")] == [
+        "Bash: echo safe \\u202e; rm -rf /srv/data \\u2069", "Read: /srv/\\u0430pple"]
+
+
 def test_tool_results_in_every_real_shape_land(runner, fake, clock):
     """`is_error` is often absent, and a list may hold blocks with no text (ToolSearch's tool_reference)."""
     play(fake, [{"tool": "ToolSearch", "input": {"query": "select:X"},
@@ -1190,6 +1204,60 @@ def test_allow_sends_the_raw_input(runner, fake, clock):
     assert [ln["detail"] for ln in tool_lines(runner, cid)] == ["shipped"]
 
 
+def test_a_prompt_the_store_could_not_record_is_denied_not_left_hanging(runner, fake, clock, monkeypatch, capsys):
+    play(fake, [{"ask": BASH, "output": "never"}, {"text": "understood"}] + GOOD)
+    real = runner.store.add_prompt
+
+    def broken(**fields):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(runner.store, "add_prompt", broken)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"] == {"behavior": "deny", "message": "housekeepd could not record this request"}
+    assert runner.store.open_prompts(cid) == [] and texts(runner, cid, "claude") == ["understood"]
+    assert "disk full" in capsys.readouterr().err
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_an_answer_reaches_claude_even_when_the_store_fails_on_what_follows_it(runner, fake, clock, monkeypatch):
+    play(fake, [{"ask": BASH, "output": "ran"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    real = runner.store.update_case
+
+    def broken(case_id, **fields):
+        if fields.get("agent_state") == "running":
+            raise OSError("disk full")
+        return real(case_id, **fields)
+
+    monkeypatch.setattr(runner.store, "update_case", broken)
+    with pytest.raises(OSError):
+        runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    monkeypatch.setattr(runner.store, "update_case", real)
+    assert responses(fake)[0]["response"]["behavior"] == "allow"    # Claude has its answer, the tap's 500 aside
+    assert runner._asked == {}
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_store_that_fails_on_a_results_lines_still_closes_the_turn(runner, fake, clock, monkeypatch):
+    play(fake, [{"tool": "Bash", "input": {"command": "ls"}, "output": "a"}] + GOOD)
+    real = runner._tools_end
+    boom = []
+
+    def broken(proc):
+        if not boom:    # the result's own lines fail once; the process's end writes them again
+            boom.append(1)
+            raise OSError("disk full")
+        real(proc)
+
+    monkeypatch.setattr(runner, "_tools_end", broken)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)    # the result was kept, so stdin closed and the process went
+    assert boom and row(runner, cid)["agent_last"] == "ok"
+
+
 def test_deny_carries_the_reason(runner, fake, clock):
     play(fake, [{"ask": BASH, "output": "never"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
@@ -2111,6 +2179,39 @@ def test_stop_escalates_to_term_then_kill(runner, fake, clock):
     runner.tick(start + runner.STOP_TERM_S + runner.STOP_KILL_S)
     wait_until(lambda: state(runner, cid) == "idle")
     assert row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_cli_that_stays_after_stdin_closed_is_ended_and_the_held_reply_starts(runner, fake, clock):
+    play(fake, GOOD + [{"wait_eof": True}, {"sleep": 900}], GOOD)    # the turn ended well; the process won't leave
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "closing")
+    proc = runner._procs[cid]
+    runner.ask(cid, "a reply meanwhile", clock.t)    # held: the process still holds the session
+    assert len(fake.spawns()) == 1 and row(runner, cid)["agent_held"]
+    runner.tick(proc.closed_at + runner.STOP_TERM_S - 1)
+    assert not fake.signals(0) and len(fake.spawns()) == 1
+    runner.tick(proc.closed_at + runner.STOP_TERM_S)
+    wait_until(lambda: fake.signals(0) == [15])
+    wait_until(lambda: len(fake.spawns()) == 2)    # the held words went on a --resume, at the exit
+    assert user_lines(fake, 1)[0]["message"]["content"] == "a reply meanwhile"
+    assert [t for t in texts(runner, cid, "agent") if t.startswith("Claude Code was still running")]
+    assert not [t for t in texts(runner, cid, "agent") if t.startswith("stopped")]    # no Stop: its result stands
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_cli_that_ignores_term_after_stdin_closed_is_killed_and_the_turn_stays_ok(runner, fake, clock):
+    play(fake, GOOD + [{"wait_eof": True}, {"ignore_term": True}, {"sleep": 900}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "closing")
+    proc = runner._procs[cid]
+    runner.tick(proc.closed_at + runner.STOP_TERM_S)
+    wait_until(lambda: fake.signals(0) == [15])
+    runner.tick(proc.closed_at + runner.STOP_TERM_S + 1)
+    assert fake.signals(0) == [15] and state(runner, cid) == "closing"    # once
+    runner.tick(proc.closed_at + runner.STOP_TERM_S + runner.STOP_KILL_S)
+    wait_until(lambda: state(runner, cid) == "idle")
+    assert row(runner, cid)["agent_last"] == "ok"    # the kill is no signal the fake can log: it went idle
 
 
 def test_a_second_stop_doesnt_put_the_escalation_off_or_repeat_the_line(runner, fake, clock):
