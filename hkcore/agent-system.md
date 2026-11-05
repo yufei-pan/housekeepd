@@ -25,7 +25,7 @@ Write each verb in lower case, straight after `hk`. `hk` refuses other spellings
 
 ## Tools you write
 
-A tool is a folder. `hk tool propose <folder>` sends it to the user for review; proposing takes no tap, and nothing runs until the user approves.
+A tool is a folder. `hk tool propose <folder>` sends it to the user for review; proposing changes nothing: nothing runs until the user approves. A strict turn may ask for one tap on the command itself.
 - Tools run on the watched hosts, on Python 3.9 and its standard library.
 - A tool reads `off-limits.txt` from its folder, and never stats or scans what that lists.
 - Only `run` is executable after approval. Call a helper script through an interpreter (`python3 helper.py`), never directly.

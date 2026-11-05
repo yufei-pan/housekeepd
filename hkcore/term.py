@@ -506,7 +506,7 @@ def own_cases(status, host):
 def _case_style(c):
     """The case's colour from the daemon's `level` (cases.level_of), as the page colours it."""
     level = c.get("level") or ("fail" if c.get("kind") == "security" else "warn")
-    return "red" if level == "fail" else "yellow"
+    return LEVEL_STYLE.get(level, "yellow")
 
 
 def _case_line(c):

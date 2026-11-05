@@ -35,6 +35,7 @@ GREY_WARN_S = 600
 DEBOUNCE_RUNS = 2
 UNREACHABLE_AFTER_S = 180
 EVENT_KEEP_S = 86400
+EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts
 GREY = "hk:grey"
@@ -1032,7 +1033,16 @@ class Engine:
         if not isinstance(always, bool):
             raise ValueError("%s: expected true or false" % ("always_notify" if "always_notify" in payload else "push"))
         known = find_host(self.hosts, fields["host"]) if fields["host"] else None
-        host = known.name if known else fields["host"] or client
+        if known:
+            host = known.name
+        elif not fields["host"]:
+            host = client
+        elif EVENT_HOST.fullmatch(fields["host"]):
+            host = fields["host"]    # a host nobody configured, as long as it is a plain name
+        else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
+            sent = "Host as sent: %s" % json.dumps(fields["host"][:200])
+            fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
+            host, fields["host"] = "unknown", ""
         title = title.strip()
         for prefix in (host, fields["host"]):    # the core adds "<host>: " itself (firewatcher's titles carry it)
             rest = title[len(prefix) + 1:].strip() if prefix else ""

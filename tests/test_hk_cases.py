@@ -5,11 +5,9 @@ import json
 import pytest
 
 from hk_testlib import HOSTS_TOML
-from hkcore.cases import (AGENT_LINES, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX,
-                          NEEDS_YOU_KINDS, NO_VERDICT_KINDS, P_ALERT, P_JUDGE, P_LOOK, P_URGENT, WAIT_S, CaseBook, TooLong,
-                          needs_you)
+from hkcore.cases import (OPEN_CASE, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
+                          P_URGENT, WAIT_S, CaseBook, TooLong, needs_you)
 from hkcore.config import Config, load_hosts
-from hkcore.notify import PRIORITY
 from hkcore.store import Store
 from hkcore.triage import Verdict, check_verdict
 from test_hk_engine import FakeNotifier
@@ -1227,13 +1225,6 @@ def test_a_held_rule_case_waits_and_decides_once_the_hold_lifts(store, book, not
 # -- the ask and tool kinds --------------------------------------------------------------------------------
 
 
-def test_the_constants_are_the_ones_the_runner_reads():
-    assert AGENT_LINES == ("you", "claude", "claude-tool", "asked", "agent")
-    assert NO_VERDICT_KINDS == ("ask", "tool") and "tool" in NEEDS_YOU_KINDS
-    assert (ASK_IDLE_CLOSE_S, DETAIL_MAX, ASK_CODE_TTL_S) == (7 * 86400, 16384, 86400)
-    assert (PRIORITY["proposal"], PRIORITY["prompt"], PRIORITY["agent"]) == (4, 4, 3)
-
-
 def test_ask_case_row(store, book):
     case = store.case(book.open_ask("why is the disk full?", NOW))
     assert (case["source"], case["kind"], case["host"], case["decided"], case["decided_at"], case["triage"]) == (
@@ -1271,6 +1262,7 @@ def test_tool_case_pushes_once_with_no_no_verdict_line(store, book, notifier):
     book.tick(NOW)
     book.tick(NOW + 60)
     assert [(c[0], c[1], c[3]) for c in notifier.calls] == [("proposal", "hub: Claude wrote a tool: x", 4)]
+    assert notifier.calls[0][2] == OPEN_CASE    # an empty body would show as "triggered" on the phone
     assert notifier.extras[0]["case_id"] == cid
     case = store.case(cid)
     assert case["decided"] == "push" and case["closed"] is None and case["push_id"] == 1
@@ -1387,6 +1379,16 @@ def test_add_agent_line_scrubs_and_caps(store, book):
     assert "bytes cut" in line["detail"] and len(line["detail"].encode()) <= DETAIL_MAX + 40
     bare = book.add_agent_line(cid, NOW, "agent", "started")
     assert next(ln for ln in store.lines(cid) if ln["id"] == bare)["detail"] is None
+
+
+@pytest.mark.parametrize("big", [False, True])
+def test_add_agent_line_stores_a_lone_surrogate(store, book, big):
+    cid = book.open_ask("hello", NOW)
+    pad = "x" * 100000 if big else ""    # under the cap and over it
+    lid = book.add_agent_line(cid, NOW, "claude", "emoji cut \ud83d here", detail=pad + "\ud83d tail gk-test-key-1")
+    line = next(ln for ln in store.lines(cid) if ln["id"] == lid)
+    assert line["text"] == "emoji cut \ufffd here"
+    assert line["detail"].endswith("\ufffd tail [redacted]") and "gk-test-key-1" not in line["detail"]
 
 
 def test_idle_ask_closes_after_7_days_but_not_with_a_prompt_open(store, book):

@@ -87,21 +87,27 @@ def parse_reply(text):
 
 
 def cap_output(text, cap=TOOL_OUTPUT_CAP):
-    """`text` when it fits in `cap` UTF-8 bytes; else its first quarter and last three quarters of the cap, each
-    cut at a line boundary, joined by `[... N bytes cut ...]`."""
+    """`text` when it fits in `cap` UTF-8 bytes; else its first quarter and last three quarters of the cap, joined by
+    `[... N bytes cut ...]`. Each part is cut at a line boundary when that keeps at least half of it, else mid-line
+    (never mid-character), so one very long line still shows its head and tail."""
     data = str(text).encode()
     if len(data) <= cap:
         return str(text)
-    head, tail = data[:cap // 4], data[len(data) - (cap - cap // 4):]
-    if b"\n" in head:
-        head = head[:head.rindex(b"\n") + 1]
-    if b"\n" in tail:
-        tail = tail[tail.index(b"\n") + 1:]
+    head_n = cap // 4
+    tail_n = cap - head_n
+    head, tail = data[:head_n], data[len(data) - tail_n:]
+    end = head.rfind(b"\n") + 1
+    if end >= head_n // 2:
+        head = head[:end]
+    start = tail.find(b"\n") + 1
+    if start and tail_n - start >= tail_n // 2:
+        tail = tail[start:]
+    head, tail = head.decode(errors="ignore").encode(), tail.decode(errors="ignore").encode()
     cut = len(data) - len(head) - len(tail)
-    head_text = head.decode(errors="ignore")
+    head_text = head.decode()
     if not head_text.endswith("\n"):
         head_text += "\n"
-    return "%s[... %d bytes cut ...]\n%s" % (head_text, cut, tail.decode(errors="ignore"))
+    return "%s[... %d bytes cut ...]\n%s" % (head_text, cut, tail.decode())
 
 
 def quote(output, marker):

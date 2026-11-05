@@ -83,22 +83,64 @@ def test_allow_is_the_specs_list():
 
 def test_deny_covers_off_limits_of_every_host(tmp_path):
     rules = deny_rules(load_hosts(HOSTS_TOML))
-    assert rules[:2] == ["Read(//etc/housekeepd/**)", "Read(//run/housekeepd/**)"]
     for rule in ("Bash(*/srv/pool**)", "Read(//srv/pool*/**)", "Bash(*/srv/parity*)", "Read(//srv/parity/**)"):
         assert rule in rules
     assert len(rules) == len(set(rules))
 
 
+def test_deny_covers_housekeepds_own_files_in_both_forms():
+    rules = deny_rules([])
+    for rule in ("Read(//etc/housekeepd/**)", "Bash(*/etc/housekeepd/*)", "Read(//run/housekeepd/**)",
+                 "Bash(*/run/housekeepd/*)"):
+        assert rule in rules
+    assert _asked(rules, "cat /etc/housekeepd/housekeepd.toml") and _asked(rules, "cat /run/housekeepd/cli.token")
+    assert not _asked(rules, "hk status") and not _asked(rules, "hk show 4 --detail")    # hk reads its token itself
+
+
+def test_deny_follows_files_the_config_moved():
+    config = Config(cli_token="/srv/run/cli.token", hosts_file="/etc/housekeepd/hosts.toml")
+    rules = deny_rules([], config)
+    assert "Read(//srv/run/cli.token)" in rules and "Bash(*/srv/run/cli.token*)" in rules
+    assert not any("hosts.toml" in r for r in rules)    # already under a denied folder
+    assert not any("cli.token" in r for r in deny_rules([], Config()))
+    assert "Bash(*/opt/hk/hosts.toml*)" in deny_rules([], Config(hosts_file="/opt/hk/hosts.toml"))
+
+
+@pytest.mark.parametrize("command", ["cat /etc/shadow", "cat /etc/shadow-", "cat /etc/gshadow", "cat /etc/ssh/ssh_host_ed25519_key",
+                                     "cat /etc/ssl/private/site.pem", "cat /proc/1/environ", "tr x y </proc/1234/mem"])
+def test_deny_blocks_generic_secret_paths_in_the_bash_form(command):
+    assert _asked(deny_rules([]), command)
+
+
+def test_deny_leaves_ordinary_system_reads_alone():
+    for command in ("cat /etc/hostname", "cat /etc/ssh/sshd_config", "cat /proc/meminfo", "cat /proc/1/status",
+                    "ls /etc/ssl/certs"):
+        assert not _asked(deny_rules([]), command), command
+    rules = deny_rules([])
+    for rule in ("Read(//etc/shadow*)", "Read(//etc/gshadow*)", "Read(//etc/ssh/*key*)", "Read(//etc/ssl/private/**)",
+                 "Read(//proc/*/environ)", "Read(//proc/*/mem)"):
+        assert rule in rules
+
+
+@pytest.mark.parametrize("entry", ["/", "//", "/*", "*"])
+def test_an_off_limits_entry_with_nothing_in_it_makes_no_rule(tmp_path, entry):
+    (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["%s", "/data/x"]\n' % entry)
+    rules = deny_rules(load_hosts(tmp_path / "hosts.toml"))
+    assert "Bash(**)" not in rules and not any(r in rules for r in ("Bash(*/*)", "Read(///**)", "Read(//*/**)"))
+    assert "Bash(*/data/x*)" in rules and "Read(//data/x/**)" in rules
+    assert not _asked(rules, "hk status") and not _asked(rules, "ls /home")
+
+
 def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp_path):
     (tmp_path / "hosts.toml").write_text('[a]\noff_limits = ["/data/x", "/data/y/"]\n[b]\noff_limits = ["/data/x/"]\n')
-    assert deny_rules(load_hosts(tmp_path / "hosts.toml"))[2:] == [
+    assert deny_rules(load_hosts(tmp_path / "hosts.toml"))[-4:] == [
         "Bash(*/data/x*)", "Read(//data/x/**)", "Bash(*/data/y*)", "Read(//data/y/**)"]
 
 
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
     hosts = load_hosts(HOSTS_TOML)
     assert settings_for(Config(), hosts) == {"permissions": {
-        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS), "deny": deny_rules(hosts)}}
+        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS), "deny": deny_rules(hosts, Config())}}
 
 
 def test_site_settings_are_merged(tmp_path):
@@ -164,6 +206,21 @@ def test_first_message_quotes_everything_outside_text(tmp_path):
     header = message[:message.index("<<DATA")]
     assert "41" in header and "web1" in header and "capture" in header and "1970-01-01" in header
     assert message != _message()    # one new marker each time
+
+
+def test_first_message_redacts_the_quoted_text_before_cutting_it():
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "".join("%064d\n" % i for i in range(2000)) + \
+          "-----END OPENSSH PRIVATE KEY-----\n"    # long enough for the cap to drop its BEGIN line
+    case = {**CASE, "title": "key gk-secret-1234 " + key[:200] + "\n-----END OPENSSH PRIVATE KEY-----"}
+    lines = [{"ts": 1000.0, "kind": "claude", "text": "used gk-secret-1234", "detail": None},
+             {"ts": 1001.0, "kind": "claude", "text": key, "detail": None}]
+    evidence = "first\n" + key + "tail gk-secret-1234"
+    words = dict(now=2000.0, zone=datetime.timezone.utc)
+    assert "gk-secret-1234" in first_message(case, evidence, lines, "w", **words)    # nothing known: nothing to hide
+    message = first_message(case, evidence, lines, "w", **words, known=("gk-secret-1234",))
+    assert "gk-secret-1234" not in message and "[redacted]" in message
+    assert re.search(r"\d{64}", message) is None    # no line of the key survives, in the evidence or the timeline
+    assert "bytes cut" not in message    # the key was one short [redacted] before the cut, so nothing needed cutting
 
 
 def test_first_message_cuts_very_long_evidence_and_timelines():

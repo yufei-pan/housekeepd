@@ -153,12 +153,17 @@ and reads `Claude looked` instead of `for Claude Code` once it has a session.
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh: `ask` from `hk`'s own
 command table, every word and synonym whose command isn't a read (a new verb asks without being listed), plus the
 `hk tool` verbs that take a tap; `allow` for the read verbs and system paths, without the home folder; `deny` for
-housekeepd's config and token and each host's `off_limits`, in both the Bash and the Read form. The site's `settings`
+housekeepd's config and token (the files too when the config moves them), the generic secret paths a system-path
+allow would free (`/etc/shadow*`, SSH host keys, `/etc/ssl/private`, `/proc/*/environ` and `mem`) and each host's
+`off_limits`, in both the Bash and the Read form; an `off_limits` entry with nothing but slashes and stars makes no
+rule, since it would deny every command. The site's `settings`
 file is joined to these: its rule lists are added, and its other keys are kept. A settings file that can't be read,
 or whose shape could lose the core's rules, raises `RulesError` rather than running without them. The
 system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
 message has a header of ours and quotes everything else (title, evidence, verdict, timeline) under one fresh marker,
-each of evidence and timeline cut to 16 KB. It says itself that the quotes are data, because a session resumed in a
+each redacted of the config's secrets and the token patterns first, then evidence and timeline cut to 16 KB (it goes
+to Anthropic). An event whose `host` isn't a plain name (letters, digits, `.`, `_`, `-`, up to 64) is stored under
+the host `unknown` with the sent text in the case's evidence, so no header ever prints free text. It says itself that the quotes are data, because a session resumed in a
 terminal has no system prompt from us.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart

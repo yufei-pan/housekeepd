@@ -19,7 +19,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import PRIORITY, cut_bytes
+from hkcore.notify import PRIORITY, clean_text, cut_bytes
 from hkcore.store import MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
@@ -47,6 +47,7 @@ PUSH_KIND = {"rule": "fail", "autofix": "fail", "tool": "proposal"}
 SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
 OFF = "triage off: no triage_url or triage_key"
 KEPT_QUIET = "kept quiet by " + MODEL
+OPEN_CASE = "Open the case to review it."    # a push body when the case has nothing to say: ntfy shows "triggered" for none
 SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
@@ -54,7 +55,6 @@ NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
 LOOK_KINDS = ("look", "review")
-AGENT_LINES = ("you", "claude", "claude-tool", "asked", "agent")    # a conversation's timeline kinds
 NO_VERDICT_KINDS = ("ask", "tool")    # triage never looks at these, so nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
 AFTER_WORDS = {"today": 0, "tomorrow": 1}
@@ -335,12 +335,13 @@ class CaseBook:
         return cid
 
     def add_agent_line(self, case_id, now, kind, text, detail=None):
-        """One line of a conversation (AGENT_LINES); returns its id. Everything is redacted before it is stored, and
-        before `detail` is cut, so a cut can't leave half a secret that no pattern matches."""
+        """One line of a conversation; returns its id. A lone surrogate (a stream-json escape can carry one) becomes
+        U+FFFD first, since it can't be stored. Everything is redacted before it is stored, and before `detail` is
+        cut, so a cut can't leave half a secret that no pattern matches."""
         known = self.config.secrets()
         if detail is not None:
-            detail = cap_output(scrub.redact(detail, known), DETAIL_MAX)
-        return self.store.add_line(case_id, now, kind, scrub.redact(text, known), detail=detail)
+            detail = cap_output(scrub.redact(clean_text(detail), known), DETAIL_MAX)
+        return self.store.add_line(case_id, now, kind, scrub.redact(clean_text(text), known), detail=detail)
 
     def maybe_look(self, now):
         """Once per local day, at or after `look_at` (meta `look_day`), queues the daily look at priority 3:
@@ -583,7 +584,8 @@ class CaseBook:
                 actions = [{"label": fix["label"], "url": urllib.parse.urljoin(page, "api/fix/" + fix["code"]),
                             "method": "POST"}]
         try:
-            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), "\n".join(x for x in lines if x),
+            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text),
+                                      "\n".join(x for x in lines if x) or OPEN_CASE,
                                       PRIORITY[kind], click=page + "#case/%d" % case["id"] if page else None,
                                       actions=actions, security=bool(case.get("security")), case_id=case["id"])
         except Exception as e:
@@ -1138,8 +1140,6 @@ class CaseBook:
 
     def _why_missing(self, case):
         """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
-        if case["kind"] in NO_VERDICT_KINDS:
-            return None
         if case["triage"] == "waiting":
             return "waits for the daily look on or after %s" % case["after"] if case.get("after") else "waiting"
         if case["triage"] in ("done", None):

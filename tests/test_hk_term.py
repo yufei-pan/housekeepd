@@ -565,3 +565,12 @@ def test_a_security_case_without_a_finding_turns_the_verdict_red():
     assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;31m1 thing needs you\x1b[0m"
     st["open_cases"][0]["level"] = "warn"    # a review, say: amber, as on the page
     assert render_status(st, 80, True).splitlines()[0] == "\x1b[1;33m1 thing needs you\x1b[0m"
+
+
+def test_a_note_level_case_is_blue_as_on_the_page():
+    st = host_status()
+    st["open_cases"] = [_case(5, "hub", "tool", "Claude wrote a tool: x", needs_you=True, level="note"),
+                        _case(6, "hub", "ask", "a prompt waits", needs_you=True, level="warn")]
+    lines = render_dashboard(st, 100, True, host=None, hide=set()).splitlines()
+    assert "\x1b[34mcase 5 hub: Claude wrote a tool: x\x1b[0m" in lines
+    assert "\x1b[33mcase 6 hub: a prompt waits\x1b[0m" in lines

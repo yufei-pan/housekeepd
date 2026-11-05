@@ -53,14 +53,14 @@ def scrub_push(text, known=()):
     return scrub.redact(text, known)
 
 
-def _clean(text):
+def clean_text(text):
     """`text` as str with lone surrogates (which cannot be encoded) turned into U+FFFD."""
     return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
 
 
 def _oneline(text):
     """One line of plain text: control characters become spaces and colour spans their text (pushes, the digest)."""
-    return one_line(strip_spans(_clean(text)))
+    return one_line(strip_spans(clean_text(text)))
 
 
 def _header(text):
@@ -73,13 +73,13 @@ def _header(text):
 
 def cut_bytes(text, limit):
     """`text` cut to at most `limit` UTF-8 bytes (never mid-character; a lone surrogate becomes U+FFFD)."""
-    return _clean(text).encode()[:limit].decode(errors="ignore")
+    return clean_text(text).encode()[:limit].decode(errors="ignore")
 
 
 def _label(text):
     """A button label for ntfy's simple Actions format: `,`, `;` and `=` (its separators) and quotes become
     spaces, then one line of at most LABEL_MAX characters."""
-    text = "".join(" " if c in ",;=\"'" else c for c in _clean(text))
+    text = "".join(" " if c in ",;=\"'" else c for c in clean_text(text))
     return _oneline(text)[:LABEL_MAX].strip() or "Open"
 
 
@@ -261,7 +261,7 @@ class Notifier:
             actions = None    # a broken actions column never stops the push itself
         try:
             known = self.config.secrets()
-            title, body = scrub_push(_oneline(p["title"]), known), scrub_push(strip_spans(_clean(p["body"])), known)
+            title, body = scrub_push(_oneline(p["title"]), known), scrub_push(strip_spans(clean_text(p["body"])), known)
             if isinstance(actions, list):    # a button label is as free text as the body
                 actions = [dict(a, label=scrub_push(_oneline(a.get("label") or ""), known)) if isinstance(a, dict)
                            else a for a in actions]
