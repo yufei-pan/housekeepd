@@ -363,6 +363,28 @@ def prompt_event(request_id, id, command, **extra):
         "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": command}, "tool_use_id": id, **extra}}}
 
 
+def test_a_running_turn_with_nothing_to_show_says_it_is_working(runner, fake, clock, gate):
+    play(fake, [{"wait_file": str(gate)}, {"partial": "Hel"}, {"wait_message": True}, {"text": "Hello"}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: state(runner, cid) == "running" and cid in runner._procs)
+    got = runner.view(row(runner, cid))
+    assert got["working"] == agent_module.WORKING == "Claude is working\u2026" and got["live"] is None
+    assert runner.status_part().get("working") is None    # the status carries no per-case word
+    gate.write_text("")
+    wait_until(lambda: (runner.view(row(runner, cid))["live"] or {}).get("text") == "Hel")
+    assert runner.view(row(runner, cid))["working"] == ""    # the text says it
+    runner.ask(cid, "next", clock.t)
+    settle(runner, clock, cid)
+    assert runner.view(row(runner, cid))["working"] == ""    # idle
+
+
+def test_a_turn_waiting_on_a_prompt_is_not_called_working(runner, fake, clock):
+    play(fake, [{"ask": BASH}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    assert runner.view(row(runner, cid))["working"] == ""
+
+
 def test_live_names_no_tool_as_running_while_its_prompt_waits(runner, fake, clock):
     """The turn is blocked on the prompt. With parallel tools the next one shown would not even be asked about."""
     play(fake, [tool_use_event("t1", "Bash", "first"), tool_use_event("t2", "Bash", "second"),
@@ -1055,7 +1077,8 @@ def test_view_of_a_prompt_and_the_raw_goes_only_where_asked(runner, fake, clock)
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": TOKEN_COMMAND}, "description": "ship"}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    want = {"id": p["id"], "case": cid, "host": row(runner, cid)["host"], "kind": "tool", "tool": "Bash",
+    want = {"id": p["id"], "case": cid, "host": row(runner, cid)["host"], "title": row(runner, cid)["title"],
+            "kind": "tool", "tool": "Bash",
             "say": "Claude wants to run on hub", "shown": "deploy --token=[redacted] now", "differs": True,
             "description": "ship", "subagent": "", "questions": [], "cut": False, "opened": p["opened"], "mark": ""}
     assert runner.view(row(runner, cid))["prompts"] == [want]
@@ -1214,6 +1237,7 @@ def test_a_prompt_the_store_could_not_record_is_denied_not_left_hanging(runner, 
     monkeypatch.setattr(runner.store, "add_prompt", broken)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
+    wait_until(lambda: responses(fake))
     assert responses(fake)[0]["response"] == {"behavior": "deny", "message": "housekeepd could not record this request"}
     assert runner.store.open_prompts(cid) == [] and texts(runner, cid, "claude") == ["understood"]
     assert "disk full" in capsys.readouterr().err
@@ -1235,6 +1259,7 @@ def test_an_answer_reaches_claude_even_when_the_store_fails_on_what_follows_it(r
     with pytest.raises(OSError):
         runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
     monkeypatch.setattr(runner.store, "update_case", real)
+    wait_until(lambda: responses(fake))
     assert responses(fake)[0]["response"]["behavior"] == "allow"    # Claude has its answer, the tap's 500 aside
     assert runner._asked == {}
     settle(runner, clock, cid)
@@ -1430,7 +1455,7 @@ def test_free_text_must_be_a_non_empty_text(runner, fake, clock, text):
 
 
 def test_a_question_remembers_that_it_needs_the_user(runner, fake, clock):
-    """Task 10's push reads this from memory: neither the row nor the view carries it."""
+    """The push reads this from memory: neither the row nor the view carries it."""
     play(fake, [{"question": QUESTIONS}, {"ask": BASH}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
@@ -1803,7 +1828,7 @@ def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock):
     assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
 
 
-# -- fix round 1 ----------------------------------------------------------------------------------------------
+# -- edges the first reviews found ------------------------------------------------------------------------------------
 
 
 class GatedPopen:
@@ -2950,7 +2975,7 @@ def test_the_limit_survives_a_new_runner(tmp_path, fake, clock):
     first.store.close()
 
 
-# -- fix round 2: a store that fails, and what a failed spawn keeps ---------------------------------------------
+# -- a store that fails, and what a failed spawn keeps ----------------------------------------------------------------
 
 
 class FailOnce:
@@ -4041,7 +4066,7 @@ def test_a_quick_typed_reply_to_an_old_no_words_turn_doesnt_push(runner, fake, c
 
 
 def pickup(runner, fake, clock, gate, tap=False):
-    """A pick-up of a note, column 2 (Task 16 writes it), running; the case."""
+    """A pick-up of a note, column 2, running; the case."""
     play(fake, [{"text": "it is fine"}, {"wait_file": str(gate)}] + GOOD)
     cid = look_case(runner, clock)
     runner.look(cid, clock.t)
@@ -4107,7 +4132,7 @@ def test_a_typed_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, d
     assert last_push(runner)["body"] == "carried on"
 
 
-# -- the fix round: a stop's words, its cut tool, the edges the reviews found -----------------------------------------
+# -- a stop's words, its cut tool, and more edges ---------------------------------------------------------------------
 
 
 def unseen_init(monkeypatch):
@@ -4414,7 +4439,7 @@ def test_retries_in_an_episode_add_no_lines_and_a_typed_reply_starts_a_new_one(r
     assert texts_now.count("started") == 2 and sum(t.startswith("out of limit") for t in texts_now) == 2
 
 
-# -- the second fix round: strict stays strict across a restart, a good turn caught in closing -----------------------
+# -- strict stays strict across a restart, a good turn caught in closing ----------------------------------------------
 
 
 def test_a_typed_reply_beside_a_strict_turns_open_prompt_stays_strict_across_a_restart(tmp_path, fake, clock, daemon):

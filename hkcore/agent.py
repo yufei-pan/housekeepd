@@ -61,6 +61,7 @@ EPOCH_MAX = 1e11    # seconds; a `resetsAt` past this isn't a time we can read
 HOLDING_STATES = ("queued", "limited")    # no process, but one is due: untyped words wait
 LABEL_FIELDS = ("file_path", "path", "pattern", "query", "url", "description", "prompt")
 NO_OUTPUT = "(no output: the turn ended)"
+WORKING = "Claude is working\u2026"    # what every client says while a turn runs and nothing else shows it
 PROMPT_GONE = "this prompt was already answered or is no longer waiting"
 NOBODY = "nobody answered in 4 hours"
 DENIED = "The user denied this."
@@ -1081,7 +1082,7 @@ class AgentRunner:
             self._say(proc, "agent", "Claude Code asked about %s after its input closed: stopping it" % tool)
 
     def _shown_questions(self, tool_input):
-        """P5's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
+        """A question prompt's `questions`, each string redacted by itself, so what comes back from a client can be matched."""
         shown = []
         for question in _questions_of(tool_input):
             options = question.get("options") if isinstance(question.get("options"), list) else []
@@ -1703,7 +1704,9 @@ class AgentRunner:
                 drawn, marked = texts, False
             shown = drawn[0]
             over = cut and len(shown) > SHOWN_MAX
-            view = {"id": p["id"], "case": p["case_id"], "host": self._case(p["case_id"])["host"], "kind": p["kind"],
+            case = self._case(p["case_id"])
+            view = {"id": p["id"], "case": p["case_id"], "host": case["host"],
+                    "title": one_line(case["title"] or "")[:LABEL_MAX], "kind": p["kind"],
                     "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
                     "shown": shown[:SHOWN_MAX] if over else shown, "cut": over,
                     "differs": bool(p["differs"]), "description": p["description"], "subagent": p["subagent"],
@@ -1730,6 +1733,13 @@ class AgentRunner:
             tool["text"] = scrub.redact(clean_text(tool["text"]), known)
         return {"text": scrub.redact(clean_text(text), known), "tool": tool}
 
+    def _working(self, case):
+        """A turn is running and no prompt, text or tool says so: its first seconds, and the silence between events."""
+        with self._lock:
+            proc = self._procs.get(case["id"])
+            turn = proc is not None and proc.result is None and proc.stop_at is None
+        return turn and case.get("agent_state") == "running" and not self.store.open_prompts(case["id"])
+
     def view(self, case, with_code=False, cut=False):
         """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else. `cut` is a detail polled with
         `after`: its prompts are cut like the status's and carry no `raw`; whoever reads one fetches the detail whole."""
@@ -1737,9 +1747,10 @@ class AgentRunner:
         session = case.get("agent_session") or ""
         limit, limit_text = self._limit_part(case)
         resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
+        live = self._live(case["id"])
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
                 "resume_cmd": resume, "prompts": self._prompts(case["id"], with_code and not cut, cut),
-                "live": self._live(case["id"]),
+                "live": live, "working": WORKING if live is None and self._working(case) else "",
                 "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 

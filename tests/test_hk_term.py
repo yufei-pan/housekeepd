@@ -579,8 +579,8 @@ def test_a_note_level_case_is_blue_as_on_the_page():
 # -- prompts ----------------------------------------------------------------------------------------------------------
 
 def prompt_view(id=7, case=3, host="hub", kind="tool", tool="Bash", say="Claude wants to run", shown="uptime", cut=False,
-                differs=False, description="", questions=(), mark=""):
-    return {"id": id, "case": case, "host": host, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
+                differs=False, description="", questions=(), mark="", title=""):
+    return {"id": id, "case": case, "host": host, "title": title, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
             "differs": differs, "description": description, "subagent": "", "questions": list(questions), "opened": NOW,
             "mark": mark}
 
@@ -604,6 +604,18 @@ def test_status_lists_prompts_even_on_a_closed_case():
     out = render_status(with_prompts(prompt_view()), 80, False)    # open_cases is empty: the case is closed
     assert out.splitlines()[:3] == ["1 thing needs you", "",
                                     "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])"]
+
+
+def test_a_prompt_names_its_case_and_that_case_is_not_listed_again():
+    st = with_prompts(prompt_view(case=6, title="deploy the app"))
+    st["open_cases"] = [_case(6, "hub", "ask", "deploy the app", needs_you=True, level="warn"),
+                        _case(9, "hub", "security", "a login from nowhere", needs_you=True, level="fail")]
+    lines = render_status(st, 120, False).splitlines()
+    assert "  case 6 on hub: deploy the app" in lines    # under the prompt, indented: not Claude's words, not a prompt
+    assert [l for l in lines if l.strip().startswith("case 6 hub")] == []    # the prompt's lines name it already
+    assert [l for l in lines if l.strip().startswith("case 9 hub")]    # another case is listed as before
+    compact = render_dashboard(st, 120, False, host=None, hide=set()).splitlines()
+    assert not [l for l in compact if l.startswith("case 6 hub")] and [l for l in compact if l.startswith("case 9 hub")]
 
 
 def test_prompt_lines_words():

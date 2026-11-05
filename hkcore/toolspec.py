@@ -26,6 +26,7 @@ DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a `changes` tool run without `confirm`; `hk read` knows these words
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
+UNAPPROVED = "never approved: nobody reviewed this folder"    # a folder in the agent layer with no row at all
 
 _UNITS = {}
 for _names, _secs in ((("s", "sec", "secs", "second", "seconds"), 1), (("m", "min", "mins", "minute", "minutes"), 60),
@@ -429,7 +430,7 @@ def load_agent_tools(folder, host_names, local, digests: dict, repo_names) -> di
     tool whose folder was deleted comes back broken, never quietly gone, with its findings kept; `hk tool rm` ends it by
     deleting the row. A folder that isn't there lists nothing, and one that can't be read is logged and lists nothing:
     the start goes on, and each approved tool loads from its own folder as usual (broken only if that can't be read).
-    A tool without its approved digest gets `error = TAMPERED`. A name a repo tool has is skipped with a log line: the
+    A folder with no approved digest gets `error = UNAPPROVED`, and one that isn't what was approved `TAMPERED`. A name a repo tool has is skipped with a log line: the
     repo tool wins."""
     try:
         names = [n for n in _subfolders(folder) if not n.startswith("_")]
@@ -444,7 +445,9 @@ def load_agent_tools(folder, host_names, local, digests: dict, repo_names) -> di
             sys.stderr.write("housekeepd: agent tool %s skipped: a repo tool has that name\n" % name)
             continue
         tool = load_folder(name, Path(folder) / name, host_names, local)
-        if not digest_matches(tool.path, digests.get(name)):
+        if name not in digests:
+            tool.error = UNAPPROVED
+        elif not digest_matches(tool.path, digests[name]):
             tool.error = TAMPERED
         tools[name] = tool
     return tools

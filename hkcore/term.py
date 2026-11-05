@@ -567,10 +567,11 @@ def _differs_note():
     return "  (what you read isn't all of it: open the case on the page)"
 
 
-def prompt_block(p):
+def prompt_block(p, named=False):
     """One prompt view as safe lines, whole and never wrapped, since wrap() folds a run of spaces and this is what
     would run. Only the first line starts at the left edge: what Claude wrote is indented, so it can't pass for a
-    prompt. A prompt cut by the status names no way to allow it, and a question's words are all there, cut or not."""
+    prompt. A prompt cut by the status names no way to allow it, and a question's words are all there, cut or not.
+    `named`: a line says which case it is about (a list of prompts; `hk ask` is already in the one conversation)."""
     if p.get("kind") == "question":
         out = [safe("%s %s" % (_prompt_lead(p), _prompt_form(p)))] + _question_lines(p)
     else:
@@ -584,6 +585,8 @@ def prompt_block(p):
             out = [safe("%s `%s%s" % (_prompt_lead(p), shown[0], tail))]
         else:
             out = [safe("%s `%s` %s" % (_prompt_lead(p), shown[0], _prompt_form(p)))]
+    if named and p.get("title"):    # which conversation it is, before anyone answers
+        out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
     if p.get("description"):
         out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
     if p.get("differs"):
@@ -628,6 +631,8 @@ def _head(status, host, width, compact=False):
         waiting = {p.get("case") for p in _open_prompts(status, host)} - {c.get("id") for c in cases}
         verdict = verdict_text(len(need) + len(cases) + len(waiting), len(notes))    # a closed case's prompt still waits
     prompts = _open_prompts(status, host)
+    asking = {p.get("case") for p in prompts}
+    listed = [c for c in cases if c.get("id") not in asking]    # a case with a prompt is named by the prompt's lines
     top = ("red" if any(f["level"] == "fail" for f in need) or any(c.get("level") == "fail" for c in cases)
            else "yellow" if need or cases or prompts else "blue" if notes else "green")
     lines = []
@@ -651,12 +656,12 @@ def _head(status, host, width, compact=False):
         if len(need) > NEED_SHOWN:
             _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
         lines.extend(_note_lines(notes, width))
-        for c in cases[:NEED_SHOWN]:
+        for c in listed[:NEED_SHOWN]:
             _emit(lines, _case_line(c), _case_style(c), width, "clip")
-        if len(cases) > NEED_SHOWN:
-            _emit(lines, "+%d more cases (hk cases --open)" % (len(cases) - NEED_SHOWN), "dim", width, "clip")
+        if len(listed) > NEED_SHOWN:
+            _emit(lines, "+%d more cases (hk cases --open)" % (len(listed) - NEED_SHOWN), "dim", width, "clip")
         return lines
-    words = [line for p in prompts for line in prompt_block(p)]
+    words = [line for p in prompts for line in prompt_block(p, named=True)]
     limit = _limit_lines(status)
     if words or limit:
         lines.append(("", None))
@@ -670,9 +675,9 @@ def _head(status, host, width, compact=False):
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
                       indent="    ")
-    if cases:
+    if listed:
         lines.append(("", None))
-    for c in cases:
+    for c in listed:
         _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
     return lines
 

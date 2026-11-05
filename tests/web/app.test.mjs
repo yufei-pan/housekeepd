@@ -1108,6 +1108,23 @@ test("no line kind ever draws a button", async () => {
   noneOwn(byClass(panelBody(), "timeline")[0]);
 });
 
+test("a turn with nothing to show yet says the server's working words, and they go when something shows", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(213, { state: "running", session: SID, resume_cmd: RESUME, live: null, working: "Claude is working\u2026" });
+  await showCase(c);
+  const live = byClass(panelBody(), "agent-live")[0];
+  assert.equal(byClass(live, "working")[0].textContent, "Claude is working\u2026");    // not only a Stop button
+  pollAnswers.push(answer(c, { live: { text: "Hel", tool: null }, working: "" }, []));
+  await fire();
+  assert.equal(byClass(live, "working").length, 0);
+  assert.match(live.textContent, /Hel/);
+  pollAnswers.push(answer(c, { live: null, working: "Claude is working\u2026" }, [ln(1, "claude", "Hello")]));
+  await fire();    // the text ended: the silence between events says so again
+  assert.equal(byClass(live, "working")[0].textContent, "Claude is working\u2026");
+  leave();
+});
+
 test("running shows the command and its age", async () => {
   await pollWith({});
   await showCase(talk(210, { state: "running", session: SID, resume_cmd: RESUME,
@@ -1707,6 +1724,7 @@ test("deny sends the reason", async () => {
   nextStatus();
   gets["/api/cases/305"] = talk(305, { state: "running", session: SID });
   byClass(box, "prompt-reason")[0].value = "not that disk";
+  assert.equal(byClass(box, "prompt-reason")[0].attrs.placeholder, "Reason, if you deny (optional)");
   named(box, "Deny").click();
   await settle();
   await settle();
@@ -1865,6 +1883,7 @@ test("a question can be denied, with its reason", async () => {
   gets["/api/cases/318"] = talk(318, { state: "running", session: SID });
   byClass(box, "prompt-reason")[0].value = "ask me later";
   assert.equal(named(box, "Deny"), undefined);    // a question's decline says what it does
+  assert.equal(byClass(box, "prompt-reason")[0].attrs.placeholder, "Reason, if you don't answer (optional)");
   named(box, "Don't answer").click();
   await settle();
   await settle();
@@ -1916,7 +1935,7 @@ test("needs you lists prompts, even on a closed case", async () => {
   assert.equal(promptRows().length, 5);
   assert.ok(named(plain, "Allow") && named(plain, "Deny"));    // what it shows is what runs
   assert.equal(plain.descendants().find((e) => e.tagName === "PRE").textContent, "df -h");
-  assert.ok(!plain.textContent.includes("hub"));    // the lead-in is the server's, "runs on hub": no host in front of it
+  assert.ok(!byClass(plain, "prompt-say")[0].textContent.includes("hub"));    // the lead-in is the server's, "runs on hub"
 
   assert.equal(cut.descendants().find((e) => e.tagName === "PRE").textContent, `${"y".repeat(400)}…`);    // a cut one: the start, a mark that it goes on, and a link
   assert.deepEqual(buttons(cut), []);
@@ -1950,6 +1969,31 @@ test("needs you lists prompts, even on a closed case", async () => {
   poll();
   await settle();
   assert.equal(promptRows().length, 0);
+});
+
+test("a prompt row names its case and links to it, and a waiting case is not listed beside its own prompt", async () => {
+  statuses.length = 0;
+  const waiting = { ...CASE, id: 346, kind: "ask", source: "ask", title: "deploy the app", host: "web1", agent_state: "waiting",
+    needs_you: true, level: "warn" };
+  const other = { ...CASE, id: 347, kind: "review", source: "look", title: "Security review: gpu1", host: "gpu1", needs_you: true };
+  nextStatus({ prompts: [{ ...BASH, id: 536, case: 346, host: "web1", title: "deploy the app" },
+                         { ...BASH, id: 537, case: 346, host: "web1", title: "deploy the app" }] });
+  statuses[0].open_cases = [waiting, other];
+  poll();
+  await settle();
+  calm();
+  const [first, second] = promptRows();
+  const title = byClass(first, "prompt-title")[0];
+  assert.equal(title.textContent, "web1deploy the app");
+  assert.equal(title.descendants().find((e) => e.tagName === "A").attrs.href, "#case/346");
+  assert.equal(first.children[0].children[0], title);    // above what Claude wants to run, and Allow
+  assert.equal(byClass(second, "prompt-title").length, 1);
+  assert.deepEqual(need().children.map((li) => (li.attrs && li.attrs["data-case"]) || "prompt"),
+    ["prompt", "prompt", "347"]);    // the waiting case is its prompts' rows, once; the other case stays
+  assert.equal(document.getElementById("cases-open").children.length, 0);    // and not again below
+  nextStatus({ prompts: [] });
+  poll();
+  await settle();
 });
 
 test("a stale prompt on the home page says so until the next poll", async () => {

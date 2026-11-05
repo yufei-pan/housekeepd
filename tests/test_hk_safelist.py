@@ -1680,7 +1680,7 @@ def test_an_auto_fix_being_checked_does_not_count_as_worked_when_its_card_goes_o
     assert engine.safe.digest_parts(0, engine.clock.t + 1)["autofix_lines"] == []
 
 
-# -- a tool turned off: the fix round after the re-review ---------------------------------------------------------
+# -- a tool turned off ------------------------------------------------------------------------------------------------
 
 def test_a_run_ended_unchecked_still_counts_as_run_today_when_its_card_comes_back(engine):
     eid = add_entry(engine)

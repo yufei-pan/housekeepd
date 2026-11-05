@@ -349,13 +349,16 @@ class Engine:
                     self._run_soon(tool.name, host.name)
 
     def _verify_agent_tool(self, tool):
-        """An agent tool runs only as it was approved. A folder that isn't makes it a broken tool, from now on."""
+        """An agent tool runs only as it was approved. A folder that isn't makes it a broken tool, from now on. Under the
+        lock an Approve or a Remove holds while it swaps the folder and writes the row, so a run in flight sees both
+        or neither, never the new folder against the old digest."""
         if tool.layer != "agent":
             return
-        row = self.store.agent_tool(tool.name)
-        if not toolspec.digest_matches(tool.path, row["digest"] if row else None):
-            tool.error = toolspec.TAMPERED
-            raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
+        with self._lock:
+            row = self.store.agent_tool(tool.name)
+            if not toolspec.digest_matches(tool.path, row["digest"] if row else None):
+                tool.error = toolspec.TAMPERED if row else toolspec.UNAPPROVED
+                raise LookupError("tool %s is broken: %s" % (tool.name, tool.error))
 
     def _close_departed(self):
         """Findings of a tool that left the inventory (removed) or is off, or of a host a working tool no longer runs

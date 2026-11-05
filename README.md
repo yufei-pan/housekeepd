@@ -10,13 +10,15 @@ they print into findings, and tells you about the ones that matter in three ways
 
 Every alert becomes a **case**. If you give it an OpenAI-compatible model, housekeepd asks that model to look at
 each case with read-only tools and write a short "why" before it pushes. Without a model it still works: pushes
-follow fixed rules and carry no why.
+follow fixed rules and carry no why. With Claude Code installed you can also talk to it from a case (the page, a push or
+`hk ask`), and it can write new tools for you to review and approve (see Claude Code).
 
 housekeepd is Python and the standard library only. There is nothing to `pip install`.
 
 ## What you need
 
-- **The hub:** Linux with systemd, Python 3.13 (the version it is tested on), run as root.
+- **The hub:** Linux with systemd, Python 3.13 (the version it is tested on) with SQLite 3.35 or later (any current
+  distribution has it; the history uses `RETURNING`), run as root.
 - **Each watched host:** `python3` 3.9 or later, and ssh from the hub's root with a key (housekeepd uses
   `BatchMode`, so a password prompt counts as unreachable). A tool runs as root unless its `tool.toml` names
   another `user`.
@@ -24,7 +26,9 @@ housekeepd is Python and the standard library only. There is nothing to `pip ins
 - **The page:** Tailscale on the hub and on the devices you browse from. The page trusts the identity headers
   that `tailscale serve` adds, and nothing else. Without Tailscale you still have `hk` and pushes.
 - **Triage (optional):** a model behind an OpenAI-compatible API, with a key.
-- **Claude Code (optional):** the `claude` program on the hub, and its path in `[agent] command`. See
+- **Claude Code (optional):** the `claude` program on the hub, logged in **as root** (the unit runs as root with
+  `HOME=/root`: run `claude` once there and log in, or a turn fails with Claude's own "not logged in" on the case), and its
+  path in `[agent] command`. See
   `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `max_running`, `notes` and
   `settings`. With no `command` it stays off.
 
@@ -147,6 +151,7 @@ words and takes you to it. A case page has a reply box from the start (words tha
 conversation), with **Look into it** (no words needed) beside it until there is one. Claude's text arrives as it is
 written, and the page follows it only while you are at the bottom: scroll up to read and it stays put. The tool it is
 running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with its output on the timeline.
+While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude is working…`.
 **Stop** ends the turn, or what is queued or waiting out a limit; the case shows the limit in the server's words, and so
 does the ask box. The line `In a terminal: …` is the command that resumes the conversation. With the agent off, the
 home page's box and a case page's conversation part show only the reason why. The page asks for what is new every 1.5 s
@@ -162,14 +167,16 @@ labelled as Claude's words. **Allow** has no confirm: the tap is the approval. *
 question shows each option as a button (toggles when several can be chosen) and an **Other** box for typed words; typing
 clears the choice and a tap clears the text. A lone single choice answers on its tap; otherwise Send, or Enter in the box,
 waits until every question has an answer. A plan shows as text with Allow and Deny. A prompt that has gone meanwhile says
-`already answered`. **Needs you** on the home page lists every waiting prompt, a closed case's too, and has Allow and Deny
+`already answered`. **Needs you** on the home page lists every waiting prompt, a closed case's too, each under its case's
+host and title, and has Allow and Deny
 only for a command it shows whole and as it would run: a cut one, one the scrubber changes, a question and a plan are a
 link to the case page.
 
 **Reviewing a tool.** A new tool's case page shows, on top, what it does in plain words (`Turns off the repo tool X and
 runs this instead` for a swap), notes for you, the facts in words (`Says it only reads; housekeepd can't check
-that`, `Runs by itself every 1 h as root on <hosts>` for a tool that is scheduled, `Stops after 30 s`; amber for what acts
-on the hosts with no tap, and for a tool on triage's belt), what follows, the diffs and every file in full, folded by
+that` and `Claude can run it with no tap through hk read`, `Runs by itself every 1 h as root on <hosts>` for a tool that
+is scheduled, `Stops after 30 s`; amber for what acts on the hosts with no tap, for a tool Claude can run through
+`hk read`, and for one on triage's belt, which the triage model runs), what follows, the diffs and every file in full, folded by
 file, each fold giving its line count.
 **Approve** asks once; **Reject** takes an optional reason. A tool case has no Dismiss. The **Tools** list has **Turn off**
 (asks once) and **Turn on** on every tool's row, **Remove** (asks once) on a tool an agent wrote, and says why a tool is
@@ -264,8 +271,9 @@ why not.
 Typed words always start at once, and so does your own tap on Look into it or Ask Claude. `max_running` limits only the
 turns nobody asked for at that moment (a note picked up, a tool's verdict, a carry-on); over it they queue, oldest first,
 while a note just waits for a free slot. Stop interrupts the turn and voids its prompts, and drops what waits for it, with
-a line; a process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later. A process past 6 hours is stopped too, with
-a line and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
+a line; a process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later, and so does one still there 10 s after its turn
+ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. A
+process past 6 hours is stopped too, with a line and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
 tries again by itself in strict mode every hour or at the reset, whichever comes first, so credits bought mid-window
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
@@ -312,6 +320,34 @@ queued. Every case's push gains an Ask Claude button when the agent is on and th
 that didn't work: its code is one look at that case, for 24 hours, even after the case closes. A look from a push pushes
 its result when the turn ends, and so does a typed turn of 2 minutes or more; a restart in between doesn't lose this, and
 a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
+
+### Tools Claude writes
+
+Claude can write a tool, and nothing it writes runs until you have read it. In a conversation it runs `hk tool propose
+<folder>` (add `--replaces <tool>` to swap a repo tool for it). housekeepd checks the folder (names, at most 32 files and
+256 KB, printable ASCII only, so what the review shows is what runs), freezes a copy, and opens a case, "Claude wrote a
+tool: <name>", that pushes. The case page is the review: what the tool does in plain words, notes for you, the facts, what a
+swap sets off, the diff against the version you approved last and every file in full. **Approve** (on the page, or
+`hk tool approve` from your own terminal; both need you) installs exactly that frozen copy and tells the conversation.
+**Reject** says why, and Claude is told not to propose it again unless you ask.
+
+- **Where it lives.** In `agent-tools` beside the database (`[paths] agent_tools`), not with the repo's tools, so
+  `make install` leaves it alone. It runs like any tool: on its own `every` as soon as it is approved, as root unless its
+  `tool.toml` names a user, so read the review's amber lines. A new version is a new proposal of the same name.
+- **If it is edited by hand.** Before each run and at each load the folder is checked against what you approved. A changed
+  one is a broken tool, "changed since you approved it", and a folder nobody approved reads "never approved". It does not
+  run, and the housekeepd card says so, until a new proposal is approved or `hk tool rm <name>` removes it.
+- **A swap.** `--replaces X` turns the repo tool X off when you approve: a row in the database, not a file, so it survives
+  `make install`, and the page, `hk` and every digest say `Off: X (replaced by <name>)`. The review lists what follows:
+  findings are kept per tool, so the new tool's are new; a security tool's items start a fresh baseline from the new
+  tool's first run, and an open security finding of X stays an open case under Needs you until you dismiss it; a safe-list
+  entry for X's card pauses ("the card X is off: replaced by <name>") and stays paused until you resume it; the cards'
+  buttons for a fix tool X disappear; a tool X on triage's belt leaves it. **To undo:** `hk tool rm <name>` (or Remove on
+  the tool's row) deletes the new tool and turns X back on. `hk tool disable <name>` and `hk tool enable <name>` turn any
+  tool off and on without a replacement.
+- **Into the repo.** On a Monday the digest names the tools that exist only on this machine ("Only on this machine: a, b").
+  To keep one, add its folder to the repo as a normal change, install it, and then `hk tool rm` the agent copy: until then
+  the repo's tool wins and the agent copy is skipped with a log line.
 
 ## hk and hwstat
 

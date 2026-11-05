@@ -938,9 +938,22 @@ def test_remove_tolerates_a_folder_already_gone(engine):
     assert "mine" not in engine.tools and engine.store.agent_tool("mine") is None
 
 
+def test_a_run_never_checks_a_folder_while_an_approve_has_it_half_swapped(engine):
+    import threading
+    approved(engine)
+    tool = engine.tools["mine"]
+    done = threading.Event()
+    with engine._lock:    # what Approve and Remove hold while the folder and the row change
+        thread = threading.Thread(target=lambda: (engine._verify_agent_tool(tool), done.set()))
+        thread.start()
+        assert not done.wait(0.3)    # the check waits for them
+    assert done.wait(5)
+    thread.join()
+
+
 def test_remove_clears_a_folder_nobody_approved(engine):
     make_tool(engine.config.agent_tools_dir, "stray", CARD, RUN)
-    assert engine.reload_tools()["ok"] and engine.tools["stray"].error == toolspec.TAMPERED
+    assert engine.reload_tools()["ok"] and engine.tools["stray"].error == toolspec.UNAPPROVED
     engine.proposals.remove("stray", "page", NOW)
     assert "stray" not in engine.tools and not installed(engine, "stray").exists()
 

@@ -818,7 +818,7 @@ def test_an_error_result_without_words_carries_the_diagnostic(tmp_path, start):
 
 
 def test_the_stream_carries_what_a_daemon_must_ignore(tmp_path, start):
-    # Everything here was seen in the spike logs and is not in P2's list of what the daemon reads.
+    # Everything here was seen in real output and is not among what the daemon reads.
     fake = make_fake_claude(tmp_path, [[{"tool": "Bash", "input": {"command": "ls"}, "output": "x"}, DONE]])
     proc = start(fake, "--session-id", SID, "--permission-mode", "auto")
     proc.say("x")

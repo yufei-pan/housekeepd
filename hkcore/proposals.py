@@ -130,7 +130,7 @@ def _check_files(files):
 
 
 def _set_modes(folder):
-    """P15: `run` 0755 and the rest 0644, whatever the umask, so a frozen copy and its installed copy have one digest."""
+    """`run` 0755 and the rest 0644, whatever the umask, so a frozen copy and its installed copy have one digest."""
     for base, dirs, names in os.walk(folder):
         for name in dirs:
             os.chmod(os.path.join(base, name), 0o755)

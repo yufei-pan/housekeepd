@@ -426,6 +426,7 @@ button.words-send { font-weight: 600; }
 .prompt-row .prompt { margin: 0; }
 .prompt p { margin: 4px 0; }
 .prompt-say { font-weight: 600; }
+.prompt-title { font-size: 13px; color: var(--muted); }
 .prompt-sub, .prompt-desc, .q-header { font-size: 13px; }
 .prompt-differs, .prompt-mark { color: var(--amber); font-size: 13px; }
 .prompt-plan { min-width: 0; overflow-wrap: anywhere; }
@@ -471,6 +472,9 @@ pre.review-pre .ln::before { content: attr(data-n); position: absolute; left: 0;
 .running code { font-family: var(--mono); color: var(--text); background: var(--code-bg); border-radius: 4px; padding: 0 3px;
   white-space: pre-wrap; overflow-wrap: anywhere; }
 .tl-claude, .prompt-plan { min-width: 0; overflow-wrap: anywhere; font-size: 1em; }
+/* A fenced block in Claude's words or in a plan wraps, like a command does: a line cut at the screen's edge hides its tail,
+   and a plan's tail is what Allow answers. */
+.tl-claude pre, .prompt-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
 .tl-claude > :first-child { margin-top: 0; }
 .tl-claude > :last-child { margin-bottom: 0; }
 .tl-you { font-weight: 600; }

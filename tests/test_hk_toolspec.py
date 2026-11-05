@@ -11,7 +11,7 @@ import shutil
 
 from hkcore import toolspec
 from hkcore.config import Config
-from hkcore.toolspec import (TAMPERED, ArgError, NO_HOST, canonical_args, fix_label, folder_digest, inventory,
+from hkcore.toolspec import (TAMPERED, UNAPPROVED, ArgError, NO_HOST, canonical_args, fix_label, folder_digest, inventory,
                              load_agent_tools, load_all, load_folder, load_tools as _load_tools, overlay_file,
                              overlay_files, overlay_summary, parse_duration, present_dirs, resolve_args, tool_files)
 
@@ -637,8 +637,8 @@ def test_unapproved_or_changed_agent_tool_is_broken(tmp_path):
     (edited / "run").write_text(RUN + "echo more\n")
     tools = load_agent_tools(agent, HOSTS, "hub", digests, ())
     assert tools["good"].error is None
-    assert tools["edited"].error == TAMPERED and tools["new"].error == TAMPERED
-    assert TAMPERED == "changed since you approved it"
+    assert tools["edited"].error == TAMPERED and tools["new"].error == UNAPPROVED    # never approved is not "changed"
+    assert TAMPERED == "changed since you approved it" and "never approved" in UNAPPROVED
     # approved as it is, broken for another reason: that reason shows
     odd = make_tool(agent, "odd", 'title = "Odd"\nhost = "nowhere"\n', RUN)
     digests["odd"] = folder_digest(odd)

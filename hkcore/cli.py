@@ -865,7 +865,7 @@ def cmd_show(client, argv):
     if len(positional) > 1:
         raise UsageError("one case id at most: hk show only reads (hk case %s taps it)" % " ".join(positional),
                          SHOW_USAGE)
-    return _show_cases(client, found, positional)
+    return _show_cases(client, found, positional, SHOW_USAGE)
 
 
 def _settle_args(argv):
@@ -915,10 +915,10 @@ def cmd_settle(client, argv):
     return 0
 
 
-def _show_cases(client, found, positional):
-    """The list, or the one case in `positional`."""
+def _show_cases(client, found, positional, usage=CASE_USAGE):
+    """The list, or the one case in `positional`; `usage` is the command's own, for a case id that isn't one."""
     if positional:
-        return _show_case(client, _case_id(positional[0]), "--json" in found, "--detail" in found)
+        return _show_case(client, _case_id(positional[0], usage), "--json" in found, "--detail" in found)
     data = client.get_json("/api/cases" + ("?open=1" if "--open" in found else ""))
     if "--json" in found:
         say(json.dumps(data) + "\n")
@@ -1297,6 +1297,7 @@ answering."""
 
 ASK_ACTIVE = ("queued", "running", "waiting", "closing")    # a turn is on its way; `last` means nothing until it leaves
 ASK_POLL_S = 1
+ASK_QUIET_POLLS = 3    # polls (seconds) `hk ask` prints nothing before it says the turn is going on
 ASK_DOWN_S = 60    # how long a poll waits out housekeepd not answering: a restart carries the turn on
 ASK_WHO = {"claude-tool": "tool"}
 _PROMPT_ID = re.compile(r"#?(\d{1,12})")
@@ -1344,16 +1345,18 @@ def _follow(client, cid, after, wait, as_json, asked):
     """Prints what is new on the case, and with `wait` goes on until its turn ends; the exit code. `after` only ever
     moves to the highest line id seen, since a clock stepping back can reorder the lines. One more poll once the turn
     has ended: a line can land between the lines and the state of one answer."""
-    printed, ended, running = set(), False, None
+    printed, ended, running, said, quiet = set(), False, None, False, 0
     while True:
         case = _poll_case(client, "/api/cases/%d?after=%d" % (cid, after))
         agent = case.get("agent") if isinstance(case.get("agent"), dict) else {}
         for line in case.get("lines") or []:
             after = max(after, line.get("id") or 0)
+            said, quiet = False, 0
             say(json.dumps({"line": line}) + "\n" if as_json else _line_text(line, cid))
         for p in agent.get("prompts") or []:
             if p.get("id") not in printed:
                 printed.add(p.get("id"))
+                said, quiet = False, 0
                 if p.get("cut"):    # a poll with `after` carries a cut copy; the whole is fetched where it is read
                     whole = _poll_case(client, "/api/cases/%d" % cid).get("agent")
                     p = next((w for w in (whole or {}).get("prompts") or [] if w.get("id") == p.get("id")), p)
@@ -1363,8 +1366,14 @@ def _follow(client, cid, after, wait, as_json, asked):
             running = None    # nothing runs: the next tool is named again
         elif (tool.get("id") or tool.get("text")) != running:    # the call's id; `started` is no key: it moves
             running = tool.get("id") or tool.get("text")    # while the tool runs. A long command is not a silent wait
+            said, quiet = False, 0
             first = (str(tool.get("text") or "").splitlines() or [""])[0]
             say(json.dumps({"running": first}) + "\n" if as_json else term.safe("running: %s" % first) + "\n")
+        working = agent.get("working")    # the server's words for a turn that shows nothing: said once per silence
+        quiet += 1
+        if isinstance(working, str) and working and not said and quiet > ASK_QUIET_POLLS:
+            said = True
+            say(json.dumps({"working": working}) + "\n" if as_json else term.safe(working) + "\n")
         active = agent.get("state") in ASK_ACTIVE
         if not wait or (ended and not active):
             break
@@ -1620,7 +1629,7 @@ def _list_prompts(client, as_json):
         agent = status.get("agent") if isinstance(status.get("agent"), dict) else {}
         say(json.dumps(agent.get("prompts") or []) + "\n")
         return 0
-    lines = [line for p in term._open_prompts(status) for line in term.prompt_block(p)]
+    lines = [line for p in term._open_prompts(status) for line in term.prompt_block(p, named=True)]
     say("".join(line + "\n" for line in lines) or "no prompt is waiting\n")
     return 0
 

@@ -1,5 +1,5 @@
 """A stand-in for `claude -p --input-format stream-json --output-format stream-json`, speaking the protocol as
-probed on 2.1.318 (spikes 3b and 3c). Written by hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
+probed on 2.1.318. Written by hk_testlib.make_fake_claude; stdlib only, run with `python3 -I`.
 
 `--dir` holds script.json (runs[n] is the n-th spawn's list of steps), sessions.json and claude.log. A spawn that
 fails at startup (bad flags, an unknown or used session) still takes its number: give it `[]`. A reader thread sorts
@@ -33,7 +33,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
          "kill_self", "ignore_term", "wait_file", "wait_eof")
-# Words as seen in the spikes.
+# Words as the real CLI printed them.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
        "proceed.")
@@ -116,7 +116,7 @@ class Fake:
         self.exit(1)
 
     def exit_on_eof(self):
-        """Stdin ended and nothing is left to do. The real exit code follows the last result (spike 3c)."""
+        """Stdin ended and nothing is left to do. The real exit code follows the last result."""
         time.sleep(EOF_EXIT_S)
         self.exit(1 if self.last_error else 0)    # background tasks die with the process
 
@@ -180,7 +180,7 @@ class Fake:
                      mode=self.mode)
 
     def check_startup(self):
-        """The refusals the real CLI makes before it reads a message (messages from 2.1.318, spike 3c)."""
+        """The refusals the real CLI makes before it reads a message (messages from 2.1.318)."""
         argv = self.argv
         printing = "-p" in argv or "--print" in argv
         input_format, output_format = flag(argv, "--input-format"), flag(argv, "--output-format")
@@ -350,7 +350,7 @@ class Fake:
         self.assistant({"type": "thinking", "thinking": "", "signature": "c2ln"})
 
     def result(self, subtype, text="", is_error=None, denials=None, terminal="completed", stop="end_turn"):
-        """Success has `result`. Every other subtype has `errors` and no `result` (as seen, spike 3c)."""
+        """Success has `result`. Every other subtype has `errors` and no `result` (as seen)."""
         is_error = subtype != "success" if is_error is None else is_error
         self.last_error = is_error
         words = {"result": text} if subtype == "success" else {"errors": [text or DIAGNOSTIC]}

@@ -117,8 +117,9 @@ a subfolder by its path. `tool_files` drops `tool.toml`, so it is not used here.
 approved tool's digest, who approved it, when, its case and its proposal.
 
 **The tamper check.** At each load and before each run (`Engine._verify_agent_tool`, first in `_run`) an agent tool is
-hashed against its row. No row, a different digest, a folder that is gone or one that can't be read makes it a broken
-tool, "changed since you approved it", which the housekeepd card shows through `broken_tools`. It isn't scheduled and
+hashed against its row. A different digest, a folder that is gone or one that can't be read makes it a broken tool,
+"changed since you approved it", and a folder with no row at all one that was "never approved"; the housekeepd card
+shows either through `broken_tools`. It isn't scheduled and
 `hk run` is refused. A broken tool keeps its findings, as any broken tool does. Only the folder matching its row again
 brings it back, at the next load.
 
@@ -152,9 +153,10 @@ folder first on its path.
 **The review** is `CaseBook.detail`'s `proposal` (a poll leaves it out), read from the frozen copy each time: plain
 words at the top, the facts from the parsed tool (`facts`, and `facts_words`, the same as sentences, built once for the
 page and `hk`, with `warn` on what acts on the hosts: `changes = false` is the tool's own word and nothing checks it,
-so the sentence is `Says it only reads; housekeepd can't check that`, and a tool that is scheduled gets `Runs by
-itself every <every> as <user> on <hosts>` and one on triage's belt `On triage's belt`, since each runs with no tap
-once approved; `hosts` follows `run_on = "local"`, and `any` says so), every file (with its `lines`, which the
+so the sentence is `Says it only reads; housekeepd can't check that`, followed by `Claude can run it with no tap
+through `hk read``, which any strict turn can; a tool that is scheduled gets `Runs by itself every <every> as <user> on
+<hosts>`, and one on triage's belt `On triage's belt: the triage model can run it with no tap`, since each runs with no
+tap once approved; an unscheduled one says `Has no schedule`; `hosts` follows `run_on = "local"`, and `any` says so), every file (with its `lines`, which the
 fold's summary shows, so padding is seen before it is opened), the diff against the frozen copy of the last approved
 proposal (never the installed folder, so a hand edit can't hide in it), for a swap the diff against the replaced
 tool's overlaid files, and what follows. A file that changed with no hunk (an added empty file, a dropped final
@@ -163,7 +165,13 @@ taken off first (three lines of context stay), so one changed line in a long fil
 lines still differ the file is not diffed (difflib is quadratic): its line says so and `undiffed` lists it, so `hk
 case <case>` prints it whole; a swap's files too large to diff against the replaced tool are listed too. A swap of a
 tool that is already off (not by this tool's own swap) says that removing the new tool turns it on all the same, and
-one of `housekeepd` says that broken and tampered tools then stop raising findings. `hk case <case>` prints it.
+one of `housekeepd` says that broken and tampered tools then stop raising findings. What else a swap sets off is named
+by `_follows`, from what already happens: findings are kept per tool, so the new tool's are new (a fix tool has none:
+its card buttons disappear instead); a tool with stored items takes a fresh baseline, and whatever the new tool sees on
+its first run, new or not, goes into it; each open security finding of the old tool is named by its text, its case
+staying open under Needs you; a tool on triage's belt leaves it, and the new one joins only with a card and
+`changes = false`; a safe-list entry for the old tool's card pauses at the swap, and one that names it as its fix hits
+"can't run", which pushes and pauses. `hk case <case>` prints it.
 
 **Approve** holds the engine lock throughout. The state must be `open` (410 otherwise) and the frozen digest must
 match (409). A temp folder `.new-<name>` under `paths.agent_tools` is copied and chmodded and its digest checked
@@ -197,16 +205,21 @@ nobody approved (a crash, a hand) is removed too. With no row and no such folder
 agent one; the folder stays, and `make install` leaves the row alone. `Engine._apply_tool_states()` sets each `Tool.off`
 from the rows at every load, to `replaced by Y` or the why. A tool that's off isn't scheduled, has no card, isn't on
 triage's belt or among its fixes, and `broken_tools` skips it; a run that ends after it went off opens nothing;
-`_close_departed` closes its findings silently, before the rule that lets a broken tool keep them. Nothing got better,
-so their cases close as "its tool is off: <why>" (an undecided auto-fix case too, never "the problem cleared"), and an
-open security item is new again when the tool comes back (its `seen` mark goes). The close is marked on the finding's
+`_close_departed` closes its findings silently, before the rule that lets a broken tool keep them. A tool that was
+removed (`hk tool rm`) is marked as off with the reason `removed`: it cured nothing either. Nothing got better, so their
+cases close as "its tool is off: <why>" (an undecided auto-fix case too, never "the problem cleared"), except a security
+case: nobody has reviewed it, so it stays open under Needs you with a line saying so (one not pushed yet pushes now,
+saying its tool went off), and a tap ends it: Dismiss, or Expected while its item is known. An open security item is new
+again when the tool comes back (its `seen` mark goes), and its finding then joins that case again with no second push. The close is marked on the finding's
 row (`closed_off`, holding the reason), and everything reads that mark, not whether the tool is off now: the digest
 leaves such a finding out of "Cleared" however the tool has changed since, and an auto-fix running or being checked
 for one ends "unchecked" instead of worked (it counts as having run, for "at most once a day"). A card's fix button for
 an off tool is dropped from the findings, the cases and the safe list's alert (`Engine._actions`), so it can't shadow
 the model's fix; a run's own output still draws it, and a tap there gets `/api/run`'s 409 with the reason. `run_now`
 raises `ToolOff`, a `LookupError` that `/api/run` answers with 409, so a tapped fix fails with those words; a
-safe-list entry naming it hits "can't run", which pushes and pauses. `hk tool disable <name> [reason...]` turns it off
+safe-list entry naming it as its fix hits "can't run", which pushes and pauses. A swap (not a plain off) also pauses the
+entries of the tool's card, with "the card <name> is off: replaced by <new>": the new tool's findings are its own, so the
+rule would otherwise sit active and dead. Undoing the swap turns the card back on; the entries stay paused until resumed. `hk tool disable <name> [reason...]` turns it off
 (`off` too, any case; `hk` takes the verb and the name in either order, an agent's rules want the verb first), and so
 does `POST /api/tools/<name>/disable` (the name is in the path). One reason is kept: disabling it again with new words
 replaces the reason (the date stays), with none changes nothing, and a replacement takes over. `enable` or `on`
@@ -400,6 +413,9 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
   crossing `result`, which the CLI starts on at once. When the background list empties after a `result`, the grace starts
   again, and the task's own turn cancels it. Otherwise the state is `closing` and stdin closes, after a last flush.
+  A CLI that is still there `STOP_TERM_S` (10 s) after that gets SIGTERM, and `STOP_KILL_S` (5 s) later SIGKILL (a hook
+  or a plugin's server can hold it); a line says so. That is no Stop: the good result stands, and held words start
+  `--resume` at the exit. A turn that crosses the close starts the wait again at its own `result`.
 - *After the exit*, in order: a session the CLI can't find starts a new one, unless the process was stopped (the phrase
   counts only on a `--resume` before any init, where nothing but the CLI can have written it), carrying every word that
   process was given and anything held; then held words and undelivered lines start `--resume`, typed mode if any were
@@ -724,13 +740,17 @@ free text. The client's own name, a key in the config's `[tokens]`, is trusted, 
 whole one from the detail, and a `<pre>` set as text holds `raw` (the command, or a non-Bash tool's whole input), never
 cut, with the server's `mark` when it holds escapes and `differs`' mark; `description` goes under it, labelled as
 Claude's. Needs you draws the status's copy, which has no `raw`: what it shows is what runs only when it is neither
-`cut` nor `differs`, so only then is there an Allow, and a cut or differing prompt, a question and a plan are a link to the case, and so is every other row (Open the case). Its
+`cut` nor `differs`, so only then is there an Allow, and a cut or differing prompt, a question and a plan are a link to the case, and so is every other row (Open the case). There each row
+leads with the case's host and title (`title`, the server's), so the reader knows which conversation Allow is for, and a
+waiting case with prompts has no case row of its own beside them. Its
 rows are kept by prompt id, so a reason being typed survives the poll, and one just answered stays for one more poll to
 say what became of it. A prompt that is new, or has moved (the one above it went and it slid up under the thumb that
 answered it), takes no tap for 600 ms, on both pages: a double tap can't answer the next prompt unread. The answer is
 `POST /api/prompts/<id>` with `allow` a JSON bool and `message` when a reason was typed; a 410 says `already answered` and
 redraws. A question sends `answers` of `{question: label | [labels] | {"text": text}}`, one per question: a typed text and
-a chosen option are exclusive. A plan is text-only markdown. Deny is on a question too, so one can be declined.
+a chosen option are exclusive. A plan is text-only markdown, and a fenced block in it (or in Claude's words) wraps like a command, so no line's tail is
+off the screen above Allow. Deny is on a question too, so one can be declined; the box over it then says "if you don't
+answer".
 
 **The review on the page.** `reviewEls` draws a `tool` case's `proposal` above the rest: `words`, `notes`, `undiffed`,
 `facts_words` (amber where `warn`), `follows`, the diffs (added and removed lines coloured, on every wrapped row; a
@@ -766,7 +786,9 @@ Otherwise a reply box from the start (typed words may say what to do, and start 
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
-`foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`. A case
+`foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`; with
+neither, a turn that is running with no prompt waiting shows `agent.working` (`Claude is working…`), so a silent stretch
+is more than a Stop button. A case
 with no `no_verdict` from the server draws no "No verdict yet", and `claude_label` is the only source of `for Claude
 Code` and `Claude looked`.
 
@@ -813,11 +835,13 @@ Claude writes can pass for a prompt. The poll ends when `agent.state` is none of
 for 60 s, since a restart carries the turn on. With `--case N` and no words nothing is posted: it prints the case from its
 start, which is how a prompt `hk status` cut is read whole. A prompt the poll brings cut is printed from one fetch of the
 case without `after`, once per prompt id. While a command runs, one `running: <tool line>` line names it (`agent.live`,
-already redacted), once per run. `--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`,
-`{"done"}`.
+already redacted), once per run. A turn that has shown nothing for 3 polls (`ASK_QUIET_POLLS`: Claude is thinking, before its first
+text and between events) gets one `Claude is working…` line (`agent.working`, the server's words, said once per silence).
+`--json` is one object per line: `{"case"}`, `{"line"}`, `{"prompt"}`, `{"running"}`, `{"working"}`, `{"done"}`.
 
-`term.prompt_block` draws one prompt (`_head` puts them under the verdict); `say` and `limit_text` are the server's
-words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
+`term.prompt_block` draws one prompt (`_head` puts them under the verdict; there, and in `hk prompts`, an indented line
+names its case, `named`, and a case with a prompt is not listed again below); `say`, `title` and `limit_text` are the
+server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
 prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
 ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`
 differs from the raw command (`differs`: the redactor changed it, so `hk` may show `true [redacted]` where Allow would run

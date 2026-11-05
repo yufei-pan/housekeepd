@@ -191,8 +191,9 @@ function renderSummary(s, now) {
   $("tools-off").hidden = !s.tools_off_line;
   const seen = new Set();
   const caseSeen = new Set();
+  const asking = new Set(prompts.map((p) => p.case));    // its prompt row names the case and links to it: one row, not two
   syncChildren($("need"), [...promptRows(prompts), ...findingEls(withWhy(need), now, seen),
-    ...own.map((c) => cachedCase("need", c, now, caseSeen))]);
+    ...own.filter((c) => !asking.has(c.id)).map((c) => cachedCase("need", c, now, caseSeen))]);
   syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
   const shown = new Set([...findings.map((f) => f.case), ...own.map((c) => c.id)]);
@@ -1040,7 +1041,9 @@ function runAge(started, now) {
 // from the server; both are shown as Claude's words, never as the page's own.
 function liveEl(agent, now) {
   const live = agent.live;
-  if (!live) return null;
+  if (!live) {    // a turn with nothing to show yet: the server says so in its own words, so a silence isn't only a Stop button
+    return agent.working ? el("div", { class: "live" }, el("p", { class: "running working" }, String(agent.working))) : null;
+  }
   const box = el("div", { class: "live" });
   if (live.text) {
     const words = el("div", { class: "md tl-claude" });
@@ -1058,7 +1061,7 @@ function liveEl(agent, now) {
 // Replaces the live region, only when what it says changed. `lost`: why the last poll got no answer.
 function drawLive(view, agent, now, lost = "") {
   view.agent = agent;
-  const sig = JSON.stringify([agent && agent.live, lost]);
+  const sig = JSON.stringify([agent && agent.live, agent && agent.working, lost]);
   if (sig === view.liveSig) return;
   view.liveSig = sig;
   const box = liveEl(agent, now);
@@ -1151,7 +1154,12 @@ const INERT_MS = 600;
 function promptEl(p, where) {
   const onCase = where === "case";
   const toCase = !onCase && (p.kind !== "tool" || p.cut || p.differs);
-  const box = el("div", { class: "prompt" }, el("p", { class: "prompt-say" }, String(p.say ?? "")));
+  const box = el("div", { class: "prompt" });
+  if (!onCase) {    // a half-awake reader needs to know which conversation this is about before they tap
+    box.append(el("p", { class: "prompt-title" }, p.host ? el("span", { class: "fhost" }, p.host) : null,
+      el("a", { href: `#case/${p.case}`, class: "caselink" }, p.title || `case ${p.case}`)));
+  }
+  box.append(el("p", { class: "prompt-say" }, String(p.say ?? "")));
   if (p.subagent) box.append(el("p", { class: "prompt-sub dim" }, `subagent ${p.subagent}`));
   if (p.kind === "plan") {
     if (onCase) {
@@ -1238,8 +1246,10 @@ function promptEl(p, where) {
     sendTap.addEventListener("click", form.submit);
     parts.append(...form.els, el("div", { class: "actions" }, sendTap));
   }
-  const reason = el("input", { type: "text", class: "prompt-reason", placeholder: "Reason, if you deny (optional)",
-    "aria-label": "Reason, if you deny (optional)", autocomplete: "off" });
+  const asks = p.kind === "question";    // its button says "Don't answer": so does the box over it
+  const ifNot = asks ? "if you don't answer" : "if you deny";
+  const reason = el("input", { type: "text", class: "prompt-reason", placeholder: `Reason, ${ifNot} (optional)`,
+    "aria-label": `Reason, ${ifNot} (optional)`, autocomplete: "off" });
   const deny = () => {
     const message = reason.value.trim();
     answer({ allow: false, ...(message ? { message } : {}) }, "Denied.");

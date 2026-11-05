@@ -1042,7 +1042,7 @@ def test_show_lists_and_shows_one_and_never_taps(srv, book):
         assert code == 2 and "Usage: hk show" in err, argv
     assert book.case(cid)["closed"] is None and not [ln for ln in book.lines(cid) if ln["kind"] == "closed"]
     code, _, err = run_hk(["show", "abc"], srv)
-    assert code == 2 and "a case id is a number" in err
+    assert code == 2 and "a case id is a number" in err and "Usage: hk show" in err and "hk case " not in err
     code, out, _ = run_hk(["show", "-h"], srv)
     assert code == 0 and out.startswith("Usage: hk show")
 
@@ -1809,6 +1809,33 @@ def test_a_cut_prompt_is_fetched_whole_once_before_it_is_printed(no_sleep, capsy
     assert out.count("prompt 7:") == 1 and "ls -l /srv/data" in out and "cut" not in out
     assert client.paths == ["/api/cases/3?after=0", "/api/cases/3", "/api/cases/3?after=0", "/api/cases/3?after=0",
                             "/api/cases/3?after=0"]
+
+
+def quiet_poll(state="running"):
+    answer = poll(state)
+    answer["agent"]["working"] = "Claude is working\u2026"
+    return answer
+
+
+def test_a_silent_turn_says_it_is_working_once_per_silence(no_sleep, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "ASK_QUIET_POLLS", 2)
+    client = ScriptedClient(quiet_poll(), quiet_poll(), quiet_poll(), quiet_poll(), poll("running", lines=[4]),
+                            quiet_poll(), quiet_poll(), quiet_poll(), poll("idle", "ok"), poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0
+    assert capsys.readouterr().out == "Claude is working\u2026\nagent: line 4\nClaude is working\u2026\n"
+
+
+def test_a_turn_that_shows_something_soon_is_not_called_working(no_sleep, capsys):
+    client = ScriptedClient(quiet_poll(), quiet_poll(), poll("running", lines=[2]), quiet_poll(), poll("idle", "ok"),
+                            poll("idle", "ok"))
+    assert cli._follow(client, 3, 0, True, False, True) == 0    # under ASK_QUIET_POLLS silent polls each time
+    assert capsys.readouterr().out == "agent: line 2\n"
+
+
+def test_the_working_line_has_a_json_form(no_sleep, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "ASK_QUIET_POLLS", 0)
+    cli._follow(ScriptedClient(quiet_poll(), poll("idle", "ok"), poll("idle", "ok")), 3, 0, True, True, True)
+    assert json.loads(capsys.readouterr().out.splitlines()[0]) == {"working": "Claude is working\u2026"}
 
 
 def test_a_tool_that_starts_running_is_named_once(no_sleep, capsys):
