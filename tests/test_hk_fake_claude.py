@@ -564,6 +564,18 @@ def test_a_tool_and_a_process_can_wait_for_a_file_instead_of_a_timer(tmp_path, s
     assert proc.finish() == 0
 
 
+def test_a_step_can_wait_for_stdins_end_instead_of_a_timer(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[DONE, {"wait_eof": True}, {"text": "after the end"}]])
+    proc = start(fake)
+    proc.say("x")
+    proc.next("result")
+    wait_until(lambda: proc.p.poll() is None)
+    assert not proc.of("assistant")[1:]    # stdin is open: the step holds
+    proc.close()
+    proc.next("assistant")
+    assert proc.finish() == 0
+
+
 def test_write_then_close_still_processes_the_message(tmp_path, start):
     fake = make_fake_claude(tmp_path, [[{"result": "success", "text": "one"}, {"wait_user": True},
                                         {"result": "success", "text": "two"}]])

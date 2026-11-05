@@ -32,7 +32,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
-         "kill_self", "ignore_term", "wait_file")
+         "kill_self", "ignore_term", "wait_file", "wait_eof")
 # Words as seen in the spikes.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
@@ -600,6 +600,11 @@ class Fake:
         end = time.monotonic() + 60
         while not os.path.exists(step["wait_file"]) and time.monotonic() < end:
             time.sleep(0.01)
+
+    def do_wait_eof(self, step):
+        """Waits (60 s at most) until stdin has ended: what follows happens with the input closed, with no timer."""
+        with self.cond:
+            self.cond.wait_for(lambda: self.eof, 60)
 
     def do_exit(self, step):
         self.exit(step["exit"])

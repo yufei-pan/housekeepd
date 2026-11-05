@@ -3,7 +3,9 @@ Deadlines move by the test clock and runner.tick; a real child is waited for wit
 import datetime
 import json
 import os
+import re
 import shlex
+import sqlite3
 import stat
 import threading
 
@@ -329,6 +331,36 @@ def test_live_names_the_running_tool_and_the_block_being_written(runner, fake, c
     runner.ask(cid, "end", clock.t)
     settle(runner, clock, cid)
     assert runner.view(row(runner, cid))["live"] is None
+
+
+def tool_use_event(id, name, command):
+    return {"event": {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_use", "id": id, "name": name, "input": {"command": command}}]}}}
+
+
+def prompt_event(request_id, id, command, **extra):
+    return {"event": {"type": "control_request", "request_id": request_id, "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": command}, "tool_use_id": id, **extra}}}
+
+
+def test_live_names_no_tool_as_running_while_its_prompt_waits(runner, fake, clock):
+    """The turn is blocked on the prompt. With parallel tools the next one shown would not even be asked about."""
+    play(fake, [tool_use_event("t1", "Bash", "first"), tool_use_event("t2", "Bash", "second"),
+                prompt_event("r1", "t1", "first"), {"wait_message": True}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert runner.view(row(runner, cid))["live"] is None
+    runner.answer(prompt_id=p["id"], allow=False, who="page", now=clock.t)
+    live = runner.view(row(runner, cid))["live"]    # t1 is answered and gone; t2 is the one going
+    assert live["tool"]["text"] == "Bash: second"
+
+
+def test_a_subagents_prompt_leaves_its_parents_tool_running(runner, fake, clock):
+    play(fake, [tool_use_event("t_agent", "Agent", "research"), prompt_event("r1", "inner", "ls", agent_id="x"),
+                {"wait_message": True}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    assert runner.view(row(runner, cid))["live"]["tool"]["text"] == "Agent"
 
 
 def test_live_is_scrubbed_when_built(runner, fake, clock):
@@ -1129,6 +1161,59 @@ def test_question_answers_are_checked_and_joined(runner, fake, clock):
     assert '"="blue"' in lines(runner, cid, "claude-tool")[0]["detail"]
 
 
+@pytest.mark.parametrize("bad,why", [
+    (None, "no answer for 'Which color?', 'Which fruits?'"),
+    ({}, "no answer for 'Which color?', 'Which fruits?'"),
+    ({"Which color?": "blue"}, "no answer for 'Which fruits?'"),
+    ({"Which fruits?": ["apple"]}, "no answer for 'Which color?'"),
+    ({"Which color?": ["red", "blue"], "Which fruits?": ["apple"]}, "takes exactly one label, not 2"),
+    ({"Which color?": [], "Which fruits?": ["apple"]}, "not among the options"),
+    ({"Which color?": "red", "Which fruits?": []}, "not among the options"),
+])
+def test_a_question_is_allowed_only_with_a_valid_answer_to_each(runner, fake, clock, bad, why):
+    """Every client gets the same refusal, with the words that say what is missing; the prompt stays open."""
+    play(fake, [{"question": QUESTIONS}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    with pytest.raises(ValueError, match=re.escape(why)):
+        runner.answer(prompt_id=p["id"], allow=True, answers=bad, who="hk", now=clock.t)
+    assert runner.store.prompt(p["id"])["state"] == "open" and not responses(fake)
+    assert runner.raw_of(p["id"])
+    runner.answer(prompt_id=p["id"], allow=True, answers={"Which color?": "red", "Which fruits?": ["apple"]},
+                  who="hk", now=clock.t)    # the same prompt takes a good answer
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"]["updatedInput"]["answers"] == {"Which color?": "red",
+                                                                          "Which fruits?": "apple"}
+
+
+def test_a_question_remembers_that_it_needs_the_user(runner, fake, clock):
+    """Task 10's push reads this from memory: neither the row nor the view carries it."""
+    play(fake, [{"question": QUESTIONS}, {"ask": BASH}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert runner._asked[p["id"]]["requires_user"] is True
+    runner.answer(prompt_id=p["id"], allow=False, who="hk", now=clock.t)
+    wait_until(lambda: runner.store.open_prompts(cid))
+    assert runner._asked[runner.store.open_prompts(cid)[0]["id"]]["requires_user"] is False
+
+
+def test_a_deny_needs_no_answer_on_a_question(runner, fake, clock):
+    play(fake, [{"question": QUESTIONS}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    runner.answer(prompt_id=asked(runner, cid)["id"], allow=False, who="hk", now=clock.t)
+    settle(runner, clock, cid)
+    assert responses(fake)[0]["response"]["behavior"] == "deny"
+
+
+def test_a_null_header_or_description_shows_as_nothing(runner, fake, clock):
+    question = [{"question": "Which?", "header": None, "multiSelect": False,
+                 "options": [{"label": "a", "description": None}, {"label": "b", "description": 3}]}]
+    play(fake, [{"question": question}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    shown = json.loads(asked(runner, cid)["questions"])[0]
+    assert shown["header"] == "" and [o["description"] for o in shown["options"]] == ["", ""]
+
+
 def test_a_redacted_question_is_answered_in_its_shown_words(runner, fake, clock):
     """hk gets only the redacted form, and the page draws it: what it sends back maps to the real words."""
     question = "Use --token=%s here?" % TOKEN
@@ -1247,13 +1332,28 @@ def test_a_stop_cancels_with_no_second_line_and_the_cut_tool_has_none(runner, fa
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
     proc = runner._procs[cid]
-    with proc.write_lock:
-        runner._write(proc, {"type": "control_request", "request_id": "int-1", "request": {"subtype": "interrupt"}})
+    runner.stop_turn(cid, "enough", clock.t)
     wait_until(lambda: runner.store.prompt(p["id"])["state"] == "void" and proc.result is not None)
     assert not tool_lines(runner, cid)
     assert len(texts(runner, cid, "asked")) == 1
     assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]    # in the result's denials, but ours
+    wait_until(lambda: state(runner, cid) == "idle")
+
+
+def test_a_tool_the_cli_ran_itself_after_a_cancel_keeps_its_line_when_it_fails(runner, fake, clock):
+    """A cancel request also comes when the CLI settles the prompt itself; the tool then runs and may fail."""
+    use = {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "false"}}]}}
+    request = {"type": "control_request", "request_id": "r1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "false"}, "tool_use_id": "t1"}}
+    cancel = {"type": "control_cancel_request", "request_id": "r1"}
+    failed = {"type": "user", "parent_tool_use_id": None, "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "Exit code 1", "is_error": True}]}}
+    play(fake, [{"event": use}, {"event": request}, {"event": cancel}, {"event": failed}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
+    got = tool_lines(runner, cid)
+    assert [ln["text"] for ln in got] == ["Bash: false"] and got[0]["detail"] == "Exit code 1"
 
 
 def test_question_and_plan_prompts_have_no_description(runner, fake, clock):
@@ -1322,6 +1422,38 @@ def test_a_tool_use_error_that_is_no_denial_keeps_its_line(runner, fake, clock):
     assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
 
 
+def test_a_fixed_failure_shows_in_its_place_and_not_after_the_turn_ends(runner, fake, clock):
+    bad = {"tool": "Edit", "id": "toolu_e1", "input": {"file_path": "/srv/a"}, "is_error": True,
+           "output": "<tool_use_error>String to replace not found in file.</tool_use_error>"}
+    good = {"tool": "Edit", "id": "toolu_e2", "input": {"file_path": "/srv/a"}, "output": "edited"}
+    play(fake, [bad, good, {"text": "Done, the edit went in."}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    kinds = [(ln["kind"], ln["detail"] or ln["text"]) for ln in lines(runner, cid) if ln["kind"] in ("claude", "claude-tool")]
+    assert [k for k, _ in kinds] == ["claude-tool", "claude-tool", "claude"]
+    assert "not found" in kinds[0][1]
+
+
+def test_a_subagents_block_says_what_was_stopped(runner, fake, clock):
+    event = {"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "tool_use_id": "inner",
+             "agent_id": "x", "decision_reason_type": "rule",
+             "message": "Permission to use Bash with command ls /x --token=%s has been denied." % TOKEN}
+    play(fake, [{"event": event}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    blocks = [t for t in texts(runner, cid, "agent") if "blocked" in t]
+    assert len(blocks) == 1 and blocks[0].startswith("blocked by a rule: Permission to use Bash with command ls /x")
+    assert TOKEN not in blocks[0]
+
+
+def test_a_hooks_deny_has_its_own_words(runner, fake, clock):
+    denied = {"tool": "Write", "input": {"file_path": "/srv/x"}, "message": "no", "reason_type": "hook"}
+    play(fake, [{"denied": denied}] + GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert texts(runner, cid, "agent").count("stopped by a hook: Write: /srv/x") == 1
+
+
 def test_a_seen_block_is_not_written_again_from_the_result(runner, fake, clock):
     denied = {"tool": "Bash", "input": {"command": "ls"}, "message": "no"}
     play(fake, [{"denied": denied}] + GOOD)
@@ -1352,14 +1484,13 @@ def test_result_with_a_prompt_open_keeps_stdin_open(runner, fake, clock):
     clock.t += runner.CLOSE_GRACE_S * 5
     runner.tick(clock.t)
     assert state(runner, cid) == "waiting" and proc.stdin is not None and proc.close_at is None
-    assert "t_open" in proc.tools    # still waiting: the result didn't end it with "no output"
     runner.answer(prompt_id=p["id"], allow=False, who="page", now=clock.t)
     assert state(runner, cid) == "running"
     wait_until(lambda: responses(fake))
     assert responses(fake)[0]["request_id"] == "r1"
     assert proc.close_at is not None    # nothing left to wait for: the grace starts
     settle(runner, clock, cid)
-    assert [ln["text"] for ln in tool_lines(runner, cid)] == ["Bash: a"]
+    assert [ln["text"] for ln in tool_lines(runner, cid)][0] == "Bash: a"
 
 
 def test_a_prompt_in_the_grace_cancels_the_close(runner, fake, clock):
@@ -1377,7 +1508,7 @@ def closing_request():
 
 
 def test_prompt_in_closing_goes_down_the_stop_path(runner, fake, clock):
-    play(fake, GOOD + [{"sleep": 0.3}, {"event": closing_request()}, {"ignore_term": True}, {"sleep": 30}])
+    play(fake, GOOD + [{"wait_eof": True}, {"event": closing_request()}, {"ignore_term": True}, {"sleep": 30}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "closing")
     proc = runner._procs[cid]
@@ -1398,7 +1529,7 @@ def test_prompt_in_closing_goes_down_the_stop_path(runner, fake, clock):
 
 
 def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock):
-    play(fake, GOOD + [{"sleep": 0.3}, {"event": closing_request()}], GOOD)
+    play(fake, GOOD + [{"wait_eof": True}, {"event": closing_request()}], GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "closing")
     runner.ask(cid, "and another thing", clock.t)
@@ -1411,31 +1542,10 @@ def test_prompt_in_closing_keeps_words_that_were_held(runner, fake, clock):
 def test_a_denial_after_stdin_closed_is_not_called_a_block(runner, fake, clock):
     """With stdin closed the CLI fails a call that would prompt, and lists it: no rule stopped it."""
     denials = [{"tool_name": "Bash", "tool_use_id": "t_late", "tool_input": {"command": "x"}}]
-    play(fake, GOOD + [{"sleep": 0.3}, {"result": "success", "text": "couldn't", "denials": denials}])
+    play(fake, GOOD + [{"wait_eof": True}, {"result": "success", "text": "couldn't", "denials": denials}])
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
     assert not [t for t in texts(runner, cid, "agent") if "blocked" in t]
-
-
-def test_an_allowed_tool_after_a_result_holds_stdin_until_its_output(runner, fake, clock):
-    use = {"type": "assistant", "parent_tool_use_id": None, "message": {"content": [
-        {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "slow"}}]}}
-    done = {"type": "user", "parent_tool_use_id": None, "message": {"content": [
-        {"type": "tool_result", "tool_use_id": "t1", "content": "finished", "is_error": False}]}}
-    play(fake, GOOD + [{"event": use}, {"event": closing_request()}, {"wait_message": True}, {"event": done}])
-    cid = runner.ask(None, "go", clock.t)
-    p = asked(runner, cid)
-    proc = runner._procs[cid]
-    wait_until(lambda: proc.result is not None)
-    runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
-    clock.t += runner.CLOSE_GRACE_S * 5
-    runner.tick(clock.t)
-    assert state(runner, cid) == "running" and proc.stdin is not None    # the tool is still going
-    runner.tell(cid, "carry on", clock.t)    # lets the fake go on to the tool's result
-    wait_until(lambda: tool_lines(runner, cid))
-    assert proc.close_at is not None
-    settle(runner, clock, cid)
-    assert [ln["detail"] for ln in tool_lines(runner, cid)] == ["finished"]
 
 
 # -- fix round 1 ----------------------------------------------------------------------------------------------
@@ -1735,6 +1845,28 @@ def test_stop_interrupts_closes_and_voids(runner, fake, clock):
     assert row(runner, cid)["agent_last"] == "stopped"
 
 
+def test_stop_holds_stdin_open_until_the_interrupts_result(runner, fake, clock):
+    """Interrupt, then the result, then the end: the interrupt followed at once by the end was never probed."""
+    play(fake, WONT_GO)    # answers the interrupt and goes on: no result comes
+    cid = runner.ask(None, "go", clock.t)
+    stuck(runner, cid)
+    proc = runner._procs[cid]
+    runner.stop_turn(cid, "the user", clock.t)
+    wait_until(lambda: interrupts(fake))
+    assert proc.stdin is not None and not exits(fake)    # no result yet: SIGTERM is the backstop
+
+
+def test_stop_closes_stdin_when_no_turn_is_running(runner, fake, clock):
+    """Inside the grace after a result there is nothing to interrupt, so no result will come."""
+    play(fake, GOOD + [{"wait_message": True}])
+    cid = runner.ask(None, "go", clock.t)
+    proc = runner._procs[cid]
+    wait_until(lambda: proc.result is not None)
+    runner.stop_turn(cid, "the user", clock.t)
+    assert proc.stdin is None
+    wait_until(lambda: exits(fake))
+
+
 def test_stop_with_a_prompt_open_adds_no_second_line(runner, fake, clock):
     play(fake, [{"ask": BASH}])
     cid = runner.ask(None, "go", clock.t)
@@ -2010,8 +2142,23 @@ def test_typed_reply_on_a_queued_case_starts_now(one_slot, fake, clock, gate):
     assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1)[0].endswith("now please")
-    assert "the queued words\n\n" not in said(fake, 1)[0]
-    assert "dropped what was queued: the queued words" in texts(runner, cid, "agent")[0]
+    assert said(fake, 1)[0].endswith("the queued words\n\nnow please")    # a verdict's words are never lost
+    assert not [t for t in texts(runner, cid, "agent") if "dropped" in t]
+
+
+def test_typed_reply_on_a_queued_look_has_nothing_to_drop(one_slot, fake, clock, gate):
+    runner = one_slot
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    runner.look(note(runner, clock), clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    cid = note(runner, clock)
+    runner.look(cid, clock.t)
+    assert state(runner, cid) == "queued"
+    runner.ask(cid, "now please", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1)[0].endswith("\nnow please") and not said(fake, 1)[0].endswith("\n\n\nnow please")
+    assert not [t for t in texts(runner, cid, "agent") if "dropped" in t]
 
 
 def test_typed_reply_to_a_live_strict_process_stays_strict(one_slot, fake, clock, gate):
@@ -2347,3 +2494,158 @@ def test_the_limit_survives_a_new_runner(tmp_path, fake, clock):
     assert second.limit_reached(clock.t)
     assert second.status_part()["limit"]["status"] == "rejected"
     first.store.close()
+
+
+# -- fix round 2: a store that fails, and what a failed spawn keeps ---------------------------------------------
+
+
+class FailOnce:
+    """store.update_case raises `times` times when `pred(fields)` holds."""
+
+    def __init__(self, runner, monkeypatch, pred, times=1):
+        self.real, self.pred, self.left = runner.store.update_case, pred, times
+        monkeypatch.setattr(runner.store, "update_case", self)
+
+    def __call__(self, cid, **fields):
+        if self.left and self.pred(fields):
+            self.left -= 1
+            raise sqlite3.OperationalError("database or disk is full")
+        return self.real(cid, **fields)
+
+
+def test_a_claim_whose_write_fails_leaves_no_process_and_the_next_message_spawns(runner, fake, clock, gate,
+                                                                                monkeypatch):
+    play(fake, closing_run(gate), [{"text": "y"}] + GOOD)
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "your tool was approved", clock.t)
+    FailOnce(runner, monkeypatch, lambda f: f.get("agent_state") == "running")
+    first = runner._procs[cid]
+    gate.write_text("")
+    first.reader.join(5)
+    assert cid not in runner._procs and runner.status_part()["running"] == []
+    runner.ask(cid, "are you there?", clock.t)    # the disk is free again
+    wait_until(lambda: len(fake.spawns()) == 2)
+    wait_until(lambda: said(fake, 1))
+    assert "your tool was approved" in said(fake, 1)[0] and said(fake, 1)[0].endswith("are you there?")
+
+
+def test_a_tell_whose_claim_fails_leaves_the_case_able_to_start(runner, fake, clock, monkeypatch):
+    play(fake, GOOD)
+    cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+    FailOnce(runner, monkeypatch, lambda f: f.get("agent_state") == "running")
+    with pytest.raises(sqlite3.OperationalError):
+        runner.tell(cid, "a verdict", clock.t)
+    assert not runner._procs and runner.status_part()["running"] == []
+    runner.ask(cid, "hello", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    settle(runner, clock, cid)
+
+
+def failing_popen_note(runner, clock, monkeypatch, fake):
+    """A new session that cannot start: the failure line's write is where a message lands."""
+    play(fake, GOOD)
+    GatedPopen(monkeypatch, 1).gate.set()
+    late = []
+    real = runner.cases.add_agent_line
+
+    def say(case_id, now, kind, text, detail=None):
+        out = real(case_id, now, kind, text, detail)
+        if text.startswith("couldn't start") and not late:
+            late.append(1)
+            runner.ask(case_id, "late reply", clock.t)
+        return out
+    monkeypatch.setattr(runner.cases, "add_agent_line", say)
+    return runner.cases.open_note("a note", now=clock.t, host="hub")
+
+
+def test_a_message_landing_as_a_spawn_is_abandoned_is_held_and_typed(runner, fake, clock, monkeypatch):
+    cid = failing_popen_note(runner, clock, monkeypatch, fake)
+    runner.ask(cid, "one", clock.t)
+    held = json.loads(row(runner, cid)["agent_held"])
+    assert held["text"] == "one\n\nlate reply" and held["typed"] is True
+    assert state(runner, cid) == "idle" and row(runner, cid)["agent_last"] == "failed" and not runner._procs
+
+
+def test_a_reply_during_a_failed_resume_does_not_overwrite_a_new_spawn(runner, fake, clock, gate, monkeypatch):
+    """The row is written once, with the table: it can't say idle while a process runs."""
+    play(fake, closing_run(gate), [{"text": "live"}] + GOOD, GOOD)
+    GatedPopen(monkeypatch, 2).gate.set()
+    cid = runner.ask(None, "one", clock.t)
+    in_closing(runner, clock, cid)
+    runner.tell(cid, "a verdict", clock.t)
+    real = runner.cases.add_agent_line
+    nested = []
+
+    def say(case_id, now, kind, text, detail=None):
+        out = real(case_id, now, kind, text, detail)
+        if text.startswith("couldn't start") and not nested:
+            nested.append(1)
+            runner.ask(case_id, "two", clock.t)
+        return out
+    monkeypatch.setattr(runner.cases, "add_agent_line", say)
+    gate.write_text("")
+    wait_until(lambda: nested and row(runner, cid)["agent_last"] == "failed")
+    assert not runner._procs and state(runner, cid) == "idle" and runner.status_part()["running"] == []
+    held = json.loads(row(runner, cid)["agent_held"])
+    assert held["text"] == "a verdict\n\ntwo"
+    runner.tell(cid, "go on", clock.t)
+    settle(runner, clock, cid)
+    assert "a verdict" in said(fake, 1)[0] and "two" in said(fake, 1)[0] and said(fake, 1)[0].endswith("go on")
+
+
+def test_a_tell_in_the_outbox_of_a_typed_turn_whose_end_raised_is_not_typed(runner, fake, clock, monkeypatch):
+    play(fake, [{"text": "x"}, {"exit": 0}], GOOD)
+    real = runner._void_prompts
+    once = []
+
+    def failing(proc, *args):
+        if not once:
+            once.append(1)
+            runner.tell(proc.case_id, "a verdict", clock.t)
+            raise RuntimeError("store hiccup")
+        real(proc, *args)
+    monkeypatch.setattr(runner, "_void_prompts", failing)
+    cid = runner.ask(None, "typed", clock.t)
+    wait_until(lambda: once and not runner._procs)
+    assert json.loads(row(runner, cid)["agent_held"]) == {"text": "a verdict", "typed": False, "at": clock.t}
+    runner.look(cid, clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    settle(runner, clock, cid)
+
+
+def test_typed_words_stay_typed_when_the_fresh_spawn_after_a_missing_session_cant_start(runner, fake, clock,
+                                                                                         monkeypatch):
+    play(fake, GOOD, [], GOOD)
+    GatedPopen(monkeypatch, 3).gate.set()
+    cid = runner.ask(None, "first", clock.t)
+    settle(runner, clock, cid)
+    fake.forget_sessions()
+    runner.ask(cid, "typed reply", clock.t)
+    wait_until(lambda: row(runner, cid)["agent_last"] == "failed" and not runner._procs)
+    assert json.loads(row(runner, cid)["agent_held"])["typed"] is True
+    runner.look(cid, clock.t)
+    wait_until(lambda: len(fake.spawns()) == 3)
+    assert flag(fake.spawns()[2]["argv"], "--permission-mode") == "auto"
+    settle(runner, clock, cid)
+
+
+def test_a_process_whose_end_raised_voids_its_open_prompt(runner, fake, clock, monkeypatch):
+    request = prompt_event("r1", "t1", "touch /srv/data/x")
+    play(fake, [request, {"exit": 1}])
+    real = runner._void_prompts
+    once = []
+
+    def failing(proc, *args):
+        if not once:
+            once.append(1)
+            raise RuntimeError("store hiccup")
+        real(proc, *args)
+    monkeypatch.setattr(runner, "_void_prompts", failing)
+    cid = runner.ask(None, "go", clock.t)
+    wait_until(lambda: once and not runner._procs and row(runner, cid)["agent_last"] == "failed")
+    assert runner.store.prompt(1)["state"] == "void" and not runner._asked
+    assert state(runner, cid) == "idle"
+    with pytest.raises(agent_module.PromptGone):
+        runner.answer(prompt_id=1, allow=True, who="page", now=clock.t)

@@ -53,9 +53,11 @@ PROMPT_GONE = "this prompt was already answered or is no longer waiting"
 NOBODY = "nobody answered in 4 hours"
 DENIED = "The user denied this."
 PROMPT_KINDS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}    # any other tool is kind `tool`
-# How a tool_result starts when the CLI refused the call itself. A Read a deny rule stopped is one, and only the
-# result's permission_denials says which: this keeps its line back until then, and decides nothing.
+# How a tool_result reads when the CLI refused the call itself for a deny rule. A Read a rule stopped is one, and only
+# the result's permission_denials says which: such a line is kept back until then, and these words decide nothing
+# else. Any other failure shows at once, so it can't appear after what followed it.
 TOOL_ERROR = "<tool_use_error>"
+DENIED_WORDS = ("denied by your permission settings", "covered by a Read deny rule")
 # What a failed --resume prints (stderr, and a result's errors). It counts only before any init of a --resume, where
 # nothing but the CLI itself can have written it.
 NO_SESSION = "No conversation found with session ID"
@@ -163,7 +165,7 @@ class _Process:
 
     def __init__(self, case_id, session, mode, resumed, words, typed):
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
-        self.typed = typed    # someone typed any of its words
+        self.typed = typed    # someone typed any of the words in `sent`
         self.no_words = not typed    # what started it, which never changes: a slot is taken for its whole life
         self.started = None    # when it was claimed, for PROCESS_MAX_S: set by `_claim`
         self.sent = [words]
@@ -180,7 +182,6 @@ class _Process:
         self.live_text = ""
         self.subagents = {}    # task id -> its description
         self.prompted = set()    # tool_use ids that had a prompt: a denial of one is ours, not a block
-        self.withdrawn = set()    # tool_use ids whose prompt the CLI cancelled
         self.blocked = set()    # tool_use ids with a block's line
         self.stop_at = None    # when this process began to be stopped
         self.termed = False
@@ -362,29 +363,23 @@ class AgentRunner:
 
     def _deliver(self, case_id, text, typed, now):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
-        wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case takes the place
-        of what was queued. The test is the process, not the row: a row can outlive its process."""
-        send = spawn = dropped = None
+        wait there); otherwise a spawn, through the slots unless typed. A typed reply on a queued case starts now and
+        takes what was queued along: a look holds no words, and a verdict's are never lost. The test is the process,
+        not the row: a row can outlive its process."""
+        send = spawn = None
         with self._lock:
             case = self._case(case_id)
             proc = self._procs.get(case_id)
             if proc is not None and case["agent_state"] != "closing":
                 proc.close_at = None
                 proc.outbox.append((text, typed))
-                proc.typed = proc.typed or typed
                 send = proc
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
                 held = _with_held(_held_of(case), text, typed, now)
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
-                if typed and case["agent_state"] == "queued":
-                    dropped = (_held_of(case) or {}).get("text")
-                    case = {**case, "agent_held": None}
                 words, typed = _words_for(case, text, typed)    # what a failed spawn left waiting goes along
                 spawn = self._admit(case, words, typed, now)
-        if dropped:
-            self.cases.add_agent_line(case_id, now, "agent", "your reply went first; dropped what was queued: %s"
-                                      % dropped)
         if send is not None:
             self._flush(send)
         if spawn is not None:
@@ -451,8 +446,9 @@ class AgentRunner:
 
     def _stop_process(self, proc, now, outcome, *, drop_words=False):
         """`stop_at` first: the interrupt's own error result is no failure. The state is `closing`, so a message from
-        here on is held for a `--resume` at exit. An interrupt, then stdin's end: a prompt open at stdin's end alone
-        would be denied and the model would go on. `tick` escalates from `stop_at`."""
+        here on is held for a `--resume` at exit. An interrupt, and stdin's end once the interrupt's `result` comes
+        (`_on_result`), or at once when no turn is running: a prompt open at stdin's end alone would be denied and
+        the model would go on. `tick` escalates from `stop_at`."""
         with self._lock:
             if proc.stop_at is None:
                 proc.stop_at = now
@@ -466,7 +462,8 @@ class AgentRunner:
             if proc.stdin is not None:
                 self._write(proc, {"type": "control_request", "request_id": "int-%d" % next(self._interrupts),
                                    "request": {"subtype": "interrupt"}})
-            self._close_stdin(proc)
+            if proc.result is not None or proc.stdin is None:    # no turn to interrupt, so no result will come
+                self._close_stdin(proc)
 
     def _process_too_old(self, proc, now):
         """Words waiting for it survive this: unlike a user's Stop, nobody asked for them to go."""
@@ -572,7 +569,7 @@ class AgentRunner:
 
     def answer(self, *, prompt_id=None, code=None, allow, message=None, answers=None, who, now):
         """Answers an open prompt, by id or by code; returns its row. LookupError for no such prompt, PromptGone when it
-        isn't waiting, ValueError for an answer that isn't among the options, the prompt staying open. Only
+        isn't waiting, ValueError for an Allow on a question without a valid answer to each one (the prompt staying open). Only
         `updatedInput` comes from the raw input, and `message` goes through as typed."""
         row = self.store.prompt(prompt_id) if prompt_id is not None else self.store.prompt_by_code(code)
         if row is None:
@@ -587,7 +584,7 @@ class AgentRunner:
             return self._settle(row["id"], asked, "denied", {"behavior": "deny", "message": typed or DENIED},
                                 self._seen(typed), who, now, outcome)
         updated, picked = asked["input"], {}
-        if row["kind"] == "question" and answers:
+        if row["kind"] == "question":
             chosen = self._chosen(updated, answers)
             updated = {**updated, "answers": chosen}
             picked = {self._seen(q): self._seen(a) for q, a in chosen.items()}
@@ -605,13 +602,20 @@ class AgentRunner:
         """Outside text in the form a column, a line or `hk` may hold."""
         return scrub.redact(clean_text(text), self.config.secrets())
 
+    def _text(self, value):
+        """A text field of the input in its shown form; whatever else it holds (null, a number) shows as nothing."""
+        return self._seen(value) if isinstance(value, str) else ""
+
     def _chosen(self, tool_input, answers):
-        """{question: "label, label"} in the raw words. Clients read the redacted form, so that is accepted
-        as well as the raw one. ValueError for a question or a label that wasn't offered."""
+        """{question: "label, label"} in the raw words, for an Allow on a question. Clients read the redacted form, so
+        that is accepted as well as the raw one. ValueError, saying what is wrong, unless every question has an answer
+        from its options: exactly one label for a single choice, at least one for a multiple one."""
+        answers = {} if answers is None else answers
         if not isinstance(answers, dict):
             raise ValueError("answers are {question: label or [labels]}")
+        questions = _questions_of(tool_input)
         offered = {}
-        for question in _questions_of(tool_input):
+        for question in questions:
             offered.setdefault(self._seen(question["question"]), question)
             offered[question["question"]] = question
         chosen = {}
@@ -624,9 +628,14 @@ class AgentRunner:
                 labels.setdefault(self._seen(label), label)
                 labels[label] = label
             picks = picks if isinstance(picks, list) else [picks]
-            if not all(isinstance(pick, str) and pick in labels for pick in picks):
+            if not picks or not all(isinstance(pick, str) and pick in labels for pick in picks):
                 raise ValueError("not among the options of %r: %r" % (words, picks))
+            if not question.get("multiSelect") and len(picks) != 1:
+                raise ValueError("%r takes exactly one label, not %d" % (words, len(picks)))
             chosen[question["question"]] = ", ".join(labels[pick] for pick in picks)
+        left = [self._seen(q["question"]) for q in questions if q["question"] not in chosen]
+        if left:
+            raise ValueError("no answer for %s" % ", ".join(repr(q) for q in left))
         return chosen
 
     def _settle(self, id, asked, state, response, answer, who, now, outcome):
@@ -688,7 +697,8 @@ class AgentRunner:
                     questions=json.dumps(questions) if questions is not None else None,
                     code=secrets.token_urlsafe(16), opened=self.clock())
                 self._asked[id] = {"proc": proc, "request_id": request_id, "tool_use_id": tool_use_id,
-                                   "input": tool_input, "raw": raw, "subject": subject, "opened": self.clock()}
+                                   "input": tool_input, "raw": raw, "subject": subject, "opened": self.clock(),
+                                   "requires_user": request.get("requires_user_interaction") is True}
                 proc.prompted.add(tool_use_id)
                 proc.close_at = None
                 self.store.update_case(proc.case_id, agent_state="waiting")
@@ -704,9 +714,9 @@ class AgentRunner:
         for question in _questions_of(tool_input):
             options = question.get("options") if isinstance(question.get("options"), list) else []
             shown.append({"question": self._seen(question["question"]),
-                          "header": self._seen(question.get("header", "")),
+                          "header": self._text(question.get("header")),
                           "options": [{"label": self._seen(o["label"]),
-                                       "description": self._seen(o.get("description", ""))}
+                                       "description": self._text(o.get("description"))}
                                       for o in options if isinstance(o, dict) and isinstance(o.get("label"), str)],
                           "multiSelect": bool(question.get("multiSelect"))})
         return shown
@@ -720,8 +730,6 @@ class AgentRunner:
                      if asked["proc"] is proc and asked["request_id"] == request_id]
         for id, asked in found:
             if self.store.answer_prompt(id=id, state="void", answer="", who="", now=self.clock()) is not None:
-                with self._lock:
-                    proc.withdrawn.add(asked["tool_use_id"])
                 self._prompt_over(id, asked, "void, Claude Code withdrew it")
             with self._lock:
                 self._asked.pop(id, None)
@@ -740,14 +748,14 @@ class AgentRunner:
             if asked is not None:
                 self._prompt_over(id, asked, outcome)
 
-    def _blocked(self, proc, id, tool, by="a rule"):
-        """One `agent` line per tool_use id for what a rule or the classifier stopped; no claude-tool line."""
+    def _blocked(self, proc, id, tool, by="blocked by a rule"):
+        """One `agent` line per tool_use id for what a rule, the classifier or a hook stopped; no claude-tool line."""
         with self._lock:
             if id in proc.blocked:
                 return
             proc.blocked.add(id)
             running = proc.tools.pop(id, None)
-        self._say(proc, "agent", "blocked by %s: %s" % (by, running["text"] if running else tool))
+        self._say(proc, "agent", "%s: %s" % (by, running["text"] if running else tool))
 
     def _denials(self, proc, event):
         """A result's permission_denials: a Read a rule stopped shows only here. What a prompt led to isn't a block;
@@ -766,9 +774,9 @@ class AgentRunner:
         session = "" if fresh else case["agent_session"]
         proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words, typed)
         proc.started = self.clock()
-        self._procs[case["id"]] = proc
         self.store.update_case(case["id"], agent_state="running", agent_session=proc.session, agent_held=None,
                                agent_last="", agent_resume_at=None)
+        self._procs[case["id"]] = proc    # after the write: one that fails leaves no process behind to wedge the case
         return proc
 
     def _first_text(self, proc, now):
@@ -806,7 +814,7 @@ class AgentRunner:
             popen = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      bufsize=0, cwd=cwd, env=self._env(proc), start_new_session=True)
         except Exception as e:
-            self._abandon(proc, "couldn't start Claude Code: %s" % e, [*proc.sent, *(t for t, _ in proc.outbox)])
+            self._abandon(proc, "couldn't start Claude Code: %s" % e)
             return
         name = "hk-agent-%d" % proc.case_id
         proc.reader = threading.Thread(target=self._read, args=(proc,), name=name, daemon=True)
@@ -830,8 +838,7 @@ class AgentRunner:
                     self._drop_stdin(proc)
         if failure is not None:
             self._discard(proc, popen)
-            self._abandon(proc, "couldn't start Claude Code: %s" % failure,
-                          [*proc.sent, *(t for t, _ in proc.outbox)])
+            self._abandon(proc, "couldn't start Claude Code: %s" % failure)
 
     def _discard(self, proc, popen):
         """A process nobody will read: ended, reaped, its pipes closed (a started stderr reader closes its own)."""
@@ -845,27 +852,38 @@ class AgentRunner:
         if proc.stderr_reader.ident is None:
             popen.stderr.close()
 
-    def _abandon(self, proc, line, words, *, ran=False):
+    def _abandon(self, proc, line, *, ran=False):
         """The process never ran (`ran` False: a new session never began, so it isn't kept), or its end couldn't be
-        handled: the case goes `idle` and `failed`, and `words` (what Claude was given and never answered) wait in
-        `agent_held` for the next message. Nothing retries. The process leaves the table first, so a store that fails
-        here still can't wedge the case."""
+        handled (`ran`): the case goes `idle` and `failed`, its prompts are void, and the words Claude was given and
+        never answered (`ran` False: all of them; else only what is in the outbox) wait in `agent_held` for the next
+        message. Nothing retries. The line and the prompts come first, while the process is still in the table, so a
+        message meanwhile lands in its outbox; then one lock block takes the process out, reads the words and writes
+        the row, so none can be lost or overwrite a new spawn. A store that fails still can't wedge the case: the
+        process leaves the table before anything is written."""
         with self._lock:
             if self._procs.get(proc.case_id) is not proc:    # the end got further than this
                 return
-            del self._procs[proc.case_id]
-        if line:
-            try:
+        try:
+            if line:
                 self._say(proc, "agent", line)
-            except Exception as e:
-                self._log("saying case %d's failure" % proc.case_id, e)
-        text = "\n\n".join(w for w in words if w)
+            self._void_prompts(proc)
+        except Exception as e:
+            self._log("closing case %d's process" % proc.case_id, e)
         with self._lock:
+            if self._procs.get(proc.case_id) is not proc:
+                return
+            del self._procs[proc.case_id]
+            for id in [id for id, asked in self._asked.items() if asked["proc"] is proc]:
+                del self._asked[id]    # even when the store couldn't void the row: nothing can answer for it now
+            given = [] if ran else proc.sent
+            words = [*given, *(t for t, _ in proc.outbox)]
+            typed = (not ran and proc.typed) or any(typed for _, typed in proc.outbox)
+            text = "\n\n".join(w for w in words if w)
             fields = {"agent_state": "idle", "agent_last": "failed"}
             if not (ran or proc.resumed):
                 fields["agent_session"] = ""
             if text:
-                fields["agent_held"] = json.dumps(_with_held(_held_of(self._case(proc.case_id)), text, proc.typed,
+                fields["agent_held"] = json.dumps(_with_held(_held_of(self._case(proc.case_id)), text, typed,
                                                              self.clock()))
             self.store.update_case(proc.case_id, **fields)
 
@@ -886,11 +904,12 @@ class AgentRunner:
         through. Nothing is written before the process exists: `_launch` flushes then."""
         with proc.write_lock:
             while proc.stdin is not None and proc.outbox:
-                text, _ = proc.outbox[0]
+                text, typed = proc.outbox[0]
                 if not self._write(proc, _user_line(text, proc.session)):
                     return
                 proc.outbox.popleft()
                 proc.sent.append(text)
+                proc.typed = proc.typed or typed
 
     def _close_stdin(self, proc):
         """Write and then close loses nothing: the CLI still takes what was queued."""
@@ -925,7 +944,7 @@ class AgentRunner:
         except Exception as e:
             self._log("ending case %d's process" % proc.case_id, e)
             try:
-                self._abandon(proc, None, [t for t, _ in proc.outbox], ran=True)    # the table must not keep it
+                self._abandon(proc, None, ran=True)    # the table must not keep it
             except Exception as e:
                 self._log("freeing case %d" % proc.case_id, e)
 
@@ -969,8 +988,15 @@ class AgentRunner:
         subtype = event.get("subtype")
         if subtype == "permission_denied":
             id = event.get("tool_use_id")
-            by = "the classifier" if event.get("decision_reason_type") == "classifier" else "a rule"
-            self._blocked(proc, id if isinstance(id, str) else None, event.get("tool_name"), by)
+            by = {"classifier": "blocked by the classifier", "hook": "stopped by a hook"}.get(
+                event.get("decision_reason_type"), "blocked by a rule")
+            name = event.get("tool_name")
+            message = event.get("message")
+            with self._lock:
+                known = id in proc.tools
+            if not known and isinstance(message, str):    # a subagent's call: its own words say what it was
+                name = self._seen(one_line(message))[:LABEL_MAX]
+            self._blocked(proc, id if isinstance(id, str) else None, name if isinstance(name, str) else "tool", by)
             return
         failed = None
         with self._lock:
@@ -1048,21 +1074,18 @@ class AgentRunner:
                 tool = proc.tools.get(id) if isinstance(id, str) else None
                 if tool is None:
                     continue
-                if failed and output.startswith(TOOL_ERROR):
+                if failed and output.startswith(TOOL_ERROR) and any(w in output for w in DENIED_WORDS):
                     tool["output"] = output
                     continue
                 del proc.tools[id]
                 self._arm_close(proc)
-            if not (failed and id in proc.withdrawn):    # an interrupt cut it before it ran
-                self._say(proc, "claude-tool", tool["text"], output)
+            self._say(proc, "claude-tool", tool["text"], output)
 
     def _tools_end(self, proc):
-        """A tool with no result by the turn's end still gets its line, unless a prompt still waits for it. So does one
-        whose line was kept back."""
+        """A tool with no result by the turn's end still gets its line. So does one whose line was kept back."""
         with self._lock:
-            waiting = {asked["tool_use_id"] for asked in self._asked.values() if asked["proc"] is proc}
-            tools = [tool for id, tool in proc.tools.items() if id not in waiting]
-            proc.tools = {id: tool for id, tool in proc.tools.items() if id in waiting}
+            tools = list(proc.tools.values())
+            proc.tools = {}
         for tool in tools:
             self._say(proc, "claude-tool", tool["text"], tool.get("output", NO_OUTPUT))
 
@@ -1073,12 +1096,15 @@ class AgentRunner:
             proc.result = event
             proc.live_text = ""
             self._arm_close(proc)
+            stopping = proc.stop_at is not None
+        if stopping:    # the interrupt has been answered: nothing is left for stdin to carry but its end
+            self._close_stdin(proc)
 
     def _arm_close(self, proc):
-        """Under the lock: the grace starts when a turn has ended and nothing can still need stdin; a background task,
-        a tool still going or an open prompt keeps it open. A task's end usually starts a turn of its own, whose init
+        """Under the lock: the grace starts when a turn has ended and nothing can still need stdin; a background task
+        or an open prompt keeps it open. A task's end usually starts a turn of its own, whose init
         cancels this."""
-        if proc.tasks or proc.tools:
+        if proc.tasks:
             proc.close_at = None
         elif proc.result is not None and proc.stdin is not None and not self.store.open_prompts(proc.case_id):
             proc.close_at = self.clock() + self.CLOSE_GRACE_S
@@ -1152,9 +1178,10 @@ class AgentRunner:
             typed = bool(held and held["typed"])
             words = held["text"] if held else ""
             if missing:
-                spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed, fresh=True)
+                spawn = self._claim(case, words, self._mode(True) if typed else proc.mode, typed=typed or proc.typed,
+                                    fresh=True)
                 spawn.sent = [*proc.sent, words]
-                spawn.typed, spawn.no_words = typed or proc.typed, proc.no_words and not typed
+                spawn.no_words = proc.no_words and not typed
             elif held:
                 spawn = self._admit(case, words, typed, now)
             elif limited:
@@ -1191,8 +1218,10 @@ class AgentRunner:
             if proc is None:
                 return None
             text = proc.live_text
+            # a prompt waiting for one of its tools blocks the turn: nothing is running, whatever comes next
+            blocked = any(a["proc"] is proc and a["tool_use_id"] in proc.tools for a in self._asked.values())
             going = [t for t in proc.tools.values() if "output" not in t]
-            tool = dict(going[-1]) if going else None
+            tool = dict(going[-1]) if going and not blocked else None
         if not text and tool is None:
             return None
         known = self.config.secrets()

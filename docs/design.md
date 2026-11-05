@@ -181,8 +181,8 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
 - *Delivery* goes by whether a process exists, not by the row, which can outlive one: `running` or `waiting` goes to
   stdin; `closing` goes to `agent_held` in the store, and starts `--resume` at exit, so two processes never share a
   session. A `tell` on a `queued` or `limited` case is held too. A spawn that gets going takes what the case holds
-  along (`agent_held` plus the new words), with one exception: a typed reply on a `queued` case takes the place of what
-  was queued, with a line naming it. A case id may come as digit text: `ask`, `tell` and `look` all turn it into the
+  along (`agent_held` plus the new words): a typed reply on a `queued` case starts now, and a queued look has no words,
+  while a queued verdict's go with the reply. A case id may come as digit text: `ask`, `tell` and `look` all turn it into the
   row's id before anything looks at the process table.
 - *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed reply
   to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, so prompts waiting
@@ -193,7 +193,7 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   line names it. A live process: `stop_at` is set first, so the interrupt's error `result` is no failure, and the state
   goes `closing`; prompts are voided through the one path that also forgets their raw input and their tool, so a
   `control_cancel_request` and a cut `tool_result` add no line; held and unwritten words are dropped; `interrupt` goes
-  in, then stdin closes. `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop beats a
+  in, and stdin closes when the interrupt's `result` comes, or at once when no turn is running (SIGTERM is the backstop). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop beats a
   missing session and a limit. A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
   during the `Popen` sends no first message. A process past 6 hours takes the same path, with a line and a push, except
   that words held for it survive, since nobody asked for them to go.
@@ -207,15 +207,19 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
   the sentence for `view` and `status_part`: a limit whose time has passed shows as none, and a `limited` case always
   says so, whatever a later event said. The time is `HH:MM`, with the weekday from a day ahead.
 - *A spawn that can't start* (`Popen` fails, or no thread for the reader) is a failure line, `idle`/`failed`, and the
-  words it was given and never answered (its own, and what reached its outbox) wait in `agent_held` for the next
-  message; nothing retries. A new session that never began isn't kept. The process leaves the table before anything is
-  written, and the same happens to a process whose end raised, so a full store can't leave a case `running`.
+  words it was given and never answered (its own, and what reached its outbox, each with whether someone typed it) wait
+  in `agent_held` for the next message; nothing retries. A new session that never began isn't kept. The same ending
+  serves a process whose end raised, with its prompts voided. The line comes first, with the process still in the
+  table so a message meanwhile reaches its outbox; then one lock block takes the process out, reads the words and
+  writes the row. A store write is made before the process is registered. If the store fails, the table is still
+  freed, so the next message starts a process; the row may read `running` until then.
 - *The reader* reads bytes up to 8 MiB a line; a longer one is dropped to its newline with one `agent` line. A line that
   isn't JSON or isn't an object is skipped, and events are read by `.get`; an error in a handler, or in a store write
   for one line, is logged and the next line is read. `close()` also ends a process whose spawn was in flight, and its
   reader never starts. An event with `parent_tool_use_id` is a subagent's: not
   stored and not in `live`. `live` is the text block being written and the last tool with no result, begun at its
-  `tool_use` block (a short foreground command gets no `task_started`), scrubbed when `view` builds it. A tool with no
+  `tool_use` block (a short foreground command gets no `task_started`), scrubbed when `view` builds it. While a prompt
+  waits for one of the main turn's tools, no tool is shown as running: the turn is blocked on the answer. A tool with no
   result by the turn's end gets its line, with `(no output: the turn ended)`.
 - *A turn's end.* A `result` with no background task and no open prompt starts a 1 s grace, timed by the clock and acted
   on by `tick`. A `system/init`, an `assistant` event or a message written in it cancels the close; this covers a message
@@ -232,20 +236,23 @@ spawn. A new session's first line is `first_message`; a resume sends the words a
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
   in the runner's memory only: `raw_of`, the page's `raw`, and what an Allow sends back as `updatedInput`, whatever was
-  shown. Rule suggestions are ignored, so an Allow covers that one call. One `UPDATE … WHERE state='open'` decides who
+  shown. An Allow on a question needs a valid answer to each one (exactly one label for a single choice, at least one
+  for a multiple choice), or it is refused with the words that say what is missing and the prompt stays open. Rule suggestions are ignored, so an Allow covers that one call. One `UPDATE … WHERE state='open'` decides who
   answered; everyone after gets `PromptGone`. Questions are redacted one string at a time, and an answer is checked
   against the options in their raw or their shown words (clients have only those), and sent in the raw ones. `say`, the
   lead-in every client shows, is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
   which voids it; or 4 hours with no answer, which denies it. Each writes one `asked` line. A `result` while one is open
-  keeps stdin open, and the grace starts when it ends. Stdin closed, a prompt can't be answered: a line, and the process
+  keeps stdin open, and the grace starts when it ends (a subagent's prompt is the case: the main turn's tools are
+  never waiting across a `result`). Stdin closed, a prompt can't be answered: a line, and the process
   is stopped (SIGTERM after 10 s, SIGKILL 5 s later), `agent_last` `stopped`, unless words are held, which still start
   `--resume`: nobody asked for this stop, and only a user's Stop drops them. Another `control_request` subtype gets an error answer and an `agent` line, so the turn goes on.
 - *Blocks.* What a rule or the classifier stops never reaches the host as a prompt. A `system/permission_denied` writes
-  one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`), and the tool has no
-  `claude-tool` line. A Read a rule stops has no such event: at `result`, an entry of `permission_denials` that wasn't
-  seen and had no prompt gets the same line. Since that comes after its `tool_result`, a result starting
-  `<tool_use_error>` keeps its line back until then, and it is written at the turn's end if no denial names it.
+  one `agent` line per `tool_use_id` (`blocked by a rule: …`, `blocked by the classifier: …`, `stopped by a hook: …`), and the tool has no
+  `claude-tool` line. A subagent's call is named from the event's own message. A Read a rule stops has no such event: at `result`, an entry of `permission_denials` that wasn't
+  seen and had no prompt gets the same line. Since that comes after its `tool_result`, a result that starts
+  `<tool_use_error>` and says it was denied by a permission setting keeps its line back until then, and it is written
+  at the turn's end if no denial names it. Any other failure shows at once.
 - *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError`); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
