@@ -313,26 +313,27 @@ and reads `Claude looked` instead of `for Claude Code` once it has a session.
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh: `ask` from `hk`'s own
 command table, every word and synonym whose command isn't a read (a new verb asks without being listed), plus the
 `hk tool` verbs that take a tap, from `cli.TOOL_VERBS`, the one table `cmd_tool` dispatches from; two more asks, in every
-mode: a command that names a whole tree as an argument, since it walks everything under it (`/etc/housekeepd`, an
-`off_limits` entry) and no deny sees it. The trees are `/etc` and the parent folder of each host's `off_limits` entry
-(`/srv` for `/srv/pool*`, cut back to its leading folders with no wildcard, de-duplicated; an entry in the root adds
-none), each with or without its slash, last or followed by more words, and with a literal star after the slash (`\*`
-is a literal star in the rule syntax): `grep -r x /etc`, `ls -d /srv/`, `ls -l /etc/*`. The root has narrower rules,
-since a bare ` / ` is also division in `awk` and in a note's words: `/` or `/*` as the last word or followed by more,
-and `find`, `grep` and `rg` by name with a `/` after them. Not caught, and left to the approved limit on patterns:
-`/etc/foo`, quoted spellings, `//etc`, `/etc/.`, a command that reaches the tree from its working folder; and
-`hk settle "see /etc for it"` takes a tap, which is rare and shows the words. The other ask is any command that says
-`HK_CASE`, since the server takes the case from the client's environment and `HK_CASE=<another note> hk settle x` would
-close someone else's note. `allow` for the read verbs and
-`/var/log`, `/proc`, `/sys` and `/usr`, without `/etc` and the home folder: an `/etc` allow frees a glob spelling
-(`cat /etc/hou*/housekeepd.toml`) that the deny's text doesn't match, so in a strict turn `cat /etc/hostname` takes a
-tap, which is rare since those turns use `hk read`; `deny` for
+mode: a command that names a whole tree as an argument, since it walks everything under it and no deny sees it. The
+trees are the parent folder of each host's `off_limits` entry (`/srv` for `/srv/pool*`, cut back to its leading folders
+with no wildcard, de-duplicated; an entry in the root adds none), each with or without its slash, last or followed by
+more words, and with a literal star after the slash (`\*` is a literal star in the rule syntax): `ls -d /srv/`,
+`ls -l /srv/*`. They protect the disks behind an `off_limits` entry, which a walk wakes, not secrets. The root has
+narrower rules, since a bare ` / ` is also division in `awk` and in a note's words: `/` or `/*` as the last word or
+followed by more, and `find`, `grep` and `rg` by name with a `/` after them. Not caught, and left to the approved limit
+on patterns: `/srv/foo`, quoted spellings, `//srv`, `/srv/.`, a command that reaches the tree from its working
+folder; and `hk settle "see /srv for it"` takes a tap, which is rare and shows the words. The other ask is any command
+that says `HK_CASE`, since the server takes the case from the client's environment and
+`HK_CASE=<another note> hk settle x` would close someone else's note. `allow` for the read verbs and `Read` of
+`/var/log`, `/etc`, `/proc`, `/sys` and `/usr` (not the home folder); `deny` for
 housekeepd's config and token (the folders they default to, and the files too when the config moves them, the config
 file itself included) and each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`; a folder has no
 slash after it, so `ls /etc/housekeepd` matches) and the Read form (an `off_limits` entry as the path and as
 everything under it); an `off_limits` entry with nothing but slashes and stars makes no rule, since it would deny
-every command. The generic secret paths (`/etc/shadow*`, SSH host keys,
-`/etc/ssl/private`, `/proc/*/environ` and `mem`; the last two live under an allowed system path) get the Read form only: a Bash form is a deny with no tap, and
+every command. A deny only matches the spelling it names: with `/etc` readable, a glob such as `cat /etc/hou*/x`
+passes it. That is accepted, because what keeps a secret out of the model's view is the redaction of tool results
+(a hook in Claude Code's own settings), not these rules; the denies stop the plain spelling and the asks protect the
+disks. The generic secret paths (`/etc/shadow*`, SSH host keys,
+`/etc/ssl/private`, `/proc/*/environ` and `mem`; all under an allowed system path) get the Read form only: a Bash form is a deny with no tap, and
 would refuse harmless text such as `hk tell --security "/etc/shadow changed"`. The site's `settings`
 file is joined to these: its rule lists are added, and its other keys are kept. A settings file that can't be read,
 or whose shape could lose the core's rules, raises `RulesError` rather than running without them. The

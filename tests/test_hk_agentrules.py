@@ -86,11 +86,12 @@ def test_every_tool_verb_but_propose_has_an_ask_rule():
 
 def test_allow_is_the_specs_list():
     assert ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                     "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//var/log/**)", "Read(//proc/**)",
-                     "Read(//sys/**)", "Read(//usr/**)")
+                     "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//var/log/**)", "Read(//etc/**)",
+                     "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
     assert "Read(//root/**)" not in ALLOW
-    # /etc is not allowed: an allow frees a glob spelling (`cat /etc/hou*/x`) that no deny's text matches
-    assert not any("/etc" in rule for rule in ALLOW)
+    # /etc is read freely, so the deny on housekeepd's own folder only stops the plain spelling; the redaction of tool
+    # results is what keeps a secret out of the model's view
+    assert "Read(//etc/**)" in ALLOW
 
 
 def _hosts(*globs):
@@ -103,10 +104,7 @@ def _asked_with(command, *globs):
     return _asked(rules, command)
 
 
-@pytest.mark.parametrize("command", ["grep -r word /etc", "grep -rl x /etc/", "find /etc -maxdepth 0",
-                                     "grep -rl permissions /etc --include=agent-settings.json", "ls -d /etc",
-                                     "cd /etc && ls", "ls /etc/ -l", "ls -d /etc/*", "ls -l /etc/* x",
-                                     "grep -rl x /etc/* --include=y", "ls /", "echo x /", "ls -d /", "ls /*",
+@pytest.mark.parametrize("command", ["ls /", "echo x /", "ls -d /", "ls /*",
                                      "du -sh /* x", "find / -maxdepth 0", "find / -name x", "cd x && find / -type f",
                                      "grep -r x / --include=y", "grep --version x / y", "rg x / y", "timeout 5 rg -l x /",
                                      "ls -d /srv", "grep -r x /srv/", "ls -d /srv/*", "ls /srv/ -l"])
@@ -114,7 +112,7 @@ def test_a_command_naming_a_whole_tree_asks(command):
     assert _asked_with(command, "/srv/pool*", "/srv/parity"), command
 
 
-@pytest.mark.parametrize("command", ["cat /etc/hostname", "ls /etc/systemd", "ls /var/log", "cat /usr/share/x",
+@pytest.mark.parametrize("command", ["cat /etc/hostname", "ls /etc/systemd", "ls -d /etc", "grep -r x /etc/", "ls /var/log", "cat /usr/share/x",
                                      "grep -r y .", "cd x && grep -r y .", "ls /etcetera", "ls x/etc", "ls ./etc",
                                      'echo "/etc/shadow changed"', "hk status", "hk settle x", "ls /srv/other",
                                      "ls /srvx", "awk '{print $1 / 1024}' /dev/null", 'echo "a / b"',
@@ -137,11 +135,12 @@ def test_off_limits_parents(globs, parents):
     assert off_limits_parents(_hosts(*globs)) == parents
 
 
-def test_off_limits_parents_are_deduplicated_across_hosts_and_with_etc():
-    hosts = _hosts("/srv/a*") + _hosts("/srv/b*", "/etc/x*")
+def test_off_limits_parents_are_deduplicated_across_hosts():
+    hosts = _hosts("/srv/a*") + _hosts("/srv/b*", "/data/x*")
     rules = ask_rules(cli.COMMANDS, hosts)
     assert len(rules) == len(set(rules))
-    assert rules.count("Bash(* /srv)") == 1 and rules.count("Bash(* /etc)") == 1
+    assert rules.count("Bash(* /srv)") == 1 and rules.count("Bash(* /data)") == 1
+    assert "Bash(* /etc)" not in rules and "Bash(* /etc *)" not in ask_rules(cli.COMMANDS, [])
 
 
 def test_whole_tree_rules_ignore_a_trailing_slash():
