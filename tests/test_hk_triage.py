@@ -233,7 +233,8 @@ def test_a_fix_that_stops_the_host_is_dropped():
         note = drop({"tool": "unit-restart", "args": {"unit": unit}})
         assert note.startswith("fix dropped: unit-restart") and "stop or isolate hub" in note, unit
     for unit in ["smbd", "sshd.service", "reboot-guard.service", "rescue-helper"]:
-        v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}, RULE, TOOLS,
+        case = dict(RULE, title="hub: smbd sshd.service reboot-guard.service rescue-helper failed")
+        v, note = check_verdict({"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}, case, TOOLS,
                                 W_HOSTS, TODAY)
         assert v.fix is not None and note is None, unit
 
@@ -506,6 +507,28 @@ def test_every_triage_says_the_time_now_and_when_a_note_was_told(world):
     assert rule.startswith("Now: 2026-11-03 10:01 PST.\nCase: rule on host hub, opened 2026-11-03 10:00 PST.")
 
 
+def test_a_note_that_asks_for_what_the_tools_cannot_do_is_not_settled(world):
+    """A note is settled only when what it asks was answered or checked with the read-only tools: otherwise the
+    reply says settled false, the note stays open, and Claude Code picks it up."""
+    store, book, engine, llm, t, notifier = world
+    cid = book.open_note("count the files in /srv/none with a shell command and tell me how many", host="hub", now=NOW)
+    store.update_case(cid, triage="queued")
+    llm.replies = ['{"why": ["no shell tool is available to count them"], "settled": false}']
+    t.run_one(store.case(cid))
+    case = store.case(cid)
+    assert case["closed"] is None and case["needs_claude"] == 1
+    body = llm.bodies()[0]["messages"]
+    assert "answered or checked with the read-only tools" in body[0]["content"]
+    assert "cannot do with them" in body[0]["content"]
+    assert "settled only when what it asks has been answered or checked" in body[1]["content"]
+    assert "needs nothing more" not in body[0]["content"] + body[1]["content"]
+    other = book.open_note("check vps's prune", host="vps", now=NOW)
+    store.update_case(other, triage="queued")
+    llm.replies = ['{"why": ["pruned 1.1 d ago"], "settled": true}']
+    t.run_one(store.case(other))
+    assert store.case(other)["close_reason"].startswith("settled by")
+
+
 def test_the_look_is_read_only(world):
     store, book, engine, llm, t, notifier = world
     book.maybe_look(NOW)
@@ -523,6 +546,71 @@ def test_the_look_is_read_only(world):
 
 def host_obj(name, address, aliases=()):
     return Host(name=name, local=False, address=address, ssh_options=[], may_be_off=False, aliases=list(aliases))
+
+
+def _restart(unit):
+    return {"why": "x", "fix": {"tool": "unit-restart", "args": {"unit": unit}}}
+
+
+def test_a_fix_for_a_unit_only_the_captures_excerpt_names_keeps_its_button(world):
+    """The excerpt is on the case's opened line, not in its evidence, and the model is shown it."""
+    store, book, engine, llm, t, notifier = world
+    eid = store.add_event(NOW, "c", "firewatcher", "hub", "a service keeps dying", "see the excerpt", False, {})
+    cid = book.open_for_event(eid, "hub", "a service keeps dying", "see the excerpt",
+                              "Nov 05 03:00 hub systemd[1]: frps.service: Failed with result 'exit-code'.", False, NOW)
+    llm.replies = [_json.dumps({"why": ["it died, a restart should do"], "push": True,
+                               "fix": {"tool": "unit-restart", "args": {"unit": "frps.service"}}})]
+    t.run_one(book.next_triage())
+    assert _json.loads(store.case(cid)["verdict"])["fix"]["args"]["unit"] == "frps.service"
+    assert not [ln for ln in store.lines(cid) if ln["kind"] == "fix dropped"]
+
+
+def test_a_fix_for_a_unit_the_case_never_names_is_dropped():
+    """Live 2026-11-05: triage offered `Restart housekeepd.service` on a host that has no such unit."""
+    case = dict(RULE, title="hub: stray listener on port 47990", evidence="tcp 0.0.0.0:47990 python3 pid 4242")
+    v, note = check_verdict(_restart("housekeepd.service"), case, TOOLS, W_HOSTS, TODAY, "ps: python3 4242")
+    assert v.fix is None and note.startswith("fix dropped: unit-restart: unit housekeepd.service is not named")
+    v, note = check_verdict(_restart("housekeepd"), case, TOOLS, W_HOSTS, TODAY)
+    assert v.fix is None and "not named" in note
+    v, note = check_verdict(_restart("ssh"), dict(case, evidence="sshd listens on 22"), TOOLS, W_HOSTS, TODAY)
+    assert v.fix is None    # a name inside a longer one is not the unit
+
+
+def test_a_failed_unit_named_in_the_title_or_evidence_keeps_its_button():
+    for case in (dict(RULE, title="hub: hk-thing.service failed"),
+                 dict(RULE, title="hub: failed", evidence="FAILED units:\n  hk-thing.service  loaded failed"),
+                 dict(RULE, title="hub: failed", evidence="hk-thing exited 3")):
+        for unit in ("hk-thing", "hk-thing.service", "HK-Thing.service"):
+            v, note = check_verdict(_restart(unit), case, TOOLS, W_HOSTS, TODAY)
+            assert (v.fix["args"]["unit"], note) == (unit, None), (case, unit)
+    v, note = check_verdict(_restart("hk-thing.timer"), dict(RULE, title="hub: hk-thing.service failed"), TOOLS,
+                            W_HOSTS, TODAY)
+    assert v.fix is None    # another type of unit with the same base name is another unit
+
+
+def test_a_unit_found_only_in_a_tools_output_keeps_its_button():
+    case = dict(RULE, title="hub: slow", evidence="load 9")
+    v, note = check_verdict(_restart("frps.service"), case, TOOLS, W_HOSTS, TODAY)
+    assert v.fix is None
+    v, note = check_verdict(_restart("frps.service"), case, TOOLS, W_HOSTS, TODAY, "unit-status:\n frps.service - FRP")
+    assert (v.fix["args"]["unit"], note) == ("frps.service", None)
+
+
+def test_the_worker_hands_the_tools_output_to_the_unit_check(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book, text="hub: slow")    # the case never names the unit
+    store.update_case(cid, title="hub: slow", evidence="load 9")
+    fix = {"fix": {"tool": "unit-restart", "args": {"unit": "frps.service"}}}
+    engine.runs["journal"] = FakeRun(lines=["frps.service: lost its config\n"])
+    llm.replies = [run_req("journal"), _json.dumps(dict(fix, why="frps lost its config"))]
+    t.run_one(book.next_triage())
+    assert _json.loads(store.case(cid)["verdict"])["fix"]["args"]["unit"] == "frps.service"
+    cid2 = rule_case(store, book, ident="unit:other", text="hub: slow2")
+    store.update_case(cid2, title="hub: slow2", evidence="load 9")
+    llm.replies = [_json.dumps(dict(fix, why="made up"))]    # no tool run: the unit is named nowhere
+    t.run_one(book.next_triage())
+    assert _json.loads(store.case(cid2)["verdict"])["fix"] is None
+    assert [ln["text"] for ln in store.lines(cid2) if ln["text"].startswith("fix dropped: unit-restart: unit frps")]
 
 
 def test_a_host_naming_the_cases_own_host_is_tolerated():

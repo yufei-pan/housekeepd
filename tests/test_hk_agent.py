@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+from pathlib import Path
 import sqlite3
 import stat
 import threading
@@ -17,7 +18,7 @@ from hkcore.agent import AgentOff, AgentRunner, prompt_push
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import CaseBook, needs_you
 from hkcore.config import AgentConfig, Config, load_hosts
-from hkcore.notify import Notifier
+from hkcore.notify import Notifier, shown_body
 from hkcore.store import Store
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 
@@ -151,6 +152,8 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
                              "--include-partial-messages", "--permission-prompt-tool", "stdio", "--session-id", session,
                              "--permission-mode", "auto", "--settings", settings, "--append-system-prompt", prompt]
     assert spawn["cwd"] == str(tmp_path / "db" / "agent")
+    assert Path(spawn["cwd"]).is_dir() and not list(Path(spawn["cwd"]).iterdir())    # an empty folder: nothing to read free
+    assert "--add-dir" not in spawn["argv"]    # a typed turn reaches other paths by their full names; none is granted
     assert spawn["env"]["HK_AGENT"] == "1"
     assert spawn["env"]["HK_CASE"] == str(cid)
     assert spawn["env"]["HK_SOCKET"] == str(tmp_path / "web.sock")
@@ -972,6 +975,15 @@ def test_status_part_lists_running_cases(runner, fake, clock):
     runner.ask(two, "go", clock.t)
     settle(runner, clock, two)
     assert runner.status_part()["running"] == []
+
+
+def test_resume_cmd_names_the_default_empty_folder(runner, fake, clock, tmp_path):
+    play(fake, GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    session = row(runner, cid)["agent_session"]
+    assert runner.view(row(runner, cid))["resume_cmd"] == "cd %s && claude --resume %s" % (
+        shlex.quote(str(tmp_path / "db" / "agent")), session)
 
 
 def test_resume_cmd_is_built_once_with_its_folder(tmp_path, fake, clock):
@@ -1829,7 +1841,8 @@ def test_prompt_in_closing_goes_down_the_stop_path(runner, fake, clock):
     proc = runner._procs[cid]
     wait_until(lambda: proc.stop_at is not None)
     assert runner.store.prompt(1) is None
-    assert [t for t in texts(runner, cid, "agent") if "stopping" in t]
+    # `stop_at` is set under the lock and the line comes after it, from the reader thread: wait for the line itself
+    wait_until(lambda: [t for t in texts(runner, cid, "agent") if "stopping" in t])
     start = clock.t
     clock.t = start + runner.STOP_TERM_S - 1
     runner.tick(clock.t)
@@ -3830,7 +3843,40 @@ def test_question_plan_and_non_bash_are_links(runner, fake, clock):
         bodies.append(push["body"])
         runner.answer(prompt_id=prompt["id"], allow=False, who="hk", now=clock.t)
         settle(runner, clock, cid)
-    assert bodies == ["AskUserQuestion", "ExitPlanMode", "read x", "make it"]
+    assert bodies == ["Which color?", "The plan", "read x", "make it"]    # what is asked, not the tool's name
+
+
+def test_a_questions_and_a_plans_push_say_what_is_asked(runner, clock):
+    runner.config.page_url = PAGE
+    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": ""}
+    push = prompt_push(question, "raw json", False, {"questions": QUESTIONS}, runner.config)
+    assert (push["title"], push["body"], push["buttons"]) == ("hub: Claude is waiting", "Which color?", False)
+    long = "Should I restart the unit " + "now and then check it again " * 20 + "?"
+    body = prompt_push(question, "x", False, {"questions": [{"question": long}]}, runner.config)["body"]
+    assert len(body) <= 200 and body.endswith("\u2026") and not body.endswith(" \u2026") and "\n" not in body
+    assert body.startswith("Should I restart the unit now and then") and long.startswith(body[:-1])
+    two_lines = prompt_push(question, "x", False, {"questions": [{"question": "first\nsecond"}]}, runner.config)["body"]
+    assert two_lines == "first second"
+    plan = {"host": "hub", "kind": "plan", "tool": "ExitPlanMode", "description": ""}
+    text = "\n## Plan: restart the thing\n\n1. Do it.\n2. Check."
+    push = prompt_push(plan, text, False, {"plan": text}, runner.config)
+    assert (push["body"], push["buttons"]) == ("Plan: restart the thing", False)
+    # nothing to quote: the old body (the description, else the tool's name)
+    assert prompt_push(question, "x", False, {}, runner.config)["body"] == "AskUserQuestion"
+    assert prompt_push(plan, "", False, {"plan": ""}, runner.config)["body"] == "ExitPlanMode"
+    assert prompt_push(dict(plan, description="why"), "", False, {}, runner.config)["body"] == "why"
+
+
+def test_a_secret_across_the_cut_of_a_question_or_a_description_is_redacted_whole():
+    secret = "KNOWNSECRET" * 6
+    config = Config(page_url=PAGE, timezone="UTC", tokens={"vps": secret})
+    text = "x" * 150 + "/" + secret + " tail"
+    question = {"host": "hub", "kind": "question", "tool": "AskUserQuestion", "description": ""}
+    body = prompt_push(question, "raw", False, {"questions": [{"question": text}]}, config)["body"]
+    assert "KNOWN" not in shown_body(body, config.secrets())
+    said = dict(question, description=text)
+    body = prompt_push(said, "raw", False, {}, config)["body"]
+    assert "KNOWN" not in shown_body(body, config.secrets())
 
 
 def test_without_a_page_there_are_no_buttons_and_no_command(runner, fake, clock):
@@ -4171,14 +4217,19 @@ def test_a_typed_turn_a_restart_carries_on_still_pushes(tmp_path, fake, clock, d
 
 
 def unseen_init(monkeypatch):
-    """The CLI never gets to its `init`: as if the process were killed before it took what it was given."""
+    """The CLI never gets to its `init`: as if the process were killed before it took what it was given. Returns the
+    list of inits dropped so far: the reader thread drops one when it gets to it, so a test that undoes the patch
+    waits for its init to land in the list first, or a slow host delivers it after the undo and the words are taken."""
     real = AgentRunner._on_event
+    dropped = []
 
     def no_init(self, proc, event):
         if event.get("subtype") == "init":
+            dropped.append(event)
             return
         real(self, proc, event)
     monkeypatch.setattr(AgentRunner, "_on_event", no_init)
+    return dropped
 
 
 def test_typed_words_a_stop_kills_before_the_cli_took_them_are_sent_again_in_typed_mode(
@@ -4187,9 +4238,9 @@ def test_typed_words_a_stop_kills_before_the_cli_took_them_are_sent_again_in_typ
     runner = daemon.boot()
     cid = runner.ask(None, "first", clock.t)
     settle(runner, clock, cid)
-    unseen_init(monkeypatch)
+    dropped = unseen_init(monkeypatch)
     runner.ask(cid, "do X please", clock.t)
-    wait_until(lambda: len(fake.spawns()) == 2)
+    wait_until(lambda: len(fake.spawns()) == 2 and dropped)
     monkeypatch.undo()
     runner = daemon.boot()    # the stop lands before the second process took the words
     wait_until(lambda: said(fake, 2))

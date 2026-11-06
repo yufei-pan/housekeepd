@@ -1165,7 +1165,8 @@ def _as_agent(srv, extra=None):
     return {"HK_AGENT": "1", "HK_SOCKET": srv.sock, "HK_TOKEN_FILE": srv.token_file, **(extra or {})}
 
 
-@pytest.mark.parametrize("argv", [["ask", "x"], ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"],
+@pytest.mark.parametrize("argv", [["ask", "x"], ["ask", "--finding", "5"], ["ASK", "--finding=5"],
+                                  ["prompt", "1", "allow"], ["prompts"], ["prompts", "1", "allow"],
                                   ["tool", "approve", "1"], ["tool", "reject", "1"], ["tool", "APPROVE", "1"], ["tool", "1", "approve"],
                                   ["tool", "--json", "approve", "1"], ["tool", "--socket=/x", "disable", "y"],
                                   ["tool", "7", "--socket=/x", "approve"], ["tool", "7", "--socket", "/x", "approve"],
@@ -1645,6 +1646,8 @@ def test_prompt_label_nowhere_is_exit_2(cli_agent):
     for labels in (["green"], [], ["red", "blue"]):
         code, _, err = run_hk(["prompt", str(row["id"]), "answer", *labels], cli_agent)
         assert code == 2 and err
+    code, _, err = run_hk(["prompt", str(row["id"]), "answer", "green"], cli_agent)
+    assert "no question left takes green; use --other TEXT for your own words" in err    # the way out is in the message
     assert control_responses(cli_agent) == [] and cli_agent.store.prompt(row["id"])["state"] == "open"
     assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
     idle(cli_agent, cid)
@@ -2120,10 +2123,14 @@ def test_tool_approve_is_refused_under_hk_agent(cli_agent, tmp_path):
 def test_what_a_tool_verb_means_under_hk_agent():
     env = {"HK_AGENT": "1"}
     for argv in (["tool", "propose", "./approve"], ["tool", "propose", "approve"], ["tool", "propose", "x", "--replaces", "approve"],
-                 ["tool", "rm", "x"], ["tool", "remove", "x"], ["tool", "delete", "x"], ["tool", "off", "x", "approve", "it"]):
+                 ["tool", "propose", "./approve-tool"], ["tool", "rm", "x"], ["tool", "remove", "x"], ["tool", "delete", "x"],
+                 ["tool", "off", "x", "don't", "approve-it"], ["tool", "-h"], ["tool", "--help"], ["tool", "foo"]):
         assert cli.agent_refusal(argv, env) is None, argv
     for argv in (["tool", "x", "rm"], ["tool", "x", "propose"], ["tool", "x", "--replaces", "y", "delete"]):
         assert "verb comes first" in cli.agent_refusal(argv, env), argv
+    for argv in (["tool", "off", "x", "approve", "it"], ["tool", "off", "x", "REJECT"], ["tool", "rm", "x", "reject"],
+                 ["tool", "-h", "approve"], ["tool", "7", "-h", "reject"]):    # a reason holding the word: the agent rewords it
+        assert "approves no tool" in cli.agent_refusal(argv, env), argv
 
 
 @pytest.mark.parametrize("argv, rest, sock", [
@@ -2160,3 +2167,60 @@ def test_ask_help_has_the_options_sentence_and_tell_help_does_not(srv):
     assert "Options go before the words" in helped
     assert '{"working"}' in helped and "Claude is working\u2026" in helped    # the silent-turn line and its --json object
     assert "Options go before the words" not in run_hk(["tell", "-h"], srv)[1]
+
+
+def _a_finding(srv, level="warn"):
+    return srv.store.upsert_finding("host", "hub", "unit:smbd", key="unit:smbd", level=level, text="smbd.service failed",
+                                    now=time.time(), seen_streak=1, missing_streak=0, expires=None)
+
+
+def test_ask_finding_opens_its_case_and_prints_the_turn(cli_agent):
+    cli_agent.play([{"text": "it died at 03:00"}, GOOD_END])
+    fid = _a_finding(cli_agent)
+    code, out, err = run_hk(["ask", "--finding", str(fid)], cli_agent)
+    assert (code, err) == (0, "")
+    cid = case_of(out)
+    assert cli_agent.store.case(cid)["kind"] == "finding" and cli_agent.store.finding(fid)["case_id"] == cid
+    assert "claude: it died at 03:00" in out.splitlines() and lines_of(cli_agent, cid, "you") == []
+    assert cli_agent.fake.mode(0) == "default"
+    cli_agent.play([GOOD_END])
+    code, out, err = run_hk(["ask", "--no-wait", "--finding=#%d" % fid], cli_agent)    # the same case again
+    assert code == 0 and case_of(out) == cid and len(cli_agent.store.cases()) == 1
+    idle(cli_agent, cid)
+
+
+def test_ask_finding_refusals(cli_agent):
+    fid = _a_finding(cli_agent)
+    code, _, err = run_hk(["ask", "--finding", "x"], cli_agent)
+    assert code == 2 and "a finding's id is a number" in err
+    code, _, err = run_hk(["ask", "--finding", str(fid), "--case", "1"], cli_agent)
+    assert code == 2 and "not both" in err
+    code, _, err = run_hk(["ask", "--finding", "99999"], cli_agent)
+    assert code == 2 and "no finding 99999" in err
+    cli_agent.store.close_finding(fid, time.time())
+    code, _, err = run_hk(["ask", "--finding", str(fid)], cli_agent)
+    assert code == 2 and "has closed" in err
+    assert cli_agent.store.cases() == []
+
+
+def test_ask_finding_with_the_agent_off_says_why(cli_agent):
+    fid = _a_finding(cli_agent)
+    os.unlink(cli_agent.fake.path)
+    code, _, err = run_hk(["ask", "--finding", str(fid)], cli_agent)
+    assert code == 1 and "not an executable" in err and cli_agent.store.cases() == []
+
+
+def test_hk_status_numbers_what_can_be_looked_into_and_says_how(cli_agent):
+    fid = _a_finding(cli_agent)
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 1 and "[finding %d]" % fid in out and "hk ask --finding N" in out    # 1: it needs you
+    cli_agent.engine.finding_case(fid, time.time())
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert "[finding" not in out and "hk ask --finding" not in out and "[case " in out
+
+
+def test_hk_status_doesnt_offer_it_with_the_agent_off(cli_agent):
+    _a_finding(cli_agent)
+    os.unlink(cli_agent.fake.path)
+    code, out, _ = run_hk(["status"], cli_agent)
+    assert code == 1 and "[finding" not in out and "hk ask --finding" not in out

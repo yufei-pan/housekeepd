@@ -184,10 +184,21 @@ def _is_case_host(want, host, hosts):
     return h is not None and h.name == host
 
 
-def _check_fix(fix, case, tools, hosts, today):
+def _unit_seen(unit, texts):
+    """Whether the unit's name, with or without `.service`, stands as a word in any of `texts`."""
+    unit = str(unit).strip()
+    base = unit[:-len(".service")] if unit.lower().endswith(".service") else unit
+    names = [re.escape(n) for n in dict.fromkeys((base, base + ".service" if base == unit else unit)) if n]
+    pattern = re.compile(r"(?<![A-Za-z0-9@_.\-])(?:%s)(?![A-Za-z0-9@_\-]|[.:][A-Za-z0-9])" % "|".join(names), re.I)
+    return any(pattern.search(text or "") for text in texts)
+
+
+def _check_fix(fix, case, tools, hosts, today, seen=""):
     """(fix, None) when the fix passes, else (None, why it was dropped). A `host`, at the top or among a tool's
     args that has no such parameter, may name the case's own host (the model adds it unasked); any other host drops
-    the fix."""
+    the fix. A fix with a `unit` is dropped unless that unit's name, with or without `.service`, appears in the case's
+    title or evidence or in what this triage's tools returned (`seen`): the check only narrows, so text from outside
+    can't add a button, and a unit the model made up (no such unit on the host) has none."""
     host = case.get("host")
     if not isinstance(fix, dict) or not isinstance(fix.get("tool"), str):
         return None, "fix dropped: not {\"tool\", \"args\"}"
@@ -219,6 +230,9 @@ def _check_fix(fix, case, tools, hosts, today):
         return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name, _cut(_line(resolved["unit"]), 60))
     if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
         return None, "fix dropped: unit-restart %s would stop or isolate %s" % (_cut(_line(resolved["unit"]), 60), host)
+    if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
+        return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
+            tool.name, _cut(_line(resolved["unit"]), 60))
     return {"tool": tool.name, "host": host, "args": resolved}, None
 
 
@@ -262,9 +276,11 @@ def decides_push(case):
     return kind in PUSH_KINDS or (kind == "note" and bool(case.get("urgent")) and not case.get("security"))
 
 
-def check_verdict(obj, case, tools, hosts, today):
+def check_verdict(obj, case, tools, hosts, today, seen=""):
     """(Verdict, note) from the model's answer, or (None, why there is none). Each field is kept only for the case
-    kinds it belongs to and only in its right shape; `note` says why a fix was dropped (the model is never asked again)."""
+    kinds it belongs to and only in its right shape; `note` says why a fix was dropped (the model is never asked again).
+    `seen` is what the model was shown and its tools returned: with the case's title and evidence, the text a fix's unit
+    must appear in."""
     if not isinstance(obj, dict):
         return None, "no verdict"
     v = obj.get("verdict") if isinstance(obj.get("verdict"), dict) else obj
@@ -299,7 +315,7 @@ def check_verdict(obj, case, tools, hosts, today):
                 verdict.suggestions.append({"item": name, "suggestion": text})
     note = None
     if v.get("fix") is not None and kind not in ("look", "review"):    # the look is read-only
-        verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today)
+        verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen)
     return verdict, note
 
 
@@ -344,7 +360,9 @@ _FIELDS = {
     "push": '"push": true or false, whether this should buzz the user\'s phone now',
     "push_no": "there is no \"push\" field here: housekeepd's own rules decide whether this case pushes",
     "fix": '"fix" (optional): {"tool": <fix tool>, "args": {...}} when one listed fix tool would fix it',
-    "settled": '"settled": true when the note needs nothing more, false when it still needs attention',
+    "settled": '"settled": true only when what the note asks has been answered or checked with the read-only tools '
+               'above; false when it asks for something you cannot do with them (run a shell command, read a file, '
+               'change something) or still needs attention',
     "security": '"security": true when this is a security problem the user must hear about now',
     "digest": '"digest": at most 3 short lines for the user\'s morning digest',
     "attention": '"attention": at most 3 items {"title" (at most 80 characters), "why", "security": true/false} '
@@ -392,8 +410,9 @@ TASKS = {
     "review": "This is the one-time review of %(host)s's first security baseline (the evidence lists it). Give one "
               "suggestion per entry worth a comment: close it, move it to the tailnet, or fine as it is. The user "
               "decides; nothing changes by itself.",
-    "note": "An agent left this note for a later check. Check it with the read-only tools. It is settled when it "
-            "needs nothing more from anyone.",
+    "note": "An agent left this note for a later check. Check it with the read-only tools. It is settled only when "
+            "what it asks has been answered or checked with those tools. If it asks for something they cannot do, "
+            "it is not settled: say in why what is missing.",
 }
 
 
@@ -524,6 +543,7 @@ class Triage:
         effort = "medium" if (case.get("priority") or 0) >= 3 else "low"
         deadline = self._mono() + TRIAGE_MAX_S
         calls = 0
+        outputs = []    # what the tools returned: with what the model was shown, a fix's unit may be named there
         while True:
             left = deadline - self._mono()
             if left <= 0:
@@ -542,6 +562,7 @@ class Triage:
                     return self._fail(cid, "bad answer (a tool run after the last one)")
                 calls += 1
                 text, output, run_id = self._run_tool(request, case, names)
+                outputs.append(text)
                 host = request["host"] or case["host"]
                 self.cases.add_tool_line(cid, self.clock(), "%s on %s" % (_cut(_line(request["tool"]), 60),
                                                                          _cut(_line(host), 40)),
@@ -554,7 +575,7 @@ class Triage:
                 messages = messages + [{"role": "assistant", "content": reply}, {"role": "user", "content": prompt}]
                 continue
             verdict, note = check_verdict(obj, self.cases.store.case(cid) or case, tools, self.engine.hosts,
-                                          self._today())
+                                          self._today(), "\n".join([self._evidence(case), *outputs]))
             if verdict is None:
                 return self._fail(cid, "bad answer (%s)" % note)
             self.cases.verdict(cid, verdict, note, self.clock())

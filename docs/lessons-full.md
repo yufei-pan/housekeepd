@@ -287,3 +287,15 @@ entries go last, in the same commit as the change:
 - Why we had to change: a CLI that sent its result and never exited held the session, and words sent to that case waited with nothing to say why.
 - Original design was wrong because: only a stop had a deadline, on the reasoning that a process with nothing left to do would leave by itself.
 - Lesson: anything that holds a resource after its work is done is a hang like any other. Give it a deadline from the moment it's no longer needed, and let its finished result stand.
+
+## 2026-11-05 A tool's working folder is a permission
+- Changed: housekeepd's agent runs from an empty folder. A site's config had set it to the folder holding every project.
+- Why we had to change: Claude Code reads its working folder freely and can write the project memory it keys to that folder. So a turn meant to take a tap for anything but a read could read another project's `.env`, and write to notes other agents load, with no tap.
+- Original design was wrong because: it picked the folder for convenience (the repos at hand, the shared notes), and treated that as a place to run rather than a grant.
+- Lesson: before choosing where a tool runs, find out what that place gives it. What it needs from elsewhere is named as narrowly as the tool allows.
+
+## 2026-11-05 A deny inside an allowed tree doesn't hold
+- Changed: housekeepd's agent has no allow for `/etc`, and asks for a command that names a whole tree.
+- Why we had to change: a live test ran `cat /etc/hou*/x` with no tap: the allow frees the path, and the deny needs the plain name. `grep -r word /etc` reached the same files without naming them at all. Six hundred fake-CLI tests couldn't have shown this.
+- Original design was wrong because: it reasoned that a deny beats an allow, which holds only for the spelling the deny matches.
+- Lesson: a text rule stops a spelling, and an allow gives a place. Keep what must stay out out of the place you allow, and test rules against the real program in the spellings people and models actually write.

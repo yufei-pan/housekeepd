@@ -9,7 +9,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
-    hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk stop <case>
+    hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
     hk prompts [--json]    hk prompt <id> allow|deny [reason...]    hk prompt <id> answer [<label>...] [--other TEXT]...
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
@@ -55,7 +55,8 @@ EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
 SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remove ENTRY [--json]   |   "
               "hk safe approve|accept OFFER [--json]")
-ASK_USAGE = "Usage: hk ask [--case N] [--no-wait] [--json] TEXT... | -   |   hk ask --case N [--look] [--no-wait] [--json]"
+ASK_USAGE = ("Usage: hk ask [--case N] [--no-wait] [--json] TEXT... | -   |   hk ask --case N [--look] [--no-wait] [--json]"
+             "   |   hk ask --finding N [--no-wait] [--json] [TEXT... | -]")
 STOP_USAGE = "Usage: hk stop <case> [--json]"
 PROMPT_USAGE = ("Usage: hk prompts [--json]   |   hk prompt <id> allow|deny [reason...] [--json]   |   "
                 "hk prompt <id> answer [<label>...] [--other TEXT]... [--json]")
@@ -106,6 +107,7 @@ Commands:
               (hk ask -h says it all):
                 hk ask [--case N] [--no-wait] [--json] TEXT... | -
                 hk ask --case N [--look]            (no words: follow it from its start; --look starts a turn)
+                hk ask --finding N                  (N from hk status: its case, opened if it has none, and a turn)
   stop        end what Claude Code is doing on a case:
                 hk stop <case>
   prompt      answer what Claude Code waits on (hk prompts lists them; also: prompts):
@@ -1269,6 +1271,11 @@ from the first word on, everything is the text, dashes included (`hk ask why doe
 prints that case's conversation from its start, whole, with the prompts that wait, and follows it. --look also starts a
 turn, with no words, to find out what happened.
 
+--finding N (12, '#12' or finding/12: the number hk status shows after a finding with no case) goes to that finding's case,
+opening one if it has none, and starts that same turn: it finds out why and changes nothing without asking. A case it opens
+closes when the finding clears, and doesn't push for opening. A finding that has closed is refused. Words after it are
+typed on that case, as with --case.
+
 Prints the case's number, then every new line until the turn ends: `you:`, `claude:`, `tool:` (its output folded, hk case N
 --detail unfolds it), `asked:`, `agent:`. Only the first line of each starts at the left edge. Each prompt that opens prints
 once, with how to answer it from another shell. What Claude wrote is shown as text, whatever it looks like, and a prompt
@@ -1388,23 +1395,34 @@ def _follow(client, cid, after, wait, as_json, asked):
     return _ask_exit(agent, asked) if wait else 0
 
 
+def _finding_id(text):
+    """The id in `12`, `#12` or `finding/12`; UsageError otherwise."""
+    m = re.fullmatch(r"\s*(?:#|finding[/#:]?)?(\d{1,12})\s*", text, re.I)
+    if not m:
+        raise UsageError("a finding's id is a number, from hk status (got: %s)" % text, ASK_USAGE)
+    return int(m.group(1))
+
+
 def cmd_ask(client, argv):
-    found, words = split_options(argv, ASK_USAGE, flags=("--no-wait", "--json", "--look"), valued=("--case",),
-                                 words_from=0)
+    found, words = split_options(argv, ASK_USAGE, flags=("--no-wait", "--json", "--look"),
+                                 valued=("--case", "--finding"), words_from=0)
     if found.get("--help"):
         say(ASK_HELP % ASK_USAGE + "\n")
         return 0
+    if "--case" in found and "--finding" in found:
+        raise UsageError("--case or --finding, not both", ASK_USAGE)
     cid = _case_id(found["--case"], ASK_USAGE) if "--case" in found else None
+    finding = {"finding": _finding_id(found["--finding"])} if "--finding" in found else {}
     text = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
     if words and not text.strip():
         raise UsageError("the words are blank", ASK_USAGE)
-    if cid is None and not words:
+    if cid is None and not words and not finding:
         raise UsageError("--look needs --case N" if "--look" in found else "the words are needed, or --case N", ASK_USAGE)
     if len(text.encode()) > TEXT_MAX:    # the server's limit and wording: a huge body never reaches it
         raise Fail(2, "an ask is at most %d bytes" % TEXT_MAX)
     wait, as_json = "--no-wait" not in found, "--json" in found
     after = 0
-    body = {"text": text} if words else {"look": True} if "--look" in found else None
+    body = {"text": text, **finding} if words else {"look": True, **finding} if "--look" in found or finding else None
     if cid is not None:    # no such case is a refusal; and with words, only what comes after them is new
         lines = client.get_json("/api/cases/%d" % cid).get("lines") or []
         after = max((line.get("id") or 0 for line in lines), default=0) if body else 0
@@ -1605,7 +1623,7 @@ def answers_from_labels(questions, labels, others=()):
                 picked[q["question"]] = taken + [match]
                 break
         else:
-            raise Fail(2, "no question left takes %s" % word)
+            raise Fail(2, "no question left takes %s; use --other TEXT for your own words" % word)
     left = [q["question"] for q in questions if q["question"] not in picked]
     for text in others:
         if not text.strip():
@@ -1688,7 +1706,7 @@ def cmd_prompt(client, argv):
 
 # -- entry ------------------------------------------------------------------------------------------
 
-FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "-h", "--help"),
+FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "--finding", "-h", "--help"),
                      "settle": ("--json", "-h", "--help")}    # what may stand before the words of these verbs
 
 
@@ -1734,7 +1752,7 @@ def take_globals(argv):
         elif verb in FREE_TEXT_OPTIONS and name.lower() not in FREE_TEXT_OPTIONS[verb]:
             rest.extend(argv[i - 1:])    # the first word: the text starts here
             break
-        elif name.lower() == "--case" and not eq and i < len(argv):
+        elif name.lower() in ("--case", "--finding") and not eq and i < len(argv):
             rest.append(a)
             a, i = argv[i], i + 1
         rest.append(a)
@@ -1769,20 +1787,10 @@ def agent_refusal(argv, env):
     if verb == "tool" and len(argv) > 1:
         if argv[1].startswith("-") and argv[1] not in ("-h", "--help"):
             return "options go after the verb: hk tool <verb> ..."
-        try:
-            rest = take_globals(list(argv))[0]    # --socket and its value go wherever they stand
-        except UsageError:
-            rest = list(argv)
-        try:    # as cmd_tool will read them: `hk tool 7 --replaces x approve` has the verb third
-            as_written = split_options(rest[1:], TOOL_USAGE, **_TOOL_OPTIONS)[1]
-        except UsageError:    # cmd_tool won't run it either
-            as_written = [w for w in rest[1:] if not w.startswith("-")]
-        words = [w.lower() for w in as_written[:2]]
-        verb_first = bool(words) and words[0] in TOOL_VERBS
-        name_first = len(words) > 1 and not verb_first and words[1] in TOOL_VERBS
-        if (verb_first and words[0] in ("approve", "reject")) or (name_first and words[1] in ("approve", "reject")):
+        words = [w.lower() for w in argv[1:] if not w.startswith("-")]    # anywhere: `hk tool 7 --replaces x approve`
+        if words and words[0] != "propose" and not {"approve", "reject"}.isdisjoint(words):
             return "an agent approves no tool, its own or another's: that is the user's"
-        if name_first:
+        if len(words) > 1 and words[0] not in TOOL_VERBS and not TOOL_VERBS.keys().isdisjoint(words):
             return "the verb comes first for an agent: hk tool <verb> <name>"    # its permission rules match so
         if argv[1] != argv[1].lower():
             return "write the verb in lower case: hk tool %s" % argv[1].lower()

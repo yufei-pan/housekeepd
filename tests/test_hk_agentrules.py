@@ -9,8 +9,9 @@ import pytest
 
 from hkcore import agentrules, cli
 from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, RulesError, ask_rules, deny_rules, first_message,
-                               limit_message, restart_message, settings_for, system_prompt, tool_verdict_message)
-from hkcore.config import AgentConfig, Config, load_config, load_hosts
+                               limit_message, off_limits_parents, restart_message, settings_for, system_prompt,
+                               tool_verdict_message, whole_tree_rules)
+from hkcore.config import AgentConfig, Config, Host, load_config, load_hosts
 from hk_testlib import HK, HOSTS_TOML
 
 
@@ -53,6 +54,7 @@ def test_ask_rules_come_from_the_command_table():
     assert not _asked(rules, "hk status --json") and not _asked(rules, "hk list x") and not _asked(rules, "hk ls x")
     assert not _asked(rules, "hk history x") and not _asked(rules, "hk hist x") and not _asked(rules, "hk dashboard x")
     assert "Bash(*hk later *)" in ask_rules({"later": "later"})    # a new verb asks without anyone listing it
+    assert _asked(rules, "hk ask --finding 5")    # a look on a finding is under `ask`: no rule of its own
 
 
 def test_ask_rules_catch_every_spelling_of_a_path_or_wrapper():
@@ -84,9 +86,73 @@ def test_every_tool_verb_but_propose_has_an_ask_rule():
 
 def test_allow_is_the_specs_list():
     assert ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                     "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//etc/**)", "Read(//var/log/**)",
-                     "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
+                     "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//var/log/**)", "Read(//proc/**)",
+                     "Read(//sys/**)", "Read(//usr/**)")
     assert "Read(//root/**)" not in ALLOW
+    # /etc is not allowed: an allow frees a glob spelling (`cat /etc/hou*/x`) that no deny's text matches
+    assert not any("/etc" in rule for rule in ALLOW)
+
+
+def _hosts(*globs):
+    return [Host("a", True, "", [], False, [], list(globs))]
+
+
+def _asked_with(command, *globs):
+    """The ask rules that catch `command`, `\\*` read as a literal star (Claude Code's reading; fnmatch's is `[*]`)."""
+    rules = [r.replace("\\*", "[*]") for r in ask_rules(cli.COMMANDS, _hosts(*globs))]
+    return _asked(rules, command)
+
+
+@pytest.mark.parametrize("command", ["grep -r word /etc", "grep -rl x /etc/", "find /etc -maxdepth 0",
+                                     "grep -rl permissions /etc --include=agent-settings.json", "ls -d /etc",
+                                     "cd /etc && ls", "ls /etc/ -l", "ls -d /etc/*", "ls -l /etc/* x",
+                                     "grep -rl x /etc/* --include=y", "ls /", "echo x /", "ls -d /", "ls /*",
+                                     "du -sh /* x", "find / -maxdepth 0", "find / -name x", "cd x && find / -type f",
+                                     "grep -r x / --include=y", "grep --version x / y", "rg x / y", "timeout 5 rg -l x /",
+                                     "ls -d /srv", "grep -r x /srv/", "ls -d /srv/*", "ls /srv/ -l"])
+def test_a_command_naming_a_whole_tree_asks(command):
+    assert _asked_with(command, "/srv/pool*", "/srv/parity"), command
+
+
+@pytest.mark.parametrize("command", ["cat /etc/hostname", "ls /etc/systemd", "ls /var/log", "cat /usr/share/x",
+                                     "grep -r y .", "cd x && grep -r y .", "ls /etcetera", "ls x/etc", "ls ./etc",
+                                     'echo "/etc/shadow changed"', "hk status", "hk settle x", "ls /srv/other",
+                                     "ls /srvx", "awk '{print $1 / 1024}' /dev/null", 'echo "a / b"',
+                                     'python3 -c "print(3 / 4)"', 'hk settle "CPU / memory fine"', "ls /var/log/*"])
+def test_a_path_inside_a_tree_or_a_division_is_not_a_whole_tree(command):
+    assert not _asked_with(command, "/srv/pool*", "/srv/parity"), command
+
+
+def test_no_srv_ask_without_an_off_limits_entry_there():
+    assert not _asked_with("ls -d /srv") and not _asked_with("ls -d /srv/*")
+
+
+@pytest.mark.parametrize("globs, parents", [
+    (["/srv/pool*", "/srv/parity"], ["/srv"]),
+    (["/srv/pool*/", "//srv//x*"], ["/srv"]),
+    (["/srv/a*", "/data/disks/pool*", "/data/*/x", "/var/lib/"], ["/srv", "/data/disks", "/data", "/var"]),
+    (["/pool*", "/pool", "/", "*", "/*/", "relative/dir", "**/", "/*/x"], []),
+])
+def test_off_limits_parents(globs, parents):
+    assert off_limits_parents(_hosts(*globs)) == parents
+
+
+def test_off_limits_parents_are_deduplicated_across_hosts_and_with_etc():
+    hosts = _hosts("/srv/a*") + _hosts("/srv/b*", "/etc/x*")
+    rules = ask_rules(cli.COMMANDS, hosts)
+    assert len(rules) == len(set(rules))
+    assert rules.count("Bash(* /srv)") == 1 and rules.count("Bash(* /etc)") == 1
+
+
+def test_whole_tree_rules_ignore_a_trailing_slash():
+    assert whole_tree_rules(("/var/",)) == whole_tree_rules(("/var",))
+    assert "Bash(* /var)" in whole_tree_rules(("/var/",)) and whole_tree_rules(("/", "")) == []
+
+
+@pytest.mark.parametrize("command", ["HK_CASE=99 hk settle x", "env HK_CASE=99 hk settle x",
+                                     "export HK_CASE=99; hk settle x", "echo $HK_CASE"])
+def test_a_command_that_says_hk_case_asks(command):
+    assert "Bash(*HK_CASE*)" in _asked(ask_rules(cli.COMMANDS), command), command
 
 
 def test_deny_covers_off_limits_of_every_host(tmp_path):
@@ -168,7 +234,7 @@ def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
     hosts = load_hosts(HOSTS_TOML)
     assert settings_for(Config(), hosts) == {"permissions": {
-        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS), "deny": deny_rules(hosts, Config())}}
+        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS, hosts), "deny": deny_rules(hosts, Config())}}
 
 
 def test_site_settings_are_merged(tmp_path):
@@ -219,7 +285,8 @@ def test_system_file_covers_the_specs_list_and_names_no_path():
     text = (HK / "hkcore" / "agent-system.md").read_text()
     for needle in ("housekeepd", "hk status", "hk show", "hk read", "hk list", "hk history", "hk settle", "hk run",
                    "ssh", "HK_CASE", "AskUserQuestion", "hk tell --security", "Python 3.9", "off-limits.txt", "`run`",
-                   "interpreter", "--replaces", "hk tool propose", "data", "restart"):
+                   "interpreter", "--replaces", "hk tool propose", "data", "restart", "one command per call",
+                   "won't take a tap", "you approved", "in this case", "classifier", "the reply itself is the answer"):
         assert needle in text, needle
     assert not re.search(r"(?<![\w.`])/[a-z]+/", text)
 

@@ -9,8 +9,8 @@ from hkcore.cli import COMMANDS, TOOL_VERBS
 
 READ_VERBS = {"status", "list", "history", "show", "read", "settle", "dashboard"}    # commands that take no tap
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-         "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//etc/**)", "Read(//var/log/**)", "Read(//proc/**)",
-         "Read(//sys/**)", "Read(//usr/**)")
+         "Bash(hk history:*)", "Bash(hk settle:*)", "Read(//var/log/**)", "Read(//proc/**)", "Read(//sys/**)",
+         "Read(//usr/**)")
 RULE_LISTS = ("allow", "ask", "deny")
 SYSTEM_FILE = Path(__file__).with_name("agent-system.md")
 NO_WORDS = "Find out what happened, why and what would fix it, and change nothing without asking."
@@ -20,17 +20,64 @@ class RulesError(Exception):
     """A file the agent's rules or prompt need can't be used; the text names it."""
 
 
-def ask_rules(commands):
+WHOLE_TREES = ("/etc",)    # a command that names one of these as an argument walks everything under it
+ROOT_ASKS = ("Bash(* /)", "Bash(* /\\*)", "Bash(* /\\* *)", "Bash(*find / *)", "Bash(*grep * / *)", "Bash(*rg * / *)")
+
+
+def _glob_free_parent(path):
+    """The folder an off_limits entry lives in, cut back to its leading folders with no wildcard (`/srv/pool*` and
+    `/srv/*/x` both give `/srv`), or "" for an entry that isn't absolute or sits in the root."""
+    parts = [part for part in path.split("/") if part]
+    if not path.startswith("/") or len(parts) < 2:
+        return ""
+    keep = []
+    for part in parts[:-1]:
+        if any(char in part for char in "*?["):
+            break
+        keep.append(part)
+    return "/" + "/".join(keep) if keep else ""
+
+
+def off_limits_parents(hosts):
+    """Each host's off_limits parent folders, once each: a command that names one whole (`grep -r x /srv`) walks the
+    off-limits entry too, with no text a deny could match. An entry `_makes_rule` rejects and an entry in the root
+    (root has its own asks) add none."""
+    return list(dict.fromkeys(parent for host in hosts for glob in host.off_limits
+                              if _makes_rule(glob.rstrip("/")) and (parent := _glob_free_parent(glob.rstrip("/")))))
+
+
+def whole_tree_rules(trees):
+    """An ask for a command that names a tree whole: `grep -r x /etc` walks /etc/housekeepd, and no deny sees it
+    because the command never says so. In every mode, since in `auto` only the classifier is in the way. The path
+    stands alone as an argument, with or without its slash, last or followed by more words, and with a literal star
+    after the slash (`* /etc`, `* /etc/`, `* /etc *`, `* /etc/ *`, `* /etc/\\*`, `* /etc/\\* *`: `\\*` is a literal
+    star in Claude Code's rule syntax). It deliberately doesn't catch `/etc/foo`, a quoted or `//etc` spelling, or a
+    command that reaches the tree from its working folder (`cd x && grep -r y .`): that stays with the approved limit
+    on patterns. `hk settle "see /etc for it"` takes a tap, rare and shown in the prompt. The root gets `ROOT_ASKS`
+    instead: a bare ` / ` is also division, so only the root as the last word, a star after it, and the walkers by name."""
+    names = list(dict.fromkeys(tree.rstrip("/") for tree in trees if tree.rstrip("/")))
+    return [rule for name in names for rule in ("Bash(* %s)" % name, "Bash(* %s *)" % name, "Bash(* %s/)" % name,
+                                                "Bash(* %s/ *)" % name, "Bash(* %s/\\*)" % name,
+                                                "Bash(* %s/\\* *)" % name)]
+
+
+def ask_rules(commands, hosts=()):
     """A tap for every `hk` word that isn't a read, synonyms included, in the form that matches wrappers and a full
     path too. `tool` is asked by verb, not as a word, from `cli.TOOL_VERBS`, so a synonym can't miss its rule: proposing
-    is in neither list (a strict turn still asks for a tap, as for any command that isn't allowed)."""
+    is in neither list (a strict turn still asks for a tap, as for any command that isn't allowed). Also a tap for
+    a command that names a whole tree: the root, /etc and each host's off_limits parent folder (`whole_tree_rules`),
+    and for any command that says `HK_CASE`: the server takes the case from the client's environment, so
+    `HK_CASE=<another note> hk settle x` would close someone else's note."""
     rules = ["Bash(*hk %s *)" % word for word, command in commands.items()
              if command not in READ_VERBS and command != "tool"]
-    return rules + ["Bash(*hk tool %s *)" % verb for verb, asks in TOOL_VERBS.items() if asks]
+    trees = whole_tree_rules(list(dict.fromkeys(WHOLE_TREES + tuple(off_limits_parents(hosts)))))
+    return (rules + ["Bash(*hk tool %s *)" % verb for verb, asks in TOOL_VERBS.items() if asks]
+            + list(ROOT_ASKS) + trees + ["Bash(*HK_CASE*)"])
 
 
 OWN_DIRS = ("/etc/housekeepd", "/run/housekeepd")    # housekeepd's config and its CLI token, where they default to
-# Secrets any host holds. The system-path allows (`Read(//etc/**)`, `Read(//proc/**)`) would free them otherwise.
+# Secrets any host holds. /etc is not allowed (a glob spelling such as `cat /etc/ssh/ssh_host_*_key` would pass the
+# Read deny's text and run), but `Read(//proc/**)` is, and /proc/*/environ and mem live under it.
 SECRET_PATHS = ("/etc/shadow*", "/etc/gshadow*", "/etc/ssh/*key*", "/etc/ssl/private/**", "/proc/*/environ",
                 "/proc/*/mem")
 
@@ -102,7 +149,7 @@ def settings_for(config, hosts):
     """What the child gets as --settings: the site's file with the core's rules joined to its own."""
     site = _site_settings(config.agent.settings)
     rules = site.get("permissions", {})
-    core = {"allow": list(ALLOW), "ask": ask_rules(COMMANDS), "deny": deny_rules(hosts, config)}
+    core = {"allow": list(ALLOW), "ask": ask_rules(COMMANDS, hosts), "deny": deny_rules(hosts, config)}
     return {**site, "permissions": {**rules, **{name: core[name] + rules.get(name, []) for name in RULE_LISTS}}}
 
 

@@ -652,6 +652,7 @@ class Proposals:
                 engine._apply_tool_states()    # the rows hold whatever the load did
             for x in on:
                 engine.due_now(x)
+            engine.due_now("housekeepd")    # its card lists broken tools: a removed one's finding goes after two runs
         return {"tool": name, "on": on, "loaded": loaded["ok"], "note": loaded["note"]}
 
     # -- start and thinning -----------------------------------------------------------------------------------------

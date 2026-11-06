@@ -475,6 +475,7 @@ def _age(seconds):
 
 
 NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
+FINDING_HINT = "hk ask --finding N: Claude looks into finding N, and changes nothing without asking."
 
 
 def _finding_text(f):
@@ -488,8 +489,9 @@ def _case_tag(f):
 
 
 def _tagged(f, width, compact):
-    """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard)."""
-    tag = _case_tag(f)
+    """The finding's line, its case tag kept whole after a clipped text in `compact` (the dashboard). In full (hk status)
+    one the server says can be looked into has its number instead, for `hk ask --finding`."""
+    tag = _case_tag(f) or (" [finding %s]" % f.get("id") if f.get("look") is True and not compact else "")
     text = safe(_finding_text(f))
     if compact and tag and vwidth(text) + len(tag) > width:
         return clip(text, max(1, width - len(tag))) + tag
@@ -682,6 +684,9 @@ def _head(status, host, width, compact=False):
         lines.append(("", None))
     for c in listed:
         _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
+    if any(f.get("look") is True for f in need + notes):
+        lines.append(("", None))
+        _emit(lines, FINDING_HINT, "dim", width)
     return lines
 
 

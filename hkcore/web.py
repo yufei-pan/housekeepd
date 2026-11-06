@@ -737,9 +737,13 @@ class _Handler(BaseHTTPRequestHandler):
         return int(digits)
 
     def _ask(self, req, now):
-        """{"text", "case"?}: typed words, on a case or a new one. {"case", "look": true}: the no-words start. The case
-        id, in either case; words win when a request has both."""
+        """{"text", "case"?}: typed words, on a case or a new one. {"case", "look": true}: the no-words start. {"finding"}
+        (the id in the status) in place of "case": that finding's case, opened now if it has none, and the no-words start
+        unless there are words. The case id, in every case; words win when a request has both."""
         text, case = req.get("text"), self._case_of(req.get("case"))
+        finding = self._case_of(req.get("finding"), "finding")
+        if finding is not None and case is not None:
+            raise _Reply(400, "finding: a request names a case or a finding, not both")
         if text is not None and not isinstance(text, str):
             raise _Reply(400, "text: expected text")
         try:
@@ -748,7 +752,13 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "look: %s" % e)
         if text is not None and len(text.encode()) > TEXT_MAX:
             raise _Reply(413, "an ask is at most %d bytes" % TEXT_MAX)
-        agent = self.server.engine.agent
+        engine = self.server.engine
+        agent = engine.agent
+        if finding is not None:
+            reason = agent.off_reason()    # first: with the agent off no case opens for nothing
+            if reason:
+                raise _Reply(503, reason)
+            case, look = self._agent_call(lambda: engine.finding_case(finding, now)), True
         if look and not (text or "").strip():
             if case is None:
                 raise _Reply(400, "look: needs a case")
@@ -758,17 +768,17 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "text: required, or look with a case")
         return self._agent_call(lambda: agent.ask(case, text, now))
 
-    def _case_of(self, value):
-        """A request's `case`: an int or digit text; None when it names none. An id no case can have is a 404, as an
-        unknown one is (sqlite refuses an int that big)."""
+    def _case_of(self, value, what="case"):
+        """A request's `case` or `finding`: an int or digit text; None when it names none. An id no row can have is a
+        404, as an unknown one is (sqlite refuses an int that big)."""
         if value is None:
             return None
         if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
-            return self._id_of(value.strip(), "case")
+            return self._id_of(value.strip(), what)
         if isinstance(value, int) and not isinstance(value, bool):
-            self._id_of(str(abs(value)), "case")
+            self._id_of(str(abs(value)), what)
             return value
-        raise _Reply(400, "case: expected a case's number")
+        raise _Reply(400, "%s: expected a %s's number" % (what, what))
 
     def _ask_by_code(self, code, now):
         """A push's Ask Claude: one look at the case the code was issued for. With the agent off the code is kept, so

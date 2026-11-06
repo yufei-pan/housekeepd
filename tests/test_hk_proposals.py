@@ -893,6 +893,17 @@ def test_removing_a_replacing_tool_turns_back_on_what_it_replaced(engine):
     assert engine.next_due[("updates", "hub")] == 0
 
 
+def test_removing_a_tool_makes_the_housekeepd_card_due_at_once(engine, tmp_path):
+    """The `tool X is broken` finding comes from that card; without this it stays until the card's next run."""
+    make_tool(tmp_path / "tools", "housekeepd", CARD, RUN)
+    assert engine.reload_tools()["ok"]
+    host = next(h.name for t, h in engine.instances() if t.name == "housekeepd")
+    approved(engine)
+    engine.next_due[("housekeepd", host)] = NOW + 99999
+    engine.proposals.remove("mine", "page", NOW + 2)
+    assert engine.next_due[("housekeepd", host)] == 0
+
+
 def test_removing_leaves_a_tool_turned_off_by_hand_alone(engine):
     approved(engine, replaces=["updates"])
     engine.set_tool_off("power", "noisy", "page", NOW)

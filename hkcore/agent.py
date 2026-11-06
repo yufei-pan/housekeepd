@@ -210,6 +210,28 @@ def _wants_result(case):
     return case["agent_push_result"] == 1 or case["agent_push_result"] == 2 and case["closed"] is None
 
 
+def _words_cut(text, limit):
+    """`text` as one line of at most `limit` characters, cut at a word and marked with an ellipsis."""
+    text = one_line(text)
+    if len(text) <= limit:
+        return text
+    cut = text[:limit - 1]
+    space = cut.rfind(" ")
+    return (cut[:space] if space >= limit // 2 else cut).rstrip(" ,;:.") + "\u2026"
+
+
+def _asked_line(kind, raw, tool_input):
+    """What a question or a plan asks, for its push: the first question's text, or the plan's first line (a heading's
+    marks off), "" when there is none."""
+    if kind == "question":
+        questions = _questions_of(tool_input)
+        return questions[0]["question"] if questions else ""
+    if kind == "plan":
+        lines = [line.lstrip("#*>- \t") for line in str(raw).splitlines()]
+        return next((line for line in lines if line.strip()), "")
+    return ""
+
+
 def prompt_push(prompt, raw, requires_user, tool_input, config):
     """{"title", "body", "buttons"} of a prompt's push; `prompt` is its row with the case's `host`. Allow and Deny go
     only on a Bash prompt that a collapsed notification shows whole: the command is at most PUSH_COMMAND_MAX characters
@@ -218,7 +240,8 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
     would have the eye read what doesn't run; a non-ASCII filename costs the buttons), and the body is what the
     notifier will show, checked as it will transform it, so a private key with its head in the command and its tail in
     the description counts. Anything else is a link, and the command isn't on it. Never the command in a title: a title
-    is cut and made one line. The length comes first: `raw` can be megabytes, and the patterns would read it all."""
+    is cut and made one line. A question or a plan has no buttons, and its body is the first question or the plan's
+    first line, not the tool's name. The length comes first: `raw` can be megabytes, and the patterns would read it all."""
     description = one_line(prompt["description"] or "")[:PUSH_DESCRIPTION_MAX]
     here = prompt.get("here") or prompt["host"]
     body = "%s\n\n%s" % (raw, description) if description else raw
@@ -228,7 +251,13 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
             and PUSH_INPUT_KEYS.issuperset(tool_input)
             and shown_body(body, config.secrets()) == body):
         return {"title": "%s: %s" % (prompt["host"], _say_of("tool", "Bash", here)), "body": body, "buttons": True}
-    return {"title": "%s: Claude is waiting" % prompt["host"], "body": description or prompt["tool"], "buttons": False}
+    # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show.
+    secrets = config.secrets()
+    asked = _words_cut(scrub.redact(_asked_line(prompt.get("kind"), raw, tool_input)[:4096], secrets),
+                       PUSH_DESCRIPTION_MAX)
+    said = one_line(scrub.redact((prompt["description"] or "")[:4096], secrets))[:PUSH_DESCRIPTION_MAX]
+    return {"title": "%s: Claude is waiting" % prompt["host"], "body": asked or said or prompt["tool"],
+            "buttons": False}
 
 
 class _Process:

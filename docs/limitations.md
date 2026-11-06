@@ -139,3 +139,10 @@ don't raise these again.
 - Why: those colours, charts and images are what makes tool output readable, and nothing there can be tapped.
 - Revisit when: a planted row misleads someone.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### What becomes of a process's end is decided in three functions
+- Kind: deferred.
+- What the operator sees: nothing. `_finish`, `_hold_words` and `_abandon` each work out what happens to the words left when a Claude Code process ends, and the rule about typed words lives in five places, so a change to it has to be made in each.
+- Why: this code has just passed its hardest tests, among them 0 of 4496 words lost in randomized restarts; reworking it now risks more than the 40 or so lines it would save.
+- Revisit when: this code next needs a change.
+- Approved: 2026-11-05, "Later, write it down (Recommended)".

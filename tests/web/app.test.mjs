@@ -2636,3 +2636,55 @@ test("the logo's light follows the verdict, and goes grey when the page can't te
   assert.equal(brand.getAttribute("src"), "/static/icon-grey.svg");
   await says([], "green");    // and it comes back
 });
+
+test("a finding the server marks look has Look into it on its row, which goes to its case; its fix button stays first", async () => {
+  const look = { ...SMBD, id: 7, key: "unit:look", look: true, level: "warn", text: "a failed unit" };
+  const note = { ...NOTE, id: 8, key: "look-note", look: true, text: "a pending reboot" };
+  const rowOf = (words) => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes(words));
+  statuses.push({ ...status(T, [look, note]), run_code: "code-9" });
+  window.location.hash = "";
+  await poll();
+  await settle();
+  assert.deepEqual(buttons(rowOf("a failed unit")).map((b) => b.textContent), ["Restart smbd", "Look into it"]);
+  assert.deepEqual(buttons(rowOf("a pending reboot")).map((b) => b.textContent), ["Look into it"]);
+  assert.ok(named(rowOf("a pending reboot"), "Look into it").className.split(" ").includes("tap"));
+  sent.length = 0;
+  answers.push({ status: 202, body: { case: 301 } });
+  gets["/api/cases/301"] = talk(301, { state: "running", session: SID, resume_cmd: RESUME }, { kind: "finding", source: "finding" });
+  named(rowOf("a pending reboot"), "Look into it").click();
+  await settle();
+  assert.deepEqual(sent, [["/api/ask", { finding: 8, code: "code-9" }]]);    // no typing: only which finding
+  assert.equal(window.location.hash, "#case/301");
+  winListeners.hashchange();    // what setting the hash fires in a browser
+  await settle();
+  assert.equal(document.getElementById("panel").open, true);
+  assert.ok(named(panelBody(), "Stop"));    // the case page, with its conversation
+  window.location.hash = "";
+  winListeners.hashchange();
+});
+
+test("a refusal stays on the finding's row and the tap can be tried again", async () => {
+  const note = { ...NOTE, id: 9, key: "look-refused", look: true, text: "a late reboot" };
+  const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("a late reboot"));
+  statuses.push({ ...status(T, [note]), run_code: "code-9" });
+  await poll();
+  await settle();
+  answers.push({ status: 404, body: { error: "finding 9 has closed: there is nothing to look into now" } });
+  named(rowOf(), "Look into it").click();
+  await settle();
+  assert.match(rowOf().textContent, /has closed/);
+  assert.equal(named(rowOf(), "Look into it").disabled, false);
+  assert.equal(window.location.hash, "");
+});
+
+test("a finding with a case keeps its link, and with the agent off the server's look is false: no tap", async () => {
+  const linked = { ...NOTE, id: 10, key: "look-linked", case: 305, look: false, text: "a linked reboot" };
+  const off = { ...NOTE, id: 11, key: "look-off", look: false, text: "an unlinked reboot" };
+  statuses.push({ ...status(T, [linked, off]), run_code: "code-9" });
+  await poll();
+  await settle();
+  const rowOf = (words) => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes(words));
+  assert.deepEqual(buttons(rowOf("a linked reboot")), []);
+  assert.deepEqual(buttons(rowOf("an unlinked reboot")), []);
+  assert.ok(rowOf("a linked reboot").descendants().some((e) => e.tagName === "A" && e.getAttribute("href") === "#case/305"));
+});

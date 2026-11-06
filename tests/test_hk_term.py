@@ -734,3 +734,14 @@ def test_status_shows_one_line_for_tools_off():
     assert "Off:" not in render_status({**st, "tools_off_line": ""}, 200, False)
     assert "Off:" not in render_status(host_status(), 200, False)
     assert all(vwidth(l) <= 30 for l in render_dashboard(st, 30, False, host=None, hide=set()).splitlines())
+
+
+def test_a_finding_number_shows_only_in_hk_status_and_only_when_the_server_says():
+    finding = {"id": 12, "tool": "host", "host": "hub", "key": "reboot", "level": "warn", "text": "reboot pending",
+               "since": 1.0, "actions": [], "case": None, "kind": "", "quiet": False, "look": True}
+    st = {"verdict": {"text": "1 thing needs you"}, "findings": [finding], "cards": [], "open_cases": [],
+          "agent": {"prompts": []}}
+    assert "[finding 12]" in render_status(st, 80, False) and "hk ask --finding N" in render_status(st, 80, False)
+    assert "finding 12" not in render_dashboard(st, 80, False)
+    st["findings"] = [{**finding, "look": False}]
+    assert "finding 12" not in render_status(st, 80, False) and "hk ask" not in render_status(st, 80, False)

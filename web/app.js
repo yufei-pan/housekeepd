@@ -142,6 +142,20 @@ function dotEl(level, quiet) {
   return el("span", { class: `dot c-${TONE[level] || "grey"}${quiet ? " quiet" : ""}` });
 }
 
+// Look into it on a finding the server says can have it (`look`): the server opens or finds the case and starts the
+// turn, and the page goes there. Only what it says goes wrong stays on the row.
+function lookTap(f) {
+  const say = el("span", { class: "tap-say", role: "status" });
+  return [tapButton("Look into it", "tap small", say, async () => {
+    const r = await postJSON("/api/ask", { finding: f.id });
+    if (r.ok) {
+      say.textContent = "";
+      window.location.hash = `#case/${r.body.case}`;    // route() opens it
+    }
+    return r;
+  }), say];
+}
+
 // One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
 // tool and how long it has been open, muted at the right. The text is shown as the status sends it: a quiet one
 // already says so. `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
@@ -149,12 +163,14 @@ function findingEl(f, now) {
   const actions = (f.actions || []).filter((a) => a && a.label && a.tool);
   const cid = caseId(f.case);
   const text = f.text;
+  const taps = actions.map((a) => actionButton(a, f));
+  if (f.look === true) taps.push(...lookTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,
       cid ? el("a", { href: `#case/${cid}`, class: "caselink" }, text) : text),
     f.why ? el("span", { class: "fwhy" }, withDates(shortWhy(f.why))) : null,
-    actions.length ? el("span", { class: "actions" }, actions.map((a) => actionButton(a, f))) : null,
+    taps.length ? el("span", { class: "actions" }, taps) : null,
     el("span", { class: "fmeta" }, f.tool,
       f.since ? el("span", { class: "since", "data-since": f.since }, sinceText(f.since, now)) : null));
 }
@@ -213,7 +229,7 @@ function renderSummary(s, now) {
 // -- cases ----------------------------------------------------------------------------------------------------
 
 const KIND_LABEL = { rule: "rule", security: "security", capture: "capture", hog: "hog", detector: "detector",
-  note: "note", look: "daily look", review: "review", autofix: "auto-fix", ask: "conversation", tool: "new tool" };
+  finding: "finding", note: "note", look: "daily look", review: "review", autofix: "auto-fix", ask: "conversation", tool: "new tool" };
 
 // A case's colour as a finding level: the server's (cases.level_of: its finding's level, so a case, its finding
 // and its card agree). The page and the API ship together, so there is no fallback.

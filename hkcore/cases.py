@@ -43,7 +43,8 @@ TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "miss
          "should-have-pushed": "should-push"}
 TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
 
-FINDING_KINDS = ("rule", "security", "hog", "detector")
+FINDING_CASE = "finding"    # a finding's case that only a tap opened: no rule behind it, no triage, it never pushes
+FINDING_KINDS = ("rule", "security", "hog", "detector", FINDING_CASE)
 # the notifier kind a case pushes with; others push as themselves
 PUSH_KIND = {"rule": "fail", "autofix": "fail", "tool": "proposal"}
 SUFFIX = {"push": " (pushed)", "quiet": "", "digest": " (no verdict)"}    # quiet: Engine.status adds its suffix
@@ -58,7 +59,8 @@ NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
 LOOK_KINDS = ("look", "review")
-NO_VERDICT_KINDS = ("ask", "tool")    # triage never looks at these, so nothing says a verdict is missing
+CONVERSATION_KINDS = ("ask", "tool")    # no finding of their own: their colour comes from the conversation
+NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
 AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
@@ -230,25 +232,33 @@ class CaseBook:
     def open_for_finding(self, finding, kind, now, *, card="", actions=None):
         """The open case of this finding, or a new one. `finding` is its store row; `card` is its card's title
         and `actions` its card's buttons for it (the engine passes both). The ident is `<tool>/<ident>`:
-        findings are unique per tool, cases per (source, host, ident)."""
+        findings are unique per tool, cases per (source, host, ident). A `finding` case (Engine.finding_case: a tap on
+        a finding with no case) is decided from the start, so it never pushes, and gets no triage. It gives way to the
+        case that would have opened without it, which then pushes as ever; a detector case wouldn't push, so it stays."""
         if kind not in FINDING_KINDS:
             raise ValueError("open_for_finding: kind %r" % (kind,))
         ident = "%s/%s" % (finding["tool"], finding["ident"])
         with self._locked():
             case = self.store.open_case_for("finding", finding["host"], ident)
+            if case is not None and case["kind"] == FINDING_CASE and kind not in (FINDING_CASE, "detector"):
+                self._close(case, "a %s case follows" % kind, now)
+                case = None
             if case is not None:
                 if finding.get("case_id") != case["id"]:
                     self.store.set_finding_case(finding["id"], case["id"])
                 return case["id"]
+            due = ({"decided": "none", "decided_at": now, "triage": "off"} if kind == FINDING_CASE else
+                   {"deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"})
             cid = self.store.add_case(
                 host=finding["host"], source="finding", kind=kind, title=finding["text"], ident=ident,
                 finding_id=finding["id"], evidence="%s %s: %s" % (finding["level"], card or finding["tool"],
                                                                 finding["text"]),
-                opened=now, priority=priority_of(kind), deadline=now + WAIT_S,
-                triage="queued" if self.triage_on else "off", security=int(kind == "security"), card=card,
-                actions=json.dumps(actions) if actions else None)
+                opened=now, priority=priority_of(kind), security=int(kind == "security"), card=card,
+                actions=json.dumps(actions) if actions else None, **due)
             self.store.set_finding_case(finding["id"], cid)
             self.store.add_line(cid, now, "opened", "%s %s" % (finding["level"], finding["text"]))
+            if kind == FINDING_CASE:    # decided already: the case page offers its card's fix as any decided case does
+                self._ensure_fix(self.store.case(cid), None, now)
             return cid
 
     def open_for_event(self, event_id, host, title, body, excerpt, always_notify, now, *, finding_id=None):
@@ -1159,7 +1169,7 @@ class CaseBook:
         when it has one (a security listener is amber, like its card); without one a security case is `fail` and
         any other `warn`; a case kept quiet is `note`, a closed one `ok`. A conversation or a written tool is `note`
         unless a prompt waits (`warn`)."""
-        if case["kind"] in NO_VERDICT_KINDS:
+        if case["kind"] in CONVERSATION_KINDS:
             if case["closed"] is not None:
                 return "ok"
             return "warn" if case.get("agent_state") == "waiting" else "note"

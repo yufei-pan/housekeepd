@@ -25,7 +25,8 @@ import urllib.parse
 from hkcore import toolspec
 from hkcore.agent import AgentRunner
 from hkcore.blocks import LEVEL_ORDER, buttons_for, one_line, parse, verdict_text
-from hkcore.cases import EXCERPT_MAX, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook, needs_you
+from hkcore.cases import (EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook,
+                          needs_you)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
@@ -806,10 +807,11 @@ class Engine:
                 self.store.set_pushed(fid, 0)
 
     def _hog_due(self, fid, host, tool, ident, now):
-        """A hog past its hold opens a case unless it has one, or one closed less than HOG_AGAIN_S ago."""
+        """A hog past its hold opens a case unless it has one, or one closed less than HOG_AGAIN_S ago. A tap's `finding`
+        case doesn't count: it gives way (open_for_finding)."""
         row = self.store.finding(fid)
         case = self.store.case(row["case_id"]) if row["case_id"] is not None else None
-        if case is not None and case["closed"] is None:
+        if case is not None and case["closed"] is None and case["kind"] != FINDING_CASE:
             return False
         last = self.store.last_closed_case(host, "hog", "%s/%s" % (tool, ident))
         return last is None or now - last["closed"] >= HOG_AGAIN_S
@@ -1189,6 +1191,22 @@ class Engine:
 
     # -- status --------------------------------------------------------------------------------------
 
+    def finding_case(self, finding_id, now):
+        """The case a person's Look into it on this finding goes to: the one it has (open or closed), else a new `finding`
+        case. One lock around the read and the opening, so two taps reach one case. LookupError when there is no such
+        finding, or it has closed."""
+        with self._lock:
+            row = self.store.finding(finding_id)
+            if row is None:
+                raise LookupError("no finding %d" % finding_id)
+            if row["closed"] is not None:
+                raise LookupError("finding %d has closed: there is nothing to look into now" % finding_id)
+            if row["case_id"] is not None:
+                return row["case_id"]
+            latest = {(row["tool"], row["host"]): self.store.latest(row["tool"], row["host"]) or {}}
+            return self.cases.open_for_finding(row, FINDING_CASE, now, card=self._card_title(row["tool"], row["host"]),
+                                               actions=self._actions(row, latest, {}))
+
     def dismiss_case(self, case_id, now):
         """Dismiss: the case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later
         (a finding's case refuses here, with ValueError, and its turn goes on). A tool case with an open proposal is a
@@ -1221,9 +1239,10 @@ class Engine:
                 + len(closed_waiting))
         notes = sum(r["level"] == "note" for r in rows)
         actions = {}
-        findings = [{"tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"], "text": r["text"],
-                     "since": r["first_seen"], "actions": self._actions(r, latest, actions), "case": r["case_id"],
-                     "kind": r["kind"] or "", "quiet": self._quiet(r)} for r in rows]
+        findings = [{"id": r["id"], "tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"],
+                     "text": r["text"], "since": r["first_seen"], "actions": self._actions(r, latest, actions),
+                     "case": r["case_id"], "kind": r["kind"] or "", "quiet": self._quiet(r),
+                     "look": agent["enabled"] and r["case_id"] is None} for r in rows]    # the page's and hk's Look
         for f in findings:    # the one place the suffixes are built: the page, hk and hwstat show them as sent
             for a in f["actions"]:    # the confirm's words: the fix tool's own label filled in, None without one
                 tool = self.tools.get(a["tool"])

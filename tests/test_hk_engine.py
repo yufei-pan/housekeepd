@@ -8,7 +8,7 @@ import threading
 import pytest
 
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
-from hkcore.cases import WAIT_S
+from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
 from hkcore.runner import RunResult
@@ -960,9 +960,9 @@ def test_status_shape_verdict_and_order(engine):
     assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
-    assert f == {"tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
+    assert f == {"id": 1, "tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
                  "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": "",
-                 "quiet": False, "autofix": ""}
+                 "quiet": False, "autofix": "", "look": False}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")
@@ -2780,3 +2780,181 @@ def test_a_security_item_new_before_the_tool_went_off_is_new_again_on_its_still_
     finally:
         e.close()
         e.store.close()
+
+
+# -- a tap on a finding (Look into it) ---------------------------------------------------------------------------------
+
+
+def row_of(engine, tool, host, key):
+    return engine.store.open_finding(tool, host, key)
+
+
+WARN_UNIT = "warn [unit:smbd] smbd.service failed"
+
+
+def test_a_tap_on_a_warn_with_no_case_opens_one_that_doesnt_push_or_count_twice(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    before = engine.status(engine.clock.t)
+    f = row_of(engine, "host", "vps", "unit:smbd")
+    assert f["case_id"] is None and engine.store.cases(limit=10) == []
+    assert [x["id"] for x in before["findings"]] == [f["id"]]
+    cid = engine.finding_case(f["id"], engine.clock.t)
+    case = engine.store.case(cid)
+    assert (case["kind"], case["source"], case["ident"], case["decided"], case["triage"]) == (
+        "finding", "finding", "host/unit:smbd", "none", "off")
+    assert case["evidence"] == "warn %s: smbd.service failed" % engine._card_title("host", "vps")
+    assert engine.finding_case(f["id"], engine.clock.t) == cid    # the second tap reaches the same case
+    assert len(engine.store.cases(limit=10)) == 1
+    after = engine.status(engine.clock.t)
+    assert after["verdict"] == before["verdict"]    # the finding counts once, with its case or without
+    assert after["findings"][0]["case"] == cid and [c["id"] for c in after["open_cases"] if c["needs_you"]] == []
+    assert engine.cases.brief(case)["level"] == "warn"    # the colour of its finding
+    assert engine.cases.detail(cid, engine.clock.t)["no_verdict"] is None    # triage never sees it: nothing is missing
+    assert "dismiss" not in engine.cases.taps(case)    # it closes when its finding clears
+    wait(engine)
+    assert calls(engine) == [] and engine.store.case(cid)["closed"] is None
+    digest = engine.cases.digest_parts(0, engine.clock.t)
+    assert digest["needs_claude"] == 0 and digest["look_lines"] == [] and digest["inbox_lines"] == []
+
+
+def test_a_note_finding_takes_a_tap_too(engine):
+    feed(engine, "host", "vps", ["note [reboot] reboot pending"])
+    before = engine.status(engine.clock.t)["verdict"]
+    cid = engine.finding_case(row_of(engine, "host", "vps", "reboot")["id"], engine.clock.t)
+    wait(engine)
+    assert calls(engine) == [] and engine.status(engine.clock.t)["verdict"] == before
+    assert engine.cases.brief(engine.store.case(cid))["level"] == "note"
+
+
+def test_a_tap_on_a_finding_with_a_case_keeps_that_case(engine):
+    fail_twice(engine, "vps", "fail [unit:smbd] smbd.service failed")
+    f = row_of(engine, "host", "vps", "unit:smbd")
+    assert engine.finding_case(f["id"], engine.clock.t) == f["case_id"]
+    assert engine.store.case(f["case_id"])["kind"] == "rule" and len(engine.store.cases(limit=10)) == 1
+
+
+def test_the_case_closes_when_its_finding_clears_with_no_push(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    cid = engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    case = engine.store.case(cid)
+    assert case["closed"] is not None and case["close_reason"] == "resolved" and calls(engine) == []
+
+
+def test_a_closed_or_unknown_finding_is_refused(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    fid = row_of(engine, "host", "vps", "unit:smbd")["id"]
+    feed(engine, "host", "vps", [])
+    feed(engine, "host", "vps", [])
+    with pytest.raises(LookupError, match="has closed"):
+        engine.finding_case(fid, engine.clock.t)
+    with pytest.raises(LookupError, match="no finding 99999"):
+        engine.finding_case(99999, engine.clock.t)
+    assert engine.store.cases(limit=10) == []
+
+
+def test_a_later_fail_still_opens_its_rule_case_and_pushes(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    cid = engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)
+    hot = "fail [unit:smbd] smbd.service failed"
+    feed(engine, "host", "vps", [hot])    # one sighting: the look goes on, as a fail isn't due yet
+    assert engine.store.case(cid)["closed"] is None
+    feed(engine, "host", "vps", [hot])
+    tapped = engine.store.case(cid)
+    assert tapped["closed"] is not None and tapped["close_reason"] == "a rule case follows"
+    f = row_of(engine, "host", "vps", "unit:smbd")
+    rule = engine.store.case(f["case_id"])
+    assert rule["kind"] == "rule" and rule["id"] != cid and rule["closed"] is None
+    wait(engine)
+    assert kinds(engine) == ["fail"]
+    assert engine.status(engine.clock.t)["verdict"]["need_you"] == 1
+    assert engine.finding_case(f["id"], engine.clock.t) == rule["id"]    # a tap now reaches the rule case
+
+
+def test_a_tap_inside_a_fails_debounce_doesnt_stop_its_push(engine):
+    hot = "fail [unit:smbd] smbd.service failed"
+    feed(engine, "host", "vps", [hot])
+    cid = engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)
+    feed(engine, "host", "vps", [hot])
+    wait(engine)
+    assert engine.store.case(cid)["closed"] is not None and kinds(engine) == ["fail"]
+
+
+def test_a_warn_that_goes_up_and_down_keeps_its_case_with_no_push(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    cid = engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)
+    feed(engine, "host", "vps", ["note [unit:smbd] smbd.service failed"])
+    feed(engine, "host", "vps", [WARN_UNIT])
+    wait(engine)
+    assert engine.store.case(cid)["closed"] is None and calls(engine) == []
+
+
+def test_a_tap_on_a_new_security_item_doesnt_stop_its_case_or_push(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])    # one sighting: no case yet
+    cid = engine.finding_case(row_of(engine, "security", "hub", "listen:tcp/4444")["id"], engine.clock.t)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    [case] = sec_cases(engine)
+    assert case["id"] != cid and engine.store.case(cid)["close_reason"] == "a security case follows"
+    wait(engine)
+    assert kinds(engine) == ["security"]
+
+
+def test_a_tap_on_a_known_security_item_is_a_look_with_no_push(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the baseline: known
+    cid = engine.finding_case(row_of(engine, "security", "hub", "listen:tcp/9090")["id"], engine.clock.t)
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])
+    wait(engine)
+    assert engine.store.case(cid)["closed"] is None and calls(engine) == [] and sec_cases(engine) == []
+    assert "expected" in engine.cases.taps(engine.store.case(cid))    # its Expected stays
+    engine.mark_expected(cid, engine.clock.t)
+    assert engine.store.case(cid)["close_reason"] == "expected"
+
+
+def test_a_tap_on_a_hog_doesnt_stop_its_next_case(engine):
+    from hkcore.triage import Verdict
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    engine.clock.t += 3600
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    [first] = engine.store.cases(limit=10)
+    assert first["kind"] == "hog"
+    engine.cases.verdict(first["id"], Verdict(["fine"], push=False), None, engine.clock.t)    # kept quiet: closed
+    f = row_of(engine, "host", "vps", first["ident"].partition("/")[2])
+    engine.store.set_finding_case(f["id"], None)    # as after it left and came back within a day: no case, no hog case
+    cid = engine.finding_case(f["id"], engine.clock.t)
+    assert engine.store.case(cid)["kind"] == "finding"
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert engine.store.case(cid)["closed"] is None    # not a day yet
+    engine.clock.t += HOG_AGAIN_S
+    feed_kind(engine, "host", "vps", HOG, [BUSY])
+    assert engine.store.case(cid)["close_reason"] == "a hog case follows"
+    assert engine.store.case(row_of(engine, "host", "vps", f["ident"])["case_id"])["kind"] == "hog"
+
+
+def test_a_detector_on_a_tapped_finding_keeps_the_tapped_case(engine):
+    det = "warn [disk:/] / 85% full, full in about 9 h"
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    cid = engine.finding_case(row_of(engine, "host", "vps", "disk:/")["id"], engine.clock.t)
+    feed_kind(engine, "host", "vps", "status detector", [det])
+    wait(engine)
+    assert engine.store.case(cid)["closed"] is None and calls(engine) == []
+    assert row_of(engine, "host", "vps", "disk:/")["case_id"] == cid
+    hot = "fail [disk:/] / 97% full, full in about 2 h"
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    feed_kind(engine, "host", "vps", "status detector", [hot])
+    wait(engine)
+    assert engine.store.case(cid)["closed"] is not None and kinds(engine) == ["fail"]
+
+
+def test_a_tapped_case_offers_its_cards_fix(engine):
+    feed(engine, "host", "vps", [WARN_UNIT], extra=button("smbd.service", "unit:smbd"))
+    cid = engine.finding_case(row_of(engine, "host", "vps", "unit:smbd")["id"], engine.clock.t)
+    assert engine.cases.detail(cid, engine.clock.t)["fix"]["tool"] == "unit-restart"
+
+
+def test_the_status_says_which_findings_take_the_tap(engine):
+    feed(engine, "host", "vps", [WARN_UNIT])
+    f = engine.status(engine.clock.t)["findings"][0]
+    assert f["look"] is False    # this engine's agent is off
+    assert isinstance(f["id"], int)

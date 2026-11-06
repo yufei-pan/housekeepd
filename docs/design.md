@@ -287,8 +287,18 @@ The model decides whether it pushes.
 ## Cases
 
 `cases.CaseBook` holds every case in the store, with its deadline and a timeline. A case has a source (a finding,
-an event, a note, the daily look, an ask, the agent) and a kind (rule, security, capture, hog, detector, note, look,
-review, ask, tool).
+an event, a note, the daily look, an ask, the agent) and a kind (rule, security, capture, hog, detector, finding, note,
+look, review, ask, tool).
+
+**A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case the
+finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A `finding`
+case has source `finding`, so it closes when its finding does and can't be dismissed. It is decided (`none`) from the start
+with triage off, so `tick` never decides it, it never pushes, and it says no verdict is missing. Its colour is its
+finding's, and it is linked to the finding, so `Engine.status` counts the finding once. `finding_changed` leaves it alone. It
+holds no other case off: `open_for_finding` closes it (`a rule case follows`) when a rule, security or hog case is due, and
+that case opens and pushes as it would have; `_hog_due` doesn't count it; a detector case wouldn't push, so it stays
+instead. A turn still running goes on, as on any case that closes. The status's `look` on a finding (the agent is on and the
+finding has no case) is the one answer the page and `hk` show.
 
 **Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
 host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself
@@ -302,13 +312,27 @@ and reads `Claude looked` instead of `for Claude Code` once it has a session.
 
 **What a conversation is allowed and told** (`agentrules`). Each spawn's settings are built fresh: `ask` from `hk`'s own
 command table, every word and synonym whose command isn't a read (a new verb asks without being listed), plus the
-`hk tool` verbs that take a tap, from `cli.TOOL_VERBS`, the one table `cmd_tool` dispatches from; `allow` for the read verbs and system paths, without the home folder; `deny` for
+`hk tool` verbs that take a tap, from `cli.TOOL_VERBS`, the one table `cmd_tool` dispatches from; two more asks, in every
+mode: a command that names a whole tree as an argument, since it walks everything under it (`/etc/housekeepd`, an
+`off_limits` entry) and no deny sees it. The trees are `/etc` and the parent folder of each host's `off_limits` entry
+(`/srv` for `/srv/pool*`, cut back to its leading folders with no wildcard, de-duplicated; an entry in the root adds
+none), each with or without its slash, last or followed by more words, and with a literal star after the slash (`\*`
+is a literal star in the rule syntax): `grep -r x /etc`, `ls -d /srv/`, `ls -l /etc/*`. The root has narrower rules,
+since a bare ` / ` is also division in `awk` and in a note's words: `/` or `/*` as the last word or followed by more,
+and `find`, `grep` and `rg` by name with a `/` after them. Not caught, and left to the approved limit on patterns:
+`/etc/foo`, quoted spellings, `//etc`, `/etc/.`, a command that reaches the tree from its working folder; and
+`hk settle "see /etc for it"` takes a tap, which is rare and shows the words. The other ask is any command that says
+`HK_CASE`, since the server takes the case from the client's environment and `HK_CASE=<another note> hk settle x` would
+close someone else's note. `allow` for the read verbs and
+`/var/log`, `/proc`, `/sys` and `/usr`, without `/etc` and the home folder: an `/etc` allow frees a glob spelling
+(`cat /etc/hou*/housekeepd.toml`) that the deny's text doesn't match, so in a strict turn `cat /etc/hostname` takes a
+tap, which is rare since those turns use `hk read`; `deny` for
 housekeepd's config and token (the folders they default to, and the files too when the config moves them, the config
 file itself included) and each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`; a folder has no
 slash after it, so `ls /etc/housekeepd` matches) and the Read form (an `off_limits` entry as the path and as
 everything under it); an `off_limits` entry with nothing but slashes and stars makes no rule, since it would deny
-every command. The generic secret paths a system-path allow would free (`/etc/shadow*`, SSH host keys,
-`/etc/ssl/private`, `/proc/*/environ` and `mem`) get the Read form only: a Bash form is a deny with no tap, and
+every command. The generic secret paths (`/etc/shadow*`, SSH host keys,
+`/etc/ssl/private`, `/proc/*/environ` and `mem`; the last two live under an allowed system path) get the Read form only: a Bash form is a deny with no tap, and
 would refuse harmless text such as `hk tell --security "/etc/shadow changed"`. The site's `settings`
 file is joined to these: its rule lists are added, and its other keys are kept. A settings file that can't be read,
 or whose shape could lose the core's rules, raises `RulesError` rather than running without them. The
@@ -319,9 +343,11 @@ to Anthropic). The message says itself that the quotes are data, because a sessi
 terminal has no system prompt from us.
 
 **Running Claude Code** (`agent.py`). `AgentRunner` runs the CLI by its absolute path, with stream-json both ways,
-in `Config.agent_cwd` (made at the first spawn) and in its own process group. A case has at most one process. Typed words
-run in `typed_mode`; a look or a `tell` runs in `default`. The mode, the settings and the system prompt go on every
-spawn. A new session's first line is `first_message`; a resume sends the words alone.
+in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agent` beside the database, because Claude Code
+reads its working folder with no tap in a strict turn, and what is outside it takes a tap there; a typed turn reaches other
+paths by their full names) and in its own process group. A case has at most one process. Typed words
+run in `typed_mode`; a look (also one on a finding) or a `tell` runs in `default`. The mode, the settings and the system
+prompt go on every spawn. A new session's first line is `first_message`; a resume sends the words alone.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
@@ -460,7 +486,7 @@ keeps the deadline and puts a running triage back in the queue.
 
 - rule fails and security items push, with or without a why; a rule fail that cleared during the wait does not;
 - captures, hogs and urgent notes push when the model says so; a capture with `always_notify` always pushes;
-- detector, look, review and ask cases never push on their own; a security matter a look finds opens a security case;
+- detector, finding, look, review and ask cases never push on their own; a security matter a look finds opens a security case;
 - a tool case always pushes;
 - with triage off, urgent notes push after the wait, captures push only with `always_notify`, hogs go to the digest;
 - a late "push" verdict on a capture or hog that went to the digest still pushes once, within 30 minutes.
@@ -565,6 +591,11 @@ in every triage.
 
 **The inbox.** `POST /api/tell` (`hk tell`) stores a note of at most 4 KB as a case. An urgent note is triaged
 now; a deferred one waits for the first daily look on or after its date. A security note always pushes.
+The triage model marks a note `settled` only when what it asks was answered or checked with its read-only tools; a request
+they can't carry out (a shell command, a file read) is `settled: false`, and the note goes to `needs_claude`. A fix it
+proposes with a `unit` argument is kept only when that unit's name, with or without `.service`, appears in the case's
+title or evidence or in what this triage's tools returned (`fix dropped: ... not named`): the check only narrows, so
+text from outside can't add a button, and a unit the model made up has none.
 
 **Settling a note.** `POST /api/settle` `{case, answer}` (`hk settle`, CLI token only: a page caller gets 403) is
 `CaseBook.settle_note`: an open note, not security, with `agent_state` `running` or `waiting`; anything else is a 400
@@ -640,7 +671,8 @@ The first look also reviews each host's security baseline once.
   tail in the description counts). Then the title is `<host>:
   Claude wants to run on <here>` (`<here>` is the host the daemon is on, where the command runs) and the body the
   command, a blank line, and the description (one line, 200 characters).
-  Otherwise the title is `<host>: Claude is waiting` and the body the description or the tool's name, with no command. A
+  Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
+  line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command. A
   command is never in a title. The end of a prompt, by an answer, a cancel, a stop, its 4 h or a restart, withdraws a
   push still queued; a tap on one already sent is a 410. The tick queues under the lock that takes the prompt out of
   memory, so an answer either stops the push or finds its `push_id`.
@@ -689,8 +721,12 @@ something must also carry the **run code**: a secret made at each start that onl
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
 
-**Talking to Claude Code** (`_agent_routes`). What needs the run code from a page: `POST /api/ask` (`{text, case?}`, or
-`{case, look: true}`; 202 `{case}`; `case` an int or digit text; words win over `look`), `POST /api/ask/<case>/stop`, and
+**Talking to Claude Code** (`_agent_routes`). What needs the run code from a page: `POST /api/ask` (`{text, case?}`,
+`{case, look: true}`, or `{finding}` with or without `text`: a finding's `id` from the status, its case found or opened by
+`Engine.finding_case`, and the no-words start unless there are words; 202 `{case}`; `case` and `finding` an int or digit
+text; words win over `look`; 400 for both `case` and `finding`, 404 for a finding unknown or closed, 503 with the reason and
+no case opened with the agent off),
+`POST /api/ask/<case>/stop`, and
 `POST /api/prompts/<id>` (`{allow, message?, answers?}`). That last one is what a fake ntfy button would aim at, a small
 integer and a body of its choosing, so it needs the code, and `allow` must be a JSON bool: `{"allow": "false"}` is a 400,
 never an Allow by its truth. `answers` goes to `AgentRunner.answer` untouched, and its `ValueError` is the 400's words. A
@@ -770,7 +806,8 @@ that's off shows `off` and has no Run form. `tools_off_line` is one line under t
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
-`#case/<id>` opens a case and `#cases` lists them. `#safe` opens the safe list (`GET /api/safe`): each entry with
+`#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
+posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
 button sends `for` (the finding's tool, host and key) with `confirm`, and a `done.offer` is shown under the run's
 output with its button (`via: "home"`). The case page shows its `offer` under the fix's timeline line (`via:
@@ -828,7 +865,9 @@ second bare word as the host; `run_now` refuses a `changes` tool with a 409 whos
 `toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> changes things: use hk run"). `hk settle` needs
 `HK_CASE`; the server decides the rest.
 
-`hk ask` posts to `/api/ask`, then polls `GET /api/cases/<id>?after=<line id>` every second, each line through `term.safe`
+`hk ask` posts to `/api/ask` (`--finding N` as `{finding, look: true}`, or with the words; `hk status` shows ` [finding N]`
+and one line saying how, for a finding marked `look`), then polls `GET /api/cases/<id>?after=<line id>` every second, each
+line through `term.safe`
 and never `LiveStream`, which would draw an `action` fence as a button. `after` is the highest line id seen, not the last
 in the list, since a clock stepping back reorders them. Only a line's first line starts at the left edge, so nothing
 Claude writes can pass for a prompt. The poll ends when `agent.state` is none of `queued`, `running`, `waiting` and
@@ -859,7 +898,8 @@ so `hk ask why does rsync -a fail` and `hk prompt 7 deny use --dry-run first` ke
 read stdin as bytes and replace what isn't UTF-8, as they do for an argument's bytes, so a piped log never makes a traceback.
 
 Under `HK_AGENT`, `agent_refusal` runs before anything else and exits 2 with the reason. It refuses what is the user's
-(`ask`, `prompt`, `prompts`, `tool approve`, `tool reject`) and what Claude Code's rules, which match the words as
+(`ask`, `prompt`, `prompts`, `tool approve`, `tool reject`: either word as a whole argument anywhere after `tool`, so a reason
+that is that one word is refused too, except after `tool propose`, whose folder may have any name) and what Claude Code's rules, which match the words as
 written, would miss: a verb not in lower case and an option before the verb (`--socket` or `--token-file` first, or
 any option between `tool` and its verb). `hk run` and the other verbs that take a tap are not refused: the tap is Claude
 Code's rule, not `hk`'s. `env -u HK_AGENT` gets past this; docs/limitations.md says so.

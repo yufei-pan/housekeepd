@@ -30,7 +30,8 @@ housekeepd is Python and the standard library only. There is nothing to `pip ins
   `HOME=/root`: run `claude` once there and log in, or a turn fails with Claude's own "not logged in" on the case), and its
   path in `[agent] command`. See
   `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `max_running`, `notes` and
-  `settings`. With no `command` it stays off.
+  `settings`. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
+  database, since Claude Code reads its working folder with no tap in a strict turn.
 
 ## Install
 
@@ -148,7 +149,11 @@ Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns cop
 
 **Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your
 words and takes you to it. A case page has a reply box from the start (words that say what to do start the
-conversation), with **Look into it** (no words needed) beside it until there is one. Claude's text arrives as it is
+conversation), with **Look into it** (no words needed) beside it until there is one. Each finding with no case of its own
+(a failed unit, a pending reboot) has **Look into it** too, on its row: one tap opens a case about it and takes you there,
+with a turn that finds out why and changes nothing without asking. That case doesn't push, closes when the finding
+clears, and steps aside if the finding later opens its own rule, security or hog case, which pushes as ever. A finding
+that has a case links to it, as always. Claude's text arrives as it is
 written, and the page follows it only while you are at the bottom: scroll up to read and it stays put. The tool it is
 running shows as `Running: <command> (3 min)`, and each finished tool is a folded line with its output on the timeline.
 While a turn has shown nothing yet (Claude is thinking), the page and `hk ask` say `Claude is working…`.
@@ -297,8 +302,10 @@ line and a push, and waits for you; a turn that finishes, or anything you type, 
 starts its own text, and an out-of-limit case keeps its time. So a restart or a reboot of the hub can be one of Claude's
 own steps.
 
-Everything here goes through the API. `POST /api/ask` takes `{text, case?}` or `{case, look: true}`, the no-words start,
-and answers 202 with the case; words are at most 16 KB. `POST /api/ask/<case>/stop` stops a turn.
+Everything here goes through the API. `POST /api/ask` takes `{text, case?}`, `{case, look: true}`, the no-words start, or
+`{finding}`, a finding's `id` from the status: its case, opened now if it has none, and the no-words start. It answers 202
+with the case; words are at most 16 KB. A finding that is unknown or has closed is a 404. `POST /api/ask/<case>/stop` stops
+a turn.
 `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
@@ -377,6 +384,7 @@ swap sets off, the diff against the version you approved last and every file in 
     hk safe approve OFFER    approve an offer (the page and the push do too)
     hk ask [--case N] [--no-wait] TEXT...   talk to Claude Code; prints the conversation until the turn ends
     hk ask --case N [--look]   follow a case's conversation from its start; --look starts a turn with no words
+    hk ask --finding N       look into finding N (hk status numbers those with no case): opens its case, starts a turn
     hk stop <case>           end what Claude Code is doing on a case
     hk prompts               what Claude Code waits on
     hk prompt <id> allow|deny [reason...]   answer one (a reason goes with deny)
@@ -395,9 +403,11 @@ deny; read it on the page to allow it. Options go before the words (`hk ask why 
 runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tool approve` and
-`tool reject`, a verb not in lower case and an option before the verb: exit 2, with the reason. On a note it works on,
+`tool reject` (either word anywhere after `tool`, a reason included, except after `tool propose`), a verb not in lower case
+and an option before the verb: exit 2, with the reason. On a note it works on,
 `hk settle <answer>` (with `HK_CASE`; `-` reads stdin, `--` goes before an answer that starts with a dash) closes the
-note with its answer: one Inbox line in the digest and no push.
+note with its answer: one Inbox line in the digest and no push. In a conversation the reply itself is the answer, so
+`settle` is only for a note.
 It is refused for a security note, for anything but a note, and when Claude isn't running on the case.
 
 ## Events from other programs
