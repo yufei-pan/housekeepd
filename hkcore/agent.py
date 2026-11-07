@@ -663,7 +663,7 @@ class AgentRunner:
     def _mode(self, case, typed):
         if self._scouts(case, typed):
             return agentrules.SCOUT_MODE
-        return self.config.agent.typed_mode if typed else STRICT_MODE
+        return self.config.agent.typed_mode if typed else self.config.agent.turn_mode
 
     def _deliver(self, case_id, text, typed, now):
         """By state: a live process's stdin; held while it closes, or for a queued or limited case (typed words don't
@@ -1317,7 +1317,7 @@ class AgentRunner:
         """Under the lock: the case is `running`, and has a process that doesn't exist yet. From here a message waits
         in its outbox. `fresh`, or no session yet: a new session. `scout` is given by a spawn that replaces a process of
         its own turn; else `_scouts` decides. The row records a reply (`agent_reply`) for every later turn."""
-        mode = STRICT_MODE if case["kind"] == "suggestion" else mode    # the one door: every turn on one, however it came
+        mode = self.config.agent.turn_mode if case["kind"] == "suggestion" else mode    # the one door: every turn on one, however it came
         session = "" if fresh else case["agent_session"]
         proc = _Process(case["id"], session or str(uuid.uuid4()), mode, bool(session), words, typed)
         proc.started = self.clock()

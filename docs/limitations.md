@@ -80,15 +80,17 @@ don't raise these again.
 - Revisit when: a site needs to change a single param of a public tool.
 - Approved: 2026-11-03, "Accept it (Recommended)".
 
-### A typed conversation in auto isn't guarded against planted text beyond the model's own judgment
+### Every turn in auto is guarded against planted text only by the model and the classifier
 - Kind: known limitation.
-- What the operator sees: a typed turn that reads a planted log line has only the model's judgment and the classifier
-  in the way, and a probe saw the classifier pass `curl … | sh`. A plain `ssh host systemctl restart x` takes no tap
-  there either.
-- Why: it is what the user's terminal sessions do. Making any conversation with outside evidence strict would mean
-  many more taps.
-- Revisit when: a typed turn is seen to follow planted text.
-- Approved: 2026-11-04, "Accept, write it down (Recommended)".
+- What the operator sees: with `turn_mode = "auto"` no turn takes a tap for a read or for most changes, a typed one or one
+  nobody typed. A turn that reads a planted log line has only the model's judgment and the classifier in the way, and a
+  probe saw the classifier pass `curl … | sh`. A plain `ssh host systemctl restart x` takes no tap. `hk` commands that
+  change something and the site's ask list still tap.
+- Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 116 of 117 prompts in half an
+  hour were allowed, a deploy among them, because nobody reads them all.
+- Revisit when: a turn is seen to follow planted text.
+- Approved: 2026-11-04, "Accept, write it down (Recommended)", for typed turns; 2026-11-07, every turn: "ask for permission
+  for everything literally is just more dangerous because absolutely no one is going to read every single one of them".
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.

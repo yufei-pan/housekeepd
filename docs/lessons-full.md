@@ -466,3 +466,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: an editor's language server loaded a library with a known-exploited CVE, and the phone got a security push about a program that serves nothing.
 - Original design was wrong because: it took any process that maps a file for a way in. The first idea, "has a unit", wouldn't have helped: a web terminal is a service, so everything typed in it sits in that service's cgroup.
 - Lesson: ask the question you mean. A cgroup says who hosts a process. A controlling terminal is the nearest sign a person started it, though a getty has one and `setsid` leaves none, and a listening socket says someone can reach it.
+
+### 2026-11-07 A tap nobody reads is no control
+- Changed: `[agent] turn_mode` sets the permission mode of every turn nobody typed and of every turn on a suggestion. The `default` it had been hard-wired to stays the default of the key; a site can set `auto`.
+- Why we had to change: in strict mode every command off a short allow list took a tap. Two notes about one alarm and a battery case drew 117 prompts in half an hour, 116 allowed, a deploy among them.
+- Original design was wrong because: a request that fixes go through one approval step became a tap on every command in any turn nobody typed, because those turns read text outsiders can write. Nobody counted the taps, and the question was never put.
+- Lesson: count what a prompt costs before making it the rule. A control a person clicks through is worse than none: it says something was checked. Tap what is rare and matters.

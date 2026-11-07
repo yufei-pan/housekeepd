@@ -29,7 +29,7 @@ housekeepd is Python and the standard library only. There is nothing to `pip ins
 - **Claude Code (optional):** the `claude` program on the hub, logged in **as root** (the unit runs as root with
   `HOME=/root`: run `claude` once there and log in, or a turn fails with Claude's own "not logged in" on the case), and its
   path in `[agent] command`. See
-  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `max_running`, `notes` and
+  `housekeepd.toml.example` for the `[agent]` keys: `command`, `cwd`, `path`, `typed_mode`, `turn_mode`, `max_running`, `notes` and
   `settings`. With no `command` it stays off. Leave `cwd` empty: the agent then runs in an empty folder beside the
   database, since Claude Code reads its working folder with no tap in a strict turn.
 
@@ -289,7 +289,7 @@ A note is at most 4 KB. One the model can't settle stays under "Needs you". In `
 ## Claude Code
 
 With `[agent] command` set, any case can hold a conversation with the real Claude Code CLI, one process at a time in
-its own session. Typed words run in `typed_mode` (on a suggestion, strict), and everything else in the strict `default` mode. A message during
+its own session. Typed words run in `typed_mode`, and everything else, a suggestion included, in `turn_mode`. A message during
 a turn reaches Claude in that turn; one in the moment the process is closing is kept and starts `--resume` when it
 exits. A failure is a line on the case with Claude's own words, and nothing retries by itself, except that a session
 Claude no longer has starts a new one with the case's evidence again. Words you sent that a failed turn may have read wait

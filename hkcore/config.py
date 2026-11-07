@@ -281,6 +281,7 @@ class AgentConfig:
     cwd: str = ""    # where it runs; empty means Config.agent_cwd's default
     path: tuple = ()    # folders added to the child's PATH
     typed_mode: str = "default"    # the permission mode of a spawn from typed words, on anything but a suggestion
+    turn_mode: str = "default"    # the permission mode of every other turn, and of every turn on a suggestion
     max_running: int = 3
     notes: str = ""    # a file appended to the system prompt
     settings: str = ""    # a JSON file merged into the settings the child gets
@@ -430,7 +431,7 @@ def load_config(path=None):
     if not isinstance(agent, dict):
         raise ValueError("%s: agent: expected a table" % path)
     for key, convert in (("command", text), ("cwd", text), ("notes", text), ("settings", text), ("path", _search_path),
-                         ("typed_mode", _typed_mode), ("max_running", _at_least_one)):
+                         ("typed_mode", _typed_mode), ("turn_mode", _typed_mode), ("max_running", _at_least_one)):
         get(key, convert, lambda v, key=key: setattr(c.agent, key, v.strip() if isinstance(v, str) else v),
             table=agent, prefix="agent.")
     scout = data.get("scout", {})

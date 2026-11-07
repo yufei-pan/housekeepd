@@ -2758,6 +2758,19 @@ def test_a_carry_on_that_dies_before_init_holds_no_note(runner, fake, clock, mon
     assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
 
 
+def test_turn_mode_sets_a_turn_nobody_typed(tmp_path, fake, clock):
+    runner = make_runner(tmp_path, fake.path, clock, turn_mode="auto")
+    runner.cases.agent = runner
+    play(fake, GOOD)
+    try:
+        cid = runner.cases.open_note("a note", now=clock.t, host="hub")
+        runner.look(cid, clock.t)
+        settle(runner, clock, cid)
+        assert flag(fake.spawns()[0]["argv"], "--permission-mode") == "auto"
+    finally:
+        runner.close()
+
+
 def carried_on(runner, fake, clock, retry):
     """A case at the limit whose reset has passed, its retry about to go: `retry` is the second spawn's script."""
     reset = clock.t + 3600

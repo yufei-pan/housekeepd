@@ -347,6 +347,7 @@ def write_config(tmp_path, text):
 def test_agent_defaults_mean_off():
     a = config_mod.Config().agent
     assert (a.command, a.cwd, a.path, a.typed_mode, a.max_running, a.notes, a.settings) == ("", "", (), "default", 3, "", "")
+    assert a.turn_mode == "default"
 
 
 def test_agent_keys_are_read_tolerantly(tmp_path):
@@ -368,6 +369,7 @@ def test_agent_keys_are_read_tolerantly(tmp_path):
     ("max_running = 0", "agent.max_running"), ("max_running = -1", "agent.max_running"),
     ("max_running = 1.5", "agent.max_running"), ("max_running = true", "agent.max_running"),
     ('max_running = "many"', "agent.max_running"), ('typed_mode = "yolo"', "agent.typed_mode"),
+    ('turn_mode = "yolo"', "agent.turn_mode"),
     ("typed_mode = 3", "agent.typed_mode"), ("path = 3", "agent.path"), ("command = []", "agent.command"),
     ("cwd = []", "agent.cwd"), ("notes = []", "agent.notes"), ("settings = []", "agent.settings"),
 ])

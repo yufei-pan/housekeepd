@@ -1018,6 +1018,16 @@ def test_every_spawn_on_a_suggestion_is_strict(live, tmp_path, road):
         assert sum(counts) == 1
 
 
+def test_turn_mode_sets_every_turn_on_a_suggestion(live):
+    live.agent.config.agent.turn_mode = "auto"
+    live.play(GOOD, GOOD)
+    cid = idea_in(live)
+    assert live.cases.accept(cid, time.time()) is True
+    live.agent.ask(cid, "and the other host", time.time())
+    turn_ended(live, cid)
+    assert spawns_on(live, cid) and {mode for _, mode in spawns_on(live, cid)} == {"auto"}
+
+
 @pytest.mark.parametrize("kind", ["scout", "ask", "note", "security"])
 def test_a_typed_reply_on_any_other_case_keeps_typed_mode(live, kind):
     live.play(GOOD, GOOD)
