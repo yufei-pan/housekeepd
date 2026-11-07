@@ -205,7 +205,8 @@ off; a tool that is off has no Run. One line under the verdict names every tool 
 **The fix button.** When a case has a fix, its push carries one button, labelled from the fix tool's `label` and the
 argument values only, such as `Restart smbd.service` (`Run: <tool> <values>` for a tool with no label). The button
 needs `page_url`: without it, pushes carry no button and no link to the case. The fix is the card's own button for
-that finding, or one the model proposed and housekeepd checked. Your tap is the approval. The button's code works
+that finding, or one the model proposed and housekeepd checked. The model proposes none on a security case: a restart
+ends no CVE and no unexpected listener. Your tap is the approval. The button's code works
 once, from a `page_devices` device, until its case closes or 24 hours pass. An open case follows its card's current
 button: when the button changes, an older push's button answers "this fix has changed" and the case page has the
 new one. A second push says whether the fix worked, failed, or is not confirmed (it exited 0 but said `note` or

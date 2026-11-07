@@ -728,8 +728,9 @@ def _ctr(item, command, built):
 
 def containers(run=run_cmd, command="docker", dates=True):
     """([Ctr], ok) as root's engine sees them, stopped ones too; `command` is docker or podman. No such command is ok with
-    none, and an engine that doesn't answer, or can't be started, is not ok; nor is one whose image dates didn't answer,
-    unless `dates` is False: the dates are then not asked for, and every `built` is "".
+    none, and so is a docker client on a host with no dockerd installed: nothing can run here; an engine that doesn't
+    answer, or can't be started, is not ok; nor is one whose image dates didn't answer, unless `dates` is False: the
+    dates are then not asked for, and every `built` is "".
     A container gone between the two questions just isn't listed.
     Config.Env is never read: `throwaway` is AutoRemove or restart policy `no`, with no unit running it."""
     rc, out, _ = run([command, "ps", "-aq", "--no-trunc"], COMMAND_S)
@@ -737,7 +738,7 @@ def containers(run=run_cmd, command="docker", dates=True):
         return [], True
     ids = out.split()
     if rc != 0:
-        return [], False
+        return [], command == "docker" and run(["dockerd", "--version"], COMMAND_S)[0] == 127
     if not ids:
         return [], True
     rc, out, _ = run([command, "inspect"] + ids, COMMAND_S)

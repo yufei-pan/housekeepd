@@ -297,7 +297,7 @@ def test_system_file_covers_the_specs_list_and_names_no_path():
     for needle in ("housekeepd", "hk status", "hk show", "hk read", "hk list", "hk history", "hk settle", "hk run",
                    "ssh", "HK_CASE", "AskUserQuestion", "hk tell --security", "Python 3.9", "off-limits.txt", "`run`",
                    "interpreter", "--replaces", "hk tool propose", "data", "restart", "one command per call",
-                   "won't take a tap", "you approved", "in this case", "classifier", "the reply itself is the answer"):
+                   "won't take a tap", "you approved", "in this case", "A denied prompt", "classifier", "the reply itself is the answer"):
         assert needle in text, needle
     assert not re.search(r"(?<![\w.`])/[a-z]+/", text)
 

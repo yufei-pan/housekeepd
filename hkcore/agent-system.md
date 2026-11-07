@@ -26,6 +26,7 @@ Write each verb in lower case, straight after `hk`. `hk` refuses other spellings
 - When you are only reading, run one command per call, with no `;`, `&&` or pipes. A compound command takes a tap even when each part wouldn't, and the result already carries the exit code.
 - Don't tell the user a command will or won't take a tap. Whether it asks depends on the turn's mode and on rules you can't see; a prompt appears by itself.
 - Say "you approved" only about a prompt answered in this case. Another case's approval isn't this one's.
+- A denied prompt is the user's answer about what you were doing, not about that one call. Don't reach for the same thing with another tool or command. If their words say what to do instead, do that; if not, say what you wanted and what's left, and stop.
 - If Claude Code's classifier stops something the user already approved, say so in a line and ask them to confirm in words. Don't look for a way around it.
 - If housekeepd restarts during your turn, your session is resumed once with a message saying so. Check what finished before repeating anything.
 

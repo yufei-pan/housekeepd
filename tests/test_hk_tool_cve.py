@@ -244,8 +244,15 @@ def test_a_stopped_or_unread_container_is_counted_never_clear(tool, host, fake):
 
 def test_a_container_engine_that_does_not_answer_is_exit_3(tool, host, fake):
     host.answers[("docker", "ps")] = (1, "", "cannot connect")
+    host.answers[("dockerd", "--version")] = (0, "Docker version 29.0.0\n", "")
     r = go(tool, host, fake)
     assert r.rc == 3 and "docker did not answer" in r.findings["cve:not-asked"].text
+
+
+def test_a_docker_client_with_no_engine_is_a_whole_run(tool, host, fake):
+    host.answers[("docker", "ps")] = (1, "", "cannot connect")
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "cve:not-asked" not in r.findings
 
 
 def test_a_kernel_package_in_a_container_is_not_asked(tool, host, fake):

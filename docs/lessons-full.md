@@ -429,3 +429,15 @@ entries go last, in the same commit as the change:
 - Lesson: when the question is what a record told someone, the answer goes on that record, by key, beside the words, on
   whatever lasts as long as the question. One list then answers the push and the tap. A column an older reader ignores makes
   a rollback that needs no code, and no row needs a migration, because no case holds a group before this build.
+
+### 2026-11-06 A client alone is no engine
+- Changed: `hkinv.containers` reads a failed `docker ps` as no engine, ok and empty, when `dockerd` isn't installed on the host.
+- Why we had to change: a host with only the client failed `docker ps` on every run. `inventory` and `cve` exited 3 for good, took no baseline, and put two warns on the card.
+- Original design was wrong because: it took a client for an engine. A first fix asked whether the default socket exists, but a socket can sit at another path, and a stopped engine at a custom socket then reads as none: its containers' findings close.
+- Lesson: "didn't answer" needs something installed to answer. Ask for the engine's own program; a host with `dockerd` installed and silent stays not answered.
+
+### 2026-11-06 Triage offers no fix on a security case
+- Changed: a `security` case gets no fix tools in the triage prompt, and a fix in its verdict is dropped, as on a look or a review. A card's own button still shows. A note stays as it was: it is free text, and a restart can end what it's about.
+- Why we had to change: a push about two CVEs carried `Restart frps`. All 8 fixes the model had proposed on security cases were restarts that ended nothing, one of them of the daemon itself and one of docker, and one named a unit that doesn't exist.
+- Original design was wrong because: the field said "when one listed fix tool would fix it" and trusted the model to answer none. No listed tool ends these.
+- Lesson: don't ask a model for what no listed tool can do. Leave the field out and the answer can't be wrong.

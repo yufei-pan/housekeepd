@@ -718,8 +718,15 @@ def test_a_host_network_container_unmatched_says_so_on_the_card(tool, world):
     assert r.rc == 0
 
 
+def test_a_docker_client_with_no_engine_is_a_whole_run(tool, world):
+    world.answers[("docker", "ps")] = (1, "", "Cannot connect to the Docker daemon\n")
+    r = world.go(tool)
+    assert r.rc == 0 and "Not answered" not in r.text
+
+
 def test_silent_docker_exits_3_with_a_card_line(tool, world):
     world.answers[("docker", "ps")] = (1, "", "Cannot connect to the Docker daemon\n")
+    world.answers[("dockerd", "--version")] = (0, "Docker version 29.0.0\n", "")
     r = world.go(tool)
     assert r.rc == 3 and "Not answered: docker" in r.text
     assert r.seen and r.whole and "package" in {k[0] for k in r.rows}    # what did answer is still printed

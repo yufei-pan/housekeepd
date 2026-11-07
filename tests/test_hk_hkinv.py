@@ -792,8 +792,10 @@ def test_env_is_never_read():
 
 
 def test_silent_docker_is_not_ok():
-    assert hkinv.containers(fake_run((["docker", "ps"], (1, "", "Cannot connect to the Docker daemon")))) == ([], False)
-    assert hkinv.containers(fake_run((["docker", "ps"], (124, "", "")))) == ([], False)
+    engine = (["dockerd", "--version"], (0, "Docker version 29.0.0\n", ""))
+    assert hkinv.containers(fake_run((["docker", "ps"], (1, "", "Cannot connect to the Docker daemon")), engine)) \
+        == ([], False)
+    assert hkinv.containers(fake_run((["docker", "ps"], (124, "", "")), engine)) == ([], False)
     ids = (0, "abc\n", "")
     for reply in ((124, "", ""), (1, "[]\n", "Cannot connect"), (0, "not json", ""), (0, '{"a": 1}', ""), (0, "", "")):
         assert hkinv.containers(fake_run((["docker", "ps"], ids), (["docker", "inspect"], reply))) == ([], False)
@@ -802,6 +804,23 @@ def test_silent_docker_is_not_ok():
 def test_no_docker_is_ok_with_none():
     assert hkinv.containers(fake_run()) == ([], True)
     assert hkinv.containers(fake_run(), "podman") == ([], True)
+
+
+def test_a_docker_client_with_no_engine_is_ok_with_none():
+    run = fake_run((["docker", "ps"], (1, "", "failed to connect to the docker API")))    # dockerd: 127
+    assert hkinv.containers(run) == ([], True)
+
+
+def test_an_installed_engine_that_does_not_answer_is_not_ok():
+    for dockerd in ((0, "Docker version 29.0.0\n", ""), (124, "", ""), (126, "", "")):
+        run = fake_run((["docker", "ps"], (1, "", "Cannot connect to the Docker daemon")),
+                       (["dockerd", "--version"], dockerd))
+        assert hkinv.containers(run) == ([], False)
+
+
+def test_podman_that_does_not_answer_is_never_read_as_no_engine():
+    run = fake_run((["podman", "ps"], (1, "", "boom")))
+    assert hkinv.containers(run, "podman") == ([], False)
 
 
 def test_no_containers_is_ok_with_none_and_asks_nothing_more():
@@ -846,7 +865,8 @@ def test_a_deleted_image_among_others_costs_only_its_own_date():
 
 def test_an_engine_that_cannot_be_started_is_not_ok_and_only_a_missing_one_is_none():
     for rc in (126, 124, 1):
-        assert hkinv.containers(fake_run((["docker", "ps"], (rc, "", "permission denied")))) == ([], False)
+        assert hkinv.containers(fake_run((["docker", "ps"], (rc, "", "permission denied")),
+                                         (["dockerd", "--version"], (0, "Docker version 29.0.0\n", "")))) == ([], False)
     assert hkinv.containers(fake_run((["docker", "ps"], (127, "", "not found")))) == ([], True)
 
 

@@ -613,6 +613,18 @@ def test_the_look_is_read_only(world):
     assert user.endswith("Fix tools you may propose for hub:\n(none)")
 
 
+def test_a_security_case_takes_no_fix_from_the_model(world):
+    """A restart ends no CVE and no unexpected listener: the model's restart buttons on them never did anything."""
+    store, book, engine, llm, t, notifier = world
+    sec = store.add_case(host="hub", source="look", kind="security", title="smbd listens on 445", opened=NOW, security=1)
+    v, note = check_verdict(_restart("smbd"), store.case(sec), TOOLS, W_HOSTS, TODAY)
+    assert v.fix is None and note is None
+    llm.replies = ['{"why": "new listener"}']
+    t.run_one(store.case(sec))
+    assert 'give no "fix"' in llm.bodies()[0]["messages"][0]["content"]
+    assert llm.bodies()[0]["messages"][1]["content"].endswith("Fix tools you may propose for hub:\n(none)")
+
+
 def host_obj(name, address, aliases=()):
     return Host(name=name, local=False, address=address, ssh_options=[], may_be_off=False, aliases=list(aliases))
 

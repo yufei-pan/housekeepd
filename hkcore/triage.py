@@ -193,6 +193,11 @@ def _unit_seen(unit, texts):
     return any(pattern.search(text or "") for text in texts)
 
 
+# Kinds the model proposes no fix for. A look and a review only read. No fix tool ends a security case: a restart removes
+# no CVE and no unexpected listener, and the model offered one on them anyway. A card's own button still shows.
+NO_FIX_KINDS = ("look", "review", "security")
+
+
 def _check_fix(fix, case, tools, hosts, today, seen=""):
     """(fix, None) when the fix passes, else (None, why it was dropped). A `host`, at the top or among a tool's
     args that has no such parameter, may name the case's own host (the model adds it unasked); any other host drops
@@ -319,7 +324,7 @@ def check_verdict(obj, case, tools, hosts, today, seen=""):
         verdict.suggestions = given[:SUGGESTIONS_MAX]
         if len(given) > SUGGESTIONS_MAX:
             note = "suggestions: %d of %d kept" % (SUGGESTIONS_MAX, len(given))
-    if v.get("fix") is not None and kind not in ("look", "review"):    # the look is read-only
+    if v.get("fix") is not None and kind not in NO_FIX_KINDS:
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen)
     return verdict, note
 
@@ -540,10 +545,10 @@ class Triage:
         belt_list = belt(tools)
         names = {t["name"] for t in belt_list}
         marker = new_marker()
-        read_only = case.get("kind") in ("look", "review")
         zone = getattr(getattr(self.cases, "config", None), "zone", None)
         messages = messages_for(case, self._evidence(case), self.cases.host_note(case["host"]), belt_list,
-                                [] if read_only else fix_tools(tools, case["host"], self.engine.hosts), marker,
+                                [] if case.get("kind") in NO_FIX_KINDS else
+                                fix_tools(tools, case["host"], self.engine.hosts), marker,
                                 now=self.clock(), zone=zone)
         effort = "medium" if (case.get("priority") or 0) >= 3 else "low"
         deadline = self._mono() + TRIAGE_MAX_S
