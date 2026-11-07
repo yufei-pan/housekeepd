@@ -178,13 +178,13 @@ don't raise these again.
   the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
   vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
   `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
-  inside containers, and a Go binary's dependencies (only its main module and standard library are asked). A record
-  with no rating is counted on the card ("frontd: 3 unrated"), never read as clear. No automatic match can push for
+  inside containers, a Go binary's dependencies (only its main module and standard library are asked), and the main
+  module of a Go build with no version, whose own CVEs go unasked ("Go builds with no release"). A record with no rating is counted on the card ("frontd: 3 unrated"), never read as clear. No automatic match can push for
   these; only the scout's daily reading covers them.
 - Why: no feed has most of them, and the known-exploited list has rarely named them. Language packages in images give
   many unreachable hits, and the only fix for them is a new image.
 - Revisit when: a real miss on one of these that the scout's reading didn't catch.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+- Approved: 2026-11-05, "Accept, write it down (Recommended)"; a Go build with no version, 2026-11-06, the same pick.
 
 ### A CVE push can be off target, stale or repeated per host
 - Kind: known limitation.
