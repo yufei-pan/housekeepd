@@ -5,8 +5,10 @@ A case's state lives in the store, so a restart keeps its deadline (it still pus
 puts a triage that was running back in the queue. The CaseBook has one lock of its own and also takes the
 engine's lock (`outer`, set by the engine) first, because it reads and writes finding rows: lock order is engine,
 then cases, and the CaseBook never calls the engine. Pushes are only rows queued with the notifier."""
+import collections
 import dataclasses
 import datetime
+import itertools
 import json
 import re
 import secrets
@@ -20,7 +22,7 @@ from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
 from hkcore.notify import ACTIONS_MAX, PRIORITY, clean_text, cut_bytes
-from hkcore.store import MODEL
+from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
 
@@ -59,10 +61,31 @@ NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
 LOOK_KINDS = ("look", "review")
-CONVERSATION_KINDS = ("ask", "tool")    # no finding of their own: their colour comes from the conversation
+CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
 SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list entry nobody has reviewed yet
 AFTER_WORDS = {"today": 0, "tomorrow": 1}
+
+IDEA_KEY = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")    # a suggestion's key, once read tolerantly (idea_key)
+IDEA_TITLE_MAX = 120    # characters of a suggestion's title
+IDEA_BODY_MAX = 4096    # bytes (UTF-8) of its body, the --again line included
+SECURITY_PER_RUN = 2    # --security filings of one scout turn
+IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
+DISMISS_REASON_MAX = 500    # characters of a Dismiss's reason kept
+IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
+RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Accept starts it again
+ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
+IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
+IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
+HOST_LINES_MAX = 8    # New on hosts lines in the digest, then "… N more"
+SCOUT_FIRST_WINDOW_S = 86400    # how far a first scout's inventory changes go back: it has no last run to start from
+IDLE_STATES = ("", "idle")    # no turn is at work on the case, or waiting to be
+
+
+def _turn_failed(case):
+    """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again, and
+    to close `expired` and not done."""
+    return case["agent_state"] in IDLE_STATES and case["agent_last"] == "failed"
 
 
 def priority_of(kind, urgent=False):
@@ -100,6 +123,20 @@ class TooLong(ValueError):
     """Host notes over HOST_NOTES_MAX, or an inbox note over NOTE_MAX."""
 
 
+class SuggestRefused(ValueError):
+    """Why a suggestion wasn't filed, or a tap on one was refused: the words are for the model or the person, who act on
+    them; `status` and `code` for the route."""
+
+    def __init__(self, status, code, words):
+        super().__init__(words)
+        self.status, self.code = status, code
+
+
+def idea_key(key):
+    """A suggestion's key as it is stored: lower case, spaces as `-`. Anything else stays for IDEA_KEY to refuse."""
+    return "-".join(key.lower().split()) if isinstance(key, str) else ""
+
+
 def parse_after(value, today):
     """The local date a deferred note waits for: YYYY-MM-DD, `today` or `tomorrow` (any case, spaces around).
     ValueError otherwise."""
@@ -115,6 +152,18 @@ def parse_after(value, today):
 
 
 LOOK_SECURITY = "a security problem in the daily look: "    # a security case a look opens: its title's start
+
+
+def _idea_waiting(case):
+    """A suggestion still as it was filed: open and untouched, so what `max_waiting` counts. A security filing isn't."""
+    return case["kind"] == "suggestion" and case["closed"] is None and case["idea"] == "new"
+
+
+def _turned_down(case):
+    """An idea a person closed with their own say: `dismissed`, or `done: <words>`. The scout is told of these whatever
+    their age."""
+    word, _, words = (case["close_reason"] or "").partition(": ")
+    return word == "dismissed" or (word == "done" and bool(words) and case["close_reason"] != IDEA_DONE_IDLE)
 
 
 def _attention(case):
@@ -151,15 +200,17 @@ def _claude_label(case):
     return "Claude looked" if looked else "for Claude Code"
 
 
-def _dismiss_refused(case, orphan=False):
+def _dismiss_refused(case, orphan=False, zone=None):
     """Why Dismiss is refused for this case, or None when it may be dismissed. `orphan`: its finding closed because
-    its tool went off, so nothing will ever close the case but a tap."""
+    its tool went off, so nothing will ever close the case but a tap. `zone` words the time a held case pushes."""
     if case["source"] == "finding" and not orphan:
         return "a %s case closes when its finding clears; it cannot be dismissed" % case["kind"]
     if case["closed"] is not None:
         return "the case is closed"
     if (case.get("security") or case["kind"] == "security") and case["decided"] is None:
-        return "a security case pushes before it can be dismissed: try again in a few minutes"
+        due = case.get("deadline")
+        when = " at %s" % datetime.datetime.fromtimestamp(due, zone).strftime("%H:%M") if due and zone else ""
+        return "a security case pushes before it can be dismissed: try again after its push%s" % when
     return None
 
 
@@ -246,6 +297,8 @@ class CaseBook:
             if case is not None:
                 if finding.get("case_id") != case["id"]:
                     self.store.set_finding_case(finding["id"], case["id"])
+                if case["finding_id"] != finding["id"]:    # its row closed and a new one opened (a tool back): follow it
+                    self.store.update_case(case["id"], finding_id=finding["id"])
                 return case["id"]
             due = ({"decided": "none", "decided_at": now, "triage": "off"} if kind == FINDING_CASE else
                    {"deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"})
@@ -362,6 +415,230 @@ class CaseBook:
                 self.store.update_case(case_id, decided="none", decided_at=now)
             self._close(self.store.case(case_id), clean_text(reason), now)
 
+    # -- the scout and its suggestions -------------------------------------------------------------------
+
+    def open_scout(self, now):
+        """The case of one scout turn, on the home host; returns its id. Decided from the start, like an ask."""
+        with self._lock:
+            cid = self.store.add_case(host=self._home_host(), source="scout", kind="scout",
+                                      title="Scout: %s" % self._day(now).isoformat(), ident="scout:%d" % now,
+                                      opened=now, decided="none", decided_at=now, triage="off")
+            self.store.add_line(cid, now, "opened", "the scout's look")
+        return cid
+
+    def _closing_text(self, case_id):
+        """The last `claude` line before the case's `closed` line: a typed reply later can't replace a summary."""
+        text = ""
+        for ln in self.store.lines(case_id):
+            if ln["kind"] == "closed":
+                break
+            if ln["kind"] == "claude":
+                text = ln["text"]
+        return text
+
+    def close_scout(self, case_id, now):
+        """A good scout turn ended: its closing text's first line is the case's why, and it closes `looked`. Nothing
+        happens on a closed case."""
+        with self._locked():
+            case = self.store.case(case_id)
+            if case is None or case["closed"] is not None:
+                return
+            first = [line.strip() for line in self._closing_text(case_id).splitlines() if line.strip()][:1]
+            self.store.update_case(case_id, verdict=json.dumps({"why": first, "by": SETTLED_BY}))
+            self._close(self.store.case(case_id), "looked", now)
+
+    def scout_failed(self, case_id, now):
+        """A scout with no turn going when the next day's look comes: it closes `failed`, with no push of its own."""
+        with self._locked():
+            self._close(self.store.case(case_id), "failed", now)
+
+    def scout_last(self):
+        """{"last_at", "last_line"} of the scout that closed last: its closing text's first line, or how it ended."""
+        rows = [c for c in self.store.cases(kind="scout", limit=1000000) if c["closed"] is not None]
+        if not rows:
+            return {"last_at": None, "last_line": ""}
+        last = max(rows, key=lambda c: c["closed"])
+        return {"last_at": last["closed"], "last_line": self._scout_said(last)}
+
+    def scout_summaries(self, n):
+        """The closing texts of the last `n` scout turns that ended well, newest first."""
+        looked = (c for c in self.store.cases(kind="scout", limit=1000000) if c["close_reason"] == "looked")
+        return list(itertools.islice(filter(None, (self._closing_text(c["id"]) for c in looked)), n))
+
+    def scout_brief(self, now):
+        """What the scout's first message is made of, computed here so it says nothing the server wouldn't hold to:
+        - `hosts`, `first_run` (no scout has ended well yet);
+        - `may_file`, what the limits leave today, `waiting`, `held_by` (`waiting`, `today`, or "" when it may file),
+          `security_max`;
+        - `listeners`: {host: seeded entries} for each host with no key `listeners:<host>`. A host with none left has
+          nothing to report and isn't held, nor has a host with no list at all; a list that exists and can't be read
+          says so;
+        - `dismissed` (and `done: <words>`, a person's reason too), `current`, `closed_recent`, each {key, title, at,
+          state, reason}, newest filed first, and `closed_older`, how many left out;
+        - `summaries`, the last seven closing texts;
+        - `changes`, every inventory change but a package's since the last good run, and `package_changes`, {host: n}."""
+        counts, limits = self.suggestion_counts(now), self.config.scout
+        room = min(limits.max_new - counts["today"], limits.max_waiting - counts["waiting"])
+        held_by = "" if room > 0 else "waiting" if counts["waiting"] >= limits.max_waiting else "today"
+        hosts = [host.name for host in self.hosts]
+        listeners = {}
+        for host in hosts:
+            if self.store.suggestion_by_key(idea_key("listeners:" + host)) is None:
+                entries = self.seeded_entries(host)
+                if entries is None or entries:
+                    listeners[host] = ["(the list could not be read)"] if entries is None else entries
+        ideas = {"dismissed": [], "current": [], "closed_recent": []}
+        older = 0
+        for case in self.store.suggestions():
+            word, _, words = (case["close_reason"] or "").partition(": ")
+            kept = "current" if case["closed"] is None else "dismissed" if _turned_down(case) else "closed_recent"
+            if kept == "closed_recent" and case["closed"] < now - IDEA_RECENT_S:
+                older += 1
+                continue
+            state = word or ("security" if case["kind"] == "security" else case["idea"])
+            ideas[kept].append({"key": case["ident"][len(IDEA_PREFIX):], "title": case["title"], "state": state,
+                                "at": case["closed"] or case["opened"], "reason": words})
+        last = next((c for c in self.store.cases(kind="scout", limit=1000000) if c["close_reason"] == "looked"), None)
+        since = last["opened"] if last else now - SCOUT_FIRST_WINDOW_S
+        changes = self.store.inventory_changes(None, since, hosts=hosts)
+        packages = collections.Counter(c["host"] for c in changes if c["kind"] == "package")
+        return {"hosts": hosts, "may_file": max(room, 0), "waiting": counts["waiting"], "held_by": held_by,
+                "security_max": SECURITY_PER_RUN, "first_run": last is None, "listeners": listeners, **ideas,
+                "closed_older": older, "summaries": self.scout_summaries(7),
+                "changes": [c for c in changes if c["kind"] != "package"], "package_changes": dict(packages)}
+
+    def suggestion_counts(self, now):
+        """{"waiting": open and untouched, "today": filed this local day, however they ended, "tasks": kept for later}.
+        A --security filing is none of these."""
+        midnight = datetime.datetime.combine(self._day(now), datetime.time(0), tzinfo=self.zone).timestamp()
+        rows = [c for c in self.store.suggestions(since=midnight) if c["kind"] == "suggestion"]
+        return {"waiting": sum(_idea_waiting(c) for c in rows),
+                "today": sum(c["opened"] >= midnight for c in rows),
+                "tasks": sum(c["closed"] is None and c["idea"] == "task" for c in rows)}
+
+    def _filing(self, scout_case, key, title, body, hosts, again, now):
+        """The fields a filing shares, once what it says is checked and the key's memory allows it. SuggestRefused
+        otherwise. A closed key takes `again`, whose line goes on top of the body. Under the lock."""
+        scout = self.store.case(scout_case) if isinstance(scout_case, int) else None
+        if (scout is None or scout["kind"] != "scout" or scout["closed"] is not None
+                or scout["agent_state"] not in ("running", "waiting")):
+            raise SuggestRefused(400, "no_scout_turn", "only a running scout turn can file a suggestion")
+        known = self.config.secrets()
+        key = idea_key(key)
+        if not IDEA_KEY.fullmatch(key):
+            raise SuggestRefused(400, "bad_key", "a key starts with a letter or digit, then has letters, digits, `:`, "
+                                                 "`.`, `_` or `-`, at most 81 in all")
+        title = scrub.redact(one_line(clean_text(title or "")), known)    # a lone surrogate can't be stored
+        if not title or len(title) > IDEA_TITLE_MAX:
+            raise SuggestRefused(400, "bad_title", "a title is one line of 1 to %d characters (this one has %d)"
+                                 % (IDEA_TITLE_MAX, len(title)))
+        text = scrub.redact(clean_text(body or ""), known).strip()
+        if not text:
+            raise SuggestRefused(400, "bad_body", "a suggestion needs a body")
+        again = scrub.redact(one_line(clean_text(again or "")), known)
+        if again:
+            text = "Again: %s\n\n%s" % (again, text)
+        if len(text.encode()) > IDEA_BODY_MAX:
+            raise SuggestRefused(400, "bad_body", "a body with its --again line is at most %d bytes (this one has %d)"
+                                 % (IDEA_BODY_MAX, len(text.encode())))
+        names = []
+        for word in hosts:
+            host = find_host(self.hosts, str(word))
+            if host is None:
+                raise SuggestRefused(400, "bad_host", "unknown host %r: name one of %s"
+                                     % (str(word)[:60], ", ".join(self._host_names())))
+            if host.name not in names:
+                names.append(host.name)
+        last = self.store.suggestion_by_key(key)
+        if last is not None and last["closed"] is None:
+            raise SuggestRefused(409, "open", "%s is open already, as case %d: %s" % (key, last["id"], last["title"]))
+        if last is not None and not again:
+            day = datetime.datetime.fromtimestamp(last["closed"], self.zone).date().isoformat()
+            raise SuggestRefused(409, "closed", '%s closed on %s (%s): file it again only with --again "what changed"'
+                                 % (key, day, last["close_reason"]))
+        return {"host": names[0] if names else self._home_host(), "title": title, "ident": IDEA_PREFIX + key,
+                "evidence": text, "sender": str(scout_case), "card": ", ".join(names) if len(names) > 1 else None}
+
+    def _file(self, filing, now, **fields):
+        """A case from a checked filing, with a line on the scout's case that says so; returns its id."""
+        cid = self.store.add_case(source="scout", opened=now, triage="off", **filing, **fields)
+        self.store.add_line(cid, now, "opened", "from the scout, case %s" % filing["sender"])
+        self.store.add_line(int(filing["sender"]), now, "opened case", "case %d: %s" % (cid, filing["title"]))
+        return cid
+
+    def suggest(self, scout_case, *, key, title, body, hosts=(), again="", security=False, now):
+        """Files one suggestion for the live turn of `scout_case`; returns its id. It is decided from the start, so it
+        never pushes, and waits for a tap. SuggestRefused says why not. `security` is open_scout_security."""
+        if security:
+            return self.open_scout_security(scout_case, key=key, title=title, body=body, hosts=hosts, again=again, now=now)
+        with self._locked():
+            filing = self._filing(scout_case, key, title, body, hosts, again, now)
+            counts = self.suggestion_counts(now)
+            if counts["today"] >= self.config.scout.max_new:
+                raise SuggestRefused(429, "max_new", "%d filed today, the limit: keep the best" % counts["today"])
+            if counts["waiting"] >= self.config.scout.max_waiting:
+                raise SuggestRefused(429, "max_waiting", "%d are waiting, the limit: only --security files now, so keep "
+                                                         "the best for when the list has room" % counts["waiting"])
+            return self._file(filing, now, kind="suggestion", idea="new", decided="none", decided_at=now)
+
+    def open_scout_security(self, scout_case, *, key, title, body, hosts=(), again="", now):
+        """A security matter of the scout's: a security case under the key's memory, at most SECURITY_PER_RUN a turn,
+        whatever the limits on suggestions. It has no verdict, so tick holds it to today's digest_at (now, once that
+        has passed) and decide pushes it, once; the deadline is stored, so a restart keeps it."""
+        with self._locked():
+            filing = self._filing(scout_case, key, title, body, hosts, again, now)
+            run = [c for c in self.store.suggestions() if c["kind"] == "security" and c["sender"] == filing["sender"]]
+            if len(run) >= SECURITY_PER_RUN:
+                raise SuggestRefused(429, "max_security", "%d security items filed this run, the limit: keep the worst"
+                                     % len(run))
+            at = datetime.datetime.combine(self._day(now), self.config.digest_at, tzinfo=self.zone).timestamp()
+            return self._file(filing, now, kind="security", security=1, deadline=max(at, now))
+
+    def _suggestion(self, case_id):
+        """The open suggestion `case_id`. LookupError for no such case, ValueError for anything else."""
+        case = self._case(case_id)
+        if case["kind"] != "suggestion" or case["closed"] is not None:
+            raise SuggestRefused(400, "not_a_suggestion", "case %d is not an open suggestion" % case_id)
+        return case
+
+    def accept(self, case_id, now):
+        """Accept: `idea` becomes `accepted`. True when it did; False on a repeat, which changes nothing, so the engine
+        starts a turn only on True. An accepted idea whose turn failed (read from the case's agent state, nothing
+        stored for it) takes the tap again: `agent_last` is cleared in the same step, so a second tap at once is a
+        repeat. ValueError unless it is an open suggestion. The turn is the engine's."""
+        with self._locked():
+            case = self._suggestion(case_id)
+            if case["idea"] == "accepted":
+                if not _turn_failed(case):
+                    return False
+                self.store.update_case(case_id, agent_last="")
+                self.store.add_line(case_id, now, "accepted", "accepted by the user again: the last turn failed")
+                return True
+            self.store.update_case(case_id, idea="accepted")
+            self.store.add_line(case_id, now, "accepted", "accepted by the user")
+            return True
+
+    def make_task(self, case_id, now):
+        """Make it a task: it leaves the suggestions and stays until Accept or Dismiss, with no expiry. ValueError
+        unless it is an open suggestion not accepted yet."""
+        with self._locked():
+            idea = self._suggestion(case_id)["idea"]
+            if idea == "accepted":
+                raise SuggestRefused(400, "accepted_already", "case %d is accepted already: Dismiss closes it" % case_id)
+            if idea != "task":
+                self.store.update_case(case_id, idea="task")
+                self.store.add_line(case_id, now, "task", "kept as a task by the user")
+
+    def _age_suggestion(self, case, now):
+        """A waiting suggestion expires, a task never does, and an accepted one is done once idle, or expires if its
+        last turn failed (the read is of the last turn, not of Accept's own). A turn at work holds both off: someone is on it."""
+        if case["agent_state"] not in IDLE_STATES:
+            return
+        if case["idea"] == "new" and now - (self.store.last_line_ts(case["id"]) or case["opened"]) >= IDEA_EXPIRE_S:
+            self._close(case, "expired", now)
+        elif case["idea"] == "accepted":
+            self._close_if_idle(case, now, "expired" if _turn_failed(case) else IDEA_DONE_IDLE)
+
     def add_agent_line(self, case_id, now, kind, text, detail=None):
         """One line of a conversation; returns its id. A lone surrogate (a stream-json escape can carry one) becomes
         U+FFFD first, since it can't be stored. Everything is redacted before it is stored, and before `detail` is
@@ -375,7 +652,8 @@ class CaseBook:
         """Once per local day, at or after `look_at` (meta `look_day`), queues the daily look at priority 3:
         - `Daily look: <host>` for each host without an open hk:unreachable finding;
         - every waiting note whose `after` is today or earlier;
-        - `Security review: <host>` for each host with known baseline items not reviewed yet (meta `review:<host>`).
+        - `Security review: <host>` for each host with known baseline items not reviewed yet (meta `review:<host>`),
+          leaving out a `triage = false` tool's.
         With triage off only the due notes move: to the digest, needing Claude Code. True when it queued something."""
         local = datetime.datetime.fromtimestamp(now, self.zone)
         today = local.date().isoformat()
@@ -411,7 +689,8 @@ class CaseBook:
                     reviewing |= {(t, c["host"]) for t in (c["ident"] or "").partition(":")[2].split(",")}
             for host in self._host_names():    # after the looks: a review never holds up the digest
                 due = sorted(t for t in known.get(host, {})
-                             if self.store.meta_get("baseline:%s:%s" % (t, host)) is not None
+                             if getattr(self.tools.get(t), "triage", True)
+                             and self.store.meta_get("baseline:%s:%s" % (t, host)) is not None
                              and self.store.meta_get("review:%s:%s" % (t, host)) is None
                              and (t, host) not in reviewing)
                 if due:
@@ -426,23 +705,40 @@ class CaseBook:
         self.store.add_line(cid, now, "opened", title)
         return cid
 
+    def _seeded_list(self, host):
+        """The entries of the host's repo list still marked `seeded …, not reviewed`. OSError for a list it can't read."""
+        rel = "security/expected/%s.txt" % host
+        path = overlay_file(self.config.tools_dirs, rel)    # the site's list wins, as it does in the tool's tar
+        if path is None:
+            raise FileNotFoundError(2, "no %s in any tools folder" % rel)
+        return [ln.strip() for ln in path.read_text(errors="replace").splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#") and SEEDED.search(ln)]
+
+    def seeded_entries(self, host):
+        """The host's seeded entries. A host with no list at all has nothing to review: []. None is for a list that
+        exists and can't be read."""
+        try:
+            return self._seeded_list(host)
+        except FileNotFoundError:
+            return []
+        except OSError:
+            return None
+
     def _review_evidence(self, host, items, tools):
         """The first baselines of `tools` on the host (their known items, by key) and, when `security` is one of
-        them, its repo list's entries still marked `seeded …, not reviewed`. A list that cannot be read says so."""
+        them, its repo list's entries still marked `seeded …, not reviewed`. No list at all is "(none)"; a list that exists
+        and cannot be read says so."""
         lines = ["Known items on %s (its first baseline; nobody has reviewed them):" % host]
         lines += ["- %s %s: %s" % (i["tool"], i["key"], one_line(i["text"] or "")) for i in items]
         if "security" not in tools:
             return cap_output("\n".join(lines + ["", 'For each item, "item" is its key (after the tool name).']),
                               LOOK_EVIDENCE_MAX)
-        rel = "security/expected/%s.txt" % host
-        path = overlay_file(self.config.tools_dirs, rel)    # the site's list wins, as it does in the tool's tar
         lines += ["", "Entries in the Security card's expected list for %s, seeded and not reviewed:" % host]
         try:
-            if path is None:
-                raise FileNotFoundError(2, "no %s in any tools folder" % rel)
-            seeded = [ln.strip() for ln in path.read_text(errors="replace").splitlines()
-                      if ln.strip() and not ln.lstrip().startswith("#") and SEEDED.search(ln)]
-        except OSError as e:
+            seeded = self._seeded_list(host)
+        except FileNotFoundError:    # no list at all is nothing to review, as `seeded_entries` reads it
+            lines.append("(none)")
+        except OSError as e:    # one that exists and can't be read says so
             lines.append("(the list could not be read: %s)" % (e.strerror or e))
         else:
             lines += ["- " + ln for ln in seeded] or ["(none)"]
@@ -457,7 +753,13 @@ class CaseBook:
         - `needs_claude`: open cases waiting for Claude Code;
         - `quiet`: {"capture": n, "hog": m} the triage model kept quiet;
         - `look_pending`: a daily look, review or due note is still queued or triaging;
-        - `agent_tools_line`: on a local Monday, the agent tools no repo tool has folded in; else "". """
+        - `agent_tools_line`: on a local Monday, the agent tools no repo tool has folded in; else "";
+        - `suggestion_lines`: the title of each idea filed since then, security ones too, oldest first; one a person has
+          closed already (done, dismissed, expired) is left out: it no longer waits;
+        - `suggestions_more`: how many wait beyond those;
+        - `scout_line`: `_scout_line`;
+        - `tasks_line`: on a local Monday, `Tasks: n waiting`; else "";
+        - `host_lines`: `_host_lines`."""
         with self._lock:
             rows = {c["id"]: c for c in self.store.cases(since=since, limit=1000000)}
             for c in self.store.cases(open_only=True, limit=1000000):
@@ -478,6 +780,9 @@ class CaseBook:
                     continue
                 why = (_verdict_of(c) or {}).get("why") or [""]
                 inbox.append("%s: %s" % (c["title"], why[0]))
+            counts = self.suggestion_counts(now)
+            filed = [c for c in reversed(self.store.suggestions(since=since))
+                     if c["opened"] >= since and c["closed"] is None]
             quiet = {"capture": 0, "hog": 0}
             for c in cases:
                 if c["decided"] == "quiet" and c["kind"] in quiet and (c["decided_at"] or 0) >= since:
@@ -486,8 +791,66 @@ class CaseBook:
                     "needs_claude": sum(1 for c in cases
                                         if c["closed"] is None and _claude_label(c) == "for Claude Code"),
                     "quiet": quiet, "agent_tools_line": self._agent_tools_line(now),
+                    "suggestion_lines": [c["title"] for c in filed],
+                    "suggestions_more": counts["waiting"] - sum(_idea_waiting(c) for c in filed),
+                    "scout_line": self._scout_line(cases, since, counts["waiting"]),
+                    "tasks_line": self._tasks_line(counts["tasks"], now), "host_lines": self._host_lines(since),
                     "look_pending": any(c["closed"] is None and c["triage"] in IN_QUEUE
                                         and _waits_for_triage(c) and c["kind"] != "review" for c in cases)}
+
+    def _scout_said(self, case):
+        """What `case`, a scout, comes to in a few words: its closing text's first line, or how it stands."""
+        if case["close_reason"] == "looked":
+            return ((_verdict_of(case) or {}).get("why") or ["looked"])[0]
+        if case["closed"] is None and case["agent_state"] == "limited":
+            return "waiting for the usage limit"
+        if case["closed"] is None and case["agent_state"] not in IDLE_STATES:
+            return "still running"
+        # closing `failed` adds nothing to the words the turn's end left on the case; a later turn's `started` is no reason
+        reason = case["close_reason"] if case["close_reason"] != "failed" else ""
+        # a reply is no reason: not one after the close, nor one before it (its first word is a `you` line)
+        end = ("closed", "you") if case["agent_reply"] else ("closed",)
+        lines = itertools.takewhile(lambda ln: ln["kind"] not in end, self.store.lines(case["id"]))
+        words = reason or next((ln["text"] for ln in reversed(list(lines))
+                                if ln["kind"] == "agent" and ln["text"] != "started"), "")
+        dismissed = (case["close_reason"] or "").startswith("dismissed")    # a person's, whatever the last turn did
+        if (case["agent_last"] == "stopped" and not case["agent_reply"]) or dismissed:    # a look's Stop or the 6-hour cap, or a Dismiss: its words say which
+            return words or "stopped"
+        return "failed: " + words if words else "failed"
+
+    def _scout_line(self, cases, since, waiting):
+        """`Scout: <what it said>`, of the newest scout opened since the last digest. One still on from before that
+        counts: while it is, no other opens. So does one that closed `looked` since, though it opened before. With the list full it says so first, whether or not there was a look."""
+        scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (
+            c["closed"] is None and c["agent_state"] not in IDLE_STATES) or (
+            c["close_reason"] == "looked" and c["closed"] >= since))]
+        said = self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"]))) if scouts else ""
+        if waiting >= self.config.scout.max_waiting:
+            full = "it has stopped filing: %d are waiting" % waiting
+            said = "%s; %s" % (full, said) if said else full
+        return "Scout: " + said if said else ""
+
+    def _tasks_line(self, tasks, now):
+        if not tasks or datetime.datetime.fromtimestamp(now, self.zone).weekday() != 0:
+            return ""
+        return "Tasks: %d waiting" % tasks
+
+    def _host_lines(self, since):
+        """`<host>: <kind> <name>` for what is new on the fleet since the last digest, at most HOST_LINES_MAX and then
+        `… n more`: a unit, a container that isn't `throwaway`, a binary flagged `service`. A service has a row of each
+        kind under one name when its unit file is new too, and that is one thing: its unit says it."""
+        new = [c for c in self.store.inventory_changes(None, since, kinds=("unit", "container", "binary"),
+                                                       hosts=self._host_names()) if c["change"] == "new"]
+        units = {(c["host"], c["name"]) for c in new if c["kind"] == "unit"}
+
+        def kept(c):
+            flags = c["flags"].split()
+            return {"unit": True, "container": "throwaway" not in flags,
+                    "binary": "service" in flags and (c["host"], c["name"]) not in units}[c["kind"]]
+
+        lines = ["%s: %s %s" % (c["host"], c["kind"], c["name"]) for c in new if kept(c)]
+        over = len(lines) - HOST_LINES_MAX
+        return lines[:HOST_LINES_MAX] + (["… %d more" % over] if over > 0 else [])
 
     def _agent_tools_line(self, now):
         if datetime.datetime.fromtimestamp(now, self.zone).weekday() != 0:
@@ -600,6 +963,9 @@ class CaseBook:
         if self.notifier is None:
             return True, None
         lines = [case["autofix"]] if case.get("autofix") else []    # an auto-fix's failure comes first
+        joined = [ln["text"] for ln in self.store.lines(case["id"]) if ln["kind"] == "joined"]
+        if case.get("push_id") is not None and joined:    # one more push on a group's case: what it is for leads
+            lines.insert(0, "%s since the last push" % joined[-1])
         v = _as_dict(verdict)
         if v and v.get("why"):
             lines.append(scrub.push_why(v["why"], self.config.secrets()))
@@ -810,7 +1176,7 @@ class CaseBook:
         return case["kind"] == "rule" and f["level"] != "fail"
 
     def _no_verdict_reason(self, case):
-        if case["kind"] in NO_VERDICT_KINDS:
+        if case["kind"] in NO_VERDICT_KINDS or case["source"] == "scout":    # a scout's security case is a filed note
             return None
         triage = case["triage"]
         if triage == "off":
@@ -838,12 +1204,14 @@ class CaseBook:
     def tick(self, now):
         """Every open, undecided case past its deadline is decided without a verdict. One that has its verdict
         already, or a security case whose item is gone again (its push could not be queued then), is due at once.
-        An idle ask with no new line for ASK_IDLE_CLOSE_S and no open prompt closes."""
+        An idle ask or scout with no new line for ASK_IDLE_CLOSE_S and no open prompt closes; suggestions age."""
         with self._locked():
             self._judge_auto_fixes(now)
             for case in reversed(self.store.cases(open_only=True, limit=1000000)):    # the oldest pushes first
-                if case["kind"] == "ask" and case["agent_state"] == "idle":
+                if case["kind"] in ("ask", "scout") and case["agent_state"] == "idle":
                     self._close_if_idle(case, now)
+                elif case["kind"] == "suggestion":
+                    self._age_suggestion(case, now)
                 if case["decided"] is not None or _waits_for_triage(case) or self.held(case, now):
                     continue
                 v = _verdict_of(case)
@@ -855,10 +1223,10 @@ class CaseBook:
                 except Exception as e:    # one broken case never stops the others
                     self._log("deciding case %d" % case["id"], e)
 
-    def _close_if_idle(self, case, now):
+    def _close_if_idle(self, case, now, reason="idle for 7 days"):
         last = self.store.last_line_ts(case["id"]) or case["opened"]
         if now - last > ASK_IDLE_CLOSE_S and not self.store.open_prompts(case["id"]):
-            self._close(case, "idle for 7 days", now)
+            self._close(case, reason, now)
 
     def verdict(self, case_id, verdict, dropped, now):
         """The triage model's verdict (or None, `dropped` saying why there is none) for the case. An undecided case
@@ -877,7 +1245,8 @@ class CaseBook:
             else:
                 self.store.add_line(case_id, now, "no verdict", dropped or "no verdict")
             if v and dropped:
-                self.store.add_line(case_id, now, "fix dropped", dropped)
+                kind = "suggestions" if case["kind"] == "review" else "fix dropped"    # a review takes no fix
+                self.store.add_line(case_id, now, kind, dropped.removeprefix(kind + ": "))    # clients add the kind
             case = self.store.case(case_id)
             if case["closed"] is not None:
                 return
@@ -1067,12 +1436,38 @@ class CaseBook:
         """A security case whose tool went off stays open under Needs you, with a line saying so: nothing cleared the
         finding and nobody has reviewed it, so a swap or a switch must not hide a login or a listener. One that has
         not pushed yet pushes now, as for an item that went (a push that cannot be queued is retried at the next
-        tick). Only a tap ends it: Dismiss, or Expected where the item is still known."""
+        tick). Only a tap ends it: Dismiss, or Expected where the item, or a member of its group, is still known."""
         if case["decided"] is None:
             v = _verdict_of(case)
             self._apply(case, v, now, no_verdict=None if v else self._no_verdict_reason(case))
         self.store.add_line(case["id"], now, "off", "its tool is off (%s): nobody has reviewed this, so it stays open "
                                                     "until you do" % off)
+
+    def group_changed(self, case_id, finding, lines, fresh, told, now):
+        """A group's run, on its open case: the title and evidence follow the count. `lines` are every member's (key, words),
+        `fresh` the keys no item held before this run, and `told` says this run gave them their items: until then they
+        wait on the debounce, off the list, for the run that passes it to tell them.
+        `listed` is what this case has told, by key, for good: new words for a member don't move it, and neither does a tool
+        going off, which forgets the items (_close_departed) while the case stays open. A fresh member it doesn't hold is
+        what joined: a `joined` line, and a case that has decided goes through its decision once more, so a run that brings
+        a new member is one more push. A failed queue leaves it undecided, for the next tick. An undecided case does nothing
+        more: its one push carries the count. No list yet is the run that opened the case, since every build that prints `group` writes the list: nothing joined it."""
+        with self._locked():
+            case = self.store.case(case_id)
+            if case is None or case["closed"] is not None:
+                return
+            head = "%s %s: %s" % (finding["level"], case["card"] or finding["tool"], finding["text"])
+            listed = set(_json_of(case["listed"], []))
+            joined = [t for k, t in lines if told and k in fresh and k not in listed] if case["listed"] else []
+            self.store.update_case(case_id, title=finding["text"],
+                                   evidence=cut_bytes("\n".join([head, *(t for _, t in lines)]), EXCERPT_MAX),
+                                   listed=json.dumps(sorted(listed | {k for k, _ in lines if told or k not in fresh})))
+            if not joined:
+                return
+            self.store.add_line(case_id, now, "joined", "%d more" % len(joined), detail="\n".join(joined))
+            if case["decided"] is not None:
+                self.store.update_case(case_id, decided=None, decided_at=None)
+                self._apply(self.store.case(case_id), _verdict_of(case), now)
 
     def finding_changed(self, finding_id, level, now):
         """A finding was seen at `level`. A rule case whose finding is no longer `fail` closes and lets go of the
@@ -1118,21 +1513,26 @@ class CaseBook:
             raise LookupError("no case %r" % (case_id,))
         return case
 
-    def dismiss(self, case_id, now):
-        """Dismiss: an open case that is not a finding's closes (`dismissed`), with no push. ValueError for a
-        finding's case (it closes when its finding clears) and for a security case not decided yet (it pushes
-        first): a tap can never silence a rule fail or a security push."""
+    def dismiss(self, case_id, now, reason=""):
+        """True when it closed the case, False when it had closed already (the reason is not kept: how it closed
+        stands). Dismiss: an open case that is not a finding's closes (`dismissed`, or `dismissed: <reason>`), with no push;
+        an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. ValueError for a finding's case (it closes when its
+        finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a rule fail
+        or a security push. The reason is redacted before the cut, so no part of a secret survives it."""
+        why = scrub.redact(one_line(clean_text(reason or "")), self.config.secrets())[:DISMISS_REASON_MAX].rstrip()
         with self._locked():
             case = self._case(case_id)
             if case["closed"] is not None and case["source"] != "finding":
-                return
-            refused = _dismiss_refused(case, self._off_orphan(case))
+                return False
+            refused = _dismiss_refused(case, self._off_orphan(case), self.zone)
             if refused:
                 raise ValueError(refused)
-            self.store.add_line(case_id, now, "dismissed", "dismissed by the user")
+            self.store.add_line(case_id, now, "dismissed", "dismissed by the user" + (": " + why if why else ""))
             if case["decided"] is None:
                 self.store.update_case(case_id, decided="none", decided_at=now)
-            self._close(self.store.case(case_id), "dismissed", now)
+            word = "done" if case["idea"] == "accepted" else "dismissed"    # the reason is the key's memory either way
+            self._close(self.store.case(case_id), word + ": " + why if why else word, now)
+            return True
 
     def teach(self, case_id, verb, now):
         """Noise or Should have pushed: one line in the host's notes for the triage model, on a
@@ -1197,7 +1597,8 @@ class CaseBook:
                 "needs_claude": bool(case.get("needs_claude")), "claude_label": _claude_label(case),
                 "agent_state": case.get("agent_state") or "",
                 "why": case.get("agent_why") or (str(why[0]) if isinstance(why, list) and why else ""),
-                "triage": case["triage"], "level": self.level_of(case)}
+                "triage": case["triage"], "level": self.level_of(case), "idea": case.get("idea") or "",
+                "hosts": case["card"].split(", ") if case["source"] == "scout" and case.get("card") else [case["host"]]}
 
     def briefs(self, open_only=False, since=None):
         return [self.brief(c) for c in self.store.cases(open_only=open_only, since=since)]
@@ -1232,34 +1633,61 @@ class CaseBook:
             entry = self.safe.entry_of_case(case)
         safe = None if entry is None else {"entry": entry["id"], "state": entry["state"],
                                            "pause_reason": entry["pause_reason"], "words": entry["words"]}
-        left = ("agent_held",) if after is None else ("agent_held", "evidence")    # a poll reads neither
-        row = {k: v for k, v in case.items() if k not in left}    # held: raw words on their way to Claude, not shown
+        left = ("agent_held", "listed") if after is None else ("agent_held", "listed", "evidence")    # a poll reads none
+        row = {k: v for k, v in case.items() if k not in left}    # held: raw words on their way to Claude; listed: the server's
         return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
-                "taps": self.taps(case), "triage_name": self.triage_name, "offer": offer, "safe": safe,
+                "taps": self.taps(case), "expected_words": self.expected_words(case), "triage_name": self.triage_name,
+                "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),
                 "agent": self.agent.view(case, with_code, cut=after is not None) if self.agent is not None else None,
                 **({} if after is not None else
                    {"proposal": self.proposals.review(case) if self.proposals is not None else None})}
 
-    def expectable_item(self, case):
-        """The baseline item Expected on this case marks (the one rule for the tap and for Engine.mark_expected):
-        a finding's case whose item is known or seen, open or closed. None when there is none, or it is expected
-        already."""
+    def expectable_items(self, case):
+        """The baseline items Expected on this case marks (the one rule for the tap and for Engine.mark_expected): a
+        finding's case whose item is known or seen, open or closed, or its group's members not yet expected. [] when there
+        is none, or it is expected already. A closed group case offers only what it told (`listed`), so its page never
+        marks what it never named, and none while its group's open row belongs to another case: a tap would close that
+        case too."""
         if case["source"] != "finding":
-            return None
+            return []
         tool, _, ident = (case["ident"] or "").partition("/")
         item = self.store.item(tool, case["host"], ident)
-        return item if item is not None and item["state"] != "expected" else None
+        if item is not None:
+            return [item] if item["state"] != "expected" else []
+        members = [i for i in self.store.group_items(tool, case["host"], ident) if i["state"] != "expected"]
+        if case["closed"] is None:
+            return members
+        row = self.store.open_finding(tool, case["host"], ident)
+        if row is not None and row["case_id"] not in (None, case["id"]):
+            return []
+        listed = set(_json_of(case["listed"], []))
+        return [i for i in members if i["key"] in listed]
+
+    def expected_words(self, case):
+        """What Expected asks before it marks, the one source for the page, or None with nothing to mark."""
+        items = self.expectable_items(case)
+        if not items:
+            return None
+        if len(items) == 1:
+            return "Mark this as expected on %s? It will not alert again." % case["host"]
+        return "Mark these %d as expected on %s? A new one still alerts." % (len(items), case["host"])
 
     def taps(self, case):
         """The taps this case takes now, in the order the page shows them: noise and should-push where triage
-        decides, expected where expectable_item() finds an item, dismiss where dismiss() allows it, but never for a tool
-        case, which has Approve and Reject. The page and hk show exactly these, so neither repeats the rules."""
+        decides, expected where expectable_items() finds any, dismiss where dismiss() allows it, but never for a tool
+        case, which has Approve and Reject. An open suggestion's are by its `idea`. The page and hk show exactly these,
+        so neither repeats the rules."""
+        if case["kind"] == "suggestion":
+            if case["closed"] is not None:
+                return []
+            retry = case["idea"] == "accepted" and _turn_failed(case)
+            return list(RETRY_TAPS if retry else IDEA_TAPS.get(case["idea"], ()))
         out = ["noise", "should-push"] if decides_push(case) else []
-        if self.expectable_item(case) is not None:
+        if self.expectable_items(case):
             out.append("expected")
-        if case["kind"] != "tool" and _dismiss_refused(case, self._off_orphan(case)) is None:
+        if case["kind"] != "tool" and _dismiss_refused(case, self._off_orphan(case), self.zone) is None:
             out.append("dismiss")
         return out
 
@@ -1326,7 +1754,9 @@ class CaseBook:
 
     def evidence_for(self, case, now):
         """The evidence the triage model gets: a daily look's is read now (the host's open findings and its cases of
-        the last 24 h, titles and first why lines); every other case's is what it opened with."""
+        the last 24 h, titles and first why lines, but nothing the scout filed, which it would raise as attention items,
+        and a --security one only until it has pushed, or a look finding the same hole would push it a second time);
+        every other case's is what it opened with."""
         if case.get("kind") != "look" or case.get("ident") != "daily":
             return case.get("evidence") or ""
         host = case["host"]
@@ -1335,7 +1765,8 @@ class CaseBook:
             rows = {c["id"]: c for c in self.store.cases(since=now - 86400, limit=1000000)}
             for c in self.store.cases(open_only=True, limit=1000000):    # an old one still open: it is seen too
                 rows.setdefault(c["id"], c)
-            recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]),
+            recent = sorted((c for c in rows.values() if c["host"] == host and c["id"] != case["id"]
+                             and (c["source"] != "scout" or (c["kind"] == "security" and c["decided"] is not None))),
                             key=lambda c: (c["opened"], c["id"]), reverse=True)
         lines = ["Open findings on %s:" % host]
         lines += ["- %s %s: %s" % (f["level"], f["tool"], one_line(f["text"])) for f in findings] or ["(none)"]

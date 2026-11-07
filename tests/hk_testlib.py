@@ -19,6 +19,7 @@ import time
 
 HK = Path(__file__).resolve().parents[1]
 HOSTS_TOML = HK / "tests" / "hosts.toml"    # the made-up test fleet; public tests never read a site's hosts.toml
+FEED_FIXTURES = HK / "tests" / "fixtures" / "cve"    # cut from what the public feeds answered
 
 _py39 = []
 
@@ -98,8 +99,9 @@ def make_fake_ssh(dir):
     return ssh
 
 
-def wait_until(fn, timeout=10.0, every=0.02):
-    """Call fn until it returns something true, and return that; AssertionError with its last value at the timeout."""
+def wait_until(fn, timeout=30.0, every=0.02):
+    """Call fn until it returns something true, and return that; AssertionError with its last value at the timeout, which
+    only says when a failing test gives up: a loaded host takes over 10 s on a 9 MiB line."""
     deadline = time.monotonic() + timeout
     while True:
         value = fn()
@@ -217,26 +219,48 @@ class FakeRun:
     unreachable: bool = False
     reason: object = None
     changes: bool = False
+    needs_confirm: bool = False
     error: object = None
     gate: object = None
+
+
+class FakeAgent:
+    """`engine.agent` of a FakeEngine, as far as `/api/scout` reads it: `scout_result` is the case it opens, or the
+    exception it raises."""
+
+    def __init__(self):
+        self.scout_result = 7
+
+    def scout_now(self, now):
+        if isinstance(self.scout_result, Exception):
+            raise self.scout_result
+        return self.scout_result
 
 
 class FakeEngine:
     """Stands in for hkcore.engine.Engine behind hkcore.web.make_servers: scripted answers, recorded calls.
     Set status_result, inventory_result, self_result, metric_hosts_result {metric: [host]},
-    history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun} (tool_changes reads their
-    `changes`)."""
+    history_result {(metric, host): [(ts, min, avg, max)]}, runs {tool: FakeRun} (tool_needs_code reads their
+    `changes` and `needs_confirm`), installed_rows_result, installed_changes_result, installed_reads_result {host: (read, base)}. `run_cases` holds each run_now's
+    `case`."""
 
     def __init__(self):
         self.last_tick = time.time()
         self.calls = []    # (method name, *arguments)
+        self.run_cases = []    # run_now's `case`, call by call
         self.events = []    # (client, payload, now)
         self.status_result = {"verdict": {"text": "All good", "need_you": 0, "notes": 0}, "generated": 0,
                               "findings": [], "cards": [], "hosts": [], "links": {"page": "", "zellij": ""},
                               "triage_name": "the model", "tools_off": [], "tools_off_line": "",
                               "agent": {"enabled": False, "why": "no [agent] command in the config", "running": [],
-                                        "prompts": [], "limit": None, "limit_text": ""}}
+                                        "prompts": [], "limit": None, "limit_text": ""},
+                              "scout": {"enabled": False, "why": "no [agent] command in the config", "at": "", "running": None,
+                                        "last_at": None, "last_line": ""}}
+        self.agent = FakeAgent()
         self.inventory_result = []
+        self.installed_rows_result = {"rows": [], "total": 0, "capped": False, "counts": {}}
+        self.installed_changes_result = []
+        self.installed_reads_result = {}
         self.self_result = {"pid": 1}
         self.metric_hosts_result = {}
         self.history_result = {}
@@ -262,6 +286,21 @@ class FakeEngine:
     def inventory(self):
         self._call("inventory")
         return self.inventory_result
+
+    def installed_rows(self, host=None, kinds=(), words=(), limit=2000):
+        self._call("installed_rows", host, tuple(kinds), tuple(words), limit)
+        return self.installed_rows_result
+
+    def installed_changes(self, host, since, kinds=(), words=()):
+        self._call("installed_changes", host, since, tuple(kinds), tuple(words))
+        return self.installed_changes_result
+
+    def installed_reads(self, hosts):
+        """{host: (read, base)}, the times of its latest whole run and of its first, or (None, None): a minute ago and a
+        month ago unless `installed_reads_result` says otherwise ({host: (read, base)})."""
+        self._call("installed_reads", tuple(hosts))
+        now = time.time()
+        return {h: self.installed_reads_result.get(h, (now - 60, now - 30 * 86400)) for h in hosts}
 
     def self_stats(self, now):
         self._call("self_stats", now)
@@ -293,8 +332,12 @@ class FakeEngine:
             raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
         self.notes_result["notes"][name] = text
 
-    def dismiss_case(self, case_id, now):
-        self.cases.dismiss(case_id, now)
+    def dismiss_case(self, case_id, now, reason=""):
+        return self.cases.dismiss(case_id, now, reason)
+
+    def accept_case(self, case_id, now):
+        self._call("accept_case", case_id)
+        return self.cases.accept(case_id, now)
 
     def mark_expected(self, case_id, now):
         self._call("mark_expected", case_id)
@@ -325,19 +368,20 @@ class FakeEngine:
             self.events.append((client, payload, now))
             return len(self.events)
 
-    def tool_changes(self, name):
+    def tool_needs_code(self, name):
         run = self.runs.get(name)
-        return bool(run is not None and run.changes)
+        return bool(run is not None and (run.changes or run.needs_confirm))
 
-    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False):
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
         from hkcore.runner import RunResult
         self._call("run_now", tool_name, host_name, dict(raw_args), detail, confirm)
+        self.run_cases.append(case)
         run = self.runs.get(tool_name)
         if run is None:
             raise LookupError("unknown tool %r" % tool_name)
         if run.error is not None:
             raise run.error
-        if run.changes and not confirm:
+        if (run.changes or run.needs_confirm) and not confirm:
             raise PermissionError("confirm required")
         started = time.time()
 
@@ -443,6 +487,218 @@ class _LLMHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
         pass
+
+
+class FakeFeeds(ThreadingHTTPServer):
+    """The public vulnerability feeds on loopback, built from what the real ones answered (tests/fixtures/cve): `osv`
+    is the base of a fake OSV.dev, `kev` and `tracker` the URLs of the two lists. No test reaches a real feed.
+
+    OSV answers by `hits` and `records`, each keyed (ecosystem, name, version): the IDs for a batch, the whole records
+    for /v1/query. As the real one does, it pages at `page_size`, gives `{}` for a query with no hits, refuses over
+    1000 queries or a family it doesn't know with a 400, and has hits for an ancient version (`ANCIENT`; two on Ubuntu), which a key in
+    `hits` overrides. `dead_pages` makes every page after the first a 500. `kev_doc` and `tracker_doc` are served as
+    they stand, padded past the floor at the start.
+
+    `vulns` holds records by ID for GET /v1/vulns/<id> (replies key "/v1/vulns"); an ID it lacks is a 404 whose body is
+    the error shape OSV gives a 400: `code` and `message`. `endless` names packages /v1/query must never be asked for.
+
+    `replies[path]` goes first, one a request: ("status", code[, body]), ("json", value), ("raw", bytes),
+    ("redirect", url), ("hang", seconds), ("drip", seconds between bytes, count) for a body that trickles,
+    ("wire", bytes) for those bytes and nothing else on the connection, or ("pass",) for the usual answer.
+    `requests`: (method, path, headers dict, body text) per request."""
+
+    OSV_MAX = 1000
+    FAMILIES = ("Debian", "Ubuntu", "Alpine", "Go", "PyPI", "npm", "crates.io")
+    ANCIENT = {("openssl", "0.9.8"), ("curl", "7.0.0"), ("stdlib", "1.20.0"), ("urllib3", "1.0"), ("lodash", "1.0.0"), ("time", "0.1.0")}
+    ANCIENT_ID = "CVE-1999-0001"
+
+    def __init__(self, port=0):
+        super().__init__(("127.0.0.1", port), _FeedsHandler)
+        self.hits = {}
+        self.records = {}
+        self.vulns = {}
+        self.endless = set()    # package names whose /v1/query fails: a real one for a kernel never ends
+        self.page_size = 1000
+        self.dead_pages = False
+        self.replies = {"/v1/querybatch": [], "/v1/query": [], "/v1/vulns": [], "/kev": [], "/tracker": []}
+        self.kev_doc = padded_kev()
+        self.tracker_doc = padded_tracker()
+        self.requests = []
+        self._released = threading.Event()
+        self._thread = None
+
+    @property
+    def osv(self):
+        return "http://127.0.0.1:%d" % self.server_port
+
+    @property
+    def kev(self):
+        return self.osv + "/kev"
+
+    @property
+    def tracker(self):
+        return self.osv + "/tracker"
+
+    def add_kev(self, cve, vendor="VendorA", product="Widget", date="2020-01-02"):
+        """One more known-exploited entry, the list's count kept true."""
+        entries = self.kev_doc["vulnerabilities"]
+        entries.append(dict(entries[0], cveID=cve, vendorProject=vendor, product=product, dateAdded=date))
+        self.kev_doc["count"] = len(entries)
+
+    def batches(self):
+        """The `queries` list of each querybatch request, in order."""
+        return [json.loads(r[3])["queries"] for r in self.requests if r[1] == "/v1/querybatch"]
+
+    def start(self):
+        self._thread = threading.Thread(target=self.serve_forever, args=(0.01,), daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._released.set()    # hung requests end now
+        self.shutdown()
+        self.server_close()
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc):
+        self.stop()
+
+
+class _FeedsHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, body=b"", headers=()):
+        self.send_response(code)
+        for key, value in headers:
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, value, code=200):
+        self._send(code, json.dumps(value).encode(), (("Content-Type", "application/json"),))
+
+    def _refuse(self, message, status=400):
+        self._json({"code": 5 if status == 404 else 3, "message": message}, status)
+
+    def _page(self, items, token):
+        """(this page, the next page's token or None) of `items`, from the offset a token names."""
+        size = self.server.page_size
+        start = int(token[2:]) if token else 0
+        more = start + size < len(items)
+        return items[start:start + size], "P:%d" % (start + size) if more else None
+
+    def _batch(self, queries):
+        if len(queries) > self.server.OSV_MAX:
+            return self._refuse("too many queries")
+        results = []
+        for i, q in enumerate(queries):
+            package = q["package"]
+            if package["ecosystem"].split(":")[0] not in self.server.FAMILIES:
+                return self._refuse("error in query at index %d: rpc error: code = InvalidArgument desc = "
+                                    "invalid ecosystem" % i)
+            if q.get("page_token") and self.server.dead_pages:
+                return self._send(500, b"{}")
+            key = (package["ecosystem"], package["name"], q["version"])
+            ancient = [self.server.ANCIENT_ID] if key[1:] in self.server.ANCIENT else []
+            if ancient and package["ecosystem"].startswith("Ubuntu"):
+                ancient.append(self.server.ANCIENT_ID + "2")    # Ubuntu's canary needs two hits
+            ids, token = self._page(self.server.hits.get(key, ancient), q.get("page_token"))
+            result = {"vulns": [{"id": x, "modified": "2026-10-23T04:00:38.999424Z"} for x in ids]} if ids else {}
+            if token:
+                result["next_page_token"] = token
+            results.append(result)
+        self._json({"results": results})
+
+    def _query(self, q):
+        package = q["package"]
+        if package["name"] in self.server.endless:
+            return self._send(500, b"{}")
+        records, token = self._page(self.server.records.get((package["ecosystem"], package["name"], q["version"]), []),
+                                    q.get("page_token"))
+        result = {"vulns": records} if records else {}
+        if token:
+            result["next_page_token"] = token
+        self._json(result)
+
+    def _answer(self, body):
+        path = "/v1/vulns" if self.path.startswith("/v1/vulns/") else self.path
+        replies = self.server.replies.get(path)
+        if replies is None:
+            return self._send(404)
+        reply = replies.pop(0) if replies else ("pass",)
+        kind = reply[0]
+        if kind == "status":
+            return self._send(reply[1], reply[2].encode() if len(reply) > 2 else b"")
+        if kind == "json":
+            return self._json(reply[1])
+        if kind == "raw":
+            return self._send(200, reply[1])
+        if kind == "redirect":
+            return self._send(302, b"", (("Location", reply[1]),))
+        if kind == "hang":
+            self.server._released.wait(reply[1])
+            return self._send(200, b"{}")
+        if kind == "drip":
+            self.send_response(200)
+            self.send_header("Content-Length", str(reply[2]))
+            self.end_headers()
+            for _ in range(reply[2]):
+                if self.server._released.wait(reply[1]):
+                    break
+                self.wfile.write(b" ")
+                self.wfile.flush()
+            return
+        if kind == "wire":
+            self.close_connection = True
+            return self.wfile.write(reply[1])
+        if path == "/v1/vulns":
+            record = self.server.vulns.get(self.path[len("/v1/vulns/"):])
+            return self._json(record) if record else self._refuse("Bug not found.", 404)
+        if path == "/kev":
+            return self._json(self.server.kev_doc)
+        if path == "/tracker":
+            return self._json(self.server.tracker_doc)
+        data = json.loads(body)
+        return self._batch(data["queries"]) if path == "/v1/querybatch" else self._query(data)
+
+    def _record(self, body):
+        self.server.requests.append((self.command, self.path, dict(self.headers), body))
+        try:
+            self._answer(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass    # the client gave up on a hung request
+
+    def do_GET(self):
+        self._record("")
+
+    def do_POST(self):
+        self._record(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
+
+
+def feed_fixture(name):
+    """The parsed JSON of a captured answer in tests/fixtures/cve."""
+    return json.loads((FEED_FIXTURES / name).read_text())
+
+
+def padded_kev(size=1000):
+    """The captured KEV list, its three real entries first, padded to `size` entries."""
+    doc = feed_fixture("kev.json")
+    real = doc["vulnerabilities"]
+    doc["vulnerabilities"] = real + [dict(real[0], cveID="CVE-2000-%05d" % i) for i in range(size - len(real))]
+    doc["count"] = len(doc["vulnerabilities"])    # the real list states its own length
+    return doc
+
+
+def padded_tracker(size=1000):
+    """The captured tracker groups, padded to `size` with made-up fixed groups."""
+    real = feed_fixture("tracker.json")
+    fixed = next(g for g in real if g["status"] == "Fixed")
+    return real + [dict(fixed, name="AVG-%d" % (90000 + i), packages=["filler-%d" % i])
+                   for i in range(size - len(real))]
 
 
 class FakeNtfy(ThreadingHTTPServer):

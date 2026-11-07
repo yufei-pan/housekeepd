@@ -1,0 +1,31 @@
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 https://vendor.example.com/speedtest/debian trixie/main amd64 Packages
+     release v=1,o=vendor.example.com/speedtest,a=trixie,n=trixie,l=speedtest,c=main,b=amd64
+     origin vendor.example.com
+ 500 https://browser.example.com/deb stable/main amd64 Packages
+     release v=1.0,o=Google LLC,a=stable,n=stable,l=Google,c=main,b=amd64
+     origin browser.example.com
+ 500 https://cli.example.com/packages stable/main amd64 Packages
+     release o=gh,n=stable,l=gh,c=main,b=amd64
+     origin cli.example.com
+ 500 https://docker.example.com/linux/debian trixie/stable amd64 Packages
+     release o=Docker,a=trixie,l=Docker CE,c=stable,b=amd64
+     origin docker.example.com
+ 500 https://multimedia.example.com trixie/main amd64 Packages
+     release v=13.7,o=Unofficial Multimedia Packages,a=stable,n=trixie,l=Unofficial Multimedia Packages,c=main,b=amd64
+     origin multimedia.example.com
+ 500 http://deb.example.com/debian-security trixie-security/main amd64 Packages
+     release v=13,o=Debian,a=stable-security,n=trixie-security,l=Debian-Security,c=main,b=amd64
+     origin deb.example.com
+ 500 http://deb.example.com/debian trixie/main amd64 Packages
+     release v=13.7,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=amd64
+     origin deb.example.com
+ 500 http://deb.example.com/debian trixie/main i386 Packages
+     release v=13.7,o=Debian,a=stable,n=trixie,l=Debian,c=main,b=i386
+     origin deb.example.com
+ 500 http://repo.example.net/debian trixie/main amd64 Packages
+     release c=main,b=amd64
+     origin repo.example.net
+Pinned packages:

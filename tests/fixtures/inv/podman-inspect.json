@@ -1,0 +1,61 @@
+[
+ {
+  "Id": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "Created": "2026-11-05T04:00:16.027642127-08:00",
+  "Name": "model-server",
+  "Image": "181f34d5181f34d5181f34d5181f34d5181f34d5181f34d5181f34d5181f34d5",
+  "ImageName": "registry.example/tools/runtime:latest",
+  "ImageDigest": "sha256:9d22aa119d22aa119d22aa119d22aa119d22aa119d22aa119d22aa119d22aa11",
+  "State": {
+   "Status": "running",
+   "Pid": 42401
+  },
+  "HostConfig": {
+   "NetworkMode": "host",
+   "PortBindings": {},
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   },
+   "AutoRemove": true
+  },
+  "Config": {
+   "Image": "registry.example/tools/runtime:latest",
+   "Labels": {
+    "PODMAN_SYSTEMD_UNIT": "model-server.service"
+   }
+  }
+ },
+ {
+  "Id": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "Created": "2026-11-04T22:30:00.5-08:00",
+  "Name": "scratch",
+  "Image": "a0a0b1b1a0a0b1b1a0a0b1b1a0a0b1b1a0a0b1b1a0a0b1b1a0a0b1b1a0a0b1b1",
+  "ImageName": "registry.example/library/alpine:3.23",
+  "ImageDigest": "sha256:77ee66dd77ee66dd77ee66dd77ee66dd77ee66dd77ee66dd77ee66dd77ee66dd",
+  "State": {
+   "Status": "exited",
+   "Pid": 0
+  },
+  "HostConfig": {
+   "NetworkMode": "bridge",
+   "PortBindings": {
+    "8080/tcp": [
+     {
+      "HostIp": "0.0.0.0",
+      "HostPort": "18080"
+     }
+    ]
+   },
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   },
+   "AutoRemove": false
+  },
+  "Config": {
+   "Image": "registry.example/library/alpine:3.23",
+   "Labels": null
+  }
+ }
+]

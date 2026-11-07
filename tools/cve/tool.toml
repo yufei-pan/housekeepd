@@ -1,0 +1,13 @@
+title = "CVE watch"
+description = "Known CVEs in what the host has, by each distribution's own record: what is known exploited, what is exposed, and what no feed answers for."
+card = true
+order = 80
+every = "6h"
+timeout = "10m"
+host = "all"
+user = "root"
+triage = false
+
+[params]
+expected = { type = "text", default = "", description = "Keys housekeepd's Expected taps cover (the engine fills this on every run)" }
+rows = { type = "text", default = "", description = "all prints every ID in --detail" }

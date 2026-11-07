@@ -1,3 +1,4 @@
+import base64
 import dataclasses
 import json
 import os
@@ -9,11 +10,13 @@ import pytest
 
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
-from hkcore.config import Config, find_host, load_hosts
+from hkcore.config import AgentConfig, Config, find_host, load_hosts
 from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
+from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
-from hkcore.toolspec import TAMPERED, ArgError, ToolOff, folder_digest, load_tools
+from hkcore.term import render_dashboard
+from hkcore.toolspec import CONFIRM_REQUIRED, INVENTORY_TOOL, TAMPERED, ArgError, ToolOff, TooManyRuns, folder_digest, load_tools
 
 NOW = 1793520000.0
 HOSTS = load_hosts(HOSTS_TOML)
@@ -745,17 +748,19 @@ def test_out_folder_failure_finishes_the_run_row(engine, capsys):
     capsys.readouterr()
 
 
-def test_tool_changes_is_true_only_for_installed_changes_tools(tmp_path):
+def test_tool_needs_code_is_true_only_for_installed_changes_or_needs_confirm_tools(tmp_path):
     tools_dir = tmp_path / "tools"
     make_tools(tools_dir)
     broken = make_tool(tools_dir, "svc-stop", 'title = "Stop"\nchanges = true\nhost = "any"\n', RUN)
     (broken / "run").chmod(0o644)
+    make_tool(tools_dir, "asker", 'title = "Asker"\nneeds_confirm = true\nhost = "hub"\n', RUN)
     engine = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
     try:
         assert engine.tools["svc-stop"].error and engine.tools["svc-stop"].changes
-        assert engine.tool_changes("Unit-Restart") is True and engine.tool_changes(" unit-restart ") is True
-        assert engine.tool_changes("power") is False and engine.tool_changes("nope") is False
-        assert engine.tool_changes("svc-stop") is False and engine.tool_changes("bad") is False
+        assert engine.tool_needs_code("Unit-Restart") is True and engine.tool_needs_code(" unit-restart ") is True
+        assert engine.tool_needs_code("asker") is True
+        assert engine.tool_needs_code("power") is False and engine.tool_needs_code("nope") is False
+        assert engine.tool_needs_code("svc-stop") is False and engine.tool_needs_code("bad") is False
         assert engine.runner.calls == []
     finally:
         engine.close()
@@ -950,14 +955,14 @@ def test_status_shape_verdict_and_order(engine):
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": False}, engine.clock.t)
     s = engine.status(NOW + 1000)
     assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases",
-                     "triage_name", "agent", "tools_off", "tools_off_line"}
+                     "triage_name", "agent", "scout", "tools_off", "tools_off_line"}
     assert s["generated"] == NOW + 1000
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]
     assert set(s["open_cases"][0]) == {"id", "host", "kind", "source", "title", "opened", "closed", "decided",
                                        "quiet", "quiet_text", "needs_claude", "claude_label", "agent_state", "why", "triage",
-                                           "needs_you", "level"}
-    assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1}
+                                           "needs_you", "level", "idea", "hosts"}
+    assert s["verdict"] == {"text": "2 things need you · 1 note", "need_you": 2, "notes": 1, "suggestions": 0}
     assert [f["level"] for f in s["findings"]] == ["fail", "warn", "note"]
     f = s["findings"][0]
     assert f == {"id": 1, "tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
@@ -992,12 +997,13 @@ def test_findings_sort_by_level_then_card_then_host(engine):
 
 
 def test_verdict_all_good_and_notes_only(engine):
-    assert engine.status(NOW)["verdict"] == {"text": "All good", "need_you": 0, "notes": 0}
+    assert engine.status(NOW)["verdict"] == {"text": "All good", "need_you": 0, "notes": 0, "suggestions": 0}
     for i in range(3):
         engine.on_event("c", {"host": "vps", "title": "n%d" % i, "push": False}, NOW)
     assert engine.status(NOW)["verdict"]["text"] == "All good · 3 notes"
     feed(engine, "power", "hub", ["warn [p] pack low"])
-    assert engine.status(NOW)["verdict"] == {"text": "1 thing needs you · 3 notes", "need_you": 1, "notes": 3}
+    assert engine.status(NOW)["verdict"] == {"text": "1 thing needs you · 3 notes", "need_you": 1, "notes": 3,
+                                                  "suggestions": 0}
     engine.tick(NOW + 2 * EVENT_KEEP_S)
     assert engine.status(NOW + 2 * EVENT_KEEP_S)["verdict"]["text"] == "1 thing needs you"
 
@@ -1117,7 +1123,7 @@ def test_self_stats_shape(engine):
                            "sent_today": 1, "daily_cap": 100, "ntfy_url_set": True}
     assert s["tools"] == [{"tool": "host", "host": "router", "runs_1h": 3, "failures_1h": 1, "timeouts_1h": 0,
                            "unreachable_1h": 1, "mean_wall_s": 1.0, "max_wall_s": 1.0, "timeout_s": 30.0,
-                           "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE}]
+                           "cpu_s_1h": pytest.approx(0.3), "max_rss_kb": 1000, "last_reason": NO_ROUTE, "scheduled": True}]
     assert s["broken_tools"] == [{"name": "bad", "error": "run is not executable"}]
 
 
@@ -1241,7 +1247,7 @@ def test_remote_run_out_folder_failure_costs_only_its_images(engine):
 
 # -- the security baseline, hogs, detector cases, run_on ------------------------------------------------------
 
-SEC = "status security known=warn"
+SEC = "status security known=warn"    # what tools/security/run prints
 COCKPIT = "warn [listen:tcp/9090] cockpit.socket listens on * port 9090/tcp, not on the expected list"
 HTTP = "warn [listen:tcp/48123] python3 listens on 0.0.0.0 port 48123/tcp, not on the expected list"
 NC = "warn [listen:tcp/4444] nc listens on 0.0.0.0 port 4444/tcp, not on the expected list (nc -l 4444)"
@@ -1394,6 +1400,410 @@ def test_incomplete_first_run_takes_no_baseline(engine):
         feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
     wait(engine)
     assert calls(engine) == [] and {i["state"] for i in engine.store.items()} == {"known"}
+
+
+# -- the CVE watch: a stand-in tool printing cve's real output shapes, through the real Engine -----------------------
+
+CVE_INFO = "status security known=hide"
+SIX_H = 6 * 3600
+KEV_A = "warn [cve:kev:CVE-2026-1001] CVE-2026-1001 known exploited (VendorA Widget): webd"
+NET_A = "warn [cve:net:CVE-2026-1001] CVE-2026-1001 remote, no login, high impact: webd (exposed tcp/8443)"
+NET_B = "warn [cve:net:CVE-2026-1002] CVE-2026-1002 remote, no login, high impact: webd (exposed tcp/8443)"
+FEED_DOWN = "note [cve:not-asked] OSV did not answer (HTTP 500)"
+
+
+@pytest.fixture
+def watch(tmp_path):
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "cve", 'title = "CVE watch"\ncard = true\norder = 80\nevery = "6h"\nhost = "all"\n'
+                                'triage = false\n[params]\nexpected = { type = "text", default = "" }\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    yield e
+    e.close()
+    e.store.close()
+
+
+CVE_AGAIN = "status security known=hide again=warn"    # what tools/cve/run prints
+
+
+def cve_run(engine, items=(), note=None, exit=0, info=CVE_INFO):
+    """One scheduled run, shaped as tools/cve/run prints it: the plain block with the note, then the security block."""
+    extra = "Asked 3 of 3\n\n" + (block("status", [note]) if note else "") + (block(info, list(items)) if items else "")
+    return feed(engine, "cve", "hub", [], extra=extra, exit=exit, step=SIX_H)
+
+
+def cve_items(engine):
+    return {i["key"]: i["state"] for i in engine.store.items()}
+
+
+def test_first_whole_run_pushes_nothing_and_shows_nothing(watch):
+    cve_run(watch, [KEV_A, NET_B])
+    wait(watch)
+    assert calls(watch) == [] and watch.store.cases(limit=10) == [] and findings(watch) == []
+    assert cve_items(watch) == {"cve:kev:CVE-2026-1001": "known", "cve:net:CVE-2026-1002": "known"}
+    assert watch.status(watch.clock.t)["verdict"]["text"] == "All good"
+
+
+def test_a_new_kev_pushes_once(watch):
+    cve_run(watch)
+    cve_run(watch, [KEV_A])    # the first sighting: 6 h is too slow for a debounce
+    [case] = sec_cases(watch)
+    wait(watch)
+    assert kinds(watch) == ["security"] and calls(watch)[0][1].startswith("hub: CVE-2026-1001 known exploited")
+    cve_run(watch, [KEV_A])
+    wait(watch)
+    assert kinds(watch) == ["security"] and [c["id"] for c in sec_cases(watch)] == [case["id"]]
+
+
+def test_a_new_exposed_item_stays_amber_until_it_clears(watch):
+    cve_run(watch)
+    for _ in range(3):
+        cve_run(watch, [NET_A])
+        wait(watch)
+        assert level_of(watch, "hub", "cve:net:CVE-2026-1001") == "warn"
+    assert kinds(watch) == ["security"]
+    cve_run(watch)
+    assert level_of(watch, "hub", "cve:net:CVE-2026-1001") == "warn"    # one whole run without it isn't enough
+    cve_run(watch)
+    assert level_of(watch, "hub", "cve:net:CVE-2026-1001") is None
+
+
+def test_exposed_joining_kev_pushes(watch):
+    cve_run(watch, [NET_A])    # known at the baseline, so silent
+    cve_run(watch, [NET_A, KEV_A])
+    wait(watch)
+    assert [c["ident"] for c in sec_cases(watch)] == ["cve/cve:kev:CVE-2026-1001"] and kinds(watch) == ["security"]
+
+
+def test_a_new_place_changes_the_text_alone(watch):
+    cve_run(watch)
+    cve_run(watch, [KEV_A])
+    wait(watch)
+    cve_run(watch, [KEV_A + ", containers one, two"])
+    wait(watch)
+    assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
+    assert next(f for f in findings(watch) if f["key"] == "cve:kev:CVE-2026-1001")["text"].endswith("containers one, two")
+
+
+def test_expected_then_undo_on_a_cve_item(watch):
+    cve_run(watch)
+    cve_run(watch, [KEV_A])
+    wait(watch)
+    [case] = sec_cases(watch)
+    watch.mark_expected(case["id"], watch.clock.t)
+    assert findings(watch) == []
+    watch.run_now("cve", "hub", {}, False, None)
+    assert watch.runner.calls[-1][2]["expected"] == "cve:kev:CVE-2026-1001"    # the tool hears of it
+    cve_run(watch, [KEV_A])
+    assert findings(watch) == [] and kinds(watch) == ["security"]
+    assert watch.unexpect("cve", "hub", "cve:kev:CVE-2026-1001") is True
+    cve_run(watch, [KEV_A])
+    wait(watch)
+    assert kinds(watch) == ["security", "security"]
+
+
+def test_a_closed_item_comes_back_amber_with_no_second_push(watch):
+    cve_run(watch, info=CVE_AGAIN)
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)    # a KEV opens
+    wait(watch)
+    assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
+    cve_run(watch, info=CVE_AGAIN)    # its release goes silent: the tool prints nothing, whole
+    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn"
+    cve_run(watch, info=CVE_AGAIN)
+    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") is None    # closed after two whole runs
+    for _ in range(2):
+        cve_run(watch, [KEV_A], info=CVE_AGAIN)    # it comes back
+        wait(watch)
+        assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn"
+        assert next(f["kind"] for f in findings(watch) if f["key"] == "cve:kev:CVE-2026-1001") == ""    # plain: no case
+    assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1    # no second push, no second case
+    cve_run(watch, info=CVE_AGAIN)
+    cve_run(watch, info=CVE_AGAIN)
+    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") is None    # and it closes when it clears
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)
+    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn" and kinds(watch) == ["security"]
+
+
+def test_expected_on_the_old_closed_case_closes_the_returned_amber_at_once(watch):
+    cve_run(watch, info=CVE_AGAIN)
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)
+    wait(watch)
+    [case] = sec_cases(watch)
+    cve_run(watch, info=CVE_AGAIN)
+    cve_run(watch, info=CVE_AGAIN)    # closed after two whole runs, its case with it
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)    # it returns: a plain amber row, no case
+    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn"
+    assert "expected" in watch.cases.taps(watch.store.case(case["id"]))    # the old case still offers it
+    [amber] = [f for f in findings(watch) if f["key"] == "cve:kev:CVE-2026-1001"]
+    look = watch.finding_case(amber["id"], watch.clock.t)    # a Look on the returned amber opens its own case
+    assert look != case["id"] and watch.store.case(look)["closed"] is None
+    watch.mark_expected(case["id"], watch.clock.t)
+    assert findings(watch) == []    # the amber closes with the tap, not after two more whole runs
+    assert watch.store.case(look)["close_reason"] == "expected"    # and the Look's case with it, not as `resolved`
+    assert watch.expected_items()["hub"][0]["key"] == "cve:kev:CVE-2026-1001"
+
+
+def test_the_default_again_leaves_a_closed_item_hidden(watch):
+    cve_run(watch)
+    cve_run(watch, [KEV_A])
+    cve_run(watch)
+    cve_run(watch)
+    cve_run(watch, [KEV_A])
+    wait(watch)
+    assert findings(watch) == [] and kinds(watch) == ["security"]
+
+
+def card_lines(engine, tool="cve"):
+    """The card's markdown lines, as the page and hk draw them."""
+    return (section(engine, tool, "hub")["markdown"] or "").splitlines()
+
+
+def test_the_card_draws_no_line_of_a_known_hide_item_but_keeps_its_count(watch):
+    cve_run(watch, [KEV_A, NET_B])    # the baseline: both known, no finding
+    wait(watch)
+    assert findings(watch) == [] and watch.status(watch.clock.t)["verdict"]["text"] == "All good"
+    text = "\n".join(card_lines(watch))
+    assert "CVE-2026-1001" not in text and "CVE-2026-1002" not in text and "```status security" not in text
+    assert "Asked 3 of 3" in text    # the rest of the card stays
+    assert section(watch, "cve", "hub")["color"] == "green"
+    shown = render_dashboard(watch.status(watch.clock.t), 100, False, host=None, hide=set())    # and hk dashboard
+    assert "CVE watch" in shown and "CVE-2026-1001" not in shown
+    # hk read and the latest output keep the tool's whole output
+    assert KEV_A in watch.store.all_latest()[0]["output"]
+    # a new item beside the known ones draws, and the known ones still do not
+    cve_run(watch, [KEV_A, NET_B, NET_A])
+    text = "\n".join(card_lines(watch))
+    assert NET_A in text and KEV_A not in text and NET_B not in text and "```status security" in text
+
+
+def test_the_card_draws_no_line_of_an_expected_item(watch):
+    cve_run(watch)
+    cve_run(watch, [KEV_A, NET_B])
+    wait(watch)
+    [case] = [c for c in sec_cases(watch) if c["ident"].endswith("kev:CVE-2026-1001")]
+    assert "CVE-2026-1001" in "\n".join(card_lines(watch))    # new: it is a finding, so it draws
+    watch.mark_expected(case["id"], watch.clock.t)    # before the tool runs again
+    text = "\n".join(card_lines(watch))
+    assert "CVE-2026-1001" not in text and "CVE-2026-1002" in text    # the expected one is gone, the other (new) draws
+
+
+def test_the_card_draws_a_line_still_on_its_debounce_on_every_tool(engine):
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT])    # the baseline: known=warn, so it draws
+    feed_kind(engine, "security", "hub", SEC, [COCKPIT, NC])
+    assert engine.store.item("security", "hub", "listen:tcp/4444") is None    # one sighting: no finding yet
+    text = "\n".join(section(engine, "security", "hub")["markdown"].splitlines())
+    assert NC in text and COCKPIT in text
+    # the same under known=hide: the debounced line is not hidden, the known one is
+    feed_kind(engine, "security", "router", "status security known=hide", [COCKPIT])
+    feed_kind(engine, "security", "router", "status security known=hide", [COCKPIT, NC])
+    text = section(engine, "security", "router")["markdown"]
+    assert NC in text and COCKPIT not in text
+
+
+def test_the_card_draws_a_seen_item_with_an_open_finding_and_hides_a_returned_one(watch):
+    cve_run(watch, info=CVE_AGAIN)
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)    # new: pushed, item seen, finding open
+    wait(watch)
+    assert watch.store.item("cve", "hub", "cve:kev:CVE-2026-1001")["state"] == "seen"
+    assert KEV_A in "\n".join(card_lines(watch))
+    cve_run(watch, info=CVE_AGAIN)
+    cve_run(watch, info=CVE_AGAIN)    # closed
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)    # back, again=warn: a plain amber finding, which draws
+    assert level_of(watch, "hub", "cve:kev:CVE-2026-1001") == "warn" and KEV_A in "\n".join(card_lines(watch))
+    quiet = "status security known=hide again=hide"
+    cve_run(watch, info=quiet)
+    cve_run(watch, info=quiet)
+    cve_run(watch, [KEV_A], info=quiet)    # back with again=hide: no finding, so no line
+    assert findings(watch) == [] and "CVE-2026-1001" not in "\n".join(card_lines(watch))
+
+
+def test_the_card_hides_a_security_line_until_the_baseline_is_taken(watch):
+    """The first morning with a feed down: an incomplete first run takes no baseline, and every line reads as known."""
+    cve_run(watch, [KEV_A], note=FEED_DOWN, exit=3)
+    assert watch.store.meta_get("baseline:cve:hub") is None
+    text = "\n".join(card_lines(watch))
+    assert "CVE-2026-1001" not in text and "```status security" not in text and "OSV did not answer" in text
+
+
+def test_the_card_keeps_an_ok_line_and_a_core_key_before_the_baseline(watch):
+    """Neither is a finding (`_apply_ok` skips both), so neither has a ruling: as written, even while all else reads known."""
+    ok, core = "ok [cve:kev:CVE-2026-1009] checked", "warn [hk:planted] words"
+    cve_run(watch, [ok, core, KEV_A], note=FEED_DOWN, exit=3)
+    lines = card_lines(watch)
+    assert ok in lines and core in lines and KEV_A not in lines
+
+
+def test_the_card_text_is_untouched_without_a_security_fence(watch):
+    plain = "Asked 3 of 3\n\n" + block("status", ["warn [x] a plain card finding"])
+    feed(watch, "cve", "hub", [], extra=plain, step=SIX_H)
+    assert section(watch, "cve", "hub")["markdown"] == watch.store.all_latest()[0]["output"]
+
+
+def test_again_does_not_show_a_known_or_an_expected_item(watch):
+    cve_run(watch, [NET_B], info=CVE_AGAIN)    # the baseline: known
+    cve_run(watch, [NET_B], info=CVE_AGAIN)
+    assert findings(watch) == []
+    cve_run(watch, [KEV_A], info=CVE_AGAIN)
+    wait(watch)
+    [case] = sec_cases(watch)
+    watch.mark_expected(case["id"], watch.clock.t)
+    for _ in range(3):
+        cve_run(watch, [KEV_A, NET_B], info=CVE_AGAIN)
+    assert findings(watch) == []
+
+
+def test_a_feed_down_closes_nothing_and_takes_no_baseline(watch):
+    cve_run(watch, note=FEED_DOWN, exit=3)
+    assert watch.store.meta_get("baseline:cve:hub") is None and cve_items(watch) == {}
+    cve_run(watch, [KEV_A])
+    cve_run(watch, [NET_A])
+    wait(watch)
+    assert kinds(watch) == ["security"]
+    for _ in range(3):
+        cve_run(watch, note=FEED_DOWN, exit=3)    # nothing printed, and nothing closes
+    assert level_of(watch, "hub", "cve:net:CVE-2026-1001") == "warn"
+    assert level_of(watch, "hub", "cve:not-asked") == "note"
+
+
+def test_a_half_outage_closes_no_kev_in_a_kept_container(watch, tmp_path, monkeypatch):
+    """The real tool on a made-up host, Go and a container's release silent while the host's own answers (shape 3):
+    exit 3, so a pushed known-exploited hole in that container stays open and never reads `the finding cleared`."""
+    import hkinv
+    from hk_testlib import FakeFeeds, load_run
+    from test_hk_tool_cve import Host, hit, record, go, A
+    from test_hk_tool_inventory import ctr, docker
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
+    tool, host = load_run("cve"), Host(tmp_path / "world")
+    docker(host, [ctr("webapp", pid=70)])
+    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
+
+    def run():
+        out = go(tool, host, fake)
+        watch.clock.t += SIX_H
+        run_id = watch.store.start_run("cve", "hub", True, watch.clock.t - 1)
+        watch.apply(watch.tools["cve"], host_of("hub"), run_id, result("cve", "hub", watch.clock.t, out.text, out.rc),
+                    watch.clock.t)
+        return out
+
+    with FakeFeeds() as fake:
+        assert run().rc == 0    # the baseline: nothing known
+        hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
+        fake.add_kev(A, "GNU", "glibc")
+        assert run().rc == 0
+        wait(watch)
+        [case] = sec_cases(watch)
+        assert kinds(watch) == ["security"] and level_of(watch, "hub", "cve:kev/webapp") == "warn"
+        fake.hits[("Go", "stdlib", "1.20.0")] = []
+        fake.hits[("Debian:12", "openssl", "0.9.8")] = []
+        for _ in range(3):
+            assert run().rc == 3
+        assert level_of(watch, "hub", "cve:kev/webapp") == "warn" and watch.store.case(case["id"])["closed"] is None
+        assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
+        del fake.hits[("Go", "stdlib", "1.20.0")]    # Go answers again: the container's release is only its own
+        assert run().rc == 0
+        assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
+        assert watch.store.case(case["id"])["closed"] is None and kinds(watch) == ["security"]
+
+
+@pytest.mark.parametrize("fillers,image_packages", [(0, 0), (898, 299)], ids=["small", "at_batch_max"])
+def test_go_silent_beside_a_kept_images_silent_release_still_pushes_the_hosts_own_new_kev(watch, tmp_path, monkeypatch,
+                                                                                         fillers, image_packages):
+    """The real tool on a made-up host: a kept image on a release OSV has nothing for, and Go's data changed. The host's own
+    release answers, so a known-exploited hole that lands on its running package is kept and pushed at once, with exit 3
+    (the image's release is not answered). Throwing the batch away would read `All good` and never push. At `at_batch_max`
+    the host asks 902 questions (the World seeds two packages) and the image 300, so the second holds the image's alone."""
+    import hkinv
+    from hk_testlib import FakeFeeds, load_run
+    from test_hk_tool_cve import Host, hit, record, go, A
+    from test_hk_tool_inventory import ctr, docker
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
+    tool, host = load_run("cve"), Host(tmp_path / "world")
+    host.package("libssl3", "3.0-1", source="openssl")
+    host.files["libssl3"] = ["/usr/lib/libssl.so.3", "/usr/share/doc/libssl3"]
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    for n in range(fillers):
+        host.package("filler%d" % n, "1.0")
+    docker(host, [ctr("old", pid=70)])
+    root = host.container_root("c")
+    if image_packages:
+        with open(root / "var/lib/dpkg/status", "a") as status:
+            status.write("".join("Package: img%d\nStatus: install ok installed\nVersion: 1.0\n\n" % n
+                                 for n in range(image_packages)))
+    host.proc(70, "/usr/sbin/app", root=root)
+
+    def run():
+        out = go(tool, host, fake)
+        watch.clock.t += SIX_H
+        run_id = watch.store.start_run("cve", "hub", True, watch.clock.t - 1)
+        watch.apply(watch.tools["cve"], host_of("hub"), run_id, result("cve", "hub", watch.clock.t, out.text, out.rc),
+                    watch.clock.t)
+        return out
+
+    with FakeFeeds() as fake:
+        assert run().rc == 0    # the baseline: nothing known
+        if image_packages:    # the shape is what the test says it is: the last request asks only the image's release
+            first, last = fake.batches()
+            assert len(first) == 1000 and {q["package"]["name"] for q in first} >= {"filler0", "img0"}
+            assert {q["package"]["ecosystem"] for q in last[:-3]} == {"Debian:12"}
+        fake.requests.clear()
+        fake.hits[("Go", "stdlib", "1.20.0")] = []
+        fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # the image's release, silent with Go
+        hit(fake, record("DEBIAN-" + A))
+        fake.add_kev(A, "OpenSSL", "OpenSSL")    # a new KEV on the host's own running package
+        for _ in range(3):
+            out = run()
+            assert out.rc == 3 and "Not answered" in out and "the finding cleared" not in out.text
+        wait(watch)
+        assert kinds(watch) == ["security"] and level_of(watch, "hub", "cve:kev/openssl") == "warn"
+        [case] = sec_cases(watch)
+        assert "the finding cleared" not in [l["text"] for l in watch.store.lines(case["id"], 0)]
+        assert watch.status(watch.clock.t)["verdict"]["text"].startswith("1 thing needs you")    # not `All good`
+
+
+def test_empty_feed_on_a_first_run_takes_no_baseline_and_then_pushes_nothing(watch):
+    cve_run(watch, note=FEED_DOWN, exit=3)
+    cve_run(watch, [KEV_A, NET_B])
+    cve_run(watch, [KEV_A, NET_B])
+    wait(watch)
+    assert calls(watch) == [] and watch.store.cases(limit=10) == []
+    assert set(cve_items(watch).values()) == {"known"}
+
+
+def test_incomplete_first_run_then_a_whole_one_pushes_nothing(watch):
+    cve_run(watch, [KEV_A], note=FEED_DOWN, exit=3)
+    assert findings(watch) and {f["key"] for f in findings(watch)} == {"cve:not-asked"}    # hidden until it's a baseline
+    cve_run(watch, [KEV_A, NET_B])
+    wait(watch)
+    assert calls(watch) == [] and watch.store.cases(limit=10) == []
+    assert cve_items(watch) == {"cve:kev:CVE-2026-1001": "known", "cve:net:CVE-2026-1002": "known"}
+
+
+def test_not_asked_note_goes_after_two_whole_runs(watch):
+    cve_run(watch)
+    cve_run(watch, note=FEED_DOWN, exit=3)
+    assert level_of(watch, "hub", "cve:not-asked") == "note"
+    cve_run(watch)
+    assert level_of(watch, "hub", "cve:not-asked") == "note"
+    cve_run(watch)
+    assert level_of(watch, "hub", "cve:not-asked") is None
+    assert kinds(watch) == []
+
+
+def test_cve_and_inventory_are_off_the_belt_and_queue_no_review(tmp_path):
+    from hkcore.triage import belt
+    tools = load_tools(Path(__file__).resolve().parents[1] / "tools", [h.name for h in HOSTS], local="hub")
+    assert not tools["cve"].triage and not tools["inventory"].triage
+    assert {"cve", "inventory"}.isdisjoint(t["name"] for t in belt(tools))
+    assert tools["cve"].every == 6 * 3600 and tools["cve"].timeout == 600 and tools["cve"].order == 80
+    e = make_engine(tmp_path, tools=tools, triage_url="http://127.0.0.1:9/v1", triage_model="m")
+    try:
+        feed_kind(e, "cve", "hub", CVE_INFO, [KEV_A])
+        assert cve_items(e) == {"cve:kev:CVE-2026-1001": "known"}
+        e.cases.maybe_look(e.clock.t + 2 * 86400)
+        assert not [c for c in e.store.cases(limit=100) if c["title"].startswith("Security review")]
+    finally:
+        e.close()
+        e.store.close()
 
 
 def test_baseline_is_taken_once_across_restart(tmp_path):
@@ -1618,6 +2028,752 @@ def test_a_security_case_closed_while_its_finding_stays_never_pushes_again(engin
     assert len(sec_cases(engine)) == 1 and kinds(engine) == ["security"]
 
 
+# -- one case per program: a `group` block, folded at the door --------------------------------------------------------
+
+GROUP = CVE_AGAIN + " group"
+HEAD_WORDS = "CVEs remote, no login, high impact: webd (exposed tcp/8443)"
+HEAD = "warn [cve:net/webd] " + HEAD_WORDS
+KEV_HEAD = "warn [cve:kev/webd] CVEs known exploited: webd"
+GROUP_KEY = "cve:net/webd"
+
+
+def cve_key(n):
+    return "cve:net:CVE-2026-%d" % (1000 + n)
+
+
+def net(*n):
+    return ["warn [%s] CVE-2026-%d remote, no login, high impact: webd (exposed tcp/8443)" % (cve_key(i), 1000 + i) for i in n]
+
+
+def kev(*n):
+    return ["warn [cve:kev:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): webd" % (1000 + i, 1000 + i) for i in n]
+
+
+def grouped(engine, *n, head=HEAD, exit=0):
+    return cve_run(engine, [head, *net(*n)], exit=exit, info=GROUP)
+
+
+def pushed_group(engine, *n):
+    """The baseline, then these CVEs new: their case open and pushed."""
+    cve_run(engine)
+    grouped(engine, *n)
+    wait(engine)
+    [case] = sec_cases(engine)
+    return case
+
+
+def group_row(engine, ident=GROUP_KEY):
+    return next((r for r in open_rows(engine) if r["ident"] == ident), None)
+
+
+def lines_of(engine, case, kind):
+    return [ln for ln in engine.store.lines(case["id"]) if ln["kind"] == kind]
+
+
+def test_a_group_on_the_first_run_is_silent(watch):
+    grouped(watch, *range(30))
+    wait(watch)
+    assert calls(watch) == [] and watch.store.cases(limit=10) == [] and open_rows(watch) == []
+    assert {(i["state"], i["grp"]) for i in watch.store.items()} == {("known", "")} and len(watch.store.items()) == 30
+    assert "cve:net" not in "\n".join(card_lines(watch)) and section(watch, "cve", "hub")["color"] == "green"
+
+
+def test_thirty_new_are_one_row_one_case_one_push(watch):
+    case = pushed_group(watch, *range(30))
+    assert open_idents(watch) == {GROUP_KEY} and kinds(watch) == ["security"]
+    assert calls(watch)[0][1] == "hub: 30 " + HEAD_WORDS
+    assert watch.status(watch.clock.t)["verdict"]["text"] == "1 thing needs you"
+    assert {(i["state"], i["grp"]) for i in watch.store.items()} == {("seen", GROUP_KEY)} and len(watch.store.items()) == 30
+    evidence = watch.store.case(case["id"])["evidence"].splitlines()
+    assert len(evidence) == 31 and evidence[0] == "warn CVE watch: 30 " + HEAD_WORDS and "CVE-2026-1029" in evidence[30]
+
+
+def test_one_new_keeps_its_own_words(watch):
+    pushed_group(watch, 1)
+    assert calls(watch)[0][1] == "hub: CVE-2026-1001 remote, no login, high impact: webd (exposed tcp/8443)"
+
+
+def test_a_new_member_joins_the_open_case_and_pushes_once_more(watch):
+    case = pushed_group(watch, *range(30))
+    grouped(watch, *range(32))
+    assert [c["id"] for c in sec_cases(watch)] == [case["id"]] and kinds(watch) == ["security", "security"]
+    assert calls(watch)[1][1] == "hub: 32 " + HEAD_WORDS and calls(watch)[1][2].startswith("2 more since the last push\nCVE watch")
+    [line] = lines_of(watch, case, "joined")
+    assert line["text"] == "2 more" and "CVE-2026-1031" in line["detail"]
+    assert watch.store.case(case["id"])["title"] == "32 " + HEAD_WORDS and watch.store.case(case["id"])["decided"] == "push"
+
+
+def test_a_failed_queue_of_the_next_push_is_tried_again_at_the_tick(watch):
+    case = pushed_group(watch, 1, 2)
+    good = watch.notifier.queue
+    watch.notifier.queue = lambda *a, **k: 1 / 0
+    grouped(watch, 1, 2, 3)
+    assert watch.store.case(case["id"])["decided"] is None and kinds(watch) == ["security"]
+    watch.notifier.queue = good
+    wait(watch, 1)
+    assert kinds(watch) == ["security", "security"] and calls(watch)[1][2].startswith("1 more since the last push")
+
+
+def test_a_new_member_before_the_first_push_is_in_it(watch):
+    cve_run(watch)
+    grouped(watch, 1, 2)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    assert kinds(watch) == ["security"] and calls(watch)[0][1] == "hub: 3 " + HEAD_WORDS
+    assert "since the last push" not in calls(watch)[0][2]
+
+
+def test_a_run_with_nothing_new_pushes_nothing(watch):
+    pushed_group(watch, 1, 2)
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert kinds(watch) == ["security"]
+
+
+def test_a_fixed_member_lowers_the_count_quietly(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert kinds(watch) == ["security"] and watch.store.case(case["id"])["title"] == "2 " + HEAD_WORDS
+    item = watch.store.item("cve", "hub", cve_key(3))
+    assert item["state"] == "seen" and item["grp"] == ""
+
+
+def test_a_fixed_member_back_while_open_rejoins_silently(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    grouped(watch, 1, 2)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    assert kinds(watch) == ["security"] and lines_of(watch, case, "joined") == []
+    assert watch.store.case(case["id"])["title"] == "3 " + HEAD_WORDS and watch.store.item("cve", "hub", cve_key(3))["grp"] == GROUP_KEY
+
+
+def test_all_fixed_closes_after_two_whole_runs(watch):
+    case = pushed_group(watch, 1, 2)
+    cve_run(watch)
+    assert group_row(watch) is not None
+    cve_run(watch)
+    wait(watch)
+    assert group_row(watch) is None and watch.store.case(case["id"])["close_reason"] == "resolved" and kinds(watch) == ["security"]
+
+
+def test_an_incomplete_run_closes_nothing_and_clears_no_member(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    grouped(watch, 1, exit=3)
+    assert group_row(watch)["text"].startswith("CVE-2026-1001") and watch.store.item("cve", "hub", cve_key(3))["grp"] == GROUP_KEY
+    for _ in range(3):
+        cve_run(watch, exit=3)
+    assert group_row(watch) is not None and watch.store.case(case["id"])["closed"] is None
+    assert watch.store.item("cve", "hub", cve_key(2))["grp"] == GROUP_KEY and kinds(watch) == ["security"]
+
+
+def closed_group(engine, *n):
+    case = pushed_group(engine, *n)
+    cve_run(engine)
+    cve_run(engine)
+    assert group_row(engine) is None
+    return case
+
+
+def test_a_group_back_is_one_amber_row(watch):
+    closed_group(watch, 1, 2)
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert (group_row(watch)["level"], group_row(watch)["kind"], group_row(watch)["case_id"]) == ("warn", "", None)
+    assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
+    [entry] = watch.known_items()["hub"]
+    assert entry["key"] == GROUP_KEY and entry["text"].endswith(" and 1 more")
+
+
+def test_a_group_back_with_a_new_member_pushes(watch):
+    closed_group(watch, 1, 2)
+    grouped(watch, 1, 2)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    assert group_row(watch)["kind"] == "security" and len([c for c in sec_cases(watch) if c["closed"] is None]) == 1
+    assert kinds(watch) == ["security", "security"] and calls(watch)[1][1] == "hub: 3 " + HEAD_WORDS
+    assert "since the last push" not in calls(watch)[1][2]
+
+
+def test_expected_marks_every_member_and_closes_quietly(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    watch.mark_expected(case["id"], watch.clock.t)
+    assert {i["state"] for i in watch.store.items()} == {"expected"} and group_row(watch) is None
+    assert watch.store.case(case["id"])["close_reason"] == "expected" and kinds(watch) == ["security"]
+    assert "resolved" not in [ln["kind"] for ln in watch.store.lines(case["id"])]
+
+
+def test_expected_param_names_every_member(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    watch.mark_expected(case["id"], watch.clock.t)
+    watch.run_now("cve", "hub", {}, False, None)
+    assert set(watch.runner.calls[-1][2]["expected"].split()) == {cve_key(1), cve_key(2), cve_key(3)}
+
+
+def test_a_new_cve_after_expected_is_its_own_case(watch):
+    case = pushed_group(watch, 1, 2)
+    watch.mark_expected(case["id"], watch.clock.t)
+    grouped(watch, 3)    # the tool leaves out what's expected
+    wait(watch)
+    assert kinds(watch) == ["security", "security"] and len(sec_cases(watch)) == 2
+    assert calls(watch)[1][1].startswith("hub: CVE-2026-1003 remote")
+    assert watch.store.item("cve", "hub", cve_key(1))["state"] == "expected"
+
+
+def test_undo_by_group_key_makes_them_new_again(watch):
+    case = pushed_group(watch, 1, 2)
+    watch.mark_expected(case["id"], watch.clock.t)
+    assert watch.unexpect("cve", "hub", GROUP_KEY) is True and watch.store.items() == []
+    assert watch.unexpect("cve", "hub", GROUP_KEY) is False
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert kinds(watch) == ["security", "security"] and calls(watch)[1][1] == "hub: 2 " + HEAD_WORDS
+
+
+def test_expect_by_group_key_clears_an_amber_group(watch):
+    closed_group(watch, 1, 2)
+    grouped(watch, 1, 2)
+    assert watch.expect("cve", "hub", GROUP_KEY, watch.clock.t) == GROUP_KEY
+    assert group_row(watch) is None and {i["state"] for i in watch.store.items()} == {"expected"}
+
+
+def test_expect_by_member_key_leaves_the_others(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    assert watch.expect("cve", "hub", cve_key(1), watch.clock.t) == cve_key(1)
+    assert watch.store.case(case["id"])["closed"] is None and group_row(watch) is not None
+    grouped(watch, 2, 3)
+    assert group_row(watch)["text"] == "2 " + HEAD_WORDS and watch.store.item("cve", "hub", cve_key(1))["state"] == "expected"
+    assert watch.cases.expected_words(watch.store.case(case["id"])).startswith("Mark these 2 ")
+
+
+def test_expecting_the_last_member_closes_the_group_quietly(watch):
+    case = pushed_group(watch, 1, 2)
+    watch.expect("cve", "hub", cve_key(1), watch.clock.t)
+    watch.expect("cve", "hub", cve_key(2), watch.clock.t)
+    assert group_row(watch) is None and watch.store.case(case["id"])["close_reason"] == "expected"
+
+
+def test_lists_show_one_entry_per_group(watch):
+    case = pushed_group(watch, *range(30))
+    watch.mark_expected(case["id"], watch.clock.t)
+    [entry] = watch.expected_items()["hub"]
+    assert entry["key"] == GROUP_KEY and entry["tool"] == "cve"
+    assert entry["text"].startswith("CVE-2026-1000 remote") and entry["text"].endswith(" and 29 more")
+
+
+def test_kev_and_net_stay_apart(watch):
+    cve_run(watch)
+    cve_run(watch, [KEV_HEAD, *kev(1)], info=GROUP)
+    extra = "Asked 3 of 3\n\n" + block(GROUP, [KEV_HEAD, *kev(1)]) + "\n" + block(GROUP, [HEAD, *net(1, 2)])
+    feed(watch, "cve", "hub", [], extra=extra, step=SIX_H)
+    wait(watch)
+    assert open_idents(watch) == {"cve:kev/webd", GROUP_KEY} and kinds(watch) == ["security", "security"]
+    [on_net] = [c for c in sec_cases(watch) if c["ident"] == "cve/" + GROUP_KEY]
+    [on_kev] = [c for c in sec_cases(watch) if c["ident"] == "cve/cve:kev/webd"]
+    watch.mark_expected(on_net["id"], watch.clock.t)
+    assert watch.store.case(on_kev["id"])["closed"] is None and open_idents(watch) == {"cve:kev/webd"}
+    assert watch.store.item("cve", "hub", "cve:kev:CVE-2026-1001")["state"] == "seen"
+
+
+def test_the_card_shows_a_group_as_one_row(watch):
+    pushed_group(watch, 1, 2, 3)
+    lines = card_lines(watch)
+    assert "warn [cve:net/webd] 3 " + HEAD_WORDS in lines and "Asked 3 of 3" in lines
+    assert not [ln for ln in lines if "cve:net:" in ln] and "group" not in "\n".join(lines)
+    assert KEV_A not in lines and section(watch, "cve", "hub")["color"] == "amber"
+
+
+def test_status_and_digest_have_one_line_per_group(watch):
+    pushed_group(watch, 1, 2, 3)
+    assert [f["key"] for f in findings(watch)] == [GROUP_KEY]
+    body = digest_text(watch.status(watch.clock.t), {}, 0, PAGE)[1]
+    assert body.count("3 " + HEAD_WORDS) == 1 and "CVE-2026-100" not in body
+    cve_run(watch)
+    cve_run(watch)
+    cleared = watch.store.closed_findings(0)
+    assert [f["text"] for f in cleared] == ["3 " + HEAD_WORDS]
+    assert digest_text(watch.status(watch.clock.t), {}, 0, PAGE, cleared=cleared)[1].count("webd") == 1
+
+
+def test_a_bad_head_is_a_case_per_line(watch):
+    cve_run(watch)
+    grouped(watch, 1, 2, head="warn [a b] words")
+    assert open_idents(watch) == {"a b", cve_key(1), cve_key(2)} and len(sec_cases(watch)) == 3
+    assert all(i["grp"] == "" for i in watch.store.items())
+
+
+def test_a_tool_with_no_group_stores_no_grp(watch):
+    cve_run(watch)
+    cve_run(watch, [NET_A, NET_B])
+    assert len(open_rows(watch)) == 2 and len(sec_cases(watch)) == 2
+    assert {i["grp"] for i in watch.store.items()} == {""}
+
+
+def test_rollback_to_plain_lines_is_quiet(watch):
+    pushed_group(watch, 1, 2)
+    watch.expect("cve", "hub", cve_key(1), watch.clock.t)
+    for _ in range(2):
+        cve_run(watch, net(2), info=CVE_AGAIN)
+    wait(watch)
+    assert open_idents(watch) == {cve_key(2)} and group_row(watch, cve_key(2))["kind"] == ""
+    assert kinds(watch) == ["security"] and len(sec_cases(watch)) == 1
+    assert watch.store.item("cve", "hub", cve_key(1))["state"] == "expected"
+
+
+def test_a_member_moving_to_another_group_is_quiet(watch):
+    case = pushed_group(watch, 1, 2)
+    other = "warn [cve:net/apid] CVEs remote, no login, high impact: apid (exposed tcp/9443)"
+    for _ in range(2):
+        grouped(watch, 1, 2, head=other)
+    wait(watch)
+    assert open_idents(watch) == {"cve:net/apid"} and group_row(watch, "cve:net/apid")["kind"] == ""
+    assert watch.store.case(case["id"])["close_reason"] == "resolved" and kinds(watch) == ["security"]
+    assert watch.store.item("cve", "hub", cve_key(1))["grp"] == "cve:net/apid"
+
+
+def test_a_group_whose_tool_went_off_forgets_its_seen_members(watch):
+    pushed_group(watch, 1, 2)
+    watch.set_tool_off("cve", "testing", "you", watch.clock.t)
+    assert watch.store.items() == []    # as a lone item: it hasn't been new once since
+
+
+def test_a_group_case_closed_by_expected_offers_nothing_once_a_later_cve_has_its_own_case(watch):
+    first = pushed_group(watch, 1, 2)
+    watch.mark_expected(first["id"], watch.clock.t)
+    grouped(watch, 3)
+    wait(watch)
+    [second] = [c for c in sec_cases(watch) if c["id"] != first["id"]]
+    old = watch.store.case(first["id"])
+    assert watch.cases.expectable_items(old) == [] and watch.cases.expected_words(old) is None
+    assert "expected" not in watch.cases.taps(old)
+    with pytest.raises(LookupError):
+        watch.mark_expected(first["id"], watch.clock.t)
+    assert watch.store.item("cve", "hub", cve_key(3))["state"] == "seen"
+    assert watch.store.case(second["id"])["closed"] is None and group_row(watch)["case_id"] == second["id"]
+    assert kinds(watch) == ["security", "security"]
+    assert "expected" in watch.cases.taps(watch.store.case(second["id"]))
+
+
+def test_a_resolved_group_case_offers_nothing_once_a_later_cve_has_its_own_case(watch):
+    first = closed_group(watch, 1, 2)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    old = watch.store.case(first["id"])
+    assert old["close_reason"] == "resolved" and group_row(watch)["case_id"] not in (None, first["id"])
+    assert watch.cases.expectable_items(old) == []
+    with pytest.raises(LookupError):
+        watch.mark_expected(first["id"], watch.clock.t)
+    assert watch.store.item("cve", "hub", cve_key(3))["state"] == "seen"
+
+
+def test_a_closed_group_case_keeps_its_tap_with_no_other_case_open(watch):
+    first = closed_group(watch, 1, 2)
+    grouped(watch, 1, 2)
+    assert group_row(watch)["case_id"] is None
+    assert len(watch.cases.expectable_items(watch.store.case(first["id"]))) == 2
+
+
+def test_a_new_cve_on_the_first_run_after_the_tool_came_back_pushes_once_more(watch):
+    case = pushed_group(watch, 1, 2)
+    watch.set_tool_off("cve", "testing", "you", watch.clock.t)
+    watch.set_tool_on("cve", watch.clock.t)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    assert [c["id"] for c in sec_cases(watch)] == [case["id"]] and kinds(watch) == ["security", "security"]
+    assert calls(watch)[1][2].startswith("1 more since the last push")
+    assert calls(watch)[1][1] == "hub: 3 " + HEAD_WORDS    # titled from the open row, not "its tool went off"
+    assert watch.store.case(case["id"])["finding_id"] == group_row(watch)["id"]
+    [line] = lines_of(watch, case, "joined")
+    assert line["text"] == "1 more" and "CVE-2026-1003" in line["detail"]
+
+
+def test_nothing_new_after_the_tool_came_back_pushes_nothing(watch):
+    case = pushed_group(watch, 1, 2)
+    watch.set_tool_off("cve", "testing", "you", watch.clock.t)
+    watch.set_tool_on("cve", watch.clock.t)
+    grouped(watch, 1, 2)
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert [c["id"] for c in sec_cases(watch)] == [case["id"]] and kinds(watch) == ["security"]
+    assert lines_of(watch, case, "joined") == [] and watch.store.case(case["id"])["finding_id"] == group_row(watch)["id"]
+
+
+def test_a_groups_row_stays_security_on_its_second_run(watch):
+    pushed_group(watch, 1, 2)
+    grouped(watch, 1, 2)
+    assert group_row(watch)["kind"] == "security" and watch.known_items() == {}
+
+
+def test_a_member_back_as_a_plain_amber_line_is_listed_by_its_own_row(watch):
+    pushed_group(watch, 1, 2)
+    for _ in range(2):
+        cve_run(watch, net(2), info=CVE_AGAIN)    # the rollback: its group is gone, its own row is open and amber
+    item = watch.store.item("cve", "hub", cve_key(2))
+    assert item["grp"] == GROUP_KEY and group_row(watch) is None and group_row(watch, cve_key(2))["kind"] == ""
+    [entry] = watch.known_items()["hub"]    # listed, under the group key Expected takes
+    assert entry["key"] == GROUP_KEY and "more" not in entry["text"]
+
+
+# -- what a group's case has told: `listed`, by key -------------------------------------------------------------------
+
+FIX_WORDS = "; a fix exists"
+APID_HEAD = "warn [cve:net/apid] CVEs remote, no login, high impact: apid (exposed tcp/9000)"
+
+
+def off_and_on(engine):
+    engine.set_tool_off("cve", "testing", "you", engine.clock.t)
+    engine.set_tool_on("cve", engine.clock.t)
+
+
+def told_nothing_more(engine, case, count):
+    """The phone has the case's one push, no line says more came, and the row and the case still count `count`."""
+    assert kinds(engine) == ["security"] and lines_of(engine, case, "joined") == []
+    assert [c["id"] for c in sec_cases(engine) if c["closed"] is None] == [case["id"]]
+    assert group_row(engine)["text"] == engine.store.case(case["id"])["title"] == "%d %s" % (count, HEAD_WORDS)
+
+
+def test_a_fix_shipping_while_the_tool_was_off_is_no_news(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    off_and_on(watch)
+    cve_run(watch, [HEAD, *net(1), *[line + FIX_WORDS for line in net(2, 3)]], info=GROUP)
+    wait(watch)
+    told_nothing_more(watch, case, 3)
+
+
+def test_a_fix_shipping_while_the_real_tool_was_off_is_no_news(watch, tmp_path, monkeypatch):
+    """Road A on the real tool's own words: `; a fix exists` lands on every line, on the keys that stay."""
+    import hkinv
+    from hk_testlib import FakeFeeds, load_run
+    from test_hk_tool_cve import A, HIGH, Host, exposed_daemon, go, hit, record
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
+    tool, host, other = load_run("cve"), Host(tmp_path / "world"), "CVE-2026-2222"
+
+    def run():
+        out = go(tool, host, fake)
+        feed(watch, "cve", "hub", [], extra=out.text, exit=out.rc, step=SIX_H)
+        return out
+
+    with FakeFeeds() as fake:
+        exposed_daemon(host, fake)
+        run()    # the baseline: nothing known
+        hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), record("DEBIAN-" + other, name="webd", vector=HIGH),
+            name="webd", version="1.0-1")
+        run()
+        wait(watch)
+        [case] = sec_cases(watch)
+        off_and_on(watch)
+        hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH, fixed="1.0-2"),
+            record("DEBIAN-" + other, name="webd", vector=HIGH, fixed="1.0-2"), name="webd", version="1.0-1")
+        assert FIX_WORDS in run().text
+        wait(watch)
+    assert kinds(watch) == ["security"] and lines_of(watch, case, "joined") == []
+
+
+def test_a_second_port_while_the_tool_was_off_is_no_news(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    off_and_on(watch)
+    where = "webd (exposed tcp/8443, tcp/8444)"
+    cve_run(watch, [line.replace("webd (exposed tcp/8443)", where) for line in [HEAD, *net(1, 2, 3)]], info=GROUP)
+    wait(watch)
+    assert kinds(watch) == ["security"] and lines_of(watch, case, "joined") == []
+    assert group_row(watch)["text"].startswith("3 CVEs ")
+
+
+def test_a_group_past_the_evidence_cut_is_no_news_on_any_return(watch):
+    members = range(1, 261)
+    case = pushed_group(watch, *members)
+    assert len(watch.store.case(case["id"])["evidence"].splitlines()) < 261    # the words are cut; the list isn't
+    for _ in range(3):
+        off_and_on(watch)
+        grouped(watch, *members)
+        grouped(watch, *members)
+        wait(watch)
+        told_nothing_more(watch, case, 260)
+
+
+def test_a_cut_first_run_after_the_tool_came_back_is_no_news(watch):
+    case = pushed_group(watch, 1, 2, 3, 4)
+    off_and_on(watch)
+    grouped(watch, 1, 2, exit=3)    # a source didn't answer: two members printed
+    wait(watch)
+    assert kinds(watch) == ["security"]
+    grouped(watch, 1, 2, 3, 4)    # whole: the same four
+    wait(watch)
+    told_nothing_more(watch, case, 4)
+
+
+def test_a_cut_run_before_the_tool_went_off_is_no_news(watch):
+    case = pushed_group(watch, 1, 2, 3, 4)
+    grouped(watch, 1, 2, exit=3)
+    wait(watch)
+    off_and_on(watch)
+    grouped(watch, 1, 2, 3, 4)
+    wait(watch)
+    told_nothing_more(watch, case, 4)
+
+
+def test_one_really_new_among_new_words_is_one_more_and_the_count_is_true(watch):
+    case = pushed_group(watch, 1, 2, 3)
+    off_and_on(watch)
+    cve_run(watch, [HEAD, *[line + FIX_WORDS for line in net(1, 2, 3)], *net(4)], info=GROUP)
+    wait(watch)
+    assert kinds(watch) == ["security", "security"]
+    assert calls(watch)[1][1] == "hub: 4 " + HEAD_WORDS and calls(watch)[1][2].startswith("1 more since the last push")
+    [line] = lines_of(watch, case, "joined")
+    assert line["text"] == "1 more" and line["detail"] == net(4)[0].partition("] ")[2]
+
+
+def test_a_member_who_left_and_came_back_across_an_off_is_no_news(watch):
+    case = pushed_group(watch, 1, 2)
+    off_and_on(watch)
+    grouped(watch, 1)    # whole: 2 is gone
+    grouped(watch, 1, 2)
+    wait(watch)
+    told_nothing_more(watch, case, 2)
+
+
+def test_a_group_case_dismissed_while_its_tool_is_off_comes_back_new_with_one_push(watch):
+    """The road the forget exists for: nobody reviewed it, so its next sighting is new."""
+    first = pushed_group(watch, 1, 2)
+    watch.set_tool_off("cve", "testing", "you", watch.clock.t)
+    watch.cases.dismiss(first["id"], watch.clock.t)
+    watch.set_tool_on("cve", watch.clock.t)
+    grouped(watch, 1, 2)
+    wait(watch)
+    [second] = [c for c in sec_cases(watch) if c["id"] != first["id"]]
+    assert second["closed"] is None and group_row(watch)["case_id"] == second["id"]
+    assert kinds(watch) == ["security", "security"] and lines_of(watch, second, "joined") == []
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert kinds(watch) == ["security", "security"]
+
+
+def test_a_new_case_after_a_dismiss_tells_what_the_old_one_told_as_it_comes(watch):
+    """What a case told is that case's: the new one never listed 3 and 4, so their first whole sighting is one more."""
+    first = pushed_group(watch, 1, 2, 3, 4)
+    watch.set_tool_off("cve", "testing", "you", watch.clock.t)
+    watch.cases.dismiss(first["id"], watch.clock.t)
+    watch.set_tool_on("cve", watch.clock.t)
+    grouped(watch, 1, 2, exit=3)
+    wait(watch)
+    [second] = [c for c in sec_cases(watch) if c["id"] != first["id"]]
+    grouped(watch, 1, 2, 3, 4)
+    wait(watch)
+    assert kinds(watch) == ["security"] * 3 and calls(watch)[2][2].startswith("2 more since the last push")
+    assert [line["text"] for line in lines_of(watch, second, "joined")] == ["2 more"]
+
+
+def test_a_member_undone_on_its_open_case_comes_back_with_no_second_push(watch):
+    """The case told it, and the person who undid it knows: it rejoins, and the count is true."""
+    case = pushed_group(watch, 1, 2)
+    watch.expect("cve", "hub", cve_key(2), watch.clock.t)
+    grouped(watch, 1)
+    assert watch.unexpect("cve", "hub", cve_key(2)) is True
+    grouped(watch, 1, 2)
+    wait(watch)
+    told_nothing_more(watch, case, 2)
+    assert watch.store.item("cve", "hub", cve_key(2))["state"] == "seen"
+
+
+def test_a_case_an_older_housekeepd_opened_fills_its_list_on_its_next_run(watch):
+    """An open case with no list, which no shipped build leaves: a run with nothing new tells nothing false, and from then on it counts."""
+    case = pushed_group(watch, 1, 2)
+    watch.store.update_case(case["id"], listed=None)
+    grouped(watch, 1, 2)
+    wait(watch)
+    assert kinds(watch) == ["security"] and json.loads(watch.store.case(case["id"])["listed"]) == [cve_key(1), cve_key(2)]
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    assert kinds(watch) == ["security", "security"] and calls(watch)[1][2].startswith("1 more since the last push")
+
+
+def test_a_list_an_older_housekeepd_left_behind_catches_up_quietly(watch):
+    """An older housekeepd wrote the item and not the list: the next run takes the member in, and an off then costs nothing."""
+    case = pushed_group(watch, 1, 2)
+    watch.store.update_case(case["id"], listed=json.dumps([cve_key(1)]))
+    grouped(watch, 1, 2)
+    off_and_on(watch)
+    grouped(watch, 1, 2)
+    wait(watch)
+    told_nothing_more(watch, case, 2)
+
+
+def test_a_tool_back_on_plain_lines_after_an_off_reads_as_new(watch):
+    """The tool's own rollback: the items are forgotten, the group's key is gone, so each line is new and the old case
+    stays for a tap, as nothing cleared it."""
+    case = pushed_group(watch, 1, 2)
+    off_and_on(watch)
+    cve_run(watch, net(1, 2), info=CVE_AGAIN)
+    wait(watch)
+    assert kinds(watch) == ["security"] * 3
+    assert {watch.store.item("cve", "hub", cve_key(n))["state"] for n in (1, 2)} == {"seen"}
+    assert watch.store.case(case["id"])["closed"] is None and "dismiss" in watch.cases.taps(watch.store.case(case["id"]))
+
+
+def test_a_cases_page_does_not_carry_its_list(watch):
+    case = pushed_group(watch, 1, 2)
+    assert "listed" in watch.store.case(case["id"])
+    assert "listed" not in watch.cases.detail(case["id"], watch.clock.t)
+    assert "listed" not in watch.cases.detail(case["id"], watch.clock.t, after=0)
+
+
+@pytest.fixture
+def fast_watch(tmp_path):
+    """A group tool under NO_DEBOUNCE_EVERY_S: its new lines wait on the debounce."""
+    tools_dir = tmp_path / "tools"
+    make_tool(tools_dir, "cve", 'title = "CVE watch"\ncard = true\norder = 80\nevery = "30m"\nhost = "all"\n'
+                                'triage = false\n[params]\nexpected = { type = "text", default = "" }\n', RUN)
+    e = make_engine(tmp_path, tools=load_tools(tools_dir, [h.name for h in HOSTS]))
+    yield e
+    e.close()
+    e.store.close()
+
+
+def fast_run(engine, lines=None):
+    return feed(engine, "cve", "hub", [], extra=block(GROUP, [HEAD, *lines]) if lines else "nothing\n", step=1800)
+
+
+def fast_group(engine, *n):
+    """The baseline, then these CVEs past the debounce: their case open and pushed."""
+    fast_run(engine)
+    fast_run(engine, net(*n))
+    fast_run(engine, net(*n))
+    wait(engine)
+    [case] = sec_cases(engine)
+    return case
+
+
+def told_one_more_after_the_debounce(engine, case, lines):
+    fast_run(engine, lines)    # the debounce holds it: on the page, not yet told
+    assert kinds(engine) == ["security"] and engine.store.item("cve", "hub", cve_key(3)) is None
+    assert cve_key(3) not in json.loads(engine.store.case(case["id"])["listed"])
+    fast_run(engine, lines)
+    wait(engine)
+    fast_run(engine, lines)
+    wait(engine)
+    assert kinds(engine) == ["security", "security"] and calls(engine)[1][2].startswith("1 more since the last push")
+    assert calls(engine)[1][1] == "hub: 3 " + HEAD_WORDS
+    assert [line["text"] for line in lines_of(engine, case, "joined")] == ["1 more"]
+
+
+def test_a_new_member_first_seen_on_the_run_after_a_missed_one_pushes(fast_watch):
+    case = fast_group(fast_watch, 1, 2)
+    fast_run(fast_watch)    # one whole run with no group: the streak goes to 0
+    told_one_more_after_the_debounce(fast_watch, case, net(1, 2, 3))
+
+
+def test_a_new_member_that_flips_the_groups_level_pushes(fast_watch):
+    case = fast_group(fast_watch, 1, 2)
+    told_one_more_after_the_debounce(fast_watch, case, net(1, 2) + [net(3)[0].replace("warn ", "fail ", 1)])
+
+
+def test_a_member_the_case_told_waits_out_the_debounce_with_no_news(fast_watch):
+    """A cut run back keeps two of three off the items; the level then flips on the run that brings the third back."""
+    case = fast_group(fast_watch, 1, 2, 3)
+    off_and_on(fast_watch)
+    cut = block(GROUP, [HEAD, *net(1)])
+    feed(fast_watch, "cve", "hub", [], extra=cut, exit=3, step=1800)
+    feed(fast_watch, "cve", "hub", [], extra=cut, exit=3, step=1800)    # past the debounce: the case is back on its row
+    whole = net(1, 2) + [net(3)[0].replace("warn ", "fail ", 1)]
+    for _ in range(3):
+        fast_run(fast_watch, whole)
+        wait(fast_watch)
+    assert kinds(fast_watch) == ["security"] and lines_of(fast_watch, case, "joined") == []
+
+
+def closed_case_marks(engine, case, *members):
+    """What Expected on the closed `case` offers and says, by its count: only `members`."""
+    old = engine.store.case(case["id"])
+    assert [i["key"] for i in engine.cases.expectable_items(old)] == [cve_key(n) for n in members]
+    assert "expected" in engine.cases.taps(old)
+    assert engine.cases.expected_words(old) == "Mark these %d as expected on hub? A new one still alerts." % len(members)
+
+
+def closed_case_marks_nothing(engine, case):
+    old = engine.store.case(case["id"])
+    assert engine.cases.expectable_items(old) == [] and engine.cases.expected_words(old) is None
+    assert "expected" not in engine.cases.taps(old)
+    with pytest.raises(LookupError):
+        engine.mark_expected(case["id"], engine.clock.t)
+
+
+def test_an_expected_case_offers_nothing_on_a_cve_it_never_listed_once_that_cases_gone(watch):
+    first = pushed_group(watch, 1, 2)
+    watch.mark_expected(first["id"], watch.clock.t)
+    grouped(watch, 3)
+    wait(watch)
+    cve_run(watch)
+    cve_run(watch)    # CVE 3 fixed: its own case closes, and no row stands in the way
+    wait(watch)
+    assert group_row(watch) is None
+    closed_case_marks_nothing(watch, first)
+    assert watch.store.item("cve", "hub", cve_key(3))["state"] == "seen"
+
+
+def test_an_expected_case_offers_nothing_on_a_cve_it_never_listed_back_as_amber(watch):
+    first = pushed_group(watch, 1, 2)
+    watch.mark_expected(first["id"], watch.clock.t)
+    grouped(watch, 3)
+    wait(watch)
+    cve_run(watch)
+    cve_run(watch)
+    grouped(watch, 3)
+    wait(watch)
+    assert group_row(watch)["kind"] == "" and group_row(watch)["case_id"] is None
+    closed_case_marks_nothing(watch, first)
+    assert watch.status(watch.clock.t)["verdict"]["text"] == "1 thing needs you"
+
+
+def test_a_resolved_case_counts_only_what_it_listed(watch):
+    first = closed_group(watch, 1, 2)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    cve_run(watch)
+    cve_run(watch)
+    grouped(watch, 1, 2, 3)
+    wait(watch)
+    closed_case_marks(watch, first, 1, 2)
+    watch.mark_expected(first["id"], watch.clock.t)
+    assert cve_items(watch) == {cve_key(1): "expected", cve_key(2): "expected", cve_key(3): "seen"}
+
+
+def test_a_cve_moved_in_after_a_case_closed_is_not_that_cases_to_mark(watch):
+    first = closed_group(watch, 1, 2)
+    cve_run(watch, [APID_HEAD, *net(9)], info=GROUP)    # pushed under apid
+    wait(watch)
+    grouped(watch, 1, 2, 9)    # apid is gone, and webd has it
+    wait(watch)
+    assert watch.store.item("cve", "hub", cve_key(9))["grp"] == GROUP_KEY
+    closed_case_marks(watch, first, 1, 2)
+
+
+def test_a_cve_seen_before_a_case_closed_but_moved_in_after_is_not_that_cases_to_mark(watch):
+    """First seen before the close, so a date can't tell it from what the case listed: only the list can."""
+    cve_run(watch)
+    apid = block(GROUP, [APID_HEAD, *net(9)])
+    feed(watch, "cve", "hub", [], extra=apid, step=SIX_H)
+    wait(watch)
+    feed(watch, "cve", "hub", [], extra=apid + block(GROUP, [HEAD, *net(1, 2)]), step=SIX_H)
+    wait(watch)
+    [first] = [c for c in sec_cases(watch) if c["ident"] == "cve/" + GROUP_KEY]
+    feed(watch, "cve", "hub", [], extra=apid, step=SIX_H)
+    feed(watch, "cve", "hub", [], extra=apid, step=SIX_H)
+    wait(watch)
+    closed = watch.store.case(first["id"])["closed"]
+    assert closed is not None and watch.store.item("cve", "hub", cve_key(9))["first_seen"] <= closed
+    grouped(watch, 1, 2, 9)
+    wait(watch)
+    closed_case_marks(watch, first, 1, 2)
+
+
+def test_a_closed_case_with_no_list_offers_no_expected(watch):
+    """What it told isn't known, so it marks nothing; the host's Known list has the tap."""
+    first = closed_group(watch, 1, 2)
+    watch.store.update_case(first["id"], listed=None)
+    grouped(watch, 1, 2)
+    closed_case_marks_nothing(watch, first)
+
+
 # -- one-tap fixes, Expected by item, host notes --------------------------------------------------------------
 
 def wait_for(check, timeout=5):
@@ -1644,10 +2800,16 @@ def fix_lines(engine, cid):
     return [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "fix"]
 
 
+def fix_pushed(engine, cid):
+    """The fix's three lines are written and its result is the last push: the engine queues the push after the third
+    line, so a test that reads the push on the line alone sometimes reads the one before."""
+    return wait_for(lambda: len(fix_lines(engine, cid)) == 3 and bool(calls(engine)) and calls(engine)[-1][0] == "fixresult")
+
+
 def test_run_fix_runs_the_one_fix_once_and_pushes_the_result(engine):
     cid, code = fix_case(engine)
     assert engine.run_fix(code, engine.clock.t) == cid
-    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_pushed(engine, cid)
     assert fix_lines(engine, cid) == ["fix offered: Run: unit-restart frps.service",
                                       "fix started: Run: unit-restart frps.service",
                                       "Run: unit-restart frps.service worked"]
@@ -1668,7 +2830,7 @@ def test_a_failed_fix_says_why(engine):
     engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, "no such unit\n",
                                                           exit=1, reason="exit 1")
     engine.run_fix(code, engine.clock.t)
-    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_pushed(engine, cid)
     assert fix_lines(engine, cid)[-1] == "Run: unit-restart frps.service failed: exit 1"
     assert calls(engine)[-1][1] == "vps: Run: unit-restart frps.service failed: exit 1"
     assert engine.store.lines(cid)[-1]["detail"] == "no such unit\n"
@@ -1710,7 +2872,7 @@ def test_a_fix_whose_output_has_a_fail_line_failed_though_it_exited_0(engine):
     out = "```status\nfail [restart] frps.service is failed after restart\n```\n"
     engine.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", engine.clock.t, out)
     engine.run_fix(code, engine.clock.t)
-    assert wait_for(lambda: len(fix_lines(engine, cid)) == 3)
+    assert fix_pushed(engine, cid)
     want = "Run: unit-restart frps.service failed: frps.service is failed after restart"
     assert fix_lines(engine, cid)[-1] == want
     assert calls(engine)[-1][1] == "vps: " + want
@@ -1760,7 +2922,7 @@ def test_a_fix_with_a_note_or_warn_line_is_not_confirmed(labelled, line):
     out = "```status\nok [x] fine\n%s\nnote [y] later\n```\n" % line
     labelled.runner.script[("unit-restart", "vps")] = result("unit-restart", "vps", labelled.clock.t, out)
     labelled.run_fix(code, labelled.clock.t)
-    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    assert fix_pushed(labelled, cid)
     want = "Restart app.service not confirmed: app.service is still restarting"
     assert fix_lines(labelled, cid)[-1] == want
     assert calls(labelled)[-1][:2] == ("fixresult", "vps: " + want)
@@ -1772,7 +2934,7 @@ def test_a_timed_out_fix_failed(labelled):
         "unit-restart", "vps", labelled.clock.t, "```status\nnote [r] app.service is still restarting\n```\n",
         exit=None, timed_out=True, reason="timed out after 40 s")
     labelled.run_fix(code, labelled.clock.t)
-    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    assert fix_pushed(labelled, cid)
     assert fix_lines(labelled, cid)[-1] == "Restart app.service failed: timed out after 40 s"
 
 
@@ -1800,7 +2962,7 @@ def test_fix_label_comes_from_the_tool_label(labelled):
     [b] = labelled.notifier.extras[0]["actions"]
     assert b["label"] == "Restart app.service" and labelled.store.fix_code(code)["label"] == "Restart app.service"
     labelled.run_fix(code, labelled.clock.t)
-    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    assert fix_pushed(labelled, cid)
     assert fix_lines(labelled, cid) == ["fix offered: Restart app.service", "fix started: Restart app.service",
                                         "Restart app.service worked"]
 
@@ -1976,7 +3138,7 @@ def test_needs_you_is_one_set_for_the_verdict_the_exit_code_and_the_case_lines(e
     s = engine.status(engine.clock.t)
     flagged = sorted(c["id"] for c in s["open_cases"] if c["needs_you"])
     assert flagged == sorted([review, look, sec, note])
-    assert s["verdict"] == {"text": "4 things need you", "need_you": 4, "notes": 0}    # never "All good"
+    assert s["verdict"] == {"text": "4 things need you", "need_you": 4, "notes": 0, "suggestions": 0}    # never "All good"
     out = term.render_status(s, 100, False)
     assert sorted(int(l.split()[1]) for l in out.splitlines() if l.strip().startswith("case ")) == flagged
     monkeypatch.setattr(cli, "say", lambda *a: None)
@@ -2160,7 +3322,7 @@ def test_old_rekeyed_items_carry_over_with_no_burst(engine):
     assert rows["listen:tcp/47123:python3+http.server"]["kind"] == "security"    # still the open security case's finding
     c = engine.store.case(case["id"])
     assert c["ident"] == "security/listen:tcp/47123:python3+http.server" and c["closed"] is None
-    assert engine.cases.expectable_item(c)["key"] == "listen:tcp/47123:python3+http.server"    # its Expected tap still works
+    assert engine.cases.expectable_items(c)[0]["key"] == "listen:tcp/47123:python3+http.server"    # its Expected tap still works
 
 
 def test_an_old_expected_item_stays_expected_under_its_new_key(engine):
@@ -2331,7 +3493,7 @@ def test_a_model_fix_the_card_now_gives_as_its_button_keeps_its_code(labelled):
     assert labelled.store.case_fix_code(cid, labelled.clock.t)["code"] == code
     assert not [t for t in fix_lines(labelled, cid) if t.startswith("fix changed")]
     labelled.run_fix(code, labelled.clock.t)
-    assert wait_for(lambda: len(fix_lines(labelled, cid)) == 3)
+    assert fix_pushed(labelled, cid)
 
 
 def test_status_counts_a_waiting_case_on_a_note_finding_once(engine):
@@ -2448,7 +3610,7 @@ def test_hand_edited_agent_tool_wont_run_and_shows_broken(engine):
     folder = approved_tool(engine)
     engine.reload_tools()
     engine.clock.t += 1
-    assert engine.tool_changes("mine") is False and ("mine", "hub") in {(t.name, h.name) for t, h in engine.instances()}
+    assert engine.tool_needs_code("mine") is False and ("mine", "hub") in {(t.name, h.name) for t, h in engine.instances()}
     assert engine.run_now("mine", "hub", {}, False, None).exit == 0    # as approved, it runs
     calls = len(engine.runner.calls)
     (folder / "run").write_text(RUN + "echo more\n")
@@ -2958,3 +4120,340 @@ def test_the_status_says_which_findings_take_the_tap(engine):
     f = engine.status(engine.clock.t)["findings"][0]
     assert f["look"] is False    # this engine's agent is off
     assert isinstance(f["id"], int)
+
+
+def test_needs_confirm_is_refused_without_confirm_and_marks_nothing_due(tmp_path):
+    make_tools(tmp_path / "tools")
+    make_tool(tmp_path / "tools", "asker", 'title = "Asker"\nneeds_confirm = true\nhost = "hub"\n', RUN)
+    engine = make_engine(tmp_path, tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    try:
+        assert engine.tools["asker"].changes is False
+        engine.next_due[("power", "hub")] = NOW + 999
+        with pytest.raises(PermissionError, match=CONFIRM_REQUIRED):
+            engine.run_now("asker", "hub", {}, False, None)
+        assert engine.runner.calls == [] and engine.store.run_stats(0) == []
+        assert engine.run_now("asker", "hub", {}, False, None, confirm=True).ok
+        assert [c[0] for c in engine.runner.calls] == ["asker"]
+        assert engine.next_due[("power", "hub")] == NOW + 999    # a question sent out refreshes no card
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_runs_per_case_counts_by_case(tmp_path):
+    make_tools(tmp_path / "tools")
+    make_tool(tmp_path / "tools", "counted", 'title = "Counted"\nruns_per_case = 2\nhost = "hub"\n', RUN)
+    engine = make_engine(tmp_path, tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
+    try:
+        first = engine.run_now("counted", "hub", {}, False, None, case=7)
+        engine.run_now("counted", "hub", {}, False, None, case=7)
+        with pytest.raises(TooManyRuns, match="counted has run 2 times for this case, its limit: write up what you have"):
+            engine.run_now("counted", "hub", {}, False, None, case=7)
+        assert len(engine.runner.calls) == 2 and engine.store.case_runs("counted", 7) == 2    # a refusal is no run
+        engine.run_now("counted", "hub", {}, False, None, case=8)
+        for _ in range(3):
+            engine.run_now("counted", "hub", {}, False, None)    # no case isn't counted
+        assert engine.store._query("SELECT case_id FROM runs WHERE id=?", (first.run_id,))[0][0] == 7
+        engine.run_now("power", "hub", {}, False, None, case=7)    # no limit: the case is on the row and nothing counts
+        engine.run_now("power", "hub", {}, False, None, case=7)
+        engine.run_now("power", "hub", {}, False, None, case=7)
+        assert engine.store.case_runs("power", 7) == 3
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+class HeldRunner:
+    """Holds the runs of the tools named in `held` until `release` is set; `entered` and `finished` say how far each got."""
+
+    def __init__(self, clock, *held):
+        self.clock, self.held = clock, held
+        self.release = threading.Event()
+        self.entered, self.finished = [], []
+
+    def __call__(self, tool, host, args, detail, *, lib_dirs, out_dir, env, on_output=None):
+        self.entered.append(tool.name)
+        if tool.name in self.held:
+            assert self.release.wait(60)
+        self.finished.append(tool.name)
+        return result(tool.name, host.name, self.clock(), "")
+
+
+def pools_engine(tmp_path, runner, *tools):
+    folder = tmp_path / "tools"
+    for name, every in tools:
+        make_tool(folder, name, 'title = "%s"\ncard = true\norder = 1\nevery = "%s"\nhost = "hub"\n' % (name, every), RUN)
+    config = Config(timezone="UTC", out_dir=tmp_path / "out", tools_dirs=(folder,), db=tmp_path / "history.sqlite")
+    return Engine(Store(config.db), config, HOSTS, load_tools(folder, [h.name for h in HOSTS]), runner=runner,
+                  notifier=FakeNotifier(), clock=runner.clock, pool_size=1, slow_pool_size=1)
+
+
+def test_the_slow_pool_defaults_to_the_core_count(engine):    # its runs wait on ssh, so none should queue after a restart
+    assert engine._slow_pool._max_workers == (os.cpu_count() or 1)
+
+
+def test_a_slow_tool_leaves_the_quick_pool_free(tmp_path):
+    runner = HeldRunner(Clock(NOW), "a-slow")    # sorted first: on one pool of one, it would hold the worker
+    engine = pools_engine(tmp_path, runner, ("a-slow", "6h"), ("b-quick", "60s"))
+    try:
+        slow, quick = engine.tick(NOW)
+        wait_until(quick.done)
+        assert runner.finished == ["b-quick"] and not slow.done()
+    finally:
+        runner.release.set()
+        engine.close()
+        engine.store.close()
+
+
+def test_a_tool_an_hour_apart_is_slow_and_one_under_it_is_quick(tmp_path):
+    runner = HeldRunner(Clock(NOW), "a-hourly")
+    engine = pools_engine(tmp_path, runner, ("a-hourly", "1h"), ("b-under", "59m"))
+    try:
+        _, under = engine.tick(NOW)
+        wait_until(under.done)
+        assert runner.finished == ["b-under"]
+    finally:
+        runner.release.set()
+        engine.close()
+        engine.store.close()
+
+
+def test_close_waits_for_both_pools(tmp_path):
+    runner = HeldRunner(Clock(NOW), "a-quick", "a-slow")
+    engine = pools_engine(tmp_path, runner, ("a-quick", "60s"), ("a-slow", "6h"), ("b-slow", "6h"))
+    closer = threading.Thread(target=engine.close, daemon=True)
+    try:
+        engine.tick(NOW)
+        wait_until(lambda: {"a-quick", "a-slow"} <= set(runner.entered))
+        closer.start()
+        wait_until(lambda: engine._pool._shutdown and engine._slow_pool._shutdown)    # told at once, with both still running
+        assert closer.is_alive() and runner.finished == []
+    finally:
+        runner.release.set()
+    closer.join(30)
+    assert not closer.is_alive() and sorted(runner.finished) == ["a-quick", "a-slow"]    # b-slow queued: it never starts
+    assert "b-slow" not in runner.entered
+    assert engine.store._query("SELECT count(*) FROM runs WHERE ended IS NULL")[0][0] == 0
+    engine.store.close()
+
+
+def test_a_hub_tool_gets_the_agent_command_and_a_remote_one_does_not(tmp_path):
+    engine = make_engine(tmp_path, agent=AgentConfig(command="/opt/agent/claude --flag"))
+    try:
+        engine.run_now("updates", "hub", {}, False, None)
+        engine.run_now("updates", "router", {}, False, None)
+        envs = dict(engine.runner.envs)
+        assert envs["hub"]["HK_AGENT_COMMAND"] == "/opt/agent/claude --flag"
+        assert "HK_AGENT_COMMAND" not in envs["router"]
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_a_hub_tool_gets_the_agent_path_and_a_remote_one_does_not(tmp_path):
+    engine = make_engine(tmp_path, agent=AgentConfig(command="claude", path=("/opt/a", "/opt/b")))
+    try:
+        engine.run_now("updates", "hub", {}, False, None)
+        engine.run_now("updates", "router", {}, False, None)
+        envs = dict(engine.runner.envs)
+        assert envs["hub"]["HK_AGENT_PATH"] == "/opt/a:/opt/b"
+        assert "HK_AGENT_PATH" not in envs["router"]
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_no_agent_path_means_no_variable(tmp_path):
+    engine = make_engine(tmp_path, agent=AgentConfig(command="claude"))
+    try:
+        engine.run_now("updates", "hub", {}, False, None)
+        assert "HK_AGENT_PATH" not in dict(engine.runner.envs)["hub"]
+    finally:
+        engine.close()
+        engine.store.close()
+
+
+def test_no_agent_command_means_no_variable(engine):
+    engine.run_now("updates", "hub", {}, False, None)
+    assert "HK_AGENT_COMMAND" not in dict(engine.runner.envs)["hub"]
+
+
+def test_self_stats_says_whether_a_tool_is_scheduled(engine):
+    feed(engine, "host", "router", [])
+    engine.run_now("power-day", "hub", {}, False, None)
+    engine.run_now("unit-restart", "hub", {"unit": "a.service"}, False, None, confirm=True)
+    engine.store.finish_run(engine.store.start_run("departed", "hub", True, engine.clock.t), result("departed", "hub", engine.clock.t))
+    stats = {t["tool"]: t["scheduled"] for t in engine.self_stats(engine.clock.t)["tools"]}
+    assert stats == {"host": True, "power-day": False, "unit-restart": False, "departed": False}
+    engine.tools["host"].off = "turned off"
+    assert {t["tool"]: t["scheduled"] for t in engine.self_stats(engine.clock.t)["tools"]}["host"] is False
+
+
+# -- the inventory block -----------------------------------------------------------------------------
+
+INV_SSL = "package\tdpkg\topenssl\t3.5.1\trunning"
+INV_ZLIB = "package\tdpkg\tzlib\t1.3\t"
+
+
+def inv_output(*lines, tail="```status\nwarn [k] something\n```\n"):
+    return "# Inventory\n2 packages\n\n```inventory\n" + "\n".join(lines) + "\n```\n\n" + tail
+
+
+def inv_tool(engine, name=INVENTORY_TOOL):
+    """A card tool of that name, a copy of `host`."""
+    return engine.tools.setdefault(name, dataclasses.replace(engine.tools["host"], name=name))
+
+
+def inv_run(engine, spec, step=60, name=INVENTORY_TOOL):
+    """One scheduled run of the card on vps, through _run and apply as tick does. By default the run is of the tool
+    that owns the host's inventory; any other `name` is another tool's."""
+    engine.clock.t += step
+    tool, host = inv_tool(engine, name), host_of("vps")
+    engine.runner.script[(name, "vps")] = spec
+    run_id, r = engine._run(tool, host, {}, False, None, True)
+    engine.apply(tool, host, run_id, r, engine.clock.t)
+    return r
+
+
+def inv_open(engine):
+    return {r["name"]: r["version"] for r in engine.store.inventory_rows(host="vps")["rows"]}
+
+
+def test_rows_reach_the_table_and_never_the_text(engine):
+    import json
+    from hkcore.blocks import parse
+    inv_tool(engine)
+    engine.runner.script[(INVENTORY_TOOL, "vps")] = inv_output(INV_SSL, INV_ZLIB, "nonsense")
+    engine.clock.t += 1
+    for f in engine.tick(engine.clock.t):
+        f.result(10)
+    assert inv_open(engine) == {"openssl": "3.5.1", "zlib": "1.3"}
+    assert engine.store.meta_get("inventory_base:vps") == str(engine.clock.t)
+    output = engine.store.latest(INVENTORY_TOOL, "vps")["output"]
+    assert "2 packages" in output and "{{dim:inventory: 1 bad rows dropped}}" in output
+    parsed = parse(output)
+    assert [f.key for f in parsed.findings] == ["k"]
+    pieces = []
+    r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, pieces.append)    # the stream
+    for text in (output, "".join(pieces), r.output, json.dumps(engine.status(engine.clock.t))):
+        assert "openssl" not in text and "inventory\n" not in text
+
+
+def test_a_version_with_a_digit_like_character_costs_neither_the_run_nor_its_findings(engine):
+    inv_run(engine, inv_output(INV_SSL, INV_ZLIB))
+    r = inv_run(engine, inv_output("package\tdpkg\topenssl\t3.5.2\t", "package\tdpkg\tapp\t1.2\u00b2\t",
+                                   tail="```status\nwarn [k] something else\nwarn [k2] new\n```\n"))
+    assert r.rows
+    assert inv_open(engine) == {"openssl": "3.5.2", "app": "1.2\u00b2"}    # a whole run: zlib went
+    assert not [f for f in open_rows(engine) if "housekeepd error" in f["text"]]
+    assert {f["key"]: f["text"] for f in open_rows(engine)} == {"k": "something else", "k2": "new"}
+
+
+def test_a_manual_run_writes_no_rows(engine):
+    inv_tool(engine)
+    engine.runner.script[(INVENTORY_TOOL, "vps")] = inv_output(INV_SSL)
+    r = engine.run_now(INVENTORY_TOOL, "vps", {}, False, None)
+    assert r.rows == [tuple(INV_SSL.split("\t"))]    # it left the text all the same
+    assert engine.store.inventory_rows()["total"] == 0 and engine.store.meta_get("inventory_base:vps") is None
+
+
+def test_a_tool_with_no_block_leaves_the_table_alone(engine):
+    inv_run(engine, inv_output(INV_SSL))
+    r = inv_run(engine, "no block here\n")
+    assert r.rows is None and inv_open(engine) == {"openssl": "3.5.1"}
+
+
+def test_a_failed_run_writes_no_rows(engine):
+    r = inv_run(engine, result(INVENTORY_TOOL, "vps", NOW, inv_output(INV_SSL), exit=1))
+    assert r.rows and inv_open(engine) == {}
+
+
+def test_exit_3_closes_nothing(engine):    # incomplete: rows added and updated; a missing row stays open
+    inv_run(engine, inv_output(INV_SSL, INV_ZLIB))
+    r = inv_run(engine, result(INVENTORY_TOOL, "vps", engine.clock.t, inv_output("package\tdpkg\topenssl\t3.5.2\t"), exit=3))
+    assert r.incomplete and r.rows_whole
+    assert inv_open(engine) == {"openssl": "3.5.2", "zlib": "1.3"}
+
+
+def test_a_first_run_at_exit_3_takes_no_baseline(engine):
+    inv_run(engine, result(INVENTORY_TOOL, "vps", engine.clock.t, inv_output(INV_SSL), exit=3))
+    assert engine.store.meta_get("inventory_base:vps") is None
+
+
+def test_a_truncated_run_closes_nothing(engine):
+    inv_run(engine, inv_output(INV_SSL, INV_ZLIB))
+    cut = dataclasses.replace(result(INVENTORY_TOOL, "vps", engine.clock.t, inv_output(INV_SSL)), truncated=True)
+    inv_run(engine, cut)
+    assert inv_open(engine) == {"openssl": "3.5.1", "zlib": "1.3"}
+
+
+def test_an_unclosed_block_closes_nothing(engine):
+    inv_run(engine, inv_output(INV_SSL, INV_ZLIB))
+    r = inv_run(engine, "```inventory\n" + INV_SSL + "\n")
+    assert r.rows and not r.rows_whole and inv_open(engine) == {"openssl": "3.5.1", "zlib": "1.3"}
+
+
+def test_filters_chain_with_images(engine):    # an image block and an inventory block in one output
+    image, b64 = _image_output()
+    for output in (image + inv_output(INV_SSL), inv_output(INV_SSL) + image):
+        r = inv_run(engine, output)
+        assert r.rows == [tuple(INV_SSL.split("\t"))] and r.rows_whole
+        assert b64 not in r.output and "openssl" not in r.output and "![Disk use](disk.png)" in r.output
+        assert (engine.config.out_dir / str(r.run_id) / "disk.png").read_bytes() == PNG
+
+
+def test_a_last_line_held_by_the_inventory_filter_still_reaches_the_image_filter(engine):
+    b = base64.b64encode(PNG).decode()
+    r = inv_run(engine, "```image disk.png Disk use\n" + b + "\n```")    # no line ending after the closing fence
+    assert "![Disk use](disk.png)" in r.output and b not in r.output
+
+
+def test_a_non_streaming_runner_keeps_rows_out_of_the_text(engine):    # F30
+    r = inv_run(engine, result(INVENTORY_TOOL, "vps", NOW, inv_output(INV_SSL)))    # returned, never streamed
+    assert "openssl" not in r.output and "# Inventory" in r.output
+    assert inv_open(engine) == {"openssl": "3.5.1"}
+
+
+def test_another_tools_block_leaves_the_text_and_closes_nothing(engine):
+    inv_run(engine, inv_output(INV_SSL, INV_ZLIB))
+    r = inv_run(engine, inv_output(INV_ZLIB), name="other")    # a whole scheduled run of a tool that isn't the inventory
+    assert r.rows and r.rows_whole and "zlib" not in r.output
+    assert inv_open(engine) == {"openssl": "3.5.1", "zlib": "1.3"}
+
+
+def test_a_bad_rows_line_reaches_the_stream_and_the_text_alike(engine):
+    engine.runner.script[("host", "vps")] = inv_output("nonsense", tail="last line")
+    pieces = []
+    r = engine.run_now("host", "vps", {}, False, pieces.append)
+    assert "".join(pieces) == r.output and r.output.endswith("last line\n{{dim:inventory: 1 bad rows dropped}}\n")
+
+
+def test_a_held_scout_security_case_needs_you_from_filing_and_sets_the_exit(engine, monkeypatch):
+    from hkcore import cli
+    monkeypatch.setattr(cli, "say", lambda *a: None)
+    client = type("C", (), {"get_json": lambda self, path: engine.status(NOW)})()
+    scout = engine.cases.open_scout(NOW)
+    engine.store.update_case(scout, agent_state="running")
+    engine.cases.suggest(scout, key="quiet", title="A quiet idea", body="Why", now=NOW)
+    assert engine.status(NOW)["verdict"]["need_you"] == 0 and cli.cmd_status(client, []) == 0    # a real status, exit 0
+    held = engine.cases.suggest(scout, key="hole", title="A hole", body="Why", security=True, now=NOW)
+    assert engine.store.case(held)["decided"] is None    # held to the digest: no push yet
+    s = engine.status(NOW)
+    assert s["verdict"]["need_you"] == 1 and s["verdict"]["text"] != "All good"
+    assert [c["needs_you"] for c in s["open_cases"] if c["id"] == held] == [True]
+    assert cli.cmd_status(client, []) == 1
+
+
+def test_status_counts_suggestions_and_all_good_stays_reachable(engine):
+    scout = engine.cases.open_scout(NOW)
+    engine.store.update_case(scout, agent_state="running")
+    ids = [engine.cases.suggest(scout, key="idea-%d" % n, title="Idea %d" % n, body="Why", now=NOW) for n in range(3)]
+    s = engine.status(NOW)
+    assert s["verdict"] == {"text": "All good · 3 suggestions", "need_you": 0, "notes": 0, "suggestions": 3}
+    assert {c["id"]: (c["idea"], c["needs_you"]) for c in s["open_cases"] if c["kind"] == "suggestion"} == {
+        i: ("new", False) for i in ids}
+    engine.cases.make_task(ids[0], NOW)
+    assert engine.status(NOW)["verdict"]["text"] == "All good · 2 suggestions"    # waiting ones only
+    engine.cases.accept(ids[1], NOW)
+    engine.cases.dismiss(ids[2], NOW)
+    assert engine.status(NOW)["verdict"]["suggestions"] == 0

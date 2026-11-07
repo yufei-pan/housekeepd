@@ -86,6 +86,15 @@ def test_run_cmd_missing_program_is_127_and_timeout_is_124():
     assert run_cmd(["sh", "-c", "echo out; echo err >&2; exit 3"]) == (3, "out\n", "err\n")
 
 
+def test_run_cmd_tells_a_program_that_cannot_start_from_a_missing_one(tmp_path):
+    plain = tmp_path / "not-executable"
+    plain.write_text("#!/bin/sh\n")
+    plain.chmod(0o644)
+    assert run_cmd([str(plain)])[0] == 126    # root needs an execute bit too
+    assert run_cmd(["a\0b"])[0] == 126
+    assert run_cmd([str(tmp_path / "nothing")])[0] == 127
+
+
 def test_host_detail_args(monkeypatch):
     monkeypatch.setenv("HK_HOST", "gpu1")
     assert hktool.host() == "gpu1"
@@ -326,6 +335,19 @@ def test_report_groups_status_blocks_by_kind(capsys):
     assert p.bad_lines == []
 
 
+def test_report_status_again_is_a_status_word_after_known(capsys):
+    r = Report()
+    r.status("warn", "x", key="k", kind="security", known="hide", again="warn")
+    r.status("warn", "y", key="j", kind="security", known="hide")
+    r.status("warn", "z", key="i", kind="security", again="Warning")
+    r.emit()
+    text = capsys.readouterr().out
+    assert [s.info for s in segments(text)] == ["status security known=hide again=warn", "status security known=hide",
+                                                "status security again=warn"]
+    assert [(f.key, f.known, f.again) for f in parse(text).findings] == [
+        ("k", "hide", "warn"), ("j", "hide", "hide"), ("i", "hide", "warn")]
+
+
 def test_report_status_without_attributes_prints_as_before():
     r = Report()
     r.status("warn", "x", key="k")
@@ -334,7 +356,7 @@ def test_report_status_without_attributes_prints_as_before():
 
 def test_report_status_rejects_bad_attributes():
     r = Report()
-    for kw in ({"kind": "nope"}, {"hold": "soon"}, {"hold": -1}, {"known": "purple"}):
+    for kw in ({"kind": "nope"}, {"hold": "soon"}, {"hold": -1}, {"known": "purple"}, {"again": "purple"}):
         with pytest.raises(ValueError):
             r.status("warn", "x", **kw)
     r.status("warn", "x", kind="detector", hold="1.5s", known="hide")
@@ -422,6 +444,37 @@ def test_mask_cmdline_is_one_cell_and_cut():
     long = mask_cmdline(["x" * 200])
     assert len(long) == 120 and long.endswith("…")
     assert len(mask_cmdline(["x" * 200], limit=40)) == 40
+
+
+def test_block_cleans_control_characters(capsys):    # a newline or a tab in a field: one row, five fields
+    r = Report()
+    r.block("inventory", [("package", "dpkg", "a\nb\tc\rd\x1b[1m\x85e", 1.5, None), ("tool", "uv", "bad\udc80name", "", "")])
+    r.emit()
+    (seg,) = segments(capsys.readouterr().out)
+    assert seg.info == "inventory"
+    assert [line.split("\t") for line in seg.body.split("\n")] == [
+        ["package", "dpkg", "a b c d [1m e", "1.5", ""], ["tool", "uv", "bad name", "", ""]]
+
+
+def test_block_cuts_a_field_at_the_readers_limit(capsys):    # a long version must not turn its row bad
+    from hkcore.inventory import FIELD_MAX, InventoryFilter
+    assert hktool.FIELD_MAX == FIELD_MAX
+    r = Report()
+    r.block("inventory", [("folder", "/opt/app", "app", "v" * 500, "x" * 500), ("package", "dpkg", "a", "1", "")])
+    r.emit()
+    f = InventoryFilter()
+    f.feed(capsys.readouterr().out)
+    f.end()
+    assert f.whole and len(f.rows) == 2    # no bad row
+    assert f.rows[0][3] == "v" * FIELD_MAX and f.rows[0][4] == "x" * FIELD_MAX
+
+
+def test_block_fence_outgrows_the_rows(capsys):
+    r = Report()
+    r.block("inventory", [("package", "dpkg", "````", "1", "")])
+    r.emit()
+    out = capsys.readouterr().out
+    assert out == "`````inventory\npackage\tdpkg\t````\t1\t\n`````\n"
 
 
 def test_report_image_block_is_base64_lines(capsys):
@@ -568,3 +621,34 @@ def test_retry_rules_skip_whole_and_builtins(tmp_path):
         f.write_text(bad)
         with pytest.raises(ValueError, match="line 1"):
             hktool.retry_rules(str(f))
+
+
+# -- a group of findings ---------------------------------------------------------------------------------------------
+
+WEBD = ("cve:net/webd", "CVEs remote: webd")
+
+
+def test_status_group_prints_its_head_first():
+    r = Report()
+    r.status("warn", "first", key="k:1", kind="security", known="hide", again="warn", group=WEBD)
+    r.status("warn", "second", key="k:2", kind="security", known="hide", again="warn", group=WEBD)
+    assert emit(r) == ("```status security known=hide again=warn group\nwarn [cve:net/webd] CVEs remote: webd\n"
+                       "warn [k:1] first\nwarn [k:2] second\n```\n")
+
+
+def test_status_groups_are_blocks_apart():
+    r = Report()
+    r.status("warn", "a", key="k:1", kind="security", group=WEBD)
+    r.status("warn", "b", key="k:2", kind="security", group=("cve:kev/webd", "CVEs known exploited: webd"))
+    r.status("note", "plain", key="n")
+    text = emit(r)
+    assert text.index("note [n] plain") < text.index("[cve:net/webd]") < text.index("[cve:kev/webd]")
+    assert text.count("group\n") == 2
+    assert [f.group for f in parse(text).findings] == ["", "cve:net/webd", "cve:kev/webd"]
+
+
+def test_status_group_is_only_for_security():
+    r = Report()
+    for kind in ("hog", None):
+        with pytest.raises(ValueError):
+            r.status("warn", "a", key="k", kind=kind, group=WEBD)

@@ -1,0 +1,47 @@
+===============================================================================
+  Important: kernel security, bug fix, and enhancement update
+===============================================================================
+  Update ID: RLSA-2026:86033
+       Type: security
+    Updated: 2026-11-04 16:12:40
+       Bugs: 2461761 - 
+           : 2492098 - 
+           : 2502325 - 
+       CVEs: CVE-2026-31678
+           : CVE-2026-52935
+           : CVE-2026-99999
+Description: The kernel packages contain the Linux kernel, the core of any Linux operating system.
+           : 
+           : Security Fix(es):
+           : 
+           : * kernel: USB: serial: mxuport: fix memory corruption with small endpoint (CVE-2026-63899)
+           : 
+           : * kernel: kernel: strparser: use-after-free via msg_timer_work rearm after strp_done() cancellation ()
+           : 
+           : Bug Fix(es) and Enhancement(s):
+           : 
+           : * Batch: z-stream xfrm - rhel-9.8.z (NST-Core-26W38) (JIRA:Rocky Linux-256697)
+           : 
+           : For more details about the security issue(s), including the impact, a CVSS score, acknowledgments, and other related information, refer to the CVE page(s) listed in the References section.
+   Severity: Important
+
+===============================================================================
+  Moderate: kernel security update
+===============================================================================
+  Update ID: RLSA-2026:93930
+       Type: security
+    Updated: 2026-11-05 16:14:49
+       Bugs: 2502409 - 
+           : 2502420 - 
+       CVEs: CVE-2026-63987
+           : CVE-2026-63996
+Description: The kernel packages contain the Linux kernel, the core of any Linux operating system.
+           : 
+           : Security Fix(es):
+           : 
+           : * kernel: ethtool: coalesce: cap profile updates at NET_DIM_PARAMS_NUM_PROFILES (CVE-2026-63987)
+           : 
+           : * kernel: ethtool: cmis: require exact CDB reply length (CVE-2026-63996)
+           : 
+           : For more details about the security issue(s), including the impact, a CVSS score, acknowledgments, and other related information, refer to the CVE page(s) listed in the References section.
+   Severity: Moderate

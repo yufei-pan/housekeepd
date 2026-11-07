@@ -20,7 +20,7 @@ from hkcore.llm import LLMError
 from hkcore.toolspec import ArgError, resolve_args
 
 TRIAGE_MAX_S = 360
-REQUEST_TIMEOUT_S = 150    # per model request; passed into LLM(timeout=...)
+REQUEST_TIMEOUT_S = 150    # the probe's limit, and LLM(timeout=...)'s start; a triage's request may use all it has left
 MAX_CALLS = 8
 TOOL_OUTPUT_CAP = 16384    # bytes per tool output
 PROBE_EVERY_S = 120
@@ -278,7 +278,8 @@ def decides_push(case):
 
 def check_verdict(obj, case, tools, hosts, today, seen=""):
     """(Verdict, note) from the model's answer, or (None, why there is none). Each field is kept only for the case
-    kinds it belongs to and only in its right shape; `note` says why a fix was dropped (the model is never asked again).
+    kinds it belongs to and only in its right shape; `note` says why a fix was dropped, or how many suggestions a review
+    kept when it gave too many (the model is never asked again).
     `seen` is what the model was shown and its tools returned: with the case's title and evidence, the text a fix's unit
     must appear in."""
     if not isinstance(obj, dict):
@@ -290,6 +291,7 @@ def check_verdict(obj, case, tools, hosts, today, seen=""):
     kind = case.get("kind")
     deferred_note = kind == "note" and not case.get("urgent")
     verdict = Verdict(why=why)
+    note = None
     if decides_push(case):
         verdict.push = _bool(v.get("push"))
     if kind == "note":
@@ -306,14 +308,17 @@ def check_verdict(obj, case, tools, hosts, today, seen=""):
                 verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES, WHY_CHARS),
                                           "security": item.get("security") is True})
     if kind == "review":
+        given = []
         for item in _list(v, "suggestions"):
             if not isinstance(item, dict) or not isinstance(item.get("item"), str):
                 continue
             name, text = _cut(_line(item["item"]), SUGGESTION_CHARS), item.get("suggestion")
             text = _cut(_line(text), SUGGESTION_CHARS) if isinstance(text, str) else ""
-            if name and text and len(verdict.suggestions) < SUGGESTIONS_MAX:
-                verdict.suggestions.append({"item": name, "suggestion": text})
-    note = None
+            if name and text:
+                given.append({"item": name, "suggestion": text})
+        verdict.suggestions = given[:SUGGESTIONS_MAX]
+        if len(given) > SUGGESTIONS_MAX:
+            note = "suggestions: %d of %d kept" % (SUGGESTIONS_MAX, len(given))
     if v.get("fix") is not None and kind not in ("look", "review"):    # the look is read-only
         verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen)
     return verdict, note
@@ -344,9 +349,9 @@ def _describe(tool):
 
 def belt(tools):
     """The tools the model may run, always with --detail: the card tools plus journal and unit-status, read-only,
-    on, and loaded without error."""
+    on, loaded without error, and not `triage = false`."""
     return [_describe(t) for _, t in sorted(tools.items())
-            if not t.changes and not t.error and not t.off and (t.card or t.name in BELT_EXTRA)]
+            if not t.changes and not t.error and not t.off and t.triage and (t.card or t.name in BELT_EXTRA)]
 
 
 def fix_tools(tools, host, hosts):
@@ -548,7 +553,7 @@ class Triage:
             left = deadline - self._mono()
             if left <= 0:
                 return self._fail(cid, "timeout (the triage took over %d s)" % TRIAGE_MAX_S)
-            self.llm.timeout = min(float(REQUEST_TIMEOUT_S), left)    # one triage at a time: ours to set
+            self.llm.timeout = left    # one triage at a time: ours to set
             try:
                 reply = self.llm.chat(messages, effort=effort)
             except LLMError as e:

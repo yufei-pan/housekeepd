@@ -1,0 +1,21 @@
+7zip	25.01+dfsg-1~deb13u2	7zip	25.01+dfsg-1~deb13u2	ii 
+attr	1:2.5.2-3	attr	1:2.5.2-3	ii 
+bash	5.2.37-2+b7	bash	5.2.37-2	ii 
+bat	0.25.0-2+b2	rust-bat	0.25.0-2	ii 
+bind9-libs:amd64	1:9.20.30-1~deb13u1	bind9	1:9.20.30-1~deb13u1	ii 
+bsdutils	1:2.41.5-0+deb13u1	util-linux	2.41.5-0+deb13u1	ii 
+clangd:amd64	1:19.0-63	llvm-defaults	0.63	ii 
+docker-ce	5:29.9.3-1~debian.13~trixie	docker-ce	5:29.9.3-1~debian.13~trixie	ii 
+ffmpeg	10:7.1.3-dmo1	ffmpeg-dmo	10:7.1.3-dmo1	ii 
+gh	2.80.0	gh	2.80.0	ii 
+google-chrome-stable	140.0.7339.80-1	google-chrome-stable	(unknown)	ii 
+imagemagick	8:6.9.12+dfsg-1.6+deb12u3	imagemagick	8:6.9.12+dfsg-1.6+deb12u3	ii 
+libc6:amd64	2.41-12+deb13u4	glibc	2.41-12+deb13u4	ii 
+libc6:i386	2.41-12+deb13u4	glibc	2.41-12+deb13u4	ii 
+libssl1.1:amd64	1.1.1w-0+deb11u1	openssl	1.1.1w-0+deb11u1	ii 
+mawk	1.3.4.20250131-1			ii 
+nginx	1.26.3-3+deb13u1	nginx	1.26.3-3+deb13u1	hi 
+openssl	3.5.7-1~deb13u3	openssl	3.5.7-1~deb13u3	ii 
+speedtest	1.2.0-84.ea7ca8e	speedtest	1.2.0-84.ea7ca8e	ii 
+ansible	12.0.0+dfsg-0+deb13u1	ansible	12.0.0+dfsg-0+deb13u1	rc 
+atop	2.11.1-3	atop	2.11.1-3	rc 

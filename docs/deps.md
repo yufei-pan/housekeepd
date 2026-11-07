@@ -1,0 +1,153 @@
+# Dependencies
+
+What housekeepd relies on from outside, in the form RULES asks for: what we use, its quirks, and the pitfalls to watch
+for. The core has no library beyond Python's standard one, so this lists services. Their answers are outside text:
+`tools/cve/cvefeeds.py` reads each by its own strict rule, and a shape it doesn't know is "not answered", never "no
+vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherwise.
+
+## OSV.dev
+
+- **What we use:** `POST /v1/querybatch` for the IDs of many packages, and `POST /v1/query` for whole records, both over
+  stdlib `urllib`. A query is an ecosystem, a package name and a version; nothing else leaves. Google runs the service.
+- **IDs only from `querybatch`.** Each hit is `id` and `modified`. Severity, aliases and fixes need `/v1/query`.
+- **Limit.** 1000 queries in a batch take; 1001 is a 400 with `too many queries`. `BATCH_MAX` counts the canaries.
+- **Paging.** A query's result carries `next_page_token` past 1000 hits. To read on, send the same query with
+  `page_token`; a token works beside other queries in the same batch. `linux` at an old version in one Debian release was
+  15 pages, 14854 IDs, about a minute. A result with the token and no way to read it is a cut answer, so it is not an
+  answer at all. **[not measured]** `/v1/query` paging: no capture holds a paged `/v1/query` answer. We read its
+  `next_page_token` as `querybatch`'s and refuse any other spelling, so a different one is a note, never a last page.
+- **Keys we know.** In every capture a result holds only `vulns` and `next_page_token`, a `querybatch` answer only
+  `results`, a `/v1/query` answer only `vulns` and `next_page_token`. Any other key (`error`, `nextPageToken`,
+  `partial`) is not answered, since `.get("vulns", [])` would turn it into OSV's real "no hits".
+- **`/v1/query` can be huge.** For Ubuntu's `linux` it answers 150 records a page at 60 to 85 MB a page, and passed 2.7 GB
+  at 40 pages without ending. So it is never asked for a distribution's package unless that package is exposed, and
+  `linux` is never read through it: `GET /v1/vulns/<id>` reads one record at about 160 KB. No `linux` answer has been
+  read whole, so no size below describes one.
+- **`/v1/query` has no canary,** so it is asked only for IDs the batch named for that same query, and every one must
+  come back. `{}` is a real answer for a package with no hits, not for one the batch just gave hits.
+- **No hits is `{}`,** with no `vulns` key, so a healthy answer and an empty one look alike. A name it doesn't know gets
+  `{}`, and so does a release it doesn't know (`Debian:99`, `Alpine:v9.9`). That is why every batch, later pages too,
+  carries one canary for each ecosystem of the run: an ancient version that must have hits. A canary with no hits fails its own
+  ecosystem alone (`None` for each of its queries, no extra request). Every request also carries a control, `Go stdlib
+  1.20.0` (102 hits, measured 2026-11-06), as the Go ecosystem's own canary when a Go question is in it: Go has no
+  releases, so only OSV itself being down, or Go's data changing, silences it. Every request of a run carries the
+  canaries of all the run's ecosystems, so a request is no answer (exit 3) only when every one of them is silent, which
+  is OSV not answering, never a request that holds one silent release's questions alone. An answer its own canary vouches for always stands. The control silent beside canaries
+  that answer is OSV up with Go's data changed: Go reads as silent, and `Feeds.control_silent` is set, because a release
+  silent at the same time can't be told from a release gone. While it is set, a silent release is not answered, a kept
+  container's too (exit 3, and the answers that did come still count; nothing closes on a silence). With a Go question
+  that is the same: Go's own questions were not answered. With no Go question and no silent release the run is
+  unchanged. With the control answering, a release's canary silent only fails that release. (Rules tried and dropped: judged without the control, one silent release filling a
+  request would be an outage; judged by the control alone, a change in Go's data would make every host exit 3; judged by "every
+  canary silent", a release silent with Go would let a kept container's hit close; and raising for the whole request
+  when the control and another canary are silent would lose the host's own vouched answers.)
+  **Trade-off:** a kept image's release silent with the control answering reads as "not asked" for that container, so a
+  finding on it can close after two whole runs: the tool holds no state, so it can't tell a dead release from one that
+  stopped. If it comes back it shows amber, with no new push (`again=warn`, see docs/design.md). With Go silent too
+  nothing closes (exit 3): a host keeping an image on a release with no feed exits 3 for as long as Go's data stays
+  changed, and its own answers still count and still push. Alpine's canary is `curl 7.0.0` (20 to 91 hits on every release from v3.2 to v3.24, measured
+  2026-11-06; `openssl 0.9.8` has none on v3.9 to v3.14). Ubuntu has no package with hits on every release: 23.10 and
+  25.04 give 0 for `openssl 0.9.8`, 24.10 gives **1** (`USN-7264-1`, and 0 for `curl`, `glibc`, `bash`, `zlib` and
+  `sudo`), 24.04 LTS gives 59. One hit would read as an answer and every package there as clear, so Ubuntu's canary needs
+  2 (`CANARY_MIN`); a container on one of those three is "no feed". A first page of one hit that says there is more
+  counts.
+- **A made-up ecosystem family is a 400 for the whole batch** (`error in query at index N`), not zero. Earlier notes said
+  zero; that no longer holds. We refuse one before asking anyway, since it has no canary.
+- **A 400 on a short hash:** `{"commit": "abc1234"}` answers `invalid hash`. We never send a commit.
+- **Ratings.** `severity` is a list that may be absent, may hold CVSS 3 and 4 side by side, may hold the same CVSS 3
+  vector twice, and may hold `{"type": "Ubuntu", "score": "medium"}`, a word and no vector. Compare by component: `SC:H`
+  isn't `C:H`. Go's `stdlib` records have no `severity` at all (0 of 102): read their `CVE-` alias's record, or count
+  them as unrated.
+- **Not every ID carries its CVE.** `DEBIAN-CVE-…`, `UBUNTU-CVE-…` and `ALPINE-CVE-…` do. `DSA-…` and `USN-…` turn up in
+  the same answers (2 of 273 Debian IDs, 11 of 59 Ubuntu) with no `aliases`. They name CVEs in `upstream`, in `CVE-…`
+  or `UBUNTU-CVE-…` form, but not always: of 14 such records read, 3 name none (`DSA-5460-1`, `USN-6663-3`,
+  `USN-8625-1`). Of the 65 CVEs the Ubuntu `openssl` USNs name, 22 appear only there, with no `UBUNTU-CVE-…` record
+  beside. A USN spans releases, so some of those 22 may not apply to this one **[not checked]**. `cves_of(record)`
+  reads the ID, `aliases` and `upstream`; a record that names none is `[]`, to be counted, never dropped. `GHSA-…`,
+  `GO-…`, `PYSEC-…` and `RUSTSEC-…` need `aliases`.
+- **One record by ID.** `GET /v1/vulns/<id>` is how `Feeds.osv_record` reads a `CVE-` alias. Asked on 2026-11-06, two
+  calls: a made-up ID is a 404 with `{"code":5,"message":"Vulnerability not found"}`; a real `CVE-` ID is a 200 and its
+  own record (the `GO-…` record it is an alias of is among its `aliases`), not that record: an alias read gives a rating,
+  and a fix only if its own `affected` has one. We take a 404 as "no such record" only when its body is a JSON object
+  with `code` 5 (gRPC's not-found, beside the `code` 3 of its 400s); any other 404 is not answered. Its `severity` may
+  be empty, like any record's.
+- **Debian's urgency** is `affected[].ecosystem_specific.urgency`. `cvefeeds.is_unimportant` reads it strictly; any other
+  shape stays visible.
+- **`affected` covers other releases.** One record lists every release, and even other packages (`nodejs` in an
+  `openssl` record). Read only the entry for your ecosystem and name, spelled exactly: `Ubuntu:22.04:LTS` isn't
+  `Ubuntu:Pro:22.04:LTS`. A `GIT` range's `fixed` is a commit, not a version. A range may hold several `fixed` events,
+  and one package may have several `affected` entries, one per branch: 4 of the 6 multi-fix `urllib3` records read the
+  older branch's fix when the last listed is taken. So `fixed_in` gives *a* fix, not the newest nor this branch's:
+  only "a fix exists" may reach a push, never the version.
+- **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
+  its IDs one by one and says `ratings of <name>`) or past `ANSWER_S` (120 s, however slowly it trickles),
+  and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
+  answer was a 1000-query batch of one query repeated, 19.4 MB; the largest to one real question 1.4 MB; KEV 1.8 MB,
+  the tracker 0.9 MB; a run of both lists, the longest paged question and 50 of those details about 73 MB. Peak
+  memory on Python 3.9, a hostile feed sending objects of one 18-byte ID each, measured under a cap: one page just under
+  `BODY_MAX` peaks at 624 MiB, batch or detail; a feed that never ends is stopped by the budget at 1.8 GiB for
+  `querybatch` pages (8 s) and 5.6 GiB for `/v1/query` pages (18 s), since detail records are kept whole. That is one
+  shape, not the worst: objects of one-letter IDs, or records of empty `affected` entries, held 23 to 24 bytes per byte
+  and reach about 7.3 to 7.7 GiB at the budget (extrapolated from runs at 128 and 256 MiB). `osv_detail` keeps only the
+  records the batch named, once each, and lets go of each page before it reads the next (two held at once measured 1.2 to
+  1.6 GiB against 0.65 to 0.8), so a flood of other records stays one page's peak (about 0.65 to 0.8 GiB); a feed
+  made to carry the named IDs in bloated records is not bounded by anything but the budget. Real answers hold about 5
+  bytes of memory per byte of JSON.
+- **What a kept container's package database may cost.** Each record with a name of its own is a subject and a query, so
+  a file well under `READ_LIMIT` (32 MiB) could hold millions: 2.3 million tiny apk records (29.6 MiB) took the run to
+  6.3 GiB on Python 3.9, and 500,000 to 1.4 GiB (about 2.7 KiB a package; measured 2026-11-06, under a cap). A database over
+  `hkinv.MAX_RECORDS` (100,000) reads as unread, as a database that can't be read does (`no package list: <name>` on the card):
+  the parsers walk the text one block at a time and stop at the count. Measured on Python 3.9 through the real `cve`
+  tool, against a local fake: 100,000 distinct records (1.2 MiB) peaked at 304 MiB in 2.1 s, and 100,001, 500,000 and 2.3 million
+  (29.6 MiB) all read as unread at 53, 62 and 109 MiB. The limit is above any real host or image by a wide margin (this
+  fleet's largest host has about 2,700 packages), and a database that the limit refuses comes from nothing an operator keeps.
+- **Pitfall:** OSV compares by the distro's record, so ask with the source package and its full version. An upstream
+  version against an upstream range misses every backport.
+
+## The Arch Linux tracker
+
+- **What we use:** `https://security.archlinux.org/issues/all.json`, one list of about 2400 groups (900 KB) with
+  `name`, `packages`, `status`, `severity`, `affected`, `fixed` and `issues`. The host's own `vercmp` compares versions.
+- **`fixed` null means no fix exists.** Under any status but `Unknown` and `Not affected`, every installed
+  version is open, whatever `affected` says: that is only the version the group was filed against. Under `Unknown` it
+  is *undecided*, not a hit (see below).
+- **`Unknown` status means the tracker hasn't decided,** and such a group may even have a `fixed` (13 of 15; 4 are High
+  and 4 hold KEV CVEs). A version below a real `fixed` is a hit whatever the status word, since `fixed` is the tracker's
+  own answer. An `Unknown` group with no fix is *undecided*: `vercmp_open` hands back its name, for a card to count.
+- **`Not affected` wins over everything else in the group,** a `fixed` value (78 groups) or a `Critical` severity
+  included.
+- **Stale open groups.** Many `Vulnerable` groups with no fix are long-standing, and name a version far behind what is
+  installed. They are what the tracker says, so they count; don't read one as news.
+- **Pitfall:** `severity` is `Unknown` on some groups with a real fix. A new `status` or `severity` word makes the whole
+  list not answered, because a word we can't read must not pass as "not open".
+
+## CISA KEV
+
+- **What we use:** the known-exploited list's JSON (1.8 MB, 1768 entries): `cveID`, `vendorProject`, `product` and
+  `dateAdded`. It is matched by exact CVE id, nothing else. Its `count` equals the list's length (checked on the
+  capture), so a list that says otherwise is cut, and is not answered.
+- **Its product may not be the package.** `vendorProject` and `product` are a vendor's names (`Apache Log4j2`, `Apple
+  Multiple Products`), so never match them against a package name. They are for a person to read.
+- **Pitfall:** entries gain fields over time, so read only the keys above and ignore the rest.
+
+## `dnf`
+
+- **What we use:** `dnf -C -q updateinfo list --security` and `info`, on a host that has it. The format in
+  `tests/fixtures/cve/dnf-*.txt` are cuts of real output.
+- **Which repositories have notices.** A repository's cache folder is `/var/cache/dnf/<id>-<16 hex>/repodata`; with an
+  `updateinfo` file there it can have notices, without one it can't (captured on a Rocky host: appstream, baseos, crb,
+  docker-ce-stable and epel have one; extras, a VPN's and a monitoring agent's repositories, and the OpenH264 one don't).
+  `dnf -C -q repoquery --installed --qf '%{name}\t%{from_repo}'` (dnf 4.14) prints a name and repository a line with a
+  blank line after each; `@commandline` is a package installed from a file, and the install media's repository
+  (`minimal`) has no cache folder at all. By dnf's API docs `from_repo` is an empty string when its history has no record
+  (a package installed with `rpm -i`, or from before the history): the line is `name<TAB>`, read as no repository, not as
+  a failed read **[from docs and source, not run on a real dnf]**. `rpm -qa` also lists `gpg-pubkey` once per signing key:
+  keys, not packages. `pacman -Sl` prints `repo name version [installed]` (the marker is translated, so the tool reads any
+  trailing bracket); installed packages are in `core` and `extra`, and `pacman -Qm` lists the foreign ones. A repository
+  holding the package at another version than the installed one prints it too, as `[installed: <version>]` (pacman 7.0.0
+  `print_installed`), so a package in two repositories appears twice; a plain `[installed]` is the one holding that very
+  version. Cuts of both are in `tests/fixtures/cve/`.
+- **Pitfall:** `-C` reads the cache only, so its answer is as old as the cache. A line the parser doesn't know is not
+  answered, since dnf may be saying it couldn't look. The cache's age is the newest file in any
+  `/var/cache/dnf/<repository>/repodata`, since dnf touches one there when a repository hasn't changed **[not verified
+  on a real host]**.

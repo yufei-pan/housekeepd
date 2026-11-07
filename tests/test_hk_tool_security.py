@@ -358,9 +358,10 @@ def test_unexpected_listener_is_a_security_finding_with_its_command_line(monkeyp
     text = ss(tcp("0.0.0.0:11079", 'users:(("python3",pid=4242,fd=3))'), tcp("0.0.0.0:22", u("sshd")))
     rc, out = go_with("hub", text, table={4242: ["python3", "-m", "http.server", "47123"]})
     from hkcore import blocks
-    assert "```status security known=warn" in out
+    assert "```status security known=warn\n" in out    # no again word: a listener that is back shows as `known` says
     [f] = blocks.parse(out).findings
     assert (f.level, f.key, f.kind, f.known) == ("warn", "listen:tcp/11079:python3+http.server", "security", "warn")
+    assert f.again == "warn"    # follows known: a listener that closed and came back is amber again, as a known one is
     assert f.text == "python3 listens on 0.0.0.0 port 11079/tcp, not on the expected list (python3 -m http.server 47123)"
     assert out.splitlines()[0].endswith("{{warn:1 not expected}}")
 

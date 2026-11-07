@@ -5,7 +5,7 @@ import pytest
 
 from hk_testlib import HOSTS_TOML
 import hkcore.config as config_mod
-from hkcore.config import find_host, load_config, load_hosts
+from hkcore.config import Config, ScoutConfig, find_host, load_config, load_hosts
 
 
 def test_hosts_file_in_repo_has_the_seven_hosts_in_order():
@@ -396,3 +396,51 @@ def test_agent_paths_can_be_set(tmp_path):
     assert (c.agent_tools_dir, c.proposals_dir, c.agent_cwd) == (Path("/t"), Path("/p"), Path("/w"))
     with pytest.raises(ValueError, match="paths.agent_tools"):
         load_config(write_config(tmp_path, "[paths]\nagent_tools = 3\n"))
+
+
+def test_scout_is_off_by_default():
+    for c in (Config(), load_config(None)):
+        assert c.scout == ScoutConfig()
+        assert c.scout.at is None and c.scout.reads == () and (c.scout.max_new, c.scout.max_waiting) == (3, 10)
+
+
+def test_scout_keys(tmp_path):
+    c = load_config(write(tmp_path, "c.toml", """
+[scout]
+at = "05:30"
+model = " opus "
+effort = "xhigh"
+notes = "/srv/scout-notes.md"
+reads = ["/srv/notes/", "/srv/one file.txt", "  "]
+max_new = 5
+max_waiting = "20"
+"""))
+    assert c.scout == ScoutConfig(at=time(5, 30), model="opus", effort="xhigh", notes="/srv/scout-notes.md",
+                                  reads=("/srv/notes", "/srv/one file.txt"), max_new=5, max_waiting=20)
+
+
+@pytest.mark.parametrize("line", ['at = ""', "at = false", 'at = "off"'])
+def test_an_empty_scout_at_is_off(tmp_path, line):
+    assert load_config(write(tmp_path, "c.toml", "[scout]\n%s\n" % line)).scout.at is None
+
+
+def test_scout_reads_takes_one_string(tmp_path):
+    assert load_config(write(tmp_path, "c.toml", '[scout]\nreads = "/srv/notes"\n')).scout.reads == ("/srv/notes",)
+
+
+@pytest.mark.parametrize("line", ['at = "25:00"', 'reads = ["relative/path"]', 'reads = ["/a/*"]', "max_new = 0", 'max_waiting = "x"'])
+def test_a_bad_scout_key_is_a_start_error_naming_it(tmp_path, line):
+    path = write(tmp_path, "c.toml", "[scout]\n%s\n" % line)
+    with pytest.raises(ValueError, match=r"c\.toml: scout\.%s: " % line.split()[0]):
+        load_config(path)
+
+
+@pytest.mark.parametrize("entry", ["/a/b?", "/a/[bc]", "~/notes", "notes"])
+def test_a_scout_read_is_absolute_with_no_wildcard(tmp_path, entry):
+    with pytest.raises(ValueError, match="scout.reads"):
+        load_config(write(tmp_path, "c.toml", '[scout]\nreads = ["%s"]\n' % entry))
+
+
+def test_a_scout_that_is_no_table_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="scout: expected a table"):
+        load_config(write(tmp_path, "c.toml", 'scout = "05:30"\n'))

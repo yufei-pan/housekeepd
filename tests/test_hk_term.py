@@ -322,6 +322,14 @@ def test_safe():
     assert safe("a\tb") == "a    b" and "\x1b" not in safe("x\x1b[2Jy") and safe("ünï ✓") == "ünï ✓"
 
 
+def test_safe_clears_line_separators_and_tag_characters_and_keeps_emoji():
+    for bad in ("\u2028", "\u2029", "\U000e0000", "\U000e0041", "\U000e007f"):
+        assert safe("a%sb" % bad) == "a\ufffdb", repr(bad)
+    assert len(safe("a\u2028b\u2029c").splitlines()) == 1
+    for fine in ("👍🏽", "👨\u200d👩\u200d👧", "❤\ufe0f", "é", "日本", "\u00a0", "\u200b"):
+        assert safe("x%sy" % fine) == "x%sy" % fine, repr(fine)
+
+
 def test_wide_characters_are_counted_by_columns():
     st = host_status()
     st["findings"][0]["text"] = "更新に失敗しました " * 6
@@ -745,3 +753,18 @@ def test_a_finding_number_shows_only_in_hk_status_and_only_when_the_server_says(
     assert "finding 12" not in render_dashboard(st, 80, False)
     st["findings"] = [{**finding, "look": False}]
     assert "finding 12" not in render_status(st, 80, False) and "hk ask" not in render_status(st, 80, False)
+
+
+def test_dashboard_points_at_the_suggestions():
+    st = host_status()
+    st.update(findings=[], verdict={"text": "All good · 3 suggestions", "need_you": 0, "notes": 0, "suggestions": 3})
+    lines = render_dashboard(st, 100, False, host=None, hide=set()).splitlines()
+    assert lines[:3] == ["All good · 3 suggestions", "3 suggestions: hk show --suggestions", ""]
+    st["verdict"].update(text="All good · 1 suggestion", suggestions=1)
+    assert "1 suggestion: hk show --suggestions" in render_dashboard(st, 100, False, host=None, hide=set())
+    st["verdict"].update(text="All good", suggestions=0)
+    assert "hk show" not in render_dashboard(st, 100, False, host=None, hide=set())
+    del st["verdict"]["suggestions"]    # an older daemon
+    assert "hk show" not in render_dashboard(st, 100, False, host=None, hide=set())
+    st["verdict"]["suggestions"] = 3
+    assert "hk show" not in render_status(st, 100, False)    # the dashboard only

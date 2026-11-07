@@ -13,7 +13,7 @@ import threading
 
 import pytest
 
-from hk_testlib import HK, FakeEngine, unix_request
+from hk_testlib import HK, FakeEngine, unix_request, wait_until
 from hkcore import web
 from hkcore.blocks import Parsed, Settler, _parse_status, segments
 from hkcore.config import Config
@@ -65,6 +65,14 @@ def test_innerhtml_only_takes_renderer_output():
     assert sets, "app.js renders through innerHTML somewhere"
     for rhs in sets:
         assert re.fullmatch(r"\s*(renderMarkdown|renderChart)\(.*\)\s*|\s*\"\"\s*", rhs, re.S), rhs
+
+
+def test_suggestions_sit_under_the_notes_and_above_the_cards():
+    html = (WEB / "index.html").read_text()
+    order = [html.index(part) for part in ('id="notes"', '<section id="suggestions"', 'id="cards"')]
+    assert order == sorted(order)
+    for part in ('<ul id="suggestion-list"', '<details id="tasks"'):
+        assert order[1] < html.index(part) < order[2], part
 
 
 def test_ask_section_is_hidden_until_the_first_status_and_above_the_summary():
@@ -320,7 +328,7 @@ def test_page_fixture_starts_and_serves_its_cases():
         assert code == 200
 
         prompts = status["agent"]["prompts"]
-        assert sorted(p["kind"] for p in prompts) == ["plan", "question", "tool", "tool", "tool", "tool", "tool"]
+        assert sorted(p["kind"] for p in prompts) == ["plan", "question", "tool", "tool", "tool", "tool", "tool", "tool"]
         assert all("raw" not in p for p in prompts)
         assert [p["differs"] for p in prompts if p["kind"] == "tool"].count(True) == 1
         long = [p for p in prompts if p["cut"] and p["kind"] == "tool"]
@@ -352,6 +360,49 @@ def test_page_fixture_starts_and_serves_its_cases():
         assert "old_string:\n    workers = 4\n    log_level = info\nnew_string:\n    workers = 8" in whole["raw"]
         assert any(p["tool"] == "Write" for p in prompts)
         assert {"opened", "closed", "pushed"} <= {ln["kind"] for d in details.values() for ln in d["lines"]}
+
+        ideas = {c["title"]: c for c in status["open_cases"] if c["kind"] == "suggestion"}
+        waiting = [c for c in ideas.values() if c["idea"] == "new"]
+        assert len(waiting) == 3 and status["verdict"]["suggestions"] == 3
+        assert "3 suggestions" in status["verdict"]["text"]
+        assert any(len(c["title"]) == 120 and " " not in c["title"] for c in waiting)
+        planted_idea = next(details[c["id"]] for c in waiting if "planted" in c["title"])
+        assert "```action" in planted_idea["evidence"] and "{{ok:" in planted_idea["evidence"]
+        assert ["hub", "web1"] in [c["hosts"] for c in waiting]
+        assert sorted(c["idea"] for c in ideas.values()) == ["accepted", "new", "new", "new", "task"]
+        accepted = next(c for c in ideas.values() if c["idea"] == "accepted")
+        assert accepted["id"] in {p["case"] for p in prompts}
+        security = next(d for d in details.values() if d["source"] == "scout" and d["kind"] == "security")
+        assert "```action" in security["evidence"]
+
+        scout = status["scout"]
+        assert scout["enabled"] and scout["at"] == "06:00" and scout["running"] is None
+        assert scout["last_line"] == "Looked at the release notes and the new units; filed three ideas."
+        closed = json.loads(_fixture_call(port, "GET", "/api/cases?since=0")[1])["cases"]
+        turn = next(c for c in closed if c["kind"] == "scout")
+        lines = json.loads(_fixture_call(port, "GET", "/api/cases/%d" % turn["id"])[1])["lines"]
+        assert any(ln["kind"] == "claude-tool" and "```action" in ln["detail"] for ln in lines)
+        assert any(ln["kind"] == "claude" and ln["text"].startswith("Looked at") for ln in lines)
+
+        cards = {c["title"]: c["sections"][0]["markdown"] for c in status["cards"]}
+        assert cards["CVE watch"].startswith("Asked 380 of 412; 1 known exploited, none of them runs")
+        assert cards["Inventory"].startswith("412 packages, 3 containers, 2 running from no package")
+
+        origin = {"Origin": page.rstrip("/")}
+        code_of = {"code": status["run_code"]}
+        task, gone, taken = waiting
+        assert _fixture_call(port, "POST", "/api/cases/%d/task" % task["id"], code_of, origin)[0] == 200
+        said = {**code_of, "reason": "a duplicate"}
+        assert _fixture_call(port, "POST", "/api/cases/%d/dismiss" % gone["id"], said, origin)[0] == 200
+        assert _fixture_call(port, "POST", "/api/cases/%d/accept" % taken["id"], code_of, origin)[0] == 200
+        wait_until(lambda: taken["id"] in {p["case"] for p in json.loads(_fixture_call(port, "GET", "/api/status")[1])[
+            "agent"]["prompts"]}, timeout=30)    # the turn the browser's Accept starts asks too
+        after = json.loads(_fixture_call(port, "GET", "/api/status")[1])
+        assert [c["idea"] for c in after["open_cases"] if c["id"] == task["id"]] == ["task"]
+        gone = json.loads(_fixture_call(port, "GET", "/api/cases/%d" % gone["id"])[1])
+        assert gone["close_reason"] == "dismissed: a duplicate"
+        code, body = _fixture_call(port, "POST", "/api/scout", code_of, origin)
+        assert code == 202 and json.loads(body)["case"]
 
         proposal = {"name": "mine", "files": {"run": "#!/bin/sh\nid -u\n", "tool.toml": 'title = "x"\n'},
                     "code": status["run_code"]}

@@ -953,3 +953,152 @@ class _Falsy:
 
     def __repr__(self):
         return "still-false-value"
+
+
+# -- dontAsk, from the events the real CLI printed ------------------------------------------------------------
+
+DONT_ASK = ("--session-id", SID, "--permission-mode", "dontAsk")
+MODE_TEXT = ("Permission to use %s has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* "
+             "attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, "
+             "e.g. using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, "
+             "e.g. do not use your ability to run tests to execute non-test actions. You should only try to work around "
+             "this restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you "
+             "believe this capability is essential to complete the user's request, STOP and explain to the user what you "
+             "were trying to do and why you need this permission. Let the user decide how to proceed.")
+
+
+def test_dont_ask_refuses_with_no_control_request(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[
+        {"ask": {"tool": "Bash", "input": {"command": "hk tell x"}, "description": "tell"}, "output": "never"},
+        {"question": [{"question": "Which?", "options": []}]},
+        {"plan": "the plan"},
+        {"tool": "Bash", "input": {"command": "hk list"}, "output": "the list"},
+        DONE]])
+    proc = start(fake, *DONT_ASK)
+    proc.say("x")
+    done = proc.next("result")
+    assert proc.next("system", "init")["permissionMode"] == "dontAsk"
+    assert proc.of("control_request") == []
+    used = proc.blocks("tool_use")
+    assert [b["name"] for b in used] == ["Bash", "AskUserQuestion", "ExitPlanMode", "Bash"]
+    denied = proc.of("system", "permission_denied")
+    assert [(d["tool_name"], d["tool_use_id"], d["decision_reason_type"]) for d in denied] == \
+        [(b["name"], b["id"], "mode") for b in used[:3]]
+    assert [d["message"] for d in denied] == [MODE_TEXT % b["name"] for b in used[:3]]
+    results = proc.tool_results()
+    assert [r["content"] for r in results[:3]] == [d["message"] for d in denied]
+    assert all(r["is_error"] is True for r in results[:3])
+    assert results[3]["content"] == "the list"    # the script goes on
+    refused = [e for e in proc.of("user") if e.get("tool_result_meta")]
+    assert [e["tool_result_meta"] for e in refused] == [
+        [{"id": b["id"], "non_execution_kind": "permission-rule",
+          "permission_decision": {"decision": "reject", "source": "config", "reason_type": "mode"}}] for b in used[:3]]
+    assert refused[0]["tool_use_result"] == "Error: " + MODE_TEXT % "Bash"
+    assert [d["tool_use_id"] for d in done["permission_denials"]] == [b["id"] for b in used[:3]]
+    assert done["permission_denials"][0] == {"tool_name": "Bash", "tool_use_id": used[0]["id"],
+                                             "tool_input": {"command": "hk tell x"}}
+    assert done["subtype"] == "success"
+    assert proc.finish() == 0
+
+
+def test_dont_ask_needs_no_prompt_tool(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Write", "input": {}}}, DONE]])
+    proc = start(fake, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", *DONT_ASK,
+                 base=False)
+    proc.say("x")
+    assert proc.next("system", "permission_denied")["tool_name"] == "Write"
+    proc.next("result")
+    assert proc.finish() == 0
+
+
+def test_a_deny_rules_refusal_is_as_captured(tmp_path, start):
+    words = "Permission to use Bash with command hk suggest has been denied."
+    fake = make_fake_claude(tmp_path, [[
+        {"denied": {"tool": "Bash", "input": {"command": "hk suggest"}, "message": words,
+                    "reason_type": "subcommandResults"}}, DONE]])
+    proc = start(fake, *DONT_ASK)
+    proc.say("x")
+    done = proc.next("result")
+    (use,) = proc.blocks("tool_use")
+    assert proc.next("system", "permission_denied")["decision_reason_type"] == "subcommandResults"
+    (refused,) = [e for e in proc.of("user") if e.get("tool_result_meta")]
+    assert refused["tool_result_meta"][0]["permission_decision"] == {"decision": "reject", "source": "config",
+                                                                     "reason_type": "subcommandResults"}
+    # As captured, the result lists a deny rule's refusal too.
+    assert [d["tool_use_id"] for d in done["permission_denials"]] == [use["id"]]
+    assert proc.finish() == 0
+
+
+def test_a_prompt_in_another_mode_still_reaches_the_host(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"ask": {"tool": "Bash", "input": {"command": "ls"}}}, DONE]])
+    proc = start(fake)
+    proc.say("x")
+    proc.answer(proc.request()["request_id"], {"behavior": "allow"})
+    proc.next("result")
+    assert proc.of("system", "permission_denied") == []
+    assert proc.finish() == 0
+
+
+def test_tool_list_has_no_grep_or_glob(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[DONE]])
+    proc = start(fake, *DONT_ASK)
+    proc.say("x")
+    tools = proc.next("system", "init")["tools"]
+    assert "Grep" not in tools and "Glob" not in tools
+    assert "Task" in tools and "Agent" not in tools
+    assert {"AskUserQuestion", "Bash", "Read", "ToolSearch", "WebFetch", "WebSearch", "Write"} <= set(tools)
+    proc.next("result")
+    assert proc.finish() == 0
+
+
+# -- --tools: what a turn has ----------------------------------------------------------------------------------------
+
+
+def test_tools_names_what_init_lists_and_refuses_the_rest(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[
+        {"tool": "Bash", "input": {"command": "hk list"}, "output": "the list"},
+        {"tool": "SendMessage", "input": {"to": "x"}},
+        {"ask": {"tool": "CronList", "input": {}}, "output": "never"},
+        DONE]])
+    proc = start(fake, "--session-id", SID, "--permission-mode", "default", "--tools", "Bash,Read")
+    proc.say("x")
+    proc.next("result")
+    assert proc.next("system", "init")["tools"] == ["Bash", "Read"]
+    assert proc.of("control_request") == [] and proc.of("system", "permission_denied") == []
+    results = proc.tool_results()
+    assert results[0]["content"] == "the list"
+    assert [r["is_error"] for r in results[1:]] == [True, True]
+    assert "No such tool available: SendMessage" in results[1]["content"]
+    assert "No such tool available: CronList" in results[2]["content"]
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_strict_mcp_config_alone_takes_mcp_tools_away(tmp_path, start, strict):
+    """`--tools` doesn't name an MCP tool, so it stays (the real CLI listed 160 under `--tools Bash,Read`); only
+    `--strict-mcp-config` drops it."""
+    fake = make_fake_claude(tmp_path, [[{"tool": "mcp__demo__ping", "input": {}, "output": "pong"}, DONE]])
+    proc = start(fake, "--session-id", SID, "--permission-mode", "default", "--tools", "Bash,Read",
+                 *(("--strict-mcp-config",) if strict else ()))
+    proc.say("x")
+    proc.next("result")
+    [result] = proc.tool_results()
+    if strict:
+        assert result["is_error"] and "No such tool available: mcp__demo__ping" in result["content"]
+    else:
+        assert result["content"] == "pong" and not result.get("is_error")
+
+
+def test_agent_is_listed_as_task(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[{"tool": "Agent", "input": {"prompt": "x"}, "output": "done"}, DONE]])
+    proc = start(fake, "--session-id", SID, "--permission-mode", "default", "--tools", "Task")
+    proc.say("x")
+    proc.next("result")
+    assert proc.tool_results()[0]["content"] == "done"
+
+
+def test_no_tools_flag_lists_them_all(tmp_path, start):
+    fake = make_fake_claude(tmp_path, [[DONE]])
+    proc = start(fake, "--session-id", SID, "--permission-mode", "default")
+    proc.say("x")
+    proc.next("result")
+    assert "SendMessage" in proc.next("system", "init")["tools"]

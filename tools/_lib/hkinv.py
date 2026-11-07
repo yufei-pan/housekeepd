@@ -1,0 +1,1585 @@
+"""What is on a host, for the inventory and CVE tools (Python 3.9; standard library only): a safe path walker, package
+lists, containers, Go build info, version files, what runs and what is exposed, and the socket and process readers the
+Security card shares.
+
+Nothing here runs a program it doesn't know, and nothing read from a container decides anything: its text is a name
+passed on as data. A path in a container is read only through read_contained, since a kernel walk would restart an
+absolute link at our root, the host's. A host path goes through go_info, version_file, file_hash or folder_names, which
+also keep to the host's off-limits list; a run without that list fails, as every tool's does (hktool.off_limits). Those
+take a `root`, the host's own by default, that a test points at a temp tree: the path they name and judge stays the host's.
+
+`ok` in a return says the source answered; an empty list with ok true is an answer, and with ok false it says nothing."""
+from collections import namedtuple
+import fnmatch
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import stat
+
+import hktool
+from hktool import run_cmd
+
+Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
+OsInfo = namedtuple("OsInfo", "id version_id like pretty")
+# origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
+Pkg = namedtuple("Pkg", "name version source source_version origin")
+# ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
+# 0 a port the engine picks
+Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway")
+GoInfo = namedtuple("GoInfo", "module version go")
+Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start", defaults=(0,))    # deleted: of the exe alone; start: since boot, 0 unknown
+
+READ_LIMIT = 32 << 20
+MAX_LINKS = 8
+COMMAND_S = 30    # each question to a package manager or a container engine
+DNF_S = 120    # dnf loads its whole cache to answer
+SS_TIMEOUT_S = 10
+
+LOOPBACK_IFACES = {"lo"}
+TAILNET_IFACES = {"tailscale0"}
+TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+USER = re.compile(r'\("(.*?)",pid=([0-9]+)')    # [0-9]: \d takes other scripts' digits, which int reads as a pid
+PID = re.compile(r'",pid=([0-9]+),fd=[0-9]+\)(?=,\(|\))')    # a process's entry ends so; its name is anyone's text
+WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
+# Interpreters, whose name alone says little: the key takes their script or module too (script_of). The engine's
+# carry-over (hkcore/engine.py, _listen_who) reads old texts with the same rules.
+INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
+SHELLS = {"bash", "sh", "dash", "zsh"}
+VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script
+
+
+def at(root, path):
+    """A host path as it is found under `root`."""
+    return os.path.join(root, path.lstrip("/"))
+
+
+# -- the walker ------------------------------------------------------------------------------------------------------
+
+def _names(path):
+    """A path's names, last first, ready to pop."""
+    return [n for n in reversed(path.split("/")) if n not in ("", ".")]
+
+
+def _open_contained(root, rel, globs=(), one_fs=False, folder=False):
+    """A descriptor to read the regular file `rel` under `root`, or with `folder` to list the folder `rel`, or None. Raises
+    OSError or ValueError on the way.
+    With `one_fs`, a folder on another device than the root is a step too far (a bind mount, or the /proc and /sys of
+    the container's own namespace); a file is not judged by its device, since overlayfs can give a file its own.
+
+    Each step opens with O_PATH, which touches nothing: a FIFO can't block, and a device node in an image never sees an
+    open from root on the host. Only a file seen to be regular is opened to read, through its own descriptor, so
+    swapping the name afterwards reaches nothing else. `globs` are off-limits globs, for a walk of the host itself."""
+    chain = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]    # no O_NOFOLLOW: a magic link (F8)
+    root_dev = os.fstat(chain[0]).st_dev
+    walked = []    # the name of each descriptor in chain after the first
+    todo = _names(rel)
+    links = 0
+    try:
+        while todo:
+            name = todo.pop()
+            if name == "..":
+                if walked:    # at the root it stays at the root
+                    walked.pop()
+                    os.close(chain.pop())
+                continue
+            if globs and hktool.is_off_limits("/" + "/".join(walked + [name]), globs):
+                return None
+            fd = os.open(name, os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=chain[-1])
+            st = os.fstat(fd)
+            mode = st.st_mode
+            if stat.S_ISDIR(mode):
+                if one_fs and st.st_dev != root_dev:
+                    os.close(fd)
+                    return None
+                chain.append(fd)
+                walked.append(name)
+                continue
+            try:
+                if stat.S_ISLNK(mode):
+                    links += 1
+                    if links > MAX_LINKS:
+                        return None
+                    target = os.readlink(name, dir_fd=chain[-1])
+                    if target.startswith("/"):
+                        del walked[:]
+                        while len(chain) > 1:
+                            os.close(chain.pop())
+                    todo.extend(_names(target))
+                elif stat.S_ISREG(mode) and not todo:
+                    return os.open("/proc/self/fd/%d" % fd, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+                else:
+                    return None
+            finally:
+                os.close(fd)
+        if folder:
+            return os.open("/proc/self/fd/%d" % chain[-1], os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        return None    # it ended on a folder
+    finally:
+        for fd in chain:
+            os.close(fd)
+
+
+def _read(root, rel, limit, globs=(), one_fs=False):
+    try:
+        fd = _open_contained(root, rel, globs, one_fs)
+        if fd is None:
+            return None
+        try:
+            if os.fstat(fd).st_size > limit:
+                return None
+            parts, size = [], 0
+            while True:
+                part = os.read(fd, 1 << 20)
+                size += len(part)
+                if size > limit:    # it grew, or it says nothing of its size
+                    return None
+                if not part:
+                    return b"".join(parts)
+                parts.append(part)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+
+
+def read_contained(root, rel, limit=READ_LIMIT):
+    """The bytes of the regular file `rel` as seen from `root` (a /proc/<pid>/root path), or None: anything that isn't a
+    regular file, over `limit` bytes, more than MAX_LINKS links, or any error. A symlink resolves against `root`, and
+    `..` stops there. Under a root that is not the host's own, a folder on another device than the root (a bind
+    mount, a container's /proc) is not entered."""
+    return _read(root, rel, limit, one_fs=root != "/")
+
+
+def _text(data):
+    return data.decode("utf-8", "replace")
+
+
+# -- the OS ----------------------------------------------------------------------------------------------------------
+
+_OS_LINE = re.compile(r"([A-Z_]+)=(.*)")
+
+
+def os_release(root="/"):
+    """OsInfo from <root>/etc/os-release or usr/lib/os-release; every field "" when neither can be read."""
+    data = read_contained(root, "etc/os-release")
+    if data is None:
+        data = read_contained(root, "usr/lib/os-release")
+    values = {}
+    for line in _text(data or b"").splitlines():
+        m = _OS_LINE.fullmatch(line.strip())
+        if m:
+            values[m.group(1)] = m.group(2).strip().strip("\"'")
+    return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""))
+
+
+def ecosystem(info):
+    """The feed's name for an OS, a host's or a container's, from a strict match on its ID and version, or ""."""
+    if info.id == "debian" and re.fullmatch(r"\d+", info.version_id):
+        return "Debian:" + info.version_id
+    if info.id == "ubuntu" and re.fullmatch(r"\d\d\.\d\d", info.version_id):
+        return "Ubuntu:%s%s" % (info.version_id, ":LTS" if " LTS" in info.pretty else "")
+    m = re.match(r"(\d+\.\d+)(?:[._]|$)", info.version_id)
+    if info.id == "alpine" and m:
+        return "Alpine:v" + m.group(1)
+    return ""
+
+
+# -- packages on the host --------------------------------------------------------------------------------------------
+
+DPKG_FORMAT = "${binary:Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\t${db:Status-Abbrev}\\n"
+RPM_FORMAT = "%{NAME}\\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}\\t%{SOURCERPM}\\n"
+_APT_ORIGIN = re.compile(r"(?:^|,)o=(.*?)(?:,[a-z]=|$)")    # the value may hold spaces: Unofficial Multimedia Packages
+_SOURCE_RPM = re.compile(r"(.+)-([^-]+-[^-]+)\.src\.rpm")
+
+
+def _known(text):
+    """A field's value; a tool's (none) or (unknown) is no value."""
+    return "" if text.startswith("(") else text
+
+
+def _parse_dpkg(text):
+    """Pkg rows, origin None, from dpkg-query with DPKG_FORMAT. A package removed with its configuration kept (`rc`) is
+    no longer installed; a field left empty means the package is its own source."""
+    pkgs = []
+    for line in text.splitlines():
+        f = line.split("\t")
+        if len(f) != 5 or f[4][1:2] in ("", "n", "c"):
+            continue
+        name, version, source, source_version = f[:4]
+        pkgs.append(Pkg(name, version, _known(source) or name.split(":")[0], _known(source_version) or version, None))
+    return pkgs
+
+
+def _apt_origins(text):
+    """{repository line: its `o=` value} from a bare `apt-cache policy`, the only place the value is printed."""
+    origins, repo = {}, ""
+    for line in text.splitlines():
+        words = line.split(None, 1)
+        if len(words) == 2 and words[0].isdigit():
+            repo = words[1].strip()
+        elif len(words) == 2 and words[0] == "release":
+            m = _APT_ORIGIN.search(words[1].strip())
+            if m:
+                origins[repo] = m.group(1)
+    return origins
+
+
+def _apt_installed(text, origins):
+    """{name: origin} from `apt-cache policy <names>`: the first repository listed under the installed version (***).
+    One with no `o=` goes by its address, since it's still a repository; only dpkg's own status under that version means
+    "in no repository". A native package is headed by its bare name, a foreign one by name:i386."""
+    found, name, installed = {}, "", False
+    for line in text.splitlines():
+        if line.endswith(":") and not line.startswith(" "):
+            name, installed = line[:-1], False
+        elif line.startswith(" *** "):
+            installed = True
+            found[name] = ""
+        elif line.startswith("      "):    # a repository, under its version
+            repo = line.split(None, 1)[-1].strip()
+            if installed and not found[name] and not repo.startswith("/"):
+                found[name] = origins.get(repo) or repo
+        elif line.startswith("     "):    # another version
+            installed = False
+    return found
+
+
+def _dpkg_host(run):
+    rc, out, _ = run(["dpkg-query", "-W", "-f=" + DPKG_FORMAT], COMMAND_S)
+    pkgs = _parse_dpkg(out) if rc == 0 else []
+    if not pkgs:
+        return [], False
+    rc_files, files, _ = run(["apt-cache", "policy"], COMMAND_S)
+    rc_names, names, _ = run(["apt-cache", "policy"] + [p.name for p in pkgs], COMMAND_S)
+    if rc_files != 0 or rc_names != 0:
+        return pkgs, False
+    origins = _apt_origins(files)
+    if not origins:    # no repository is listed at all: every package would read as in none
+        return pkgs, False
+    found = _apt_installed(names, origins)
+    return [p._replace(origin=found.get(p.name, found.get(p.name.split(":")[0]))) for p in pkgs], bool(found)
+
+
+def _pacman_host(run):
+    rc, out, _ = run(["pacman", "-Q"], COMMAND_S)
+    rows = [line.split() for line in out.splitlines()] if rc == 0 else []
+    pkgs = [Pkg(r[0], r[1], r[0], r[1], None) for r in rows if len(r) == 2]
+    if not pkgs:
+        return [], False
+    rc, out, err = run(["pacman", "-Qm"], COMMAND_S)
+    if rc != 0 and (out.strip() or err.strip() or rc != 1):    # exit 1 and silence: there is nothing foreign to list
+        return pkgs, False
+    foreign = {line.split()[0] for line in out.splitlines() if line.strip()}
+    return [p._replace(origin="" if p.name in foreign else "pacman") for p in pkgs], True
+
+
+def _rpm_host(run):
+    rc, out, _ = run(["rpm", "-qa", "--qf", RPM_FORMAT], COMMAND_S)
+    pkgs = []
+    for line in out.splitlines() if rc == 0 else ():
+        f = line.split("\t")
+        if len(f) != 3:
+            continue
+        m = _SOURCE_RPM.fullmatch(f[2])
+        pkgs.append(Pkg(f[0], f[1], m.group(1) if m else f[0], m.group(2) if m else f[1], None))
+    return pkgs, bool(pkgs)
+
+
+def package_manager(os_info):
+    """`dpkg`, `rpm` or `pacman`, by the OS's ID and ID_LIKE, since a host can have another family's tools installed."""
+    family = set([os_info.id] + os_info.like.split())
+    if family & {"debian", "ubuntu"}:
+        return "dpkg"
+    if family & {"rhel", "fedora", "centos"}:
+        return "rpm"
+    return "pacman"
+
+
+def host_packages(os_info, run=run_cmd):
+    """([Pkg], ok) from the family's package manager. Packages with ok false and origin None: the list is whole and the
+    origin didn't answer."""
+    return {"dpkg": _dpkg_host, "rpm": _rpm_host, "pacman": _pacman_host}[package_manager(os_info)](run)
+
+
+def _dpkg_owner_lines(out, spelled):
+    """{spelling: package} from `dpkg-query -S`: `pkg: path`, `a, b:amd64: path`. A diversion's line has words for a head."""
+    found = {}
+    for line in out.splitlines():
+        head, _, path = line.partition(": ")
+        names = head.split(", ")
+        if path in spelled and not any(" " in n for n in names):
+            found[path] = names[0]
+    return found
+
+
+def _pacman_owner_lines(out, paths):
+    """{path: package} from `pacman -Qo`: `<path> is owned by <package> <version>`, whose middle words are translated."""
+    found = {}
+    longest_first = sorted(paths, key=len, reverse=True)
+    for line in out.splitlines():
+        words = line.rsplit(" ", 2)
+        for path in longest_first if len(words) == 3 else ():
+            if words[0].startswith(path + " "):
+                found[path] = words[1]
+                break
+    return found
+
+
+def _rpm_owner_lines(out, paths):
+    """{path: package} from RPM_OWNER_FORMAT: each owner's files, since rpm's own lines don't say which path they answer."""
+    found = {}
+    for line in out.splitlines():
+        name, _, path = line.partition("\t")
+        if path in paths:
+            found[path] = name
+    return found
+
+
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+RPM_OWNER_FORMAT = "[%{=NAME}\\t%{FILENAMES}\\n]"
+
+
+def owners(paths, os_info, run=run_cmd):
+    """({path: package name}, ok) for host paths, asked in one call. A path no package owns gives no entry, and nor does
+    one that is off-limits (the package managers stat what they are asked) or holds a control character (their lines are
+    read by their text, which a name like that can forge): neither is passed on. `ok` is False
+    when the answer isn't whole: the program couldn't be asked, or it said nothing of some path; "nobody owns it" then
+    says nothing. pacman's -q is not used: its bare names don't say which path each answers."""
+    globs = hktool.off_limits()
+    paths = sorted(p for p in set(paths) if not _CONTROL.search(p) and not hktool.is_off_limits(p, globs))
+    if not paths:
+        return {}, True
+    manager = package_manager(os_info)
+    names = {p: (p,) for p in paths}
+    if manager == "dpkg":    # a database may list /bin/x for a process that runs /usr/bin/x
+        names = {p: tuple({p} | set(_spellings(usr_merged(p)))) for p in paths}
+    spelled = {s: p for p, spellings in names.items() for s in spellings}
+    argv = {"dpkg": ["dpkg-query", "-S"], "pacman": ["pacman", "-Qo"], "rpm": ["rpm", "-qf", "--qf", RPM_OWNER_FORMAT]}
+    rc, out, err = run(argv[manager] + sorted(spelled), COMMAND_S, errors="surrogateescape")
+    if rc in (124, 126, 127):
+        return {}, False
+    if manager == "dpkg":
+        found = _dpkg_owner_lines(out, spelled)
+    elif manager == "pacman":
+        found = _pacman_owner_lines(out, spelled)
+    else:
+        found = _rpm_owner_lines(out, spelled)
+    owned = {spelled[s]: name for s, name in found.items()}
+    said = out + err
+    silent = [p for p in paths if p not in owned and not any(s in said for s in names[p])]
+    return owned, not silent
+
+
+KERNEL_FILE = {"dpkg": "/boot/vmlinuz-%s", "pacman": "/usr/lib/modules/%s/vmlinuz", "rpm": "/lib/modules/%s/vmlinuz"}
+
+
+def kernel_package(release, os_info, run=run_cmd):
+    """(the package that owns the running kernel `release`, ok), by the file each family keeps it in and as that family's
+    database spells it. "" with ok true is a kernel no package owns: a vendor's build, or a guest on its host's kernel."""
+    path = KERNEL_FILE[package_manager(os_info)] % release
+    owned, ok = owners([path], os_info, run)
+    return owned.get(path, "").split(":")[0], ok
+
+
+def package_files(names, os_info, run=run_cmd):
+    """({path}, ok): every path the host's packages `names` list, folders too, in one call. ok False says nothing."""
+    argv = {"dpkg": ["dpkg-query", "-L"], "pacman": ["pacman", "-Qlq"], "rpm": ["rpm", "-ql"]}
+    rc, out, _ = run(argv[package_manager(os_info)] + sorted(names), COMMAND_S, errors="surrogateescape")
+    files = {line.rstrip("/") for line in out.splitlines() if line.startswith("/")}    # dpkg adds lines about diversions
+    return files, rc == 0
+
+
+def setuid_files(paths, root="/"):
+    """Those of the host files `paths` with the setuid or setgid bit. An off-limits path, by name or through a link, or
+    one that isn't a regular file, is not one."""
+    globs = hktool.off_limits()
+    found = set()
+    for path in paths:
+        try:
+            fd = _open_contained(root, path, globs)
+            if fd is None:
+                continue
+            try:
+                if os.fstat(fd).st_mode & (stat.S_ISUID | stat.S_ISGID):
+                    found.add(path)
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            continue
+    return found
+
+
+DNF_CACHE = "/var/cache/dnf"
+_DNF_REPO = re.compile(r"(.+)-[0-9a-f]{16}")    # a cache folder is the repository's id, a dash and a hash
+_DNF_REPOQUERY = ["dnf", "-C", "-q", "repoquery", "--installed", "--qf", "%{name}\\t%{from_repo}"]
+_SYNC_INSTALLED = re.compile(r"(\S+) (\S+) (\S+) \[([^\]]*)\]")    # pacman -Sl: repo name version [installed]
+
+
+def dnf_cache(root="/"):
+    """(when dnf last wrote or checked a repository's metadata, the newest of them, or None with nothing in its cache;
+    {repository id: whether its `repodata` holds an updateinfo file}). A repository with no `repodata` folder is not in
+    the dict. The time is that of a file in `repodata`, since dnf touches one there when the metadata hasn't changed."""
+    times, repos = [], {}
+    for repo in folder_names(DNF_CACHE, root) or ():
+        folder = "%s/%s/repodata" % (DNF_CACHE, repo)
+        names = folder_names(folder, root)
+        if names is None:
+            continue
+        m = _DNF_REPO.fullmatch(repo)
+        key = m.group(1) if m else repo
+        repos[key] = repos.get(key, False) or any("updateinfo" in n for n in names)
+        for name in names:
+            try:
+                times.append(os.stat(at(root, folder + "/" + name)).st_mtime)
+            except OSError:
+                continue
+    return max(times, default=None), repos
+
+
+def dnf_repos(run=run_cmd):
+    """({installed package name: {the repositories it came from}}, ok), from dnf's own cache. `@commandline` is a file
+    installed by hand, and so is an empty field (dnf's history has no record of one). dnf prints a blank line after each;
+    any other shape, a failure or nothing at all is ok False."""
+    rc, out, _ = run(_DNF_REPOQUERY, DNF_S)
+    found = {}
+    for line in out.splitlines() if rc == 0 else ():
+        if not line.strip():
+            continue
+        f = line.split("\t")
+        if len(f) != 2 or not f[0]:
+            return {}, False
+        found.setdefault(f[0], set()).add(f[1] or "@commandline")    # no record of where it came from is no repository
+    return found, bool(found)
+
+
+def pacman_repos(run=run_cmd, prefer=()):
+    """({installed package name: its repository}, ok), from `pacman -Sl`. A trailing bracket marks an installed package
+    whatever language pacman speaks. A repository that holds a package at a version other than the installed one marks it
+    too (`[installed: 2.0-1]`), so a plain `[installed]` is the repository that holds that very version, and wins. Among
+    those the first of `prefer` that has it, else the first listed. A package in no repository is not listed (pacman -Qm
+    names those)."""
+    rc, out, _ = run(["pacman", "-Sl"], COMMAND_S)
+    found = {}    # name: [repositories with the very version, repositories with another]
+    for line in out.splitlines() if rc == 0 else ():
+        if not line.rstrip().endswith("]"):
+            continue
+        m = _SYNC_INSTALLED.fullmatch(line.strip())
+        if not m:
+            return {}, False
+        plain = not re.search(r"[\s:\uff1a]", m.group(4))    # `[installed: 2.0-1]` says another version, in any language
+        found.setdefault(m.group(2), ([], []))[0 if plain else 1].append(m.group(1))
+    chosen = {}
+    for name, (same, other) in found.items():
+        repos = same or other
+        chosen[name] = next((r for r in repos if r in prefer), repos[0])
+    return chosen, bool(chosen)
+
+
+# -- packages in a container -----------------------------------------------------------------------------------------
+
+# What a hostile database can cost is bounded by what is kept: each record keeps its own text (apk) or nothing (dpkg),
+# and the paths are read as they go by, never built into a list. The records themselves are bounded by MAX_RECORDS: a
+# file under READ_LIMIT can still hold millions of tiny ones with names of their own, and each becomes a query.
+MAX_RECORDS = 100000    # a real host has a few thousand packages (about 2,600 on the largest watched); an image fewer
+
+
+class _TooMany(Exception):
+    """A package database with more than MAX_RECORDS records: it reads as unread."""
+
+
+def _blocks(text, gap):
+    """The pieces of `text` between matches of `gap`, one at a time (re.split would build them all)."""
+    start = 0
+    for m in gap.finditer(text):
+        yield text[start:m.start()]
+        start = m.end()
+    yield text[start:]
+
+
+def _add(recs, rec):
+    if len(recs) >= MAX_RECORDS:
+        raise _TooMany
+    recs.append(rec)
+
+
+_Rec = namedtuple("_Rec", "name machine source version block")    # block: an apk record's text, None for dpkg (.list)
+_PKG_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9+._:~-]{0,127}")    # a name or version; anything else is left out
+_DPKG_GAP = re.compile(r"\n[ \t]*\n")
+_APK_GAP = re.compile(r"\n\n")
+_DPKG_SOURCE = re.compile(r"(\S+)(?:\s+\((\S+)\))?")
+_DPKG_FIELD = re.compile(r"^(Package|Version|Status|Source|Architecture):(.*)$", re.M)
+_APK_FIELD = re.compile(r"^([PVo]):(.*)$", re.M)
+_APK_PATH = re.compile(r"^([FR]):(.*)$", re.M)
+_LIST_LINE = re.compile(r"[^\n]+")
+_MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
+PATH_MAX = 4096    # a longer folder or file name in an apk record is no path
+LIST_BUDGET = 4 * READ_LIMIT    # the bytes of .list files one question may read, hard links and all
+
+
+def _good(*words):
+    return all(_PKG_WORD.fullmatch(w) for w in words)
+
+
+def _dpkg_status(text):
+    """[_Rec] from dpkg's status file: what is installed. `Source: name (version)` names a source with a version of its
+    own (a rebuilt binary's is not its source's)."""
+    recs = []
+    for block in _blocks(text, _DPKG_GAP):
+        fields = {}
+        for m in _DPKG_FIELD.finditer(block):    # lazily: findall would list every matching line
+            fields.setdefault(m.group(1), m.group(2).strip())
+        name, version = fields.get("Package", ""), fields.get("Version", "")
+        if fields.get("Status", "").split()[-1:] != ["installed"]:
+            continue
+        m = _DPKG_SOURCE.fullmatch(fields.get("Source", ""))
+        source, source_version = (m.group(1), m.group(2) or version) if m else (name, version)
+        if _good(name, version, source, source_version):
+            _add(recs, _Rec(name, fields.get("Architecture", ""), source, source_version, None))
+    return recs
+
+
+def _apk_installed(text):
+    """[_Rec] from apk's installed file: P name, V version, o origin (its source); the F and R lines stay in the record's
+    text, for _apk_files."""
+    recs = []
+    for block in _blocks(text, _APK_GAP):
+        fields = {}
+        for m in _APK_FIELD.finditer(block):
+            fields[m.group(1)] = m.group(2).strip()
+        name, version = fields.get("P", ""), fields.get("V", "")
+        source = fields.get("o") or name
+        if _good(name, version, source):
+            _add(recs, _Rec(name, "", source, version, block))
+    return recs
+
+
+def _apk_files(block):
+    """The paths of an apk record, one at a time: F a folder, R a file in it. A folder or file name longer than PATH_MAX
+    is no path (and its folder's files go with it), so one long F line is never joined to every R line after it."""
+    folder = ""
+    for m in _APK_PATH.finditer(block):    # lazily: a block of millions of lines is never listed
+        key, value = m.group(1), m.group(2).strip()
+        if len(value) > PATH_MAX:
+            folder = None if key == "F" else folder
+            continue
+        if key == "F":
+            folder = value + "/" if value else ""
+        elif folder is not None:
+            yield "/" + folder + value
+
+
+def _database(root, info):
+    """[_Rec] from the container's package database, the kind its ID says first; None with no database, for one that
+    reads but holds no package (an empty or garbled file answers nothing), and for one over MAX_RECORDS."""
+    dpkg = (("var/lib/dpkg/status",), _dpkg_status)
+    apk = (("lib/apk/db/installed", "usr/lib/apk/db/installed"), _apk_installed)
+    for places, parse in (apk, dpkg) if info.id == "alpine" else (dpkg, apk):
+        for rel in places:
+            data = read_contained(root, rel)
+            if data is not None:
+                try:
+                    recs = parse(_text(data))
+                except _TooMany:
+                    return None
+                if recs:
+                    return recs
+    return None
+
+
+def container_packages(root):
+    """(ecosystem, sorted [(source, source_version)]) read through the walker from a /proc/<pid>/root path: ecosystem
+    `Debian:N`, `Ubuntu:X:LTS` or `Alpine:vX.Y`, or "" for an OS with none. None with no database, or one that holds no
+    package."""
+    info = os_release(root)
+    recs = _database(root, info)
+    if recs is None:
+        return None
+    return ecosystem(info), sorted({(r.source, r.version) for r in recs})
+
+
+def usr_merged(path):
+    """/bin/x as /usr/bin/x: a database may list one and a process run the other."""
+    return "/usr" + path if _MERGED.match(path) else path
+
+
+def _spellings(merged):
+    """The ways a database may list a usr_merged path: itself, and /bin/x for /usr/bin/x."""
+    plain = merged[4:] if merged.startswith("/usr") else ""
+    return (merged, plain) if _MERGED.match(plain) else (merged,)
+
+
+def _list_text(root, rec):
+    for list_name in (rec.name, "%s:%s" % (rec.name, rec.machine)):
+        data = read_contained(root, "var/lib/dpkg/info/%s.list" % list_name)
+        if data is not None:
+            return _text(data)
+    return None
+
+
+def container_file_owners(root, paths):
+    """({path: (source, source_version)}, ok) for those of `paths` a package in the container lists. A path no package
+    lists gives no entry. `ok` is False when the answer isn't whole: the database couldn't be read, a package's .list
+    couldn't, or the .list files together were over LIST_BUDGET bytes; "nobody owns it" then says nothing.
+    Each package's text is passed over once, whatever the number of paths, and the lines found are a set."""
+    wanted = {}
+    for path in paths:
+        wanted.setdefault(usr_merged(path), []).append(path)
+    spelled = {spelling: merged for merged in wanted for spelling in _spellings(merged)}
+    recs = _database(root, os_release(root))
+    if recs is None:
+        return {}, False
+    owners, ok, budget = {}, True, LIST_BUDGET
+    for rec in recs:
+        if not wanted:
+            break
+        if rec.block is not None:
+            found = {m for m in map(usr_merged, _apk_files(rec.block)) if m in wanted}
+        else:
+            text = _list_text(root, rec)
+            if text is None:
+                ok = False
+                continue
+            budget -= len(text)
+            if budget < 0:
+                return owners, False
+            found = {spelled[m.group()] for m in _LIST_LINE.finditer(text) if m.group() in spelled}
+        for merged in found:
+            for path in wanted.pop(merged, ()):
+                owners[path] = (rec.source, rec.version)
+    return owners, ok
+
+
+# -- containers ------------------------------------------------------------------------------------------------------
+
+_DATE = re.compile(r"\d{4}-\d\d-\d\d")
+UNIT_LABEL = "PODMAN_SYSTEMD_UNIT"
+
+
+def _json_list(text):
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, list) else None
+
+
+def _dict(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _str(value):
+    return value if isinstance(value, str) else ""
+
+
+def _image_id(value):
+    """An image's id by either engine's spelling: docker's has `sha256:` and podman's doesn't."""
+    return _str(value).split(":")[-1]
+
+
+def _built(run, command, ids):
+    """{image id: date}, or None when the engine didn't answer (a timeout, no start, no list, or an empty list with a
+    failing exit, which is also what docker prints with no daemon). A container can outlive its image, and the engine
+    then still answers with the list of those it has: that is silence about the date only."""
+    if not ids:
+        return {}
+    rc, out, _ = run([command, "image", "inspect"] + ids, COMMAND_S)
+    items = _json_list(out)
+    if rc in (124, 126, 127) or items is None or (rc != 0 and not items):
+        return None
+    built = {}
+    for item in items:
+        m = _DATE.match(_str(_dict(item).get("Created")))
+        if m:
+            built[_image_id(item.get("Id"))] = m.group(0)    # as written: an offset moves it by a day at most
+    return built
+
+
+def _ports(bindings):
+    ports = []
+    for key, hosts in _dict(bindings).items():
+        proto = key.partition("/")[2]
+        for h in hosts if isinstance(hosts, list) else ():
+            port, addr = _str(_dict(h).get("HostPort")), _str(_dict(h).get("HostIp"))
+            entry = (proto or "tcp", "" if addr in WILDCARDS else addr, _port(port) or 0)
+            if entry not in ports:
+                ports.append(entry)
+    return ports
+
+
+def _ctr(item, command, built):
+    host, config, state = _dict(item.get("HostConfig")), _dict(item.get("Config")), _dict(item.get("State"))
+    name = _str(item.get("Name"))
+    restart = _str(_dict(host.get("RestartPolicy")).get("Name"))
+    auto_remove = host.get("AutoRemove") is True
+    labels = _dict(config.get("Labels"))
+    pid = state.get("Pid")
+    # a running container's real ports (-P and -p 80 get theirs when it starts); a stopped one has only what was asked
+    live = _dict(_dict(item.get("NetworkSettings")).get("Ports"))
+    bindings = live if state.get("Running") is True and live else host.get("PortBindings")
+    return Ctr(command, name[1:] if name.startswith("/") else name, _str(config.get("Image")),
+               _str(item.get("ImageDigest" if command == "podman" else "Image")), built.get(_image_id(item.get("Image")), ""),
+               restart, auto_remove, _ports(bindings), _str(host.get("NetworkMode")),
+               pid if isinstance(pid, int) else 0, (auto_remove or restart in ("no", "")) and UNIT_LABEL not in labels)
+
+
+def containers(run=run_cmd, command="docker", dates=True):
+    """([Ctr], ok) as root's engine sees them, stopped ones too; `command` is docker or podman. No such command is ok with
+    none, and an engine that doesn't answer, or can't be started, is not ok; nor is one whose image dates didn't answer,
+    unless `dates` is False: the dates are then not asked for, and every `built` is "".
+    A container gone between the two questions just isn't listed.
+    Config.Env is never read: `throwaway` is AutoRemove or restart policy `no`, with no unit running it."""
+    rc, out, _ = run([command, "ps", "-aq", "--no-trunc"], COMMAND_S)
+    if rc == 127:
+        return [], True
+    ids = out.split()
+    if rc != 0:
+        return [], False
+    if not ids:
+        return [], True
+    rc, out, _ = run([command, "inspect"] + ids, COMMAND_S)
+    items = _json_list(out)
+    if items is None or (rc != 0 and not items):
+        return [], False
+    items = [i for i in items if isinstance(i, dict)]
+    built = _built(run, command, sorted({_str(i.get("Image")) for i in items} - {""})) if dates else {}
+    return [_ctr(i, command, built or {}) for i in items], built is not None
+
+
+# -- Go build info ---------------------------------------------------------------------------------------------------
+
+GO_MAGIC = b"\xff Go buildinf:"
+GO_ALIGN = 16
+GO_LIMIT = 1 << 30
+GO_CHUNK = 1 << 20
+GO_BLOCK_MAX = 1 << 20
+GO_TRIES = 16    # aligned magics that are not a block, before the file is given up on; a real binary has one
+_GO_INLINE = 2    # the header's flag for strings stored in the block itself (Go 1.18 on)
+_GO_HEADER = 32
+_GO_SENTINEL = 16    # the bytes around the module text
+_GO_VERSION = re.compile(r"go[0-9][ -~]{0,99}")
+_GO_WORD = re.compile(r"[!-~]{1,256}")
+
+
+def _go_string(data, pos):
+    """(the bytes at `pos`, the position after them), the length before them as a varint; None past the end."""
+    size = shift = 0
+    while True:
+        if pos >= len(data) or shift > 56:
+            return None
+        byte = data[pos]
+        pos += 1
+        size |= (byte & 0x7f) << shift
+        shift += 7
+        if byte < 0x80:
+            break
+    return (data[pos:pos + size], pos + size) if pos + size <= len(data) else None
+
+
+def _go_block(data):
+    """GoInfo from bytes starting at the magic, or None: a packed binary's are garbage, so the Go version must read as
+    one, strictly."""
+    if len(data) <= _GO_HEADER or not data[15] & _GO_INLINE:
+        return None
+    version = _go_string(data, _GO_HEADER)
+    if version is None or not _GO_VERSION.fullmatch(version[0].decode("latin-1")):
+        return None
+    modinfo = _go_string(data, version[1])
+    module = mod_version = ""
+    for line in _text(modinfo[0][_GO_SENTINEL:-_GO_SENTINEL] if modinfo else b"").split("\n"):
+        f = line.split("\t")
+        if len(f) >= 3 and f[0] == "mod" and _GO_WORD.fullmatch(f[1]) and _GO_WORD.fullmatch(f[2]):
+            module, mod_version = f[1], f[2]
+            break
+    return GoInfo(module, mod_version, version[0].decode("ascii").split()[0])
+
+
+def _go_scan(fd, size):
+    pos, tries = 0, 0
+    while pos < size:
+        chunk = os.pread(fd, GO_CHUNK + len(GO_MAGIC), pos)
+        at = chunk.find(GO_MAGIC)
+        while at >= 0:    # the magic also sits in the strings of a program that reads build info
+            if (pos + at) % GO_ALIGN == 0:
+                info = _go_block(os.pread(fd, GO_BLOCK_MAX, pos + at))
+                if info:
+                    return info
+                tries += 1
+                if tries >= GO_TRIES:
+                    return None
+            at = chunk.find(GO_MAGIC, at + 1)
+        pos += GO_CHUNK
+    return None
+
+
+def go_info(path, limit=GO_LIMIT, root="/"):
+    """GoInfo(module, version, go) from a host file's build info, read without a Go toolchain and without running it;
+    None for anything else: no block, a block that doesn't read as one, the older form of Go before 1.18, a file over
+    `limit` bytes, an off-limits path."""
+    globs = hktool.off_limits()
+    try:
+        fd = _open_contained(root, path, globs)
+        if fd is None:
+            return None
+        try:
+            size = os.fstat(fd).st_size
+            return _go_scan(fd, size) if size <= limit else None
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+
+
+# -- versions --------------------------------------------------------------------------------------------------------
+
+_VERSION_SHAPED = re.compile(r"[0-9].*|[0-9a-fA-F]{7,}", re.S)
+_VERSION_TEXT = re.compile(r"[0-9][0-9A-Za-z.+~_-]{0,63}")
+_NODE_LINE = re.compile(r"#define\s+NODE_(MAJOR|MINOR|PATCH)_VERSION\s+(\d+)\s*$", re.M)
+VERSION_FILE_LIMIT = 1 << 20
+
+
+def version_shaped(part):
+    """True for a path part that is a version: it starts with a digit, or is a hex string of 7 or more."""
+    return bool(_VERSION_SHAPED.fullmatch(part))
+
+
+def version_file(prefix, root="/"):
+    """The version a host folder states: <prefix>/.info/version, or the NODE_*_VERSION lines of
+    <prefix>/include/node/node_version.h, else "". An off-limits path, by name or through a link, is not read."""
+    globs = hktool.off_limits()
+    data = _read(root, prefix + "/.info/version", VERSION_FILE_LIMIT, globs)
+    lines = _text(data or b"").split()
+    if lines and _VERSION_TEXT.fullmatch(lines[0]) and len(lines) == 1:
+        return lines[0]
+    data = _read(root, prefix + "/include/node/node_version.h", VERSION_FILE_LIMIT, globs)
+    parts = dict(_NODE_LINE.findall(_text(data or b"")))
+    if len(parts) == 3:
+        return "%s.%s.%s" % (parts["MAJOR"], parts["MINOR"], parts["PATCH"])
+    return ""
+
+
+def file_hash(path, root="/"):
+    """`sha256:<12>` of a host file, or "": not a regular file, over GO_LIMIT bytes, an off-limits path, by name or
+    through a link, or any error."""
+    globs = hktool.off_limits()
+    digest = hashlib.sha256()
+    try:
+        fd = _open_contained(root, path, globs)
+        if fd is None:
+            return ""
+        try:
+            if os.fstat(fd).st_size > GO_LIMIT:
+                return ""
+            part = os.read(fd, GO_CHUNK)
+            while part:
+                digest.update(part)
+                part = os.read(fd, GO_CHUNK)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return ""
+    return "sha256:" + digest.hexdigest()[:12]
+
+
+# -- folders ---------------------------------------------------------------------------------------------------------
+
+def folder_names(path, root="/"):
+    """The sorted names in a host folder, or None: no such folder, an off-limits path, by name or through a link, or any
+    error. A name below it may itself be off-limits: the caller judges each before going on."""
+    return _names_in(root, path, hktool.off_limits())
+
+
+def _names_in(root, path, globs):
+    try:
+        fd = _open_contained(root, path, globs, folder=True)
+        if fd is None:
+            return None
+        try:
+            return sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+
+
+def folder_modes(path, root="/"):
+    """{name: its own mode, a link's not followed, or None} for the entries of a host folder, or None when the folder can't
+    be listed (see folder_names). Each is judged from the descriptor the walker opened, by the path the walk really took,
+    so a link in `path` can't lead the stat into an off-limits place: the walked path is judged, and an entry that is
+    off-limits is not stat'ed."""
+    globs = hktool.off_limits()
+    try:
+        fd = _open_contained(root, path, globs, folder=True)
+        if fd is None:
+            return None
+        try:
+            walked = os.readlink("/proc/self/fd/%d" % fd)    # where the walk ended, links followed
+            base = os.path.realpath(root)
+            if base != "/" and (walked == base or walked.startswith(base + "/")):
+                walked = walked[len(base):] or "/"
+            modes = {}
+            for name in sorted(os.listdir(fd)):
+                try:
+                    off = hktool.is_off_limits(walked.rstrip("/") + "/" + name, globs)
+                    modes[name] = None if off else os.lstat(name, dir_fd=fd).st_mode
+                except OSError:
+                    modes[name] = None
+            return modes
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+
+
+def homes(root="/"):
+    """The homes a person's tools can sit in: /root and each folder of /home that isn't off-limits."""
+    globs = hktool.off_limits()
+    found = ["/root"] + ["/home/" + name for name in _names_in(root, "/home", globs) or ()]
+    return [h for h in found if not hktool.is_off_limits(h, globs)]
+
+
+# -- other package managers ------------------------------------------------------------------------------------------
+
+_DIST_INFO = re.compile(r"(.+)-([^-]+)\.dist-info")
+
+
+NPM_NO_LOGS = "/nonexistent/npm-logs"
+
+
+def _npm_tools(run):
+    # no log file and no update check: npm would write both in root's home, and the check calls the registry. With
+    # --logs-max=0 alone it deletes the logs already there, so it's pointed at a folder that doesn't exist, which it doesn't make
+    rc, out, _ = run(["npm", "ls", "-g", "--depth=0", "--json", "--logs-max=0", "--logs-dir=" + NPM_NO_LOGS,
+                      "--no-update-notifier"], COMMAND_S)
+    if rc == 127:
+        return [], True
+    try:    # it exits 1 for a problem it lists beside its answer
+        value = json.loads(out)
+    except (ValueError, RecursionError):
+        return [], False
+    if not isinstance(value, dict):
+        return [], False
+    return [(name, _str(_dict(item).get("version"))) for name, item in _dict(value.get("dependencies")).items()], True
+
+
+_CRATE = re.compile(r"(\S+) (\S+) \(.*\)")    # .crates2.json's keys: `name version (source)`
+
+
+def _cargo_tools(user_homes, root):
+    """([(name, version)], ok) from each home's `.cargo/.crates2.json`, read through the walker like uv's receipts: running
+    cargo as root would run a binary out of a home. A home with no such file has no crates; one that doesn't parse
+    hasn't answered."""
+    globs = hktool.off_limits()
+    found, ok = [], True
+    for home in user_homes:
+        data = _read(root, home + "/.cargo/.crates2.json", VERSION_FILE_LIMIT, globs)
+        if data is None:
+            continue
+        try:
+            installs = json.loads(data)["installs"]
+        except (ValueError, RecursionError, KeyError, TypeError):
+            installs = None
+        if not isinstance(installs, dict):    # a JSON object's keys are all strings
+            ok = False
+            continue
+        found.extend(m.group(1, 2) for m in map(_CRATE.fullmatch, installs) if m)
+    return found, ok
+
+
+def _snap_tools(run):
+    rc, out, _ = run(["snap", "list"], COMMAND_S)
+    if rc == 127:
+        return [], True
+    if rc != 0:
+        return [], False
+    rows = [line.split() for line in out.splitlines()[1:]]    # under its header
+    return [(r[0], r[1]) for r in rows if len(r) >= 2], True
+
+
+def _flatpak_tools(run):
+    rc, out, _ = run(["flatpak", "list", "--app", "--columns=application,version"], COMMAND_S)
+    if rc == 127:
+        return [], True
+    if rc != 0:
+        return [], False
+    rows = [line.split("\t") for line in out.splitlines() if line.strip()]
+    return [(r[0], r[1] if len(r) > 1 else "") for r in rows], True
+
+
+def _dist_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def _uv_version(root, folder, tool, globs):
+    """The version in the name of a uv tool's own dist-info folder, or ""."""
+    for python in _names_in(root, folder + "/lib", globs) or ():
+        for entry in _names_in(root, "%s/lib/%s/site-packages" % (folder, python), globs) or ():
+            m = _DIST_INFO.fullmatch(entry)
+            if m and _dist_name(m.group(1)) == _dist_name(tool) and _good(m.group(2)):
+                return m.group(2)
+    return ""
+
+
+def _uv_tools(user_homes, root):
+    """uv's tools read from their receipts and dist-info folders, because running `uv` writes in the home it's pointed
+    at. A home belongs to whoever logs in there, so all of it goes through the walker and the off-limits list."""
+    globs = hktool.off_limits()
+    found = []
+    for home in user_homes:
+        base = home + "/.local/share/uv/tools"
+        for tool in _names_in(root, base, globs) or ():
+            folder = "%s/%s" % (base, tool)
+            if _good(tool) and _read(root, folder + "/uv-receipt.toml", VERSION_FILE_LIMIT, globs) is not None:
+                found.append((tool, _uv_version(root, folder, tool, globs)))
+    return found
+
+
+def lang_tools(run, user_homes, root="/"):
+    """([(source, name, version)], [sources that didn't answer]) from npm, snap and flatpak, and uv's and cargo's own files
+    in `user_homes`. A program that isn't there answers with none; one that can't start, or says something else, hasn't
+    answered."""
+    found, silent = [("uv",) + t for t in _uv_tools(user_homes, root)], []
+    crates, ok = _cargo_tools(user_homes, root)
+    found.extend(("cargo",) + tuple(t) for t in crates)
+    if not ok:
+        silent.append("cargo")
+    for source, read in (("npm", _npm_tools), ("snap", _snap_tools), ("flatpak", _flatpak_tools)):
+        tools, ok = read(run)
+        found.extend((source,) + tuple(t) for t in tools)
+        if not ok:
+            silent.append(source)
+    return found, silent
+
+
+# -- sockets and processes (the Security card's, shared with the inventory) ------------------------------------------
+
+def clean_name(text, limit=40):
+    """A process name as one short printable run (it is untrusted; backticks stay, they are only text here)."""
+    s = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
+
+
+def parse_ss(text):
+    """Sockets from `ss -Hltnup`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
+    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped."""
+    lines = []
+    for line in text.splitlines():
+        fields = line.split()
+        # sound because `ss` ends a comm at its first ")" and a comm is 15 bytes: it can't both hold a newline and fake a
+        # finished users list, so a line cut inside one is always "unfinished", even when the rest looks like a socket
+        unfinished = bool(lines) and "users:(" in lines[-1] and not lines[-1].rstrip().endswith(")")
+        if lines and (len(fields) < 6 or fields[0].lower() not in ("tcp", "udp") or unfinished):
+            lines[-1] += " " + line    # a process name holding a newline: the rest of its line
+        else:
+            lines.append(line)
+    socks = []
+    for line in lines:
+        f = line.split(None, 6)
+        if len(f) < 6 or f[0].lower() not in ("tcp", "udp"):
+            continue
+        host_part, _, port_text = f[4].rpartition(":")
+        m = re.match(r"^(\[[^\]]*\]|[^%]*)(?:%(\S+))?$", host_part)
+        port = _port(port_text)
+        if not m or port is None:
+            continue
+        names, pids = [], []
+        users = f[6] if len(f) > 6 else ""
+        for n, _ in USER.findall(users):
+            if n not in names:
+                names.append(n)
+        for pid in PID.findall(users):    # a crafted name can add a pid here, never take the real one away
+            if int(pid) not in pids:
+                pids.append(int(pid))
+        socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", port, names or ["kernel"], pids))
+    return socks
+
+
+def beyond(sock):
+    """True unless the socket is on loopback or the tailnet."""
+    if sock.iface in LOOPBACK_IFACES or sock.iface in TAILNET_IFACES:
+        return False
+    if sock.addr in WILDCARDS:
+        return True
+    try:
+        ip = ipaddress.ip_address(sock.addr.strip("[]"))
+    except ValueError:
+        return True
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not (ip.is_loopback or any(ip in net for net in TAILNET_NETS))
+
+
+def _script_arg(shell, argv):
+    """What an interpreter was started with, as (kind, text): ("module", the name after -m), ("inline", "inline") for -c
+    (and -e, --eval outside the shells), ("script", the first argument that is no flag, as given) or ("", "") when there
+    is none (an interactive shell). A flag in VALUE_FLAGS takes the next word."""
+    if not argv:
+        return "", ""
+    args = [str(a) for a in argv[1:]]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "-m":
+            return ("module", args[i + 1]) if i + 1 < len(args) else ("", "")
+        if a.startswith("-m") and not shell and not a.startswith("--"):
+            return "module", a[2:]
+        if a == "-c" or (shell and a.startswith("-") and not a.startswith("--") and "c" in a[1:]) or \
+                (not shell and a in ("-e", "--eval")):
+            return "inline", "inline"
+        if a == "--":
+            return ("script", args[i + 1]) if i + 1 < len(args) else ("", "")
+        if a.startswith("-"):
+            i += 2 if a in VALUE_FLAGS else 1
+            continue
+        return "script", a
+    return "", ""
+
+
+def script_of(comm, argv):
+    """An interpreter's script or module from its argv: the module after -m, `inline` for -c (and -e, --eval
+    outside the shells), else the first argument that is no flag, by basename. "" when `comm` is no interpreter
+    or there is none (an interactive shell)."""
+    kind, text = _script_arg(comm in SHELLS, argv) if INTERPRETER.match(comm) else ("", "")
+    if kind == "script":
+        return os.path.basename(text.rstrip("/")) or text
+    return text
+
+
+# Programs that run a file they are handed. Only these have a script: `less README` or `find /usr` was handed a file and
+# runs none, and `nginx -c nginx.conf` is its own program.
+_RUNS_SCRIPTS = re.compile(r"(python|perl|ruby|node|nodejs|php|lua|tclsh|sh|bash|dash|zsh|java)[\d.]*")
+
+
+def script_path(exe, argv):
+    """The absolute path of the script a process was started with, or "": only when `exe` is an interpreter, its first
+    argument that is no option, when that is an absolute path (`python3 -u /usr/bin/x` is /usr/bin/x; `python3 -m foo` has
+    none), without a closing slash, which the package managers don't spell. A pattern character is no path to ask a
+    package manager about."""
+    base = os.path.basename(exe)
+    if not _RUNS_SCRIPTS.fullmatch(base):
+        return ""
+    kind, text = _script_arg(re.sub(r"[\d.]+$", "", base) in SHELLS, argv)
+    if kind != "script" or not text.startswith("/") or set(text) & set("*?["):
+        return ""
+    return text.rstrip("/")
+
+
+# -- what runs -------------------------------------------------------------------------------------------------------
+
+_DELETED = " (deleted)"
+MAPS_LIMIT = 16 << 20
+_NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
+_CONFIG_FLAGS = ("-c", "--config", "-config")
+
+
+def _cgroup_unit(text):
+    """The *.service of system.slice in a /proc/<pid>/cgroup text, its own slices passed through; else "". A user's
+    service sits under user.slice and a container's scope is no service."""
+    for line in text.splitlines():
+        parts = line.split(":", 2)[-1].strip("/").split("/")
+        for part in parts[1:] if parts[0] == "system.slice" else ():
+            if part.endswith(".service"):
+                return hktool.unit_name(part) or ""
+            if not part.endswith(".slice"):
+                break
+    return ""
+
+
+def _proc_text(path, limit=1 << 16):
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit)
+    except OSError:
+        return b""
+
+
+def _root_key(proc, pid):
+    st = os.stat("%s/%s/root" % (proc, pid))
+    return st.st_dev, st.st_ino
+
+
+def host_root_key(proc="/proc"):
+    """(st_dev, st_ino) of the host's root, as pid 1 sees it; None when it can't be read."""
+    try:
+        return _root_key(proc, 1)
+    except OSError:
+        return None
+
+
+def _start_time(stat_text):
+    """Field 22 of /proc/<pid>/stat, in clock ticks since boot; 0 when it can't be read. The comm before it may hold
+    anything, a ")" too, so the fields are counted from the last one."""
+    fields = stat_text.rpartition(")")[2].split()
+    return int(fields[19]) if len(fields) > 19 and fields[19].isdecimal() else 0
+
+
+def processes(proc="/proc"):
+    """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
+    root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
+    root, so namespaces can't. OSError when `proc` can't be listed."""
+    found = []
+    for name in sorted((n for n in os.listdir(proc) if n.isdigit()), key=int):
+        base = "%s/%s" % (proc, name)
+        try:
+            exe = os.readlink(base + "/exe")
+            root_key = _root_key(proc, name)
+        except OSError:
+            continue
+        deleted = exe.endswith(_DELETED)
+        argv = hktool.read_cmdline(name, os.path.dirname(proc.rstrip("/"))) or []
+        found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
+                          argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
+                          _start_time(_text(_proc_text(base + "/stat")))))
+    return found
+
+
+def read_procs(proc, silent):
+    """(every process, the host's, the host's root key). A source that didn't answer goes on `silent`."""
+    key = host_root_key(proc)
+    try:
+        procs = processes(proc) if key else []
+    except OSError:
+        procs = []
+    if not procs:
+        silent.append("processes")
+    return procs, [p for p in procs if p.root_key == key], key
+
+
+def mapped_files(pid, proc="/proc"):
+    """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. Shared memory
+    and the like have no inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files."""
+    found = {}
+    for line in _text(_proc_text("%s/%s/maps" % (proc, pid), MAPS_LIMIT)).splitlines():
+        f = line.split(None, 5)
+        if len(f) < 6 or f[4] == "0" or not f[5].startswith("/") or f[5].startswith(_NOT_FILES):
+            continue
+        deleted = f[5].endswith(_DELETED)
+        found[f[5][:-len(_DELETED)] if deleted else f[5]] = deleted
+    return found
+
+
+def cut_path(path):
+    """(the path with each version-shaped part as *, those parts joined by /)."""
+    kept, cut = [], []
+    for part in path.split("/"):
+        shaped = bool(part) and version_shaped(part)
+        kept.append("*" if shaped else part)
+        if shaped:
+            cut.append(part)
+    return "/".join(kept), "/".join(cut)
+
+
+def row_name(p):
+    """(name, cut, flags) of a process's row, so rows don't churn: its system unit, flagged `service`; an interpreter by
+    its script or module, as `python+poller.py`, the interpreter's version left out; else its path with version-shaped
+    parts as `*`. `cut` is what was cut, for the version column."""
+    if p.unit:
+        return p.unit, "", ["service"]
+    program = os.path.basename(p.exe)
+    script = script_of(program, p.argv)
+    if script:
+        return "%s+%s" % (re.sub(r"[\d.]+$", "", program), clean_name(script, 120)), "", []
+    name, cut = cut_path(p.exe)
+    return name, cut, []
+
+
+# -- what is exposed -------------------------------------------------------------------------------------------------
+
+TUNNEL_PROGRAMS_FILE = "tunnel-programs.txt"    # the site's, beside this file
+TUNNEL_CONFIG_LIMIT = 1 << 20
+TUNNEL_DEFAULT_IP = "127.0.0.1"
+_INCLUDE_STRING = r"""(?:"[^"\\\n]*"|'[^'\n]*')"""
+# The one regex that reads a tunnel config. Groups: 1 and 2 are a target key and its value; 3 and 4 are `includes` and a
+# list of quoted strings on one line; 5 is what `includes` holds when it isn't that (never kept, only counted as unread).
+_TUNNEL_LINE = re.compile(
+    r'^\s*(?:(localPort|localIP|localAddr)\s*=\s*["\']?([^"\'\s#]+)["\']?\s*(?:#.*)?'
+    r'|(includes)\s*=\s*(?:(\[\s*(?:S\s*(?:,\s*S\s*)*(?:,\s*)?)?\])\s*(?:#.*)?|(.*)))$'.replace("S", _INCLUDE_STRING))
+_INCLUDE_ENTRY = re.compile(r"""\"([^"\\\n]*)\"|'([^'\n]*)'""")
+_IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
+
+
+def _ip(text):
+    """An address in one spelling, for comparing: no brackets, an IPv4 in IPv6 as IPv4, `localhost` as loopback. What
+    isn't an address stays as it is, and so matches no listener."""
+    t = text.strip("[]")
+    if t == "localhost":
+        return TUNNEL_DEFAULT_IP
+    try:
+        ip = ipaddress.ip_address(t)
+    except ValueError:
+        return t
+    return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
+
+
+SELF = "<this host>"    # a target named by this host's own name: any of its addresses
+
+
+def _own_names():
+    name = socket.gethostname().lower()
+    return {name, name.split(".")[0]} - {""}
+
+
+def _target_ip(text):
+    """The address a tunnel's target names, in one spelling: as `_ip` reads it, with 0.0.0.0 and :: (which connect to
+    loopback) as loopback, and this host's own name as SELF. Any other name matches no listener."""
+    t = text.strip("[]")
+    if t.lower() in _own_names():
+        return SELF
+    ip = _ip(t)
+    try:
+        if ipaddress.ip_address(ip).is_unspecified:
+            return TUNNEL_DEFAULT_IP if ":" not in ip else "::1"
+    except ValueError:
+        pass
+    return ip
+
+
+def _here(ip, ips):
+    """True when a tunnel target address is this host's: one of its own addresses, anything in 127.0.0.0/8, SELF."""
+    if ip == SELF or ip in ips:
+        return True
+    try:
+        return ipaddress.ip_address(ip).is_loopback
+    except ValueError:
+        return False
+
+
+def own_ips(run=run_cmd):
+    """(this host's addresses with loopback's, ok) from `ip -o addr`."""
+    rc, out, _ = run(["ip", "-o", "addr"], COMMAND_S)
+    return {TUNNEL_DEFAULT_IP, "::1"} | {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
+
+
+def tunnel_programs(path=None):
+    """The programs that carry a tunnel, from tunnel-programs.txt beside this file (or `path`): one name a line, `#`
+    comments, and a missing file means none. The core ships no such file: which program is the site's to say."""
+    p = Path(path) if path is not None else Path(__file__).with_name(TUNNEL_PROGRAMS_FILE)
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return set()
+    return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
+
+
+def _config_paths(argv):
+    """The config files on a command line: -c x, --config x, -config x, each also as flag=x, and a path glued to -c, which
+    must start `/`, `.` or `=` (`-cpuprofile` is another flag)."""
+    found = []
+    for word, after in zip(argv, argv[1:] + [""]):
+        flag, sep, value = word.partition("=")
+        if flag in _CONFIG_FLAGS and (value if sep else after):
+            found.append(value if sep else after)
+        else:
+            glued = word[2:] if word.startswith("-c") and not word.startswith("--") else ""
+            if glued[:1] in ("/", ".", "=") and glued.lstrip("="):
+                found.append(glued.lstrip("="))
+    return found
+
+
+_ASCII_DIGITS = re.compile(r"[0-9]{1,5}")
+
+
+def _port(text):
+    """The port `text` spells, or None. Our own rule, not str.isdigit's: that passes `²`, which int refuses, and int
+    itself takes the digits of other scripts. ASCII digits only, 0 to 65535."""
+    port = int(text) if _ASCII_DIGITS.fullmatch(text) else None
+    return port if port is not None and port <= 65535 else None
+
+
+def _pair(values, targets):
+    """Adds the target of one section's `localIP` and `localPort`, whichever came first."""
+    port = _port(values.get("localPort", ""))
+    if port is not None:
+        targets.add((_target_ip(values.get("localIP", TUNNEL_DEFAULT_IP)), port))
+    values.clear()
+
+
+def _config_targets(text):
+    """({(ip, port)}, [`includes` entries], whole) from a tunnel config. Those files hold tokens: a line is either read by
+    the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
+    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line."""
+    targets, values, entries, whole = set(), {}, [], True
+    for line in text.splitlines():
+        if line.lstrip().startswith("["):
+            _pair(values, targets)
+            continue
+        m = _TUNNEL_LINE.match(line)
+        if not m:
+            continue
+        if m.group(3):
+            if m.group(4) is None:
+                whole = False
+            else:
+                entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(m.group(4)) if a or b)
+        elif m.group(1) == "localAddr":
+            host, _, port = m.group(2).rpartition(":")
+            if _port(port) is not None:
+                targets.add((_target_ip(host or TUNNEL_DEFAULT_IP), _port(port)))
+        else:
+            values[m.group(1)] = m.group(2)
+    _pair(values, targets)
+    return targets, entries, whole
+
+
+def _include_files(entry, names):
+    """The paths an `includes` entry (absolute by now) names, or None when they can't be listed: a literal folder and a
+    file pattern on the base name. A wildcard in the folder is never expanded; `names(folder)` is asked of the folder
+    as it is."""
+    folder, pattern = os.path.split(entry)
+    if any(c in folder for c in "*?["):
+        return None
+    folder = os.path.normpath(folder)
+    listing = names(folder)
+    if listing is None:
+        return None
+    try:    # a pattern such as `[z-a]` is an error on Python 3.9 and none on later ones: either way it names nothing we can list
+        match = re.compile(fnmatch.translate(pattern)).match    # what fnmatchcase(n, pattern) does
+    except re.error:
+        return None
+    return [os.path.join(folder, n) for n in listing if match(n)]
+
+
+def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None, unclear=None):
+    """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
+    `includes` name, one level deep: an included file's own `includes` is not followed, and each file is read once.
+    `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them, through the walker, never
+    an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker, which
+    refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
+    process's /proc/<pid>/cwd. A file or folder that gave nothing goes on `unread`, if given: what it names is then
+    unknown. A tunnel program that names no config, or whose configs and includes give it no target, goes on `unclear`
+    by program name, if given: that is how it was started, not a file that failed, so it isn't `unread`."""
+    if read is None or names is None:
+        globs = hktool.off_limits()
+    if read is None:
+        def read(path):
+            return _read(root, path, TUNNEL_CONFIG_LIMIT, globs)
+    if names is None:
+        def names(folder):    # a folder a pattern matches is passed over, not read as a file
+            modes = folder_modes(folder, root)
+            return None if modes is None else [n for n, mode in modes.items() if mode is None or not stat.S_ISDIR(mode)]
+    targets, files, folders = set(), {}, {}
+
+    def lost(path):
+        if unread is not None:
+            unread.append(path)
+
+    def listed(folder):
+        if folder not in folders:
+            folders[folder] = names(folder)
+        return folders[folder]
+
+    def included(path):
+        if path not in files:
+            data = read(path)
+            files[path] = None if data is None else _config_targets(_text(data))[0]
+        return files[path]
+
+    for p in procs:
+        if os.path.basename(p.exe) not in programs:
+            continue
+        try:
+            cwd = os.readlink(os.path.join(root, "proc", str(p.pid), "cwd"))
+        except OSError:
+            cwd = None
+
+        def absolute(path):
+            return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
+
+        lost_before = len(unread) if unread is not None else 0
+        reached = set()
+        for path in _config_paths(p.argv):
+            path = absolute(path) or path
+            try:
+                data = read(path) if path.startswith("/") else None
+            except OSError:
+                data = None
+            if data is None:
+                lost(path)
+                continue
+            found, entries, whole = _config_targets(_text(data))
+            reached |= found
+            if not whole:
+                lost(path)
+            for entry in entries:
+                entry = absolute(entry)
+                matches = _include_files(entry, listed) if entry else None
+                if matches is None:
+                    lost(entry or "includes")
+                for match in matches or ():
+                    got = included(match)
+                    if got is None:
+                        lost(match)
+                    else:
+                        reached |= got
+        targets |= reached
+        if unclear is not None and not reached and (unread is None or len(unread) == lost_before):
+            unclear.append(os.path.basename(p.exe))
+    return targets
+
+
+def sock_flags(sock, targets, ips):
+    """The exposed:* words of one listener: `exposed:<proto>/<port>` when `beyond`, and `exposed:tunnel/<port>` when a
+    tunnel's target at one of this host's addresses `ips` reaches it. A target at another host's address is that host's
+    to judge, whatever listens here on the same port."""
+    flags = ["exposed:%s/%d" % (sock.proto, sock.port)] if beyond(sock) else []
+    addr = _ip(sock.addr)
+    for ip, port in targets:
+        if port != sock.port or not _here(ip, ips):
+            continue
+        if sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr):
+            flags.append("exposed:tunnel/%d" % port)
+            break
+    return flags
+
+
+def exposed_flags(socks, targets, own):
+    """{pid: [exposed:* words]}, each word once, for the listeners in `socks`."""
+    ips = {_ip(a) for a in own}
+    found = {}
+    for sock in socks:
+        for flag in sock_flags(sock, targets, ips):
+            for pid in sock.pids:
+                words = found.setdefault(pid, [])
+                if flag not in words:
+                    words.append(flag)
+    return found
+
+
+def read_exposure(host_procs, other_procs, run, root, silent):
+    """(sockets, tunnel targets, this host's addresses, the tunnel programs whose targets can't be told). Those are one
+    of the program's, as it was started: no config named, none giving a target, or a root of its own. A config or include
+    that could not be read goes on `silent` instead."""
+    rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
+    if rc != 0:
+        silent.append("sockets")
+    unread, unclear = [], []
+    programs = tunnel_programs()
+    targets = tunnel_targets(host_procs, programs, root=root, unread=unread, unclear=unclear)
+    unclear += [os.path.basename(p.exe) for p in other_procs if os.path.basename(p.exe) in programs]
+    if unread:
+        silent.append("tunnel config")
+    ips = {"127.0.0.1", "::1"}
+    if targets:
+        ips, ok = own_ips(run)
+        if not ok:
+            silent.append("addresses")
+    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear
+
+
+def unclaimed(socks, procs, taken, targets, ips):
+    """`name:port` of each exposed listener no row took the flag of: a process with a root of its own that no container
+    claims, or a socket held by the kernel. A card line says so, since a row would be a false "not exposed"."""
+    comm = {p.pid: p.comm for p in procs}
+    found = set()
+    for sock in socks:
+        if not sock_flags(sock, targets, ips):
+            continue
+        for pid in sock.pids or [None]:
+            if pid is None:
+                found.add("kernel:%d" % sock.port)
+            elif pid not in taken:
+                found.add("%s:%d" % (clean_name(comm.get(pid) or (sock.names or ["pid %d" % pid])[0], 20), sock.port))
+    return found

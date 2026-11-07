@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""What runs, what was hand-installed and what is exposed on this host (housekeepd tool `inventory`; Python 3.9;
+read-only).
+
+A card line of counts, then one ```inventory block of rows (kind, source, name, version, flags) that housekeepd keeps as
+this host's history, with no state here. --detail shows every row but packages as a table, and prints no block.
+
+- Packages, and the kernel. A package's row takes `running` and `exposed:*` from the processes it owns.
+- A host process no package owns is a `binary` row, named so it doesn't churn (hkinv.row_name). A process in a container's
+  root is left to that container. Its version is what the path's cut parts held, a hand-installed Node's header, a Go
+  binary's build info, or a hash of what runs: --version is never run, since that runs unknown code as root.
+- Hand-written units: regular files in /etc/systemd/system.
+- Named places, by name only: /usr/local/{bin,sbin,lib}, /opt and root's bin, one level, and nothing under a listed
+  entry but a folder's version files. A symlink, or an off-limits entry, is its name alone.
+- npm, cargo, snap, flatpak and uv tools, and docker's and podman's containers.
+
+Exposed: beyond loopback and the tailnet by the Security card's rule, or reached by a tunnel. Firewalls are ignored, as
+that card's are. Which programs are tunnels is the site's to say (hkinv.tunnel_programs).
+
+Exit 3 when a source didn't answer, and a card line says which, so what it would have listed doesn't go gone. Without
+off-limits.txt the run fails. `root` prefixes every path read, for a test's temp tree."""
+import math
+import os
+import stat
+import sys
+
+import hkinv
+import hktool
+from hkinv import Sock, at
+from hktool import FIELD_MAX, Report, cell, run_cmd
+
+PLACES = ("/usr/local/bin", "/usr/local/sbin", "/usr/local/lib", "/opt", "/root/bin")
+UNITS = "/etc/systemd/system"
+WORD_MAX = 120    # one flag's outside text, so the flags of a row leave room for its ports
+NO_VERSION = ("", "(devel)")
+
+
+class Rows:
+    """The run's rows by (kind, source, name): one list of flags, and every version met. A key met with several versions
+    (several kernels, one program in two places) prints each, all with the key's flags, for the store to choose the
+    highest: what was said of any version is said of the one it keeps."""
+
+    def __init__(self):
+        self.rows = {}
+
+    def add(self, kind, source, name, version="", flags=()):
+        versions, row = self.rows.setdefault((kind, source, name), (set(), []))
+        if version:
+            versions.add(version)
+        row.extend(f for f in flags if f not in row)
+
+    def has(self, key):
+        return key in self.rows
+
+    def count(self, kind, source=None):
+        return sum(k[0] == kind and source in (None, k[1]) for k in self.rows)
+
+    def flat(self):
+        return [key + (version, flag_text(flags)) for key, (versions, flags) in sorted(self.rows.items())
+                for version in sorted(versions or [""])]
+
+
+def _exposed_order(flag):
+    how, _, port = flag.partition("/")
+    return how, int(port) if port.isdigit() else 0
+
+
+def flag_text(flags):
+    """The flags as one field: exposed:* last and lowest first, so a change of order isn't one, within FIELD_MAX. What
+    doesn't fit is counted as `exposed:+N`, since the reader would otherwise cut the field mid-word."""
+    words = [f for f in flags if not f.startswith("exposed:")]
+    exposed = sorted((f for f in flags if f.startswith("exposed:")), key=_exposed_order)
+    room = FIELD_MAX - len(" exposed:+%d" % len(exposed))
+    for n, flag in enumerate(exposed):
+        if len(" ".join(words + [flag])) > room:
+            return " ".join(words + ["exposed:+%d" % (len(exposed) - n)])
+        words.append(flag)
+    return " ".join(words)
+
+
+def word(text):
+    """Outside text as one flag's value: no spaces, bounded."""
+    return "-".join(str(text).split())[:WORD_MAX]
+
+
+def package_rows(rows, pkgs, source, info):
+    for p in pkgs:
+        flags = []
+        if p.origin is not None:    # three states: None is that the host didn't say
+            if p.origin == "":
+                flags.append("foreign" if source == "pacman" else "obsolete")
+            elif p.origin.lower() not in (info.id.lower(), source):
+                flags.append("foreign:" + word(p.origin))
+        rows.add("package", source, p.name, p.version, flags)
+
+
+def binary_version(p, cut, root):
+    """A process's version, without running it. A deleted exe's path now holds something else, or nothing."""
+    if cut or p.deleted:
+        return cut
+    if os.path.basename(p.exe) in ("node", "nodejs"):
+        version = hkinv.version_file(os.path.dirname(os.path.dirname(p.exe)), root)
+        if version:
+            return version
+    go = hkinv.go_info(p.exe, root=root)
+    if go and go.version not in NO_VERSION:
+        return "%s %s" % (go.version, go.go)
+    return hkinv.file_hash(p.exe, root)
+
+
+def process_rows(rows, procs, owned, whole, pkgs_ok, by_pid, source, root):
+    """Each process's flags on its package's row, or on a `binary` row of its own; the pids whose flags landed on a row.
+    With `whole` false, nobody can say a process has no owner, so it makes no row (the card says why, so its pids count
+    as taken); the same when the packages weren't listed, and an owned process has no row to take its flags. A unit's row
+    belongs to the oldest unowned program in it, by start time (pids wrap, so the lowest isn't the oldest; the pid breaks
+    a tie): any other program in the same unit is named as if it had none, so a row is one program and a passing child
+    can't change its version."""
+    versions, unit_exe, taken = {}, {}, set()
+    for p in sorted(procs, key=lambda p: (p.start or math.inf, p.pid)):    # a start that can't be read (0) is the youngest
+        flags = ["running"] + by_pid.get(p.pid, [])
+        owner = owned.get(p.exe)
+        if owner is not None:
+            name = owner if rows.has(("package", source, owner)) else owner.split(":")[0]
+            has_row = rows.has(("package", source, name))
+            if has_row:
+                rows.add("package", source, name, flags=flags)
+            if has_row or not pkgs_ok:
+                taken.add(p.pid)
+            continue
+        if not whole:
+            taken.add(p.pid)
+            continue
+        if p.unit and unit_exe.setdefault(p.unit, p.exe) != p.exe:
+            p = p._replace(unit="")
+        name, cut, extra = hkinv.row_name(p)
+        if (p.exe, cut) not in versions:
+            versions[p.exe, cut] = binary_version(p, cut, root)
+        rows.add("binary", "proc", name, versions[p.exe, cut], flags + extra)
+        taken.add(p.pid)
+    return taken
+
+
+def unit_rows(rows, root, run, silent):
+    units = []
+    for name, mode in (hkinv.folder_modes(UNITS, root) or {}).items():
+        if name.endswith(".service") and stat.S_ISREG(mode or 0):    # an off-limits entry has no mode
+            units.append(name)
+            rows.add("unit", "systemd", name)
+    asked = [n for n in units if hktool.unit_name(n) and "@." not in n]    # a template has no state to show
+    if not asked:
+        return
+    rc, out, _ = run(["systemctl", "show", "--no-pager", "--property=Id,ActiveState,UnitFileState"] + asked, hkinv.COMMAND_S)
+    if rc == 127:
+        return
+    if rc != 0:
+        silent.append("systemd")
+        return
+    for block in out.split("\n\n"):
+        fields = dict(line.split("=", 1) for line in block.splitlines() if "=" in line)
+        flags = ["active"] * (fields.get("ActiveState") == "active")
+        flags += ["enabled"] * (fields.get("UnitFileState") in ("enabled", "enabled-runtime"))
+        if fields.get("Id") in asked:
+            rows.add("unit", "systemd", fields["Id"], flags=flags)
+
+
+def place_rows(rows, root):
+    """One level of each named place, each entry by its own name: a mode, and a folder's version file. Nothing is walked,
+    a symlink isn't followed, and an off-limits entry is its name alone, with no stat. In a bin folder everything but a
+    folder is a program, a link included; elsewhere a link is a folder."""
+    for place in PLACES:
+        bin_folder = place.endswith(("/bin", "/sbin"))
+        for entry, mode in (hkinv.folder_modes(place, root) or {}).items():
+            path = place + "/" + entry
+            if mode is None or stat.S_ISLNK(mode):
+                rows.add("binary" if bin_folder else "folder", "fs", path)
+                continue
+            flags = ["world-writable"] * bool(mode & 0o002)
+            if stat.S_ISDIR(mode):
+                rows.add("folder", "fs", path, hkinv.version_file(path, root), flags)
+            else:
+                rows.add("binary", "fs", path, "", flags)
+
+
+def container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, taken):
+    """Each container's row, and the names of running host-network ones whose exposure can't be told. Only a running
+    container has a root to read and ports that reach anything. `ports` is empty on the host's network, so that
+    exposure is the listeners of the processes with the container's root; their pids go into `taken`."""
+    known = {p.pid: p for p in procs}
+    unknown = []
+    for c in ctrs:
+        flags = []
+        for key, value in (("image", c.image), ("built", c.built), ("restart", c.restart)):
+            if value:
+                flags.append("%s:%s" % (key, word(value)))
+        if c.throwaway:
+            flags.append("throwaway")
+        if c.pid:
+            flags.append("running")
+            main = known.get(c.pid)
+            if main and hkinv.container_packages(at(root, "/proc/%d/root" % c.pid)) is None:
+                flags.append("no-pkgdb")
+            if c.network.lower() != "host":
+                for proto, addr, port in c.ports:
+                    if port:
+                        flags += hkinv.sock_flags(Sock(proto, addr or "*", "", port, [], ()), targets, ips)
+            elif main is None or main.root_key == host_key:
+                unknown.append(c.name)
+            else:
+                for p in procs:
+                    if p.root_key == main.root_key:
+                        flags += by_pid.get(p.pid, [])
+                        taken.add(p.pid)
+        rows.add("container", c.engine, c.name, c.digest, flags)
+    return sorted(unknown)
+
+
+def detail_table(rows):
+    lines = ["| Kind | Source | Name | Version | Flags |", "|---|---|---|---|---|"]
+    for kind, source, name, version, flags in rows:
+        if kind != "package":
+            lines.append("| %s | %s | %s | %s | %s |" % (kind, source, cell(name, 100), cell(version, 60), cell(flags, 200)))
+    return "\n".join(lines)
+
+
+def main(argv=None, root="/", run=run_cmd, out=None):
+    argv = sys.argv[1:] if argv is None else argv
+    hktool.off_limits()    # fails the run without the list, before anything is read
+    silent = []
+    rows = Rows()
+    info = hkinv.os_release(root)
+    source = hkinv.package_manager(info)
+    pkgs, pkgs_ok = hkinv.host_packages(info, run)
+    if not pkgs_ok:
+        silent.append("packages")
+    package_rows(rows, pkgs, source, info)
+    rows.add("kernel", "uname", "linux", os.uname().release, ["running"])
+
+    procs, host_procs, host_key = hkinv.read_procs(at(root, "/proc"), silent)
+    host_pids = {p.pid for p in host_procs}
+    socks, targets, ips, unclear = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
+    by_pid = hkinv.exposed_flags(socks, targets, ips)
+    owned, owners_ok = hkinv.owners([p.exe for p in host_procs], info, run)
+    if not owners_ok:
+        silent.append("package owners")
+    taken = process_rows(rows, host_procs, owned, owners_ok, pkgs_ok, by_pid, source, root)
+
+    unit_rows(rows, root, run, silent)
+    place_rows(rows, root)
+    tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
+    silent += tools_silent
+    for tool_source, name, version in tools:
+        rows.add("tool", tool_source, name, version)
+
+    ctrs = []
+    engines_ok = True
+    for command in ("docker", "podman"):
+        found, ok = hkinv.containers(run, command)
+        ctrs += found
+        if not ok:
+            silent.append(command)
+            engines_ok = False
+    unknown = container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, taken)
+    unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
+
+    packages = rows.count("package")
+    kept = sum(not c.throwaway for c in ctrs)
+    running = rows.count("binary", "proc")
+    report = Report()
+    report.md("%d packages, %d containers, %d running from no package" % (packages, kept, running))
+    if unknown:
+        report.md("Exposure not known: " + ", ".join(cell(n, 60) for n in unknown))
+    if silent:
+        report.md("Not answered: " + ", ".join(silent))
+    flat = rows.flat()
+    if hktool.detail(argv):
+        report.md(detail_table(flat))
+    else:
+        report.block("inventory", flat)
+    if pkgs_ok:
+        report.metric("packages", packages)
+    if engines_ok:
+        report.metric("containers", kept)
+    if owners_ok and host_procs:
+        report.metric("running_unowned", running)
+    report.emit(out)
+    return hktool.INCOMPLETE if silent else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

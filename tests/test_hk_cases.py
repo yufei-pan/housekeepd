@@ -6,15 +6,16 @@ import pytest
 
 from hk_testlib import HOSTS_TOML
 from hkcore import cases as cases_module
-from hkcore.cases import (OPEN_CASE, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
+from hkcore.cases import (EXCERPT_MAX, OPEN_CASE, ASK_CODE_TTL_S, ASK_IDLE_CLOSE_S, DETAIL_MAX, FIX_TTL_S, LATE_PUSH_S, HOST_NOTES_MAX, P_ALERT, P_JUDGE, P_LOOK,
                           P_URGENT, WAIT_S, CaseBook, TooLong, needs_you)
-from hkcore.config import Config, load_hosts
+from hkcore.config import Config, ScoutConfig, load_hosts
 from hkcore.store import Store
 from hkcore.triage import Verdict, check_verdict
 from test_hk_engine import FakeNotifier
 
 NOW = 1793520000.0    # 2026-11-01 08:00 UTC
 HOSTS = load_hosts(HOSTS_TOML)
+DAY = 86400
 PAGE = "https://page/"
 
 
@@ -277,6 +278,20 @@ def test_a_digest_capture_waiting_for_its_verdict_is_not_behind_a_queued_look(st
     look = book.open_for_finding(finding(store, ident="d2"), "detector", NOW + WAIT_S)    # a detector case, queued later
     assert store.case(look)["priority"] == P_LOOK
     assert book.next_triage()["id"] == cid
+
+
+def test_a_suggestions_note_is_not_a_fix_dropped_line(store, book):
+    review = store.add_case(host="vps", source="look", kind="review", title="Security review: vps", ident="review",
+                            opened=NOW, triage="queued")
+    rule, _ = open_fail(store, book)
+    book.verdict(review, {"why": ["w"]}, "suggestions: 40 of 44 kept", NOW)
+    book.verdict(rule, {"why": ["w"]}, "fix dropped: unit-restart does not run on vps", NOW)
+
+    def noted(cid):    # what a client gets: it adds the kind, so the text doesn't hold it too
+        return [(ln["kind"], ln["text"]) for ln in book.detail(cid, NOW)["lines"]
+                if ln["kind"] in ("suggestions", "fix dropped")]
+    assert noted(review) == [("suggestions", "40 of 44 kept")]
+    assert noted(rule) == [("fix dropped", "unit-restart does not run on vps")]
 
 
 def test_triage_fails_once_to_retry_then_gives_up(store, book):
@@ -663,7 +678,8 @@ def test_briefs_and_detail(store, book):
     [b] = book.briefs(open_only=True)
     assert b == {"id": cid, "host": "vps", "kind": "rule", "source": "finding", "title": "frps.service failed",
                  "opened": NOW, "closed": None, "decided": "push", "quiet": False, "quiet_text": "", "needs_claude": False,
-                 "claude_label": "", "agent_state": "", "why": "stale lock", "triage": "done", "level": "fail"}
+                 "claude_label": "", "agent_state": "", "why": "stale lock", "triage": "done", "level": "fail",
+                 "idea": "", "hosts": ["vps"]}
     d = book.detail(cid, NOW + 6)
     assert d["verdict"]["why"] == ["stale lock", "second line"] and d["evidence"].startswith("fail vps")
     assert [ln["kind"] for ln in d["lines"]] == ["opened", "verdict", "pushed"] and d["fix"] is None
@@ -939,7 +955,7 @@ def test_review_reads_the_expected_list_through_the_overlay(store, notifier, tmp
     ev = book._review_evidence("hub", [], ["security"])
     assert "tcp 22 sshd" in ev and "public" not in ev    # the site's copy wins
     ev = book._review_evidence("vps", [], ["security"])
-    assert "(the list could not be read: no security/expected/vps.txt in any tools folder)" in ev
+    assert "(none)" in ev and "could not be read" not in ev    # no list at all: nothing to review
     (site / "security" / "expected" / "vps.txt").mkdir()    # a broken site copy is never skipped for the public one
     assert "(the list could not be read: " in book._review_evidence("vps", [], ["security"])
 
@@ -1681,3 +1697,504 @@ def test_agent_tools_line_is_only_on_a_local_monday(store, book):
     assert book.digest_parts(0, monday)["agent_tools_line"] == "Only on this machine: a, b"
     assert book.digest_parts(0, sunday)["agent_tools_line"] == ""
     assert book.digest_parts(0, monday + 86400)["agent_tools_line"] == ""
+
+
+def _quiet_tool():
+    from pathlib import Path
+    from hkcore.toolspec import Tool
+    return Tool(name="quiet", title="Quiet", description="", card="per-host", order=1, every=21600.0, timeout=60.0, changes=False,
+                hosts=["hub"], user="root", params={}, path=Path("/nowhere"), error=None, triage=False)
+
+
+def test_maybe_look_queues_no_review_for_a_triage_false_tool(store, notifier, tmp_path):
+    book = vps_book(store, notifier, tmp_path)
+    book.tools = {"quiet": _quiet_tool()}
+    store.set_item("quiet", "hub", "cve:one", "known", "one", NOW)
+    store.set_item("security", "hub", "listen:tcp/9090", "known", "systemd listens on *:9090", NOW)
+    for tool in ("quiet", "security"):
+        store.meta_set("baseline:%s:hub" % tool, repr(NOW))
+    assert book.maybe_look(local("2026-11-03T07:30:00")) is True
+    queued = store.triage_rows(("queued",))
+    assert [c["ident"] for c in queued if c["kind"] == "review"] == ["review:security"]
+    assert "cve:one" not in next(c["evidence"] for c in queued if c["kind"] == "review")
+    assert [c["host"] for c in queued if c["kind"] == "look" and c["host"] == "hub"] == ["hub"]    # the look still queued
+
+
+def test_maybe_look_queues_no_review_at_all_with_only_a_triage_false_tool(store, notifier, tmp_path):
+    book = vps_book(store, notifier, tmp_path)
+    book.tools = {"quiet": _quiet_tool()}
+    store.set_item("quiet", "hub", "cve:one", "known", "one", NOW)
+    store.meta_set("baseline:quiet:hub", repr(NOW))
+    assert book.maybe_look(local("2026-11-03T07:30:00")) is True
+    queued = store.triage_rows(("queued",))
+    assert [c for c in queued if c["kind"] == "review"] == []
+    assert "hub" in [c["host"] for c in queued if c["kind"] == "look"]
+
+
+# -- what the scout is told -----------------------------------------------------------------------------------
+
+def _scout_book(store, notifier, tmp_path, **scout):
+    book = vps_book(store, notifier, tmp_path)
+    book.config.scout = ScoutConfig(**scout)
+    return book
+
+
+def _filed(book, store, key, title="A title", now=NOW, security=False):
+    run = book.open_scout(now)
+    store.update_case(run, agent_state="running")
+    cid = book.suggest(run, key=key, title=title, body="the body", security=security, now=now)
+    store.update_case(run, agent_state="idle")
+    book._close(store.case(run), "failed", now)
+    return cid
+
+
+def _keys(rows):
+    return [row["key"] for row in rows]
+
+
+def test_scout_brief_counts_and_groups(store, notifier, tmp_path):
+    book = _scout_book(store, notifier, tmp_path, max_new=100, max_waiting=1000)
+    old, week = NOW - 200 * DAY, NOW - 7 * DAY
+    with_reason = _filed(book, store, "with-reason", now=old)
+    book.dismiss(with_reason, old + 1, "not worth it")
+    bare = _filed(book, store, "bare", now=old)
+    book.dismiss(bare, old + 2)
+    wanted = _filed(book, store, "wanted", now=week)
+    book.accept(wanted, week)
+    store.update_case(wanted, agent_state="idle")
+    book.dismiss(wanted, week + 1, "did it myself")
+    idle = _filed(book, store, "idle-done", now=week)
+    book.accept(idle, week)
+    store.update_case(idle, agent_state="idle")
+    book._close(store.case(idle), "done: idle for 7 days", week + 2)
+    book._close(store.case(_filed(book, store, "expired-recent", now=week)), "expired", week + 3)
+    book._close(store.case(_filed(book, store, "expired-old", now=old)), "expired", old + 3)
+    _filed(book, store, "waiting", now=NOW - 60)
+    book.make_task(_filed(book, store, "kept", now=week), week)
+    _filed(book, store, "sec", now=NOW - 60, security=True)
+
+    brief = book.scout_brief(NOW)
+    assert brief["hosts"] == [h.name for h in HOSTS]
+    assert brief["waiting"] == 1
+    assert brief["may_file"] == 99 and brief["held_by"] == "" and brief["security_max"] == 2    # one filed today
+    assert _keys(brief["dismissed"]) == ["wanted", "bare", "with-reason"]    # newest first; `done: <words>` is a reason
+    assert [(r["state"], r["reason"]) for r in brief["dismissed"]] == [("done", "did it myself"), ("dismissed", ""),
+                                                                       ("dismissed", "not worth it")]
+    assert brief["dismissed"][2]["at"] == old + 1
+    assert sorted(_keys(brief["current"])) == ["kept", "sec", "waiting"]
+    assert {r["key"]: r["state"] for r in brief["current"]} == {"kept": "task", "sec": "security", "waiting": "new"}
+    assert sorted(_keys(brief["closed_recent"])) == ["expired-recent", "idle-done"]    # an idle close is no reason
+    assert brief["closed_older"] == 1
+
+
+def test_scout_brief_says_what_holds_its_filing_back(store, notifier, tmp_path):
+    book = _scout_book(store, notifier, tmp_path, max_new=2, max_waiting=3)
+    _filed(book, store, "one")
+    assert (book.scout_brief(NOW)["may_file"], book.scout_brief(NOW)["held_by"]) == (1, "")
+    _filed(book, store, "two")
+    brief = book.scout_brief(NOW)
+    assert (brief["may_file"], brief["held_by"], brief["waiting"]) == (0, "today", 2)
+    _filed(book, store, "next-day", now=NOW + DAY)
+    brief = book.scout_brief(NOW + 2 * DAY)    # a new day, and the list is full
+    assert (brief["may_file"], brief["held_by"], brief["waiting"]) == (0, "waiting", 3)
+    book.config.scout.max_waiting = 4    # one more fits, whatever the day's limit leaves
+    assert book.scout_brief(NOW + 2 * DAY)["may_file"] == 1
+
+
+def test_scout_brief_first_run_and_its_window(store, notifier, tmp_path):
+    book = _scout_book(store, notifier, tmp_path)
+    unit = ("unit", "systemd", "made-up.service", "", "")
+    pkg = ("package", "dpkg", "openssl", "3.5.1", "")
+    store.inventory_apply("hub", [pkg, ("package", "dpkg", "zlib", "1.3", "")], True, NOW - 10 * DAY)
+    store.inventory_apply("hub", [pkg[:3] + ("3.5.2", ""), ("package", "dpkg", "zlib", "1.3", "")], True, NOW - 3600)
+    store.inventory_apply("vps", [unit], True, NOW - 10 * DAY)
+    brief = book.scout_brief(NOW)
+    assert brief["first_run"] is True and brief["summaries"] == [] and brief["changes"] == []
+    assert brief["package_changes"] == {"hub": 1}    # a first run looks back one day
+    failed = book.open_scout(NOW - DAY)    # a failed turn looked at nothing it can vouch for
+    book._close(store.case(failed), "failed", NOW - DAY + 1)
+    assert book.scout_brief(NOW)["first_run"] is True
+    good = book.open_scout(NOW - 5 * DAY)
+    store.add_line(good, NOW - 5 * DAY + 1, "claude", "what I looked at")
+    book.close_scout(good, NOW - 5 * DAY + 1)
+    store.inventory_apply("vps", [unit, ("unit", "systemd", "newer.service", "", "")], True, NOW - 2 * DAY)
+    brief = book.scout_brief(NOW)
+    assert brief["first_run"] is False and brief["summaries"] == ["what I looked at"]
+    assert [(c["host"], c["name"], c["change"]) for c in brief["changes"]] == [("vps", "newer.service", "new")]
+
+
+def test_seeded_entries_reads_the_list_as_review_evidence_did(store, notifier, tmp_path):
+    pub, site = tmp_path / "pub", tmp_path / "site"
+    (pub / "security" / "expected").mkdir(parents=True)
+    (site / "security" / "expected").mkdir(parents=True)
+    book = vps_book(store, notifier, tmp_path, tools_dirs=(pub, site))
+    (pub / "security" / "expected" / "hub.txt").write_text("tcp 1 public  # seeded 2026-11-01, not reviewed\n")
+    (site / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)
+    assert book.seeded_entries("hub") == ["tcp 22 sshd  # seeded 2026-11-01, not reviewed",
+                                          "tcp 445 smbd  # seeded 2026-11-01, not reviewed"]
+    assert book.seeded_entries("vps") == []    # no list at all: nothing to review
+    (site / "security" / "expected" / "vps.txt").mkdir()
+    assert book.seeded_entries("vps") is None    # a broken site copy is never skipped for the public one
+    (site / "security" / "expected" / "vps.txt").rmdir()
+    (site / "security" / "expected" / "vps.txt").write_text("# nothing seeded\ntcp 9 reviewed\n")
+    assert book.seeded_entries("vps") == []
+    ev = book._review_evidence("hub", [], ["security"])
+    assert "Entries in the Security card's expected list for hub, seeded and not reviewed:\n" \
+        "- tcp 22 sshd  # seeded 2026-11-01, not reviewed\n- tcp 445 smbd  # seeded 2026-11-01, not reviewed\n" in ev
+    assert "- (none)" not in ev and "(none)" in book._review_evidence("vps", [], ["security"])
+
+
+def test_scout_brief_holds_a_host_with_an_unreadable_list_and_drops_ones_with_no_list_or_nothing_left(store, notifier, tmp_path):
+    folder = tmp_path / "tools" / "security" / "expected"
+    folder.mkdir(parents=True)
+    book = _scout_book(store, notifier, tmp_path)
+    (folder / "hub.txt").write_text(SEEDED_LIST)
+    (folder / "vps.txt").write_text("tcp 9 reviewed\n")
+    listeners = book.scout_brief(NOW)["listeners"]
+    assert listeners["hub"][0].startswith("tcp 22 sshd") and "vps" not in listeners
+    assert set(listeners) == {"hub"}    # a host with no list at all has nothing to review either
+    (folder / "vps.txt").unlink()
+    (folder / "vps.txt").mkdir()    # a list that exists and can't be read is held
+    assert book.scout_brief(NOW)["listeners"]["vps"] == ["(the list could not be read)"]
+
+
+# -- the digest: what the scout filed, what it looked at, what is new on the hosts ------------------------
+
+SINCE = NOW - DAY    # the last digest
+
+
+def scouting(book, now=NOW - 3600, state="running", **scout):
+    """A scout case in `state`, and `book`'s limits changed to `scout` first."""
+    book.config = dataclasses.replace(book.config, scout=ScoutConfig(**scout))
+    cid = book.open_scout(now)
+    book.store.update_case(cid, agent_state=state)
+    return cid
+
+
+def file_idea(book, scout, title, now=NOW - 3000, **kw):
+    return book.suggest(scout, key=title.replace(" ", "-"), title=title, body="why it matters", now=now, **kw)
+
+
+def looked(book, cid, text="Read the release notes of the proxy\nand more", now=NOW - 60):
+    book.store.add_line(cid, now, "claude", text)
+    book.close_scout(cid, now)
+
+
+def test_digest_names_what_the_scout_filed_since_the_last(book):
+    old = scouting(book, NOW - 2 * DAY, max_new=20)
+    file_idea(book, old, "filed before", now=NOW - 2 * DAY)
+    scout = scouting(book, max_new=20)
+    file_idea(book, scout, "first idea", now=NOW - 3000)
+    file_idea(book, scout, "a hole in the proxy", now=NOW - 2900, security=True)
+    file_idea(book, scout, "second idea", now=NOW - 2800)
+    book.dismiss(file_idea(book, scout, "said no to", now=NOW - 2700), NOW - 2600)
+    taken = file_idea(book, scout, "taken and done", now=NOW - 2500)
+    book.accept(taken, NOW - 2400)
+    book.dismiss(taken, NOW - 2300, "did it by hand")
+    parts = book.digest_parts(SINCE, NOW)
+    assert parts["suggestion_lines"] == ["first idea", "a hole in the proxy", "second idea"]
+    assert parts["suggestions_more"] == 1    # the one filed before; the security one never counts as waiting
+    assert book.digest_parts(NOW - 1, NOW)["suggestion_lines"] == []    # once
+    assert book.digest_parts(NOW - 1, NOW)["suggestions_more"] == 3
+
+
+def test_digest_leaves_out_every_idea_that_closed_since_and_keeps_the_open_ones(book):
+    scout = scouting(book, max_new=20)
+    kept = file_idea(book, scout, "still open", now=NOW - 3000)
+    taken = file_idea(book, scout, "taken and open", now=NOW - 2990)
+    book.accept(taken, NOW - 2900)
+    plain = file_idea(book, scout, "done with no words", now=NOW - 2980)
+    book.accept(plain, NOW - 2900)
+    book.dismiss(plain, NOW - 2800)    # a plain Done: the person's own say, but it no longer waits
+    words = file_idea(book, scout, "done with words", now=NOW - 2970)
+    book.accept(words, NOW - 2900)
+    book.dismiss(words, NOW - 2800, "did it another way")
+    no = file_idea(book, scout, "dismissed", now=NOW - 2960)
+    book.dismiss(no, NOW - 2800, "not useful")
+    assert book.store.case(plain)["close_reason"] == "done"
+    parts = book.digest_parts(SINCE, NOW)
+    assert parts["suggestion_lines"] == ["still open", "taken and open"] and kept and parts["suggestions_more"] == 0
+
+
+def test_an_accepted_idea_filed_since_is_named_and_is_not_more_waiting(book):
+    scout = scouting(book)
+    book.accept(file_idea(book, scout, "taken"), NOW - 2000)
+    parts = book.digest_parts(SINCE, NOW)
+    assert (parts["suggestion_lines"], parts["suggestions_more"]) == (["taken"], 0)
+
+
+def test_digest_with_no_scout_says_nothing_of_it(book):
+    parts = book.digest_parts(SINCE, NOW)
+    assert (parts["suggestion_lines"], parts["suggestions_more"], parts["scout_line"], parts["tasks_line"],
+            parts["host_lines"]) == ([], 0, "", "", [])
+
+
+@pytest.mark.parametrize("state, line", [("queued", "Scout: still running"), ("running", "Scout: still running"),
+                                         ("waiting", "Scout: still running"), ("closing", "Scout: still running"),
+                                         ("limited", "Scout: waiting for the usage limit")])
+def test_digest_scout_line_each_state(book, state, line):
+    scouting(book, state=state)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == line
+
+
+def test_digest_scout_line_is_the_first_line_of_what_it_said(book):
+    looked(book, scouting(book))
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: Read the release notes of the proxy"
+
+
+def test_digest_scout_line_of_a_look_that_said_nothing(book):
+    cid = scouting(book)
+    book.close_scout(cid, NOW - 60)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: looked"
+
+
+def test_digest_scout_line_failed_open_and_closed(book):
+    cid = scouting(book, state="idle")
+    book.store.update_case(cid, agent_last="failed")
+    book.add_agent_line(cid, NOW - 3500, "agent", "started")
+    book.add_agent_line(cid, NOW - 3400, "agent", "Claude Code exited with code 1 and no result")
+    want = "Scout: failed: Claude Code exited with code 1 and no result"
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == want    # open until the next day's start
+    book.scout_failed(cid, NOW - 60)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == want
+
+
+def test_digest_scout_line_failed_with_no_words(book):
+    book.scout_failed(scouting(book, state="idle"), NOW - 60)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: failed"
+
+
+def test_digest_scout_line_of_a_failed_look_with_a_good_reply_after_it_reads_the_failure(book):
+    cid = scouting(book, state="idle")
+    book.add_agent_line(cid, NOW - 3500, "agent", "started")
+    book.add_agent_line(cid, NOW - 3400, "agent", "Claude Code exited with code 1 and no result")
+    book.add_agent_line(cid, NOW - 600, "agent", "started")    # the reply's turn, which ended well
+    book.store.update_case(cid, agent_last="ok")
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: failed: Claude Code exited with code 1 and no result"
+
+
+def test_digest_scout_line_of_a_stop_and_a_dismiss_is_no_failure(book):
+    stopped = scouting(book, state="idle")
+    book.add_agent_line(stopped, NOW - 3500, "agent", "started")
+    book.add_agent_line(stopped, NOW - 3000, "agent", "stopped")
+    book.store.update_case(stopped, agent_last="stopped")
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: stopped"
+    book.dismiss(stopped, NOW - 60, "not today")
+    book.store.update_case(stopped, agent_last="stopped")    # what the route's `stop_turn` leaves
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: dismissed: not today"
+
+
+@pytest.mark.parametrize("reason, want", [("not today", "dismissed: not today"), ("", "dismissed")])
+@pytest.mark.parametrize("how", ["failed", "never ran"])
+def test_a_dismiss_of_an_idle_scout_is_no_failure(book, how, reason, want):
+    """`dismiss_case` stops the turn after the dismiss, and an idle row has nothing to stop: `agent_last` is left as it was."""
+    cid = scouting(book, state="idle" if how == "failed" else "")
+    if how == "failed":
+        book.store.update_case(cid, agent_last="failed")
+        book.add_agent_line(cid, NOW - 3400, "agent", "Claude Code exited with code 1 and no result")
+    assert book.dismiss(cid, NOW - 60, reason) is True
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: " + want
+    assert book.scout_last()["last_line"] == want
+
+
+def test_a_reply_after_a_failed_look_closed_is_no_reason_for_it(book):
+    cid = scouting(book, state="idle")
+    book.store.update_case(cid, agent_last="failed")
+    book.add_agent_line(cid, NOW - 3400, "agent", "Claude Code exited with code 1 and no result")
+    book.scout_failed(cid, NOW - 600)
+    book.add_agent_line(cid, NOW - 60, "agent", "started")
+    book.add_agent_line(cid, NOW - 30, "agent", "blocked by a rule: Bash: rm -rf /srv/x")    # a person's turn on the case
+    want = "failed: Claude Code exited with code 1 and no result"
+    assert book.scout_last()["last_line"] == want
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: " + want
+
+
+@pytest.mark.parametrize("closed", [False, True])
+@pytest.mark.parametrize("reply_line, last", [("blocked by a rule: Bash: rm -rf /srv/x", "failed"),
+                                              ("restarted: housekeepd restarted", "failed"), ("stopped", "stopped"),
+                                              ("Restarted the unit as you asked.", "ok")])
+def test_a_reply_before_the_close_is_no_reason_for_a_failed_look_either(book, closed, reply_line, last):
+    cid = scouting(book, state="idle")
+    book.add_agent_line(cid, NOW - 3500, "agent", "started")
+    book.add_agent_line(cid, NOW - 3400, "agent", "Claude Code exited with code 1 and no result")
+    book.store.update_case(cid, agent_last="failed", agent_reply=1)    # a person replied to it: the push said to
+    book.add_agent_line(cid, NOW - 600, "you", "please restart the unit")
+    book.add_agent_line(cid, NOW - 590, "agent", "started")
+    book.add_agent_line(cid, NOW - 500, "agent", reply_line)
+    book.store.update_case(cid, agent_last=last)
+    want = "failed: Claude Code exited with code 1 and no result"
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: " + want    # the digest reads it before any close
+    if closed:
+        book.scout_failed(cid, NOW - 60)
+        assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: " + want
+        assert book.scout_last()["last_line"] == want
+
+
+def test_a_look_stopped_by_a_person_still_says_stopped_with_no_reply(book):
+    cid = scouting(book, state="idle")
+    book.add_agent_line(cid, NOW - 3500, "agent", "started")
+    book.add_agent_line(cid, NOW - 3000, "agent", "stopped")
+    book.store.update_case(cid, agent_last="stopped")
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: stopped"
+
+
+def test_digest_scout_line_of_a_case_nothing_started_is_a_failure_not_a_run(book):
+    scouting(book, state="")    # a stop between the case's opening and its admission
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: failed"
+
+
+def test_digest_says_a_look_that_ended_after_the_last_digest_once(book):
+    cid = scouting(book, NOW - 2 * DAY)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: still running"
+    looked(book, cid, "Read the release notes", NOW - 60)    # closes after that digest, and no newer look opened
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: Read the release notes"
+    assert book.digest_parts(NOW, NOW + 3600)["scout_line"] == ""    # the digest after it says nothing more
+
+
+@pytest.mark.parametrize("make", ["failed", "stopped", "dismissed", "looked", "limited"])
+def test_the_page_and_the_digest_say_the_same_of_a_scout(book, make):
+    cid = scouting(book, state="limited" if make == "limited" else "idle")
+    book.add_agent_line(cid, NOW - 3000, "agent", "Claude Code exited with code 1 and no result")
+    if make == "failed":
+        book.scout_failed(cid, NOW - 60)
+    elif make == "looked":
+        looked(book, cid)
+    elif make in ("stopped", "dismissed"):
+        book.store.update_case(cid, agent_last="stopped")
+        book.dismiss(cid, NOW - 60, "not today") if make == "dismissed" else book._close(book.store.case(cid), "stopped", NOW - 60)
+    said = book.digest_parts(SINCE, NOW)["scout_line"]
+    assert said.startswith("Scout: ")
+    if make != "limited":    # the page shows the last look that closed
+        assert book.scout_last()["last_line"] == said[len("Scout: "):]
+
+
+def test_digest_scout_line_reads_the_newest_since_the_last(book):
+    book.scout_failed(scouting(book, NOW - 2 * DAY, state="idle"), NOW - 3000)    # closed since, opened before: not this one
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == ""
+    looked(book, scouting(book, NOW - 7200), "the older look", NOW - 7000)
+    looked(book, scouting(book, NOW - 3600), "the newer look", NOW - 3500)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: the newer look"
+
+
+def test_a_scout_on_the_limit_since_before_the_last_digest_is_still_said(book):
+    scouting(book, NOW - 2 * DAY, state="limited")    # one still on means none opens that day: this is the morning's scout
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: waiting for the usage limit"
+
+
+def test_digest_says_the_scout_stopped_filing(book):
+    first = scouting(book, NOW - 2 * DAY, max_new=20)
+    for n in range(9):
+        file_idea(book, first, "idea %d" % n, now=NOW - 2 * DAY)
+    assert "stopped filing" not in book.digest_parts(SINCE, NOW)["scout_line"]
+    file_idea(book, first, "idea 9", now=NOW - 2 * DAY)
+    book.scout_failed(first, NOW - 2 * DAY)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: it has stopped filing: 10 are waiting"    # no look since
+    looked(book, scouting(book, max_new=20))
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == ("Scout: it has stopped filing: 10 are waiting; "
+                                                           "Read the release notes of the proxy")
+
+
+def test_digest_tasks_only_on_a_monday(book):
+    sunday, monday = NOW, NOW + DAY    # 2026-11-01 is a Sunday
+    scout = scouting(book)
+    assert book.digest_parts(SINCE, monday)["tasks_line"] == ""    # none yet
+    book.make_task(file_idea(book, scout, "one"), NOW - 2000)
+    book.make_task(file_idea(book, scout, "two"), NOW - 2000)
+    assert book.digest_parts(SINCE, monday)["tasks_line"] == "Tasks: 2 waiting"
+    assert book.digest_parts(SINCE, sunday)["tasks_line"] == ""
+    assert book.digest_parts(SINCE, monday + DAY)["tasks_line"] == ""
+
+
+def hosts_with(store, rows, host="hub"):
+    store.inventory_apply(host, [("package", "dpkg", "zlib", "1.3", "")], True, NOW - 2 * DAY)    # its baseline
+    store.inventory_apply(host, [("package", "dpkg", "zlib", "1.3", "")] + rows, True, NOW - 3600)
+
+
+def test_new_on_hosts_unit_kept_container_service_binary_only(store, book):
+    hosts_with(store, [("unit", "systemd", "mailer.service", "", "active enabled"),
+                       ("container", "docker", "wiki", "sha256:aa", "running"),
+                       ("binary", "proc", "poller.service", "sha256:bb", "running service"),
+                       ("container", "docker", "scratch", "sha256:cc", "running throwaway"),
+                       ("binary", "proc", "/usr/local/bin/helper", "sha256:dd", "running"),
+                       ("package", "dpkg", "openssl", "3.5.1", "")])
+    assert book.digest_parts(SINCE, NOW)["host_lines"] == ["hub: binary poller.service", "hub: container wiki",
+                                                           "hub: unit mailer.service"]
+
+
+def test_a_new_service_is_one_line_though_it_has_a_unit_and_a_binary(store, book):
+    hosts_with(store, [("unit", "systemd", "mailer.service", "", "active"),
+                       ("binary", "proc", "mailer.service", "sha256:bb", "running service")])
+    assert book.digest_parts(SINCE, NOW)["host_lines"] == ["hub: unit mailer.service"]
+
+
+def test_new_on_hosts_is_only_what_is_new_since_the_last_digest(store, book):
+    hosts_with(store, [("unit", "systemd", "old.service", "", "")])
+    store.inventory_apply("hub", [("unit", "systemd", "old.service", "2", "")], True, NOW - 60)    # changed, not new
+    assert book.digest_parts(NOW - 1800, NOW)["host_lines"] == []
+
+
+def test_new_on_hosts_leaves_out_a_host_no_longer_in_the_fleet(store, book):
+    hosts_with(store, [("unit", "systemd", "mailer.service", "", "")], host="retired")
+    assert book.digest_parts(SINCE, NOW)["host_lines"] == []
+
+
+def test_new_on_hosts_at_most_eight_and_a_count(store, book):
+    hosts_with(store, [("unit", "systemd", "unit-%02d.service" % n, "", "") for n in range(11)])
+    lines = book.digest_parts(SINCE, NOW)["host_lines"]
+    assert lines[:8] == ["hub: unit unit-%02d.service" % n for n in range(8)] and lines[8:] == ["… 3 more"]
+
+
+def test_new_on_hosts_eight_need_no_count(store, book):
+    hosts_with(store, [("unit", "systemd", "unit-%02d.service" % n, "", "") for n in range(8)])
+    assert len(book.digest_parts(SINCE, NOW)["host_lines"]) == 8
+
+
+def test_no_new_on_hosts_after_a_first_run(store, book):
+    store.inventory_apply("hub", [("unit", "systemd", "mailer.service", "", "active")], True, NOW - 3600)
+    assert book.digest_parts(SINCE, NOW)["host_lines"] == []
+
+
+def test_a_cve_finding_appears_only_as_an_open_finding(store, book):
+    text = "CVE-2026-0001 in openssl, reachable"
+    open_fail(store, book, level="warn", tool="cve", ident="cve:CVE-2026-0001", text=text)
+    parts = book.digest_parts(SINCE, NOW)
+    assert text not in json.dumps({k: v for k, v in parts.items()})
+    assert (parts["suggestion_lines"], parts["scout_line"], parts["host_lines"]) == ([], "", [])
+
+
+# -- a group's case --------------------------------------------------------------------------------------------------
+
+def group_case(store, book, members=3):
+    row = finding(store, level="warn", text="%d CVEs remote" % members, tool="cve", host="hub", ident="cve:net/webd")
+    keys = ["cve:net:CVE-2026-%d" % n for n in range(members)]
+    for key in keys:
+        store.set_item("cve", "hub", key, "seen", key, NOW)
+    store.set_group("cve", "hub", "cve:net/webd", keys, True)
+    return book.open_for_finding(row, "security", NOW, card="CVE watch"), row
+
+
+def test_expected_words_count_the_members(store, book):
+    cid, _ = group_case(store, book, members=3)
+    case = store.case(cid)
+    assert book.expected_words(case) == "Mark these 3 as expected on hub? A new one still alerts."
+    assert book.detail(cid, NOW)["expected_words"] == book.expected_words(case) and "expected" in book.taps(case)
+    store.set_item("cve", "hub", "cve:net:CVE-2026-0", "expected", "x", NOW)
+    store.set_item("cve", "hub", "cve:net:CVE-2026-1", "expected", "x", NOW)
+    assert book.expected_words(case) == "Mark this as expected on hub? It will not alert again."
+    store.set_item("cve", "hub", "cve:net:CVE-2026-2", "expected", "x", NOW)
+    assert book.expected_words(case) is None and "expected" not in book.taps(case)
+
+
+def test_group_changed_on_a_closed_case_does_nothing(store, book, notifier):
+    cid, row = group_case(store, book)
+    book.expected(cid, NOW)
+    before = store.case(cid)
+    book.group_changed(cid, {**row, "text": "9 CVEs remote"}, [("k", "x")], {"k"}, True, NOW + 1)
+    assert store.case(cid) == before and "joined" not in kinds_of(store, cid)
+
+
+def test_group_evidence_is_cut(store, book):
+    cid, row = group_case(store, book)
+    book.group_changed(cid, row, [(str(n), "CVE-2026-%d %s" % (n, "x" * 200)) for n in range(5000)], set(), True, NOW + 1)
+    evidence = store.case(cid)["evidence"]
+    assert len(evidence.encode()) <= EXCERPT_MAX and evidence.startswith("warn CVE watch: 3 CVEs remote\nCVE-2026-0 ")

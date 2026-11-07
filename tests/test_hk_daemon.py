@@ -158,7 +158,8 @@ def test_daemon_starts_runs_cards_and_serves_status(daemon):
     assert daemon.get("/api/self")["pid"] == daemon.proc.pid
 
     # the hourly out-folder cleanup ran at start: old folders go, except one `latest` names
-    assert sorted(p.name for p in (daemon.base / "out").iterdir()) == ["906", "907"]
+    # only the planted folders: a run in progress has an out/<run id> of its own, made before it and removed after
+    assert sorted(p.name for p in (daemon.base / "out").iterdir() if p.name in ("905", "906", "907")) == ["906", "907"]
 
     # the loopback listener: health and events, and an event push reaches the (fake) ntfy
     conn = http.client.HTTPConnection("127.0.0.1", daemon.port, timeout=5)
@@ -506,3 +507,17 @@ def test_paths_that_cant_be_made_arent_fatal(daemon):
     assert {t["name"] for t in daemon.get("/api/tools")} == {"calm"}
     log = daemon.log.read_text()
     assert str(daemon.base / "a-file" / "t") in log and str(daemon.base / "a-file" / "p") in log
+
+
+def test_the_daemon_has_a_scout_loop(daemon):
+    fake = make_fake_claude(daemon.base / "fake", [[{"text": "Looked."}, {"result": "success", "text": "Looked."}]])
+    with open(daemon.base / "hk.toml", "a") as config:
+        config.write('[agent]\ncommand = "%s"\n[scout]\nat = "00:00"\n' % fake.path)
+    daemon.start()
+
+    def seen():
+        status = daemon.get("/api/status")
+        return status["scout"]["last_at"] or any(c["kind"] == "scout" for c in status["open_cases"])
+    assert wait_for(seen, 30), daemon.log.read_text()
+    assert wait_for(lambda: daemon.get("/api/status")["scout"]["last_line"] == "Looked.", 30), daemon.log.read_text()
+    assert fake.mode(0) == "dontAsk"

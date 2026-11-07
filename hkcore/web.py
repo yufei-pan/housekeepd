@@ -16,9 +16,9 @@ send that without a CORS preflight, which is never answered. A request body is a
 connection closes, so its bytes are never taken for a next request.
 
 Those header checks only stop browsers: another client (the ntfy app's HTTP action button) sends no `Origin`
-or `Sec-Fetch-Site`. So a page run of a tool that changes something must also carry the run code, a secret
-made once per daemon start that only `/api/status` hands out (to page callers only): a request can only have it by reading it from
-us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
+or `Sec-Fetch-Site`. So a page run of a tool that takes a confirm (`changes` or `needs_confirm`) must also carry
+the run code, a secret made once per daemon start that only `/api/status` hands out (to page callers only): a
+request can only have it by reading it from us. CLI-token runs (`hk`, root only) need no code. A push's fix button POSTs to `/api/fix/<code>`, a one-time code
 housekeepd issued for exactly one proposed fix (cases.py): it runs that fix once, and nothing else. A push's Ask Claude,
 Allow and Deny work the same way (`/api/ask/<code>`, `/api/prompt/<code>/allow|deny`) and read nothing from their body.
 Every other route that talks to Claude Code carries the run code from a page, since `allow` on a small integer id is
@@ -43,19 +43,22 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone
-from hkcore.cases import TEXT_MAX, TooLong, parse_after, teach_verb
-from hkcore.config import parse_bool, tailnet_address
+from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone, ScoutBusy
+from hkcore.cases import TEXT_MAX, SuggestRefused, TooLong, parse_after, teach_verb
+from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
+from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
 from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
-from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, parse_duration
+from hkcore.store import INVENTORY_LIMIT
+from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, TooManyRuns, parse_duration
 
 BODY_MAX = 64 * 1024
 PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text, as JSON
-RUN_CODE_REFUSED = "this run changes something and needs the page's run code: reload the page"
+RUN_CODE_REFUSED = "this run needs the page's run code: reload the page"
 DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413
 HEALTH_STALE_S = 120
+LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
 TCP_MAX_CONNECTIONS = 16    # the loopback listener: more at once are closed straight away
 QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged, whatever the query
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -83,6 +86,27 @@ _TOOL_VERB = re.compile(r"/api/tools/([^/]+)/([^/]+)")
 TOOL_OFF_VERBS = {"disable": True, "off": True, "enable": False, "on": False}    # the word in the path: is it turning off?
 TOOL_REMOVE_VERBS = ("remove", "rm", "delete")
 _PROPOSAL_VERB = re.compile(r"/api/proposals/(\d{1,18})/([^/]+)")
+_KIND_WORDS = {**{k: k for k in KINDS}, **{k + "s": k for k in KINDS}, "binaries": "binary"}    # ?kind=, in lower case
+_LIMIT = re.compile(r"[0-9]{1,9}")
+
+
+def _read_state(host, at, base, now, since=None):
+    """One host's whole reads, for an inventory answer. `at` is the latest, `base` the first. `state`:
+    never (no whole read), late (older than READ_LATE_S, or than the window's `since`: nothing was read inside it),
+    new (`since` is before the first read: nothing older is known, and nothing can show as new before it) or fresh."""
+    age = None if at is None else max(0.0, now - at)
+    base_age = None if base is None else max(0.0, now - base)
+    if at is None:
+        state = "never"
+    elif age > READ_LATE_S or (since is not None and at < since):
+        state = "late"
+    elif since is not None and since < base:
+        state = "new"
+    else:
+        state = "fresh"
+    return {"host": host, "at": at, "base": base, "age": age, "base_age": base_age, "state": state}
+
+
 _CASE_REF = re.compile(r"\s*#?(\d{1,12})\s*")
 _ID_DIGITS = 12    # no case or prompt has a longer id (and sqlite and int() refuse what is far longer)
 ASK_GONE = "this button was already used or has expired"
@@ -94,11 +118,11 @@ _LINE_DEFECTS = (email.errors.MissingHeaderBodySeparatorDefect, email.errors.Fir
 
 
 class _Reply(Exception):
-    """An error answer: status and the `error` text."""
+    """An error answer: status, the `error` text, and the refusal's machine `code` when it has one."""
 
-    def __init__(self, status, error):
+    def __init__(self, status, error, code=None):
         super().__init__(error)
-        self.status, self.error = status, error
+        self.status, self.error, self.code = status, error, code
 
 
 def _clean(value):
@@ -225,7 +249,7 @@ class _Handler(BaseHTTPRequestHandler):
         except _Reply as r:
             self.close_connection = True
             self._drain()    # so the client gets to read the answer instead of a broken pipe
-            self._json(r.status, {"error": r.error})
+            self._json(r.status, {"error": r.error, **({"code": r.code} if r.code else {})})
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             raise    # the client went away: handle_one_request logs one line
         except Exception as e:
@@ -405,6 +429,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/metrics":
             self._method(method, "GET")
             return self._json(200, self._metrics(query))
+        if path == "/api/inventory":
+            self._method(method, "GET")
+            return self._json(200, self._inventory(query))
         if path == "/api/run":
             self._method(method, "POST")
             return self._run(who)
@@ -471,8 +498,9 @@ class _Handler(BaseHTTPRequestHandler):
                     raise _Reply(404, str(e))
                 return True
             self._method(method, "POST")
-            self._run_code(who, self._object())
-            self._json(200, self._case_tap(cid, unquote(verb), now))
+            req = self._object()
+            self._run_code(who, req)
+            self._json(200, self._case_tap(cid, unquote(verb), req, now))
             return True
         if path == "/api/notes":
             self._method(method, "GET")
@@ -517,6 +545,13 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _Reply(400, "answer: required text")
             self._agent_call(lambda: srv.engine.cases.settle_note(case, answer, now))
             self._json(200, {"case": case})
+            return True
+        if path == "/api/suggest":
+            self._method(method, "POST")
+            req = self._object()
+            if who == "page":    # the scout's filing: nothing on the page says this
+                raise _Reply(403, "only hk suggest files a suggestion", code="cli_only")
+            self._json(201, {"case": self._suggest(req, now)})
             return True
         return None
 
@@ -579,11 +614,22 @@ class _Handler(BaseHTTPRequestHandler):
         return None
 
     def _agent_routes(self, method, path, who):
-        """Talking to Claude Code: an ask, its stop, and the answer to a prompt; None when `path` is none of them."""
-        if path != "/api/ask" and not path.startswith(("/api/ask/", "/api/prompts/", "/api/prompt/")):
+        """Talking to Claude Code: an ask, its stop, the answer to a prompt, and a scout's look; None when `path` is none
+        of them."""
+        if path not in ("/api/ask", "/api/scout") and not path.startswith(("/api/ask/", "/api/prompts/", "/api/prompt/")):
             return None
         now = self.server.clock()
         agent = self.server.engine.agent
+        if path == "/api/scout":
+            self._method(method, "POST")
+            self._run_code(who, self._object())
+            try:
+                self._json(202, {"case": agent.scout_now(now)})
+            except ScoutBusy as e:
+                raise _Reply(409, str(e), code="running")
+            except AgentOff as e:
+                raise _Reply(503, str(e), code="agent_off")
+            return True
         if path == "/api/ask":
             self._method(method, "POST")
             req = self._object()
@@ -775,9 +821,8 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit():
             return self._id_of(value.strip(), what)
-        if isinstance(value, int) and not isinstance(value, bool):
-            self._id_of(str(abs(value)), what)
-            return value
+        if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+            return self._id_of(str(value), what)
         raise _Reply(400, "%s: expected a %s's number" % (what, what))
 
     def _ask_by_code(self, code, now):
@@ -852,7 +897,7 @@ class _Handler(BaseHTTPRequestHandler):
         return answer
 
     def _run_code(self, who, req):
-        """A page caller's POST that changes something carries the run code (`code`), whatever its headers say:
+        """A page caller's POST to a route that needs it carries the run code (`code`), whatever its headers say:
         the ntfy app sends none of the browser ones. CLI-token callers need none."""
         code = req.get("code") if isinstance(req, dict) else None
         if who == "page" and (not isinstance(code, str) or not _same(code, self.server.run_code)):
@@ -871,24 +916,67 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(400, "expected a JSON object")
         return req
 
-    def _case_tap(self, cid, verb, now):
-        """dismiss, noise or should-push (and their synonyms), or expected, on case `cid`."""
+    def _case_tap(self, cid, verb, req, now):
+        """dismiss (`reason` is optional), noise or should-push (and their synonyms), expected, or a suggestion's accept
+        and task, on case `cid`. A repeated accept, or a dismiss of a case
+        closed already, is a success that says `already` (and, for the dismiss, how it closed)."""
         engine = self.server.engine
         word = verb.strip().lower()
-        if word not in ("dismiss", "expected", "expect") and teach_verb(verb) is None:
-            raise _Reply(400, "unknown action %r: use dismiss, noise, should-push or expected" % verb[:40])
+        if word not in ("dismiss", "expected", "expect", "accept", "task") and teach_verb(verb) is None:
+            raise _Reply(400, "unknown action %r: use dismiss, noise, should-push, expected, accept or task" % verb[:40])
         if engine.cases.store.case(cid) is None:
             raise _Reply(404, "no case %d" % cid)
+        reason = req.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise _Reply(400, "reason: expected text", code="bad_reason")
         try:
             if word == "dismiss":
-                engine.dismiss_case(cid, now)
-                return {"ok": True}
+                if engine.dismiss_case(cid, now, reason or ""):
+                    return {"ok": True}
+                return {"ok": True, "already": True,
+                        "closed": engine.cases.shown(engine.cases.store.case(cid)["close_reason"] or "")}
             if word in ("expected", "expect"):
                 engine.mark_expected(cid, now)
                 return {"ok": True}
+            if word == "accept":
+                return {"ok": True} if engine.accept_case(cid, now) else {"ok": True, "already": True}
+            if word == "task":
+                engine.cases.make_task(cid, now)
+                return {"ok": True}
             return {"ok": True, "note": engine.cases.teach(cid, verb, now)}
+        except AgentOff as e:
+            raise _Reply(503, str(e), code="agent_off")
+        except SuggestRefused as e:    # a tap on something that is not an open suggestion, or not for this idea now
+            raise _Reply(e.status, str(e), code=e.code)
         except (LookupError, ValueError) as e:    # the case exists: what is left is the reason it cannot
             raise _Reply(400, str(e))
+
+    def _suggest(self, req, now):
+        """{case, key, title, body, hosts?, again?, security?}: one idea of a running scout turn; returns its case. The
+        book decides; a field of the wrong type is refused here, under the code of what it fills."""
+        for name in ("key", "title", "body"):
+            if not isinstance(req.get(name), str):
+                raise _Reply(400, "%s: required text" % name, code="bad_" + name)
+        again = req.get("again") or ""
+        if not isinstance(again, str):
+            raise _Reply(400, "again: expected text", code="bad_again")
+        hosts = req.get("hosts") or []
+        hosts = [hosts] if isinstance(hosts, str) else hosts
+        if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
+            raise _Reply(400, "hosts: expected a list of host names", code="bad_host")
+        try:
+            security = parse_bool(req.get("security", False))
+        except ValueError as e:
+            raise _Reply(400, "security: %s" % e, code="bad_security")
+        try:
+            case = self._case_of(req.get("case"))
+        except _Reply:    # no case at all can be a scout's: the book says so, with its code
+            case = None
+        try:
+            return self.server.engine.cases.suggest(case, key=req["key"], title=req["title"], body=req["body"], hosts=hosts,
+                                                    again=again, security=security, now=now)
+        except SuggestRefused as e:
+            raise _Reply(e.status, str(e), code=e.code)
 
     def _expected(self, req, now):
         """{"host", "tool", "key", "expected"}: Expected by item (true, the default) or its Undo (false)."""
@@ -976,6 +1064,70 @@ class _Handler(BaseHTTPRequestHandler):
         host = next((h for h in names if h.lower() == host.lower()), host)
         return {"host": host, "metrics": self.server.engine.metric_names(host, prefix)}
 
+    def _inventory(self, query):
+        """What the inventory tool stored: {"rows", "total", "capped", "counts"}, or with `changes` a window's
+        {"changes", "total", "capped", "since", "reads"}, newest first, and both with the `host`, `kinds`, `words` and
+        `reads` the read settled on. With no `host` asked, the first word of `q` that names a host is the host (`literal` says no word
+        does): this one rule, so no client guesses. The rest of `q` narrows either answer, as `kind` does. A read that
+        asks for no words and no kind is the overview (`overview`: every kind but `left_out`). `reads` is, for each host
+        asked, its latest and first whole run and whether the answer can speak for it (_read_state): fresh, late, new or never."""
+        q = parse_qs(query, keep_blank_values=True)
+
+        def arg(name):
+            return (q.get(name) or [""])[0].strip()
+
+        engine = self.server.engine
+        host, words = arg("host"), arg("q").split()
+        try:
+            literal = parse_bool(arg("literal") or "0")
+        except ValueError as e:
+            raise _Reply(400, "literal: %s" % e, code="bad_literal")
+        if len(words) > WORDS_MAX:
+            raise _Reply(400, "q: at most %d words" % WORDS_MAX, code="bad_words")
+        if host:
+            named = find_host(engine.hosts, host)
+            if named is None:
+                raise _Reply(400, "host: no host named %s (%s)" % (host, ", ".join(h.name for h in engine.hosts)),
+                             code="bad_host")
+            host = named.name
+        else:
+            host = None
+            for word in () if literal else words:
+                named = find_host(engine.hosts, word)
+                if named is not None:
+                    host = named.name
+                    words.remove(word)
+                    break
+        asked = arg("kind").lower().replace(",", " ").split()
+        bad = [word for word in asked if word not in _KIND_WORDS]
+        if bad:
+            raise _Reply(400, "kind: no kind named %s (%s)" % (bad[0], ", ".join(KINDS)), code="bad_kind")
+        kinds = [_KIND_WORDS[word] for word in asked]
+        limit = arg("limit") or str(INVENTORY_LIMIT)
+        if not _LIMIT.fullmatch(limit) or not int(limit):
+            raise _Reply(400, "limit: expected a whole number of rows above 0, at most 9 digits", code="bad_limit")
+        limit = int(limit)
+        settled = {"host": host, "kinds": list(kinds), "words": words}
+        now = self.server.clock()
+        since = None
+        if arg("changes"):
+            try:
+                since = now - parse_duration(arg("changes"))
+            except ValueError as e:
+                raise _Reply(400, "changes: %s" % e, code="bad_duration")
+        fleet = [host] if host else [h.name for h in engine.hosts]
+        reads = [_read_state(name, at, base, now, since) for name, (at, base) in engine.installed_reads(fleet).items()]
+        if since is not None:
+            found = engine.installed_changes(host, since, kinds, words)[::-1]    # the store's order is oldest first
+            return {"changes": found[:limit], "total": len(found), "capped": len(found) > limit, "since": since,
+                    "reads": reads, **settled}
+        overview = not words and not kinds
+        if overview:
+            kinds = OVERVIEW_KINDS
+        left_out = [k for k in KINDS if k not in OVERVIEW_KINDS] if overview else []
+        return {**engine.installed_rows(host, kinds, words, limit), **{**settled, "kinds": list(kinds)},
+                "overview": overview, "left_out": left_out, "reads": reads}
+
     def _when(self, text, name):
         """A timestamp, or an ISO date/time (local time unless it names a zone)."""
         try:
@@ -1007,7 +1159,8 @@ class _Handler(BaseHTTPRequestHandler):
                 flags[name] = parse_bool(req.get(name, False))
             except ValueError as e:
                 raise _Reply(400, "%s: %s" % (name, e))
-        if self.server.engine.tool_changes(tool.strip()):
+        case = self._case_of(req.get("case"))
+        if self.server.engine.tool_needs_code(tool.strip()):
             self._run_code(who, req)
         finding = req.get("for")    # the finding whose button this is: only then may the run earn an offer
         if not (isinstance(finding, dict) and all(isinstance(finding.get(k), str) for k in ("tool", "host", "key"))):
@@ -1022,12 +1175,12 @@ class _Handler(BaseHTTPRequestHandler):
                 out = lambda text: items.put(("out", text))
                 if finding is None:
                     r = self.server.engine.run_now(tool.strip(), (host or "").strip() or None, args, flags["detail"],
-                                                   out, confirm=flags["confirm"])
+                                                   out, confirm=flags["confirm"], case=case)
                     offer = None
                 else:
                     r, offer = self.server.engine.run_from_finding(tool.strip(), (host or "").strip() or None, args,
                                                                    flags["detail"], out, finding,
-                                                                   confirm=flags["confirm"])
+                                                                   confirm=flags["confirm"], case=case)
                 if offer is not None and who != "page":
                     offer = {k: v for k, v in offer.items() if k != "code"}
                 items.put(("done", (r, offer)))
@@ -1039,6 +1192,8 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "error":
             if isinstance(value, PermissionError):
                 raise _Reply(409, CONFIRM_REQUIRED)
+            if isinstance(value, TooManyRuns):
+                raise _Reply(429, str(value), code="runs_per_case")
             if isinstance(value, RuntimeError) and str(value) in (BUSY, FIXING):    # a fix runs for the finding
                 raise _Reply(409, str(value))
             if isinstance(value, ToolOff):
@@ -1079,6 +1234,7 @@ class _Handler(BaseHTTPRequestHandler):
 
 class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
+    request_queue_size = LISTEN_BACKLOG
     full = True
 
     def __init__(self, path, engine, config, clock):
@@ -1119,6 +1275,7 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 class _TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
+    request_queue_size = LISTEN_BACKLOG
     allow_reuse_address = True
     full = False
 

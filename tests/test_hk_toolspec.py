@@ -34,7 +34,7 @@ def test_duration_synonyms():
         [300, 2, 3600, 10800, 600, 30, 86400, 172800, 5400, 5400, 172800]
 
 
-@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", "1h 5", True, None])
+@pytest.mark.parametrize("bad", ["", "abc", "5x", "-5s", "1h 5", True, None, "9" * 309, "9" * 400 + "d", "1e999", "nan", "inf"])
 def test_bad_durations(bad):
     with pytest.raises(ValueError):
         parse_duration(bad)
@@ -384,7 +384,7 @@ def test_inventory_shape(tmp_path, power_day):
     tools = load_tools(tmp_path, HOSTS)
     inv = inventory(tools)
     assert [i["name"] for i in inv] == ["a-first", "power-day"]
-    assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "hosts",
+    assert set(inv[0]) == {"name", "title", "description", "card", "order", "every", "timeout", "changes", "needs_confirm", "hosts",
                            "user", "params", "error", "auto", "label", "layer", "off"}
     assert inv[1]["params"]["mode"] == {"type": "choice", "default": "fast", "choices": ["fast", "slow"], "description": "How"}
 
@@ -670,3 +670,33 @@ def test_inventory_has_a_layer(tmp_path):
     config = Config(db=tmp_path / "h.sqlite", tools_dirs=(tmp_path / "repo",))
     items = {i["name"]: i for i in inventory(load_all(config, HOSTS, "hub", {}))}
     assert items["theirs"]["layer"] == "repo" and items["mine"]["layer"] == "agent"
+
+
+def test_new_keys_default_to_what_tools_do_today(tmp_path):
+    make_tool(tmp_path, "plain", 'title = "Plain"\ncard = true\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["plain"]
+    assert (t.triage, t.needs_confirm, t.runs_per_case, t.error) == (True, False, 0, None)
+    assert inventory({"plain": t})[0]["needs_confirm"] is False
+
+
+def test_new_keys_are_read(tmp_path):
+    make_tool(tmp_path, "asker", 'title = "A"\ntriage = false\nneeds_confirm = "Yes"\nruns_per_case = 30\n', RUN)
+    t = load_tools(tmp_path, HOSTS)["asker"]
+    assert (t.triage, t.needs_confirm, t.runs_per_case, t.error) == (False, True, 30, None)
+    assert t.changes is False and inventory({"asker": t})[0]["needs_confirm"] is True
+
+
+@pytest.mark.parametrize("extra", ["card = true", 'card = "per-host"', 'every = "1h"'])
+def test_needs_confirm_with_a_card_or_every_is_a_broken_tool_that_says_why(tmp_path, extra):
+    make_tool(tmp_path, "t", 'title = "T"\nneeds_confirm = true\n%s\n' % extra, RUN)
+    t = load_tools(tmp_path, HOSTS)["t"]
+    assert "needs_confirm" in t.error and "can't be scheduled" in t.error
+    from hkcore.triage import belt
+    assert belt({"t": t}) == []    # a broken tool is not on triage's belt, where a confirm can never be given
+
+
+@pytest.mark.parametrize("line", ["runs_per_case = -1", 'runs_per_case = "x"', "runs_per_case = true", 'needs_confirm = "maybe"',
+                                  'triage = 3'])
+def test_a_bad_key_makes_a_broken_tool_naming_it(tmp_path, line):
+    make_tool(tmp_path, "t", 'title = "T"\n%s\n' % line, RUN)
+    assert line.split(" ")[0] in load_tools(tmp_path, HOSTS)["t"].error

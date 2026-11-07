@@ -77,6 +77,7 @@ def test_the_system_prompt_file_ships(tmp_path):
     core = dest / "usr/local/lib/housekeepd/hkcore"
     assert (core / "agentrules.py").is_file()
     assert (core / "agent-system.md").read_bytes() == (HK / "hkcore" / "agent-system.md").read_bytes()
+    assert (core / "agent-scout.md").read_bytes() == (HK / "hkcore" / "agent-scout.md").read_bytes()
 
 
 def test_make_install_keeps_existing_config_and_drops_removed_files(tmp_path):

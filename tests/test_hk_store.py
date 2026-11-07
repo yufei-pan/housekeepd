@@ -4,7 +4,7 @@ import threading
 import pytest
 
 from hkcore.runner import RunResult
-from hkcore.store import BUCKET_S, KEEP_30D, RAW_KEEP_S, ROLLUP_KEEP_S, RUNS_KEEP_S, Store
+from hkcore.store import BINARY_GONE_S, BUCKET_S, INVENTORY_KEEP_S, KEEP_30D, RAW_KEEP_S, ROLLUP_KEEP_S, RUNS_KEEP_S, Store
 
 NOW = 100 * 86400 * 10     # a multiple of 300
 
@@ -168,6 +168,16 @@ def test_run_stats_unreachable_is_not_a_failure_and_unfinished_runs_do_not_count
     assert (s["runs"], s["failures"], s["timeouts"], s["unreachable"]) == (1, 0, 0, 1)
     assert s["cpu_s"] == 0 and s["max_rss_kb"] is None and s["last_reason"] == "ssh: connection refused"
     assert store.run_stats(0)[0]["runs"] == 2
+
+
+def test_run_stats_a_refused_argument_asked_for_is_no_failure_but_a_scheduled_one_is(store):
+    for i, (scheduled, code) in enumerate([(False, 2), (False, 2), (True, 2), (False, 1), (False, 0)]):
+        rid = store.start_run("t", "hub", scheduled, 1000.0 + i)
+        store.finish_run(rid, result("t", "hub", 1000.0 + i, exit=code))
+    rid = store.start_run("t", "hub", False, 1010.0)
+    store.finish_run(rid, result("t", "hub", 1010.0, exit=2, timed_out=True))    # a timeout counts whatever its code
+    s = store.run_stats(0)[0]
+    assert (s["runs"], s["failures"], s["timeouts"]) == (6, 3, 1)
 
 
 def test_latest_roundtrip(store):
@@ -1045,3 +1055,539 @@ def test_proposals(tmp_path):
             store.update_proposal(one, nope=1)
     finally:
         store.close()
+
+
+def test_case_runs_counts_one_tool_for_one_case(store):
+    for tool, case in (("web", 7), ("web", 7), ("web", 8), ("web", None), ("other", 7)):
+        store.start_run(tool, "hub", False, NOW, case_id=case)
+    assert store.case_runs("web", 7) == 2 and store.case_runs("web", 8) == 1
+    assert store.case_runs("web", 9) == 0 and store.case_runs("other", 7) == 1
+    run = store.start_run("web", "hub", False, NOW)    # no case: the row says so
+    assert store._query("SELECT case_id FROM runs WHERE id=?", (run,))[0][0] is None
+
+
+def test_old_runs_table_gains_the_case_column(tmp_path):
+    db = tmp_path / "history.sqlite"
+    old = sqlite3.connect(str(db))
+    old.execute("CREATE TABLE runs (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, scheduled INTEGER, started REAL, ended REAL, "
+                "exit INTEGER, timed_out INTEGER, unreachable INTEGER, wall_s REAL, cpu_s REAL, maxrss_kb INTEGER, reason TEXT)")
+    old.execute("INSERT INTO runs (tool, host, scheduled, started) VALUES ('web', 'hub', 0, 1)")
+    old.commit()
+    old.close()
+    s = Store(db)
+    assert s.case_runs("web", 1) == 0
+    s.start_run("web", "hub", False, 2, case_id=1)
+    assert s.case_runs("web", 1) == 1
+    s.close()
+
+
+def _case_runs_plan(store):
+    return " ".join(r[3] for r in store._query("EXPLAIN QUERY PLAN SELECT count(*) FROM runs WHERE tool=? AND case_id=?", ("web", 1)))
+
+
+def test_case_runs_uses_an_index_and_a_database_from_before_it_gains_it(tmp_path):
+    db = tmp_path / "history.sqlite"
+    s = Store(db)
+    s.start_run("web", "hub", False, NOW, case_id=7)
+    assert "runs_by_case" in _case_runs_plan(s)
+    s._db.execute("DROP INDEX runs_by_case")    # what today's schema left on disk
+    s._db.commit()
+    s.close()
+    s = Store(db)
+    assert "runs_by_case" in _case_runs_plan(s) and s.case_runs("web", 7) == 1
+    s.close()
+
+
+# -- the inventory -----------------------------------------------------------------------------------
+
+DAY = 86400
+SSL = ("package", "dpkg", "openssl", "3.5.1", "")
+ZLIB = ("package", "dpkg", "zlib", "1.3", "")
+TUNNEL = ("binary", "proc", "/usr/local/bin/tunneld", "sha256:aaaaaaaaaaaa", "running")
+
+
+def test_inventory_changes_take_the_rows_filter(store):
+    store.inventory_apply("hub", [SSL, TUNNEL], True, NOW)
+    store.inventory_apply("hub", [SSL[:3] + ("3.5.2", ""), TUNNEL[:3] + ("sha256:bbbbbbbbbbbb", "running")], True, NOW + 60)
+    assert len(store.inventory_changes("hub", NOW)) == 2
+    assert [c["name"] for c in store.inventory_changes("hub", NOW, kinds=("package",))] == ["openssl"]
+    assert [c["name"] for c in store.inventory_changes("hub", NOW, words=("TUNNEL", "proc"))] == ["/usr/local/bin/tunneld"]
+    assert store.inventory_changes("hub", NOW, kinds=("binary",), words=("openssl",)) == []
+
+
+def inv(store, host="hub"):
+    """Every row of the host, open or gone, as the table holds them, oldest first."""
+    return store._dicts("SELECT * FROM inventory WHERE host=? ORDER BY id", (host,))
+
+
+def changes(store, since=0, host="hub"):
+    return [(c["change"], c["name"], c["version"], c["was"]) for c in store.inventory_changes(host, since)]
+
+
+def test_new_row_then_same_row_updates_last_seen(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("hub", [SSL], True, NOW + 60)
+    (row,) = inv(store)
+    assert (row["kind"], row["source"], row["name"], row["version"]) == SSL[:4]
+    assert (row["first_seen"], row["last_seen"], row["gone"]) == (NOW, NOW + 60, None)
+
+
+def test_version_change_closes_and_opens(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("hub", [SSL[:3] + ("3.5.2", "")], True, NOW + 60)
+    old, new = inv(store)
+    assert old["gone"] == NOW + 60 and old["version"] == "3.5.1"
+    assert new["first_seen"] == NOW + 60 and new["gone"] is None and new["version"] == "3.5.2"
+    assert store.inventory_changes("hub", NOW) == [
+        {"host": "hub", "kind": "package", "source": "dpkg", "name": "openssl", "change": "changed", "version": "3.5.2",
+         "was": "3.5.1", "flags": "", "at": NOW + 60}]
+
+
+def test_a_version_going_back_opens_a_new_row_while_its_key_is_open(store):
+    other = SSL[:3] + ("3.5.2", "")
+    for n, row in enumerate((SSL, other, SSL)):
+        store.inventory_apply("hub", [row], True, NOW + n)
+    assert [(r["version"], r["first_seen"], r["gone"]) for r in inv(store)] == [
+        ("3.5.1", NOW, NOW + 1), ("3.5.2", NOW + 1, NOW + 2), ("3.5.1", NOW + 2, None)]
+    assert changes(store, NOW) == [("changed", "openssl", "3.5.2", "3.5.1"), ("changed", "openssl", "3.5.1", "3.5.2")]
+
+
+def test_flags_change_in_place_with_no_history(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("hub", [SSL[:4] + ("running exposed:tcp/443",)], True, NOW + 60)
+    (row,) = inv(store)
+    assert row["flags"] == "running exposed:tcp/443" and row["first_seen"] == NOW
+    assert changes(store, NOW) == []
+
+
+def test_a_version_back_after_a_gap_is_a_change_from_the_one_it_replaced(store):
+    v1, v2 = ("container", "docker", "web", "v1", ""), ("container", "docker", "web", "v2", "")
+    for n, rows in enumerate(([v1], [v2], [], [v1])):    # v2 stopped across one sample, then v1 back
+        store.inventory_apply("hub", rows, True, NOW + 10 * (n + 1))
+    assert changes(store, NOW) == [("changed", "web", "v2", "v1"), ("changed", "web", "v1", "v2")]
+    assert [(r["version"], r["gone"]) for r in inv(store)] == [("v1", NOW + 20), ("v2", NOW + 30), ("v1", None)]
+
+
+def test_a_version_back_after_three_and_a_removal_is_a_change_from_the_last(store):
+    v = [("container", "docker", "web", "v%d" % n, "") for n in (1, 2, 3)]
+    for n, rows in enumerate(([v[0]], [v[1]], [v[2]], [], [v[0]])):
+        store.inventory_apply("hub", rows, True, NOW + 10 * (n + 1))
+    assert changes(store, NOW) == [("changed", "web", "v2", "v1"), ("changed", "web", "v3", "v2"),
+                                   ("changed", "web", "v1", "v3")]
+
+
+def test_the_same_version_back_after_a_gap_reopens_its_row(store):
+    for n, rows in enumerate(([SSL], [], [SSL])):
+        store.inventory_apply("hub", rows, True, NOW + 10 * (n + 1))
+    (row,) = inv(store)
+    assert row["first_seen"] == NOW + 10 and row["gone"] is None
+    assert changes(store, NOW) == []
+
+
+def test_a_key_twice_in_a_run_keeps_the_highest_version_by_number(store):
+    old, new = ("package", "rpm", "kernel-core", "5.14.0-611.5.1.el9_7", ""), ("package", "rpm", "kernel-core",
+                                                                              "5.14.0-611.13.1.el9_7", "")
+    for rows in ([old, new], [new, old]):
+        store.inventory_apply("hub", rows, True, NOW)
+    (row,) = inv(store)
+    assert row["version"] == "5.14.0-611.13.1.el9_7" and row["gone"] is None
+
+
+def test_a_doubled_key_whose_versions_tie_by_number_settles_on_the_same_row_in_either_order(store):
+    a, b = ("package", "rpm", "x", "1.05", ""), ("package", "rpm", "x", "1.5", "")    # equal as numbers
+    seen = []
+    for n, rows in enumerate(([a, b], [b, a])):
+        store.inventory_apply("hub", rows, True, NOW + 60 * n)
+        seen.append([r["version"] for r in inv(store) if r["gone"] is None])
+    assert seen[0] == seen[1] and len(inv(store)) == 1    # one row, never closed and reopened
+
+
+def test_row_missing_from_a_whole_run_goes_gone(store):
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW)
+    store.inventory_apply("hub", [SSL], True, NOW + 60)
+    assert [(r["name"], r["gone"]) for r in inv(store)] == [("openssl", None), ("zlib", NOW + 60)]
+    assert changes(store, NOW) == [("gone", "zlib", "1.3", None)]
+
+
+def test_a_run_that_is_not_whole_adds_and_updates_and_closes_nothing(store):
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW)
+    store.inventory_apply("hub", [SSL[:3] + ("3.5.2", ""), TUNNEL], False, NOW + 60)
+    assert {(r["name"], r["version"]) for r in inv(store) if r["gone"] is None} == {
+        ("openssl", "3.5.2"), ("zlib", "1.3"), (TUNNEL[2], TUNNEL[3])}
+
+
+def test_a_run_that_is_not_whole_unites_the_flags_of_a_row_seen_again(store):
+    """New exposure shows at once and nothing is dropped; the stale words clear on the next whole run."""
+    store.inventory_apply("hub", [TUNNEL[:4] + ("running exposed:tcp/41100",)], True, NOW)
+    store.inventory_apply("hub", [TUNNEL[:4] + ("running exposed:tcp/41101",)], False, NOW + 60)
+    assert [r["flags"] for r in inv(store)] == ["running exposed:tcp/41100 exposed:tcp/41101"]
+    store.inventory_apply("hub", [TUNNEL[:4] + ("",)], False, NOW + 120)    # a silent source brought none: nothing lost
+    assert [r["flags"] for r in inv(store)] == ["running exposed:tcp/41100 exposed:tcp/41101"]
+    store.inventory_apply("hub", [TUNNEL[:4] + ("running exposed:tcp/41101",)], True, NOW + 180)
+    assert [r["flags"] for r in inv(store)] == ["running exposed:tcp/41101"]    # a whole run replaces them
+
+
+def test_a_run_that_is_not_whole_unites_the_flags_across_a_new_version(store):
+    store.inventory_apply("hub", [TUNNEL[:4] + ("running exposed:tcp/41100",)], True, NOW)
+    store.inventory_apply("hub", [TUNNEL[:3] + ("sha256:bbbbbbbbbbbb", "running")], False, NOW + 60)
+    old, new = inv(store)
+    assert old["gone"] == NOW + 60 and new["flags"] == "running exposed:tcp/41100"    # the upgrade did not drop the exposure
+
+
+def test_a_new_row_in_a_run_that_is_not_whole_takes_what_the_run_gave(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("hub", [SSL, TUNNEL[:4] + ("running exposed:tcp/41100",)], False, NOW + 60)
+    assert [r["flags"] for r in inv(store)] == ["", "running exposed:tcp/41100"]
+
+
+def test_united_flags_stay_within_the_field_limit(store):
+    from hkcore.inventory import FIELD_MAX
+    first = " ".join("exposed:tcp/%d" % n for n in range(41000, 41022))
+    second = " ".join("exposed:tcp/%d" % n for n in range(42000, 42022))
+    store.inventory_apply("hub", [TUNNEL[:4] + (first,)], True, NOW)
+    store.inventory_apply("hub", [TUNNEL[:4] + (second,)], False, NOW + 60)
+    flags = inv(store)[0]["flags"]
+    assert len(flags) <= FIELD_MAX and flags.startswith(first) and all(w.startswith("exposed:tcp/4") for w in flags.split())
+
+
+def test_an_api_row_has_the_named_columns_only(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    (row,) = store.inventory_rows()["rows"]
+    assert set(row) == {"host", "kind", "source", "name", "version", "flags", "first_seen", "last_seen"}
+
+
+def test_each_word_is_folded_once_however_many_rows(store):
+    class Counting(str):
+        folded = 0
+
+        def casefold(self):
+            Counting.folded += 1
+            return str.casefold(self)
+
+    store.inventory_apply("hub", [("package", "dpkg", "lib%d" % n, "1", "") for n in range(30)], True, NOW)
+    got = store.inventory_rows(words=(Counting("LIB1"),))
+    assert got["total"] == 11 and Counting.folded == 1
+    Counting.folded = 0
+    store.inventory_apply("hub", [("package", "dpkg", "lib%d" % n, "2", "") for n in range(30)], True, NOW + 60)
+    assert len(store.inventory_changes("hub", NOW, words=(Counting("LIB1"),))) == 11 and Counting.folded == 1
+
+
+def test_reads_are_the_last_whole_run_and_the_first(store):
+    assert store.inventory_reads(["hub", "vps"]) == {"hub": (None, None), "vps": (None, None)}
+    store.inventory_apply("hub", [SSL], False, NOW)    # a run that isn't whole is no read of the host
+    assert store.inventory_reads(["hub"]) == {"hub": (None, None)}
+    store.inventory_apply("hub", [SSL], True, NOW + 30)
+    store.inventory_apply("hub", [], False, NOW + 60)
+    assert store.inventory_reads(["hub", "vps"]) == {"hub": (NOW + 30, NOW + 30), "vps": (None, None)}
+    store.inventory_apply("hub", [SSL], True, NOW + 90)
+    assert store.inventory_reads(["hub"]) == {"hub": (NOW + 90, NOW + 30)}    # the first whole read stays the base
+
+
+def test_a_reopened_row_on_a_run_that_isnt_whole_keeps_the_flags_it_had(store):
+    store.inventory_apply("hub", [SSL[:4] + ("exposed:tcp/443",)], True, NOW)
+    store.inventory_apply("hub", [], True, NOW + 60)    # gone
+    assert inv(store)[0]["gone"] == NOW + 60
+    store.inventory_apply("hub", [SSL[:4] + ("running",)], False, NOW + 120)    # back, from a source that was silent
+    (row,) = inv(store)
+    assert row["gone"] is None and row["flags"] == "exposed:tcp/443 running"
+    store.inventory_apply("hub", [], True, NOW + 180)
+    store.inventory_apply("hub", [SSL[:4] + ("running",)], True, NOW + 240)    # a whole run takes the run's own
+    assert inv(store)[0]["flags"] == "running"
+
+
+def test_the_fleet_filter_leaves_a_retired_hosts_rows_alone(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("oldbox", [SSL], True, NOW)
+    got = store.inventory_rows(hosts=["hub"])
+    assert [r["host"] for r in got["rows"]] == ["hub"] and got["counts"] == {"hub": {"package": 1}} and got["total"] == 1
+    assert store.inventory_rows()["total"] == 2    # no filter, no change for a caller that gives none
+    store.inventory_apply("hub", [SSL[:3] + ("3.5.2", "")], True, NOW + 60)
+    store.inventory_apply("oldbox", [SSL[:3] + ("3.5.2", "")], True, NOW + 60)
+    assert [c["host"] for c in store.inventory_changes(None, NOW, hosts=["hub"])] == ["hub"]
+    assert len(store.inventory_changes(None, NOW)) == 2
+
+
+def test_a_key_twice_in_one_run_settles_on_one_version(store):    # several versions of one package, in any order
+    two = SSL[:3] + ("3.5.2", "")
+    store.inventory_apply("hub", [SSL, two], True, NOW)
+    store.inventory_apply("hub", [two, SSL], True, NOW + 60)
+    (row,) = inv(store)
+    assert row["version"] == "3.5.2" and row["last_seen"] == NOW + 60
+
+
+def test_binary_is_kept_seven_days_then_goes_and_reopens_within_the_year(store):
+    store.inventory_apply("hub", [SSL, TUNNEL], True, NOW)
+    store.inventory_apply("hub", [SSL], True, NOW + BINARY_GONE_S - 1)
+    assert all(r["gone"] is None for r in inv(store))
+    gone_at = NOW + BINARY_GONE_S
+    store.inventory_apply("hub", [SSL], True, gone_at)
+    assert [r["name"] for r in inv(store) if r["gone"] == gone_at] == [TUNNEL[2]]
+    back = gone_at + 300 * DAY
+    store.inventory_apply("hub", [SSL, TUNNEL], True, back)
+    (row,) = [r for r in inv(store) if r["name"] == TUNNEL[2]]
+    assert (row["first_seen"], row["last_seen"], row["gone"]) == (NOW, back, None)
+    assert changes(store, gone_at + 1) == []    # not "new" again
+
+
+def test_a_binary_back_after_a_year_is_a_row_of_its_own(store):
+    store.inventory_apply("hub", [SSL, TUNNEL], True, NOW)
+    store.inventory_apply("hub", [SSL], True, NOW + BINARY_GONE_S)
+    store.inventory_apply("hub", [SSL, TUNNEL], True, NOW + BINARY_GONE_S + INVENTORY_KEEP_S)
+    rows = [r for r in inv(store) if r["name"] == TUNNEL[2]]
+    assert len(rows) == 2 and rows[1]["first_seen"] == NOW + BINARY_GONE_S + INVENTORY_KEEP_S
+
+
+def test_a_package_going_and_coming_back_reopens_its_row_and_only_the_same_version(store):
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW)
+    store.inventory_apply("hub", [SSL], True, NOW + 60)
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW + 120)
+    assert len(inv(store)) == 2 and inv(store)[1]["gone"] is None
+    store.inventory_apply("hub", [SSL], True, NOW + 180)
+    store.inventory_apply("hub", [SSL, ZLIB[:3] + ("1.4", "")], True, NOW + 240)
+    assert [(r["version"], r["gone"]) for r in inv(store)] == [("3.5.1", None), ("1.3", NOW + 180), ("1.4", None)]
+
+
+def test_first_whole_run_makes_no_new_rows(store):
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW)
+    assert store.meta_get("inventory_base:hub") == str(NOW)
+    assert changes(store, NOW - DAY) == []
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW + 60)
+    assert store.meta_get("inventory_base:hub") == str(NOW)    # the first one stays
+
+
+def test_rows_from_incomplete_first_runs_are_never_new(store):
+    store.inventory_apply("hub", [SSL], False, NOW)
+    assert store.meta_get("inventory_base:hub") is None
+    assert changes(store, NOW - DAY) == []    # no baseline yet: nothing is new
+    store.inventory_apply("hub", [SSL, ZLIB], False, NOW + 60)
+    store.inventory_apply("hub", [SSL, ZLIB, TUNNEL], True, NOW + 120)
+    assert changes(store, NOW - DAY) == []
+
+
+def test_a_row_after_the_baseline_is_new(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("hub", [SSL, ZLIB], False, NOW + 60)
+    assert store.inventory_changes("hub", NOW) == [
+        {"host": "hub", "kind": "package", "source": "dpkg", "name": "zlib", "change": "new", "version": "1.3",
+         "was": None, "flags": "", "at": NOW + 60}]
+    assert changes(store, NOW + 60) == []    # only what came after `since`
+
+
+def test_a_key_that_changed_and_then_went_is_gone_once(store):
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW)
+    store.inventory_apply("hub", [SSL, ZLIB[:3] + ("1.4", "")], True, NOW + 60)
+    store.inventory_apply("hub", [SSL], True, NOW + 120)
+    assert changes(store, NOW) == [("changed", "zlib", "1.4", "1.3"), ("gone", "zlib", "1.4", None)]
+
+
+def test_changes_of_all_hosts_read_each_hosts_own_baseline(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("vps", [SSL], False, NOW)
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW + 60)
+    store.inventory_apply("vps", [SSL, ZLIB], False, NOW + 60)
+    assert [(c["host"], c["change"], c["name"]) for c in store.inventory_changes(None, NOW)] == [("hub", "new", "zlib")]
+
+
+def test_hosts_do_not_share_rows(store):
+    store.inventory_apply("hub", [SSL], True, NOW)
+    store.inventory_apply("vps", [ZLIB], True, NOW)
+    assert [r["name"] for r in inv(store, "hub")] == ["openssl"] and inv(store, "hub")[0]["gone"] is None
+
+
+def test_a_failing_apply_changes_nothing(store):    # R8: one transaction
+    store.inventory_apply("hub", [SSL], True, NOW)
+    with pytest.raises(UnicodeEncodeError):
+        store.inventory_apply("hub", [SSL[:3] + ("3.5.2", ""), ("package", "dpkg", "zz", "\ud800", "")], True, NOW + 60)
+    (row,) = inv(store)
+    assert row["gone"] is None and row["last_seen"] == NOW
+
+
+def test_gone_rows_stay_a_year(store):
+    store.inventory_apply("hub", [SSL, ZLIB], True, NOW)
+    store.inventory_apply("hub", [SSL], True, NOW + 60)
+    store.thin(NOW + 60 + 364 * DAY)
+    assert len(inv(store)) == 2
+    store.thin(NOW + 60 + 366 * DAY)
+    assert [r["name"] for r in inv(store)] == ["openssl"]    # an open row stays, however old
+
+
+def test_a_run_that_is_not_whole_keeps_the_flags_a_row_had(store):
+    """A run whose `ss` was silent brings no exposed:* words; the table must not read that as "not exposed"."""
+    exposed = SSL[:4] + ("running exposed:tcp/443",)
+    store.inventory_apply("hub", [exposed], True, NOW)
+    store.inventory_apply("hub", [SSL[:4] + ("running",), ZLIB], False, NOW + 60)
+    rows = {r["name"]: r for r in store.inventory_rows(host="hub")["rows"]}
+    assert rows[SSL[2]]["flags"] == "running exposed:tcp/443" and rows[SSL[2]]["last_seen"] == NOW + 60
+    assert rows[ZLIB[2]]["flags"] == ZLIB[4]    # a new row takes what the run gave
+    store.inventory_apply("hub", [SSL[:4] + ("running",)], True, NOW + 120)    # a whole run is believed
+    assert {r["name"]: r for r in store.inventory_rows(host="hub")["rows"]}[SSL[2]]["flags"] == "running"
+
+
+def test_inventory_rows_filters_and_says_when_capped(store):
+    store.inventory_apply("hub", [SSL, ZLIB, TUNNEL, ("container", "docker", "web", "sha256:1", "")], True, NOW)
+    store.inventory_apply("vps", [SSL, ("unit", "systemd", "OpenSSL-Check.service", "", "active")], True, NOW)
+    store.inventory_apply("vps", [SSL], True, NOW + 60)
+    counts = {"hub": {"package": 2, "binary": 1, "container": 1}, "vps": {"package": 1}}
+
+    every = store.inventory_rows()
+    assert every["total"] == 5 and not every["capped"] and every["counts"] == counts
+    assert set(every["rows"][0]) >= {"host", "kind", "source", "name", "version", "flags", "first_seen", "last_seen"}
+
+    assert [r["host"] for r in store.inventory_rows(host="vps")["rows"]] == ["vps"]
+    assert store.inventory_rows(host="vps")["counts"] == counts
+
+    kinds = store.inventory_rows(kinds=("binary", "container"))
+    assert {r["name"] for r in kinds["rows"]} == {TUNNEL[2], "web"} and kinds["counts"] == counts
+
+    assert [r["host"] for r in store.inventory_rows(words=("OPENSSL",))["rows"]] == ["hub", "vps"]
+    assert [r["name"] for r in store.inventory_rows(words=("DOCKER", "we"))["rows"]] == ["web"]    # source, then name
+    found = store.inventory_rows(words=("openssl", "nothing"))
+    assert found["rows"] == [] and found["total"] == 0 and found["counts"] == counts
+
+    cut = store.inventory_rows(limit=2)
+    assert len(cut["rows"]) == 2 and cut["total"] == 5 and cut["capped"]
+    assert not store.inventory_rows(limit=5)["capped"]
+
+
+def idea_row(store, key, host="hub", opened=NOW, closed=None, kind="suggestion"):
+    return store.add_case(host=host, source="scout", kind=kind, title=key, ident="idea:" + key, opened=opened, closed=closed,
+                          close_reason="dismissed" if closed else None)
+
+
+def test_a_suggestion_is_found_by_its_key_on_any_host_the_newest_first(store):
+    first = idea_row(store, "a", host="vps", closed=NOW)
+    second = idea_row(store, "a", host="web1")
+    assert store.suggestion_by_key("a")["id"] == second
+    assert store.case(first)["idea"] == ""
+    assert store.suggestion_by_key("b") is None
+
+
+def test_suggestions_are_every_idea_row_and_only_those(store):
+    a = idea_row(store, "a", closed=NOW)
+    b = idea_row(store, "b", opened=NOW + 1, kind="security")
+    store.add_case(host="hub", source="ask", kind="ask", title="t", ident="ask:idea:a", opened=NOW)
+    store.add_case(host="hub", source="inbox", kind="note", title="t", ident="IDEA:x", opened=NOW)
+    assert [c["id"] for c in store.suggestions()] == [b, a]
+
+
+def test_suggestions_since_keeps_the_open_ones_and_what_opened_since(store):
+    idea_row(store, "gone", opened=NOW - 100, closed=NOW - 50)
+    waiting = idea_row(store, "waiting", opened=NOW - 100)
+    today = idea_row(store, "today", opened=NOW, closed=NOW + 1)
+    ended = idea_row(store, "ended", opened=NOW - 100, closed=NOW + 2)    # closed since: the status's day sees it too
+    assert sorted(c["id"] for c in store.suggestions(since=NOW)) == [waiting, today, ended]
+
+
+def test_the_status_poll_never_scans_the_cases_table(store):
+    seen = []
+    store._db.set_trace_callback(seen.append)
+    store.suggestions(since=NOW)
+    store._db.set_trace_callback(None)
+    [sql] = [q for q in seen if q.lstrip().upper().startswith("SELECT")]
+    plan = " ".join(r[3] for r in store._db.execute("EXPLAIN QUERY PLAN " + sql))
+    assert "SCAN" not in plan and "cases_by_closed" in plan
+
+
+def test_thin_keeps_an_idea_row_and_deletes_its_timeline(store):
+    old = NOW - 400 * 86400
+    kept = idea_row(store, "a", opened=old, closed=old)
+    store.add_line(kept, old, "closed", "dismissed")
+    other = store.add_case(host="hub", source="ask", kind="ask", title="t", ident=None, opened=old, closed=old)
+    store.thin(NOW)
+    assert store.case(kept)["close_reason"] == "dismissed" and store.lines(kept) == []
+    assert store.case(other) is None    # a row with no ident goes as ever
+
+
+def test_an_older_database_gains_the_idea_column(tmp_path):
+    path = tmp_path / "h.sqlite"
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    db.execute("ALTER TABLE cases DROP COLUMN idea")
+    db.execute("INSERT INTO cases (id, kind) VALUES (1, 'ask')")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert s.case(1)["idea"] == ""
+    s.close()
+
+
+def test_an_older_database_gains_the_agent_reply_column(tmp_path):
+    path = tmp_path / "h.sqlite"
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    db.execute("ALTER TABLE cases DROP COLUMN agent_reply")
+    db.execute("INSERT INTO cases (id, kind) VALUES (1, 'scout')")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert s.case(1)["agent_reply"] == 0
+    s.update_case(1, agent_reply=1)
+    assert s.case(1)["agent_reply"] == 1
+    s.close()
+
+
+def test_an_older_database_gains_the_listed_column(tmp_path):
+    path = tmp_path / "h.sqlite"
+    Store(path).close()
+    db = sqlite3.connect(str(path))
+    db.execute("ALTER TABLE cases DROP COLUMN listed")
+    db.execute("INSERT INTO cases (id, kind) VALUES (1, 'security')")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert s.case(1)["listed"] is None    # not known, apart from the empty list
+    s.update_case(1, listed='["k"]')
+    assert s.case(1)["listed"] == '["k"]'
+    s.close()
+
+
+def test_an_older_housekeepd_reads_and_writes_a_case_past_the_listed_column(tmp_path):
+    """The way back: an older build names its columns and doesn't know this one, so its writes leave it as it was."""
+    path = tmp_path / "h.sqlite"
+    s = Store(path)
+    cid = s.add_case(host="hub", source="finding", kind="security", title="2 CVEs", evidence="old", listed='["k"]')
+    s.close()
+    db = sqlite3.connect(str(path))
+    db.row_factory = sqlite3.Row
+    db.execute("UPDATE cases SET title='3 CVEs', evidence='new' WHERE id=?", (cid,))
+    db.execute("INSERT INTO cases (host, source, kind, title) VALUES ('hub', 'finding', 'security', 'its own')")
+    db.commit()
+    assert dict(db.execute("SELECT * FROM cases WHERE id=?", (cid,)).fetchone())["evidence"] == "new"
+    db.close()
+    s = Store(path)
+    assert s.case(cid)["listed"] == '["k"]' and s.case(cid)["title"] == "3 CVEs" and s.case(cid + 1)["listed"] is None
+    s.close()
+
+
+# -- a group's members -----------------------------------------------------------------------------------------------
+
+def test_set_group_takes_and_clears_members(store):
+    for key, state in (("a", "seen"), ("b", "seen"), ("c", "expected"), ("d", "seen")):
+        store.set_item("cve", "hub", key, state, key, NOW)
+    store.set_group("cve", "hub", "g", ["b", "a", "c", "d"], True)
+    assert [i["key"] for i in store.group_items("cve", "hub", "g")] == ["a", "b", "c", "d"]
+    store.set_group("cve", "hub", "g", ["a"], False)    # not whole: nobody leaves
+    assert len(store.group_items("cve", "hub", "g")) == 4
+    store.set_group("cve", "hub", "g", ["a"], True)    # whole: a seen member not named leaves, an expected one stays
+    assert [i["key"] for i in store.group_items("cve", "hub", "g")] == ["a", "c"]
+    assert store.item("cve", "hub", "b")["grp"] == "" and store.group_items("cve", "hub", "") == []
+
+
+def test_grp_is_added_to_an_old_database(tmp_path):
+    path = tmp_path / "old.sqlite"
+    db = sqlite3.connect(str(path))
+    db.execute("CREATE TABLE items (tool TEXT, host TEXT, key TEXT, state TEXT, first_seen REAL, text TEXT, changed REAL, "
+               "PRIMARY KEY (tool, host, key)) WITHOUT ROWID")
+    db.execute("INSERT INTO items VALUES ('cve', 'hub', 'a', 'seen', 1, 'text', 1)")
+    db.commit()
+    db.close()
+    s = Store(path)
+    assert s.item("cve", "hub", "a")["grp"] == ""
+    s.close()
+
+
+def test_set_item_keeps_grp(store):
+    store.set_item("cve", "hub", "a", "seen", "text", NOW)
+    store.set_group("cve", "hub", "g", ["a"], True)
+    store.set_item("cve", "hub", "a", "expected", "text", NOW + 1)
+    assert store.item("cve", "hub", "a")["grp"] == "g"

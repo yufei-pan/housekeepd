@@ -23,8 +23,14 @@ import threading
 import time
 import uuid
 
-LOG_ENV = ("HK_CASE", "HK_AGENT", "HK_SOCKET", "HK_TOKEN_FILE", "PATH")
-TOOLS = ["Agent", "AskUserQuestion", "Bash", "Edit", "ExitPlanMode", "Glob", "Grep", "Read", "ToolSearch", "Write"]
+LOG_ENV = ("HK_CASE", "HK_AGENT", "HK_SOCKET", "HK_TOKEN_FILE", "PATH", "BASH_DEFAULT_TIMEOUT_MS")
+# As init listed them on 2.1.318, less the user's MCP tools: no Grep or Glob, and `Agent` is called by that name but listed as Task.
+TOOLS = ["Task", "AskUserQuestion", "Bash", "CronCreate", "CronDelete", "CronList", "DesignSync", "Edit", "EnterPlanMode",
+         "EnterWorktree", "ExitPlanMode", "ExitWorktree", "ListAgents", "LSP", "Monitor", "NotebookEdit", "PushNotification",
+         "Read", "RemoteTrigger", "ReportFindings", "ScheduleWakeup", "SendMessage", "Skill", "TaskStop", "ToolSearch",
+         "WebFetch", "WebSearch", "Workflow", "Write"]
+# What a call of a tool `--tools` left out gets. Not captured yet (M17 checks it on the real CLI): no rule, no prompt, no denial.
+NO_SUCH_TOOL = "<tool_use_error>Error: No such tool available: %s</tool_use_error>"
 EOF_EXIT_S = 0.05
 BAD_SCRIPT = 3
 TASK_AFTER_S = 2    # a foreground Bash gets a task_started when it runs longer: short ones had none (threshold not probed)
@@ -41,6 +47,13 @@ CUT_RUNNING = (CUT + " Correction to the text above: this call was stopped while
                "It may have run in part or in full, and its changes may have been written. No permission prompt was "
                "involved. Work it started elsewhere (a remote command, a background process) may still be running, so "
                "check before starting the same work again. The instruction to stop and wait still stands.")
+DONT_ASK = ("Permission to use %s has been denied because Claude Code is running in don't ask mode. IMPORTANT: You *may* "
+            "attempt to accomplish this action using other tools that might naturally be used to accomplish this goal, e.g. "
+            "using head instead of cat. But you *should not* attempt to work around this denial in malicious ways, e.g. do "
+            "not use your ability to run tests to execute non-test actions. You should only try to work around this "
+            "restriction in reasonable ways that do not attempt to bypass the intent behind this denial. If you believe "
+            "this capability is essential to complete the user's request, STOP and explain to the user what you were "
+            "trying to do and why you need this permission. Let the user decide how to proceed.")
 INTERRUPTED = "[Request interrupted by user for tool use]"
 DIAGNOSTIC = "[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=tool_use"
 CLOSED_WAITING = "Tool permission request failed: AbortError: Tool permission stream closed before response received"
@@ -76,6 +89,9 @@ class Fake:
         self.log_fd = os.open(os.path.join(dir, "claude.log"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
         self.partial = "--include-partial-messages" in argv
         self.prompts_to_host = flag(argv, "--permission-prompt-tool") == "stdio"
+        listed = flag(argv, "--tools")
+        self.strict_mcp = "--strict-mcp-config" in argv    # the only thing that takes MCP tools away; `--tools` doesn't
+        self.tools = TOOLS if listed is None else listed.split(",")
         self.spawn = None
         self.sid = None
         self.mode = None
@@ -328,8 +344,21 @@ class Fake:
             block["is_error"] = is_error
         self.event("user", message={"role": "user", "content": [block]}, parent_tool_use_id=parent)
 
+    def refuse(self, tool, id, input, message, reason_type, parent=None):
+        """A refusal that never reached a prompt, as captured: its system event, then its tool_result, whose user event
+        carries the decision. The result lists it, whatever refused it."""
+        self.system("permission_denied", tool_name=tool, tool_use_id=id, message=message,
+                    decision_reason_type=reason_type)
+        self.event("user", message={"role": "user", "content": [{"type": "tool_result", "content": message,
+                                                                 "is_error": True, "tool_use_id": id}]},
+                   parent_tool_use_id=parent, tool_use_result="Error: " + message,
+                   tool_result_meta=[{"id": id, "non_execution_kind": "permission-rule",
+                                      "permission_decision": {"decision": "reject", "source": "config",
+                                                              "reason_type": reason_type}}])
+        self.denials.append({"tool_name": tool, "tool_use_id": id, "tool_input": input})
+
     def init(self):
-        self.system("init", cwd=os.getcwd(), tools=TOOLS, permissionMode=self.mode)
+        self.system("init", cwd=os.getcwd(), tools=self.tools, permissionMode=self.mode)
 
     def turn(self):
         """What opens a turn. A new session's first one has its hooks before the init, a resumed plan session a
@@ -413,10 +442,23 @@ class Fake:
             return "withdrawn", id, None
         return ("answered", id, answer) if answer is not None else ("closed", id, None)
 
+    def absent(self, tool, id, parent):
+        """`--tools` is what the turn has: anything else is no such tool, before any rule or mode. `Agent` is listed as
+        Task, and an MCP tool is the user's, which `--tools` doesn't name and `--strict-mcp-config` takes away."""
+        if ("Task" if tool == "Agent" else tool) in self.tools or tool.startswith("mcp__") and not self.strict_mcp:
+            return False
+        self.tool_result(id, NO_SUCH_TOOL % tool, True, parent)
+        return True
+
     def prompt(self, tool, input, parent=None, withdraw=False, **extra):
         """A can_use_tool: returns (tool_use id, updatedInput) if allowed. A deny, a refusal or a closed stdin gets its
-        tool_result here, and returns (tool_use id, None). An interrupt aborts the turn."""
+        tool_result here, and returns (tool_use id, None), as does `dontAsk`'s refusal. An interrupt aborts the turn."""
         id = self.tool_use(tool, input, parent)
+        if self.absent(tool, id, parent):
+            return id, None
+        if self.mode == "dontAsk":    # no prompt at all, and the script goes on
+            self.refuse(tool, id, input, DONT_ASK % tool, "mode", parent)
+            return id, None
         kind, request_id, answer = self.control(withdraw, subtype="can_use_tool", tool_name=tool, display_name=tool,
                                                 input=input, tool_use_id=id, **extra)
         if kind == "withdrawn":    # the CLI allowed it by itself in the meantime
@@ -464,6 +506,10 @@ class Fake:
         with self.cond:
             self.busy, self.interrupted = "tool", None    # before tool_use: the host may interrupt on seeing it
         id = self.tool_use(step["tool"], step.get("input", {}), parent, step.get("id"))
+        if self.absent(step["tool"], id, parent):
+            with self.cond:
+                self.busy = None
+            return
         if self.mode == "auto":
             self.system("permission_check_status", tool_use_id=id, status="checking")
             self.system("permission_check_status", tool_use_id=id, status="done")
@@ -525,11 +571,7 @@ class Fake:
         denied = step["denied"]
         tool, input = denied["tool"], denied.get("input", {})
         id = self.tool_use(tool, input)
-        fields = {"decision_reason": denied["reason"]} if "reason" in denied else {}
-        self.system("permission_denied", tool_name=tool, tool_use_id=id, message=denied["message"],
-                    decision_reason_type=denied.get("reason_type", "rule"), **fields)
-        self.tool_result(id, denied["message"], True)
-        self.denials.append({"tool_name": tool, "tool_use_id": id, "tool_input": input})
+        self.refuse(tool, id, input, denied["message"], denied.get("reason_type", "rule"))
 
     def do_task(self, step):
         task = step["task"]

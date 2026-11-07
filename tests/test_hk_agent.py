@@ -150,7 +150,8 @@ def test_argv_and_env_are_exact(runner, fake, clock, tmp_path):
     prompt = flag(spawn["argv"], "--append-system-prompt")
     assert spawn["argv"] == ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
                              "--include-partial-messages", "--permission-prompt-tool", "stdio", "--session-id", session,
-                             "--permission-mode", "auto", "--settings", settings, "--append-system-prompt", prompt]
+                             "--permission-mode", "auto", "--settings", settings, "--append-system-prompt", prompt,
+                             "--tools", ",".join(agentrules.AGENT_TOOLS)]
     assert spawn["cwd"] == str(tmp_path / "db" / "agent")
     assert Path(spawn["cwd"]).is_dir() and not list(Path(spawn["cwd"]).iterdir())    # an empty folder: nothing to read free
     assert "--add-dir" not in spawn["argv"]    # a typed turn reaches other paths by their full names; none is granted
@@ -541,6 +542,34 @@ def test_a_new_turn_within_the_grace_cancels_the_close(runner, fake, clock, monk
     assert len(fake.spawns()) == 1
 
 
+def test_a_word_answered_before_its_write_returns_is_not_sent_again(runner, fake, clock, monkeypatch):
+    """The CLI can answer a word before the writing thread is back from the write: `unseen` already holds the word then,
+    so the answer's `result` clears it, and the process's end finds nothing to carry over."""
+    play(fake, [{"result": "success", "text": "one"}, {"wait_message": True}, {"result": "success", "text": "two"}])
+    results = []
+    real_on, real_write = runner._on_event, runner._write
+
+    def counted(proc, event):
+        real_on(proc, event)
+        if event.get("type") == "result":
+            results.append(event)
+
+    def held_write(proc, obj):
+        ok = real_write(proc, obj)
+        if len(results) == 1:    # the second message: back only once its answer has been read
+            wait_until(lambda: len(results) == 2)
+        return ok
+
+    monkeypatch.setattr(runner, "_on_event", counted)
+    monkeypatch.setattr(runner, "_write", held_write)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: len(results) == 1)
+    runner.ask(cid, "go on", clock.t)
+    settle(runner, clock, cid)
+    assert len(fake.spawns()) == 1
+    assert len(said(fake)) == 2 and said(fake)[1] == "go on"
+
+
 def test_two_replies_during_the_spawn_both_reach_claude(runner, fake, clock, monkeypatch):
     play(fake, [{"wait_message": True}, {"wait_message": True}] + GOOD)
     gate, in_popen = threading.Event(), threading.Event()
@@ -841,6 +870,7 @@ def test_a_persons_look_on_a_queued_case_starts_it_now_with_what_it_holds(one_sl
     runner.look(queued, clock.t, push_result=True)    # a tap: Look into it, or Ask Claude on a push
     wait_until(lambda: len(fake.spawns()) == 2)
     assert state(runner, queued) in ("running", "idle") and fake.mode(1) == "default"
+    wait_until(lambda: said(fake, 1))    # the fake logs a user line as it reads it, a moment after the spawn is counted
     assert "your tool was approved" in said(fake, 1)[0]    # what it held went along
     gate.write_text("")
     settle(runner, clock, queued)
@@ -2266,6 +2296,7 @@ def test_a_cli_that_stays_after_stdin_closed_is_ended_and_the_held_reply_starts(
     runner.tick(proc.closed_at + runner.STOP_TERM_S)
     wait_until(lambda: fake.signals(0) == [15])
     wait_until(lambda: len(fake.spawns()) == 2)    # the held words went on a --resume, at the exit
+    wait_until(lambda: user_lines(fake, 1))    # a spawn shows before its first line is read
     assert user_lines(fake, 1)[0]["message"]["content"] == "a reply meanwhile"
     assert [t for t in texts(runner, cid, "agent") if t.startswith("Claude Code was still running")]
     assert not [t for t in texts(runner, cid, "agent") if t.startswith("stopped")]    # no Stop: its result stands
@@ -2274,7 +2305,7 @@ def test_a_cli_that_stays_after_stdin_closed_is_ended_and_the_held_reply_starts(
 
 
 def test_a_cli_that_ignores_term_after_stdin_closed_is_killed_and_the_turn_stays_ok(runner, fake, clock):
-    play(fake, GOOD + [{"wait_eof": True}, {"ignore_term": True}, {"sleep": 900}])
+    play(fake, [{"ignore_term": True}] + GOOD + [{"wait_eof": True}, {"sleep": 900}])    # first: TERM can come at once
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid, "closing")
     proc = runner._procs[cid]
@@ -2652,9 +2683,9 @@ def test_words_held_when_6h_runs_out_still_start_a_resume(runner, fake, clock, g
     cid = runner.ask(None, "one", clock.t)
     in_closing(runner, clock, cid)
     runner.ask(cid, "two", clock.t)
+    assert json.loads(row(runner, cid)["agent_held"])["text"] == "two"    # before the tick: its SIGKILL starts the resume
     clock.t += runner.PROCESS_MAX_S
     runner.tick(clock.t)
-    assert json.loads(row(runner, cid)["agent_held"])["text"] == "two"
     gate.write_text("")
     settle(runner, clock, cid)
     assert said(fake, 1) == ["two"]
@@ -3349,8 +3380,8 @@ def test_prompts_are_void_after_a_restart(tmp_path, fake, clock, daemon):
     play(fake, [request, {"wait_message": True}], [prompt_event("r2", "t2", "touch /srv/data/x"), *GOOD])
     runner = daemon.boot()
     cid = runner.ask(None, "go", clock.t)
-    wait_until(lambda: runner.store.open_prompts(cid))
-    assert state(runner, cid) == "waiting"
+    wait_until(lambda: state(runner, cid) == "waiting")    # the last of _open_prompt's writes: the prompt is there before it
+    assert runner.store.open_prompts(cid)
     runner = daemon.boot()
     assert runner.store.prompt(1)["state"] == "void"
     assert any("touch /srv/data/x" in t and "void" in t for t in texts(runner, cid, "asked"))
@@ -4794,8 +4825,8 @@ def test_prompt_on_a_pick_up_pushes(runner, fake, clock):
     play(fake, [{"ask": BASH}])
     cid = stuck_note(runner, clock)
     runner.tick(clock.t)
-    wait_until(lambda: runner.store.open_prompts(cid))
-    assert state(runner, cid) == "waiting" and pushes(runner) == []
+    wait_until(lambda: state(runner, cid) == "waiting")    # the last of _open_prompt's writes: the prompt is there before it
+    assert runner.store.open_prompts(cid) and pushes(runner) == []
     clock.t += runner.PROMPT_PUSH_S
     runner.tick(clock.t)
     assert [p[0] for p in pushes(runner)] == ["prompt"]

@@ -1,0 +1,582 @@
+"""The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list and
+the tracker, and the text dnf prints.
+
+An absence counts only when the source was asked and answered, so every question here ends in an answer or NotAnswered:
+a timeout, any status but 200, text that isn't JSON, a key or shape we don't know, a page left unread, every canary of a
+request silent, a record the batch named and the detail lacks, a list under its floor or whose count isn't
+its length, an answer over its size or time, a run over its budget. A feed's words are data and are never shown as the why: a why is ours.
+docs/deps.md has each feed's quirks."""
+from collections import namedtuple
+import http.client
+import json
+import re
+import time
+import urllib.parse
+import urllib.request
+
+OSV_URL = "https://api.osv.dev"
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+TRACKER_URL = "https://security.archlinux.org/issues/all.json"
+USER_AGENT = "housekeepd-cve"
+
+BATCH_MAX = 1000    # queries OSV takes in one querybatch, canaries included: 1001 is a 400 [measured 2026-11-06]
+FEED_FLOOR = 1000    # entries KEV or the tracker must hold: both have well over this, and an empty list says nothing
+MAX_PAGES = 100    # pages of one question; the longest seen is 15, so more is a feed going round in circles
+# Sizes, from the 2026-11-06 captures: the largest answer OSV gave was 1000 queries of one query repeated, 19.4 MB;
+# one real question's largest is 1.4 MB (59 Ubuntu records), the longest paged one 15 pages and about 1.5 MB, KEV is
+# 1.8 MB and the tracker 0.9 MB. A real run is both lists, that paged question and some 50 detail reads: about 73 MB.
+BODY_MAX = 32 << 20    # bytes of one answer: 23 times the largest real question, and over the 19.4 MB probe
+RUN_MAX = 320 << 20    # bytes one Feeds reads in all, tries and pages included: over 4 times the real run
+ANSWER_S = 120    # seconds for one whole answer: a 19 MB one took 21
+READ_BYTES = 1 << 16    # one read: small enough that a trickle meets its deadline between reads
+PAUSE_S = 5    # between tries
+
+# An ancient version that must have hits, by the part of the ecosystem before its first ":". An ecosystem with no canary
+# can't be asked: OSV answers zero for a release it doesn't know, which would read as all clear. Measured 2026-11-06:
+# curl 7.0.0 has hits on every Alpine release from v3.2 to v3.24 (20 to 91; openssl 0.9.8 has none on v3.9 to v3.14).
+# No package has hits on all of Ubuntu's releases: 23.10 and 25.04 hold nothing in OSV for it and 24.10 one record (a
+# release that reads clear for every package), so Ubuntu's canary needs CANARY_MIN hits (24.04 LTS has 59).
+CANARIES = {
+    "Debian": ("openssl", "0.9.8"),
+    "Ubuntu": ("openssl", "0.9.8"),
+    "Alpine": ("curl", "7.0.0"),
+    "Go": ("stdlib", "1.20.0"),
+    "PyPI": ("urllib3", "1.0"),
+    "npm": ("lodash", "1.0.0"),
+    "crates.io": ("time", "0.1.0"),
+}
+
+CANARY_MIN = {"Ubuntu": 2}    # hits a canary needs, by family; 1 for the rest
+# Every request also carries this family's canary, whatever it is asked: its ecosystem has no releases, so only OSV being
+# down or Go's data changing silences it. Every request of a run carries the canaries of all the run's ecosystems, so a
+# request is not answered only when every one of them is silent: OSV itself is not answering. An answer its own canary
+# vouches for always stands. The control silent, though, leaves a
+# silent release unexplained (Go's data changed, or the release is gone): `Feeds.control_silent` says so, and the caller
+# treats a release silent while it is set as not answered.
+CONTROL = "Go"
+
+TRACKER_STATUS = {"Vulnerable", "Testing", "Fixed", "Not affected", "Unknown"}
+TRACKER_SEVERITY = {"Critical", "High", "Medium", "Low", "Unknown"}
+TRACKER_NOT_OPEN = {"Not affected"}    # the tracker says so; an `Unknown` group is judged by its fix, in vercmp_open
+
+_CVE = re.compile(r"CVE-\d{4}-\d{4,}")
+_DISTRO_CVE = re.compile(r"(?:DEBIAN-|UBUNTU-|ALPINE-)?(CVE-\d{4}-\d{4,})")
+_BATCH_KEYS = frozenset({"results"})
+_PAGE_KEYS = frozenset({"vulns", "next_page_token"})    # the keys of a result and of a /v1/query answer, and no others
+_OSV_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_AVG = re.compile(r"AVG-\d+")
+_DATE = re.compile(r"\d{4}-\d\d-\d\d")
+_NOTICE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
+_DNF_SAYS = re.compile(r"Security: \S+ is (?:an installed security update|the currently running version)")
+_DNF_LIST = re.compile(r"(%s)\s+(?:(\w+)/)?Sec\.\s+(\S+)" % _NOTICE.pattern)
+_DNF_RULE = re.compile(r"={20,}")
+_DNF_LABEL = re.compile(r"\s*(Update ID|Type|Updated|Bugs|CVEs|Description|Severity|Rights|Files|Installed): ?(.*)")
+_DNF_MORE = re.compile(r"\s+: ?(.*)")    # a continuation line is dnf's colon, then its text
+
+Hit = namedtuple("Hit", "group cve_ids severity package fixed")
+
+
+class NotAnswered(Exception):
+    """The feed didn't answer, so nothing may be read from it. The text is the why, in our own words."""
+
+
+class _Spent(NotAnswered):
+    """The answer or the run is over its size: asking again would only be sent the same, so it isn't tried again."""
+
+
+class TooBig(NotAnswered):
+    """One /v1/query answer was over BODY_MAX. It is that package's alone: the run's other questions are still good, so
+    unlike the rest it is not a reason to stop asking this feed. It is not tried again."""
+
+
+class _AnyStatus(urllib.request.HTTPErrorProcessor):
+    """Hands back every reply as it came, so no redirect or error code runs: a 3xx or a 4xx is one more status for
+    `_fetch` to judge, and a Location we can't parse is never read."""
+
+    def http_response(self, request, response):
+        return response
+
+    https_response = http_response
+
+
+def _kind(error):
+    """What went wrong, by the name of the exception's class (and its reason's): never the exception's own text, which
+    may hold words the feed wrote."""
+    reason = getattr(error, "reason", None)
+    return type(error).__name__ + ("/" + type(reason).__name__ if isinstance(reason, BaseException) else "")
+
+
+def _is_text(value):
+    return isinstance(value, str) and bool(value)
+
+
+def _texts(value):
+    return isinstance(value, list) and all(isinstance(x, str) for x in value)
+
+
+def _dicts(value):
+    return isinstance(value, list) and all(isinstance(x, dict) for x in value)
+
+
+def _good_id(value):
+    return isinstance(value, str) and bool(_OSV_ID.fullmatch(value))
+
+
+def _wire(query):
+    """A query as OSV takes it. Only names and versions leave. Raises ValueError for one that couldn't be answered
+    honestly: an ecosystem with no canary, or a part missing, since with no version OSV answers for every version."""
+    ecosystem, name, version = query.get("ecosystem"), query.get("name"), query.get("version")
+    if not (_is_text(ecosystem) and _is_text(name) and _is_text(version)):
+        raise ValueError("a query needs an ecosystem, a name and a version: %r" % (query,))
+    if ecosystem.split(":")[0] not in CANARIES:
+        raise ValueError("no canary for ecosystem %r, so its answer couldn't be trusted" % ecosystem)
+    return {"package": {"name": name, "ecosystem": ecosystem}, "version": version}
+
+
+def _canary(ecosystem):
+    name, version = CANARIES[ecosystem.split(":")[0]]
+    return {"package": {"name": name, "ecosystem": ecosystem}, "version": version}
+
+
+def _ecosystems(wires):
+    return list(dict.fromkeys(w["package"]["ecosystem"] for w in wires))
+
+
+def _split(items, canaries):
+    """`items`, each (index, wire query), in order, in lists that fit BATCH_MAX with `canaries` more added to each."""
+    size = BATCH_MAX - canaries
+    return [items[i:i + size] for i in range(0, len(items), size)]
+
+
+def _only(obj, allowed, what):
+    """`obj` when its keys are all among `allowed`: a key we have never seen is a shape we don't know."""
+    if not set(obj) <= allowed:
+        raise NotAnswered("%s of an unknown shape" % what)
+    return obj
+
+
+def _token(answer):
+    """The answer's next page token, or None on the last page."""
+    if "next_page_token" not in answer:
+        return None
+    token = answer["next_page_token"]
+    if not _is_text(token):
+        raise NotAnswered("a page token that isn't one")
+    return token
+
+
+def _ids(result):
+    """(IDs, next page token) of one querybatch result. `{}` is a real answer: no hits."""
+    if not isinstance(result, dict):
+        raise NotAnswered("a result that isn't an object")
+    _only(result, _PAGE_KEYS, "a result")
+    vulns = result.get("vulns", [])
+    if not _dicts(vulns) or not all(_good_id(v.get("id")) for v in vulns):
+        raise NotAnswered("a result of an unknown shape")
+    return [v["id"] for v in vulns], _token(result)
+
+
+def _good_event(event):
+    return "fixed" not in event or _is_text(event["fixed"])    # a null wipes an earlier fix, a number is no version
+
+
+def _good_affected(entry):
+    package, ranges = entry.get("package", {}), entry.get("ranges", [])
+    return (isinstance(package, dict) and _dicts(ranges)
+            and all(_dicts(r.get("events", [])) and all(_good_event(e) for e in r.get("events", [])) for r in ranges))
+
+
+def _good_record(record):
+    """A record whose fields rating, cves_of and fixed_in read have the shape they expect."""
+    if not (isinstance(record, dict) and _good_id(record.get("id"))):
+        return False
+    severity, affected = record.get("severity", []), record.get("affected", [])
+    return (_dicts(severity) and all(isinstance(s.get("score"), str) for s in severity)
+            and _texts(record.get("aliases", [])) and _texts(record.get("upstream", []))
+            and _dicts(affected) and all(_good_affected(a) for a in affected))
+
+
+def _good_kev(entry):
+    return (isinstance(entry, dict) and isinstance(entry.get("cveID"), str) and bool(_CVE.fullmatch(entry["cveID"]))
+            and isinstance(entry.get("vendorProject"), str) and isinstance(entry.get("product"), str)
+            and isinstance(entry.get("dateAdded"), str) and bool(_DATE.fullmatch(entry["dateAdded"])))
+
+
+def _good_group(group):
+    if not isinstance(group, dict):
+        return False
+    name, fixed = group.get("name"), group.get("fixed")
+    status, severity, issues = group.get("status"), group.get("severity"), group.get("issues")
+    return (isinstance(name, str) and bool(_AVG.fullmatch(name))
+            and isinstance(status, str) and status in TRACKER_STATUS
+            and isinstance(severity, str) and severity in TRACKER_SEVERITY
+            and isinstance(group.get("affected"), str) and "fixed" in group and (fixed is None or _is_text(fixed))
+            and _texts(group.get("packages")) and _texts(issues) and all(_CVE.fullmatch(i) for i in issues))
+
+
+def _at_floor(count):
+    if count < FEED_FLOOR:
+        raise NotAnswered("%d entries, under the floor of %d" % (count, FEED_FLOOR))
+
+
+_ABSENT = object()    # OSV's own "no such record"
+
+
+class Feeds:
+    """The questions a CVE run asks. `pause` is called between tries, with the seconds to wait. `timeout` bounds each
+    read and `deadline` the whole answer, so a feed that trickles can't hold a run. `budget` is the bytes this object
+    may read in all; `left` is what remains of it."""
+
+    def __init__(self, osv=OSV_URL, kev=KEV_URL, tracker=TRACKER_URL, timeout=30, tries=3, pause=time.sleep,
+                 budget=None, deadline=ANSWER_S):
+        self.osv_url, self.kev_url, self.tracker_url = osv.rstrip("/"), kev, tracker
+        self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
+        self.left = RUN_MAX if budget is None else budget
+        self.control_silent = False    # set once a request had the control canary silent beside some that answered
+        self._opener = urllib.request.build_opener(_AnyStatus)
+
+    def _read(self, reply, big=_Spent):
+        """The body of `reply`, in small reads against the answer's deadline, counted against the run's budget. An answer
+        over BODY_MAX raises `big`."""
+        ends = time.monotonic() + self.deadline
+        body = bytearray()
+        while True:
+            chunk = reply.read1(READ_BYTES)    # `read(n)` waits for all n, so a trickle would never meet its deadline
+            if not chunk:
+                break
+            body += chunk
+            self.left = max(0, self.left - len(chunk))
+            if len(body) > BODY_MAX:
+                raise big("an answer over %d bytes" % BODY_MAX)
+            if not self.left:
+                raise _Spent("the run's byte budget is spent")
+            if time.monotonic() > ends:
+                raise NotAnswered("an answer that took too long")
+        if reply.length:    # http.client's count of what a Content-Length promised and has not come
+            raise NotAnswered("an answer cut short")
+        return body
+
+    def _fetch(self, url, body=None, absent=False, big=_Spent):
+        """The parsed JSON at `url`, posting `body` when there is one. With `absent`, OSV's own 404 is _ABSENT."""
+        if not self.left:
+            raise _Spent("the run's byte budget is spent")
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        request = urllib.request.Request(url, data=data, headers=headers)
+        try:
+            with self._opener.open(request, timeout=self.timeout) as reply:
+                status = reply.status
+                if status != 200 and not (absent and status == 404):
+                    raise NotAnswered("HTTP %d" % status)
+                text = self._read(reply, big)
+        except NotAnswered:
+            raise
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            # a timeout, a cut or refused connection, a bad certificate, a reply that breaks the protocol
+            raise NotAnswered("a failed read: %s" % _kind(e))
+        try:
+            answer = json.loads(text)
+        except (ValueError, RecursionError):    # ValueError holds a bad encoding too
+            raise NotAnswered("an answer that isn't JSON")
+        if status == 404:
+            if not (isinstance(answer, dict) and type(answer.get("code")) is int and answer["code"] == 5):
+                raise NotAnswered("a 404 that isn't OSV's not found")    # gRPC's NOT_FOUND, beside the 3 of its 400s
+            return _ABSENT
+        return answer
+
+    def _tried(self, ask):
+        """`ask()`'s answer, trying again on NotAnswered until the tries run out. A try covers the whole reading, since
+        an empty 200 is as passing as a 500. An answer over its size is not tried again."""
+        for left in range(self.tries - 1, -1, -1):
+            try:
+                return ask()
+            except (_Spent, TooBig):
+                raise
+            except NotAnswered:
+                if not left:
+                    raise
+                self.pause(PAUSE_S)
+
+    def _batch_once(self, wires, asked):
+        """[(IDs, token)] for `wires`, or None for each query of an ecosystem whose canary was silent: that ecosystem
+        alone is not answered. One request with a canary for each ecosystem in `asked` (all the run's, so no request
+        is silent on its own while another answers) after them, taken out here. Every canary silent is no answer at all
+        (OSV failing). The control silent beside any that answer only sets `control_silent`: what answered stands."""
+        queries = wires + [_canary(e) for e in asked]
+        answer = self._fetch(self.osv_url + "/v1/querybatch", {"queries": queries})
+        if not isinstance(answer, dict):
+            raise NotAnswered("an answer that isn't an object")
+        _only(answer, _BATCH_KEYS, "an answer")
+        results = answer.get("results")
+        if not isinstance(results, list):
+            raise NotAnswered("an answer with no results")
+        if len(results) != len(queries):
+            raise NotAnswered("%d of %d results" % (len(results), len(queries)))
+        read = [_ids(r) for r in results]
+        silent = {e for e, (ids, token) in zip(asked, read[len(wires):])
+                  if len(ids) < CANARY_MIN.get(e.split(":")[0], 1) and not token}
+        if len(silent) == len(asked):
+            raise NotAnswered("no canary had enough hits")
+        self.control_silent = self.control_silent or CONTROL in silent
+        return [None if w["package"]["ecosystem"] in silent else r for w, r in zip(wires, read[:len(wires)])]
+
+    def osv_batch(self, queries):
+        """The IDs for each query, in order: every page read, in as many requests as it takes. A query is a dict of
+        `ecosystem`, `name` and `version`. A later page carries canaries too, so no request goes unchecked. The answer for
+        a query of an ecosystem whose canary had no hits (on any page) is None, never []: that ecosystem was not asked.
+        NotAnswered when a request has every canary silent (OSV itself is not answering). `control_silent` is set when the
+        control was silent beside canaries that answered."""
+        pending = [(i, _wire(q)) for i, q in enumerate(queries)]
+        ecosystems = _ecosystems([wire for _, wire in pending])
+        asked = ecosystems if CONTROL in ecosystems else ecosystems + [CONTROL]    # every request carries all of them
+        answers = [[] for _ in pending]
+        rounds = 0    # a round reads the next page of every question still open
+        while pending:
+            if rounds == MAX_PAGES:
+                raise NotAnswered("still more after %d rounds" % MAX_PAGES)
+            rounds += 1
+            following = []
+            for part in _split(pending, len(asked)):
+                read = self._tried(lambda: self._batch_once([wire for _, wire in part], asked))
+                for (i, wire), result in zip(part, read):
+                    if result is None:
+                        answers[i] = None
+                        continue
+                    ids, token = result
+                    answers[i].extend(ids)
+                    if token:
+                        following.append((i, dict(wire, page_token=token)))
+            pending = following
+        return answers
+
+    def _detail_once(self, wire):
+        answer = self._fetch(self.osv_url + "/v1/query", wire, big=TooBig)
+        if not isinstance(answer, dict):
+            raise NotAnswered("an answer that isn't an object")
+        _only(answer, _PAGE_KEYS, "an answer")
+        records = answer.get("vulns", [])
+        if not isinstance(records, list) or not all(_good_record(r) for r in records):
+            raise NotAnswered("a record of an unknown shape")
+        return records, _token(answer)
+
+    def osv_detail(self, query, ids):
+        """The whole records for one query, every page read. `ids` are the IDs the batch named for this query, and
+        every one must come back: /v1/query has no canary, and an empty 200, an error body or a record gone missing
+        would otherwise read as OSV's real "no hits". With no IDs there is nothing to read, and nothing is asked."""
+        wire = _wire(query)
+        if not (isinstance(ids, (list, tuple, set, frozenset)) and all(_good_id(i) for i in ids)):
+            raise ValueError("the IDs the batch named, as a list of OSV IDs: %r" % (ids,))
+        want = set(ids)
+        if not want:
+            return []
+        records = {}    # only the IDs the batch named, once each: a record it never named is never held
+        for _ in range(MAX_PAGES):
+            page, token = self._tried(lambda: self._detail_once(wire))
+            for record in page:
+                if record["id"] in want:
+                    records.setdefault(record["id"], record)
+            del page    # not held while the next is read: two pages at once double the peak
+            if not token:
+                if len(records) < len(want):
+                    raise NotAnswered("%d of %d records the batch named are missing" % (len(want) - len(records), len(want)))
+                return list(records.values())
+            wire = dict(wire, page_token=token)
+        raise NotAnswered("still more after %d pages" % MAX_PAGES)
+
+    def osv_record(self, osv_id):
+        """The one record with this ID (a `CVE-` alias reads the same way), or None when OSV says there is none: its
+        404, in its own error shape. Anything else that couldn't be read is NotAnswered. Its `severity` may be empty."""
+        if not _good_id(osv_id):
+            raise ValueError("not an OSV ID: %r" % (osv_id,))
+        url = "%s/v1/vulns/%s" % (self.osv_url, urllib.parse.quote(osv_id, safe=""))
+
+        def once():
+            answer = self._fetch(url, absent=True)
+            if answer is _ABSENT:
+                return None
+            if not _good_record(answer):
+                raise NotAnswered("a record of an unknown shape")
+            return answer
+        return self._tried(once)
+
+    def _kev_once(self):
+        answer = self._fetch(self.kev_url)
+        entries = answer.get("vulnerabilities") if isinstance(answer, dict) else None
+        if not isinstance(entries, list) or not all(_good_kev(e) for e in entries):
+            raise NotAnswered("a list of an unknown shape")
+        count = answer.get("count")
+        if type(count) is not int or count != len(entries):    # a list cut short says another count
+            raise NotAnswered("a count that isn't the list's length")
+        by_cve = {e["cveID"]: e for e in entries}
+        _at_floor(len(by_cve))
+        return by_cve
+
+    def kev(self):
+        """The known-exploited list: CVE id to its entry as CISA wrote it."""
+        return self._tried(self._kev_once)
+
+    def _tracker_once(self):
+        groups = self._fetch(self.tracker_url)
+        if not isinstance(groups, list) or not all(_good_group(g) for g in groups):
+            raise NotAnswered("a list of an unknown shape")
+        _at_floor(len(groups))
+        return groups
+
+    def tracker_groups(self):
+        """Every group on the tracker, as it wrote them. `Unknown` ones stay in the list; vercmp_open reads them."""
+        return self._tried(self._tracker_once)
+
+
+def _vector(score):
+    """The vector's components as a dict and the impact keys of its CVSS version, or None for what isn't one we read
+    (a word like `medium`, CVSS 2, one cut short): that must stay unrated, never read as low."""
+    parts = score.split("/")
+    version = parts[0]
+    if re.fullmatch(r"CVSS:3\.\d", version):
+        impact = ("C", "I")
+    elif re.fullmatch(r"CVSS:4\.\d", version):
+        impact = ("VC", "VI")
+    else:
+        return None
+    components = dict(p.split(":", 1) for p in parts[1:] if ":" in p)
+    if not all(k in components for k in ("AV", "PR", "UI") + impact):
+        return None
+    return components, impact
+
+
+def rating(record):
+    """"high" when any vector is remote, needs no login and no user, and has high impact on the thing itself; "low" when
+    there are vectors and none is; None with no vector we can read. Compared by component, so `SC:H` never reads as
+    `C:H`."""
+    answer = None
+    for severity in record.get("severity", []):
+        read = _vector(severity["score"])
+        if read is None:
+            continue
+        components, impact = read
+        reachable = components["AV"] == "N" and components["PR"] == "N" and components["UI"] == "N"
+        if reachable and any(components[k] == "H" for k in impact):
+            return "high"
+        answer = "low"
+    return answer
+
+
+def cve_of_id(osv_id):
+    """The CVE an OSV ID stands for by its own spelling (`DEBIAN-CVE-…`, `UBUNTU-CVE-…`, `ALPINE-CVE-…`, a bare
+    `CVE-…`), else None. It works from an ID alone, as `osv_batch` gives them; a `USN-…` or `DSA-…` has no spelling
+    to read."""
+    match = _DISTRO_CVE.fullmatch(osv_id) if isinstance(osv_id, str) else None
+    return match.group(1) if match else None
+
+
+def cves_of(record):
+    """Every CVE a record names, in order, once each: its own ID's, then `aliases`, then `upstream` (where a `USN-…` or
+    `DSA-…` keeps them), in `CVE-` and `UBUNTU-CVE-` form. A record that names none gives [], to be counted by whoever
+    asked, never dropped."""
+    found = []
+    for name in [record.get("id")] + list(record.get("aliases", [])) + list(record.get("upstream", [])):
+        cve = cve_of_id(name)
+        if cve and cve not in found:
+            found.append(cve)
+    return found
+
+
+def fixed_in(record, ecosystem, name):
+    """A version that fixes `name` in exactly `ecosystem`, or None: other releases' `affected` entries say nothing about
+    this one. Only "a fix exists" is certain. With several `fixed` events (one per branch) it's the last listed, which
+    isn't always the newest nor this host's branch, so no push may print it as the version to install. A GIT range's
+    fix is a commit, no version."""
+    fixed = None
+    for entry in record.get("affected", []):
+        if entry.get("package", {}).get("ecosystem") != ecosystem or entry.get("package", {}).get("name") != name:
+            continue
+        for rng in entry.get("ranges", []):
+            if rng.get("type") in ("ECOSYSTEM", "SEMVER"):
+                for event in rng.get("events", []):
+                    fixed = event.get("fixed", fixed)
+    return fixed
+
+
+def is_unimportant(record, ecosystem, name):
+    """True when Debian's `urgency` says `unimportant` in every entry for `name` in exactly `ecosystem`. Any other value
+    or shape reads as False, so a record stays visible."""
+    found = [entry.get("ecosystem_specific") for entry in record.get("affected", [])
+             if entry.get("package", {}).get("ecosystem") == ecosystem and entry.get("package", {}).get("name") == name]
+    return bool(found) and all(isinstance(f, dict) and f.get("urgency") == "unimportant" for f in found)
+
+
+def parse_dnf_list(text):
+    """`dnf -q updateinfo list --security` as [(notice, severity, package)], the package as dnf prints it (name, version
+    and architecture), a notice with no severity as "". A line we don't know is NotAnswered: dnf may be saying it
+    couldn't answer. dnf's own `Security:` lines are about what's installed, not notices."""
+    notices = []
+    for line in text.splitlines():
+        if not line.strip() or _DNF_SAYS.fullmatch(line):
+            continue
+        match = _DNF_LIST.fullmatch(line.rstrip())
+        if not match:
+            raise NotAnswered("a line dnf's list doesn't have")
+        notices.append((match.group(1), match.group(2) or "", match.group(3)))
+    return notices
+
+
+def parse_dnf_info(text):
+    """`dnf -q updateinfo info --security` as notice to its CVEs, read from the `CVEs` field alone: a bug's title or the
+    description may name others, and each continuation line stays in the field above it."""
+    notices = {}
+    notice, label, title = None, None, False
+    for line in text.splitlines():
+        if _DNF_RULE.fullmatch(line):
+            title = not title    # the line between two rules is the notice's title
+            notice, label = None, None
+            continue
+        if title or not line.strip() or _DNF_SAYS.fullmatch(line):
+            continue
+        field = _DNF_LABEL.fullmatch(line)
+        more = None if field else _DNF_MORE.fullmatch(line)
+        if field:
+            label, value = field.group(1), field.group(2).strip()
+        elif more and label:
+            value = more.group(1).strip()
+        else:
+            raise NotAnswered("a line dnf's info doesn't have")
+        if label == "Update ID":
+            if not _NOTICE.fullmatch(value):
+                raise NotAnswered("a notice with no good name")
+            notice = value
+            notices.setdefault(notice, [])
+        elif label == "CVEs" and value:
+            if notice is None or not _CVE.fullmatch(value):
+                raise NotAnswered("a CVE line dnf's info doesn't have")
+            notices[notice].append(value)
+    return notices
+
+
+def vercmp_open(groups, installed, vercmp):
+    """(hits, undecided) for the tracker's groups on a host. `installed` maps a package name to its version;
+    `vercmp(a, b)` compares two versions as the host's package manager does, below zero when a is older.
+
+    A version below a group's real `fixed` is a Hit whatever the status word, `Unknown` included: the fix is the
+    tracker's own answer. `fixed: null` means no fix exists, so every version is open (unless the status is `Unknown`:
+    see below), and `affected` is only the version the group was filed against. `Not affected` is neither, whatever else the group says. An `Unknown` group
+    with no fix is the tracker not deciding: its name goes in `undecided`, once, for a card to count."""
+    hits, undecided = [], []
+    for group in groups:
+        if group["status"] in TRACKER_NOT_OPEN:
+            continue
+        fixed = group["fixed"]
+        for package in group["packages"]:
+            version = installed.get(package)
+            if version is None:
+                continue
+            if fixed is not None:
+                if vercmp(version, fixed) < 0:
+                    hits.append(Hit(group["name"], group["issues"], group["severity"], package, fixed))
+            elif group["status"] != "Unknown":
+                hits.append(Hit(group["name"], group["issues"], group["severity"], package, None))
+            elif group["name"] not in undecided:
+                undecided.append(group["name"])
+    return hits, undecided

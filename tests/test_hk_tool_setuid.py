@@ -38,6 +38,7 @@ def test_setuid_items_are_security_with_known_hide():
     assert set(by_key) == {"setuid:/usr/bin/su", "setuid:/usr/bin/wall"}
     su = by_key["setuid:/usr/bin/su"]
     assert (su.level, su.kind, su.known) == ("warn", "security", "hide")
+    assert su.again == "hide"
     when = __import__("datetime").datetime.fromtimestamp(T).strftime("%Y-%m-%d %H:%M")
     assert su.text == "new setuid file /usr/bin/su (owner root:root, mode 4755, 18.0 KiB, changed %s)" % when
     assert "| 2755 | root:tty |" in text and text.startswith("2 setuid or setgid files on /\n")

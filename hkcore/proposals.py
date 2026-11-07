@@ -273,7 +273,8 @@ def fact_words(facts):
     `timeout: 30` says nothing to a reader with no time. `warn` marks what acts on the hosts without being asked,
     and who: a tool that is scheduled runs by itself as soon as it is approved; one that says it only reads
     (`changes = false`, the tool's own word, which nothing checks) can be run by Claude through `hk read` with no tap
-    in any strict turn; and one on triage's belt is run by the triage model with no tap."""
+    in any strict turn, unless it has `needs_confirm`, whose runs take a confirm and which `hk read` refuses; and one
+    on triage's belt is run by the triage model with no tap."""
     if not facts:
         return []
     card = {"": "Has no card", "one": "Has one card", "per-host": "Has a card for each host"}
@@ -284,7 +285,9 @@ def fact_words(facts):
             else "Says it only reads; housekeepd can't check that", "warn": True},
            {"text": "Can run by itself as an auto-fix once the safe list allows it" if facts["auto"]
             else "Doesn't run by itself as an auto-fix", "warn": bool(facts["auto"])}]
-    if not facts["changes"]:
+    if facts["needs_confirm"]:
+        out.append({"text": "A run takes a confirm, and `hk read` refuses it", "warn": False})
+    elif not facts["changes"]:
         out.append({"text": "Claude can run it with no tap through `hk read`", "warn": True})
     if facts["scheduled"]:
         out.append({"text": "Runs by itself %s as %s on %s" % (facts["schedule"], user, where), "warn": True})
@@ -446,8 +449,8 @@ class Proposals:
 
     def _facts(self, name, folder):
         tool = self._load(name, folder)
-        return {"changes": tool.changes, "auto": tool.auto, "hosts": tool.hosts, "user": tool.user,
-                "run_on": tool.run_on, "here": self.engine.here, "schedule": _schedule(tool.every),
+        return {"changes": tool.changes, "needs_confirm": tool.needs_confirm, "auto": tool.auto, "hosts": tool.hosts,
+                "user": tool.user, "run_on": tool.run_on, "here": self.engine.here, "schedule": _schedule(tool.every),
                 "scheduled": self.engine._schedulable(tool), "belt": bool(triage.belt({name: tool})),
                 "card": tool.card, "timeout": tool.timeout, "params": toolspec.inventory({name: tool})[0]["params"]}
 

@@ -1,5 +1,5 @@
-// The page: the ask box, the verdict, the findings with their fix buttons, the notes, one card per watched thing, the cases,
-// the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
+// The page: the ask box, the verdict, the findings with their fix buttons, the notes, the scout's suggestions and tasks,
+// one card per watched thing, the cases, the tools with a form each (docs/design.md, The page and the API). `#case/<id>` opens a case in the panel, short
 // verdict on top; `#cases` goes to the cases list; `#safe` opens the safe list (the fixes housekeepd runs by itself,
 // and the open offers) in the panel. Data comes from the same-origin JSON API
 // (hkcore/web.py); every POST that changes something carries the run code from /api/status.
@@ -191,10 +191,14 @@ function findingEls(list, now, seen) {
 }
 
 // The logo's light in the tab and the header says what the verdict says, and grey when this page can't tell.
+let brandFailed = false;    // the logo's image failed to load (the server went): the next call sets its src again
 function setIcon(tone) {
   const href = `/static/icon-${tone}.svg`;
   if ($("icon").getAttribute("href") !== href) $("icon").setAttribute("href", href);
-  if ($("brand-icon").getAttribute("src") !== href) $("brand-icon").setAttribute("src", href);
+  if ($("brand-icon").getAttribute("src") !== href || brandFailed) {
+    brandFailed = false;
+    $("brand-icon").setAttribute("src", href);    // setting a src loads it again, the same one included
+  }
 }
 
 function renderSummary(s, now) {
@@ -220,7 +224,14 @@ function renderSummary(s, now) {
     ...own.filter((c) => !asking.has(c.id)).map((c) => cachedCase("need", c, now, caseSeen))]);
   syncChildren($("notes"), findingEls(withWhy(notes), now, seen));
   for (const id of [...findingCache.keys()]) if (!seen.has(id)) findingCache.delete(id);
-  const shown = new Set([...findings.map((f) => f.case), ...own.map((c) => c.id)]);
+  const ofIdea = (idea) => open.filter((c) => c.kind === "suggestion" && c.idea === idea);    // an accepted one is a case
+  const ideas = ofIdea("new");
+  const tasks = ofIdea("task");
+  // One with a prompt waiting is that prompt's row, as any case is: not in its list as well.
+  renderSuggestions(s, ideas.filter((c) => !asking.has(c.id)), tasks.filter((c) => !asking.has(c.id)), now, caseSeen,
+    ideas.length);
+  const shown = new Set([...findings.map((f) => f.case), ...own.map((c) => c.id), ...ideas.map((c) => c.id),
+    ...tasks.map((c) => c.id)]);
   renderCases(open.filter((c) => !shown.has(c.id)), now, caseSeen);    // each open case is listed once
   for (const id of [...caseRowCache.keys()]) if (!caseSeen.has(id)) caseRowCache.delete(id);
   document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
@@ -229,7 +240,8 @@ function renderSummary(s, now) {
 // -- cases ----------------------------------------------------------------------------------------------------
 
 const KIND_LABEL = { rule: "rule", security: "security", capture: "capture", hog: "hog", detector: "detector",
-  finding: "finding", note: "note", look: "daily look", review: "review", autofix: "auto-fix", ask: "conversation", tool: "new tool" };
+  finding: "finding", note: "note", look: "daily look", review: "review", autofix: "auto-fix", ask: "conversation", tool: "new tool",
+  scout: "scout", suggestion: "suggestion" };
 
 // A case's colour as a finding level: the server's (cases.level_of: its finding's level, so a case, its finding
 // and its card agree). The page and the API ship together, so there is no fallback.
@@ -249,20 +261,28 @@ function withDates(text) {
     (i % 2 ? el("span", { class: "nowrap" }, part) : part)).filter((p) => p !== "");
 }
 
+// Where a case is about: a suggestion may name several hosts.
+function hostsText(c) {
+  return Array.isArray(c.hosts) && c.hosts.length ? c.hosts.join(", ") : c.host || "";
+}
+
 function caseMeta(c) {
+  if (c.kind === "suggestion" && c.idea === "task") return "task";    // not "suggestion": the heading says what it is, and a task has stopped being one
+  if (c.kind === "suggestion" && c.idea === "new") return "idea";
   if (c.claude_label) return c.claude_label;    // the server's: "for Claude Code", or "Claude looked"
   return KIND_LABEL[c.kind] || String(c.kind || "case");
 }
 
 // One case as a line: the dot, the host and the title (a link to the case), its kind and age at the right, and
-// the first why line under it (dim), or for a quiet case its `quiet_text`. `where` is "need" (the home page's Needs you) or "row" (the cases list).
+// the first why line under it (dim), or for a quiet case its `quiet_text`. `where` is "need" (the home page's Needs you),
+// "row" (the cases list) or "idea" (the suggestions and the tasks).
 function caseRowEl(c, now, where) {
   const quiet = c.quiet ? " quiet" : "";
   const when = c.closed ? c.closed : c.opened;
   const why = where === "row" && c.why ? shortWhy(c.why) : c.quiet ? String(c.quiet_text || "") : "";
   return el("li", { class: `finding case-row lvl-${caseLevel(c)}${quiet}`, "data-case": c.id },
     dotEl(caseLevel(c), c.quiet),
-    el("span", { class: "ftext" }, c.host ? el("span", { class: "fhost" }, c.host) : null,
+    el("span", { class: "ftext" }, hostsText(c) ? el("span", { class: "fhost" }, hostsText(c)) : null,
       el("a", { href: `#case/${c.id}`, class: "caselink" }, c.title || `case ${c.id}`)),
     el("span", { class: "fmeta" }, caseMeta(c),
       when ? el("span", { class: "since", "data-since": when }, sinceText(when, now)) : null),
@@ -292,6 +312,60 @@ function renderCases(rows, now, seen) {
   } else if (closed.length) {
     syncChildren($("cases-closed"), closed.map((c) => cachedCase("row", c, now, seen)));
   }
+}
+
+let lookTapEl = null;    // Look now and what it said: made once, so a poll never wipes a refusal
+let scoutDrawn = "";    // the scout's line as last drawn: a poll redraws only when it changed
+
+// What the scout does, in one line of parts: the look open (running, queued or limited alike), why the daily look can't
+// run, when it runs, and how the last one ended, all as the server says. No `at` means no daily look to speak of.
+function scoutLine(sc, now) {
+  const parts = [];
+  if (sc.running) {
+    parts.push([el("a", { href: `#case/${sc.running}`, class: "caselink" }, `A look is open: case ${sc.running}`)]);
+  }
+  if (sc.enabled) parts.push([`Looks every day at ${sc.at}`]);
+  else if (sc.at && sc.why) parts.push([String(sc.why)]);
+  if (sc.last_at) parts.push(["Last look ", ageEl(sc.last_at, now), `: ${sc.last_line}`]);
+  return metaEls(parts);
+}
+
+// The Suggestions section under the notes: what waits, the folded tasks, the scout's line and Look now, which needs the
+// agent and the scout's own files (`hk scout` works with no `at`). With none of these there is nothing to show.
+function renderSuggestions(s, ideas, tasks, now, seen, waiting = ideas.length) {
+  const sc = s.scout;
+  // "None waiting" only when none is: one at a prompt is that prompt's row, and the verdict counts it.
+  $("suggestion-list").className = waiting ? "flist" : "flist none";
+  syncChildren($("suggestion-list"), ideas.map((c) => cachedCase("idea", c, now, seen)));
+  syncChildren($("task-list"), tasks.map((c) => cachedCase("idea", c, now, seen)));
+  $("tasks").hidden = !tasks.length;
+  $("tasks-title").textContent = `Tasks (${tasks.length})`;
+  const drawn = JSON.stringify([sc.running, sc.enabled, sc.at, sc.why, sc.last_at, sc.last_line]);
+  if (drawn !== scoutDrawn) {
+    scoutDrawn = drawn;
+    $("scout-line").replaceChildren(...scoutLine(sc, now));
+    if (lookTapEl) {    // a refusal was about the look that was open: it goes when the look does
+      lookTapEl[1].className = "tap-say";
+      lookTapEl[1].textContent = "";
+    }
+  }
+  if (!lookTapEl) {
+    const say = el("p", { class: "tap-say", role: "status" });
+    const tap = tapButton("Look now", "tap", say, async () => {
+      const r = await postJSON("/api/scout");
+      if (r.ok) {
+        tap.disabled = false;
+        say.textContent = "";
+        window.location.hash = `#case/${r.body.case}`;    // route() opens it
+        poll();
+      }
+      return r;
+    });
+    lookTapEl = [tap, say];
+    $("scout-look").replaceChildren(...lookTapEl);
+  }
+  $("scout-look").hidden = !s.agent.enabled;
+  $("suggestions").hidden = !(ideas.length || tasks.length || s.agent.enabled || sc.at || sc.running || sc.last_at);
 }
 
 async function loadClosed(force = false) {
@@ -887,7 +961,7 @@ function hhmm(ts, now) {
   return now - ts > DAY_S * 0.9 ? `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${t}` : t;
 }
 
-const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled"]);
+const LINE_PREFIX = new Set(["opened", "closed", "resolved", "attention", "opened case", "no verdict", "fix dropped", "settled", "suggestions", "joined"]);
 
 function lineText(ln, name) {
   if (ln.kind === "verdict") return `${name} triaged`;
@@ -1017,7 +1091,7 @@ async function drawCase(cid, signal, message = "") {
   const now = serverNow();
   $("panel-title").replaceChildren(
     dotEl(caseLevel(c), c.quiet),
-    el("span", { class: "case-title" }, `${c.host || "?"} · ${c.title || "case " + cid}`));
+    el("span", { class: "case-title" }, `${hostsText(c) || "?"} · ${c.title || "case " + cid}`));
   const view = viewOf(cid);
   const body = $("panel-body");
   const top = body.scrollTop;
@@ -1471,6 +1545,16 @@ function renderAsk(s) {
 // right before the first status. `view` holds the regions and the reply box, which stay through a redraw.
 function agentEls(c, now, say, view) {
   const a = c.agent;
+  const idea = c.kind === "suggestion";
+  // A suggestion's `say` is up under its body with the taps: Stop's words have their own, right under Stop. They
+  // come back through the redraw in `view.agentMsg`.
+  // Only a redraw of the page that is open has them: a page opened again (or whose draw never landed) starts clean.
+  const agentSay = idea ? el("p", { class: "tap-say", role: "status" }, caseView === view ? view.agentMsg || "" : "") : say;
+  view.agentMsg = "";
+  const redraw = (text) => {
+    if (idea) view.agentMsg = text;
+    refreshCase(c.id, idea ? "" : text);
+  };
   const going = pollEvery(a.state) > 0;
   const started = Boolean(a.session) || going;
   // With the agent off nothing new starts (no reply box, no Look), but a turn still going can be watched and stopped.
@@ -1489,27 +1573,28 @@ function agentEls(c, now, say, view) {
     out.push(el("p", { class: "dim agent-off" }, String(a.why ?? "")));
   }
   const taps = [];
-  if (a.enabled && !started) {
-    taps.push(tapButton("Look into it", "tap", say, async () => {
+  if (a.enabled && !started && !idea) {    // on a suggestion it would be a second way to start Claude, and not Accept
+    taps.push(tapButton("Look into it", "tap", agentSay, async () => {
       const r = await postJSON("/api/ask", { case: c.id, look: true });
       if (r.ok) {
-        say.textContent = "Claude is looking into it.";
-        refreshCase(c.id, say.textContent);
+        agentSay.textContent = "Claude is looking into it.";
+        redraw(agentSay.textContent);
       }
       return r;
     }));
   }
   if (going) {
-    taps.push(tapButton("Stop", "tap", say, async () => {
+    taps.push(tapButton("Stop", "tap", agentSay, async () => {
       const r = await postJSON(`/api/ask/${c.id}/stop`);
       if (r.ok) {
-        say.textContent = "Stopping.";
-        refreshCase(c.id, say.textContent);
+        agentSay.textContent = "Stopping.";
+        redraw(agentSay.textContent);
       }
       return r;
     }));
   }
   if (taps.length) out.push(el("div", { class: "actions agent-taps" }, taps));
+  if (idea) out.push(agentSay);
   if (a.limit_text) out.push(el("p", { class: "agent-limit" }, String(a.limit_text)));
   if (a.resume_cmd) out.push(el("p", { class: "agent-resume dim" }, "In a terminal: ", el("code", {}, String(a.resume_cmd))));
   return out;
@@ -1524,6 +1609,14 @@ function caseEls(c, now, message, view) {
     closed ? ago(now - c.closed) : ago(now - c.opened).replace(" ago", "")];
   if (c.claude_label && !closed) meta.push(c.claude_label);
   out.push(el("p", { class: "case-meta dim" }, meta.join(" · ")));
+  // A suggestion's body is words a model wrote after reading outside pages: text-only, and its taps stand right under it.
+  const idea = c.kind === "suggestion";
+  if (idea && c.evidence) {
+    const words = el("div", { class: "md tl-claude idea-body" });
+    words.innerHTML = renderMarkdown(String(c.evidence), { textOnly: true });
+    out.push(words);
+  }
+  const ideaAt = out.length;
   const evidence = el("pre", { class: "evidence" }, String(c.evidence || ""));
   if (security && c.evidence) {    // the raw item first: Expected rests on the facts, not on a summary
     out.push(el("h3", { class: "case-h" }, "Evidence"), evidence);
@@ -1574,28 +1667,105 @@ function caseEls(c, now, message, view) {
     ? offerEl(c.offer, "case", (text) => { refreshCase(c.id, text); poll(); }) : null;
   view.timeline = el("ul", { class: "timeline" }, timelineEls(Array.isArray(c.lines) ? c.lines : [], now, modelName(c), offer));
   out.push(el("h3", { class: "case-h" }, "Timeline"), view.timeline, ...agentEls(c, now, say, view));
-  if (!security && c.evidence) {
+  if (!security && !idea && c.evidence) {
     out.push(el("details", { class: "tl-fold ev-fold", "data-fold": "evidence" }, el("summary", {}, "Evidence"), evidence));
   }
   const taps = [];
   const tap = (label, verb, ask) => tapButton(label, "tap", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/${verb}`);
     if (r.ok) {
-      say.textContent = r.body && r.body.note ? `Added to the notes for ${c.host}: ${r.body.note}` : "Done.";
+      say.textContent = r.body && r.body.note ? `Added to the notes for ${c.host}: ${r.body.note}` : tapWords(r.body, "Done.");
       refreshCase(c.id, say.textContent);
       loadClosed(true).then(poll);
     }
     return r;
   }, ask);
-  for (const verb of Array.isArray(c.taps) ? c.taps : []) {    // the server says which taps this case takes
+  // Accept's turn is further down: the panel goes there, and new text is followed from then on.
+  const accept = () => tapButton("Accept", "tap", say, async () => {
+    const r = await postJSON(`/api/cases/${c.id}/accept`);
+    if (r.ok) {
+      say.textContent = tapWords(r.body, "Accepted: each change takes a tap.");
+      await refreshCase(c.id, say.textContent);
+      const panel = $("panel-body");
+      panel.scrollTop = panel.scrollHeight;
+      poll();
+    }
+    return r;
+  });
+  const verbs = Array.isArray(c.taps) ? c.taps : [];    // the server says which taps this case takes
+  // A reason is how the scout learns: it reads what it filed (a suggestion, a security case), not its own look's case.
+  const reasoned = c.source === "scout" && c.kind !== "scout" && verbs.includes("dismiss");
+  const verbOf = new Map();    // each tap to its verb
+  for (const verb of verbs) {
+    const made = taps.length;
     if (verb === "noise") taps.push(tap("Noise", verb));
     else if (verb === "should-push") taps.push(tap("Should have pushed", verb));
-    else if (verb === "expected") taps.push(tap("Expected", verb, `Mark this as expected on ${c.host}? It will not alert again.`));
-    else if (verb === "dismiss") taps.push(tap("Dismiss", verb));
+    else if (verb === "expected") taps.push(tap("Expected", verb, c.expected_words));
+    else if (verb === "accept") taps.push(accept());
+    else if (verb === "task") taps.push(tap("Make it a task", verb));
+    else if (verb === "dismiss") taps.push(reasoned ? dismissOpener(c, view) : tap("Dismiss", verb));
+    if (taps.length > made) verbOf.set(taps[made], verb);
   }
-  if (taps.length) out.push(el("div", { class: "actions taps" }, taps));
-  out.push(say);
+  if (idea) {
+    // A page's first draw, and a tap that wasn't in the last draw (Accept, back where Done stood): a poll's redraw must
+    // not dim a tap that stays, and one that appears under the thumb takes nothing for a moment.
+    const fresh = taps.filter((b) => caseView !== view || !(view.verbs || []).includes(verbOf.get(b)));
+    if (fresh.length) inert(fresh);
+    view.verbs = taps.map((b) => verbOf.get(b));
+  }
+  const end = [taps.length ? el("div", { class: "actions taps" }, taps) : null, reasoned ? view.dismiss.el : null, say]
+    .filter(Boolean);
+  out.splice(idea ? ideaAt : out.length, 0, ...end);
   return out;
+}
+
+// What a tap's answer says: a tap that found the work done already reads so, never as its own success.
+function tapWords(answer, done) {
+  if (!answer || !answer.already) return done;
+  return answer.closed ? `Closed already: ${answer.closed}` : "Accepted already.";
+}
+
+// A tap just drawn takes nothing for a moment, as a new prompt does: the second half of the double tap that opened the
+// page can't land on it. While it is disabled no work can start, so the end of this never frees a tap at work.
+function inert(buttons) {
+  for (const b of buttons) b.disabled = true;
+  setTimeout(() => {
+    for (const b of buttons) b.disabled = false;
+  }, INERT_MS);
+}
+
+// Dismiss on what the scout filed: the tap opens a box for the reason, which is optional, and Dismiss it sends. The box
+// lives in the case's view, so what is typed in it survives a redraw.
+function dismissOpener(c, view) {
+  // An accepted idea is wanted: its Dismiss closes it done, and the words say so.
+  const done = c.idea === "accepted";
+  if (!view.dismiss) {
+    const reason = el("input", { type: "text", class: "dismiss-reason", placeholder: "Reason (optional)",
+      "aria-label": "Reason (optional)", autocomplete: "off" });
+    const say = el("p", { class: "tap-say", role: "status" });
+    const send = tapButton("Dismiss it", "tap", say, async () => {
+      const why = reason.value.trim();
+      const r = await postJSON(`/api/cases/${c.id}/dismiss`, why ? { reason: why } : {});
+      if (r.ok) {
+        const words = view.dismiss.done ? "Done." : "Dismissed.";
+        view.dismiss = null;
+        refreshCase(c.id, tapWords(r.body, words));
+        loadClosed(true).then(poll);
+      }
+      return r;
+    });
+    const box = el("div", { class: "dismiss-box" }, reason, el("div", { class: "actions" }, send), say);
+    box.hidden = true;
+    view.dismiss = { el: box, reason, send, done };
+  }
+  view.dismiss.done = done;    // the idea may have been accepted since the box was made
+  view.dismiss.send.textContent = done ? "Done" : "Dismiss it";
+  const opener = el("button", { type: "button", class: "tap" }, done ? "Done" : "Dismiss");
+  opener.addEventListener("click", () => {
+    view.dismiss.el.hidden = false;
+    view.dismiss.reason.focus();
+  });
+  return opener;
 }
 
 // A diff's added and removed lines keep their colour on every row they wrap to; a file's `---`/`+++` header pair, which
@@ -1692,7 +1862,7 @@ function suggestionsEl(list, say) {
 }
 
 function refreshCase(cid, message) {
-  if (caseShown === cid && $("panel").open && panelAbort) drawCase(cid, panelAbort.signal, message);
+  return caseShown === cid && $("panel").open && panelAbort ? drawCase(cid, panelAbort.signal, message) : undefined;
 }
 
 // -- notes and expected items under a host --------------------------------------------------------------------
@@ -1878,7 +2048,7 @@ function toolEl(t) {
     }
     const host = hostSelect ? hostSelect.value : hosts[0];
     const req = { tool: t.name, host, args, detail: true };
-    if (t.changes) {
+    if (t.changes || t.needs_confirm) {
       if (!window.confirm(confirmFor({ tool: t.name, host, args }))) return;
       req.confirm = true;
     }
@@ -2067,6 +2237,10 @@ document.addEventListener("visibilitychange", () => {
 document.addEventListener("error", (e) => {
   const img = e.target;
   if (!img || img.tagName !== "IMG" || !img.parentNode) return;
+  if (img === $("brand-icon")) {    // the logo stays, whatever the server does: setIcon loads it again
+    brandFailed = true;
+    return;
+  }
   const alt = img.getAttribute("alt");
   img.replaceWith(el("span", { class: "img-gone dim" }, `image not available${alt ? ": " + alt : ""}`));
 }, true);

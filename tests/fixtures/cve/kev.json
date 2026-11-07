@@ -1,0 +1,58 @@
+{
+ "title": "CISA Catalog of Known Exploited Vulnerabilities",
+ "catalogVersion": "2026.11.04",
+ "dateReleased": "2026-11-04T20:00:05.774Z",
+ "count": 1768,
+ "vulnerabilities": [
+  {
+   "cveID": "CVE-2014-0160",
+   "vendorProject": "OpenSSL",
+   "product": "OpenSSL",
+   "vulnerabilityName": "OpenSSL Information Disclosure Vulnerability",
+   "dateAdded": "2022-05-04",
+   "shortDescription": "The TLS and DTLS implementations in OpenSSL do not properly ",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2022-05-25",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2014-0160",
+   "cwes": [
+    "CWE-125"
+   ]
+  },
+  {
+   "cveID": "CVE-2021-44228",
+   "vendorProject": "Apache",
+   "product": "Log4j2",
+   "vulnerabilityName": "Apache Log4j2 Remote Code Execution Vulnerability",
+   "dateAdded": "2021-12-10",
+   "shortDescription": "Apache Log4j2 contains a vulnerability where JNDI features d",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2021-12-24",
+   "knownRansomwareCampaignUse": "Known",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2021-44228",
+   "cwes": [
+    "CWE-20",
+    "CWE-400",
+    "CWE-502"
+   ]
+  },
+  {
+   "cveID": "CVE-2024-27834",
+   "vendorProject": "Apple",
+   "product": "Multiple Products",
+   "vulnerabilityName": "Apple Multiple Products Improper Authentication Vulnerability",
+   "dateAdded": "2026-11-04",
+   "shortDescription": "Apple iOS, iPadOS, macOS, Safari, tvOS and watchOS 10.5 cont",
+   "requiredAction": "Apply mitigations per vendor instructions.",
+   "dueDate": "2026-11-18",
+   "knownRansomwareCampaignUse": "Unknown",
+   "forensicTriage": "No",
+   "notes": "https://nvd.nist.gov/vuln/detail/CVE-2024-27834",
+   "cwes": [
+    "CWE-287"
+   ]
+  }
+ ]
+}

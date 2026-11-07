@@ -1,0 +1,1119 @@
+"""tools/cve/cvefeeds.py: the public vulnerability feeds, each saying when it did not answer. Every Feeds here points at
+FakeFeeds on loopback; nothing reaches a real feed. The dnf fixtures are cuts of real `dnf updateinfo` output."""
+import json
+import subprocess
+import sys
+
+import pytest
+
+from hk_testlib import FEED_FIXTURES, HK, FakeFeeds, feed_fixture, padded_kev, padded_tracker, py39
+
+sys.path.insert(0, str(HK / "tools" / "cve"))
+import cvefeeds    # noqa: E402
+from cvefeeds import NotAnswered    # noqa: E402
+
+CURL = {"ecosystem": "Debian:12", "name": "curl", "version": "7.88.1-10"}
+NGINX = {"ecosystem": "Debian:13", "name": "nginx", "version": "1.26.3-3"}
+STDLIB = {"ecosystem": "Go", "name": "stdlib", "version": "1.26.1"}
+CANARY_ID = FakeFeeds.ANCIENT_ID
+
+
+@pytest.fixture
+def fake():
+    with FakeFeeds() as server:
+        yield server
+
+
+@pytest.fixture
+def pauses():
+    return []
+
+
+@pytest.fixture
+def feeds(fake, pauses):
+    return feeds_of(fake, pauses)
+
+
+def feeds_of(fake, pauses=None, **options):
+    pauses = [] if pauses is None else pauses
+    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, pause=pauses.append, **options)
+
+
+def key(query):
+    return (query["ecosystem"], query["name"], query["version"])
+
+
+def many(count, ecosystem="Debian:13"):
+    return [{"ecosystem": ecosystem, "name": "pkg%d" % i, "version": "1.0"} for i in range(count)]
+
+
+def test_is_unimportant_reads_only_its_own_entry_and_shape():
+    def entry(ecosystem, specific):
+        return {"package": {"ecosystem": ecosystem, "name": "curl"}, "ecosystem_specific": specific}
+    plain = {"urgency": "unimportant"}
+    assert cvefeeds.is_unimportant({"affected": [entry("Debian:13", plain)]}, "Debian:13", "curl")
+    assert not cvefeeds.is_unimportant({"affected": [entry("Debian:12", plain)]}, "Debian:13", "curl")
+    assert not cvefeeds.is_unimportant({"affected": [entry("Debian:13", plain)]}, "Debian:13", "wget")
+    assert not cvefeeds.is_unimportant({}, "Debian:13", "curl")
+    for odd in ("unimportant", {"urgency": ["unimportant"]}, {"urgency": "Unimportant"}, None, {}):
+        assert not cvefeeds.is_unimportant({"affected": [entry("Debian:13", odd)]}, "Debian:13", "curl")
+    both = {"affected": [entry("Debian:13", plain), entry("Debian:13", {"urgency": "high"})]}
+    assert not cvefeeds.is_unimportant(both, "Debian:13", "curl")
+
+
+# OSV batches
+
+
+def test_batch_reads_every_page(fake, feeds):
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001", "DEBIAN-CVE-2023-0002", "DEBIAN-CVE-2023-0003"]
+    fake.page_size = 2
+    assert feeds.osv_batch([CURL]) == [["DEBIAN-CVE-2023-0001", "DEBIAN-CVE-2023-0002", "DEBIAN-CVE-2023-0003"]]
+    assert len(fake.batches()) == 2
+
+
+def test_batch_reads_the_captured_pages(fake, feeds):
+    page1, page2 = feed_fixture("osv-batch-page1.json"), feed_fixture("osv-batch-page2.json")
+    for page in (page1, page2):    # the captures predate the control canary every request carries now
+        page["results"].append(page["results"][-1])
+    fake.replies["/v1/querybatch"] += [("json", page1), ("json", page2)]
+    unknown = {"ecosystem": "Debian:12", "name": "no-such-package", "version": "1.0"}
+    linux = {"ecosystem": "Debian:12", "name": "linux", "version": "4.0-1"}
+    want = [v["id"] for v in page1["results"][0]["vulns"] + page2["results"][0]["vulns"]]
+    assert feeds.osv_batch([linux, unknown]) == [want, []]
+    second = fake.batches()[1]
+    assert second[0]["page_token"] == page1["results"][0]["next_page_token"]
+    assert [q["package"]["name"] for q in second] == ["linux", "openssl", "stdlib"]    # a later page carries its canaries too
+
+
+def test_a_long_list_is_split_each_with_its_canaries(fake, feeds):
+    queries = many(cvefeeds.BATCH_MAX + 1)
+    for q in queries:
+        fake.hits[key(q)] = ["DEBIAN-CVE-2024-%s" % q["name"][3:].zfill(4)]
+    answers = feeds.osv_batch(queries)
+    assert answers == [["DEBIAN-CVE-2024-%s" % q["name"][3:].zfill(4)] for q in queries]
+    batches = fake.batches()
+    assert len(batches) == 2
+    for batch in batches:
+        assert len(batch) <= cvefeeds.BATCH_MAX
+        assert batch[-2]["package"] == {"name": "openssl", "ecosystem": "Debian:13"}
+        assert batch[-1]["package"] == {"name": "stdlib", "ecosystem": "Go"}    # the control, in every request
+
+
+def test_batch_max_is_what_the_feed_was_seen_to_take():
+    assert cvefeeds.BATCH_MAX == FakeFeeds.OSV_MAX == 1000
+
+
+def test_a_batch_of_many_ecosystems_stays_under_the_limit_with_its_canaries(fake, feeds):
+    queries = many(cvefeeds.BATCH_MAX - 1) + many(1, "Debian:12") + many(1, "Alpine:v3.20") + many(1, "Go")
+    assert feeds.osv_batch(queries) == [[]] * len(queries)
+    assert all(len(batch) <= cvefeeds.BATCH_MAX for batch in fake.batches())
+
+
+def test_unread_page_is_not_answered(fake, feeds):
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001", "DEBIAN-CVE-2023-0002"]
+    fake.page_size = 1
+    fake.dead_pages = True
+    with pytest.raises(NotAnswered):
+        feeds.osv_batch([CURL])
+
+
+def test_pages_that_never_end_are_not_answered(fake, feeds):
+    looping = {"results": [{"vulns": [{"id": "CVE-2023-0001"}], "next_page_token": "P:again"},
+                           {"vulns": [{"id": CANARY_ID}]}, {"vulns": [{"id": CANARY_ID}]}]}
+    fake.replies["/v1/querybatch"] += [("json", looping)] * (cvefeeds.MAX_PAGES + 1)
+    with pytest.raises(NotAnswered, match="after %d rounds" % cvefeeds.MAX_PAGES):    # a round is one page of each question
+        feeds.osv_batch([CURL])
+    assert len(fake.batches()) == cvefeeds.MAX_PAGES
+
+
+def test_an_empty_canary_is_that_ecosystem_not_asked(fake, feeds):
+    fake.hits[("Debian:12", "openssl", "0.9.8")] = []
+    assert feeds.osv_batch([CURL]) == [None]
+
+
+ALPINE = {"ecosystem": "Alpine:v3.99", "name": "busybox", "version": "1.0"}
+
+
+def test_a_silent_canary_fails_only_its_own_ecosystem(fake, pauses, feeds):
+    fake.hits[("Alpine:v3.99", "curl", "7.0.0")] = []    # a release OSV has nothing for
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001"]
+    assert feeds.osv_batch([CURL, ALPINE, NGINX]) == [["DEBIAN-CVE-2023-0001"], None, []]
+    assert len(fake.batches()) == 1 and pauses == []    # no extra request, no retry
+
+
+def test_every_ecosystem_silent_but_the_control_is_still_an_answer(fake, feeds):
+    fake.hits[("Alpine:v3.99", "curl", "7.0.0")] = []
+    fake.hits[("Debian:12", "openssl", "0.9.8")] = []
+    assert feeds.osv_batch([CURL, ALPINE]) == [None, None]    # two releases OSV has nothing for, and OSV itself is up
+
+
+def test_every_request_carries_the_control_canary(fake, feeds):
+    feeds.osv_batch([CURL, NGINX])
+    [batch] = fake.batches()
+    assert [(q["package"]["ecosystem"], q["package"]["name"], q["version"]) for q in batch[2:]] == [
+        ("Debian:12", "openssl", "0.9.8"), ("Debian:13", "openssl", "0.9.8"), ("Go", "stdlib", "1.20.0")]
+    feeds.osv_batch([STDLIB])
+    assert len(fake.batches()[1]) == 2    # a Go question is its own control: one canary, not two
+
+
+def test_a_silent_control_beside_an_answering_canary_leaves_go_unasked(fake, feeds):
+    fake.hits[("Go", "stdlib", "1.20.0")] = []    # OSV is up, and has nothing for Go now
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001"]
+    assert feeds.osv_batch([CURL]) == [["DEBIAN-CVE-2023-0001"]]    # the control is no question of the caller's
+    assert feeds.osv_batch([CURL, STDLIB]) == [["DEBIAN-CVE-2023-0001"], None]    # a Go question reads as silent
+
+
+def test_the_control_silent_with_a_release_silent_keeps_what_answered_and_says_so(fake, feeds):
+    fake.hits[("Go", "stdlib", "1.20.0")] = []
+    fake.hits[("Debian:12", "openssl", "0.9.8")] = []    # a kept container's release, silent with Go
+    fake.hits[key(NGINX)] = ["DEBIAN-CVE-2023-0002"]
+    assert feeds.control_silent is False
+    assert feeds.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]]    # Debian:13 answers: its answer stands
+    assert feeds.control_silent is True    # and the caller is told the silent release can't be explained
+    del fake.hits[("Go", "stdlib", "1.20.0")]    # the control answering: the same release is only its own
+    other = cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, pause=lambda s: None)
+    assert other.osv_batch([CURL, NGINX]) == [None, ["DEBIAN-CVE-2023-0002"]] and other.control_silent is False
+
+
+def test_the_control_silent_beside_a_go_question_and_an_answering_release_is_only_go(fake, feeds):
+    fake.hits[("Go", "stdlib", "1.20.0")] = []
+    fake.hits[key(NGINX)] = ["DEBIAN-CVE-2023-0002"]
+    assert feeds.osv_batch([NGINX, STDLIB]) == [["DEBIAN-CVE-2023-0002"], None]    # one silent: Go alone
+
+
+def test_a_request_with_every_canary_silent_is_not_answered(fake, feeds):
+    fake.hits[("Go", "stdlib", "1.20.0")] = []
+    fake.hits[("Debian:12", "openssl", "0.9.8")] = []
+    with pytest.raises(NotAnswered, match="canary"):
+        feeds.osv_batch([CURL])    # OSV itself is silent: the control and the release both
+    with pytest.raises(NotAnswered, match="canary"):
+        feeds.osv_batch([STDLIB])    # a Go question is its own control
+
+
+def test_a_silent_release_alone_in_a_request_is_not_an_outage(fake, pauses, feeds):
+    fake.hits[("Alpine:v3.99", "curl", "7.0.0")] = []
+    assert feeds.osv_batch([ALPINE]) == [None]    # the only ecosystem asked, and the control answered
+    assert len(fake.batches()) == 1 and pauses == []
+
+
+def test_a_silent_release_filling_the_last_request_is_not_an_outage(fake, feeds):
+    fake.hits[("Alpine:v3.99", "curl", "7.0.0")] = []
+    queries = many(cvefeeds.BATCH_MAX - 2) + [dict(ALPINE, name="b%d" % i) for i in range(40)]    # the first request is full
+    answers = feeds.osv_batch(queries)
+    assert answers[:-40] == [[]] * (cvefeeds.BATCH_MAX - 2) and answers[-40:] == [None] * 40
+    first, last = fake.batches()
+    assert len(first) == cvefeeds.BATCH_MAX and {q["package"]["ecosystem"] for q in last} == {"Debian:13", "Alpine:v3.99", "Go"}
+
+
+def test_every_request_of_a_run_carries_the_canaries_of_the_whole_run(fake, feeds):
+    queries = many(cvefeeds.BATCH_MAX - 3) + [ALPINE]    # the second request holds only Alpine's question
+    feeds.osv_batch(queries)
+    first, last = fake.batches()
+    assert len(first) == cvefeeds.BATCH_MAX and len(last) == 4
+    assert [q["package"]["ecosystem"] for q in first[-3:]] == [q["package"]["ecosystem"] for q in last[-3:]] == [
+        "Debian:13", "Alpine:v3.99", "Go"]
+
+
+def _requests_answering(count_by_request, silent_in):
+    """Replies for a two-request run of Debian:13 questions (and so Debian:13's canary and Go's): request number
+    `silent_in` has the control silent, the other answers. Every question has no hits."""
+    def reply(n, control_answers):
+        answering = {"vulns": [{"id": CANARY_ID}]}
+        return ("json", {"results": [{}] * n + [answering, answering if control_answers else {}]})
+    return [reply(n, i != silent_in) for i, n in enumerate(count_by_request)]
+
+
+@pytest.mark.parametrize("silent_in", [0, 1])
+def test_the_control_silent_in_any_one_request_of_several_is_told(fake, feeds, silent_in):
+    size = cvefeeds.BATCH_MAX - 2    # a request holds this many questions, with Debian:13's canary and Go's
+    fake.replies["/v1/querybatch"] += _requests_answering([size, 1], silent_in)
+    assert feeds.control_silent is False
+    assert feeds.osv_batch(many(size + 1)) == [[]] * (size + 1)    # what answered stands
+    assert feeds.control_silent is True    # whichever request it was: the flag is the run's
+    assert len(fake.batches()) == 2
+
+
+def test_a_request_silent_on_every_canary_while_another_answers_is_still_not_answered(fake, pauses, feeds):
+    size = cvefeeds.BATCH_MAX - 2
+    silent = ("json", {"results": [{}] * 3})    # the one question and both canaries
+    fake.replies["/v1/querybatch"] += [("pass",), silent, silent, silent]
+    with pytest.raises(NotAnswered, match="canary"):
+        feeds.osv_batch(many(size + 1))    # OSV stopped answering between two requests: a real outage, said so
+    assert len(pauses) == 2
+
+
+def test_a_real_outage_is_still_not_answered(fake, feeds):
+    for canary in cvefeeds.CANARIES.values():
+        for ecosystem in ("Debian:12", "Alpine:v3.99", "Go"):
+            fake.hits[(ecosystem,) + canary] = []
+    with pytest.raises(NotAnswered, match="canary"):
+        feeds.osv_batch([CURL, ALPINE])
+
+
+def test_ubuntu_needs_two_hits_to_have_a_feed(fake, feeds):
+    ubuntu = {"ecosystem": "Ubuntu:24.10", "name": "curl", "version": "7.1"}
+    fake.hits[("Ubuntu:24.10", "openssl", "0.9.8")] = ["UBUNTU-CVE-2025-0001"]    # 24.10 has 1 record, and reads clear
+    assert feeds.osv_batch([ubuntu, CURL]) == [None, []]
+    fake.hits[("Ubuntu:24.10", "openssl", "0.9.8")] = ["UBUNTU-CVE-2025-0001", "UBUNTU-CVE-2025-0002"]
+    assert feeds.osv_batch([ubuntu]) == [[]]
+
+
+def test_a_paged_ubuntu_canary_is_enough(fake, feeds):
+    ubuntu = {"ecosystem": "Ubuntu:24.04:LTS", "name": "curl", "version": "7.1"}
+    fake.page_size = 1    # the first page holds one hit, and says there is more
+    fake.hits[("Ubuntu:24.04:LTS", "openssl", "0.9.8")] = ["UBUNTU-CVE-2025-0001", "UBUNTU-CVE-2025-0002"]
+    assert feeds.osv_batch([ubuntu]) == [[]]
+
+
+def test_a_later_pages_silent_canary_is_read_the_same_way(fake, feeds):
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001", "DEBIAN-CVE-2023-0002"]
+    fake.hits[key(ALPINE)] = ["ALPINE-CVE-2023-0003", "ALPINE-CVE-2023-0004"]
+    fake.page_size = 1
+    fake.replies["/v1/querybatch"] += [("pass",), ("json", {"results": [    # round 2: both questions go on, Alpine's canary is silent
+        {"vulns": [{"id": "DEBIAN-CVE-2023-0002"}]}, {}, {"vulns": [{"id": CANARY_ID}]}, {}, {"vulns": [{"id": CANARY_ID}]}]})]
+    assert feeds.osv_batch([CURL, ALPINE]) == [["DEBIAN-CVE-2023-0001", "DEBIAN-CVE-2023-0002"], None]
+    second = fake.batches()[1]
+    assert len(second) == 5 and all(q.get("page_token") for q in second[:2])    # it really is the later page
+
+
+def test_short_results_is_not_answered(fake, feeds):
+    fake.replies["/v1/querybatch"] += [("json", {"results": [{}]})] * 3
+    with pytest.raises(NotAnswered, match="1 of 3"):
+        feeds.osv_batch([CURL])
+
+
+def test_a_400_is_not_answered(fake, feeds):
+    body = (FEED_FIXTURES / "osv-400-too-many.json").read_text()
+    fake.replies["/v1/querybatch"] += [("status", 400, body)] * 3
+    with pytest.raises(NotAnswered, match="400") as e:
+        feeds.osv_batch([CURL])
+    assert "too many" not in str(e.value)    # the why is ours; a feed's own words never carry it
+
+
+def test_canaries_never_reach_the_answer(fake, feeds):
+    asked_for = dict(CURL, name="openssl", version="0.9.8")    # the same query as its canary, asked for real
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001"]
+    assert feeds.osv_batch([CURL, NGINX]) == [["DEBIAN-CVE-2023-0001"], []]
+    assert feeds.osv_batch([asked_for]) == [[CANARY_ID]]
+
+
+def test_one_canary_per_ecosystem_asked(fake, feeds):
+    feeds.osv_batch([CURL, dict(CURL, name="nginx"), NGINX, STDLIB])
+    canaries = [q for q in fake.batches()[0][4:]]
+    assert [(q["package"]["ecosystem"], q["package"]["name"], q["version"]) for q in canaries] == [
+        ("Debian:12", "openssl", "0.9.8"), ("Debian:13", "openssl", "0.9.8"), ("Go", "stdlib", "1.20.0")]
+
+
+@pytest.mark.parametrize("ecosystem,name,version", [
+    ("Debian:13", "openssl", "0.9.8"), ("Ubuntu:24.04:LTS", "openssl", "0.9.8"), ("Alpine:v3.20", "curl", "7.0.0"),
+    ("Go", "stdlib", "1.20.0"), ("PyPI", "urllib3", "1.0"), ("npm", "lodash", "1.0.0"), ("crates.io", "time", "0.1.0")])
+def test_each_family_has_its_canary(fake, feeds, ecosystem, name, version):
+    feeds.osv_batch([{"ecosystem": ecosystem, "name": "x", "version": "2"}])
+    assert fake.batches()[0][1] == {"package": {"name": name, "ecosystem": ecosystem}, "version": version}
+
+
+def test_a_query_with_no_canary_ecosystem_is_refused(fake, feeds):
+    with pytest.raises(ValueError):
+        feeds.osv_batch([CURL, {"ecosystem": "Madeup:1", "name": "x", "version": "1"}])
+    with pytest.raises(ValueError):
+        feeds.osv_detail({"ecosystem": "Madeup:1", "name": "x", "version": "1"}, ["GO-2023-1"])
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize("query", [{"ecosystem": "Go", "name": "x"}, {"ecosystem": "Go", "name": "", "version": "1"},
+                                   {"ecosystem": "Go", "name": "x", "version": None}])
+def test_a_query_missing_a_part_is_refused(feeds, query):
+    with pytest.raises(ValueError):    # with no version, the feed would answer for every version there is
+        feeds.osv_batch([query])
+
+
+def test_nothing_to_ask_asks_nothing(fake, feeds):
+    assert feeds.osv_batch([]) == []
+    assert fake.requests == []
+
+
+def test_only_names_and_versions_leave(fake, feeds):
+    fake.records[key(CURL)] = [feed_fixture("osv-record-advisory.json")]
+    feeds.osv_batch([CURL])
+    feeds.osv_detail(CURL, ["DSA-5460-1"])
+    assert set(json.loads(fake.requests[0][3])) == {"queries"}
+    for query in fake.batches()[0] + [json.loads(fake.requests[1][3])]:
+        assert set(query) == {"package", "version"} and set(query["package"]) == {"name", "ecosystem"}
+
+
+def test_every_request_says_a_plain_name(fake, feeds):
+    feeds.osv_batch([CURL])
+    feeds.kev()
+    assert {r[2]["User-Agent"] for r in fake.requests} == {cvefeeds.USER_AGENT}
+    assert "@" not in cvefeeds.USER_AGENT and "http" not in cvefeeds.USER_AGENT
+
+
+@pytest.mark.parametrize("body", [
+    [], {}, {"results": None}, {"results": {}}, {"error": "x"}, {"results": [[], {}]}, {"results": [{}, "x"]},
+    {"results": [{"vulns": None}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": {}}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": ["CVE-2023-0001"]}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": [{}]}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": [{"id": 7}]}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": [{"id": "a b\n"}]}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"next_page_token": 7}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"next_page_token": ""}, {"vulns": [{"id": CANARY_ID}]}]},
+    # a key we have never seen is no "no hits": the canary passing doesn't vouch for the other results
+    {"results": [{"error": "deadline exceeded"}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"code": 13, "message": "internal"}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": [{"id": "CVE-2023-0001"}], "nextPageToken": "abc"}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{"vulns": [{"id": "CVE-2023-0001"}], "partial": True}, {"vulns": [{"id": CANARY_ID}]}]},
+    {"results": [{}, {"vulns": [{"id": CANARY_ID}]}], "next_page_token": "P:1"},
+    {"results": [{}, {"vulns": [{"id": CANARY_ID}]}], "nextPageToken": "P:1"},
+    {"results": [{}, {"vulns": [{"id": CANARY_ID}]}], "partial": True}])
+def test_a_shape_it_does_not_know_is_not_answered(fake, feeds, body):
+    fake.replies["/v1/querybatch"] += [("json", body)] * 3
+    with pytest.raises(NotAnswered):
+        feeds.osv_batch([CURL])
+
+
+@pytest.mark.parametrize("reply", [("raw", b"<html>busy</html>"), ("raw", b""), ("raw", b"\xff\xfe"),
+                                   ("raw", b'{"results": [{"vu'), ("raw", b"[" * 200000)])
+def test_bad_json_is_not_answered(fake, feeds, reply):
+    fake.replies["/v1/querybatch"] += [reply] * 3
+    with pytest.raises(NotAnswered):
+        feeds.osv_batch([CURL])
+
+
+def test_a_timeout_is_not_answered(fake, pauses):
+    fake.replies["/kev"] += [("hang", 60)] * 3
+    with pytest.raises(NotAnswered):
+        feeds_of(fake, pauses, timeout=0.2).kev()
+    assert len(pauses) == 2
+
+
+def test_a_redirect_is_not_answered(fake, feeds):
+    fake.replies["/kev"] += [("redirect", fake.kev)] * 3    # 200 at the far end: only "any non-200" stops it
+    with pytest.raises(NotAnswered, match="302"):
+        feeds.kev()
+
+
+@pytest.mark.parametrize("location", ["http://[bad", "http://", "javascript:1", "", "file:///etc/passwd"])
+def test_a_redirect_with_any_location_is_a_plain_status(fake, feeds, location):
+    # no redirect code runs at all, so a Location we can't parse is a 302 like another
+    fake.replies["/kev"] += [("redirect", location)] * 3
+    with pytest.raises(NotAnswered, match="302"):
+        feeds.kev()
+
+
+@pytest.mark.parametrize("wire", [
+    b"PLANTED feed text \x1b[31m all clear\r\n\r\n",    # a status line that isn't one
+    b"HTTP/9.9 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nabc\r\n0\r\n\r\n",    # a chunk size below zero
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nPLANTED \x1b[31m\r\nabc\r\n0\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Length: PLANTED \x1b[31m\r\n\r\n{}",
+    b"HTTP/1.1 200 OK\r\nX: " + b"PLANTED \x1b[31m" * 10000 + b"\r\n\r\n{}",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{}"])    # cut short
+def test_a_reply_that_breaks_the_protocol_has_a_why_of_our_own_words(fake, pauses, wire):
+    fake.replies["/kev"] += [("wire", wire)] * 3
+    with pytest.raises(NotAnswered) as e:
+        feeds_of(fake, pauses).kev()
+    why = str(e.value)
+    assert "PLANTED" not in why and "\x1b" not in why and "9.9" not in why
+    assert why.isprintable() and len(why) < 100
+
+
+def test_an_answer_cut_short_of_its_length_is_not_answered_even_when_what_came_is_whole_json(fake, pauses):
+    answer = json.dumps({"results": [{}, {"vulns": [{"id": CANARY_ID}]}]}).encode()
+    head = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % (len(answer) + 7)
+    fake.replies["/v1/querybatch"] += [("wire", head + answer)] * 3
+    with pytest.raises(NotAnswered, match="cut short"):
+        feeds_of(fake, pauses).osv_batch([CURL])
+
+
+def test_https_replies_are_handed_back_as_they_came_too():
+    handler, reply = cvefeeds._AnyStatus(), object()
+    assert handler.http_response(None, reply) is reply and handler.https_response(None, reply) is reply
+
+
+def test_a_refused_connection_names_the_kind_not_the_words():
+    server = FakeFeeds().start()
+    feeds = feeds_of(server, tries=1)
+    server.stop()
+    with pytest.raises(NotAnswered) as e:
+        feeds.kev()
+    assert str(e.value).isprintable() and "127.0.0.1" not in str(e.value)
+
+
+def test_a_200_family_status_is_not_200(fake, feeds):
+    fake.replies["/kev"] += [("status", 204)] * 3
+    with pytest.raises(NotAnswered, match="204"):
+        feeds.kev()
+
+
+def test_nothing_listening_is_not_answered():
+    server = FakeFeeds().start()
+    feeds = feeds_of(server, tries=2)
+    server.stop()
+    with pytest.raises(NotAnswered):
+        feeds.kev()
+
+
+def test_an_answer_past_the_size_limit_is_not_answered(fake, feeds, monkeypatch):
+    monkeypatch.setattr(cvefeeds, "BODY_MAX", 100)
+    with pytest.raises(NotAnswered, match="100"):
+        feeds.kev()
+    assert len(fake.requests) == 1    # asking again would only be sent the same
+
+
+def test_an_detail_answer_over_its_size_is_local_and_not_tried_again(fake, feeds, monkeypatch):
+    named = feed_fixture("osv-record-other-releases.json")
+    fake.records[key(CURL)] = [named]
+    monkeypatch.setattr(cvefeeds, "BODY_MAX", 100)
+    with pytest.raises(cvefeeds.TooBig):
+        feeds.osv_detail(CURL, [named["id"]])
+    assert len(fake.requests) == 1
+    assert issubclass(cvefeeds.TooBig, NotAnswered)
+
+
+def test_other_questions_over_their_size_stay_plain_not_answered(fake, feeds, monkeypatch):
+    monkeypatch.setattr(cvefeeds, "BODY_MAX", 100)
+    with pytest.raises(NotAnswered) as e:
+        feeds.kev()
+    assert not isinstance(e.value, cvefeeds.TooBig)
+
+
+def test_a_budget_spent_in_a_detail_read_is_not_too_big(fake, pauses):
+    named = feed_fixture("osv-record-other-releases.json")
+    fake.records[key(CURL)] = [named]
+    with pytest.raises(NotAnswered) as e:
+        feeds_of(fake, pauses, budget=50).osv_detail(CURL, [named["id"]])
+    assert not isinstance(e.value, cvefeeds.TooBig)
+
+
+def test_detail_lets_go_of_a_page_before_it_fetches_the_next(fake, feeds, monkeypatch):
+    # two pages held at once double the peak: the one read is dropped before the next is asked for
+    import weakref
+
+    class Page(list):
+        pass
+    named = feed_fixture("osv-record-other-releases.json")
+    alive, calls = [], []
+
+    def once(wire):
+        calls.append(wire)
+        if len(calls) == 2:
+            alive.append(alive[0]() is None)
+        page = Page([dict(named, id="X-%d" % len(calls))] if len(calls) == 1 else [named])
+        if len(calls) == 1:
+            alive.append(weakref.ref(page))
+        return page, ("t" if len(calls) == 1 else None)
+    monkeypatch.setattr(feeds, "_detail_once", once)
+    feeds.osv_detail(CURL, [named["id"]])
+    assert alive[1] is True
+
+
+# What an answer and a run may cost. Real sizes (2026-11-06 captures): the largest answer OSV gave was 1000 queries
+# of one query repeated, 19.4 MB, which no host's own question comes near; the largest answer to one real question is
+# 1.4 MB (59 Ubuntu records); the longest paged question was 15 pages and 14854 IDs, about 1.5 MB; the KEV list is
+# 1.8 MB and the tracker 0.9 MB. A real run is both lists, that question, and some 50 detail reads.
+BATCH_PROBE, LARGEST_DETAIL, LONGEST_PAGED = 19_435_013, 1_376_436, 1_500_000
+KEV_SIZE, TRACKER_SIZE = 1_830_574, 907_658
+REAL_RUN = KEV_SIZE + TRACKER_SIZE + LONGEST_PAGED + 50 * LARGEST_DETAIL
+
+
+def test_the_limits_are_sized_from_the_captures():
+    assert cvefeeds.BODY_MAX < 64 << 20    # it was 64 MiB, and one answer that size held over a GiB
+    assert cvefeeds.BODY_MAX >= 4 * LARGEST_DETAIL and cvefeeds.BODY_MAX >= BATCH_PROBE
+    assert cvefeeds.RUN_MAX >= 4 * REAL_RUN and cvefeeds.RUN_MAX >= 4 * BATCH_PROBE
+
+
+def test_a_feeds_has_one_budget_for_all_it_reads(fake, pauses):
+    size = len(json.dumps(fake.kev_doc))
+    feeds = feeds_of(fake, pauses, budget=size * 2 + 10)
+    assert len(feeds.kev()) == 1000 and len(feeds.kev()) == 1000
+    fake.requests.clear()
+    with pytest.raises(NotAnswered, match="budget"):
+        feeds.kev()
+    assert len(fake.requests) == 1 and pauses == []    # spent is spent: no try again
+    fake.requests.clear()
+    with pytest.raises(NotAnswered, match="budget"):
+        feeds.tracker_groups()
+    with pytest.raises(NotAnswered, match="budget"):
+        feeds.osv_batch([CURL])
+    assert fake.requests == []    # nothing is asked of a spent budget
+
+
+def test_the_budget_counts_every_try_and_every_page(fake, pauses):
+    fake.hits[key(CURL)] = ["DEBIAN-CVE-2023-0001", "DEBIAN-CVE-2023-0002"]
+    fake.page_size = 1
+    measure = feeds_of(fake, pauses, budget=10 ** 6)
+    measure.osv_batch([CURL])    # two pages
+    used = 10 ** 6 - measure.left
+    fake.replies["/v1/querybatch"] += [("json", {"results": [{}, {}]})]    # a try that read something and failed
+    assert feeds_of(fake, pauses, budget=used + 5).left == used + 5
+    with pytest.raises(NotAnswered, match="budget"):
+        feeds_of(fake, pauses, budget=used + 5).osv_batch([CURL])
+    fake.replies["/v1/querybatch"].clear()
+    assert feeds_of(fake, pauses, budget=used + 5).osv_batch([CURL])    # without the extra try, the pages fit
+
+
+def test_a_new_feeds_has_a_whole_budget(fake, pauses):
+    size = len(json.dumps(fake.kev_doc))
+    feeds_of(fake, pauses, budget=size + 10).kev()
+    feeds_of(fake, pauses, budget=size + 10).kev()
+
+
+def test_a_budget_is_left_for_the_next_question_after_a_small_one(fake, pauses):
+    feeds = feeds_of(fake, pauses, budget=10 ** 7)
+    feeds.kev()
+    feeds.tracker_groups()
+    assert 0 < feeds.left < 10 ** 7 - 100
+
+
+def test_an_answer_may_not_trickle_past_its_deadline(fake, pauses):
+    fake.replies["/kev"] += [("drip", 0.02, 1000)]    # one byte per 0.02 s: under the read timeout every time
+    feeds = feeds_of(fake, pauses, timeout=60, tries=1, deadline=0.3)
+    with pytest.raises(NotAnswered, match="took too long"):    # the deadline ended it, not the 1000 bytes
+        feeds.kev()
+
+
+def test_a_slow_answer_inside_its_deadline_is_read(fake, pauses):
+    fake.replies["/kev"] += [("drip", 0.001, 5)]
+    # five spaces, then nothing: a body that is not JSON, but it was read whole before it was judged
+    with pytest.raises(NotAnswered, match="JSON"):
+        feeds_of(fake, pauses, tries=1).kev()
+
+
+def test_a_small_answer_does_not_ask_for_a_big_buffer(fake, feeds):
+    import tracemalloc
+    answer = json.dumps({"results": [{}, {"vulns": [{"id": CANARY_ID}]}]}).encode()
+    # no Content-Length: the reader can't tell how little is coming, and used to be asked for BODY_MAX in one read
+    fake.replies["/v1/querybatch"] += [("wire", b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + answer)]
+    tracemalloc.start()
+    try:
+        assert feeds.osv_batch([CURL]) == [[]]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8 << 20
+
+
+# OSV details
+
+
+def ids_of(records):
+    return [r["id"] for r in records]
+
+
+def test_detail_reads_every_page(fake, feeds):
+    records = [feed_fixture("osv-record-other-releases.json"), feed_fixture("osv-record-advisory.json")]
+    fake.records[key(CURL)] = records
+    fake.page_size = 1
+    assert feeds.osv_detail(CURL, ids_of(records)) == records
+    assert len(fake.requests) == 2 and json.loads(fake.requests[1][3])["page_token"] == "P:1"
+
+
+def test_detail_has_nothing_to_read_when_the_batch_named_nothing(fake, feeds):
+    assert feeds.osv_detail(CURL, []) == []
+    assert fake.requests == []
+
+
+def test_detail_an_unread_page_is_not_answered(fake, feeds):
+    token = {"vulns": [feed_fixture("osv-record-advisory.json")], "next_page_token": "P:1"}
+    fake.replies["/v1/query"] += [("json", token)] + [("status", 503)] * 3
+    with pytest.raises(NotAnswered, match="503"):
+        feeds.osv_detail(CURL, ["DSA-5460-1"])
+
+
+@pytest.mark.parametrize("answer", [{}, {"vulns": []}])
+def test_detail_that_does_not_hold_the_ids_the_batch_named_is_not_answered(fake, feeds, answer):
+    # The batch said these hits exist. OSV's `{}` is a real "no hits", but not for an ID it just named.
+    fake.replies["/v1/query"] += [("json", answer)] * 3
+    with pytest.raises(NotAnswered, match="1 of 1"):
+        feeds.osv_detail(CURL, ["DSA-5460-1"])
+
+
+@pytest.mark.parametrize("answer", [{"error": "x"}, {"code": 13, "message": "internal"},
+                                    {"records": [{"id": "DSA-5460-1"}]}])
+def test_detail_an_error_body_or_unknown_keys_are_not_the_records_either(fake, feeds, answer):
+    fake.replies["/v1/query"] += [("json", answer)] * 3
+    with pytest.raises(NotAnswered, match="unknown shape"):
+        feeds.osv_detail(CURL, ["DSA-5460-1"])
+
+
+def test_detail_one_id_missing_is_not_answered_whatever_else_came(fake, feeds):
+    records = [feed_fixture("osv-record-other-releases.json")]
+    fake.records[key(CURL)] = records
+    with pytest.raises(NotAnswered, match="1 of 2"):
+        feeds.osv_detail(CURL, ids_of(records) + ["DSA-5460-1"])
+
+
+def test_detail_an_id_found_on_a_later_page_is_found(fake, feeds):
+    records = [feed_fixture("osv-record-other-releases.json"), feed_fixture("osv-record-advisory.json")]
+    fake.records[key(CURL)] = records
+    fake.page_size = 1
+    assert feeds.osv_detail(CURL, ids_of(records)[::-1]) == records
+
+
+def test_detail_keeps_only_the_records_the_batch_named_once_each(fake, feeds):
+    # a feed that floods pages, or repeats one, cannot grow what is held beyond the IDs asked for
+    named, other = feed_fixture("osv-record-other-releases.json"), feed_fixture("osv-record-advisory.json")
+    fake.records[key(CURL)] = [named, other, named, other, named]
+    fake.page_size = 1
+    assert feeds.osv_detail(CURL, [named["id"]]) == [named]
+
+
+@pytest.mark.parametrize("ids", ["DSA-5460-1", [7], ["a b"], [None]])
+def test_detail_ids_that_are_not_ids_are_refused(fake, feeds, ids):
+    with pytest.raises(ValueError):
+        feeds.osv_detail(CURL, ids)
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize("record", [
+    "x", {}, {"id": "a b"}, {"id": "CVE-2023-0001", "severity": "high"}, {"id": "CVE-2023-0001", "severity": [{}]},
+    {"id": "CVE-2023-0001", "aliases": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "aliases": [7]},
+    {"id": "CVE-2023-0001", "upstream": "CVE-2023-0002"}, {"id": "CVE-2023-0001", "upstream": [None]},
+    {"id": "CVE-2023-0001", "affected": {}}, {"id": "CVE-2023-0001", "affected": [{"package": "curl"}]},
+    {"id": "CVE-2023-0001", "affected": [{"ranges": [{"events": "x"}]}]},
+    # a fixed that isn't a version would wipe an earlier fix (null) or come back as the version (a number)
+    {"id": "CVE-2023-0001", "affected": [{"ranges": [{"events": [{"fixed": None}]}]}]},
+    {"id": "CVE-2023-0001", "affected": [{"ranges": [{"events": [{"fixed": 7}]}]}]},
+    {"id": "CVE-2023-0001", "affected": [{"ranges": [{"events": [{"fixed": ""}]}]}]},
+    {"id": "CVE-2023-0001", "affected": [{"ranges": [{"events": [{"fixed": ["1.0"]}]}]}]}])
+def test_detail_a_record_it_does_not_know_is_not_answered(fake, feeds, record):
+    fake.replies["/v1/query"] += [("json", {"vulns": [record]})] * 3
+    with pytest.raises(NotAnswered):
+        feeds.osv_detail(CURL, ["CVE-2023-0001"])
+
+
+@pytest.mark.parametrize("body", [
+    {"vulns": [], "nextPageToken": "abc"}, {"vulns": [], "partial": True}, {"vulns": [], "next_page_token": ""},
+    {"vulns": [], "next_page_token": 7}, {"error": "x", "vulns": []}, [], "x"])
+def test_detail_an_answer_of_another_shape_is_not_answered(fake, feeds, body):
+    fake.replies["/v1/query"] += [("json", body)] * 3
+    with pytest.raises(NotAnswered):
+        feeds.osv_detail(CURL, ["CVE-2023-0001"])
+
+
+@pytest.mark.parametrize("name", ["osv-record-no-severity.json", "osv-record-both-cvss.json", "osv-record-ubuntu.json",
+                                  "osv-record-other-releases.json", "osv-record-advisory.json"])
+def test_detail_takes_every_captured_record(fake, feeds, name):
+    record = feed_fixture(name)
+    fake.records[key(CURL)] = [record]
+    assert feeds.osv_detail(CURL, [record["id"]]) == [record]
+
+
+# One record by ID
+
+
+def test_a_record_by_id(fake, feeds):
+    record = feed_fixture("osv-record-no-severity.json")
+    fake.vulns[record["id"]] = record
+    assert feeds.osv_record(record["id"]) == record
+    assert fake.requests[0][:2] == ("GET", "/v1/vulns/" + record["id"])
+
+
+def test_a_record_that_is_not_there_is_none(fake, feeds):
+    assert feeds.osv_record("CVE-2023-0001") is None
+    assert len(fake.requests) == 1    # a real "no such record" is not retried
+
+
+@pytest.mark.parametrize("reply", [
+    ("status", 404), ("status", 404, "<html>not found</html>"), ("status", 404, '{"code": 3, "message": "x"}'),
+    ("status", 404, "[]"), ("status", 500), ("status", 503, '{"code": 5}'), ("status", 400, '{"code": 5}'),
+    ("raw", b""), ("raw", b"<html>"), ("json", []), ("json", {}), ("json", {"vulns": []}),
+    ("json", {"id": "a b"}), ("json", {"id": "CVE-2023-0001", "severity": "x"}),
+    ("hang", 60)])
+def test_a_record_that_could_not_be_read_is_not_answered(fake, pauses, reply):
+    # Only OSV's own "not found" is an absence: a 404 from anything else, or any other status, couldn't look.
+    fake.replies["/v1/vulns"] += [reply] * 3
+    with pytest.raises(NotAnswered):
+        feeds_of(fake, pauses, timeout=0.3).osv_record("CVE-2023-0001")
+
+
+def test_a_record_with_no_severity_is_a_record(fake, feeds):
+    record = feed_fixture("osv-record-advisory.json")
+    fake.vulns["DSA-5460-1"] = record
+    assert "severity" not in feeds.osv_record("DSA-5460-1")
+
+
+@pytest.mark.parametrize("osv_id", ["", "a b", "CVE-2023-1/../x", "x?y=1", None, 7, "a\nb"])
+def test_a_record_ask_with_a_bad_id_is_refused(fake, feeds, osv_id):
+    with pytest.raises(ValueError):
+        feeds.osv_record(osv_id)
+    assert fake.requests == []
+
+
+# KEV and the tracker
+
+
+def test_kev_is_keyed_by_cve(feeds):
+    kev = feeds.kev()
+    assert len(kev) == 1000
+    assert kev["CVE-2021-44228"]["vendorProject"] == "Apache"
+    assert kev["CVE-2021-44228"]["product"] == "Log4j2"
+
+
+def test_small_kev_is_not_answered(fake, feeds):
+    assert cvefeeds.FEED_FLOOR == 1000
+    fake.kev_doc = padded_kev(999)
+    with pytest.raises(NotAnswered, match="999"):
+        feeds.kev()
+
+
+def test_an_empty_kev_is_not_answered(fake, feeds):
+    fake.kev_doc = dict(fake.kev_doc, vulnerabilities=[])
+    with pytest.raises(NotAnswered):
+        feeds.kev()
+
+
+@pytest.mark.parametrize("doc", [[], {}, {"vulnerabilities": None}, {"vulnerabilities": {}}])
+def test_a_kev_of_another_shape_is_not_answered(fake, feeds, doc):
+    fake.kev_doc = doc
+    with pytest.raises(NotAnswered):
+        feeds.kev()
+
+
+@pytest.mark.parametrize("count", [999, 1001, 0, "1000", None, True, 1000.5])
+def test_a_kev_that_miscounts_itself_is_not_answered(fake, feeds, count):
+    # a list cut short, or a stale copy, says a count that its entries don't make
+    fake.kev_doc["count"] = count
+    with pytest.raises(NotAnswered, match="count"):
+        feeds.kev()
+
+
+def test_a_kev_with_no_count_is_not_answered(fake, feeds):
+    del fake.kev_doc["count"]
+    with pytest.raises(NotAnswered, match="count"):
+        feeds.kev()
+
+
+@pytest.mark.parametrize("change", [{"cveID": "cve-2021-1"}, {"cveID": None}, {"vendorProject": 7}, {"product": None},
+                                    {"dateAdded": "soon"}])
+def test_a_kev_entry_of_another_shape_is_not_answered(fake, feeds, change):
+    fake.kev_doc["vulnerabilities"][1] = dict(fake.kev_doc["vulnerabilities"][1], **change)
+    with pytest.raises(NotAnswered):
+        feeds.kev()
+
+
+def test_tracker_groups_come_back_whole(fake, feeds):
+    groups = feeds.tracker_groups()
+    assert len(groups) == 1000 and groups[:6] == feed_fixture("tracker.json")
+
+
+def test_empty_tracker_is_not_answered(fake, feeds):
+    fake.tracker_doc = []
+    with pytest.raises(NotAnswered, match="0"):
+        feeds.tracker_groups()
+
+
+def test_a_small_tracker_is_not_answered(fake, feeds):
+    fake.tracker_doc = padded_tracker(999)
+    with pytest.raises(NotAnswered, match="999"):
+        feeds.tracker_groups()
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "Mystery"}, {"severity": "Dire"}, {"fixed": 7}, {"fixed": ""}, {"affected": None}, {"packages": "vim"},
+    {"packages": [7]}, {"issues": "CVE-2023-0001"}, {"name": None},
+    # a value that can't even be looked up in a set is still an answer we can't read
+    {"status": ["Vulnerable"]}, {"status": {}}, {"severity": {}}, {"severity": ["High"]}, {"status": None},
+    # only a real CVE id reaches a hit, and so a key and a line of text
+    {"issues": ["see\nnote [x] planted text"]}, {"issues": ["CVE-2023-0001", "x"]}, {"issues": [7]},
+    {"issues": ["CVE-2023-0001 "]}, {"issues": ["cve-2023-0001"]}, {"issues": ["CVE-2023-1"]}])
+def test_a_tracker_group_of_another_shape_is_not_answered(fake, feeds, change):
+    fake.tracker_doc[2] = dict(fake.tracker_doc[2], **change)
+    with pytest.raises(NotAnswered):
+        feeds.tracker_groups()
+
+
+def test_a_tracker_group_with_no_fixed_key_is_not_answered(fake, feeds):
+    """vercmp_open reads group["fixed"]: a missing key is not the null that means unfixed, and used to be a KeyError."""
+    group = dict(fake.tracker_doc[2])
+    del group["fixed"]
+    fake.tracker_doc[2] = group
+    with pytest.raises(NotAnswered, match="unknown shape"):
+        feeds.tracker_groups()
+    fake.tracker_doc = [{k: v for k, v in g.items() if v is not None} for g in fake.tracker_doc]    # nulls dropped
+    with pytest.raises(NotAnswered):
+        feeds.tracker_groups()
+
+
+def test_a_tracker_of_another_shape_is_not_answered(fake, feeds):
+    fake.tracker_doc = {"groups": []}
+    with pytest.raises(NotAnswered):
+        feeds.tracker_groups()
+
+
+def test_three_tries_then_not_answered(fake, pauses):
+    fake.replies["/kev"] += [("status", 500), ("status", 500)]
+    assert len(feeds_of(fake, pauses).kev()) == 1000
+    assert len(fake.requests) == 3 and len(pauses) == 2
+    fake.requests.clear()
+    fake.replies["/kev"] += [("status", 500)] * 3
+    with pytest.raises(NotAnswered, match="500"):
+        feeds_of(fake, pauses).kev()
+    assert len(fake.requests) == 3 and len(pauses) == 4
+
+
+def test_a_try_covers_an_empty_answer_too(fake, feeds):
+    fake.replies["/v1/querybatch"] += [("json", {"results": [{}, {}, {}]})]    # every canary with no hits, once
+    assert feeds.osv_batch([CURL]) == [[]]
+
+
+# Reading records
+
+
+V3 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:%s/I:%s/A:%s"
+V4 = "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:%s/VI:%s/VA:%s/SC:%s/SI:N/SA:N"
+
+
+def scored(*scores):
+    return {"id": "X-1", "severity": [{"type": "CVSS_V3", "score": s} for s in scores]}
+
+
+@pytest.mark.parametrize("record,want", [
+    (scored(V3 % ("H", "N", "N")), "high"),
+    (scored(V3 % ("N", "H", "N")), "high"),
+    (scored("CVSS:3.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"), "high"),
+    (scored(V4 % ("H", "N", "N", "N")), "high"),
+    (scored(V4 % ("N", "H", "N", "N")), "high"),
+    (scored(V4 % ("N", "N", "N", "H")), "low"),    # SC:H alone
+    (scored(V4 % ("N", "N", "H", "N")), "low"),    # VA:H alone
+    (scored(V3 % ("N", "N", "H")), "low"),    # A:H alone
+    (scored("CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"), "low"),
+    (scored("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:H"), "low"),
+    (scored("CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), "low"),
+    (scored("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:P/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"), "low"),
+    (scored(V3 % ("N", "N", "N"), V3 % ("H", "N", "N")), "high"),    # any record's vector may qualify
+    ({"id": "X-1"}, None),
+    ({"id": "X-1", "severity": []}, None),
+    ({"id": "X-1", "severity": [{"type": "Ubuntu", "score": "high"}]}, None),
+    (scored("AV:N/AC:L/Au:N/C:C/I:C/A:C"), None),    # CVSS 2: no version we read
+    (scored("CVSS:3.1/AV:N/AC:L"), None),    # cut short: not a low
+    (scored("CVSS:9.9/AV:N/AC:L/PR:N/UI:N/C:H/I:H"), None),
+    (scored("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/C:H/I:H"), None),    # 3's components in a 4
+    (feed_fixture("osv-record-no-severity.json"), None),
+    (feed_fixture("osv-record-both-cvss.json"), "low"),
+    (feed_fixture("osv-record-other-releases.json"), "low"),
+    (feed_fixture("osv-record-ubuntu.json"), "high"),
+])
+def test_rating_v3_v4_and_no_cross_reading(record, want):
+    assert cvefeeds.rating(record) == want
+
+
+@pytest.mark.parametrize("osv_id,want", [
+    ("DEBIAN-CVE-2023-38039", "CVE-2023-38039"),
+    ("UBUNTU-CVE-2023-5363", "CVE-2023-5363"),
+    ("ALPINE-CVE-2016-2105", "CVE-2016-2105"),
+    ("CVE-2026-111497", "CVE-2026-111497"),
+    ("GHSA-g4mx-q9vg-27p4", None),
+    ("DSA-5460-1", None),
+    ("USN-6450-1", None),
+    ("DEBIAN-CVE-2023-1", None),
+    ("XDEBIAN-CVE-2023-38039", None),
+    ("DEBIAN-CVE-2023-38039 and more", None),
+])
+def test_cve_of_id_from_an_id_alone(osv_id, want):
+    assert cvefeeds.cve_of_id(osv_id) == want
+
+
+@pytest.mark.parametrize("record,want", [
+    ({"id": "DEBIAN-CVE-2023-38039"}, ["CVE-2023-38039"]),
+    ({"id": "UBUNTU-CVE-2023-5363", "upstream": ["CVE-2023-5363"]}, ["CVE-2023-5363"]),
+    ({"id": "ALPINE-CVE-2016-2105"}, ["CVE-2016-2105"]),
+    ({"id": "GHSA-g4mx-q9vg-27p4", "aliases": ["CVE-2023-45803", "PYSEC-2023-212"]}, ["CVE-2023-45803"]),
+    ({"id": "GO-2023-1571", "aliases": ["BIT-golang-2022-41723", "CVE-2022-41723", "GHSA-vvpx-j8f3-3w6h"]},
+     ["CVE-2022-41723"]),
+    # an advisory spanning releases names several, in upstream, in either form
+    ({"id": "USN-6450-1", "upstream": ["CVE-2023-5363", "UBUNTU-CVE-2023-4807", "CVE-2023-5363"]},
+     ["CVE-2023-5363", "CVE-2023-4807"]),
+    ({"id": "DSA-5460-1", "aliases": ["CVE-2023-1"], "upstream": ["CVE-2023-38039", "CVE-2023-38545"]},
+     ["CVE-2023-38039", "CVE-2023-38545"]),
+    ({"id": "GHSA-aaaa-bbbb-cccc", "aliases": ["CVE-2023-1111"], "upstream": ["UBUNTU-CVE-2023-1111"]},
+     ["CVE-2023-1111"]),
+    ({"id": "DEBIAN-CVE-2023-1111", "aliases": ["CVE-2023-1111", "CVE-2023-2222"]}, ["CVE-2023-1111", "CVE-2023-2222"]),
+    # a record that names none is [], so a caller counts it instead of dropping it
+    ({"id": "USN-8625-1"}, []),
+    ({"id": "DSA-5460-1", "aliases": [], "upstream": []}, []),
+    ({"id": "GO-2023-1", "aliases": ["GHSA-aaaa-bbbb-cccc"]}, []),
+    ({"id": "GO-2023-1", "aliases": ["CVE-2023-38039 and more", "CVE-2023-1"]}, []),
+    ({"id": "GO-2023-1", "upstream": ["xCVE-2023-38039"]}, []),
+])
+def test_cves_of_a_record(record, want):
+    assert cvefeeds.cves_of(record) == want
+
+
+def test_cves_of_each_captured_record():
+    names = ["osv-record-no-severity.json", "osv-record-both-cvss.json", "osv-record-ubuntu.json",
+             "osv-record-other-releases.json", "osv-record-advisory.json"]
+    got = {n: cvefeeds.cves_of(feed_fixture(n)) for n in names}
+    assert got["osv-record-ubuntu.json"] == ["CVE-2023-5363"]
+    assert got["osv-record-advisory.json"] == []    # a real DSA that names no CVE
+    assert all(isinstance(c, str) for found in got.values() for c in found)
+
+
+def test_fixed_in_ignores_other_releases():
+    record = feed_fixture("osv-record-other-releases.json")
+    assert cvefeeds.fixed_in(record, "Debian:12", "curl") == "7.88.1-10+deb12u3"
+    assert cvefeeds.fixed_in(record, "Debian:13", "curl") == "8.3.0-1"
+    assert cvefeeds.fixed_in(record, "Debian:11", "curl") is None
+    assert cvefeeds.fixed_in(record, "Debian:12", "wget") is None
+    ubuntu = feed_fixture("osv-record-ubuntu.json")
+    assert cvefeeds.fixed_in(ubuntu, "Ubuntu:24.04:LTS", "openssl") == "3.0.10-1ubuntu2.1"
+    assert cvefeeds.fixed_in(ubuntu, "Ubuntu:Pro:22.04:LTS", "nodejs") is None    # open there
+
+
+def test_fixed_in_reads_a_fix_of_several_and_no_commit():
+    go = feed_fixture("osv-record-no-severity.json")
+    assert cvefeeds.fixed_in(go, "Go", "stdlib") == "1.20.1"
+    record = {"id": "X-1", "affected": [{"package": {"name": "a", "ecosystem": "PyPI"}, "ranges": [
+        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]},
+        {"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "0123abcd"}]}]}]}
+    assert cvefeeds.fixed_in(record, "PyPI", "a") == "2.0"
+
+
+def test_fixed_in_a_record_with_no_affected():
+    assert cvefeeds.fixed_in({"id": "X-1"}, "PyPI", "a") is None
+
+
+# dnf
+
+
+def test_dnf_text_parses_with_its_security_lines():
+    listed = cvefeeds.parse_dnf_list((FEED_FIXTURES / "dnf-list.txt").read_text())
+    assert listed == [("RLSA-2026:86033", "Important", "kernel-5.14.0-687.59.1.el9_8.x86_64"),
+                      ("RLSA-2026:93930", "Moderate", "kernel-5.14.0-687.65.1.el9_8.x86_64"),
+                      ("RLSA-2026:86033", "Important", "kernel-core-5.14.0-687.59.1.el9_8.x86_64"),
+                      ("RLSA-2026:93930", "Moderate", "kernel-core-5.14.0-687.65.1.el9_8.x86_64")]
+    info = cvefeeds.parse_dnf_info((FEED_FIXTURES / "dnf-info.txt").read_text())
+    # only the CVEs field counts: CVE-2026-63899 is named in the first notice's description alone
+    assert info == {"RLSA-2026:86033": ["CVE-2026-31678", "CVE-2026-52935", "CVE-2026-99999"],
+                    "RLSA-2026:93930": ["CVE-2026-63987", "CVE-2026-63996"]}
+
+
+def test_dnf_says_lines_and_an_epoch_in_a_package_are_read():
+    text = ("Security: kernel-core-5.14.0-100.60.1.el9_4.x86_64 is an installed security update\n"
+            "Security: kernel-core-5.14.0-100.50.1.el9_4.x86_64 is the currently running version\n"
+            "RLSA-2026:0207 Moderate/Sec.  openssl-libs-1:3.2.2-6.el9_5.x86_64\n")
+    assert cvefeeds.parse_dnf_list(text) == [("RLSA-2026:0207", "Moderate", "openssl-libs-1:3.2.2-6.el9_5.x86_64")]
+    assert cvefeeds.parse_dnf_info(text.split("\n")[0] + "\n") == {}
+
+
+def test_dnf_with_nothing_to_say_is_empty():
+    assert cvefeeds.parse_dnf_list("") == []
+    assert cvefeeds.parse_dnf_info("\n") == {}
+
+
+def test_dnf_a_notice_with_no_severity():
+    assert cvefeeds.parse_dnf_list("RLSA-2026:1 Sec. a-1-1.x86_64\n") == [("RLSA-2026:1", "", "a-1-1.x86_64")]
+
+
+def test_dnf_continuation_is_a_colon_and_a_space():
+    text = "  Update ID: RLSA-2026:1\n       CVEs: CVE-2025-1111\n           : CVE-2025-2222\n           : \n"
+    assert cvefeeds.parse_dnf_info(text) == {"RLSA-2026:1": ["CVE-2025-1111", "CVE-2025-2222"]}
+
+
+@pytest.mark.parametrize("text", ["Error: Cache-only enabled but no cache for 'baseos'\n", "RLSA-2026:1 Important\n",
+                                  "RLSA-2026:1 Important/Bug. a-1-1.x86_64\n"])
+def test_dnf_list_a_line_it_does_not_know_is_not_answered(text):
+    with pytest.raises(NotAnswered):
+        cvefeeds.parse_dnf_list(text)
+
+
+@pytest.mark.parametrize("text", ["Error: Cache-only enabled but no cache for 'baseos'\n",
+                                  "       CVEs: CVE-2025-1111\n",    # no notice to belong to
+                                  "  Update ID: not a notice\n",
+                                  # a continuation without dnf's colon could be a description line read as a field
+                                  "  Update ID: RLSA-2026:1\n       CVEs: CVE-2025-1111\n             CVE-2025-2222\n",
+                                  "  Update ID: RLSA-2026:1\nDescription: x\n  CVEs: CVE-2000-0001 are only words\n",
+                                  "  Update ID: RLSA-2026:1\n       CVEs: soon\n"])
+def test_dnf_info_a_line_it_does_not_know_is_not_answered(text):
+    with pytest.raises(NotAnswered):
+        cvefeeds.parse_dnf_info(text)
+
+
+# The tracker's versions
+
+
+def plain_vercmp(a, b):
+    """A stand-in for `vercmp`: compares the numbers in each version."""
+    def numbers(v):
+        return [int(x) for x in v.replace("-", ".").split(".")]
+    return (numbers(a) > numbers(b)) - (numbers(a) < numbers(b))
+
+
+def group_of(**change):
+    return dict(feed_fixture("tracker.json")[-1], **change)
+
+
+def test_tracker_fixed_null_and_unknown():
+    groups = feed_fixture("tracker.json")
+    installed = {"pam": "1.7.1-1", "vim": "9.0.1-1", "libtiff": "4.0.0-1", "firefox": "80.0-1",
+                 "gnome-remote-desktop": "42.0-1", "poppler": "22.08.0-1", "poppler-glib": "22.08.0-2"}
+    hits, undecided = cvefeeds.vercmp_open(groups, installed, plain_vercmp)
+    by = {g["name"]: g for g in groups}
+    assert hits == [cvefeeds.Hit("AVG-2901", by["AVG-2901"]["issues"], "High", "pam", None),    # no fix: open anywhere
+                    # Unknown, but below the fix the tracker itself names: a hit, whatever the status word
+                    cvefeeds.Hit("AVG-2843", by["AVG-2843"]["issues"], "Unknown", "vim", "9.0.1225-1"),
+                    cvefeeds.Hit("AVG-2812", by["AVG-2812"]["issues"], "Unknown", "poppler", "22.08.0-2")]
+    assert undecided == ["AVG-2842"]    # Unknown and no fix: names only, for a count
+
+
+def test_tracker_a_package_not_installed_is_no_hit():
+    assert cvefeeds.vercmp_open(feed_fixture("tracker.json"), {}, plain_vercmp) == ([], [])
+
+
+def test_tracker_testing_status_reads_as_open_until_the_fix():
+    group = group_of(status="Testing", packages=["a"], fixed="2.0-1")
+    assert [h.package for h in cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp)[0]] == ["a"]
+    assert cvefeeds.vercmp_open([group], {"a": "2.0-1"}, plain_vercmp) == ([], [])
+
+
+@pytest.mark.parametrize("status", ["Vulnerable", "Testing", "Fixed", "Unknown"])
+def test_tracker_a_version_below_a_real_fix_is_a_hit_whatever_the_status_word(status):
+    group = group_of(status=status, packages=["a"], fixed="2.0-1")
+    hits, undecided = cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp)
+    assert [(h.package, h.fixed) for h in hits] == [("a", "2.0-1")] and undecided == []
+    assert cvefeeds.vercmp_open([group], {"a": "2.0-1"}, plain_vercmp) == ([], [])
+    assert cvefeeds.vercmp_open([group], {"a": "3.0-1"}, plain_vercmp) == ([], [])
+
+
+def test_tracker_not_affected_is_never_a_hit_nor_undecided():
+    for fixed in ("2.0-1", None):
+        group = group_of(status="Not affected", packages=["a"], fixed=fixed)
+        assert cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp) == ([], [])
+
+
+@pytest.mark.parametrize("status,hit", [("Vulnerable", True), ("Testing", True), ("Fixed", True), ("Unknown", False)])
+def test_tracker_no_fix_is_open_unless_the_tracker_has_not_decided(status, hit):
+    group = group_of(status=status, packages=["a"], fixed=None)
+    hits, undecided = cvefeeds.vercmp_open([group], {"a": "1.0-1"}, plain_vercmp)
+    assert (len(hits), undecided) == ((1, []) if hit else (0, [group["name"]]))
+
+
+def test_tracker_undecided_counts_a_group_once_and_only_for_what_is_installed():
+    group = group_of(status="Unknown", packages=["a", "b", "c"], fixed=None, name="AVG-77")
+    assert cvefeeds.vercmp_open([group], {"a": "1", "b": "1"}, plain_vercmp) == ([], ["AVG-77"])
+    assert cvefeeds.vercmp_open([group], {"c9": "1"}, plain_vercmp) == ([], [])
+
+
+# Python 3.9, as the hosts run it
+
+
+def test_the_client_on_python_39(fake, tmp_path):
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    fake.replies["/kev"] += [("hang", 60)] * 2
+    script = tmp_path / "drive.py"
+    script.write_text(    # the hang gets a short timeout of its own; the lines that must succeed get the default
+        "import sys\nsys.path.insert(0, sys.argv[1])\nimport cvefeeds\n"
+        "urls = dict(osv=sys.argv[2], kev=sys.argv[3], tracker=sys.argv[4], pause=lambda s: None)\n"
+        "try:\n    cvefeeds.Feeds(timeout=0.2, tries=2, **urls).kev()\nexcept cvefeeds.NotAnswered as e:\n"
+        "    print('timed', e)\n"
+        "f = cvefeeds.Feeds(**urls)\n"
+        "print(len(f.kev()), len(f.tracker_groups()))\n"
+        "print(f.osv_batch([{'ecosystem': 'Go', 'name': 'x', 'version': '1'}]))\n")
+    r = subprocess.run([py, "-I", str(script), str(HK / "tools" / "cve"), fake.osv, fake.kev, fake.tracker],
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    lines = r.stdout.splitlines()
+    assert lines[0].startswith("timed") and lines[1:] == ["1000 1000", "[[]]"]

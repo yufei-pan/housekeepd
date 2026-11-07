@@ -251,3 +251,16 @@ def test_housekeepd_on_python_39(base):
         assert "1 tools · 60 runs/h" in r.stdout
     finally:
         stop()
+
+
+def test_an_unscheduled_tool_is_never_heavy_or_slow_and_can_still_be_failing():
+    reader = tool("reader", "hub", scheduled=False, max_rss_kb=500 * 1024, cpu_s_1h=300.0, mean_wall_s=500, timeout_s=540)
+    assert hd.judge_self(self_with([reader])) == []
+    f = hd.judge_self(self_with([{**reader, "failures_1h": 3}]))
+    assert keys(f) == [("warn", "tool:reader@hub")]
+
+
+def test_a_scheduled_tool_is_still_heavy():
+    for extra in ({"scheduled": True}, {}):    # an older daemon's answer has no `scheduled`, and still judges
+        t = tool("big", "hub", max_rss_kb=300000, mean_wall_s=20, timeout_s=30, **extra)
+        assert keys(hd.judge_self(self_with([t]))) == [("warn", "heavy:big@hub"), ("warn", "slow:big@hub")]

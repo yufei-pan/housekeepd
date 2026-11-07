@@ -1,0 +1,4 @@
+RLSA-2026:86033 Important/Sec. kernel-5.14.0-687.59.1.el9_8.x86_64
+RLSA-2026:93930 Moderate/Sec.  kernel-5.14.0-687.65.1.el9_8.x86_64
+RLSA-2026:86033 Important/Sec. kernel-core-5.14.0-687.59.1.el9_8.x86_64
+RLSA-2026:93930 Moderate/Sec.  kernel-core-5.14.0-687.65.1.el9_8.x86_64

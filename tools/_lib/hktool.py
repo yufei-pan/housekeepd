@@ -3,16 +3,26 @@
 A tool builds a Report and prints it: markdown, then the status blocks, one metrics block and one action
 block per action. Put untrusted text (journal lines, process names) in log(), never in md().
 
-Status blocks: a plain `status` block for card findings, then one block per distinct (kind, hold, known) given to
-status(), its fence info carrying them: ```status security known=warn, ```status hog hold=1800s. kind says what the
-finding is (security, hog or detector), apart from how bad it is; hold is how long the condition must last before it
-counts; known is how a known (baseline) item shows (a level, or hide). Command lines go through mask_cmdline().
+Status blocks: a plain `status` block for card findings, then one block per distinct (kind, hold, known, again, group)
+given to status(), its fence info carrying them: ```status security known=warn, ```status hog hold=1800s. kind says what
+the finding is (security, hog or detector), apart from how bad it is; hold is how long the condition must last before it
+counts; known is how a known (baseline) item shows (a level, or hide); again is how an item seen before shows when it
+is back with no open security finding (a level, or hide, the default); group=(key, words) makes security findings one
+finding, one case and one push, each keeping its own key: the block carries the bare word `group`, and its first line,
+the head, gives the key and words. Command lines go through mask_cmdline().
+
+An `inventory` block (block("inventory", rows), each row (kind, source, name, version, flags)) is what is on the host:
+its rows go to housekeepd's table and never show on the card, but only for the tool named `inventory`: any other
+tool's block is dropped, rows and all, with no error. A tool that can't read one of its sources exits 3, so
+what that source would have listed doesn't go gone.
 
 Exit codes: 0 when the run is whole. INCOMPLETE (3) when one of the tool's sources did not answer (a command
 timed out, a status file could not be read): print everything else as usual and exit 3. housekeepd then applies
 the findings the run printed (new and changed ones count) but closes none for being missing, so a silent source
 never "resolves" a problem it would have shown; the housekeepd card names a tool that is often incomplete. Any
-other exit fails the run: the card goes grey and keeps its last good output and findings.
+other exit fails the run: the card goes grey and keeps its last good output and findings. Exit 2 means a refused
+argument (`hk run --help`): it fails a scheduled run like any other, but a run someone asked for by hand isn't counted
+as a failure, since it was answered where it was typed.
 
 Colour: color(level, text) marks a span of card text as {{level:text}} (level ok, note, warn, fail or dim). The page
 and the terminal colour it (green, blue, amber, red, muted); pushes and the digest show the bare text. Use it in md()
@@ -74,7 +84,7 @@ def seconds(value):
     return total
 
 
-def _status_info(kind, hold, known):
+def _status_info(kind, hold, known, again, group):
     words = ["status"]
     if kind:
         words.append(kind)
@@ -82,6 +92,10 @@ def _status_info(kind, hold, known):
         words.append("hold=%ss" % (int(hold) if hold == int(hold) else repr(hold)))
     if known:
         words.append("known=" + known)
+    if again:
+        words.append("again=" + again)
+    if group:
+        words.append("group")
     return " ".join(words)
 
 
@@ -184,6 +198,11 @@ def args(argv):
     return out
 
 
+def expected_keys(text):
+    """housekeepd's Expected keys from the `expected` parameter: words split on spaces or commas."""
+    return set(k for k in re.split(r"[\s,]+", text or "") if k)
+
+
 def fence_for(body):
     """A backtick fence longer than any backtick run in body, so the body cannot close it."""
     longest = max((len(m) for m in re.findall(r"`+", body)), default=0)
@@ -194,35 +213,62 @@ def _one_line(text):
     return " ".join(str(text).split())
 
 
+_NOT_IN_A_FIELD = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\ud800-\\udfff]")    # control characters, and what can't print
+
+
+_NOT_IN_A_CELL = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\ud800-\\udfff\\s]+")    # _NOT_IN_A_FIELD's, and whitespace
+
+
+FIELD_MAX = 400    # characters; a block's field, as hkcore/inventory.py's FIELD_MAX takes it (a test holds them equal)
+
+
+def _field(value):
+    """One tab-separated field: None is empty, and nothing in it can end the field, the row or the output; a long one
+    is cut, since the reader drops a whole row for one."""
+    return _NOT_IN_A_FIELD.sub(" ", "" if value is None else str(value))[:FIELD_MAX]
+
+
 class Report:
     def __init__(self):
         self._parts = []      # md / log / chart text, in the order added
-        self._findings = {}    # (kind, hold, known) -> status lines, in first-use order
+        self._findings = {}    # (kind, hold, known, again, group key) -> status lines, in first-use order
+        self._heads = {}    # group key -> its words
         self._metrics = []
         self._actions = []
 
     def md(self, text):
         self._parts.append(str(text).rstrip("\n"))
 
-    def status(self, level, text, key=None, kind=None, hold=None, known=None):
+    def status(self, level, text, key=None, kind=None, hold=None, known=None, again=None, group=None):
         """A finding. kind: security (or sec), hog or detector; none for a card finding. hold: seconds or a
-        duration text ('30m'). known: a level or hide, for a baseline item already known."""
+        duration text ('30m'). known: a level or hide, for a baseline item already known. again: a level or hide, for
+        an item seen before that is back with no open security finding (default: what `known` says). group: (key,
+        words), for a security finding only: every finding of that key shows as one, `<n> <words>` or, alone, its own
+        text, and each keeps its own key. The parser judges the group's key: a bad one reads as plain lines."""
         lv = _LEVELS.get(str(level).strip().lower())
         if lv is None:
             raise ValueError("unknown level %r (use ok, note, warn or fail)" % (level,))
         kd = _KINDS.get(str(kind).strip().lower()) if kind else ""
         if kd is None:
             raise ValueError("unknown kind %r (use security, hog or detector)" % (kind,))
-        kn = None
-        if known is not None:
-            w = str(known).strip().lower()
-            kn = "hide" if w in _HIDE else _LEVELS.get(w)
-            if kn is None:
-                raise ValueError("unknown known %r (use a level or hide)" % (known,))
+        if group is not None and kd != "security":
+            raise ValueError("group is only for kind security, not %r" % (kind,))
+        kn, ag = None, None
+        for name, value in (("known", known), ("again", again)):
+            if value is not None:
+                w = str(value).strip().lower()
+                shown = "hide" if w in _HIDE else _LEVELS.get(w)
+                if shown is None:
+                    raise ValueError("unknown %s %r (use a level or hide)" % (name, value))
+                kn, ag = (shown, ag) if name == "known" else (kn, shown)
         hd = seconds(hold) if hold is not None else None
         k = _one_line(key).replace("]", ")") if key else ""
         t = _one_line(_strip_spans(text)) or k or "(no detail)"    # status lines carry no colour
-        self._findings.setdefault((kd, hd, kn), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
+        gk = ""
+        if group is not None:
+            gk = _one_line(group[0]).replace("]", ")")
+            self._heads.setdefault(gk, _one_line(_strip_spans(group[1])))
+        self._findings.setdefault((kd, hd, kn, ag, gk), []).append("%s%s %s" % (lv, " [%s]" % k if k else "", t))
 
     def metric(self, name, value):
         n = re.sub(r"[^A-Za-z0-9_.-]", "_", str(name).strip())[:64]
@@ -248,6 +294,14 @@ class Report:
         body = "\n".join(b[i:i + 76] for i in range(0, len(b), 76))
         self._parts.append("```image %s%s\n%s\n```" % (n, " " + a if a else "", body))
 
+    def block(self, info, rows):
+        """A fenced block of rows (a ```inventory, say): each row a tuple of fields, joined by tabs, each field's
+        control characters replaced and its length cut to FIELD_MAX, so a field can't add a field or a row or make a bad
+        row, and the fence longer than any in them."""
+        body = "".join("\t".join(_field(f) for f in row) + "\n" for row in rows)
+        fence = fence_for(body)
+        self._parts.append("%s%s\n%s%s" % (fence, info, body, fence))
+
     def chart(self, spec):
         self._parts.append("```chart\n%s\n```" % json.dumps(spec))
 
@@ -261,33 +315,38 @@ class Report:
         """Print what was added since the last emit (a tool may emit progress, then more)."""
         out = out or sys.stdout
         blocks = list(self._parts)
-        plain = ("", None, None)
+        plain = ("", None, None, None, "")
         for attrs in sorted(self._findings, key=lambda a: a != plain):    # stable: the plain block, then first use
-            blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(self._findings[attrs])))
+            lines, gk = self._findings[attrs], attrs[4]
+            head = ["%s [%s] %s" % (lines[0].split(None, 1)[0], gk, self._heads[gk])] if gk else []
+            blocks.append("```%s\n%s\n```" % (_status_info(*attrs), "\n".join(head + lines)))
         if self._metrics:
             blocks.append("```metrics\n%s\n```" % "\n".join(self._metrics))
         for a in self._actions:
             blocks.append("```action\n%s\n```" % a)
-        self._parts, self._findings, self._metrics, self._actions = [], {}, [], []
+        self._parts, self._findings, self._heads, self._metrics, self._actions = [], {}, {}, [], []
         if blocks:
             out.write("\n\n".join(blocks) + "\n")
             out.flush()
 
 
-def run_cmd(argv, timeout=10, errors="replace"):
-    """(returncode, stdout, stderr). 127 when the program is missing, 124 on timeout; never raises.
+def run_cmd(argv, timeout=10, errors="replace", cwd=None, env=None):
+    """(returncode, stdout, stderr). 127 when the program is missing, or is a script whose interpreter is (the kernel gives
+    the same error), 126 when it exists but could not be started (no permission, no memory for a fork), 124 on timeout;
+    never raises.
     errors: how bytes that are not UTF-8 are decoded ("surrogateescape" keeps them apart, for file names).
+    cwd, env: the child's folder and whole environment, by default the tool's own.
     On timeout the child and the descendants still linked to it are killed; one that detached (its parent
     exited first) is not found here, and the runner's kill of the tool's process group after the run sweeps
     it up. The child stays in the tool's own process group so that kill reaches it. Returns within about
     4 s of the timeout even if a detached process holds the pipes (the output read so far is returned)."""
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                text=True, errors=errors)
+                                text=True, errors=errors, cwd=cwd, env=env)
     except FileNotFoundError:
         return 127, "", "%s: not found" % argv[0]
     except (OSError, ValueError) as e:
-        return 127, "", str(e)
+        return 126, "", str(e)
     try:
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out, err
@@ -360,12 +419,12 @@ def _signal_all(pids, sig):
 
 
 def cell(text, limit=60):
-    """Untrusted text as one markdown table cell: every run of whitespace or control characters (newlines included)
-    becomes one space, the ends are trimmed, the text is cut at `limit` characters with an ellipsis, and `|` is
+    """Untrusted text as one markdown table cell: every run of whitespace, control characters (newlines included) and
+    what cannot be printed (a surrogate left by a name that is not UTF-8) becomes one space, the ends are trimmed, the text is cut at `limit` characters with an ellipsis, and `|` is
     written `\\|` (the page splits a row on an unescaped `|` only), and "{{" and "}}" become "{ {" and "} }" (so the text
     cannot forge a colour span). Everything else is kept: it is text, and a cell or a status line is one line, so
     backticks cannot open a block."""
-    s = _unbrace(" ".join(re.sub(r"[\x00-\x1f\x7f\s]+", " ", str(text)).split()))
+    s = _unbrace(" ".join(_NOT_IN_A_CELL.sub(" ", str(text)).split()))
     if len(s) > limit:
         s = s[:max(0, limit - 1)] + "…"
     return s.replace("|", "\\|")

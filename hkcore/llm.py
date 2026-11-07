@@ -13,7 +13,8 @@ ANSWER_MAX = 4 * 1024 * 1024    # bytes of one answer; more is a bad answer
 
 
 class LLMError(Exception):
-    """`reason` is "unreachable", "timeout", "http <code>" or "bad answer"."""
+    """`reason` is "unreachable", "timeout", "http <code>", "bad answer" or
+    "reply cut at the token limit (<max_tokens> tokens)"."""
 
     def __init__(self, reason):
         super().__init__("llm: " + reason)
@@ -102,13 +103,18 @@ class LLM:
             return False
         return True
 
-    def chat(self, messages, *, effort, max_tokens=4096):
-        """The answer's `choices[0].message.content` (its `reasoning_content` is ignored)."""
+    def chat(self, messages, *, effort, max_tokens=16384):
+        """The answer's `choices[0].message.content` (its `reasoning_content` is ignored). A `finish_reason` of
+        "length" raises, whatever the content: reasoning spends the same tokens, so a cut can leave half a reply or
+        none. A server that sends no `finish_reason` is taken at its word."""
         body = {"model": self.model_id(), "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.2,
                 "reasoning_effort": effort, "stream": False}
         answer = self._request("POST", "/chat/completions", body)
         try:
-            content = answer["choices"][0]["message"]["content"]
+            choice = answer["choices"][0]
+            if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+                raise LLMError("reply cut at the token limit (%d tokens)" % int(max_tokens))
+            content = choice["message"]["content"]
         except (KeyError, IndexError, TypeError):
             raise LLMError("bad answer") from None
         if not isinstance(content, str):

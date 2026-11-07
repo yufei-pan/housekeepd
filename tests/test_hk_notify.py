@@ -877,3 +877,71 @@ def test_monday_digest_names_agent_tools_and_other_days_dont():
     _, body = digest_text(GOOD, {}, 0, PAGE, extras={"agent_tools_line": line})
     assert line in body
     assert "Only on this machine" not in digest_text(GOOD, {}, 0, PAGE, extras={"agent_tools_line": ""})[1]
+
+
+# -- the digest: what the scout filed, what it looked at, what is new on the hosts ------------------------
+
+def test_digest_order_of_new_sections():
+    extras = dict(EXTRAS, inbox_lines=["asked: answered"], suggestion_lines=["an idea", "another"], suggestions_more=2,
+                  host_lines=["vps: unit mailer.service", "… 1 more"], autofix_lines=["vps: fixed a thing"],
+                  scout_line="Scout: read the feeds", tasks_line="Tasks: 3 waiting")
+    lines = digest_text(GOOD, {}, 0, PAGE, extras=extras)[1].splitlines()
+    assert lines[:13] == ["Inbox:", "asked: answered", "Suggestions:", "an idea", "another", "2 more waiting",
+                          "New on hosts:", "vps: unit mailer.service", "… 1 more", "Fixed automatically:",
+                          "vps: fixed a thing", "Scout: read the feeds", "Tasks: 3 waiting"]
+
+
+def test_digest_with_nothing_new_has_no_new_sections():
+    body = digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, suggestion_lines=[], suggestions_more=0, host_lines=[],
+                                                      scout_line="", tasks_line=""))[1]
+    assert "Suggestions:" not in body and "New on hosts:" not in body and "Scout" not in body and "Tasks" not in body
+
+
+def test_digest_with_only_older_suggestions_says_how_many_wait():
+    lines = digest_text(GOOD, {}, 0, PAGE, extras=dict(EXTRAS, suggestions_more=4))[1].splitlines()
+    assert lines[:2] == ["Suggestions:", "4 waiting"]
+
+
+def over_budget(**extra):
+    many = dict(STATUS, findings=[{"tool": "t", "host": "h", "key": "k%d" % i, "level": "warn", "text": "f" * 250}
+                                  for i in range(8)])
+    extras = dict(EXTRAS, inbox_lines=["note: " + "i" * 190] * 4, scout_line="Scout: read the feeds",
+                  tasks_line="Tasks: 3 waiting", **extra)
+    _, body = digest_text(many, {}, 0, PAGE, extras=extras)
+    assert len(body.encode()) <= BODY_MAX
+    return body.splitlines()
+
+
+def test_a_suggestions_line_is_cut_before_a_problems():
+    lines = over_budget(suggestion_lines=["idea: " + "s" * 290] * 8, suggestions_more=2)
+    shown = sum(l.startswith("idea: ") for l in lines)
+    assert 0 < shown < 8 and "… %d more on the page" % (8 - shown) in lines and "2 more waiting" in lines
+    assert sum(l.startswith("warn h: f") for l in lines) == 8 and sum(l.startswith("note: ") for l in lines) == 4
+    assert "Scout: read the feeds" in lines and "Tasks: 3 waiting" in lines
+
+
+def test_host_lines_are_cut_before_suggestions_and_after_the_fixed_ones():
+    lines = over_budget(suggestion_lines=["idea: " + "s" * 190] * 3, autofix_lines=["vps: " + "x" * 290] * 2,
+                        host_lines=["hub: unit " + "u" * 290] * 8 + ["… 4 more"])
+    assert not any(l.startswith("vps: ") for l in lines)
+    assert sum(l.startswith("idea: ") for l in lines) == 3
+    shown = sum(l.startswith("hub: unit ") for l in lines)
+    assert shown < 8 and "… more in hk inventory --changes 1d" in lines    # its count left with the line that said it
+
+
+def test_the_scout_and_tasks_lines_are_capped_in_bytes_not_characters():
+    extras = dict(EXTRAS, scout_line="Scout: " + "\u6f22" * 400, tasks_line="Tasks: " + "\U0001f600" * 400)
+    body = digest_text(GOOD, {}, 0, PAGE, known=(), extras=extras)[1]
+    [scout] = [l for l in body.splitlines() if l.startswith("Scout: ")]
+    [tasks] = [l for l in body.splitlines() if l.startswith("Tasks: ")]
+    assert len(scout.encode()) <= 300 and len(tasks.encode()) <= 300
+    assert scout.startswith("Scout: \u6f22") and tasks.startswith("Tasks: \U0001f600")
+
+
+def test_scout_line_is_scrubbed():
+    extras = dict(EXTRAS, scout_line="Scout: found hunter-pass-77 in\na file", tasks_line="Tasks: 1 waiting",
+                  suggestion_lines=["left hunter-pass-77 in a unit"], host_lines=["vps: unit hunter-pass-77.service"])
+    body = digest_text(GOOD, {}, 0, PAGE, known=("hunter-pass-77",), extras=extras)[1]
+    assert "hunter-pass-77" not in body
+    [line] = [l for l in body.splitlines() if l.startswith("Scout: ")]
+    assert line.startswith("Scout: found ") and line.endswith(" in a file")    # one line, in the digest's own form

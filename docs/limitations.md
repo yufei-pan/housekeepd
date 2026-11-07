@@ -32,11 +32,12 @@ don't raise these again.
   one offer housekeepd made, once, from a `page_devices` device. That offer is the rule the user's own fix just
   applied, and it works until it is used or 24 h pass. A prompt's push also carries the whole command, so anyone with
   the topic can read it, and a copied Allow can answer only that one open prompt, once, from a `page_devices` device.
+  A CVE push says "known-exploited X on host Y" on the topic, so anyone who can read the topic learns it.
 - Why: the button must carry the code to the phone, and pushes go through the ntfy topic. Closing this would need a
   private topic or an access token.
 - Revisit when: pushes move to a private topic, or to an access token.
 - Approved: 2026-11-03, "Accept as a limitation (Recommended)"; 2026-11-04, the user: "Reword to include offers
-  (Recommended)"; 2026-11-04, "Command on the push (Recommended)".
+  (Recommended)"; 2026-11-04, "Command on the push (Recommended)"; 2026-11-05, "Accept, write it down (Recommended)".
 
 ### An Expected tap lives in housekeepd's database
 - Kind: known limitation.
@@ -146,3 +147,155 @@ don't raise these again.
 - Why: this code has just passed its hardest tests, among them 0 of 4496 words lost in randomized restarts; reworking it now risks more than the 40 or so lines it would save.
 - Revisit when: this code next needs a change.
 - Approved: 2026-11-05, "Later, write it down (Recommended)".
+
+### A security case left by a tool that went off has no taps after 30 days
+- Kind: deferred.
+- What the operator sees: a security case whose tool went off stays open under Needs you, with Dismiss. Past 30 days it has
+  no taps at all, a Dismiss by hand refuses with `a security case closes when its finding clears`, and it sits there until
+  the tool comes back.
+- Why: `_off_orphan` reads "its tool went off" from the closed finding, and `Store.thin` deletes closed findings at 30 days.
+  The row a rule still reads goes by the age of its table, against "A decision still in force outlives the keep time".
+- Revisit when: the next version, with "What becomes of a process's end is decided in three functions".
+
+### A hand-run script has no row of its own
+- Kind: known limitation.
+- What the operator sees: a script started by hand on the distro's own interpreter, with no unit, has no inventory row.
+  A port it opens shows on the interpreter's package row, flagged `exposed:*` there. A hand-written unit does get a row.
+- Why: a row would need an owner lookup per script, and would add rows for short-lived scripts.
+- Revisit when: a real one goes unseen.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### A skill starts with no tap
+- Kind: known limitation.
+- What the operator sees: the agent's Claude can load a skill without a prompt.
+- Why: a skill adds instructions, and whatever it then does goes through the same rules and taps.
+- Revisit when: a skill does something a rule didn't stop.
+- Approved: 2026-11-06, "Leave it, write it down (Recommended)".
+
+### What the CVE watch can't match
+- Kind: known limitation.
+- What the operator sees: the CVE card's "Not asked" line names what no feed answers for: packages from repositories
+  the feeds don't cover (a hypervisor vendor's kernel and packages, Docker Engine, a VPN's own repository, a browser
+  vendor's, snaps, third-party multimedia repositories), your own apps, a hand-installed Node, vendor toolkits under
+  `/opt`, source builds not running at a 6-hourly sample, an application's own code in a container, language packages
+  inside containers, and a Go binary's dependencies (only its main module and standard library are asked). A record
+  with no rating is counted on the card ("frontd: 3 unrated"), never read as clear. No automatic match can push for
+  these; only the scout's daily reading covers them.
+- Why: no feed has most of them, and the known-exploited list has rarely named them. Language packages in images give
+  many unreachable hits, and the only fix for them is a new image.
+- Revisit when: a real miss on one of these that the scout's reading didn't catch.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### A CVE push can be off target, stale or repeated per host
+- Kind: known limitation.
+- What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
+  run, or one a vendor already patched without moving the version. One CVE on three hosts is three pushes. One Expected
+  tap per program and tier per host ends each.
+- Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
+  This trades a rare false push for not missing a real one.
+- Revisit when: more than one false push a month.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### The web reader can't watch a video
+- Kind: known limitation.
+- What the operator sees: a suggestion can come from a video's title and description, or from what people wrote about
+  it, never from what's said in it.
+- Why: the fetched page has no transcript, and a transcript fetcher is a new part that its site keeps breaking.
+- Revisit when: the scout visibly misses what you see in videos.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### The same idea can come back in other words
+- Kind: known limitation.
+- What the operator sees: the scout can't re-file a dismissed key without saying what changed, and it's given every
+  dismissal, but it could raise the same idea under a new key. You dismiss it with "duplicate", and it reads that.
+- Why: comparing meaning needs an embedding store, or a second model call that would only repeat what the scout does
+  reading its list.
+- Revisit when: you see it more than once a month.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### What a steered scout can still send out
+- Kind: known limitation.
+- What the operator sees: nothing, unless someone plants text. A log line or a web page's summary could steer the
+  daily scout. It reads logs and tool output through `hk`, and the files in `[scout] reads`. If steered, it could put
+  what it read into web search questions: at most 200 characters a question, 30 a run, with no address and no word
+  over 24 characters. Each question is a line on the scout's case. The web reader can also tell whether an internal
+  port answers, though not read it.
+- Why: blocking this removes the daily look's web. Blocking internal addresses slowed a run from 5 s to 136 s, and
+  plain HTTP and bad certificates fail anyway.
+- Revisit when: a question is seen carrying what doesn't belong, or a service inside has a valid public certificate
+  and is reachable by address.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+
+### Program names go to OSV
+- Kind: known limitation.
+- What the operator sees: the CVE watch sends package names and versions to OSV, and for the programs that aren't
+  packages it sends a name too: a Go program's module path, and a local Rust crate's name. A module path can name a
+  private code host.
+- Why: that name is how those programs are matched to a record; without it they can't be asked about at all.
+- Revisit when: OSV can be asked by hash.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### The web reader can see the account's email
+- Kind: known limitation.
+- What the operator sees: nothing, unless a page is planted. Claude Code puts the logged-in account's email in the web
+  reader's turn, and no flag removes it, so only the model's rules stop a page from getting it into the summary. The
+  summary goes only to the scout.
+- Why: the CLI offers no way to leave the email out of the turn.
+- Revisit when: the CLI gains a flag for it.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### A kept container's silent release closes its findings
+- Kind: known limitation.
+- What the operator sees: when the feed goes silent on the release a kept container runs, a finding on that container
+  closes after two whole runs, with the control still answering. If the release comes back it shows amber, with no new
+  push (`again=warn`). The same goes for a kept container whose package database is removed or over `MAX_RECORDS`: the
+  card names the container under `Not asked: no package list`, the run exits 0, and an open known-exploited finding on it
+  closes after two runs.
+- Why: the tool holds no state, so it can't tell a dead release from one that stopped (docs/deps.md, Trade-off), or a
+  database taken away from an image that never had one, and a distroless image would hold its host incomplete for good.
+- Revisit when: the tool holds state, or a feed goes silent on a release we keep.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)"; widened the same day, "Accept, write it down (Recommended)".
+
+### A reply running at the next `at` costs that day's look
+- Kind: deferred.
+- What the operator sees: a person's reply on a failed look is still running when the next look is due. No look opens
+  that day and no line says so, and `hk scout` calls the reply a look (`the scout is already looking`).
+- Why: `_live_scout` goes by the case's state, not by whether the running turn is a reply; the fix belongs with the
+  rework named in "What becomes of a process's end is decided in three functions".
+- Revisit when: that rework.
+
+### A look can push the same matter as a held filing
+- Kind: known limitation.
+- What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,
+  held for digest time, two pushes come about half an hour apart with different titles, and two cases to close. The next
+  day's look says `still open` and pushes nothing, so the worst case is one extra push per matter.
+- Why: the titles differ, so stopping it needs a comparison of meaning, as in "The same idea can come back in other
+  words". Showing the held case to the look would let it push early.
+- Revisit when: it happens more than once a month.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### A known item that goes and comes back stays silent
+- Kind: known limitation.
+- What the operator sees: a known-exploited CVE there at a host's first whole run is `known` and hidden. It goes, then a
+  restore or a downgrade brings the same package back: `All good`, no amber, no push, and the card's count says it again.
+  A `seen` item in the same place comes back amber.
+- Why: dropping `known` after an absence has its own cost: a known-exploited item needs something running, so stopping a
+  service for half a day would make it fire on its return.
+- Revisit when: a real one is missed.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### A word typed as a turn ends, then a crash in that moment, leaves no trace
+- Kind: known limitation.
+- What the operator sees: a word typed just as a turn ends, with a crash in that same moment, is gone: no reply, and no
+  line saying it was lost. Saying it again works.
+- Why: Claude Code doesn't confirm what it read, so housekeepd can't tell a word taken from one that wasn't.
+- Revisit when: the CLI acknowledges its input.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+
+### An agent turn can message your other live Claude sessions
+- Kind: known limitation.
+- What the operator sees: an agent turn can send a message to the user's other live Claude sessions with no tap, because
+  that tool never asks. The receiving session treats it as information, not orders. A scout turn can't.
+- Why: the maintainer wants turns to have `SendMessage` and `ListAgents`.
+- Revisit when: a message is seen to mislead a session.
+- Approved: 2026-11-06, "I want to explicitly allow this".

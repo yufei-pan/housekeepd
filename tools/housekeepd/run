@@ -49,7 +49,8 @@ def num(value, default=0):
 
 def judge_self(data):
     """Findings from the /api/self answer: tools that fail, run long or cost a lot, broken tools, the daemon's own
-    memory and database, and push health."""
+    memory and database, and push health. Running long and costing a lot are about what runs by itself, so they judge
+    only a scheduled tool; an answer with no `scheduled` (an older daemon's) judges all of them."""
     out = []
     for t in data.get("tools") or []:
         tool, host = cell(t.get("tool"), 40), cell(t.get("host"), 40)
@@ -58,6 +59,8 @@ def judge_self(data):
         # the store's failures already include timeouts, and unreachable runs are not in them
         if failed >= FAILING_RUNS:
             out.append(Finding("warn", "tool:" + at, "%s on %s keeps failing (%d of %d runs)" % (tool, host, failed, runs)))
+        if t.get("scheduled") is False:
+            continue
         timeout, mean = t.get("timeout_s"), t.get("mean_wall_s")
         if num(timeout) > 0 and num(mean, None) is not None and mean >= SLOW_FRACTION * timeout:
             out.append(Finding("warn", "slow:" + at, "%s on %s takes %.1f s on average, over half its %g s timeout"

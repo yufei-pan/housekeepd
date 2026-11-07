@@ -49,6 +49,7 @@ def test_logins_one_item_per_user_and_address_newest_wins():
     assert set(by_key) == {"login:root@100.64.0.5", "login:ops@100.64.0.5", "login:root@fd7a:115c:a1e0::5"}
     root = by_key["login:root@100.64.0.5"]
     assert (root.level, root.kind, root.known) == ("warn", "security", "hide")
+    assert root.again == "hide"    # a login address seen once must not turn amber on every return
     assert root.text == "root logged in from 100.64.0.5 (publickey, %s)" % local(NOW - 600)
     assert "| root | 100.64.0.5 | publickey | 2 |" in text
     assert text.startswith("4 ssh logins in the last 24 h, from 3 user and address pairs")

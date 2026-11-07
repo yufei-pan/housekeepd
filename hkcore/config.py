@@ -252,16 +252,50 @@ def _at_least_one(value):
     return int(text)
 
 
+def _scout_at(value):
+    """The scout's daily time; empty, or a word for off, means no scout."""
+    if value is False or (isinstance(value, str) and value.strip().lower() in ("", "off", "no", "false", "none")):
+        return None
+    return _time(value)
+
+
+def _scout_reads(value):
+    """Absolute paths with no wildcard, from a list or one string; blanks dropped, a trailing slash read as none. Each
+    becomes a permission rule of the scout's, where a wildcard would open more than the operator named."""
+    found = []
+    for item in str_list(value):
+        path = item.strip()
+        if path and not path.startswith("/"):
+            raise ValueError("expected an absolute path, got %r" % (item,))
+        if re.search(r"[*?\[]", path):
+            raise ValueError("expected a path with no wildcard, got %r" % (item,))
+        if path:
+            found.append(path.rstrip("/") or "/")
+    return tuple(found)
+
+
 @dataclass
 class AgentConfig:
     """`[agent]`: how the daemon runs Claude Code. An empty command means it doesn't."""
     command: str = ""
     cwd: str = ""    # where it runs; empty means Config.agent_cwd's default
     path: tuple = ()    # folders added to the child's PATH
-    typed_mode: str = "default"    # the permission mode of a spawn from typed words
+    typed_mode: str = "default"    # the permission mode of a spawn from typed words, on anything but a suggestion
     max_running: int = 3
     notes: str = ""    # a file appended to the system prompt
     settings: str = ""    # a JSON file merged into the settings the child gets
+
+
+@dataclass
+class ScoutConfig:
+    """`[scout]`: the daily look that reads across the fleet and files suggestions. Off until `at` is set."""
+    at: datetime.time | None = None    # local time of its daily turn
+    model: str = ""    # its `--model`; empty means what the agent uses
+    effort: str = ""    # its `--effort`; likewise
+    notes: str = ""    # a file appended to its system prompt
+    reads: tuple = ()    # absolute paths it may read, files or folders
+    max_new: int = 3    # suggestions it may file in a local day
+    max_waiting: int = 10    # with this many waiting, it files only security matters
 
 
 @dataclass
@@ -289,6 +323,7 @@ class Config:
     hosts_file: Path = Path("/etc/housekeepd/hosts.toml")    # beside housekeepd.toml
     web_dir: Path = INSTALL_DIR / "web"
     agent: AgentConfig = field(default_factory=AgentConfig)
+    scout: ScoutConfig = field(default_factory=ScoutConfig)
     agent_tools: object = None    # paths.agent_tools; read agent_tools_dir, which has the default
     proposals: object = None    # paths.proposals; read proposals_dir, which has the default
     path: object = field(default=None, compare=False)    # the file load_config read it from, when it was given one
@@ -398,4 +433,11 @@ def load_config(path=None):
                          ("typed_mode", _typed_mode), ("max_running", _at_least_one)):
         get(key, convert, lambda v, key=key: setattr(c.agent, key, v.strip() if isinstance(v, str) else v),
             table=agent, prefix="agent.")
+    scout = data.get("scout", {})
+    if not isinstance(scout, dict):
+        raise ValueError("%s: scout: expected a table" % path)
+    for key, convert in (("at", _scout_at), ("model", text), ("effort", text), ("notes", text), ("reads", _scout_reads),
+                         ("max_new", _at_least_one), ("max_waiting", _at_least_one)):
+        get(key, convert, lambda v, key=key: setattr(c.scout, key, v.strip() if isinstance(v, str) else v),
+            table=scout, prefix="scout.")
     return c

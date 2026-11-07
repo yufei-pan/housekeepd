@@ -1,0 +1,1046 @@
+"""The scout's turn: a real AgentRunner over the fake claude, the clock moved for the schedule and a child waited for."""
+import datetime
+import json
+import threading
+
+import pytest
+
+from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
+from hkcore import agentrules
+from hkcore.agent import FAILING_KEY, AgentOff, AgentRunner, ScoutBusy
+from hkcore.cases import CaseBook
+from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
+from hkcore.store import Store
+from test_hk_agent import Clock, Notes, flag, out_of_limit, play, row, said, settle, state, texts
+
+NOW = 1793520000.0    # 2026-11-01 08:00 UTC
+AT = NOW - 2.5 * 3600    # 05:30
+DAY = 86400
+CLOSING = "Looked at the release notes.\n\nNothing to file."
+GOOD = [{"text": "Reading first."}, {"text": CLOSING}, {"result": "success", "text": CLOSING}]
+NOTES = "the site's own words for the scout"
+GENERAL_NOTES = "the site's words for every other turn"
+TIMEOUT = "BASH_DEFAULT_TIMEOUT_MS"
+
+
+@pytest.fixture
+def fake(tmp_path):
+    return make_fake_claude(tmp_path / "fake", [])
+
+
+@pytest.fixture
+def clock():
+    return Clock(AT)
+
+
+def make(tmp_path, fake, clock, *, at=datetime.time(5, 30), command=None, max_running=2):
+    (tmp_path / "scout.md").write_text(NOTES)
+    (tmp_path / "agent.md").write_text(GENERAL_NOTES)
+    config = Config(db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
+                    timezone="UTC", tokens={"vps": "known-event-token-1"},
+                    agent=AgentConfig(command=fake.path if command is None else command, path=("/opt/hk-test-bin",),
+                                      typed_mode="auto", max_running=max_running, notes=str(tmp_path / "agent.md")),
+                    scout=ScoutConfig(at=at, model="scout-model", effort="high", notes=str(tmp_path / "scout.md"),
+                                      reads=("/srv/docs",)))
+    config.db.parent.mkdir(parents=True, exist_ok=True)
+    store = Store(config.db)
+    hosts = load_hosts(HOSTS_TOML)
+    cases = CaseBook(store, config, hosts, clock=clock)
+    runner = AgentRunner(store, config, hosts, cases, Notes(), clock=clock)
+    cases.agent = runner
+    return runner
+
+
+@pytest.fixture
+def build(tmp_path, fake, clock):
+    made = []
+
+    def _build(**kw):
+        made.append(make(tmp_path, fake, clock, **kw))
+        return made[-1]
+    yield _build
+    for runner in made:
+        runner.close()
+        runner.store.close()
+
+
+@pytest.fixture
+def runner(build):
+    return build()
+
+
+def scouts(runner):
+    return runner.store.cases(kind="scout")
+
+
+def the_scout(runner):
+    found = scouts(runner)
+    assert len(found) == 1
+    return found[0]["id"]
+
+
+def looked(runner, clock):
+    """The turn `maybe_scout` or `scout_now` started, to its end; the case."""
+    cid = scouts(runner)[0]["id"]
+    settle(runner, clock, cid)
+    wait_until(lambda: row(runner, cid)["closed"] is not None)
+    return cid
+
+
+def failed_scout(runner, fake, clock, *later):
+    """A scout whose turn died with a session kept: the case stays idle and failed. `later` is what later spawns do."""
+    play(fake, [{"text": "half way"}, {"exit": 1}], *later)
+    assert runner.maybe_scout(clock.t) is True
+    cid = the_scout(runner)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed"
+    return cid
+
+
+def pushes(runner, words):
+    return [args for args, _ in runner.notifier.pushes if words in args[1]]
+
+
+# -- the schedule ---------------------------------------------------------------------------------------------------
+
+
+def test_off_until_at_is_set(build, fake, clock):
+    runner = build(at=None)
+    assert runner.maybe_scout(clock.t) is False
+    assert scouts(runner) == [] and runner.store.meta_get("scout_day") in (None, "")
+    status = runner.scout_status()
+    assert status["enabled"] is False and "[scout] at" in status["why"] and status["at"] == ""
+
+
+def test_opens_once_at_at_and_writes_the_day_first(runner, fake, clock, monkeypatch):
+    play(fake, GOOD)
+    calls = []
+    meta_set, add_case = runner.store.meta_set, runner.store.add_case
+    monkeypatch.setattr(runner.store, "meta_set", lambda k, v: (calls.append(k), meta_set(k, v))[1])
+    monkeypatch.setattr(runner.store, "add_case", lambda **kw: (calls.append("add_case"), add_case(**kw))[1])
+    assert runner.maybe_scout(AT - 1) is False and calls == []
+    assert runner.maybe_scout(AT) is True
+    assert calls.index("scout_day") < calls.index("add_case")
+    assert runner.store.meta_get("scout_day") == "2026-11-01"
+    assert runner.maybe_scout(AT + 60) is False
+    case = scouts(runner)[0]
+    assert case["ident"] == "scout:%d" % AT and len(scouts(runner)) == 1
+    looked(runner, clock)
+    assert runner.maybe_scout(clock.t) is False and len(fake.spawns()) == 1
+
+
+def test_restart_after_scout_day_does_not_look_twice(runner, fake, clock, monkeypatch):
+    def dies(now):
+        raise OSError("the daemon went down here")
+    monkeypatch.setattr(runner.cases, "open_scout", dies)
+    with pytest.raises(OSError):
+        runner.maybe_scout(clock.t)
+    monkeypatch.undo()
+    again = AgentRunner(runner.store, runner.config, runner.hosts, runner.cases, runner.notifier, clock=clock)
+    again.start(threading.Event())
+    assert again.maybe_scout(clock.t + 60) is False
+    assert scouts(runner) == [] and fake.spawns() == []
+
+
+@pytest.mark.parametrize("held", ["running", "waiting", "closing", "queued", "limited"])
+def test_a_running_one_means_none_that_day(runner, fake, clock, held):
+    old = runner.cases.open_scout(AT - DAY)
+    runner.store.update_case(old, agent_state=held, agent_resume_at=clock.t + 3600 if held == "limited" else None,
+                             agent_held=json.dumps({"text": "", "typed": False, "at": AT - DAY}) if held == "queued" else None)
+    assert runner.maybe_scout(clock.t) is False
+    assert [c["id"] for c in scouts(runner)] == [old] and row(runner, old)["closed"] is None
+    assert runner.store.meta_get("scout_day") == "2026-11-01" and fake.spawns() == []
+
+
+def test_a_reply_running_on_a_closed_scout_is_no_scout_running(runner, fake, clock):
+    play(fake, GOOD)
+    old = runner.cases.open_scout(AT - DAY)
+    runner.cases.close_scout(old, AT - DAY)
+    runner.store.update_case(old, agent_state="running")
+    assert runner.maybe_scout(clock.t) is True
+    looked(runner, clock)
+
+
+@pytest.mark.parametrize("left", ["idle", ""])
+def test_yesterdays_failed_scout_closes_at_at(runner, fake, clock, left):
+    play(fake, GOOD)
+    old = runner.cases.open_scout(AT - DAY)
+    runner.store.update_case(old, agent_state=left, agent_last="failed" if left else "")
+    assert runner.maybe_scout(clock.t) is True
+    assert row(runner, old)["close_reason"] == "failed"
+    new = [c["id"] for c in scouts(runner) if c["id"] != old]
+    assert len(new) == 1
+    settle(runner, clock, new[0])
+
+
+def test_it_takes_a_slot_at_at(build, fake, clock, tmp_path):
+    runner = build(max_running=1)
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}, {"result": "success", "text": "done"}], GOOD)
+    busy = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(busy, "go on", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    assert runner.maybe_scout(clock.t) is True
+    cid = the_scout(runner)
+    assert state(runner, cid) == "queued" and len(fake.spawns()) == 1
+    gate.write_text("")
+    settle(runner, clock, busy)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "dontAsk"
+    wait_until(lambda: said(fake, 1))
+    assert "Do today's look." in said(fake, 1)[0]
+    looked(runner, clock)
+
+
+# -- hk scout: a person's look --------------------------------------------------------------------------------------
+
+
+def test_hk_scout_takes_no_slot_and_leaves_scout_day(build, fake, clock, tmp_path):
+    runner = build(max_running=1)
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}, {"result": "success", "text": "done"}], GOOD)
+    busy = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(busy, "go on", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    cid = runner.scout_now(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert row(runner, cid)["kind"] == "scout"
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "dontAsk"
+    assert runner.store.meta_get("scout_day") in (None, "")
+    gate.write_text("")
+    settle(runner, clock, busy)
+    settle(runner, clock, cid)
+
+
+def test_hk_scout_with_one_running_is_busy(runner, fake, clock, tmp_path):
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}] + GOOD)
+    cid = runner.scout_now(clock.t)
+    with pytest.raises(ScoutBusy):
+        runner.scout_now(clock.t)
+    assert the_scout(runner) == cid
+    gate.write_text("")
+    settle(runner, clock, cid)
+
+
+def test_two_taps_at_once_start_one(runner, fake, clock, tmp_path):
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}] + GOOD)
+    begin = threading.Barrier(4)
+    got = []
+
+    def tap():
+        begin.wait()
+        try:
+            got.append(runner.scout_now(clock.t))
+        except ScoutBusy:
+            got.append(None)
+    threads = [threading.Thread(target=tap) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len([g for g in got if g]) == 1 and len(scouts(runner)) == 1
+    gate.write_text("")
+    settle(runner, clock, the_scout(runner))
+
+
+def test_a_failed_one_is_not_busy(runner, fake, clock):
+    failed_scout(runner, fake, clock, GOOD)
+    cid = runner.scout_now(clock.t)
+    assert len(scouts(runner)) == 2
+    settle(runner, clock, cid)
+
+
+# -- what a scout's spawn gets --------------------------------------------------------------------------------------
+
+
+def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
+    play(fake, GOOD)
+    runner.maybe_scout(clock.t)
+    looked(runner, clock)
+    argv = fake.spawns()[0]["argv"]
+    assert flag(argv, "--permission-mode") == "dontAsk" and fake.mode(0) == "dontAsk"
+    rules = json.loads(flag(argv, "--settings"))["permissions"]
+    assert rules["allow"][:len(agentrules.SCOUT_ALLOW)] == list(agentrules.SCOUT_ALLOW)
+    assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []
+    prompt = flag(argv, "--append-system-prompt")
+    assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
+    assert (flag(argv, "--model"), flag(argv, "--effort")) == ("scout-model", "high")
+    assert flag(argv, "--tools") == "Bash,Read" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
+
+
+def test_no_model_or_effort_set_passes_neither(build, fake, clock):
+    runner = build()
+    runner.config.scout.model = runner.config.scout.effort = ""
+    play(fake, GOOD)
+    runner.scout_now(clock.t)
+    looked(runner, clock)
+    argv = fake.spawns()[0]["argv"]
+    assert "--model" not in argv and "--effort" not in argv
+
+
+def test_general_turn_is_unchanged(runner, fake, clock):
+    play(fake, GOOD)
+    note = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.look(note, clock.t)
+    settle(runner, clock, note)
+    argv = fake.spawns()[0]["argv"]
+    assert flag(argv, "--permission-mode") == "default"
+    rules = json.loads(flag(argv, "--settings"))["permissions"]
+    assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"]
+    prompt = flag(argv, "--append-system-prompt")
+    assert agentrules.SYSTEM_FILE.read_text().strip() in prompt and GENERAL_NOTES in prompt and NOTES not in prompt
+    assert "--model" not in argv and "--effort" not in argv
+    assert flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS) and "--strict-mcp-config" not in argv
+    assert row(runner, note)["closed"] is None
+
+
+def test_a_typed_turn_and_a_strict_turn_get_the_general_tools(runner, fake, clock):
+    play(fake, GOOD, GOOD)
+    typed = runner.ask(None, "hello", clock.t)
+    settle(runner, clock, typed)
+    note = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(note, "look", clock.t)
+    settle(runner, clock, note)
+    assert [flag(s["argv"], "--tools") for s in fake.spawns()] == [",".join(agentrules.AGENT_TOOLS)] * 2
+    assert all("--strict-mcp-config" not in s["argv"] for s in fake.spawns())    # their MCP tools take a tap
+
+
+def test_a_typed_reply_uses_typed_mode_and_general_rules(runner, fake, clock):
+    cid = failed_scout(runner, fake, clock, GOOD)
+    runner.ask(cid, "try again your way", clock.t)
+    settle(runner, clock, cid)
+    argv = fake.spawns()[1]["argv"]
+    assert flag(argv, "--permission-mode") == "auto"
+    assert json.loads(flag(argv, "--settings"))["permissions"]["allow"] == list(agentrules.ALLOW)
+    prompt = flag(argv, "--append-system-prompt")
+    assert GENERAL_NOTES in prompt and NOTES not in prompt
+    assert flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS) and "--strict-mcp-config" not in argv
+    assert "--model" not in argv
+
+
+def test_a_scout_turn_has_the_bash_timeout_and_others_do_not(runner, fake, clock):
+    cid = failed_scout(runner, fake, clock, GOOD, GOOD)
+    runner.ask(cid, "a typed reply", clock.t)
+    settle(runner, clock, cid)
+    note = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.look(note, clock.t)
+    settle(runner, clock, note)
+    assert [s["env"].get(TIMEOUT) for s in fake.spawns()] == ["600000", None, None]
+
+
+def test_first_message_is_scout_message_and_resume_is_words(runner, fake, clock):
+    cid = failed_scout(runner, fake, clock, GOOD)
+    first = said(fake, 0)[0]
+    assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first
+    assert first.endswith("Do today's look.") and "Its evidence:" not in first
+    runner.tell(cid, "carry on", clock.t)
+    settle(runner, clock, cid)
+    assert said(fake, 1) == ["carry on"]
+    assert flag(fake.spawns()[1]["argv"], "--resume") and fake.mode(1) == "dontAsk"
+    assert flag(fake.spawns()[1]["argv"], "--tools") == "Bash,Read"
+    assert "--strict-mcp-config" in fake.spawns()[1]["argv"]    # the scout's flags are the same on a --resume
+
+
+def test_session_gone_starts_over_with_a_fresh_message(runner, fake, clock):
+    cid = failed_scout(runner, fake, clock, [], GOOD)
+    fake.forget_sessions()
+    runner.tell(cid, "carry on", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 3 and said(fake, 2))
+    first = said(fake, 2)[0]
+    assert "You may file" in first and "Do today's look." in first and first.endswith("carry on")
+    assert "--session-id" in fake.spawns()[2]["argv"] and fake.mode(2) == "dontAsk"
+    wait_until(lambda: "Reading first." in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked"
+
+
+# -- a restart and a limit ------------------------------------------------------------------------------------------
+
+
+def test_restart_mid_scout_stays_dont_ask(runner, fake, clock, tmp_path):
+    play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    session = row(runner, cid)["agent_session"]
+    runner.close()
+    again = AgentRunner(runner.store, runner.config, runner.hosts, runner.cases, runner.notifier, clock=clock)
+    runner.cases.agent = again
+    try:
+        again.start(threading.Event())
+        wait_until(lambda: len(fake.spawns()) == 2)
+        argv = fake.spawns()[1]["argv"]
+        assert flag(argv, "--resume") == session and flag(argv, "--permission-mode") == "dontAsk"
+        assert flag(argv, "--tools") == "Bash,Read" and flag(argv, "--model") == "scout-model"
+        assert "--strict-mcp-config" in argv
+        assert fake.spawns()[1]["env"][TIMEOUT] == "600000"
+        wait_until(lambda: said(fake, 1))
+        assert said(fake, 1) == [agentrules.restart_message(None)]
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked"
+        assert again.maybe_scout(clock.t) is False
+    finally:
+        again.close()
+
+
+def test_limit_retry_stays_dont_ask(runner, fake, clock):
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset), GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset + 1
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    argv = fake.spawns()[1]["argv"]
+    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    assert "--strict-mcp-config" in argv
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.limit_message()]
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked"
+
+
+def test_out_of_limit_is_limited_with_one_push(runner, fake, clock):
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset), out_of_limit(reset + 600), GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    settle(runner, clock, cid, "limited")
+    assert row(runner, cid)["agent_last"] == "limited" and row(runner, cid)["closed"] is None
+    assert len(pushes(runner, "out of limit")) == 1 and pushes(runner, "failing") == []
+    clock.t = reset + 1
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    settle(runner, clock, cid, "limited")
+    assert len(pushes(runner, "out of limit")) == 1
+    clock.t = row(runner, cid)["agent_resume_at"] + 1
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+
+
+# -- how it ends ----------------------------------------------------------------------------------------------------
+
+
+def test_a_good_turn_closes_looked_with_its_closing_line(runner, fake, clock):
+    play(fake, GOOD)
+    runner.maybe_scout(clock.t)
+    cid = looked(runner, clock)
+    case = row(runner, cid)
+    assert case["close_reason"] == "looked"
+    assert json.loads(case["verdict"]) == {"why": ["Looked at the release notes."], "by": "Claude"}
+    assert runner.cases.scout_summaries(7) == [CLOSING]
+    assert runner.notifier.pushes == []
+
+
+def test_good_scout_whose_exit_was_lost_closes_looked(runner, fake, clock):
+    cid = runner.cases.open_scout(clock.t)
+    runner.cases.add_agent_line(cid, clock.t, "claude", CLOSING)
+    runner.store.update_case(cid, agent_state="closing", agent_last="ok", agent_session="a-session")
+    runner.start(threading.Event())
+    case = row(runner, cid)
+    assert (case["agent_state"], case["close_reason"]) == ("idle", "looked") and fake.spawns() == []
+    assert runner.cases.scout_summaries(7) == [CLOSING]
+
+
+def test_a_stopped_exit_is_not_looked(runner, fake, clock):
+    cid = runner.cases.open_scout(clock.t)
+    runner.store.update_case(cid, agent_state="closing", agent_last="stopped", agent_session="a-session")
+    runner.start(threading.Event())
+    assert row(runner, cid)["closed"] is None
+
+
+def test_a_stopped_turn_stays_open_until_at(runner, fake, clock, tmp_path):
+    play(fake, [{"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}] + GOOD)
+    cid = runner.scout_now(clock.t)
+    wait_until(lambda: runner._procs[cid].tools)
+    runner.stop_turn(cid, "", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["closed"] is None and row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_words_crossing_a_good_end_still_close_it(runner, fake, clock, tmp_path):
+    gate = tmp_path / "gate"
+    play(fake, GOOD + [{"wait_file": str(gate)}], [{"text": "my reply"}, {"result": "success", "text": "my reply"}])
+    cid = runner.scout_now(clock.t)
+    settle(runner, clock, cid, "closing")
+    runner.ask(cid, "and one more thing", clock.t)
+    gate.write_text("")
+    wait_until(lambda: "my reply" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked"
+    assert runner.cases.scout_summaries(7) == [CLOSING]
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
+
+
+def test_a_reply_on_a_closed_scout_keeps_its_summary(runner, fake, clock):
+    play(fake, GOOD, [{"text": "a reply"}, {"result": "success", "text": "a reply"}])
+    runner.maybe_scout(clock.t)
+    cid = looked(runner, clock)
+    before = row(runner, cid)
+    runner.ask(cid, "why that?", clock.t)
+    wait_until(lambda: "a reply" in texts(runner, cid, "claude"))
+    settle(runner, clock, cid)
+    after = row(runner, cid)
+    assert after["agent_last"] == "ok"
+    assert [after[k] for k in ("closed", "close_reason", "verdict")] == [before[k] for k in ("closed", "close_reason", "verdict")]
+    assert runner.cases.scout_summaries(7) == [CLOSING]
+
+
+def test_a_failed_turn_stays_idle_and_pushes_failing_once(runner, fake, clock):
+    cid = failed_scout(runner, fake, clock, GOOD)
+    case = row(runner, cid)
+    assert (case["agent_state"], case["agent_last"], case["closed"]) == ("idle", "failed", None)
+    assert len(pushes(runner, "failing")) == 1
+    assert runner.maybe_scout(clock.t + DAY) is True
+    assert row(runner, cid)["close_reason"] == "failed"
+    settle(runner, clock, [c["id"] for c in scouts(runner) if c["id"] != cid][0])
+
+
+def test_denials_become_agent_lines_and_the_turn_goes_on(runner, fake, clock):
+    play(fake, [{"ask": {"tool": "Bash", "input": {"command": "ssh web1"}, "description": "go there"}, "output": "never"},
+                {"ask": {"tool": "Read", "input": {"file_path": "/data/x"}}}] + GOOD)
+    runner.maybe_scout(clock.t)
+    cid = looked(runner, clock)
+    agent = texts(runner, cid, "agent")
+    assert "blocked by a rule: Bash: ssh web1" in agent and "blocked by a rule: Read: /data/x" in agent
+    assert runner.store.open_prompts(cid) == [] and row(runner, cid)["close_reason"] == "looked"
+
+
+def test_a_tool_left_out_of_its_list_is_no_such_tool(runner, fake, clock):
+    play(fake, [{"tool": "SendMessage", "input": {"to": "someone", "message": "hi"}}] + GOOD)
+    runner.maybe_scout(clock.t)
+    cid = looked(runner, clock)
+    assert any("No such tool" in ln["detail"] for ln in runner.store.lines(cid) if ln["kind"] == "claude-tool")
+
+
+# -- what the status says -------------------------------------------------------------------------------------------
+
+
+def test_status_says_why_with_the_agent_off(build, fake, clock):
+    runner = build(command="")
+    status = runner.scout_status()
+    assert status["enabled"] is False and status["why"] == "no [agent] command in the config"
+    assert runner.maybe_scout(clock.t) is False
+    assert runner.store.meta_get("scout_day") in (None, "") and scouts(runner) == []
+    with pytest.raises(AgentOff):
+        runner.scout_now(clock.t)
+    assert scouts(runner) == []
+
+
+def test_status_names_the_one_running_and_the_last_line(runner, fake, clock, tmp_path):
+    assert runner.scout_status() == {"enabled": True, "why": "", "at": "05:30", "running": None, "last_at": None,
+                                     "last_line": ""}
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}] + GOOD)
+    cid = runner.scout_now(clock.t)
+    assert runner.scout_status()["running"] == cid
+    gate.write_text("")
+    looked(runner, clock)
+    status = runner.scout_status()
+    assert status["running"] is None and status["last_line"] == "Looked at the release notes."
+    assert status["last_at"] == row(runner, cid)["closed"]
+
+
+def test_status_says_a_look_that_failed(runner, fake, clock):
+    cid = runner.cases.open_scout(clock.t - DAY)
+    runner.store.update_case(cid, agent_state="idle", agent_last="failed")
+    play(fake, GOOD)
+    runner.maybe_scout(clock.t)
+    status = runner.scout_status()
+    assert (status["last_at"], status["last_line"]) == (clock.t, "failed")
+    looked_id = [c["id"] for c in scouts(runner) if c["id"] != cid][0]
+    settle(runner, clock, looked_id)
+
+
+# -- a word typed to a look, and a file only the scout reads --------------------------------------------------------
+
+
+def restarted(runner):
+    """The runner that comes after a daemon stop: the old one closed, a new one started on the same store."""
+    runner.close()
+    again = AgentRunner(runner.store, runner.config, runner.hosts, runner.cases, runner.notifier, clock=runner.clock)
+    runner.cases.agent = again
+    again.start(threading.Event())
+    return again
+
+
+def test_a_word_typed_to_a_live_scout_stays_the_scouts_after_a_restart(runner, fake, clock):
+    play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "also look at the backups", clock.t)
+    wait_until(lambda: len(said(fake, 0)) == 2)    # it reached the process, which dies before it answers
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 2)
+        argv = fake.spawns()[1]["argv"]
+        assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+        assert flag(argv, "--model") == "scout-model" and fake.spawns()[1]["env"][TIMEOUT] == "600000"
+        wait_until(lambda: said(fake, 1))
+        assert said(fake, 1) == [agentrules.restart_message("also look at the backups")]
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked"
+    finally:
+        again.close()
+
+
+def test_a_word_typed_while_a_scout_waits_for_a_slot_joins_its_look(build, fake, clock, tmp_path):
+    runner = build(max_running=1)
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}, {"result": "success", "text": "done"}], GOOD)
+    busy = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(busy, "go on", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    assert runner.maybe_scout(clock.t) is True
+    cid = the_scout(runner)
+    assert state(runner, cid) == "queued"
+    runner.ask(cid, "and the backups too", clock.t)    # a person's words start at once, with no slot
+    wait_until(lambda: len(fake.spawns()) == 2)
+    argv = fake.spawns()[1]["argv"]
+    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    assert fake.spawns()[1]["env"][TIMEOUT] == "600000"
+    wait_until(lambda: said(fake, 1))
+    first = said(fake, 1)[0]
+    assert first.startswith("Now: 2026-11-01") and "You may file 3 suggestions today" in first    # the look's message
+    assert first.endswith("Do today's look.\n\nand the backups too") and "Its evidence:" not in first    # words last
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked"
+    gate.write_text("")
+    settle(runner, clock, busy)
+
+
+def test_a_word_typed_to_a_scout_waiting_for_the_limit_joins_the_look(runner, fake, clock):
+    play(fake, out_of_limit(clock.t + 600), GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    settle(runner, clock, cid, "limited")
+    runner.ask(cid, "never mind the limit", clock.t)
+    wait_until(lambda: said(fake, 1))
+    argv = fake.spawns()[1]["argv"]
+    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    assert "never mind the limit" in said(fake, 1)[0]
+    settle(runner, clock, cid)
+    case = row(runner, cid)
+    assert case["agent_reply"] == 0 and case["close_reason"] == "looked" and json.loads(case["verdict"])["why"] == ["Looked at the release notes."]
+
+
+def test_a_word_joined_to_a_look_while_the_limit_is_still_on_is_kept(runner, fake, clock):
+    """The turn the limit stops has read the word (`init`), so it is in the session the retry resumes, as any limited
+    turn's words are, and the retry is still the look."""
+    reset = clock.t + 600
+    play(fake, out_of_limit(reset), out_of_limit(reset), GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    settle(runner, clock, cid, "limited")
+    runner.ask(cid, "look at the unit too", clock.t)
+    settle(runner, clock, cid, "limited")
+    assert "look at the unit too" in said(fake, 1)[0] and row(runner, cid)["agent_reply"] == 0
+    session = row(runner, cid)["agent_session"]
+    clock.t = reset + 1
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 3 and said(fake, 2))
+    argv = fake.spawns()[2]["argv"]
+    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--resume") == session
+    assert said(fake, 2) == [agentrules.limit_message()]
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked"
+
+
+def test_a_good_look_is_closed_before_anything_can_see_it_idle(runner, fake, clock):
+    play(fake, GOOD)
+    seen = []
+    real = runner.cases.close_scout
+
+    def close(case_id, now):
+        seen.append(row(runner, case_id)["agent_state"])    # the row `maybe_scout` would read, were it to run just now
+        return real(case_id, now)
+    runner.cases.close_scout = close
+    runner.maybe_scout(clock.t)
+    looked(runner, clock)
+    assert seen == ["closing"]    # the tick wrote it; the write after the exit, "idle", comes after the summary
+
+
+def test_a_scout_notes_file_that_cant_be_read_stops_only_the_scout(runner, fake, clock, tmp_path):
+    (tmp_path / "scout.md").unlink()
+    assert runner.off_reason() == ""    # every other turn is unaffected
+    why = runner.scout_status()["why"]
+    assert "[scout] notes" in why and "scout.md" in why and runner.scout_status()["enabled"] is False
+    assert runner.maybe_scout(clock.t) is False
+    assert runner.store.meta_get("scout_day") in (None, "") and scouts(runner) == []
+    with pytest.raises(AgentOff, match=r"\[scout\] notes"):
+        runner.scout_now(clock.t)
+    assert scouts(runner) == []
+    play(fake, GOOD)
+    cid = runner.ask(None, "hello", clock.t)    # `hk ask` still works
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_turn_cut_off_by_a_restart_continues_with_the_scout_notes_unreadable(runner, fake, clock, tmp_path):
+    play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
+    cid = runner.ask(None, "a question", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    (tmp_path / "scout.md").unlink()
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 2)
+        settle(again, clock, cid)
+        assert row(again, cid)["agent_last"] == "ok" and again.notifier.pushes == []
+    finally:
+        again.close()
+
+
+def test_a_tap_on_a_scout_waiting_for_a_slot_starts_it(build, fake, clock, tmp_path):
+    runner = build(max_running=1)
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}, {"result": "success", "text": "done"}], GOOD)
+    busy = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(busy, "go on", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    assert state(runner, cid) == "queued"
+    assert runner.scout_now(clock.t) == cid
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert len(scouts(runner)) == 1 and flag(fake.spawns()[1]["argv"], "--permission-mode") == "dontAsk"
+    settle(runner, clock, cid)
+    gate.write_text("")
+    settle(runner, clock, busy)
+
+
+def test_a_tap_on_a_scout_waiting_for_the_limit_stays_busy_and_says_so(runner, fake, clock):
+    play(fake, out_of_limit(clock.t + 600))
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    settle(runner, clock, cid, "limited")
+    with pytest.raises(ScoutBusy, match="limit"):
+        runner.scout_now(clock.t)
+    assert len(scouts(runner)) == 1 and len(fake.spawns()) == 1
+
+
+def test_an_idle_scout_with_no_at_closes_after_seven_days(build, fake, clock):
+    runner = build(at=None)
+    cid = runner.cases.open_scout(clock.t)
+    runner.store.update_case(cid, agent_state="idle", agent_last="failed")
+    runner.store.add_line(cid, clock.t, "agent", "it died")
+    clock.t += 7 * DAY - 60
+    runner.cases.tick(clock.t)
+    assert row(runner, cid)["closed"] is None
+    clock.t += 120
+    runner.cases.tick(clock.t)
+    assert row(runner, cid)["close_reason"] == "idle for 7 days"
+
+
+# -- a typed word and the scout's rules go together, on every road a spawn takes ---------------------------------------
+
+
+def gated(tmp_path, fake, *held):
+    """A [agent] command that waits, before it becomes the fake, for `<dir>/go.<n>` where n is its call's number in `held`.
+    A call never released stays a process that has said nothing, and the daemon's stop kills it. Returns (path, dir)."""
+    folder = tmp_path / "gates"
+    folder.mkdir()
+    path = tmp_path / "gated-claude"
+    path.write_text('#!/bin/sh\nD=%s\nn=1\nwhile ! mkdir "$D/called.$n" 2>/dev/null; do n=$((n+1)); done\n'
+                    'case " %s " in *" $n "*) while [ ! -e "$D/go.$n" ]; do sleep 0.02; done;; esac\n'
+                    'exec %s "$@"\n' % (folder, " ".join(map(str, held)), fake.path))
+    path.chmod(0o755)
+    return str(path), folder
+
+
+def is_the_scouts(spawn):
+    argv = spawn["argv"]
+    return (flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+            and "--strict-mcp-config" in argv and flag(argv, "--model") == "scout-model" and spawn["env"].get(TIMEOUT) == "600000")
+
+
+def test_a_word_that_joined_a_queued_look_keeps_the_look_the_scouts_across_a_restart_before_init(build, fake, clock, tmp_path):
+    command, folder = gated(tmp_path, fake, 1)    # the first process never gets to say `init`
+    runner = build(command=command)
+    play(fake, GOOD)
+    cid = runner.cases.open_scout(clock.t)
+    runner.store.update_case(cid, agent_state="queued")    # waiting for a slot
+    runner.ask(cid, "and the backups too", clock.t)
+    proc = runner._procs[cid]
+    wait_until(lambda: (folder / "called.1").exists() and "and the backups too" in proc.sent)
+    assert not proc.saw_init
+    (fake.dir / "sessions.json").write_text(json.dumps({proc.session: {"mode": "dontAsk"}}))    # the CLI would know it
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 1)
+        assert is_the_scouts(fake.spawns()[0])
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked"
+    finally:
+        again.close()
+
+
+def test_a_session_gone_on_a_resume_with_a_persons_word_starts_the_look_over_as_the_scout(build, fake, clock, tmp_path):
+    command, folder = gated(tmp_path, fake, 2)
+    runner = build(command=command)
+    cid = failed_scout(runner, fake, clock, [], GOOD)
+    fake.forget_sessions()
+    runner.tell(cid, "carry on", clock.t)    # the second call: a --resume, held at the gate
+    proc = runner._procs[cid]
+    wait_until(lambda: (folder / "called.2").exists())
+    runner.ask(cid, "and the backups too", clock.t)
+    wait_until(lambda: "and the backups too" in proc.sent)
+    (folder / "go.2").write_text("")
+    wait_until(lambda: len(fake.spawns()) == 3)    # the first look, the --resume that found no session, the new one
+    assert "--session-id" in fake.spawns()[2]["argv"] and is_the_scouts(fake.spawns()[2])
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked"
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["a look that ended", "a look that failed"])
+def test_a_reply_queued_on_a_scout_is_a_general_turn_not_the_look(runner, fake, clock, closed):
+    play(fake, GOOD)
+    cid = runner.cases.open_scout(clock.t)
+    if closed:
+        runner.cases.close_scout(cid, clock.t)    # looked
+    runner.store.update_case(cid, agent_state="queued", agent_held=json.dumps({"text": "my reply", "typed": True, "at": clock.t}))
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    argv = fake.spawns()[0]["argv"]
+    assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
+    assert "--strict-mcp-config" not in argv
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == ("looked" if closed else None)    # a reply's summary never stands for a look
+
+
+def test_a_scout_notes_file_that_breaks_after_a_look_started_is_no_outage(build, fake, clock, tmp_path):
+    runner = build()
+    play(fake, [{"text": "working"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}], GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    (tmp_path / "scout.md").unlink()    # the daemon restarts, and the file is gone when the look carries on
+    again = restarted(runner)
+    try:
+        wait_until(lambda: state(again, cid) == "idle")
+        assert row(again, cid)["agent_last"] == "failed" and "scout.md" in " ".join(texts(again, cid, "agent"))
+        assert again.store.meta_get(FAILING_KEY) in (None, "") and again.notifier.pushes == []
+        assert again._failing(clock.t) is False
+    finally:
+        again.close()
+
+
+# -- a reply is never the look again: the row says so, however the turn is cut off -----------------------------------
+
+REPLY_WORKING = [{"text": "on it"}, {"tool": "Bash", "input": {"command": "hk status"}, "seconds": 60}]
+REPLY_SAID = "Restarted the unit as you asked."
+REPLY_DONE = [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID}]
+
+
+def is_general(spawn):
+    argv = spawn["argv"]
+    return (flag(argv, "--permission-mode") != "dontAsk" and flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
+            and "--strict-mcp-config" not in argv and "--model" not in argv and TIMEOUT not in spawn["env"])
+
+
+def a_look(runner, fake, clock, ended, *later):
+    """A scout case that failed (a session kept, open) or ended well (`looked`); `later` is what its later spawns do."""
+    if not ended:
+        return failed_scout(runner, fake, clock, *later)
+    play(fake, GOOD, *later)
+    runner.maybe_scout(clock.t)
+    return looked(runner, clock)
+
+
+def never_a_look(runner, cid, ended):
+    """The reply's words stand for no look: a failed one stays open, an ended one keeps the summary it closed with."""
+    case = row(runner, cid)
+    assert case["agent_reply"] == 1 and case["agent_last"] == "ok"
+    if ended:
+        assert case["close_reason"] == "looked" and json.loads(case["verdict"])["why"] == ["Looked at the release notes."]
+    else:
+        assert case["closed"] is None
+    assert runner.cases.scout_summaries(7) == ([CLOSING] if ended else [])
+    assert REPLY_SAID not in json.dumps(runner.cases.scout_last())
+
+
+ENDED = pytest.mark.parametrize("ended", [False, True], ids=["a look that failed", "a look that ended"])
+
+
+@ENDED
+def test_a_reply_cut_off_after_init_by_a_restart_carries_on_as_a_general_turn(build, fake, clock, ended):
+    runner = build()
+    cid = a_look(runner, fake, clock, ended, REPLY_WORKING, REPLY_DONE)
+    runner.ask(cid, "restart the unit", clock.t)
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))    # past `init`: nothing held, nothing queued
+    assert row(runner, cid)["agent_held"] is None
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 3)
+        assert is_general(fake.spawns()[1]) and is_general(fake.spawns()[2])
+        settle(again, clock, cid)
+        never_a_look(again, cid, ended)
+    finally:
+        again.close()
+
+
+@ENDED
+def test_a_reply_that_hit_the_limit_carries_on_as_a_general_turn(build, fake, clock, ended):
+    runner = build()
+    reset = clock.t + 600
+    cid = a_look(runner, fake, clock, ended, out_of_limit(reset), REPLY_DONE)
+    runner.ask(cid, "restart the unit", clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset + 1
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 3)
+    assert is_general(fake.spawns()[1]) and is_general(fake.spawns()[2])
+    settle(runner, clock, cid)
+    never_a_look(runner, cid, ended)
+
+
+def test_a_reply_with_its_good_result_closing_at_a_restart_is_not_a_look_closing(build, fake, clock):
+    """`_after_restart` closes a scout whose good result the exit never wrote, unless a person replied to it: then the
+    result is the reply's, and the look it answered stays as it was (failed, open, no summary)."""
+    runner = build()
+    cid = failed_scout(runner, fake, clock, [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID},
+                                             {"ignore_term": True}, {"sleep": 30}])    # outlives the tick that closes it
+    runner.ask(cid, "restart the unit", clock.t)
+    wait_until(lambda: runner._procs[cid].result is not None)
+    clock.t += runner.CLOSE_GRACE_S + 0.5
+    runner._next_from_the_queue, real = (lambda: None), runner._next_from_the_queue
+    runner.tick(clock.t)
+    runner._next_from_the_queue = real
+    wait_until(lambda: state(runner, cid) == "closing")
+    assert row(runner, cid)["agent_last"] == "ok" and row(runner, cid)["agent_reply"] == 1
+    again = restarted(runner)
+    try:
+        case = row(again, cid)
+        assert case["closed"] is None and case["agent_reply"] == 1 and case["agent_state"] == "idle"
+        assert again.cases.scout_summaries(7) == [] and REPLY_SAID not in json.dumps(again.cases.scout_last())
+    finally:
+        again.close()
+
+
+def test_a_reply_running_at_a_restart_runs_with_the_scout_notes_unreadable(build, fake, clock, tmp_path):
+    runner = build()
+    cid = a_look(runner, fake, clock, False, REPLY_WORKING, REPLY_DONE)
+    before = list(runner.notifier.pushes)    # the look's own failure
+    runner.ask(cid, "restart the unit", clock.t)
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))
+    (tmp_path / "scout.md").unlink()    # a file only the scout reads
+    again = restarted(runner)
+    try:
+        wait_until(lambda: len(fake.spawns()) == 3)
+        settle(again, clock, cid)
+        assert row(again, cid)["agent_last"] == "ok" and "scout.md" not in " ".join(texts(again, cid, "agent"))
+        assert again.notifier.pushes == before
+    finally:
+        again.close()
+
+
+def test_a_look_that_never_had_a_reply_has_no_reply_mark_through_a_restart_and_a_limit(build, fake, clock, tmp_path):
+    runner = build()
+    reset = clock.t + 600
+    play(fake, REPLY_WORKING, out_of_limit(reset), GOOD)
+    runner.maybe_scout(clock.t)
+    cid = the_scout(runner)
+    wait_until(lambda: "on it" in texts(runner, cid, "claude"))
+    again = restarted(runner)
+    try:
+        settle(again, clock, cid, "limited")
+        clock.t = reset + 1
+        again.tick(clock.t)
+        wait_until(lambda: len(fake.spawns()) == 3)
+        assert all(is_the_scouts(s) for s in fake.spawns())
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked" and row(again, cid)["agent_reply"] == 0
+    finally:
+        again.close()
+
+
+def a_word_typed_during_the_popen_then_a_stop(runner, monkeypatch, clock):
+    """The look's `Popen` is held while a person types a word to it, then the daemon stops; returns the case."""
+    import hkcore.agent as agent
+    inside, release, real = threading.Event(), threading.Event(), agent.subprocess.Popen
+
+    def held(*args, **kw):
+        inside.set()
+        assert release.wait(10)
+        return real(*args, **kw)
+    monkeypatch.setattr(agent.subprocess, "Popen", held)
+    started = threading.Thread(target=runner.maybe_scout, args=(clock.t,))
+    started.start()
+    assert inside.wait(10)
+    cid = the_scout(runner)
+    runner.ask(cid, "and the backups too", clock.t)    # the process exists: the word goes to its outbox
+    runner._closed.set()    # the daemon's stop
+    release.set()
+    started.join(10)
+    monkeypatch.undo()
+    wait_until(lambda: state(runner, cid) == "queued")
+    return cid
+
+
+def test_a_word_typed_to_a_look_during_its_popen_then_a_stop_leaves_the_look_the_scouts(runner, fake, clock, monkeypatch):
+    play(fake, GOOD)
+    cid = a_word_typed_during_the_popen_then_a_stop(runner, monkeypatch, clock)
+    held = json.loads(row(runner, cid)["agent_held"])
+    assert "and the backups too" in held["text"] and held["typed"] is False and fake.spawns() == []
+    again = restarted(runner)
+    try:
+        again.tick(clock.t)    # a queued look starts at the tick
+        wait_until(lambda: len(fake.spawns()) == 1)
+        assert is_the_scouts(fake.spawns()[0])
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked" and row(again, cid)["agent_reply"] == 0
+    finally:
+        again.close()
+
+
+def test_hk_scout_on_that_look_starts_it_as_the_scouts(runner, fake, clock, monkeypatch):
+    play(fake, GOOD)
+    cid = a_word_typed_during_the_popen_then_a_stop(runner, monkeypatch, clock)
+    again = AgentRunner(runner.store, runner.config, runner.hosts, runner.cases, runner.notifier, clock=clock)
+    runner.cases.agent = again
+    try:
+        assert again.scout_now(clock.t) == cid
+        wait_until(lambda: len(fake.spawns()) == 1)
+        assert is_the_scouts(fake.spawns()[0])
+        settle(again, clock, cid)
+        assert row(again, cid)["close_reason"] == "looked"
+    finally:
+        again.close()
+
+
+# -- which broken file is an outage -------------------------------------------------------------------------------------
+
+
+def test_a_broken_agent_notes_file_with_a_note_queued_is_the_outage(build, fake, clock, tmp_path):
+    runner = build(max_running=1)
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}, {"result": "success", "text": "done"}], GOOD)
+    busy = runner.cases.open_note("a note", now=clock.t, host="hub")
+    runner.tell(busy, "go on", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    waiting = runner.cases.open_note("another note", now=clock.t, host="hub")
+    runner.tell(waiting, "go on", clock.t)
+    assert state(runner, waiting) == "queued"
+    (tmp_path / "agent.md").unlink()    # every turn reads it
+    gate.write_text("")
+    settle(runner, clock, busy)
+    wait_until(lambda: state(runner, waiting) == "idle")
+    assert row(runner, waiting)["agent_last"] == "failed" and "agent.md" in " ".join(texts(runner, waiting, "agent"))
+    assert runner.store.meta_get(FAILING_KEY) and len(pushes(runner, "Claude Code is failing")) == 1
+
+
+def test_a_scout_turn_whose_shared_settings_file_breaks_is_the_outage(build, fake, clock, tmp_path):
+    runner = build()
+    settings = tmp_path / "settings.json"    # the one file a scout's turn and every other turn both read
+    settings.write_text("{}")
+    object.__setattr__(runner.config.agent, "settings", str(settings))
+    cid = runner.cases.open_scout(clock.t)
+    with runner._lock:
+        proc = runner._admit(runner._case(cid), "", False, clock.t)
+    settings.write_text("not json")
+    runner._launch(proc, clock.t)
+    assert "settings file" in " ".join(texts(runner, cid, "agent"))
+    assert runner.store.meta_get(FAILING_KEY) and len(pushes(runner, "Claude Code is failing")) == 1

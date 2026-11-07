@@ -320,6 +320,14 @@ def test_a_tool_that_changes_things_or_has_no_schedule_says_when_it_runs(engine)
     assert not any("only when someone" in t for t in got)
 
 
+def test_a_needs_confirm_tool_says_a_run_takes_a_confirm_and_hk_read_refuses_it(engine):
+    got = _words(engine, 'title = "Mine"\nneeds_confirm = true\nhost = "hub"\n')
+    assert got["A run takes a confirm, and `hk read` refuses it"] is False
+    assert not any("no tap" in t for t in got)    # never promised: the confirm is what a run takes
+    got = _words(engine, 'title = "Mine"\nhost = "hub"\n')
+    assert "Claude can run it with no tap through `hk read`" in got and not any("confirm" in t for t in got)
+
+
 def test_where_it_runs_follows_run_on_and_any(engine):
     got = _words(engine, 'title = "Mine"\nevery = "1h"\nhost = ["hub", "vm1"]\nrun_on = "local"\n')
     assert "Runs by itself every 1 h as root on hub, once for each of: hub, vm1" in got
@@ -534,6 +542,18 @@ def test_dismiss_on_a_tool_case_means_reject(engine, fake):
     assert engine.store.case(made["case"])["closed"] == NOW + 3
     text, _ = told(engine, fake, cid)
     assert text == tool_verdict_message("mine", False, "dismissed")
+
+
+def test_dismiss_with_a_reason_on_a_tool_case_is_a_reject_with_that_reason(engine, fake):
+    cid = parent_case(engine, fake)
+    made = propose(engine, parent=cid)
+    assert engine.dismiss_case(made["case"], NOW + 3, "  not for this host  ") is True
+    assert engine.store.proposal(made["proposal"])["reason"] == "not for this host"
+    assert engine.store.case(made["case"])["close_reason"] == "rejected: not for this host"
+    text, _ = told(engine, fake, cid)
+    assert text == tool_verdict_message("mine", False, "not for this host")
+    assert engine.dismiss_case(made["case"], NOW + 4, "again") is False    # closed already: nothing changes
+    assert engine.store.proposal(made["proposal"])["reason"] == "not for this host"
 
 
 def test_failed_reload_says_so_and_it_is_live_next_start(engine, monkeypatch):

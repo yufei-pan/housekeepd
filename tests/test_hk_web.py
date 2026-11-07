@@ -27,7 +27,7 @@ from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.proposals import PROPOSAL_GONE
 from hkcore.store import Store
-from hkcore.toolspec import ArgError, load_tools
+from hkcore.toolspec import CONFIRM_REQUIRED, ArgError, TooManyRuns, load_tools
 
 OWNER = "owner@example.com"
 EV = {"title": "disk stall", "body": "sdw timed out"}
@@ -427,7 +427,7 @@ def test_fake_ntfy_post_to_api_run_without_code_is_refused(srv):
     srv.engine.runs["unit-restart"] = FakeRun(changes=True, lines=["x\n"])
     status, _, body = page_run(srv, POWEROFF)
     assert status == 403 and b"run code" in body
-    assert json.loads(body) == {"error": "this run changes something and needs the page's run code: reload the page"}
+    assert json.loads(body) == {"error": "this run needs the page's run code: reload the page"}
     assert not run_calls(srv)
 
 
@@ -1149,7 +1149,7 @@ def test_page_posts_that_change_state_need_the_run_code(tool_srv):
     item = {"host": "hub", "tool": "security", "key": "listen:tcp/9090"}
     routes = [("/api/cases/%d/noise" % case["id"], {}), ("/api/notes/vps", {"text": "x"}),
               ("/api/expected", item), ("/api/cases/%d/dismiss" % case["id"], {})]
-    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    refused = {"error": "this run needs the page's run code: reload the page"}
     for path, body in routes:
         assert post(tool_srv, path, body, code=False) == (403, refused), path
         assert post(tool_srv, path, {**body, "code": "wrong"}, code=False) == (403, refused), path
@@ -1216,7 +1216,7 @@ def test_api_tell_answers_when_and_ignores_after_for_urgent(srv):
                                     load_hosts(HOSTS_TOML))
         # a page caller sends the run code; without it nothing is told
         before = len(store.cases(limit=100))
-        refused = (403, {"error": "this run changes something and needs the page's run code: reload the page"})
+        refused = (403, {"error": "this run needs the page's run code: reload the page"})
         assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON}, code=False) == refused
         assert len(store.cases(limit=100)) == before
         assert post(srv, "/api/tell", {"text": "from the page"}, headers={**PHONE, **JSON})[0] == 201
@@ -1319,7 +1319,7 @@ def test_get_safe_hides_codes_from_cli_callers(safe_srv):
 def test_entry_verbs_need_the_run_code_from_the_page(safe_srv):
     o = offered(safe_srv)
     eid = post(safe_srv, "/api/safe/" + o["code"], code=False)[1]["entry"]["id"]
-    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    refused = {"error": "this run needs the page's run code: reload the page"}
     assert post(safe_srv, "/api/safe/entry/%d/pause" % eid, code=False) == (403, refused)
     status, body = post(safe_srv, "/api/safe/entry/%d/Pause" % eid)
     assert status == 200 and body["entry"]["state"] == "paused"
@@ -1351,7 +1351,7 @@ def test_entry_resume_records_where_the_page_tapped(safe_srv):    # the case pag
 
 def test_offer_approve_by_id_records_hk_for_cli(safe_srv):
     o = offered(safe_srv)
-    refused = {"error": "this run changes something and needs the page's run code: reload the page"}
+    refused = {"error": "this run needs the page's run code: reload the page"}
     assert post(safe_srv, "/api/safe/offer/%d/approve" % o["id"], code=False) == (403, refused)
     cli = {**user(safe_srv), **JSON}
     status, body = post(safe_srv, "/api/safe/offer/%d/approve" % o["id"], headers=cli, code=False)
@@ -1521,8 +1521,8 @@ def ask_and_wait_prompt(srv, *runs, text="look at it"):
     status, answer = call(srv, "POST", "/api/ask", {"text": text})
     assert status == 202, answer
     cid = answer["case"]
-    prompts = wait_until(lambda: srv.store.open_prompts(cid))
-    return cid, prompts[0]
+    wait_until(lambda: srv.store.case(cid)["agent_state"] == "waiting")    # the last of the prompt's writes
+    return cid, srv.store.open_prompts(cid)[0]
 
 
 def turn_ends(srv, cid):
@@ -1562,10 +1562,9 @@ def test_ask_opens_a_case_and_is_202(agent_srv):
     ({}, 400), ({"text": "   "}, 400), ({"text": 5}, 400), ({"look": False}, 400), ({"look": True}, 400),
     ({"look": "perhaps", "case": 1}, 400),
     ({"text": "x", "case": "abc"}, 400), ({"text": "x", "case": True}, 400), ({"text": "x", "case": 1.5}, 400),
-    ({"text": "x", "case": ""}, 400),
+    ({"text": "x", "case": ""}, 400), ({"text": "x", "case": -1}, 400),    # a negative id is no id
     ({"text": "x", "case": 999}, 404), ({"text": "x", "case": "999"}, 404), ({"look": True, "case": 999}, 404),
-    ({"text": "x", "case": 10 ** 30}, 404), ({"text": "x", "case": "9" * 5000}, 404), ({"text": "x", "case": 0}, 404),
-    ({"text": "x", "case": -1}, 404)])
+    ({"text": "x", "case": 10 ** 30}, 404), ({"text": "x", "case": "9" * 5000}, 404), ({"text": "x", "case": 0}, 404)])
 def test_ask_refuses_what_it_cant_read(agent_srv, body, want):
     status, answer = call(agent_srv, "POST", "/api/ask", body)
     assert status == want and answer["error"]
@@ -2018,6 +2017,24 @@ def test_a_tap_on_a_finding_opens_its_case_and_starts_a_strict_look(agent_srv, l
     assert call(agent_srv, "GET", "/api/cases/%d" % cid)[1]["agent"]["session"]
 
 
+def test_a_burst_of_connections_larger_than_the_old_backlog_all_connect():
+    base = Path(tempfile.mkdtemp(prefix="hkw-", dir="/tmp"))    # short: a long TMPDIR passes the socket path limit
+    server = web._UnixServer(base / "run" / "hk.sock", None, None, time.time)    # listening, not serving: nothing accepts
+    clients = []
+    try:
+        for _ in range(60):    # socketserver's own backlog of 5 refuses the seventh with EAGAIN, for a client with a timeout
+            c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            c.settimeout(5)
+            clients.append(c)
+            c.connect(str(server.server_address))
+    finally:
+        for c in clients:
+            c.close()
+        server.server_close()
+        shutil.rmtree(base, ignore_errors=True)
+    assert len(clients) == 60
+
+
 def test_a_second_tap_or_a_race_reaches_the_same_case_and_one_turn(agent_srv):
     gate = agent_srv.base / "gate"
     agent_srv.play([{"wait_file": str(gate)}, GOOD_END])
@@ -2124,3 +2141,455 @@ def test_with_the_agent_off_the_tap_is_gone_and_a_post_says_why_and_opens_nothin
     status, answer = call(agent_srv, "POST", "/api/ask", {"finding": fid})
     assert status == 503 and "not an executable" in answer["error"]
     assert agent_srv.store.cases() == []
+
+
+def test_run_over_the_count_is_429_with_its_code(srv):
+    words = "web has run 30 times for this case, its limit: write up what you have"
+    srv.engine.runs["web"] = FakeRun(error=TooManyRuns(words))
+    code, _, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "web", "case": 7, "confirm": True}, headers=user(srv))
+    assert code == 429 and json.loads(body) == {"error": words, "code": "runs_per_case"}
+
+
+def test_a_refusal_with_no_code_has_no_code_field(srv):
+    code, _, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "nope"}, headers=user(srv))
+    assert code == 404 and set(json.loads(body)) == {"error"}
+
+
+def test_a_needs_confirm_tool_from_the_page_takes_the_run_code(srv):
+    srv.engine.runs["web"] = FakeRun(needs_confirm=True, lines=["x\n"])
+    question = {"tool": "web", "host": "hub", "args": {"question": "q"}}
+    status, _, body = page_run(srv, {**question, "confirm": True})
+    assert status == 403 and b"run code" in body and not run_calls(srv)
+    code = srv.servers[0].run_code
+    status, _, body = page_run(srv, {**question, "code": code})
+    assert status == 409 and json.loads(body)["error"] == CONFIRM_REQUIRED
+    status, _, body = page_run(srv, {**question, "code": code, "confirm": True})
+    assert status == 200 and json.loads(body.splitlines()[0]) == {"out": "x\n"}
+    # the CLI token never needs the code, and still needs the confirm
+    status = unix_request(srv.sock, "POST", "/api/run", body=question, headers=user(srv))[0]
+    assert status == 409
+    status = unix_request(srv.sock, "POST", "/api/run", body={**question, "confirm": True}, headers=user(srv))[0]
+    assert status == 200
+
+
+def test_a_bad_case_in_a_run_is_400(srv):
+    srv.engine.runs["t"] = FakeRun(lines=["x\n"])
+    for bad in ("x", "", "-1", -7, True, 1.5, [7], {"id": 7}):
+        code, _, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "t", "case": bad}, headers=user(srv))
+        assert code == 400 and "case" in json.loads(body)["error"], bad
+    assert srv.engine.run_cases == []
+    for good, want in ((7, 7), ("7", 7), (" 8 ", 8), (None, None)):
+        assert unix_request(srv.sock, "POST", "/api/run", body={"tool": "t", "case": good}, headers=user(srv))[0] == 200
+        assert srv.engine.run_cases[-1] == want
+
+
+# -- GET /api/inventory --------------------------------------------------------------------------------
+
+OVERVIEW_KINDS = ("kernel", "binary", "unit", "folder", "tool", "container")
+ROW = {"id": 1, "host": "hub", "kind": "binary", "source": "proc", "name": "/usr/local/bin/tunneld", "version": "1.2",
+       "flags": "running exposed:tcp/41120", "first_seen": 100.0, "last_seen": 200.0, "gone": None}
+
+
+def inventory_get(srv, query):
+    code, _, body = unix_request(srv.sock, "GET", "/api/inventory?" + query, headers=user(srv))
+    return code, json.loads(body)
+
+
+def test_inventory_route_filters_and_counts(srv):
+    e = srv.engine
+    e.hosts = load_hosts(HOSTS_TOML)
+    e.installed_rows_result = {"rows": [ROW], "total": 1, "capped": False, "counts": {"hub": {"binary": 1, "package": 9}}}
+    code, answer = inventory_get(srv, "host=HUB&kind=binary,%20Unit&q=tunnel%20proc&limit=5")
+    assert code == 200 and e.calls[-1] == ("installed_rows", "hub", ("binary", "unit"), ("tunnel", "proc"), 5)
+    assert [r["host"] for r in answer.pop("reads")] == ["hub"]    # the host asked
+    assert answer == {**e.installed_rows_result, "host": "hub", "kinds": ["binary", "unit"], "words": ["tunnel", "proc"],
+                      "overview": False, "left_out": []}
+    assert answer["rows"][0]["first_seen"] == 100.0 and answer["rows"][0]["last_seen"] == 200.0
+    code, answer = inventory_get(srv, "")    # nothing asked is the overview: every host, all but the packages
+    assert code == 200 and e.calls[-1] == ("installed_rows", None, OVERVIEW_KINDS, (), 2000) and answer["host"] is None
+    assert answer["overview"] is True and answer["left_out"] == ["package"] and answer["kinds"] == list(OVERVIEW_KINDS)
+    code, answer = inventory_get(srv, "q=nginx")    # a word, or a kind, is a question and not the overview
+    assert e.calls[-1] == ("installed_rows", None, (), ("nginx",), 2000) and answer["overview"] is False
+    assert answer["left_out"] == []
+    assert inventory_get(srv, "kind=packages")[0] == 200 and e.calls[-1][2] == ("package",)
+    code, answer = inventory_get(srv, "kind=binary,nonsense")
+    assert code == 400 and answer["code"] == "bad_kind" and "nonsense" in answer["error"] and "container" in answer["error"]
+    code, answer = inventory_get(srv, "host=nowhere")
+    assert code == 400 and answer["code"] == "bad_host" and "nowhere" in answer["error"]
+    for limit in ("x", "-1", "0", "000", "1.5", "9" * 20):
+        code, answer = inventory_get(srv, "limit=" + limit)
+        assert code == 400 and answer["code"] == "bad_limit"
+    assert unix_request(srv.sock, "POST", "/api/inventory", headers={**user(srv), **JSON}, body=b"{}")[0] == 405
+    assert status_of(srv, "GET", "/api/inventory") in (401, 403)
+    assert status_of(srv, "GET", "/api/inventory", headers=PHONE) == 200    # the page reads it too, with no run code
+
+
+def test_a_host_alone_is_that_hosts_overview(srv):
+    e = srv.engine
+    e.hosts = load_hosts(HOSTS_TOML)
+    for query in ("host=hub", "q=HUB", "host=hub&q="):
+        code, answer = inventory_get(srv, query)
+        assert code == 200 and e.calls[-1] == ("installed_rows", "hub", OVERVIEW_KINDS, (), 2000), query
+        assert answer["host"] == "hub" and answer["overview"] is True and answer["words"] == []
+
+
+def test_literal_makes_every_word_a_word_and_none_a_host(srv):
+    e = srv.engine
+    e.hosts = load_hosts(HOSTS_TOML)
+    code, answer = inventory_get(srv, "q=vps&literal=1")
+    assert code == 200 and e.calls[-1] == ("installed_rows", None, (), ("vps",), 2000) and answer["host"] is None
+    inventory_get(srv, "q=vps%20nginx&literal=1&changes=1h")
+    call = [c for c in e.calls if c[0] == "installed_changes"][-1]
+    assert call[:2] == ("installed_changes", None) and call[3:] == ((), ("vps", "nginx"))
+    inventory_get(srv, "host=hub&q=vps&literal=1")    # a host named outright is still the host
+    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), 2000)
+
+
+@pytest.mark.parametrize("value, literal", [("1", True), ("true", True), ("YES", True), ("On", True), ("0", False),
+                                            ("false", False), ("no", False), ("off", False), ("", False)])
+def test_literal_is_on_only_for_a_word_that_means_on(srv, value, literal):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    inventory_get(srv, "q=vps&literal=" + value)
+    assert srv.engine.calls[-1] == (("installed_rows", None, (), ("vps",), 2000) if literal
+                                    else ("installed_rows", "vps", OVERVIEW_KINDS, (), 2000))
+
+
+def test_literal_of_anything_else_is_400(srv):
+    code, answer = inventory_get(srv, "q=vps&literal=maybe")
+    assert code == 400 and answer["code"] == "bad_literal" and answer["error"].startswith("literal: ")
+
+
+def test_q_holds_at_most_64_words(srv):
+    assert inventory_get(srv, "q=" + "+".join("w%d" % n for n in range(64)))[0] == 200
+    code, answer = inventory_get(srv, "q=" + "+".join("w%d" % n for n in range(65)))
+    assert code == 400 and answer["code"] == "bad_words" and "64" in answer["error"]
+
+
+def test_a_host_word_in_q_is_the_host(srv):
+    e = srv.engine
+    e.hosts = load_hosts(HOSTS_TOML)
+    assert inventory_get(srv, "q=VPS%20nginx")[1]["host"] == "vps"
+    assert e.calls[-1] == ("installed_rows", "vps", (), ("nginx",), 2000)
+    inventory_get(srv, "q=nginx%20ops@vps")    # find_host's whole rule, anywhere in the words
+    assert e.calls[-1] == ("installed_rows", "vps", (), ("nginx",), 2000)
+    inventory_get(srv, "q=192.0.2.74")    # an alias
+    assert e.calls[-1] == ("installed_rows", "vm1", OVERVIEW_KINDS, (), 2000)
+    inventory_get(srv, "q=hub%20vps")    # one host: the next is a word
+    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), 2000)
+    inventory_get(srv, "host=hub&q=vps")    # a host was named: every word is a word
+    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), 2000)
+    inventory_get(srv, "q=nginx")
+    assert e.calls[-1] == ("installed_rows", None, (), ("nginx",), 2000)
+    inventory_get(srv, "q=VPS%20nginx&changes=1h")    # the same rule in a window
+    call = [c for c in e.calls if c[0] == "installed_changes"][-1]
+    assert call[:2] == ("installed_changes", "vps") and call[3:] == ((), ("nginx",))
+
+
+def test_inventory_changes_route(real_srv):
+    now = time.time()
+    rows = [("package", "dpkg", "openssl", "3.5.1", ""), ("unit", "systemd", "tunnel.service", "", "active")]
+    real_srv.store.inventory_apply("vps", rows, True, now - 30 * 86400)
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "openssl", "3.5.2", "")] + rows[1:], True, now - 3600)
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "nginx", "1.28", "")], True, now - 7200)
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "nginx", "1.29", "")], True, now - 60)
+    code, answer = inventory_get(real_srv, "changes=2d")
+    assert code == 200 and abs(answer["since"] - (now - 2 * 86400)) < 60
+    assert set(answer) == {"changes", "since", "host", "kinds", "words", "total", "capped", "reads"}
+    assert set(answer["reads"][0]) == {"host", "at", "base", "age", "base_age", "state"}
+    assert [(c["host"], c["name"], c["change"], c["was"], c["version"]) for c in answer["changes"]] == [    # newest first
+        ("hub", "nginx", "changed", "1.28", "1.29"), ("vps", "openssl", "changed", "3.5.1", "3.5.2")]
+    assert (answer["total"], answer["capped"], answer["host"]) == (2, False, None)
+    assert [c["host"] for c in inventory_get(real_srv, "changes=2d&host=vps")[1]["changes"]] == ["vps"]
+    assert [c["host"] for c in inventory_get(real_srv, "changes=2d&q=nginx")[1]["changes"]] == ["hub"]
+    assert inventory_get(real_srv, "changes=2d&kind=unit")[1]["changes"] == []
+    assert inventory_get(real_srv, "changes=10m&q=vps")[1]["changes"] == []
+
+
+@pytest.mark.parametrize("value", ["soon", "9" * 309, "9" * 400 + "d", "1e999", "nan", "inf"])
+def test_a_bad_duration_is_400(srv, value):
+    code, answer = inventory_get(srv, "changes=" + value)
+    assert code == 400 and answer["code"] == "bad_duration" and answer["error"].startswith("changes: ")
+    assert not [c for c in srv.engine.calls if c[0].startswith("installed")]
+
+
+def test_changes_are_newest_first_and_cut_like_the_rows(real_srv):
+    now = time.time()
+    names = ["p%d" % n for n in range(5)]
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "base", "1", "")], True, now - 5 * 86400)
+    for n, name in enumerate(names):    # p0 the oldest
+        real_srv.store.inventory_apply("hub", [("package", "dpkg", "base", "1", "")] + [("package", "dpkg", x, "1", "")
+                                       for x in names[:n + 1]], False, now - 3600 * (6 - n))
+    code, answer = inventory_get(real_srv, "changes=2d&limit=2")
+    assert code == 200 and (answer["total"], answer["capped"]) == (5, True)
+    assert [c["name"] for c in answer["changes"]] == ["p4", "p3"]
+    code, answer = inventory_get(real_srv, "changes=2d")
+    assert [c["name"] for c in answer["changes"]] == ["p4", "p3", "p2", "p1", "p0"] and answer["capped"] is False
+
+
+def states(answer):
+    return {r["host"]: r["state"] for r in answer["reads"]}
+
+
+def test_changes_say_when_each_host_was_last_read(real_srv):
+    now = time.time()
+    real_srv.engine.hosts = load_hosts(HOSTS_TOML)
+    names = [h.name for h in real_srv.engine.hosts]
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "a", "1", "")], True, now - 30 * 86400)
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "a", "1", "")], True, now - 7200)
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], True, now - 40 * 86400)
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], True, now - 20 * 86400)
+    code, answer = inventory_get(real_srv, "changes=7d")
+    reads = {r["host"]: r for r in answer["reads"]}
+    assert code == 200 and set(reads) == set(names)    # every host of the fleet is asked
+    assert (reads["hub"]["state"], reads["vps"]["state"], reads["kvm"]["state"]) == ("fresh", "late", "never")
+    assert abs(reads["hub"]["age"] - 7200) < 60 and abs(reads["vps"]["at"] - (now - 20 * 86400)) < 60
+    assert abs(reads["hub"]["base"] - (now - 30 * 86400)) < 60 and abs(reads["hub"]["base_age"] - 30 * 86400) < 60
+    assert reads["kvm"]["at"] is None and reads["kvm"]["age"] is None and reads["kvm"]["base"] is None
+    answer = inventory_get(real_srv, "changes=7d&host=vps")[1]
+    assert [(r["host"], r["state"]) for r in answer["reads"]] == [("vps", "late")] and answer["host"] == "vps"
+    real_srv.store.inventory_apply("vps", [], True, now)    # a whole run is a read, though it stored nothing new
+    assert inventory_get(real_srv, "changes=7d&host=vps")[1]["reads"][0]["state"] == "fresh"
+
+
+def read_fleet(real_srv, whole_at, base_at=None, whole=True):
+    """Every host of the fleet read at `whole_at` (the first read at `base_at`, when given): seconds before now."""
+    now = time.time()
+    real_srv.engine.hosts = load_hosts(HOSTS_TOML)
+    for h in real_srv.engine.hosts:
+        if base_at is not None:
+            real_srv.store.inventory_apply(h.name, [("package", "dpkg", "a", "1", "")], True, now - base_at)
+        real_srv.store.inventory_apply(h.name, [("package", "dpkg", "a", "1", "")], whole, now - whole_at)
+
+
+def test_a_window_under_the_last_read_is_late_for_every_host(real_srv):
+    read_fleet(real_srv, 5 * 3600, base_at=30 * 86400)    # the tool runs every 6 hours: the last read was 5 hours ago
+    assert set(states(inventory_get(real_srv, "changes=1h")[1]).values()) == {"late"}    # nothing was read that hour
+    assert set(states(inventory_get(real_srv, "changes=6h")[1]).values()) == {"fresh"}    # this one was
+    answer = inventory_get(real_srv, "changes=1h&host=vps")[1]
+    assert answer["reads"][0]["state"] == "late" and abs(answer["reads"][0]["age"] - 5 * 3600) < 60
+
+
+def test_a_window_older_than_the_first_whole_read_is_new(real_srv):
+    read_fleet(real_srv, 3600)    # first read an hour ago: before that nothing can show as new
+    answer = inventory_get(real_srv, "changes=7d")[1]
+    assert set(states(answer).values()) == {"new"}
+    assert all(abs(r["base"] - r["at"]) < 1 and abs(r["base_age"] - 3600) < 60 for r in answer["reads"])
+    assert set(states(inventory_get(real_srv, "changes=30m")[1]).values()) == {"late"}    # under the read: late wins
+
+
+def test_a_run_that_isnt_whole_is_no_read(real_srv):
+    read_fleet(real_srv, 3600, whole=False)
+    answer = inventory_get(real_srv, "changes=7d")[1]
+    assert set(states(answer).values()) == {"never"} and all(r["at"] is None for r in answer["reads"])
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], True, time.time() - 30 * 86400)
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], False, time.time() - 60)    # a later partial one
+    one = inventory_get(real_srv, "changes=7d&host=vps")[1]["reads"][0]
+    assert one["state"] == "late" and abs(one["age"] - 30 * 86400) < 60    # still the whole one's
+
+
+def test_the_rows_answer_carries_reads_too(real_srv):
+    now = time.time()
+    real_srv.engine.hosts = load_hosts(HOSTS_TOML)
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "a", "1", "")], True, now - 60)
+    real_srv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], True, now - 3 * 86400)
+    answer = inventory_get(real_srv, "")[1]    # no window: only READ_LATE_S, never `new`
+    got = states(answer)
+    assert (got["hub"], got["vps"], got["kvm"]) == ("fresh", "late", "never")
+    assert [r["host"] for r in inventory_get(real_srv, "host=vps")[1]["reads"]] == ["vps"]
+
+
+def test_a_host_no_longer_in_the_fleet_is_not_counted_or_listed_and_stays_unnamed(real_srv):
+    now = time.time()
+    real_srv.engine.hosts = load_hosts(HOSTS_TOML)
+    real_srv.store.inventory_apply("hub", [("package", "dpkg", "nginx", "1", "")], True, now)
+    real_srv.store.inventory_apply("oldbox", [("package", "dpkg", "nginx", "1", "")], True, now)
+    answer = inventory_get(real_srv, "q=nginx")[1]
+    assert [r["host"] for r in answer["rows"]] == ["hub"] and set(answer["counts"]) == {"hub"}
+    assert inventory_get(real_srv, "host=oldbox")[1]["code"] == "bad_host"
+    assert real_srv.store.inventory_rows("oldbox")["total"] == 1    # its rows stay in the store, unread
+
+
+def test_a_capped_read_says_so(real_srv):
+    rows = [("package", "dpkg", "lib%d" % n, "1", "") for n in range(5)]
+    real_srv.store.inventory_apply("hub", rows, True, time.time())
+    code, answer = inventory_get(real_srv, "limit=2&kind=package")
+    assert code == 200 and answer["capped"] is True and answer["total"] == 5 and len(answer["rows"]) == 2
+    assert answer["counts"] == {"hub": {"package": 5}}
+    assert {"first_seen", "last_seen"} <= set(answer["rows"][0])
+    code, answer = inventory_get(real_srv, "limit=5&kind=package")
+    assert answer["capped"] is False and len(answer["rows"]) == 5
+    code, answer = inventory_get(real_srv, "q=lib3&limit=1")    # the cap counts what matched, not what is stored
+    assert answer["capped"] is False and answer["total"] == 1
+
+
+# -- suggestions: filing one, and the taps on it --------------------------------------------------------------
+
+IDEA = {"key": "old-cron", "title": "An old cron job", "body": "It runs nothing now."}
+
+
+def running_scout(srv):
+    cid = srv.engine.cases.open_scout(time.time())
+    srv.store.update_case(cid, agent_state="running")
+    return cid
+
+
+def filed_idea(srv, scout=None, **fields):
+    scout = running_scout(srv) if scout is None else scout
+    status, answer = call(srv, "POST", "/api/suggest", {"case": scout, **IDEA, **fields})
+    assert status == 201, answer
+    return answer["case"]
+
+
+def test_suggest_from_a_page_is_403(agent_srv):
+    scout = running_scout(agent_srv)
+    status, answer = page_post(agent_srv, "/api/suggest", {"case": scout, **IDEA})
+    assert (status, answer["code"]) == (403, "cli_only")
+    assert agent_srv.store.suggestion_by_key("old-cron") is None
+
+
+def test_suggest_files_and_answers_201(agent_srv):
+    scout = running_scout(agent_srv)
+    status, answer = call(agent_srv, "POST", "/api/suggest", {"case": str(scout), **IDEA, "hosts": ["vps", "web1"]})
+    assert status == 201 and list(answer) == ["case"]
+    case = agent_srv.store.case(answer["case"])
+    assert (case["kind"], case["idea"], case["ident"]) == ("suggestion", "new", "idea:old-cron")
+    assert (case["host"], case["card"], case["evidence"]) == ("vps", "vps, web1", "It runs nothing now.")
+    status, answer = call(agent_srv, "POST", "/api/suggest",
+                          {"case": scout, **IDEA, "key": "a-worry", "hosts": "vps", "security": "yes"})
+    assert status == 201    # one host as bare text, and a bool as its words
+    case = agent_srv.store.case(answer["case"])
+    assert (case["kind"], case["host"]) == ("security", "vps")
+
+
+@pytest.mark.parametrize("status,code,before,fields", [
+    (400, "bad_key", 0, {"key": "!no"}),
+    (400, "bad_title", 0, {"title": 5}),
+    (400, "bad_body", 0, {"body": None}),
+    (400, "bad_host", 0, {"hosts": [5]}),
+    (400, "bad_host", 0, {"hosts": ["no-such-host"]}),
+    (400, "bad_again", 0, {"again": 5}),
+    (400, "bad_security", 0, {"security": "maybe"}),
+    (409, "open", 1, {"key": "idea-0"}),
+    (429, "max_new", 3, {"key": "idea-9"})])
+def test_suggest_refusals_carry_their_code(agent_srv, status, code, before, fields):
+    scout = running_scout(agent_srv)
+    for n in range(before):
+        filed_idea(agent_srv, scout, key="idea-%d" % n)
+    got, answer = call(agent_srv, "POST", "/api/suggest", {"case": scout, **IDEA, **fields})
+    assert (got, answer["code"]) == (status, code) and answer["error"]
+
+
+def test_a_closed_key_says_what_lets_it_back(agent_srv):
+    scout = running_scout(agent_srv)
+    agent_srv.engine.dismiss_case(filed_idea(agent_srv, scout), time.time(), "no")
+    status, answer = call(agent_srv, "POST", "/api/suggest", {"case": scout, **IDEA})
+    assert (status, answer["code"]) == (409, "closed") and "--again" in answer["error"] and "dismissed: no" in answer["error"]
+    assert filed_idea(agent_srv, scout, again="a new release")
+
+
+@pytest.mark.parametrize("case", [None, "x", -1, True, "9" * 40, 999999])
+def test_suggest_names_a_scout_turn_or_is_400(agent_srv, case):
+    status, answer = call(agent_srv, "POST", "/api/suggest", {"case": case, **IDEA})
+    assert (status, answer["code"]) == (400, "no_scout_turn")
+
+
+def test_suggest_on_a_closed_scout_case_is_400(agent_srv):
+    scout = running_scout(agent_srv)
+    agent_srv.engine.cases.close_scout(scout, time.time())
+    status, answer = call(agent_srv, "POST", "/api/suggest", {"case": scout, **IDEA})
+    assert (status, answer["code"]) == (400, "no_scout_turn")
+    assert agent_srv.store.suggestion_by_key("old-cron") is None
+
+
+def test_accept_and_task_need_the_run_code_from_a_page(agent_srv):
+    agent_srv.play([GOOD_END])
+    scout = running_scout(agent_srv)
+    idea, other = filed_idea(agent_srv, scout), filed_idea(agent_srv, scout, key="other")
+    for verb, cid in (("accept", idea), ("task", other)):
+        assert post(agent_srv, "/api/cases/%d/%s" % (cid, verb), code=False)[0] == 403
+        assert agent_srv.store.case(cid)["idea"] == "new"
+    assert not agent_srv.fake.spawns()
+    assert page_post(agent_srv, "/api/cases/%d/task" % other) == (200, {"ok": True})
+    assert agent_srv.store.case(other)["idea"] == "task"
+    assert page_post(agent_srv, "/api/cases/%d/accept" % idea) == (200, {"ok": True})
+    assert agent_srv.store.case(idea)["idea"] == "accepted"
+    turn_ends(agent_srv, idea)
+
+
+def test_a_second_accept_is_a_success_that_starts_nothing(agent_srv):
+    agent_srv.play([GOOD_END], [GOOD_END])
+    idea = filed_idea(agent_srv)
+    assert call(agent_srv, "POST", "/api/cases/%d/accept" % idea, {}) == (200, {"ok": True})
+    turn_ends(agent_srv, idea)
+    assert call(agent_srv, "POST", "/api/cases/%d/accept" % idea, {}) == (200, {"ok": True, "already": True})
+    assert len(agent_srv.fake.spawns()) == 1
+
+
+def test_accept_on_a_finding_case_is_400_in_words(agent_srv):
+    _, cid = finding_case(agent_srv, time.time())
+    for verb in ("accept", "task"):
+        status, answer = call(agent_srv, "POST", "/api/cases/%d/%s" % (cid, verb), {})
+        assert (status, answer["code"]) == (400, "not_a_suggestion") and "not an open suggestion" in answer["error"]
+    assert call(agent_srv, "POST", "/api/cases/999999/accept", {})[0] == 404
+    assert not agent_srv.fake.spawns()
+
+
+def test_task_on_an_accepted_idea_says_dismiss_closes_it(agent_srv):
+    agent_srv.play([GOOD_END])
+    idea = filed_idea(agent_srv)
+    assert call(agent_srv, "POST", "/api/cases/%d/accept" % idea, {})[0] == 200
+    turn_ends(agent_srv, idea)
+    status, answer = call(agent_srv, "POST", "/api/cases/%d/task" % idea, {})
+    assert (status, answer["code"]) == (400, "accepted_already") and "Dismiss closes it" in answer["error"]
+
+
+def test_accept_with_the_agent_off_is_503_and_nothing_changes(agent_srv):
+    idea = filed_idea(agent_srv)
+    os.chmod(agent_srv.fake.path, 0o644)
+    status, answer = call(agent_srv, "POST", "/api/cases/%d/accept" % idea, {})
+    assert (status, answer["code"]) == (503, "agent_off") and "not an executable file" in answer["error"]
+    assert agent_srv.store.case(idea)["idea"] == "new"
+
+
+def test_dismiss_takes_a_reason(agent_srv):
+    idea, other = filed_idea(agent_srv), filed_idea(agent_srv, key="other")
+    assert page_post(agent_srv, "/api/cases/%d/dismiss" % idea, {"reason": "not on this host"}) == (200, {"ok": True})
+    assert agent_srv.store.case(idea)["close_reason"] == "dismissed: not on this host"
+    status, answer = call(agent_srv, "POST", "/api/cases/%d/dismiss" % other, {"reason": 5})
+    assert (status, answer["code"]) == (400, "bad_reason")
+    assert agent_srv.store.case(other)["closed"] is None
+    assert call(agent_srv, "POST", "/api/cases/%d/dismiss" % other, {"reason": None})[0] == 200
+    assert agent_srv.store.case(other)["close_reason"] == "dismissed"
+
+
+def test_dismiss_on_a_closed_idea_answers_already_and_how_it_closed(agent_srv):
+    idea = filed_idea(agent_srv)
+    assert call(agent_srv, "POST", "/api/cases/%d/dismiss" % idea, {}) == (200, {"ok": True})
+    status, answer = call(agent_srv, "POST", "/api/cases/%d/dismiss" % idea, {"reason": "never on this host"})
+    assert (status, answer) == (200, {"ok": True, "already": True, "closed": "dismissed"})
+    assert agent_srv.store.case(idea)["close_reason"] == "dismissed"
+
+
+# -- POST /api/scout --------------------------------------------------------------------------------------------------
+
+
+def test_api_scout_codes(agent_srv):
+    gate = agent_srv.base / "gate"
+    agent_srv.play([{"wait_file": str(gate)}, GOOD_END])
+    assert call(agent_srv, "POST", "/api/scout", {}, NTFY_LIKE)[0] == 403    # a page caller with no run code
+    assert call(agent_srv, "GET", "/api/scout")[0] == 405
+    status, answer = page_post(agent_srv, "/api/scout")
+    assert status == 202
+    cid = answer["case"]
+    assert agent_srv.store.case(cid)["kind"] == "scout"
+    assert call(agent_srv, "GET", "/api/status")[1]["scout"]["running"] == cid
+    status, answer = call(agent_srv, "POST", "/api/scout", {})
+    assert (status, answer["code"]) == (409, "running") and "scout" in answer["error"]
+    gate.touch()
+    turn_ends(agent_srv, cid)
+    assert agent_srv.store.case(cid)["close_reason"] == "looked"
+    command, agent_srv.engine.agent.config.agent.command = agent_srv.engine.agent.config.agent.command, ""
+    status, answer = call(agent_srv, "POST", "/api/scout", {})
+    assert (status, answer["code"]) == (503, "agent_off") and "[agent] command" in answer["error"]
+    assert call(agent_srv, "GET", "/api/status")[1]["scout"]["enabled"] is False
+    agent_srv.engine.agent.config.agent.command = command

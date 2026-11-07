@@ -10,9 +10,9 @@ HOST_NAMES = [h.name for h in load_hosts(HOSTS_TOML)]
 
 def test_every_public_tool_folder_is_valid():
     tools = load_tools(HK / "tools", HOST_NAMES, local="hub")
-    assert [n for n, t in tools.items() if t.error] == []
+    assert {n: t.error for n, t in tools.items() if t.error} == {}
     assert {"host", "updates", "security", "guests", "gpus", "housekeepd", "unit-restart", "journal", "unit-status",
-            "setuid", "logins", "disk-trend"} <= set(tools)
+            "setuid", "logins", "disk-trend", "inventory", "cve", "web"} <= set(tools)
     # with no host given, gpus and guests run on the local host; a site overlay names other hosts or a user
     assert (tools["gpus"].hosts, tools["gpus"].user) == (["hub"], "root")
     assert (tools["guests"].hosts, tools["guests"].title) == (["hub"], "Guests")

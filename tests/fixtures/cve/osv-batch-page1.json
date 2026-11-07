@@ -1,0 +1,34 @@
+{
+ "results": [
+  {
+   "vulns": [
+    {
+     "id": "DEBIAN-CVE-2004-0230",
+     "modified": "2026-10-10T00:00:03.244825Z"
+    },
+    {
+     "id": "DEBIAN-CVE-2005-3660",
+     "modified": "2026-10-23T03:47:29.742362Z"
+    },
+    {
+     "id": "DEBIAN-CVE-2007-3719",
+     "modified": "2026-10-21T17:47:31.699225Z"
+    }
+   ],
+   "next_page_token": "P:CrIBCiIKB3Z1bG5faWQSFxoVREVCSUFOLUNWRS0yMDIwLTEyMzYyCi0KCmNvYXJzZV9taW4SHxodMDA6MDAwMDAwMDAuMDAwMDAwMDAuMDAwMDAwMDAKLQoKY29hcnNlX21heBIfGh0wMDowMDAwMDAwNS4wMDAwMDAxNC4wMDAwMDAwNhIqagltfm9zcy12ZGJyHQsSEEFmZmVjdGVkVmVyc2lvbnMYgICAjP2OmAgMGAAgAA:REVCSUFOLUNWRS0yMDIwLTEyMzYy"
+  },
+  {},
+  {
+   "vulns": [
+    {
+     "id": "DEBIAN-CVE-2005-2946",
+     "modified": "2026-10-23T04:00:38.999424Z"
+    },
+    {
+     "id": "DEBIAN-CVE-2005-2969",
+     "modified": "2026-10-23T03:47:42.199180Z"
+    }
+   ]
+  }
+ ]
+}

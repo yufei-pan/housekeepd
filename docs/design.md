@@ -19,13 +19,13 @@ This is the inside view, for someone changing the code. The README covers instal
     hkcore/cli.py      hk and hwstat; hkcore/term.py draws for the terminal
     hkcore/agent.py    AgentRunner: drives the Claude Code CLI, one conversation per case
     hkcore/agentrules.py  what Claude Code may do and is told: its settings, its system prompt
-                       (hkcore/agent-system.md) and the daemon's messages to it
+                       (hkcore/agent-system.md; agent-scout.md for the scout) and the daemon's messages to it
     web/               the page (plain JavaScript, no build step)
-    tools/             the public tools; tools/_lib/hktool.py is their helper
+    tools/             the public tools; tools/_lib/hktool.py is their helper, hkinv.py their shared readers
     watchdog/          hk-watchdog, which runs on another host
 
 The core needs Python 3.13 and only the standard library. Everything that runs on a watched host (the tools,
-`hktool.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work.
+`hktool.py`, `hkinv.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work.
 
 The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (15 s), the daily
 look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
@@ -40,12 +40,28 @@ folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its
 the tools it turned off, which removing it turns on again.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `label` and `[params]`.
+`host`, `user`, `run_on`, `auto`, `label`, `triage`, `needs_confirm`, `runs_per_case` and `[params]`.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
   `local = true`. With no local host that is an error on the tool.
 - A tool with `changes = true` is never scheduled. It runs only from a tap, `hk run`, or a checked fix.
+- `triage = false` (default true) takes a tool off triage's belt, and `maybe_look` queues no Security review for its
+  known items. Nothing else reads it.
+- `needs_confirm = true` makes `run_now` refuse a run without `confirm`, with the 409 a `changes` tool gets, and a page
+  run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
+  read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
+- `runs_per_case = N` (default 0, no count) limits the runs one case may make. `hk run` and `hk read` send `case` from `HK_CASE`,
+  `/api/run` passes it on, and `_run` keeps it in `runs.case_id`. At the limit `run_now` raises `toolspec.TooManyRuns`,
+  a 429 with `code` `runs_per_case`, whose words say to write up what the turn has. A run with no `case` isn't counted, so
+  the page and triage aren't. Two parallel calls can pass the count by one or two; that isn't worth a lock.
+- A bad value in any of the three makes a broken tool naming the key, and so does `needs_confirm` with a card or an
+  `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
+- A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
+- `/api/self` says of each tool whether it's `scheduled`. The housekeepd card's slow and heavy lines are about what runs
+  by itself, so they judge only a scheduled tool (an older daemon's answer, with no such field, judges all); its failing
+  line judges every tool. `failures` counts timeouts and non-zero exits, but not exit 2 of a run someone
+  asked for (a refused argument, answered where it was typed); a scheduled run's exit 2 counts.
 - `run_on = "local"` runs every host's instance on the hub, for tools that read housekeepd's own history.
 - Durations are tolerant: `60s`, `5 min`, `1h30m`, `2 days`.
 - Params are typed (`date`, `int`, `number`, `text`, `bool`, `choice`, `host`). `toolspec.resolve_args()` checks
@@ -61,6 +77,136 @@ timeout, and reports the run's rusage on stderr. Output is capped at 1 MiB.
 Exit codes: 0 is a whole run; 3 means one of the tool's sources did not answer (findings it printed count, but
 none closes for being missing); 124 is a timeout; 255 from ssh is an unreachable host. Anything else fails the run.
 
+**The inventory** (`tools/inventory`, its readers in `hkinv.py`). Rows of `inventory.KINDS`, read without running anything
+it doesn't know:
+- A host process is one whose `/proc/<pid>/root` is pid 1's by `(st_dev, st_ino)`. Mount namespaces can't tell: a hardened
+  unit has its own. Owners are asked in one call (`hkinv.owners`: `dpkg-query -S`, `pacman -Qo`, `rpm -qf`). pacman's `-q`
+  isn't used, since bare names don't say which path each answers. `ok` False means no `binary` row at all, because nobody
+  can then say a process has no owner.
+- An owned process flags its package's row with `running` and `exposed:*`, in place, so `--changes` stays quiet. An
+  unowned one is a `binary` row (`hkinv.row_name`): its `system.slice` unit, flagged `service`; an interpreter as
+  `python+poller.py`; else its path with version-shaped parts as `*`, the version column keeping what was cut. A version
+  is what was cut, a hand-installed Node's header, a Go binary's build info with a real module version, or `sha256:<12>`.
+  A unit's row belongs to the oldest unowned program in it, by `/proc/<pid>/stat` start time (field 22, read after the
+  last `)`, since comm can hold one; the pid breaks a tie; pids wrap, so the lowest isn't the oldest); any other program in the unit is named by its
+  own path, so a row is one program and a passing child can't change its version. A key met with several versions is
+  printed once for each, and the store keeps the highest.
+- Named places are one level of `/usr/local/{bin,sbin,lib}`, `/opt` and root's `bin`, each by its own name (a
+  version-shaped name is not cut). A folder is `folder`, with its version file; in a bin folder everything else, a symlink
+  too, is `binary` with source `fs`; in the others a symlink is a `folder`. A symlink or an off-limits entry is its name
+  alone, and an entry is judged from the folder the walker opened, by the path the walk really took.
+- Tools: npm, snap and flatpak are asked; uv's receipts and each home's `.cargo/.crates2.json` are read through the walker
+  (cargo is never run: it is not on a service's PATH, and it would be a program out of a home run as root). A cargo file
+  that doesn't parse is a source that didn't answer.
+- `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:tunnel/<port>` is a listener at a target named by a
+  running tunnel's config, when the target's address is this host's: the site names the programs in
+  `_lib/tunnel-programs.txt`, and one regex reads `localPort`, `localIP`, `localAddr` and `includes`, keeping no other
+  line, since those files hold tokens. A line starting `[` ends a pair. `includes` is a list of quoted strings on one
+  line (another shape is unread); each entry is a literal folder and a file pattern matched on the base name, a relative
+  one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is listed, a
+  wildcard in the folder is unread and never expanded, and each match is read by the rule a config is. It goes one
+  level: an included file's own `includes` is not followed. Each file is read once per run; one that can't be read is
+  `Not answered: tunnel config`, and a pattern that matches nothing adds nothing; a match that is a folder is passed over.
+- A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
+  sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
+  listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
+  `name:port`), and for a tunnel program that names no config, whose configs give no target, or that runs off the host's
+  root (by program name). These are how things were started, not a source that failed, so the run stays whole. The
+  card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
+  would have given rows to aren't named: the card already says `Not answered: packages`.
+- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1`, `localhost` or this
+  host's own name is this host; a value may be quoted either way. Any other name is another host's.
+- A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
+  to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
+  socket, and a crafted name can add a pid, never take the real one away.
+  A path with a control character is never passed to a package manager, and nor is an off-limits one: it stays unowned
+  and gets a `binary` row, or none.
+- `mapped_files` leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
+- Flags stay within the 400-character field, the rest counted as `exposed:+N`.
+- A source that didn't answer goes on the card as `Not answered: <names>`, and the run exits 3, so nothing it would have
+  listed goes gone. Its metric (`packages`, `containers`, `running_unowned`) isn't printed, rather than printed as 0.
+
+**The CVE watch** (`tools/cve`, its feeds in `cvefeeds.py`). No state and no cache: each run asks again, on the host,
+with its own Python. `gather` asks, `judge` is pure, `main` prints.
+- What is asked, each by its own source: Debian and Ubuntu packages through OSV by source name and source version, since
+  a backport keeps its old upstream version; a host with `dnf` through `dnf -C updateinfo`, its cache alone; a host with
+  `pacman` through the tracker and the host's `vercmp`; a kept running container's OS packages through OSV, read by
+  `hkinv.container_packages`, once per image digest; running Go binaries with no package, their main module and
+  `stdlib`; uv, npm and cargo tools. All OSV questions go in one `osv_batch`, each once however many places hold it.
+- Packages by origin: `apt-cache policy`'s `o=` value `Debian` or `Ubuntu` is covered; any other value is "Not asked",
+  labelled by it; a package with no repository is asked under the host's ecosystem and is its own card line; one the
+  host said nothing of is `origin not known`. On `rpm` hosts `dnf -C -q repoquery --installed` says each package's
+  repository (`from_repo`), and the cache's `repodata` folders say which repositories hold an `updateinfo` file: a cache
+  in which none does is not answered (dnf's canary), a package from a repository whose cache holds none is Not asked,
+  labelled by the repository, one from a repository with no cache folder (install media, a removed repository) is the
+  distribution's, and `@commandline` is no repository, nor is an empty `from_repo` (dnf's history has no record of where
+  a package came from: one `rpm -i` is not a failed read). `gpg-pubkey` is a key rpm lists, not a package: it is neither
+  asked nor counted. A failing `repoquery` is not answered, but dnf's notices stand and every package is taken as asked,
+  with no split. On `pacman` hosts `pacman -Sl` says it: repositories other than `core`, `extra` and `multilib` are Not
+  asked, labelled by name; a package in none (`pacman -Qm`) is the host's own and stays asked. A package listed by
+  several repositories takes the one that holds the installed version (pacman marks the others `[installed: <version>]`),
+  the first of `core`, `extra`, `multilib` among them, else the first listed. A failing `-Sl` is not answered, but the
+  tracker is still asked, of every package.
+- A canary that has no hits fails its own ecosystem and no other (`osv_batch` answers `None` for each of its queries).
+  Every request also carries a control, `Go stdlib 1.20.0`, so "OSV is down" and "this release has nothing" are told
+  apart, and every request of a run carries the canaries of all the run's ecosystems. A request is no answer only when
+  every canary in it is silent, which is OSV not answering, and an answer its own canary vouches for always stands. The control silent leaves a silent release unexplained (a release gone, or Go's data changed), so while it is
+  silent any silent release is not answered, a kept container's included: exit 3, nothing closes on it, and what was
+  answered still counts and pushes. With no silent release and no Go question nothing reads differently, and a host's own
+  unpackaged Go binary is a Go question that was not answered, so that host exits 3 until Go answers. With the control
+  answering, a release silent is only that release, and one silent image filling a request is no outage. Ubuntu's canary
+  needs 2 hits (24.10 has 1). Then a kept container's release goes on the `no feed for the OS of:` line and the run goes
+  on; the host's own ecosystem silent is not answered. Not asked is
+  printed labels first, so a cap on the card cuts only paths, and `--detail` has a `Not asked` section with every label
+  and name, none cut.
+- The kernel is the running one: the package owning its file (`hkinv.kernel_package`). On dpkg it alone is asked, at its
+  binary version under its unsigned source name, since a signed image's source and version are only a wrapper's. Every
+  other kernel package is `other kernel packages`. `linux` inside an image isn't asked: a container runs on the host's
+  kernel.
+- `querybatch` gives IDs. `osv_detail`, with every ID the batch named, is only for an exposed package (each hit's vector
+  and fix) and a Go, PyPI, npm or crates.io package with a hit, since for a distribution's package it can be gigabytes:
+  `linux` on Ubuntu never ended. There, an ID that spells no CVE (`USN-`, `DSA-`) is read alone with `osv_record`, once a
+  run whatever package named it, and a hit on the list is read the same way from its own ID, for its fix. One `Feeds`
+  serves a run, with KEV and the tracker asked first, so a spent budget can't take the small answers. `cves_of` keys
+  the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
+  counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
+  of its records. `fixed_in` says only that a fix exists, so a text never gives a version.
+- `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of its
+  packages among the exes, the scripts and the mapped files of host processes, or a setuid one. Only an interpreter (the
+  exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
+  first argument that is no option (`-W ignore` and `-X utf8` take their value), when that is an absolute path
+  (`python3 -u /usr/bin/x` is `/usr/bin/x`, `python3 -m foo` has none), without a closing slash, which the package
+  managers don't spell. A daemon that is a script runs as its interpreter, and `owned_exposure` credits the script's
+  owner beside the interpreter's. A file another program was handed is no script: `less README` or `find /usr` runs
+  nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a tool
+  by its process), or in a kept running container. On the list with nothing running is a card count.
+- `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
+  `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
+  container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's
+  `unimportant` (`cvefeeds.is_unimportant`) is skipped. A record with no vector on an exposed program reads its `CVE-` alias, once a run; what is
+  still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
+- **Groups.** Each tier prints one block per program: `status security known=hide again=warn group`, the head
+  `warn [cve:net/<program>] CVEs remote, no login, high impact: <where>`, then a line per CVE under its own key. A CVE on
+  several programs sits in the first name's group. A KEV group names a program that runs, else a container.
+- An item in the `expected` param prints no finding and counts. The tier is in the key, so an exposed CVE that joins the
+  list is new, and an Expected on one tier leaves the other.
+- Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
+  is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
+  (`snaps not counted`), an unreadable tunnel config is `Exposure not known: tunnel config` (the inventory's own exit 3
+  stays), and the image dates are never asked for. An `osv_detail` answer over its size is that package's alone: its
+  IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
+  old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
+  the card's counts read `So far:`.
+- The card says `K known CVEs, M read, N with a fix`: OSV gives a fix only in a whole record, and most aren't read, so the
+  fix count is of what was read and the card names the total beside it. `no package asked` stands in for `none known
+  exploited` whenever `Asked` is 0 and nothing is on the list: OSV failing, or every package Not asked with a container
+  or a Go binary left, never "none" about nothing. A hit on the list outranks it, since a container may have been asked.
+  When the split of packages by repository failed, every package went to the question and `Not asked` says `package
+  origins not read`, also in `--detail`. A running kernel with no IDs is Not asked as `the running kernel`, not clear.
+- `--detail` is the tiers, the list's last 14 days, what runs replaced files, then a line per package with its count;
+  `rows=all` prints the IDs there. Only names and versions leave: `cvefeeds._wire` builds every question.
+- Cards are per host; metrics are `kev`, `exposed` and `known`.
+
 **Retrying a failed update** (`update-retry`, README "Retrying a failed update"). The Updates card's `update:<unit>`
 finding carries a Retry button with the unit and the raw failed steps as a canonical JSON array
 (`hktool.steps_arg`): at most 10 names of 1–120 characters, no control characters, or no button at all. So a
@@ -72,12 +218,48 @@ the update script through `/run/housekeepd-update-only`, which it writes just be
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
 state outlives the one run.
 
+**The web reader** (`tools/web`). A turn that can read this fleet's files and fetch any address can be told, by a page,
+to read something and put it in an address, so reading the web and holding things are two processes. Domain lists would
+stop that, and also stop whatever nobody knew to list. No host, card or schedule; it runs on the local host, off triage's
+belt. With `needs_confirm`, `hk read web` is refused, and `hk run web` takes a tap in a strict turn.
+- It runs `HK_AGENT_COMMAND` with `-p <question>`, only `WebSearch` and `WebFetch`, no setting sources, no MCP, no slash
+  commands, no session, `dontAsk`, and `--settings` with those two allowed and `autoMemoryEnabled` false, since without
+  that each question leaves an empty folder under `~/.claude/projects`. `reader-flags.txt`'s words go last: a data file,
+  empty in the core, and no config key.
+- It runs in a new temp folder, removed after, with every `HK_*` variable out of its environment, except that
+  `HK_AGENT_PATH` leads its `PATH`, so a command that needs the `[agent] path` is found. Its folder has to be new: the
+  tool's own holds the tool. The environment keeps the rest, since its login is found from `HOME`. So the reader's
+  process holds the login, which the model doesn't see, and no key, file or history of ours; the model does see the
+  account's email, which the CLI puts in its context and has no switch to leave out. Only the rules in `READER_RULES`
+  stand between a page and it.
+- `question` passes one allow rule of the tool's own (`check_question`): a first character that is a letter or a digit,
+  so it can't read as a flag; at most 200 characters and words of 24; letters, digits, space and `-_+,?`; a `.` only
+  between digits, at most twice in a word, so `3.8` and `1.22.0` pass and a domain or an IP address doesn't. A refusal
+  says what to write. The rule stops an address written plainly; `READER_RULES` tells the reader the question is itself
+  untrusted, for one spelled out in words.
+- The reply is one JSON `result` object. The tool fails it when its `subtype` isn't `success` or `is_error` is
+  true, even if the other says otherwise (an `error_max_turns` with `is_error` false is a failure). Its words are `result`
+  on a success subtype and `errors` (a list of texts) on any other; with none it says "the reader failed", naming the
+  subtype when that is a plain lower-case word. A success prints only
+  in a `log` fence (`Report.log`, whose fence is longer than any in it) under one line saying it is data, so it can't draw
+  a button or a status row.
+- A refused question is exit 2, as `hk run --help` says of a refused argument, and the run stats don't count it as a
+  failure when someone asked for it (a scheduled run's exit 2 still counts): a topic typed wrong is answered where it was
+  typed. No command, a timeout, an error result or no answer is exit 1 with the reason on stderr. Only the words of an
+  error result, or the command's stderr when it printed no result at all (`claude: not found` arrives that way), are a
+  reason: a success with a bad exit says "the reader exited N", so an answer leaves only in its fence.
+  Long runs of backticks or tildes in an answer are cut to 8, so the fence round it stays short and a fold's cut can't
+  reach it. There's no retry. `READER_S` ends the command inside the tool's 9 minutes, so the folder still goes.
+- `runs_per_case = 30` counts a turn's questions, by `HK_CASE`.
+
 ## The markdown stream
 
 A tool prints markdown. Fenced blocks with these info words are data (`blocks.py`, `web/md.js`, `term.py`):
 
 - `status`: one finding per line, `<level> [<key>] <text>`. Levels are ok, note, warn and fail (and tolerant
-  synonyms). The info string may add a kind (`security`, `hog`, `detector`), `hold=` and `known=`.
+  synonyms). The info string may add a kind (`security`, `hog`, `detector`), `hold=`, `known=`, `again=` and the bare word
+  `group`, for `security` only: the block's first line is then its head, `<level> [<group key>] <words>`, and the rest
+  are its members.
 - `metrics`: `<name> <number>` lines, stored as history.
 - `chart`: JSON, either a history chart (metrics from the store) or data the tool computed.
 - `log`: lines shown as they are, in a box.
@@ -85,6 +267,13 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   finding's fix.
 - `image`: a PNG or JPEG in base64. `images.py` decodes it into the run's output folder and puts a markdown image
   in its place, so the base64 never reaches the store or the API.
+- `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
+  `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, ahead of
+  the image filter and on every run, so no row reaches `latest`, `parse`, a stream or `/api/status`. A row has a kind
+  of `inventory.KINDS`, a name, and no field over 400 characters; bad rows become one dim line at the end of the text. An
+  unclosed block's text is dropped too, and its rows are kept, but the block isn't whole. Only a run of the tool named
+  `inventory` (`toolspec.INVENTORY_TOOL`) writes the rows; another tool's block leaves the text and does nothing else.
+  `Report.block` cuts each field at 400 characters, so a long version can't make a bad row.
 
 Fences follow CommonMark, so a block inside a `log` fence is text. Inline `{{level:text}}` spans colour card text
 on the page and in the terminal; pushes and the digest get the bare text.
@@ -252,7 +441,9 @@ tools. Neither is touched by `make install`.
 
 ## The engine
 
-`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A run's
+`Engine.tick()` starts every due (tool, host) instance that is not already running, on a thread pool. A tool an hour
+apart or slower goes on a pool of its own (`slow_pool_size`, the core count by default: its runs wait on ssh), since its run may take minutes on every host at
+once and every 60 s card would wait behind it. `close()` tells both pools first, then waits for both. A run's
 markdown goes through `blocks.parse()`, and its findings are matched against the open ones by (tool, host, key).
 
 - **The debounce.** A `fail` counts after two runs in a row. A security finding from a tool that runs an hour
@@ -273,12 +464,34 @@ resolved because the daemon was away.
 
 **The security baseline.** The first complete run of each security tool on a host is its baseline. Its items are
 known: listeners stay amber, setuid files and login addresses are hidden (`known=` in the status block). Later
-items push. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`), so a different
+items push. An item that pushed and then closed (it went missing from two whole runs) is `seen`. When it is back with
+no open security finding, `again=<level|hide>` says what it shows as: `hide` drops it, a level keeps it
+a plain finding at that level, `kind=""`: amber, no case and no push, closing when it clears. With no `again` word it
+shows as `known=` says, so `security` (`known=warn`) keeps its listeners amber on their return, and `logins` and `setuid`
+(`known=hide`) drop a returning address or file: a login address seen once must not turn amber on every return. A tool whose
+absence can be a blind spot (`cve`: a release OSV has nothing for goes silent, the finding closes, the release comes back)
+has `known=hide` and prints `again=warn`. A `known` item shows at its `known` level and an expected
+one not at all, whatever `again` says. The card's markdown (`status`' `sections[].markdown`, which the page and `hk` both draw) leaves
+out the line of an item the baseline rules that way (`_ruling`, shared with the findings), so no row is amber that the verdict does not count; the count in the
+tool's own prose stays, and `hk read`, `hk run` and the stored output keep the whole. A line with no item yet (still on its debounce) is drawn. A listener's key is its port and its program (`listen:tcp/9090:cockpit.socket`), so a different
 program on a known port is new.
+
+**Groups.** A `security` block with the word `group` is one thing. Its first line gives the group's key (our own rule,
+`GROUP_KEY`; a bad head is a bad word and every line reads as usual) and words. `_baseline` rules each member by the group's
+open row. `_fold` then makes what is left one finding: worst level, `security` if any member is, `<n> <head>`, or one
+member's own text. So the row, the case, the verdict, `hk status`, the card and the digest all count one. Each member
+stays an item, its group in `items.grp`. A run that brings a new member gives one push: a new case, or one more on the open
+one. A member that leaves lowers the count. The group closes as any finding does. What a case has told is `cases.listed`, its
+members' keys, for good: words that change don't move it, and a tool going off forgets the items, never the case's list. A
+member waiting on the debounce isn't on it, so the run that passes the debounce is the one that tells it. The list is only
+the server's: a case's page and `hk` don't carry it.
 
 **Expected.** A tap on a security case stores its item as expected in the `items` table. The engine passes the
 host's expected keys to the tool in its `expected` param on every run, and the tool counts them like a line of its
-list. Undo removes the item.
+list. Undo removes the item. On a group it marks every current member and closes the row and case quietly. A later new
+member is a new item: a new case and a push. Undo by the group's key forgets all its expected members. `hk expected`
+takes either key. On a closed group case the tap marks only what that case listed, and it isn't offered while another case
+owns the group's open row. A member undone on its open case rejoins with no second push: that case told it.
 
 **Hogs.** The host tool reports a process at 90 % of a core for 30 minutes, or at 30 % of memory for 10 minutes,
 as a hog with a hold. It stays hidden until the hold passes, then opens at most one case per process name per day.
@@ -287,8 +500,8 @@ The model decides whether it pushes.
 ## Cases
 
 `cases.CaseBook` holds every case in the store, with its deadline and a timeline. A case has a source (a finding,
-an event, a note, the daily look, an ask, the agent) and a kind (rule, security, capture, hog, detector, finding, note,
-look, review, ask, tool).
+an event, a note, the daily look, an ask, the agent, the scout) and a kind (rule, security, capture, hog, detector,
+finding, note, look, review, ask, tool, scout, suggestion).
 
 **A tap on a finding.** `Engine.finding_case` is where Look into it on a finding goes: under the engine's lock, the case the
 finding has (open or closed), else a new one of kind `finding` (`open_for_finding`), so two taps reach one case. A `finding`
@@ -299,6 +512,34 @@ holds no other case off: `open_for_finding` closes it (`a rule case follows`) wh
 that case opens and pushes as it would have; `_hog_due` doesn't count it; a detector case wouldn't push, so it stays
 instead. A turn still running goes on, as on any case that closes. The status's `look` on a finding (the agent is on and the
 finding has no case) is the one answer the page and `hk` show.
+
+**Scouts and suggestions.** A `scout` case is one turn of the daily scout (`[scout]`, off until `at` is set), and a
+`suggestion` is an idea it filed. Both have source `scout`, open decided (`none`) with triage off, as a `finding` case does,
+and are in `CONVERSATION_KINDS`, so neither ever reaches `_push`, says a verdict is missing, or is in `NEEDS_YOU_KINDS`.
+A `--security` filing is a third case: kind `security`, so it pushes once and counts as needing you.
+`evidence_for` leaves the first two out, or a look would raise them as attention items, and the third only while it is
+held, before its push: after it, a look is told it is open, and nothing else stops a look that finds the same hole by
+itself from filing it again (the look's own case has another title and source, so it is a second case and a second push). A scout's good turn ends in `close_scout`:
+the last `claude` line before its `closed` line is its summary (`scout_summaries`), and it closes `looked`.
+
+`CaseBook.suggest` files for a scout case with a turn running, and each refusal is a `SuggestRefused` with a status and a
+`code`. A suggestion's ident is `idea:<key>`, read tolerantly, and `sender` holds the scout case's id. `case.host` is the
+first host named, or the home host, and `card` holds them all when there are several (`brief.hosts`). The store is the
+memory: `Store.suggestion_by_key` looks by ident alone, so a key is global, and `thin` keeps `idea:` rows past the year,
+dropping only their timelines. An open key is refused, naming its case; a closed one is refused with its date and reason,
+unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
+<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one) or `done: idle for 7 days`; `expired` is also an accepted one whose last turn failed, left 7 days. `max_new` counts what was filed on the local day, however it ended
+and `again` included; `max_waiting` counts the waiting ones: open, with `idea` `new`.
+
+`idea` is `new`, `task` or `accepted`, and `taps` follow it: Accept, Make it a task and Dismiss; Accept and Dismiss; Dismiss.
+`CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, strict, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Every turn on a suggestion is strict, a typed reply's too, and the mode comes from the case, never from the words: `_claim`, the one place a process is made, gives a case of kind `suggestion` `STRICT_MODE` whatever mode it was handed, so a typed reply, a restart, a carry-on and a lost session's new start all land there, and a live process on a suggestion is always strict. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`, or `expired` when its last turn failed, by the read that offers Accept again; it reads the last turn only, not Accept's own), but leaves one
+with a turn at work, and never touches a `task`. `verdict.suggestions` counts the waiting ones and joins `verdict.text`;
+`need_you` and `hk status`'s exit never see them.
+
+`open_scout_security` is `suggest`'s security branch: a `security` case under the same key memory, counted by `sender`, at
+most `SECURITY_PER_RUN` a turn, outside both limits. It has no verdict and no `_apply`: its `deadline` is today's `digest_at`,
+or now when that has passed, so `tick` holds it across a restart and `decide` pushes it once, and Dismiss waits for that push
+as on any security case.
 
 **Conversations.** An `ask` case is a conversation with Claude Code that started from the user's words, on the local
 host (else the first). It is decided (`none`) from the start, so it never pushes and closes by Dismiss, or by itself
@@ -343,12 +584,77 @@ each redacted of the config's secrets and the token patterns first, then evidenc
 to Anthropic). The message says itself that the quotes are data, because a session resumed in a
 terminal has no system prompt from us.
 
+**The scout's rules.** `settings_for(config, hosts, kind)` and `system_prompt(config, hosts, kind)` take `"scout"`; any
+other kind is a general turn. Its mode is `SCOUT_MODE`, `dontAsk`, where what isn't allowed is refused with no
+`control_request`. Its `allow` is only `SCOUT_ALLOW` and each `[scout] reads` as `Read(//<path>)` and `Read(//<path>/**)`:
+no system paths, since `hk read` reaches every host, and none of the site's allow. Its `ask` is empty, and `Bash(*hk run *)`
+would refuse `hk run web`. Its `deny` is the general one and the site's; the site's other keys stay. `dontAsk` refuses only what would have asked,
+and some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt), so `allow` is not the scout's reach: its spawn passes
+`--tools Bash,Read` (`SCOUT_TOOLS`), not a deny list of names, which new tools would outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools Bash,Read` alone `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server). `agent-scout.md` replaces `agent-system.md`, whose words send a turn to routes
+`dontAsk` refuses, and `[scout] notes` replaces `[agent] notes`; each host's `off_limits` follows as ever.
+
+`CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
+header of ours and everything else quoted under one marker, redacted line by line, and never cut, since what it may not
+repeat is no use in part. `may_file` is what both limits leave, so the header can't promise a filing the server would
+refuse; `held_by` says which limit stopped it. Ideas come in three lists from `Store.suggestions`: `dismissed` (with
+`done: <words>`, a person's reason too; `done: idle for 7 days` is not, and stays with the rest), `current`, and
+`closed_recent`, the last 90 days, with `closed_older` counting what that leaves out. A dismissal is listed whatever its
+age. `first_run` means no scout has closed `looked`, and `changes` start from the last one that did, a failed turn
+having vouched for nothing; a first run goes back one day. So a row in the baseline is never in the message: finding it
+is the scout's work. `listeners` holds each host with no key `listeners:<host>`, through `seeded_entries`, the reading the
+Security review uses. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be read
+is held, saying so, and filing that key is how the scout tells the user.
+
+**The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
+`[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta
+`scout_day` first, so a restart never looks twice in a day. An open scout with no turn going (`idle`, or never started)
+closes `failed`, with no push of its own, and one in `running`, `waiting`, `queued`, `closing` or `limited` means none that day. Else
+`open_scout`, and `_admit`, so it takes a slot and queues like any start nobody asked for at that moment. `scout_now`
+(`hk scout`, `POST /api/scout`) is a person's tap: AgentOff with the agent or the scout's own files off, `ScoutBusy` with one
+on, but a scout `queued` for a slot is started now (`look`), and one `limited` stays busy, saying it waits for the limit;
+else `open_scout` and `look`, with no slot, and `scout_day` stays as it is, and it needs no `at`. Both hold one start lock from the check to the
+claim, so two at once start one; a reply running on a closed scout is no scout on.
+- *What differs.* `_mode(case, typed)` gives a scout's own turn `SCOUT_MODE`, and other typed words `typed_mode`. A scout's
+  own turn (`_scouts`) is a scout's case that has had no reply (`cases.agent_reply`, below) with no typed words, or with typed
+  words that find it waiting (`queued` for a slot or `limited`) holding none typed: they join the look, decided at the door as a suggestion's are.
+  `_claim` sets `proc.scout` from the same test, and that alone picks `settings_for` and `system_prompt`'s kind,
+  `--tools`, `--model` and `--effort` from `[scout]` when set, and `BASH_DEFAULT_TIMEOUT_MS=600000` in the environment, for
+  a prompt that forgets its `timeout`. So a restart's continuation, a limit's retry and a `queued` start are all the
+  scout's turn, and a reply typed once the look has ended is a general turn in `typed_mode`. Words that join a look
+  waiting for a limit start it at once; with the limit still on it goes back to `limited`, the words kept for its retry.
+  *The row says whose turn it was.* `cases.agent_reply` (0 or 1) is written by `_claim` with every turn: 1 when the case is a
+  scout's and the turn is not the look. Once a case has had a reply no later turn on it is the look, so a reply that a
+  restart or a limit cuts off after `init` (when nothing held or typed is left to tell) carries on as a general turn
+  (`default`, the general tools and notes), and is never a look's summary: `_after_restart` and `_finish` close `looked`
+  only a look. The one exception is a session gone at a `--resume`, which starts a look over as the look, as before (`_claim`'s
+  `scout=`). An older store gains the column, 0. Typed words held while the daemon stops stay untyped for a look, `_hold_words`
+  included, so a word typed during its `Popen` leaves it the look.
+  Words typed to a live scout reach that process, under its rules, and stay untyped across a restart (`NO_TAP_MODES`: a
+  reply to a `default` or `dontAsk` process never becomes a typed one). `off_reason` checks only what every turn needs; a
+  scout notes file that can't be read stops the scout alone, through `scout_off_reason` (`maybe_scout`, `scout_now`,
+  `status.scout.why`), saying `[scout] notes`.
+- *The first message* is `scout_message` on a new session, the session-gone restart's included, with any words after it; a
+  resume sends the words alone.
+- *How it ends.* `_finish` calls `close_scout` when a `proc.scout` turn ended well and no Stop came, whatever words wait: what
+  follows isn't its turn, and it runs on a closed case. This comes before the runner's lock block, so no row says `idle`
+  with a good look still open (`maybe_scout` would close it `failed`), and before any spawn, so a reply can't become the
+  summary. No lock is held there, so the lock stays a leaf. `_after_restart`'s `closing`/`ok` branch does the same for an exit a
+  restart lost, by the case's kind and `agent_reply`, since no process is left. A failed or stopped turn stays open until the next `at`, or with no `at` for 7 days idle, as an `ask` does.
+  A scout whose first turn was a typed one ran as a general turn, so it isn't `looked`, and closes `failed` there too.
+- *`status.scout`* is `scout_status`: `enabled` and `why` for the daily look (the agent off first, then no `at`), `at` (its
+  time as `HH:MM`, `""` with none, so a client tells a look stopped by a fault from no look asked for without reading `why`),
+  `running` (the case or null), and `last_at` and `last_line` of the one that closed last: its closing text's first line,
+  or how it closed (the digest's `Scout:` words, from the same function). A closed look's words are read up to its `closed`
+  line, as `_closing_text` does, so a reply after it never moves them; a person's Dismiss is `dismissed: <reason>` however
+  the last turn ended (`stop_turn` leaves an idle row as it was).
+
 **Running Claude Code** (`agent.py`). `AgentRunner` runs the CLI by its absolute path, with stream-json both ways,
 in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agent` beside the database, because Claude Code
 reads its working folder with no tap in a strict turn, and what is outside it takes a tap there; a typed turn reaches other
 paths by their full names) and in its own process group. A case has at most one process. Typed words
-run in `typed_mode`; a look (also one on a finding) or a `tell` runs in `default`. The mode, the settings and the system
-prompt go on every spawn. A new session's first line is `first_message`; a resume sends the words alone.
+run in `typed_mode`, but on a suggestion, which `_claim` keeps in `default`; a look (also one on a finding) or a `tell` runs in `default`, and on a scout's case in `dontAsk`. The mode, the settings, the system
+prompt and `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which take a tap under its strict rules). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
+leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
   its release, since `status` and `detail` read through it. A spawn marks the case `running` and registers the process
   under the lock first, so a message that arrives during `Popen` waits in that process's outbox. Each process has its
@@ -402,8 +708,10 @@ prompt go on every spawn. A new session's first line is `first_message`; a resum
   didn't end by itself (no `result`, or a code other than the 0 or 1 of stdin's end) first waits up to `STOP_WAIT_S` for
   the event. The words are still written: a message during a stop goes to `agent_held`, and so does what a dead
   process's outbox holds, and what it was given that it may not have taken (`proc.unseen`: the oldest leaves at each
-  `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is), because the
-  CLI has no ack and the stop may have killed it before it took them. The next start sends them again: a repeat is
+  `init`, all at a `result`; each with whether it was typed, which a reply to a strict process never is; the first message has its place too, even with no words, so its `init`
+  takes that and not the next word), because the CLI has no ack and the stop may have killed it before it took them. The
+  same holds when a process dies on its own after a good or limited result and before its next `init`: words written in
+  between are held again, as a result older than they are proves nothing of them. The next start sends them again: a repeat is
   better than a loss. A tool the stop cut gets its `claude-tool` line if its `tool_result` arrives,
   unless the store is closed by then. An Allow or Deny during a stop is a `PromptGone`: the prompt is voided, with its
   line, at the next start. A spawn the stop catches, before or just after its `Popen`, never ran, so it goes `queued`
@@ -477,7 +785,7 @@ prompt go on every spawn. A new session's first line is `first_message`; a resum
   line. Since that comes after its `tool_result`, a result that starts
   `<tool_use_error>` and says it was denied by a permission setting keeps its line back until then, and it is written
   at the turn's end if no denial names it. Any other failure shows at once.
-- *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError`); `ask`,
+- *Off.* `off_reason()` is empty, or names what's wrong (no command, relative, not executable, a `RulesError` of the general kind's files); `ask`,
   `look` and `tell` raise `AgentOff` with it. `view` and `status_part` carry it, and `view` builds `resume_cmd`.
 
 **The wait.** A case waits up to 3 minutes (`WAIT_S`) from opening for the model's verdict, then decides. A restart
@@ -634,11 +942,17 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 - The system message fixes the protocol: answer with exactly one JSON object. `{"run": {...}}` asks for one tool
   run; an object with a `why` is the verdict.
 - The model may run the card tools with `--detail`, `journal` and `unit-status`. All are read-only. At most 8 calls
-  and 6 minutes per case; tool output is capped at 16 KB.
+  and 6 minutes per case; tool output is capped at 16 KB. Each request asks for 16384 tokens, which reasoning shares
+  with the answer: about 3000 a call go to reasoning, so 4096 cut a long review in the middle of its list. A request
+  isn't streamed, so one reply may use all the 6 minutes the triage has left; only the probe keeps 150 s.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and nothing that stops the
-  host. A reply that is not exactly one object is no answer.
+  host. A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
+  of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
+  A server that sends no `finish_reason` is read as before. Over 40 suggestions, the first 40 stay and a `suggestions`
+  line says how many of how many; a dropped fix keeps its `fix dropped` line. `CaseBook.verdict` picks the line's kind
+  by the case's kind (a review takes no fix), and its text leaves the kind out, since the page and `hk case` add it.
 - `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
   the key.
 
@@ -656,6 +970,12 @@ The first look also reviews each host's security baseline once.
 
 - At most 4 pushes per 10 minutes. The rest merge into one summary push, which names every security alert by
   title and has no buttons.
+- **A group's case** pushes once for each run that brings a new member. On an open case that is one more push
+  (`CaseBook.group_changed`): the title has the new count and the body starts `<n> more since the last push`. A case
+  that hasn't pushed yet does nothing more: its one push carries the count. New means no item and not on the case's
+  `listed`, so a tool's return pushes only what the case never told, whatever its words now say. A case dismissed while
+  its tool was off is gone, so what comes back is a new case with its own list, and one push.
+- A group has one row, so the digest has one line for it, and one Cleared line when it clears.
 - At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held.
 - A failed send is retried after 1, 2, 4, 8 and 16 minutes. A 401 or 403 is never retried; a 429 is.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
@@ -698,8 +1018,23 @@ The first look also reviews each host's security baseline once.
   (`safe_runs.judged`, the verdict time: the finding closing while the tool is still running is judged when the
   tool ends; a restarted run, at its deadline), and a finding leaves the cleared lines only while its fixed line is
   shown in that digest. A fix still pending at a digest shows as cleared there, and as fixed in the next.
-  "Auto-fix paused" is one line per paused entry in every digest. Over the size limit, cleared lines go first, then
-  the look's, the fixed ones, the inbox's, then the open findings; a paused line is never cut.
+  "Auto-fix paused" is one line per paused entry in every digest. From the scout (`CaseBook.digest_parts`), after the
+  inbox: `Suggestions:`, each idea filed since the last digest by its title, security ones too, leaving out one
+  that has closed since (done, dismissed or expired: it no longer waits), then `n more waiting`, the rest of what
+  `suggestion_counts` calls waiting. `New on hosts:` is `Store.inventory_changes`' `new` of kinds `unit`, `container`
+  not flagged `throwaway` and `binary` flagged `service`, on hosts in the fleet, at most 8 and `… n more`. A binary
+  with a unit of its name new beside it is that unit: a service names its row by its unit, so it would read twice.
+  Never packages, and a host's first run has no `new`. `Scout:` reads the newest scout case opened since the last
+  digest, one still on from before it (no other opens while one is), or a look that closed `looked` since it, so a look
+  that ends after a digest is said once in the next: its closing text's first line, `waiting for the usage limit`,
+  `still running`, `failed: <reason>` (the reason being its last `agent` line but `started`), or the person's own
+  words for a Stop or Dismiss (`stopped`, `dismissed: <reason>`), which is no failure. `status.scout.last_line` is the
+  same answer, computed once (`_scout_said`). With
+  `max_waiting` waiting it starts `it has stopped filing: n are waiting`, whether or not there was a look. On a local
+  Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
+  cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
+  findings; a paused line is never cut, and the `Scout:` and `Tasks:` lines are cut to 300 bytes. A host line's cut says no
+  number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own.
 
 ## The page and the API
 
@@ -717,17 +1052,40 @@ of them would carry the user's login. The device list is what keeps them out. A 
 names its address.
 
 **POSTs.** Every POST must be `application/json` and must not come from another web origin (`Origin`,
-`Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that changes
-something must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
+`Sec-Fetch-Site`). That stops browsers. Other clients send no such headers, so a page run of a tool that takes a confirm
+(`changes` or `needs_confirm`) must also carry the **run code**: a secret made at each start that only `/api/status` hands out, to page
 callers. `hk` needs no code. The push button's `/api/fix/<code>` runs exactly one fix, once (409 while an auto-fix
 holds its problem, and the code is kept), and an offer's `/api/safe/<code>` approves exactly one offer, once.
+
+**The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
+answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
+`kind`, `source`, `name`, `version`, `flags`, `first_seen`, `last_seen`), at most `limit` (2000 by default, a whole number
+above 0), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
+read that asks for no words and no kind is the overview, and says so: `overview` is true, `kinds` are `OVERVIEW_KINDS`
+(every kind but `package`, whose thousands would sit behind the cap) and `left_out` names what was left out. With
+`changes` it answers `{"changes", "total", "capped", "since", "reads"}` instead: `Store.inventory_changes` over that
+window, newest first, cut to `limit` like the rows. Both answers carry `reads`: for each host asked (the one named, or the whole fleet),
+`{"host", "at", "base", "age", "base_age", "state"}`: when the inventory tool last stored a whole run of it and its first
+(`Store.inventory_reads`; a run that isn't whole is no read, since it can't say what is gone), and `state`, which the
+server settles from the window (`_read_state`, so no client compares times): `never` (no whole read), `late` (older than
+`READ_LATE_S`, a day, the tool running every 6 hours, or older than the window's start: nothing was read inside it), `new`
+(the window starts before the host's first whole read, and before that nothing can show as new) or `fresh`. The rows
+answer has no window, so for it only `never`, `late` by `READ_LATE_S` and `fresh` apply. A client says "nothing changed"
+only of a host that is `fresh`. Both answers carry the `host`, `kinds` and
+`words` the read settled on. `kind` is a comma list, in any case, singular or plural. With `host` empty, the first word of
+`q` that `find_host` knows becomes the host and leaves the words, in both answers, so no client decides what names a host
+(`literal` on: no word does; `host` set: it is that host and every word is a word); each word left must be in a row's
+name or source, at most `WORDS_MAX` (64) of them. Only the hosts in `hosts.toml` are read: a host that was taken out keeps
+its rows in the store, unread, is not in `counts` or `rows`, and `host=` naming it is `bad_host`. Refusals are 400 with a
+`code`: `bad_host`, `bad_kind`, `bad_limit`, `bad_duration` (a number too long to be finite included), `bad_words`, `bad_literal`.
 
 **Talking to Claude Code** (`_agent_routes`). What needs the run code from a page: `POST /api/ask` (`{text, case?}`,
 `{case, look: true}`, or `{finding}` with or without `text`: a finding's `id` from the status, its case found or opened by
 `Engine.finding_case`, and the no-words start unless there are words; 202 `{case}`; `case` and `finding` an int or digit
 text; words win over `look`; 400 for both `case` and `finding`, 404 for a finding unknown or closed, 503 with the reason and
 no case opened with the agent off),
-`POST /api/ask/<case>/stop`, and
+`POST /api/ask/<case>/stop`, `POST /api/scout` (a look now, `AgentRunner.scout_now`: 202 `{case}`, 409 code `running` with
+one on, 503 code `agent_off`), and
 `POST /api/prompts/<id>` (`{allow, message?, answers?}`). That last one is what a fake ntfy button would aim at, a small
 integer and a body of its choosing, so it needs the code, and `allow` must be a JSON bool: `{"allow": "false"}` is a 400,
 never an Allow by its truth. `answers` goes to `AgentRunner.answer` untouched, and its `ValueError` is the 400's words. A
@@ -821,8 +1179,28 @@ from `status.agent`: with the agent off, only `why`; otherwise one box, made onc
 `limit_text` as its footer. Send posts `/api/ask {text}` and sets `#case/<id>`. A case page works from the detail's own
 `agent` view (`agentEls`), so a case opened from a push link draws right before the first status: off, only `why`.
 Otherwise a reply box from the start (typed words may say what to do, and start a conversation in `typed_mode`), with
-`Look into it` (`{case, look: true}`) beside it while there is no session and no turn; Stop in
+`Look into it` (`{case, look: true}`) beside it while there is no session and no turn (not on a suggestion, where it would
+be a second way to start Claude that doesn't accept the idea; the reply box covers asking first); Stop in
 `queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
+
+**Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
+`#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a
+normal case row. `#suggestions` shows while either holds one, or the agent is on (`Look now`), or the scout has an `at`, a look
+open or a last look. `Look now` follows `status.agent.enabled`, posts `/api/scout` and goes to its case; a 409 or 503 stays
+beside it in the server's words, and on a `queued` look the tap starts it. The line beside it comes from `status.scout`: the
+open look, by a link whatever its state; `Looks every day at` while `enabled`; `why` when `at` is set and the look can't run,
+which is the only place a broken `[scout] notes` shows on the page; and the last look's age and line.
+
+A suggestion's page draws its evidence once, at the top, by `renderMarkdown(body, {textOnly: true})`: every fence plain code,
+no images, spans as written, links through `safeHref`. The title is the panel's, as text. Its taps stand right under the
+body, from `c.taps`, and take nothing for `INERT_MS` after a page's first draw, as a new prompt does (a poll's redraw never
+dims them). Accept's turn is further down, so the panel goes there. Stop's words on a suggestion's page have their own line
+under Stop. On a case of source `scout` that the scout reads back (a suggestion or its `--security` case, not its own look)
+Dismiss opens a reason box on one row with its send button, kept in the case's view through a redraw, and
+the send sends `{reason}` when there is one; on an accepted idea, which closes `done`, both read `Done`. A scout's
+`--security` case keeps a security case's plain Evidence. A suggestion with a prompt waiting is that prompt's row, listed
+once like any case. Rows say `idea` and `task`, and an empty list says `None waiting`. An
+answer with `already` reads as that (`Closed already: <how>`, `Accepted already.`), never as the tap's success.
 
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
@@ -854,6 +1232,8 @@ draw, another panel or a close ends the running poll: the panel's signal aborts,
 ## hk and hwstat
 
 `hk` (`bin/hk`, `hkcore/cli.py`) talks to the socket with root's CLI token. It opens a new connection per request.
+A send cut short (a body past what the route reads) is still read for the answer, in `Client.open`, for every route;
+no answer is "not answering".
 Its exit codes are part of its interface: 0 ok, 1 something needs you or an error answer, 2 a wrong command line,
 3 housekeepd not answering, and for `hk run` the tool's own exit. Started as `hwstat`, it is `hk dashboard` with
 that name's options. `term.py` draws the dashboard; it replaces every control character in tool output before
@@ -862,9 +1242,26 @@ drawing, so planted escape sequences never reach the terminal.
 Three verbs exist so a permission rule can let them through with no tap: two only read, and the third only answers the
 agent's own note. `hk show` prints what `hk cases` and `hk case <id>` print, and more than one positional is exit 2: `hk
 case`'s two-word form taps, which is what made its prefix unsafe. `hk read` is `hk run`'s POST without `confirm`, with a
-second bare word as the host; `run_now` refuses a `changes` tool with a 409 whose message is
-`toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> changes things: use hk run"). `hk settle` needs
+second bare word as the host; `run_now` refuses a `changes` or `needs_confirm` tool with a 409 whose message is
+`toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> takes a confirm: use hk run"). `hk settle` needs
 `HK_CASE`; the server decides the rest.
+
+`hk suggest` is the same kind of verb for a scout turn, so it has no ask rule (`READ_VERBS`), but only the scout's rules
+allow it: in another strict turn it is a plain prompt, and the server refuses what follows. It needs `HK_CASE` and posts
+to `POST /api/suggest` `{case, key, title, body, hosts?, again?, security?}`, CLI token only (a page caller gets 403, code
+`cli_only`), as `/api/settle`. The answer is 201 `{case}`, or `SuggestRefused`'s status, words and `code`. A field of the
+wrong type is refused under the code of what it fills, and a `case` no row can have is `no_scout_turn`. `-` reads the body
+from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument. `hk` refuses a body
+over `IDEA_BODY_MAX` itself, as `hk tell` does, so a huge one never reaches the route's limit.
+
+`hk scout [--json]` posts to `/api/scout` and prints the case. It isn't in `READ_VERBS`, so it takes a tap under `HK_AGENT`, and
+since it is always bare, `ask_rules` also makes `Bash(*hk scout)`: the space in `Bash(*hk scout *)` may not match it.
+
+`hk show --suggestions` reads `open_cases` from the status, the list the page draws: the waiting ones, then `Tasks:`.
+`hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?}`, under the run code from a page
+and the `hk case` ask rule. With the id first and one of these verbs second, every later word is the reason (`take_globals`
+and `split_options` both stop there), so `hk case 5 dismiss not since 2025` holds no second id. Only Dismiss keeps a reason:
+`hk` says so on stderr for the other two.
 
 `hk ask` posts to `/api/ask` (`--finding N` as `{finding, look: true}`, or with the words; `hk status` shows ` [finding N]`
 and one line saying how, for a finding marked `look`), then polls `GET /api/cases/<id>?after=<line id>` every second, each
@@ -893,10 +1290,24 @@ The reason belongs to deny, so only deny's form invites one. `hk prompt <id> ans
 and refuses any other kind of prompt, because the server would drop the answers and run the command. A label goes to the
 first question that offers it and can still take it, so two yes-or-no questions can be answered by label.
 
-Options end at the first word: in `hk ask`, and in the reason after `deny`, everything from the first word on is the text,
+Options end at the first word: in `hk ask`, `hk suggest`, and in the reason after `deny`, everything from the first word on is the text,
 so `hk ask why does rsync -a fail` and `hk prompt 7 deny use --dry-run first` keep their dashes (`split_options`'
-`words_from`); a leading unknown option is exit 2 and the message names `--`. `hk ask -`, `hk tell -` and `hk settle -`
+`words_from`); a leading unknown option is exit 2 and the message names `--`. `hk ask -`, `hk tell -`, `hk settle -` and `hk suggest -`
 read stdin as bytes and replace what isn't UTF-8, as they do for an argument's bytes, so a piped log never makes a traceback.
+
+`hk inventory` (`hk inv`) makes one read: it sends its words as `q` and leaves the host to the server's rule, or names it
+with `--host`. A `--` anywhere on the line makes every word a word on every host (`literal`), which is how a word that
+is also a host's name is searched fleet-wide. The server's answer says whether it was the overview, and then `hk` prints the per-host counts first
+and a line saying the packages were left out and how to list them (`--json` has the same in `left_out`). `--changes` has
+no such default: a package upgrade is what it's for. A capped read says so on stderr, before any row, so a pipe and a cut
+tool result both keep it. A host that is not `fresh` in `reads` gets a line of its own (never read whole; last read
+whole <age>, so what changed since is not known; first read whole <age>, so nothing older is known), on stderr, first,
+on both views, whether or not there are rows. "Nothing changed in the last 1h (hub)" names only the hosts that were
+`fresh` ("all hosts" when every one was), so a reader of stdout alone is never told it of one that wasn't; with none
+`fresh` stdout says `not known what changed in the last 1h (all hosts): no host's whole reads cover it`, and is never
+empty. There is no "nothing stored
+yet" shortcut for `--changes`: each host's own `never` line covers an empty store. `hk` checks no number: the route's
+refusal (exit 2) is the answer. Option values that are not UTF-8 are replaced as the words are.
 
 Under `HK_AGENT`, `agent_refusal` runs before anything else and exits 2 with the reason. It refuses what is the user's
 (`ask`, `prompt`, `prompts`, `tool approve`, `tool reject`: either word as a whole argument anywhere after `tool`, so a reason
@@ -911,9 +1322,36 @@ One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` 
 `rollup` (5-minute buckets, a year), `runs`, `latest` (each card's last output), `findings`, `events`, `pushes`,
 `cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes`, `agent_prompts` (what Claude Code
 waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests),
-`tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay) and `meta`. A database from an
-older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
+`tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),
+`inventory` and `meta`. A database from an older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
 store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine.
+
+`inventory` is its own history: one open row per (host, kind, source, name), and each gone row beside it for a year.
+Only a scheduled run writes it, in one transaction per run (`Store.inventory_apply`), and a tool that printed no block
+leaves it alone.
+
+- The same version updates `last_seen`, and `flags` in place, with no history. On a run that isn't whole, a source may
+  have been silent, so a row seen again, or replaced by another version, takes the union of the flags it had and the run's
+  (as many as fit in a field): new exposure shows at once, nothing is dropped, and the stale words clear on the next whole
+  run. A new row takes what the run gave.
+- Another version closes the open row (`gone`) and opens a new one.
+- A key with no open row reopens its newest gone row if that has the same version and went within the year,
+  `first_seen` kept; otherwise it opens a new row. So a key's rows stay in the order they happened, and a change's `was`
+  is the row before it.
+- A row a run doesn't have goes only when the run was whole: the block closed, not exit 3, not cut at the output cap. A
+  `binary` row waits for 7 days unseen as well, since a sample misses what wasn't running at that moment.
+- A key printed twice in a run keeps its highest version, digits compared as numbers and the rest as text, in any
+  order, so it can't churn from run to run.
+
+A host's first whole run takes its baseline (meta `inventory_base:<host>`). `Store.inventory_changes(host, since)` is
+the one answer to "what changed": `new` when a key's first row opened after both `since` and the baseline, so nothing
+from a first run or before it is new, `changed` for a row that replaced another, and `gone` when no row of the key is
+left open. `Store.inventory_rows` reads the open rows, with `counts` for every host whatever the other filters. Both take
+the same `kinds`, `words` and `hosts` (the engine gives the fleet's; a host taken out keeps its rows, unread), and fold each
+word once. `Store.inventory_reads` gives each host's latest whole run and its first (meta `inventory_read:<host>` and
+`inventory_base:<host>`; only a whole run writes either).
+`Engine.installed_rows`, `installed_changes` and `installed_reads` are what the API calls: `Engine.inventory()` is
+the tool list behind `/api/tools`, an older use of the word.
 
 ## The watchdog
 

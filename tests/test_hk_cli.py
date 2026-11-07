@@ -9,6 +9,7 @@ import re
 import select
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -20,9 +21,10 @@ import pytest
 
 from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun, make_fake_claude, make_tool, wait_until
 from hkcore import cli, web
-from hkcore.config import AgentConfig, Config, load_hosts
+from hkcore.agent import AgentOff, ScoutBusy
+from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
-from hkcore.store import Store
+from hkcore.store import MODEL, Store
 from hkcore.toolspec import ArgError, load_tools
 from test_hk_term import NOW, host_status
 
@@ -52,6 +54,35 @@ def srv():
             for s in servers:
                 s.shutdown()
                 s.server_close()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+@pytest.fixture
+def real_inv():
+    """`srv` with a real Engine and Store, and no tools: the inventory route and `hk inventory` over real stored rows."""
+    base = Path(tempfile.mkdtemp(prefix="hkc-", dir="/tmp"))
+    try:
+        for name in ("web", "out", "tools"):
+            (base / name).mkdir()
+        config = Config(db=base / "h.sqlite", user_login="owner@example.com", socket=base / "run" / "web.sock",
+                        cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out", events_listen=None,
+                        timezone="UTC", tools_dirs=(base / "tools",))
+        config.cli_token.write_text(TOKEN + "\n")
+        store = Store(config.db)
+        engine = Engine(store, config, load_hosts(HOSTS_TOML), {})
+        servers = web.make_servers(engine, config)
+        for s in servers:
+            threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+        try:
+            yield SimpleNamespace(engine=engine, store=store, sock=str(config.socket), token_file=str(config.cli_token),
+                                  base=base, config=config)
+        finally:
+            for s in servers:
+                s.shutdown()
+                s.server_close()
+            engine.close()
+            store.close()
     finally:
         shutil.rmtree(base, ignore_errors=True)
 
@@ -554,6 +585,17 @@ def test_run_sends_those_tolerant_forms(srv):
 
 # -- hk cases, hk case, hk tell, hk notes --------------------------------------------------------------------
 
+def test_hk_status_exit_ignores_suggestions(srv):
+    st = host_status()
+    st["findings"] = []
+    st["verdict"] = {"text": "All good · 3 suggestions", "need_you": 0, "notes": 0, "suggestions": 3}
+    srv.engine.status_result = st
+    code, out, _ = run_hk(["status"], srv)
+    assert code == 0 and out.splitlines()[0] == "All good · 3 suggestions"
+    st["verdict"] = {"text": "All good", "need_you": 0, "notes": 0, "suggestions": 0}
+    assert run_hk(["status"], srv)[0] == 0
+
+
 @pytest.fixture
 def book(srv):
     from hkcore.cases import CaseBook
@@ -741,6 +783,17 @@ def test_hk_notes_append_from_stdin(srv):
     assert not any(c[0] == "set_notes" and len(c[2]) > 8192 for c in srv.engine.calls)    # refused before sending
 
 
+def test_hk_scout_help_says_what_exit_1_is(srv):
+    code, out, err = run_hk(["scout", "--help"], srv)
+    assert code == 0 and err == "" and "[scout] notes" in out and "Claude Code is off" in out
+    assert srv.engine.calls == []
+
+
+def test_hk_expected_help_names_a_group_key(srv):
+    code, out, err = run_hk(["expected", "--help"], srv)
+    assert code == 0 and err == "" and "cve:net/webd" in out and "cve:net:CVE-2026-1001" in out and "--undo\ntakes the same keys" in out
+
+
 def test_hk_help_lists_the_case_commands(srv):
     code, out, _ = run_hk(["--help"], srv)
     assert code == 0 and all(w in out for w in ("cases", "case <id>", "tell", "notes"))
@@ -778,6 +831,28 @@ def test_hk_cases_falls_back_to_the_quiet_text(srv, book):
         run_hk(["cases"], srv)[1].splitlines()
     out = run_hk(["case", str(cid)], srv)[1]
     assert ": kept quiet by owl\n" in out and "closed: kept quiet by owl\n" in out and "{model}" not in out
+
+
+def test_hk_case_prints_a_line_once_when_its_text_is_or_starts_with_its_kind(srv, book):
+    cid = _rule_case(book)
+    for kind, text in (("pushed", "pushed"), ("kept quiet", "kept quiet by {model}"), ("to the digest", "to the digest"),
+                       ("closed", "kept quiet by {model}"), ("triage", "triage failed: timeout")):
+        book.add_line(cid, time.time() - 5, kind, text)
+    out = run_hk(["case", str(cid)], srv)[1]
+    timeline = [l.split("  ", 2)[-1] for l in out.split("Timeline:\n", 1)[1].splitlines()]
+    for want in ("pushed", "kept quiet by owl", "to the digest", "closed: kept quiet by owl", "triage failed: timeout"):
+        assert want in timeline, (want, timeline)
+    assert not any(l.startswith(("pushed: ", "kept quiet: ", "to the digest: ", "triage: triage")) for l in timeline), timeline
+
+
+def test_hk_case_keeps_the_kind_when_the_text_only_begins_with_its_letters(srv, book):
+    cid = _rule_case(book)
+    for kind, text in (("you", "your backup looks wrong"), ("tool", "tooling: x"), ("opened", "opened port 22")):
+        book.add_line(cid, time.time() - 5, kind, text)
+    out = run_hk(["case", str(cid)], srv)[1]
+    timeline = [l.split("  ", 2)[-1] for l in out.split("Timeline:\n", 1)[1].splitlines()]
+    assert "you: your backup looks wrong" in timeline and "tool: tooling: x" in timeline, timeline
+    assert "opened port 22" in timeline    # a whole word: said once
 
 
 def test_hk_case_taps(srv, book):
@@ -1068,14 +1143,14 @@ def test_read_never_sends_confirm_however_it_is_asked(srv):
     srv.engine.runs["x"] = FakeRun(lines=["no\n"], changes=True)
     for argv in (["read", "x", "--confirm"], ["read", "x", "confirm=true"], ["read", "x", "--confirm=yes"]):
         code, _, err = run_hk(argv, srv)
-        assert code == 2 and "x changes things: use hk run" in err, argv
+        assert code == 2 and "x takes a confirm: use hk run" in err, argv
         assert srv.engine.calls[-1][5] is False
 
 
 def test_read_of_a_changes_tool_is_reworded(srv):
     srv.engine.runs["x"] = FakeRun(lines=["never\n"], changes=True)
     code, out, err = run_hk(["read", "x", "hub"], srv)
-    assert (code, out) == (2, "") and err == "hk: x changes things: use hk run\n"
+    assert (code, out) == (2, "") and err == "hk: x takes a confirm: use hk run\n"
     assert srv.engine.calls[-1] == ("run_now", "x", "hub", {}, False, False)
     code, _, err = run_hk(["read", "nosuch"], srv)    # any other refusal keeps the server's words
     assert code == 2 and "unknown tool 'nosuch'" in err
@@ -1122,6 +1197,18 @@ def test_settle_dash_reads_the_answer_from_stdin(srv, book):
     assert (code, out) == (0, "case %d: settled\n" % cid)
     assert [ln["text"] for ln in book.lines(cid) if ln["kind"] == "settled"] == ["line one\nline two"]
     assert json.loads(book.case(cid)["verdict"])["why"] == ["line one", "line two"]
+
+
+def test_a_notes_kind_reads_once_on_the_timeline(srv, book):
+    review = book.add_case(host="hub", source="look", kind="review", title="Security review: hub", ident="review",
+                           opened=time.time(), triage="queued")
+    rule = _rule_case(book)
+    srv.engine.cases.verdict(review, {"why": ["w"]}, "suggestions: 40 of 44 kept", time.time())
+    srv.engine.cases.verdict(rule, {"why": ["w"]}, "fix dropped: nope is not an installed tool", time.time())
+    out = run_hk(["case", str(review)], srv)[1]
+    assert "suggestions: 40 of 44 kept" in out and "suggestions: suggestions" not in out
+    out = run_hk(["case", str(rule)], srv)[1]
+    assert "fix dropped: nope is not an installed tool" in out and "fix dropped: fix dropped" not in out
 
 
 def test_show_credits_a_settled_answer_to_claude_and_prints_all_of_it(srv, book):
@@ -1743,11 +1830,102 @@ def test_ctrl_c_leaves_the_turn_running(cli_agent):
     cid = case_of(proc.stdout.readline())
     proc.send_signal(signal.SIGINT)
     out, err = proc.communicate(timeout=30)
-    assert proc.returncode == 130 and "hk ask --case %d" % cid in err and "Traceback" not in err
+    assert proc.returncode == 130 and err == "hk: case %d goes on: hk ask --case %d follows it, hk stop %d ends it\n" % (cid, cid, cid)
     assert cli_agent.store.case(cid)["agent_state"] in ("running", "queued")
     release.write_text("")
     idle(cli_agent, cid)
     assert cli_agent.store.case(cid)["agent_last"] == "ok"
+
+
+# -- Ctrl-C ends the process where it is --------------------------------------------------------------------------------
+
+def has_socket_fd(pid):
+    """Whether the process holds a socket now. An fd can close between the listing and the read of its link (hk is
+    importing, opening and closing files): that fd is not a socket, and the next look finds the answer."""
+    try:
+        names = os.listdir("/proc/%d/fd" % pid)
+    except FileNotFoundError:
+        return False
+    for n in names:
+        try:
+            if os.readlink("/proc/%d/fd/%s" % (pid, n)).startswith("socket:"):
+                return True
+        except FileNotFoundError:
+            pass
+    return False
+
+
+def test_has_socket_fd_tolerates_an_fd_that_closes_between_the_listing_and_the_read(monkeypatch):
+    monkeypatch.setattr(os, "listdir", lambda path: ["999999", "998"])    # neither is open: readlink raises
+    assert has_socket_fd(os.getpid()) is False
+    a, b = socket.socketpair()
+    try:
+        monkeypatch.setattr(os, "listdir", lambda path: ["999999", str(a.fileno())])
+        assert has_socket_fd(os.getpid()) is True
+    finally:
+        a.close()
+        b.close()
+
+
+def test_ctrl_c_while_connecting_to_a_daemon_that_never_accepts_ends_at_once(tmp_path):
+    """`hk run` waits for ever for a daemon that has stopped accepting; Ctrl-C ends that wait, as it ends every other."""
+    path = str(tmp_path / "s")
+    (tmp_path / "t").write_text("token\n")
+    srv = socket.socket(socket.AF_UNIX)
+    srv.bind(path)
+    srv.listen(1)
+    queued = []
+    try:
+        while True:    # fill the accept queue: the next connect() blocks
+            c = socket.socket(socket.AF_UNIX)
+            c.setblocking(False)
+            queued.append(c)
+            try:
+                c.connect(path)
+            except BlockingIOError:
+                break
+        p = subprocess.Popen([sys.executable, str(HK / "bin" / "hk"), "--socket", path, "--token-file", str(tmp_path / "t"),
+                              "run", "somewhere"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=base_env())
+        try:
+            wait_until(lambda: has_socket_fd(p.pid))    # past the start, at the connect
+            p.send_signal(signal.SIGINT)
+            out, err = p.communicate(timeout=10)
+        finally:
+            p.kill()
+            p.wait()
+    finally:
+        for c in queued:
+            c.close()
+        srv.close()
+    assert (p.returncode, out, err) == (130, "", "")
+
+
+def test_ctrl_c_in_a_refreshing_dashboard_ends_it_with_the_cursor_back(srv):
+    master, slave = pty.openpty()
+    p = subprocess.Popen([sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file,
+                          "-n", "0.1"], stdin=slave, stdout=slave, stderr=slave, env=base_env({"COLUMNS": "100"}),
+                         close_fds=True)
+    os.close(slave)
+    data = b""
+    try:
+        while b"2 things need you" not in data:    # drawn at least once, cursor hidden
+            data += os.read(master, 65536)
+        p.send_signal(signal.SIGINT)
+        assert p.wait(timeout=10) == 0
+        while True:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:    # the pty reports its end this way once the child is gone
+                break
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        p.kill()
+        p.wait()
+        os.close(master)
+    assert data.startswith(b"\x1b[?25l") and data.endswith(b"\x1b[?25h") and b"Traceback" not in data
 
 
 class ScriptedClient:
@@ -1996,6 +2174,15 @@ def test_tool_list_shows_off_and_layer(srv):
     assert re.fullmatch(r"both +off: x", lines[3])
 
 
+def test_list_labels_a_tool_that_takes_a_confirm_as_such_not_as_reads(srv):
+    base = {"title": "T", "description": "", "card": False, "order": 100, "every": None, "timeout": 30, "changes": False,
+            "hosts": ["hub"], "user": "root", "params": {}, "error": None, "off": "", "layer": "repo"}
+    srv.engine.inventory_result = [{**base, "name": "asker", "needs_confirm": True},
+                                   {**base, "name": "plain", "needs_confirm": False}]
+    lines = run_hk(["list"], srv)[1].splitlines()
+    assert re.fullmatch(r"asker +confirm +hub +T", lines[0]) and re.fullmatch(r"plain +reads +hub +T", lines[1])
+
+
 def _folder(base, name="mine"):
     folder = base / "src" / name
     make_tool(base / "src", name, 'title = "Mine"\ncard = true\nevery = "5m"\nhost = "hub"\n', "#!/bin/sh\necho hi\n")
@@ -2224,3 +2411,574 @@ def test_hk_status_doesnt_offer_it_with_the_agent_off(cli_agent):
     os.unlink(cli_agent.fake.path)
     code, out, _ = run_hk(["status"], cli_agent)
     assert code == 1 and "[finding" not in out and "hk ask --finding" not in out
+
+
+def test_hk_run_sends_the_case_from_hk_case(srv):
+    srv.engine.runs["t"] = FakeRun(lines=["x\n"])
+    for env, want in (({"HK_CASE": "7"}, 7), ({"HK_CASE": " 8 "}, 8), (None, None), ({"HK_CASE": ""}, None), ({"HK_CASE": "x"}, None),
+                      ({"HK_CASE": "-1"}, None), ({"HK_CASE": "1.5"}, None)):
+        for verb in ("run", "read"):    # every hk run of a tool sends the case
+            assert run_hk([verb, "t"], srv, env=env)[0] == 0, (verb, env)
+            assert srv.engine.run_cases[-1] == want, (verb, env)
+
+
+def test_hk_run_over_the_count_is_exit_2_with_the_words(srv):
+    from hkcore.toolspec import TooManyRuns
+    srv.engine.runs["web"] = FakeRun(error=TooManyRuns("web has run 2 times for this case, its limit: write up what you have"))
+    code, out, err = run_hk(["run", "web"], srv, env={"HK_CASE": "7"})
+    assert (code, out) == (2, "") and err == "hk: web has run 2 times for this case, its limit: write up what you have\n"
+
+
+def test_hk_read_says_it_takes_a_confirm(srv):
+    srv.engine.runs["web"] = FakeRun(lines=["never\n"], needs_confirm=True)
+    code, out, err = run_hk(["read", "web", "question=q"], srv)
+    assert (code, out) == (2, "") and err == "hk: web takes a confirm: use hk run\n"
+    assert srv.engine.calls[-1][-1] is False
+
+
+# -- hk inventory --------------------------------------------------------------------------------------
+
+INV_ROW = {"host": "hub", "kind": "binary", "source": "proc", "name": "/usr/local/bin/tunneld", "version": "1.2",
+           "flags": "running exposed:tcp/41120", "first_seen": NOW, "last_seen": NOW}
+INV_ANSWER = {"rows": [INV_ROW], "total": 1, "capped": False, "host": None, "kinds": [], "words": [], "overview": False,
+              "left_out": [], "counts": {"hub": {"package": 2621, "binary": 14, "container": 19}, "vps": {"package": 900}}}
+OVERVIEW = ("kernel", "binary", "unit", "folder", "tool", "container")
+
+
+def inv_calls(srv):
+    return [c for c in srv.engine.calls if c[0] in ("installed_rows", "installed_changes")]
+
+
+def test_hk_inventory_prints_counts_then_rows_and_says_the_packages_are_left_out(srv):
+    srv.engine.installed_rows_result = INV_ANSWER
+    code, out, err = run_hk(["inventory"], srv)
+    assert code == 0 and err == ""
+    assert inv_calls(srv) == [("installed_rows", None, OVERVIEW, (), 2000)]    # one read: the server's rule
+    lines = out.splitlines()
+    assert lines[0].split() == ["hub", "2621", "packages,", "14", "binaries,", "19", "containers"]
+    assert lines[1].split() == ["vps", "900", "packages"]
+    assert lines[-1].split() == ["hub", "binary", "proc", "/usr/local/bin/tunneld", "1.2", "running", "exposed:tcp/41120"]
+    assert any("package" in l and "--kind package" in l for l in lines[2:-1])    # between the counts and the rows
+
+
+def test_hk_inventory_words_ask_every_kind_with_no_counts(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_rows_result = INV_ANSWER
+    code, out, _ = run_hk(["inventory", "vps", "nginx", "--kind", "package,unit", "--kind=tool", "--limit", "9"], srv)
+    assert code == 0 and "2621" not in out and len(out.splitlines()) == 1
+    assert inv_calls(srv) == [("installed_rows", "vps", ("package", "unit", "tool"), ("nginx",), 9)]
+
+
+def test_hk_inventory_a_host_alone_is_one_read_of_that_hosts_overview(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_rows_result = {**INV_ANSWER, "host": "hub", "overview": True, "left_out": ["package"]}
+    code, out, _ = run_hk(["inventory", "HUB"], srv)
+    assert code == 0 and out.splitlines()[0].split()[:2] == ["hub", "2621"] and "vps" not in out.split("\n")[0]
+    assert inv_calls(srv) == [("installed_rows", "hub", OVERVIEW, (), 2000)]
+    assert "900" not in out    # the counts are the host's
+    del srv.engine.calls[:]
+    srv.engine.installed_rows_result = INV_ANSWER    # a word that isn't a host: every kind
+    code, out, _ = run_hk(["inventory", "nginx"], srv)
+    assert code == 0 and inv_calls(srv) == [("installed_rows", None, (), ("nginx",), 2000)]
+
+
+def test_hk_inventory_host_option_and_double_dash(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_rows_result = INV_ANSWER
+    assert run_hk(["inventory", "--host", "vps", "nginx"], srv)[0] == 0
+    assert inv_calls(srv)[-1] == ("installed_rows", "vps", (), ("nginx",), 2000)
+    assert run_hk(["inventory", "--host=vps", "vps"], srv)[0] == 0    # the host is named: the word is a word
+    assert inv_calls(srv)[-1] == ("installed_rows", "vps", (), ("vps",), 2000)
+    assert run_hk(["inventory", "--", "vps"], srv)[0] == 0    # after --, a word is a word on every host
+    assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("vps",), 2000)
+    assert run_hk(["inventory", "--", "--kind"], srv)[0] == 0    # and a dash is no option
+    assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("--kind",), 2000)
+    assert "--host" in run_hk(["inventory", "-h"], srv)[1] and "--" in run_hk(["inventory", "-h"], srv)[1]
+    code, out, err = run_hk(["inventory", "--host", "nowhere"], srv)
+    assert code == 2 and "no host named nowhere" in err
+
+
+def test_hk_inv_is_the_same_and_json_is_raw(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_rows_result = INV_ANSWER
+    assert run_hk(["inv"], srv)[1] == run_hk(["inventory"], srv)[1]
+    code, out, _ = run_hk(["inv", "--json"], srv)
+    answer = json.loads(out)
+    assert code == 0 and {k: answer[k] for k in ("rows", "total", "capped", "counts", "host", "words")} == {
+        k: INV_ANSWER[k] for k in ("rows", "total", "capped", "counts", "host", "words")}
+    assert answer["overview"] is True and answer["left_out"] == ["package"] and answer["kinds"] == list(OVERVIEW)
+    assert inv_calls(srv)[-1] == ("installed_rows", None, OVERVIEW, (), 2000)
+    code, out, _ = run_hk(["INV", "-h"], srv)
+    assert code == 0 and "Usage: hk inventory" in out
+    assert "inventory" in run_hk(["help"], srv)[1]
+
+
+CHANGES = [{"host": "vps", "kind": "unit", "source": "systemd", "name": "old.service", "change": "gone",
+            "version": "", "was": None, "flags": "", "at": NOW + 60},
+           {"host": "vps", "kind": "package", "source": "dpkg", "name": "openssl", "change": "changed",
+            "version": "3.5.2", "was": "3.5.1", "flags": "exposed:tcp/443", "at": NOW}]    # newest first
+STORED = CHANGES[::-1]    # the store gives them oldest first, and the route turns them round
+
+
+def test_hk_inventory_changes(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_changes_result = STORED
+    code, out, _ = run_hk(["inventory", "vps", "--changes", "7d"], srv)
+    call = inv_calls(srv)[-1]
+    assert code == 0 and call[:2] == ("installed_changes", "vps") and call[3:] == ((), ())    # packages are in
+    assert abs(time.time() - call[2] - 7 * 86400) < 60
+    lines = out.splitlines()
+    assert "2 changes" in lines[0] and "7d" in lines[0] and "newest first" in lines[0]
+    assert lines[1].split()[2:] == ["vps", "gone", "unit", "systemd", "old.service", "-", "-"]
+    assert lines[2].split()[2:] == ["vps", "changed", "package", "dpkg", "openssl", "3.5.1", "->", "3.5.2", "exposed:tcp/443"]
+    code, out, _ = run_hk(["inv", "--changes=7d", "--json"], srv)
+    answer = json.loads(out)
+    assert code == 0 and answer["changes"] == CHANGES and "since" in answer and answer["reads"]
+    code, out, err = run_hk(["inv", "--changes", "soon"], srv)
+    assert code == 2 and out == "" and "changes: not a duration" in err
+
+
+def test_a_changes_answer_that_is_empty_says_what_was_read(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_changes_result = []
+    code, out, _ = run_hk(["inv", "--changes", "1h"], srv)    # every host read a minute ago, its first read a month ago
+    assert code == 0 and out.splitlines()[0] == "nothing changed in the last 1h (all hosts)"
+    code, out, _ = run_hk(["inv", "vps", "openssl", "--kind", "unit", "--changes", "1h"], srv)
+    assert out.splitlines()[0] == "nothing changed in the last 1h (vps, kinds unit, matching openssl)"
+    now = time.time()
+    srv.engine.installed_reads_result = {"vps": (now - 12 * 86400, now - 40 * 86400), "kvm": (None, None)}
+    code, out, err = run_hk(["inv", "vps", "--changes", "7d"], srv)
+    assert code == 0 and "nothing changed" not in out and "last read whole 12d ago" in err    # the notes are on stderr
+    assert out == "not known what changed in the last 7d (vps): no host's whole reads cover it\n"
+    code, out, err = run_hk(["inv", "kvm", "--changes", "7d"], srv)
+    assert code == 0 and "nothing changed" not in out and "kvm: never been read whole" in err
+    assert out == "not known what changed in the last 7d (kvm): no host's whole reads cover it\n"
+    code, out, err = run_hk(["inv", "--changes", "7d"], srv)    # the sentence names the host that was read, no other
+    assert out.startswith("nothing changed in the last 7d (hub, ") and "vps" not in out and "kvm" not in out
+    assert "vps: last read whole 12d ago" in err and "kvm: never been read whole" in err and "hub" not in err
+    srv.engine.installed_reads_result = {h.name: (None, None) for h in srv.engine.hosts}
+    code, out, err = run_hk(["inv", "--changes", "7d"], srv)    # nothing was ever read: no host to say it of
+    assert code == 0 and "nothing changed" not in out + err and "nothing stored" not in out + err
+    assert out == "not known what changed in the last 7d (all hosts): no host's whole reads cover it\n"
+    assert len(err.splitlines()) == len(srv.engine.hosts) and all("never been read whole" in l for l in err.splitlines())
+
+
+def test_late_hosts_are_named_after_changes_too(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_changes_result = STORED
+    now = time.time()
+    srv.engine.installed_reads_result = {"vps": (now - 12 * 86400, now - 40 * 86400)}
+    code, out, err = run_hk(["inv", "vps", "--changes", "30d"], srv)
+    assert code == 0 and "2 changes" in out.splitlines()[0] and "last read whole 12d ago" in err and "read" not in out
+
+
+def inv_fleet(real_inv, read_at, base_at=None, whole=True, change=False):
+    """Every host of the fleet stored `read_at` seconds ago (its first whole run `base_at`); with `change`, vps then
+    gets a changed package inside any window."""
+    now = time.time()
+    for h in real_inv.engine.hosts:
+        if base_at is not None:
+            real_inv.store.inventory_apply(h.name, [("package", "dpkg", "a", "1", "")], True, now - base_at)
+        real_inv.store.inventory_apply(h.name, [("package", "dpkg", "a", "1", "")], whole, now - read_at)
+    if change:
+        real_inv.store.inventory_apply("vps", [("package", "dpkg", "a", "2", "")], True, now - 30)
+
+
+def said(real_inv, *argv):
+    code, out, err = run_hk(["inv", *argv], real_inv)
+    assert code == 0, err
+    return out, err
+
+
+def test_a_window_under_the_last_read_never_says_nothing_changed(real_inv):
+    inv_fleet(real_inv, 5 * 3600, base_at=30 * 86400)    # the tool runs every 6 hours
+    out, err = said(real_inv, "--changes", "1h")
+    assert "nothing changed" not in out + err    # nothing was read that hour
+    assert out == "not known what changed in the last 1h (all hosts): no host's whole reads cover it\n"
+    assert len(err.splitlines()) == len(real_inv.engine.hosts)
+    assert all("last read whole 5h ago, so what changed since is not known" in l for l in err.splitlines())
+    out, err = said(real_inv, "--changes", "6h")    # a window that holds the read
+    assert (out, err) == ("nothing changed in the last 6h (all hosts)\n", "")
+
+
+def test_a_window_older_than_the_first_whole_read_never_says_nothing_changed(real_inv):
+    inv_fleet(real_inv, 3600)    # the first read, an hour ago: for the week before it nothing can show as new
+    out, err = said(real_inv, "--changes", "7d")
+    assert "nothing changed" not in out + err
+    assert all("first read whole 1h ago, so nothing older is known" in l for l in err.splitlines())
+    assert len(err.splitlines()) == len(real_inv.engine.hosts) and out.startswith("not known what changed in the last 7d")
+    out, err = said(real_inv, "--changes", "7d", "--host", "vps")
+    assert "nothing changed" not in out + err and err == "vps: first read whole 1h ago, so nothing older is known\n"
+    assert out == "not known what changed in the last 7d (vps): no host's whole reads cover it\n"
+
+
+def test_a_run_that_isnt_whole_is_no_read_for_the_sentence(real_inv):
+    inv_fleet(real_inv, 3600, whole=False)    # the package list silent: every run an hour ago was a part
+    out, err = said(real_inv, "--kind", "package", "--changes", "7d")
+    assert "nothing changed" not in out + err and "nothing stored" not in out + err
+    assert out.startswith("not known what changed in the last 7d")
+    assert all("never been read whole" in l for l in err.splitlines())
+
+
+def test_a_host_read_inside_the_window_still_reads_nothing_changed_beside_the_others(real_inv):
+    now = time.time()
+    real_inv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], True, now - 30 * 86400)
+    real_inv.store.inventory_apply("vps", [("package", "dpkg", "a", "1", "")], True, now - 3600)
+    out, err = said(real_inv, "vps", "--changes", "7d")
+    assert (out, err) == ("nothing changed in the last 7d (vps)\n", "")
+    out, err = said(real_inv, "--changes", "7d")    # the others never were read: the sentence is of vps alone
+    assert out == "nothing changed in the last 7d (vps)\n"
+    assert "hub: never been read whole" in err and "vps: " not in err
+    both = subprocess.run("%s %s --socket %s --token-file %s inv --changes 7d 2>/dev/null | head -1" % (
+        sys.executable, HK / "bin" / "hk", real_inv.sock, real_inv.token_file), shell=True, capture_output=True, text=True,
+        env=base_env())
+    assert both.stdout == "nothing changed in the last 7d (vps)\n"    # a reader of stdout alone is not told "all hosts"
+
+
+def test_changes_and_rows_print_the_notes_on_stderr_before_the_rows(real_inv):
+    inv_fleet(real_inv, 5 * 86400, base_at=30 * 86400, change=True)    # vps was read whole again a moment ago
+    for argv in (["--changes", "7d"], ["--kind", "package"]):
+        out, err = said(real_inv, *argv)
+        assert "hub: last read whole 5d ago" in err and "vps" not in err and "last read" not in out
+        assert err.count("\n") == len(real_inv.engine.hosts) - 1
+        assert " a " in out
+    both = subprocess.run("%s %s --socket %s --token-file %s inv --kind package 2>&1 | head -1" % (
+        sys.executable, HK / "bin" / "hk", real_inv.sock, real_inv.token_file), shell=True, capture_output=True, text=True,
+        env=base_env())
+    assert "last read whole" in both.stdout    # a cut result keeps a note
+
+
+def test_a_read_with_no_row_names_the_late_host_after_its_sentence(real_inv):
+    inv_fleet(real_inv, 5 * 86400, base_at=30 * 86400)
+    out, err = said(real_inv, "nosuchname")
+    assert out == "no row matches (all hosts, matching nosuchname)\n"
+    assert "hub: last read whole 5d ago, so its rows are as of then" in err.splitlines()    # first, on stderr, as with rows
+
+
+def test_json_carries_the_states(real_inv):
+    inv_fleet(real_inv, 3600)
+    for argv in (["--changes", "7d"], []):
+        answer = json.loads(said(real_inv, "--json", *argv)[0])
+        assert {r["state"] for r in answer["reads"]} == ({"new"} if argv else {"fresh"})
+        assert {"host", "at", "base", "age", "base_age", "state"} == set(answer["reads"][0])
+
+
+def test_a_cut_changes_answer_counts_all_of_them_in_its_header(real_inv):
+    inv_fleet(real_inv, 3600, base_at=30 * 86400)
+    now = time.time()
+    for n, version in enumerate("234"):
+        real_inv.store.inventory_apply("vps", [("package", "dpkg", "a", version, "")], True, now - 60 * (5 - n))
+    out, err = said(real_inv, "--changes", "7d", "--limit", "1")
+    assert out.splitlines()[0] == "3 changes in the last 7d, newest first" and len(out.splitlines()) == 2
+    assert err.startswith("showing 1 of 3")
+
+
+def test_a_name_with_control_characters_is_safe_on_a_terminal(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    bad = "\x1b]0;owned\x07/opt/\x1b[31mx\nfake row\x9b1m‮\u2028 and more\U000e0041"
+    row = {**INV_ROW, "name": bad, "version": "1\x1b[2J", "flags": "\x07running", "source": "pr\roc"}
+    srv.engine.installed_rows_result = {**INV_ANSWER, "rows": [row], "counts": {"h\x1bost": {"binary": 1}}}
+    srv.engine.installed_changes_result = [{"host": "h\x1bub", "kind": "binary", "source": "proc", "name": bad,
+                                            "change": "changed", "version": "2\x1b[2J", "was": "1\x07", "flags": "\x1b",
+                                            "at": NOW}]
+    for argv in (["inv"], ["inv", "--changes", "1d"]):
+        code, out, _ = run_hk(argv, srv)
+        assert code == 0 and "�" in out
+        assert not re.search("[\x00-\x09\x0b-\x1f\x7f-\x9f‮\u2028\u2029\U000e0000-\U000e007f]", out)
+        assert len(out.splitlines()) == len(out.split("\n")) - 1    # str.splitlines() sees the lines `\n` makes
+        assert "fake row" in [l for l in out.splitlines() if "fake row" in l and "�" in l][0]    # on the row's line
+    assert json.loads(run_hk(["inv", "--json"], srv)[1])["rows"][0]["name"] == bad    # --json stays raw
+
+
+def test_hk_inventory_a_capped_read_says_so_on_stderr_before_the_rows(srv):
+    srv.engine.installed_rows_result = {**INV_ANSWER, "total": 2621, "capped": True}
+    r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file,
+                        "inv", "--kind", "package"], capture_output=True, text=True, env=base_env())
+    assert r.returncode == 0 and r.stderr.startswith("showing 1 of 2621") and "--limit" in r.stderr
+    assert "showing" not in r.stdout and "tunneld" in r.stdout
+    both = subprocess.run("%s %s --socket %s --token-file %s inv --kind package 2>&1" % (
+        sys.executable, HK / "bin" / "hk", srv.sock, srv.token_file), shell=True, capture_output=True, text=True,
+        env=base_env())
+    assert both.stdout.splitlines()[0].startswith("showing 1 of 2621")    # first, where a cut result keeps it
+    out = run_hk(["inv", "--kind", "package", "--json"], srv)[1]
+    assert json.loads(out)["capped"] is True and json.loads(out)["total"] == 2621
+
+
+def test_a_capped_changes_answer_says_so_too(srv):
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_changes_result = STORED    # the route keeps the newest `limit`
+    code, out, err = run_hk(["inv", "--changes", "1d", "--limit", "1"], srv)
+    assert code == 0 and err.startswith("showing 1 of 2") and "--limit" in err and "old.service" in out
+    assert "openssl" not in out and out.splitlines()[0].startswith("2 changes in the last 1d")
+
+
+def test_hk_inventory_empty_answers_say_what_they_know(srv):
+    srv.engine.installed_rows_result = {**INV_ANSWER, "rows": [], "total": 0, "counts": {}}
+    code, out, _ = run_hk(["inv"], srv)
+    assert code == 0 and out == "nothing stored yet: the inventory tool stores rows when a scheduled run ends\n"
+    srv.engine.hosts = load_hosts(HOSTS_TOML)
+    srv.engine.installed_rows_result = {**INV_ANSWER, "rows": [], "total": 0, "counts": {"hub": {"unit": 1}}}
+    code, out, _ = run_hk(["inv", "hub", "nosuchname"], srv)
+    assert code == 0 and out == "no row matches (hub, matching nosuchname)\n"
+    srv.engine.installed_rows_result = {**INV_ANSWER, "rows": [], "total": 0, "counts": {"hub": {"unit": 1}}}
+    code, out, _ = run_hk(["inv", "kvm"], srv)
+    assert code == 0 and "kvm" in out and "nothing stored" in out and "hub" not in out
+
+
+@pytest.mark.parametrize("argv", [["inv", "--limit", "0"], ["inv", "--limit", "-5"], ["inv", "--limit", "x"],
+                                  ["inv", "--changes", "1d", "--limit", "0"]])
+def test_hk_inventory_limit_must_be_a_whole_number_above_zero(srv, argv):
+    code, out, err = run_hk(argv, srv)
+    assert (code, out) == (2, "") and "limit" in err and "Traceback" not in err and inv_calls(srv) == []
+
+
+@pytest.mark.parametrize("limit", ["9" * 4301, "1" + "0" * 5000, "0" * 5000, "-" + "9" * 5000],
+                         ids=["nines", "power-of-ten", "zeros", "negative"])
+def test_hk_inventory_a_limit_of_thousands_of_digits_is_refused_like_any_other(srv, limit):
+    r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file,
+                        "inv", "--limit", limit], capture_output=True, text=True, env=base_env())
+    assert r.returncode == 2 and r.stdout == "" and "Traceback" not in r.stderr and "limit" in r.stderr
+    assert inv_calls(srv) == []
+
+
+@pytest.mark.parametrize("argv", [["inv", "--kind", b"caf\xe9"], ["inv", "--changes", b"caf\xe9"],
+                                  ["inv", "--limit", b"caf\xe9"], ["inv", b"caf\xe9"], ["inv", "--host", b"caf\xe9"]])
+def test_hk_inventory_bytes_that_arent_utf8_make_no_traceback(srv, argv):
+    r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file,
+                        *argv], capture_output=True, env=base_env())
+    assert r.returncode in (0, 2) and b"Traceback" not in r.stderr, r.stderr
+    if argv[1] == b"caf\xe9":
+        assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("caf�",), 2000)
+
+
+# -- hk suggest, the taps on a suggestion, hk show --suggestions ---------------------------------------------------
+
+def _scout(srv):
+    cid = srv.engine.cases.open_scout(time.time())
+    srv.engine.cases.store.update_case(cid, agent_state="running")
+    return cid
+
+
+def _suggest(srv, argv, scout=None, input=None):
+    return run_hk(["suggest", *argv], srv, env={"HK_CASE": str(_scout(srv) if scout is None else scout)}, input=input)
+
+
+def _filed(store, key="idea-a"):
+    return store.suggestion_by_key(key)
+
+
+def _idea(srv, key="idea-a", **kw):
+    return srv.engine.cases.suggest(_scout(srv), key=key, title="Title of " + key, body="A body", now=time.time(), **kw)
+
+
+def test_hk_suggest_reads_a_heredoc_whole(srv, book):
+    body = "line one\n`uname -r` and $HOME\nit's at https://example.com/a?b=1&c=2\n\nthe end"
+    code, out, err = _suggest(srv, ["--key", "idea-a", "--title", "A title", "-"], input=body + "\n")
+    case = _filed(book)
+    assert (code, out, err) == (0, "case %d: filed\n" % case["id"], "")
+    assert (case["title"], case["evidence"]) == ("A title", body)
+
+
+def test_hk_suggest_body_words(srv, book):
+    code, out, _ = _suggest(srv, ["--key=Idea A", "--TITLE=A title", "--host", "vps", "--host=web1", "--json",
+                                  "two", "words"])
+    case = _filed(book)
+    assert code == 0 and json.loads(out) == {"case": case["id"]}
+    assert (case["evidence"], case["host"], case["card"]) == ("two words", "vps", "vps, web1")
+    code, _, _ = _suggest(srv, ["--key", "b", "--title", "t", "--", "--dashes", "lead", "this"])
+    assert code == 0 and _filed(book, "b")["evidence"] == "--dashes lead this"
+    code, _, _ = _suggest(srv, ["--key", "c", "--title", "t", "-", "a", "bullet"])
+    assert code == 0 and _filed(book, "c")["evidence"] == "- a bullet"
+
+
+def test_hk_suggest_options_end_at_the_first_word(srv, book):
+    code, _, _ = _suggest(srv, ["--key", "a", "--title", "b", "--security", "is", "the", "word"])
+    assert code == 0
+    assert (_filed(book, "a")["evidence"], _filed(book, "a")["kind"]) == ("is the word", "security")
+    code, _, _ = _suggest(srv, ["--key", "c", "--title", "b", "the", "word", "--security", "--json", "--socket", "/x"])
+    assert code == 0
+    assert (_filed(book, "c")["evidence"], _filed(book, "c")["kind"]) == ("the word --security --json --socket /x",
+                                                                          "suggestion")
+    code, _, err = _suggest(srv, ["--key", "d", "--title", "b", "--securty", "word"])
+    assert code == 2 and "unknown option: --securty" in err and _filed(book, "d") is None
+
+
+def test_a_title_naming_socket_stays_a_title(srv, book):
+    code, _, _ = _suggest(srv, ["--key", "a", "--title", "--socket x", "--again", "--token-file y", "--host", "vps", "text"])
+    assert code == 0 and _filed(book, "a")["title"] == "--socket x"
+    code, _, err = _suggest(srv, ["--title", "--socket", "--key", "--token-file", "text"])    # a value is no option
+    assert code == 2 and "a key starts with a letter or digit" in err    # the server read it as the key it was given
+
+
+def test_hk_suggest_needs_hk_case(srv, book):
+    argv = ["suggest", "--key", "a", "--title", "b", "text"]
+    for env in ({}, {"HK_CASE": "x"}, {"HK_CASE": "٣"}):
+        code, out, err = run_hk(argv, srv, env=env)
+        assert code == 2 and out == "" and "HK_CASE" in err and err.splitlines()[-1].startswith("Usage: hk suggest")
+    assert _filed(book, "a") is None
+
+
+@pytest.mark.parametrize("argv,word", [(["--title", "b", "text"], "--key"), (["--key", "a", "text"], "--title"),
+                                       (["--key", "a", "--title", "b"], "body")])
+def test_hk_suggest_says_what_is_missing(srv, book, argv, word):
+    code, out, err = _suggest(srv, argv)
+    assert code == 2 and out == "" and word in err and err.splitlines()[-1].startswith("Usage: hk suggest")
+
+
+def test_hk_suggest_prints_the_servers_words(srv, book):
+    scout = _scout(srv)
+    assert _suggest(srv, ["--key", "a", "--title", "b", "text"], scout)[0] == 0
+    code, out, err = _suggest(srv, ["--key", "a", "--title", "b", "text"], scout)
+    assert code == 2 and out == "" and "a is open already" in err and "Usage" not in err
+    code, _, err = _suggest(srv, ["--key", "c", "--title", "b", "--host", "nowhere", "text"], scout)
+    assert code == 2 and "unknown host" in err
+    code, _, err = _suggest(srv, ["--key", "c", "--title", "b", "text"], 999999)
+    assert code == 2 and "only a running scout turn" in err
+
+
+def test_hk_suggest_leaves_the_body_limit_to_the_server(srv, book):
+    srv.engine.cases.config = dataclasses.replace(srv.engine.cases.config, scout=ScoutConfig(max_new=20))
+    code, out, err = _suggest(srv, ["--key", "a", "--title", "b", "-"], input="x" * 4096)
+    assert code == 0 and err == ""    # the limit is the body's own 4096 bytes
+    code, out, err = _suggest(srv, ["--key", "c", "--title", "b", "--again", "it changed", "-"], input="x" * 4096)
+    assert code == 2 and out == "" and "with its --again line is at most 4096 bytes" in err    # the server counts the line
+    assert _filed(book, "c") is None
+    code, out, err = _suggest(srv, ["--key", "d", "--title", "b", "-"], input="x" * 200000)
+    assert code == 2 and out == "" and "over 64 KiB" in err and _filed(book, "d") is None
+
+
+@pytest.mark.parametrize("size", [2_000_000, 10_000_000])
+def test_hk_suggest_past_what_the_route_reads_still_gets_its_answer(srv, book, size):
+    code, out, err = _suggest(srv, ["--key", "a", "--title", "b", "-"], input="x" * size)
+    assert code == 2 and out == "" and "over 64 KiB" in err and _filed(book, "a") is None
+
+
+def test_a_send_cut_with_no_answer_is_down(tmp_path):
+    token = tmp_path / "token"
+    token.write_text(TOKEN + "\n")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(tmp_path / "s"))
+        server.listen(1)
+        threading.Thread(target=lambda: server.accept()[0].close(), daemon=True).start()
+        with pytest.raises(cli.Fail) as e:
+            cli.Client(str(tmp_path / "s"), token).post_json("/api/suggest", {"body": "x" * 2_000_000})
+    assert e.value.code == 3 and "not answering" in str(e.value)
+
+
+def test_hk_suggest_help_needs_no_case(srv):
+    code, out, _ = run_hk(["suggest", "-h"], srv)
+    assert code == 0 and "hk suggest --key KEY --title TITLE" in out
+    assert "hk suggest" in run_hk(["--help"], srv)[1]
+
+
+def test_hk_case_dismiss_reason_with_a_number(srv, book):
+    cid = _idea(srv)
+    code, out, err = run_hk(["case", str(cid), "dismiss", "not", "since", "2025"], srv)
+    assert (code, out, err) == (0, "case %d: dismissed\n" % cid, "")
+    assert book.case(cid)["close_reason"] == "dismissed: not since 2025"
+
+
+def test_a_dismiss_reason_keeps_its_dashes(srv, book):
+    first, second, third = _idea(srv), _idea(srv, "idea-b"), _idea(srv, "idea-c")
+    assert run_hk(["case", str(first), "dismiss", "use", "--dry-run", "--socket", "--json"], srv)[:2] == (
+        0, "case %d: dismissed\n" % first)
+    assert book.case(first)["close_reason"] == "dismissed: use --dry-run --socket --json"
+    code, out, _ = run_hk(["case", str(second), "dismiss", "--json", "a", "reason"], srv)    # before the words, an option
+    assert (code, json.loads(out)) == (0, {"ok": True})
+    assert book.case(second)["close_reason"] == "dismissed: a reason"
+    code, _, err = run_hk(["case", str(third), "dismiss", "--jsno", "a", "reason"], srv)
+    assert code == 2 and "unknown option: --jsno" in err and book.case(third)["closed"] is None
+
+
+def test_hk_case_accept_and_task_synonyms(srv, book):
+    srv.engine.cases.config = dataclasses.replace(srv.engine.cases.config, scout=ScoutConfig(max_new=20))
+    for word in ("accept", "Accepted"):
+        cid = _idea(srv, "idea-" + word.lower())
+        assert run_hk(["case", str(cid), word], srv)[:2] == (0, "case %d: accepted\n" % cid)
+        assert book.case(cid)["idea"] == "accepted"
+    assert run_hk(["case", str(cid), "accept"], srv)[:2] == (0, "case %d: accepted already\n" % cid)
+    assert [c for c in srv.engine.calls if c == ("accept_case", cid)] == [("accept_case", cid)] * 2
+    for n, argv in enumerate((["task"], ["make-it-a-task"], ["make", "it", "a", "task"], ["Make_It_A_Task"])):
+        cid = _idea(srv, "task-%d" % n)
+        assert run_hk(["case", str(cid), *argv], srv)[:2] == (0, "case %d: kept as a task\n" % cid), argv
+        assert book.case(cid)["idea"] == "task"
+    cid = _idea(srv, "either-order")
+    assert run_hk(["case", "task", str(cid)], srv)[0] == 0 and book.case(cid)["idea"] == "task"
+
+
+def test_dismiss_on_a_closed_idea_says_so_not_dismissed(srv, book):
+    cid = _idea(srv)
+    assert run_hk(["case", str(cid), "dismiss"], srv)[:2] == (0, "case %d: dismissed\n" % cid)
+    code, out, err = run_hk(["case", str(cid), "dismiss", "never", "on", "this", "host"], srv)
+    assert (code, out, err) == (0, "case %d: closed already (dismissed): the reason wasn't kept\n" % cid, "")
+    assert book.case(cid)["close_reason"] == "dismissed"
+    assert run_hk(["case", str(cid), "dismiss"], srv)[:2] == (0, "case %d: closed already (dismissed)\n" % cid)
+
+
+def test_a_dismiss_of_a_closed_case_shows_how_it_closed_as_the_detail_does(srv, book):
+    cid = srv.engine.cases.open_note("a note", now=time.time(), host="hub")
+    book.update_case(cid, closed=time.time(), close_reason="settled by %s" % MODEL)
+    code, out, err = run_hk(["case", str(cid), "dismiss"], srv)
+    assert (code, out, err) == (0, "case %d: closed already (settled by owl)\n" % cid, "")
+
+
+def test_a_reason_on_accept_or_task_says_it_was_not_kept(srv, book):
+    cid = _idea(srv)
+    code, out, err = run_hk(["case", str(cid), "task", "for", "monday"], srv)
+    assert (code, out) == (0, "case %d: kept as a task\n" % cid) and "only with dismiss" in err
+
+
+def test_hk_case_on_a_note_is_the_servers_words(srv, book):
+    cid = srv.engine.cases.open_note("a note", now=time.time(), host="hub")
+    code, out, err = run_hk(["case", str(cid), "accept"], srv)
+    assert code == 2 and out == "" and "not an open suggestion" in err and "Usage" not in err
+
+
+def test_hk_show_suggestions(real_inv):
+    cases = real_inv.engine.cases
+    scout = _scout(real_inv)
+    waiting = cases.suggest(scout, key="one", title="Waiting \x1b[31mone", body="b", hosts=["vps", "web1"], now=time.time())
+    task = cases.suggest(scout, key="two", title="Kept for later", body="b", now=time.time())
+    cases.make_task(task, time.time())
+    accepted = cases.suggest(scout, key="three", title="Being done", body="b", now=time.time())
+    cases.accept(accepted, time.time())
+    code, out, err = run_hk(["show", "--suggestions"], real_inv)
+    assert code == 0 and err == ""
+    lines = out.splitlines()
+    assert lines[1].startswith("  %d vps, web1 " % waiting) and lines[1].endswith("Waiting [31mone")    # filed clean
+    assert lines[0] == "Waiting:" and lines[2] == "Tasks:" and lines[3].endswith("Kept for later") and len(lines) == 4
+    code, out, _ = run_hk(["show", "--suggestions", "--json"], real_inv)
+    data = json.loads(out)
+    assert code == 0 and [c["id"] for c in data["waiting"]] == [waiting] and [c["id"] for c in data["tasks"]] == [task]
+    code, _, err = run_hk(["show", "--suggestions", str(waiting)], real_inv)
+    assert code == 2 and err.splitlines()[-1].startswith("Usage: hk show")
+
+
+def test_hk_show_suggestions_says_when_there_are_none(real_inv):
+    assert run_hk(["show", "--suggestions"], real_inv)[:2] == (0, "No suggestions waiting.\n")
+
+
+# -- hk scout ---------------------------------------------------------------------------------------------------------
+
+
+def test_hk_scout_prints_its_case(srv):
+    code, out, err = run_hk(["scout"], srv)
+    assert (code, err) == (0, "") and "case 7" in out
+    code, out, _ = run_hk(["scout", "--json"], srv)
+    assert code == 0 and json.loads(out) == {"case": 7}
+
+
+def test_hk_scout_says_when_it_can_not(srv):
+    srv.engine.agent.scout_result = ScoutBusy("a scout is running on case 3")
+    code, out, err = run_hk(["scout"], srv)
+    assert (code, out) == (2, "") and "case 3" in err
+    srv.engine.agent.scout_result = AgentOff("no [agent] command in the config")
+    code, _, err = run_hk(["scout"], srv)
+    assert code == 1 and "[agent] command" in err
+
+
+def test_hk_scout_takes_no_words(srv):
+    code, _, err = run_hk(["scout", "now"], srv)
+    assert code == 2 and "Usage: hk scout" in err
+    code, out, _ = run_hk(["scout", "-h"], srv)
+    assert code == 0 and "Usage: hk scout" in out

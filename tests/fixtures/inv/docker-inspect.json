@@ -1,0 +1,141 @@
+[
+ {
+  "Id": "8bfae45f8b8bfae45f8b8bfae45f8b8bfae45f8babababababababababababab",
+  "Created": "2026-10-22T10:17:14.836236268Z",
+  "Path": "/app",
+  "Args": [],
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Pid": 2661043
+  },
+  "Image": "sha256:8bfae45f8bfae45f8bfae45f8bfae45f8bfae45f8bfae45f8bfae45f8bfae45f",
+  "Name": "/shop-web",
+  "HostConfig": {
+   "NetworkMode": "shop_default",
+   "PortBindings": {
+    "8000/tcp": [
+     {
+      "HostIp": "",
+      "HostPort": "8000"
+     }
+    ],
+    "9443/tcp": [
+     {
+      "HostIp": "127.0.0.1",
+      "HostPort": "9443"
+     }
+    ],
+    "53/udp": [
+     {
+      "HostIp": "::",
+      "HostPort": "41535"
+     }
+    ],
+    "41700/tcp": null
+   },
+   "RestartPolicy": {
+    "Name": "always",
+    "MaximumRetryCount": 0
+   },
+   "AutoRemove": false
+  },
+  "Config": {
+   "Hostname": "c0ffee",
+   "Image": "example/shop:lts",
+   "Labels": {
+    "org.opencontainers.image.created": "2020-01-01"
+   }
+  }
+ },
+ {
+  "Id": "16cfda0e1616cfda0e1616cfda0e1616cfda0e16abababababababababababab",
+  "Created": "2026-10-22T10:17:14.836236268Z",
+  "Path": "/app",
+  "Args": [],
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Pid": 1894113
+  },
+  "Image": "sha256:16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e",
+  "Name": "/test_run_a",
+  "HostConfig": {
+   "NetworkMode": "bridge",
+   "PortBindings": {},
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   },
+   "AutoRemove": true
+  },
+  "Config": {
+   "Hostname": "c0ffee",
+   "Image": "python:3.14",
+   "Labels": {
+    "note": "made up"
+   }
+  }
+ },
+ {
+  "Id": "16cfda0e1616cfda0e1616cfda0e1616cfda0e16abababababababababababab",
+  "Created": "2026-10-22T10:17:14.836236268Z",
+  "Path": "/app",
+  "Args": [],
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Pid": 0
+  },
+  "Image": "sha256:16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e16cfda0e",
+  "Name": "/one_shot",
+  "HostConfig": {
+   "NetworkMode": "bridge",
+   "PortBindings": {},
+   "RestartPolicy": {
+    "Name": "no",
+    "MaximumRetryCount": 0
+   },
+   "AutoRemove": false
+  },
+  "Config": {
+   "Hostname": "c0ffee",
+   "Image": "python:3.14",
+   "Labels": null
+  }
+ },
+ {
+  "Id": "5e1f00d15e5e1f00d15e5e1f00d15e5e1f00d15eabababababababababababab",
+  "Created": "2026-10-22T10:17:14.836236268Z",
+  "Path": "/app",
+  "Args": [],
+  "State": {
+   "Status": "running",
+   "Running": true,
+   "Pid": 4242
+  },
+  "Image": "sha256:5e1f00d15e1f00d15e1f00d15e1f00d15e1f00d15e1f00d15e1f00d15e1f00d1",
+  "Name": "/kept_on_failure",
+  "HostConfig": {
+   "NetworkMode": "bridge",
+   "PortBindings": {
+    "5000/tcp": [
+     {
+      "HostIp": "",
+      "HostPort": ""
+     }
+    ]
+   },
+   "RestartPolicy": {
+    "Name": "on-failure",
+    "MaximumRetryCount": 0
+   },
+   "AutoRemove": false
+  },
+  "Config": {
+   "Hostname": "c0ffee",
+   "Image": "example/worker:2",
+   "Labels": {}
+  }
+ }
+]

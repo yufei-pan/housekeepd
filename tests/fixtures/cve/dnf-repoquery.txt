@@ -1,0 +1,16 @@
+kernel-core	baseos
+
+openssl	baseos
+
+docker-ce	docker-ce-stable
+
+vpn-client	vpn-stable
+
+epel-extra	epel
+
+media-tool	minimal
+
+local-app	@commandline
+
+webd	appstream
+

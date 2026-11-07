@@ -1,3 +1,4 @@
+from hkcore import blocks
 from hkcore.blocks import Action, Finding, LEVEL_ORDER, parse, parse_level, segments
 
 
@@ -161,6 +162,28 @@ def test_two_kinds_first_wins_and_a_bad_known_keeps_the_last_good_one():
     assert len(p.bad_lines) == 2
 
 
+def test_again_says_what_a_seen_item_shows_as_when_it_is_back():
+    p = parse("```status security known=hide again=warn\nwarn [a] a\n```\n```status security known=warn again=hide\nwarn [b] b\n```\n"
+              "```STATUS SEC AGAIN = Warning\nwarn [c] c\n```\n```status security again=none\nwarn [d] d\n```\n"
+              "```status security again=note\nwarn [e] e\n```")
+    assert [(f.key, f.known, f.again) for f in p.findings] == [
+        ("a", "hide", "warn"), ("b", "warn", "hide"), ("c", "hide", "warn"), ("d", "hide", "hide"), ("e", "hide", "note")]
+    assert p.bad_lines == []
+
+
+def test_again_with_no_word_follows_known():
+    p = parse("```status security known=warn\nwarn [a] a\n```\n```status security\nwarn [b] b\n```\n"
+              "```status security again=note known=warn\nwarn [c] c\n```\n```status security known=note\nwarn [d] d\n```\n"
+              "```status security known=warn again=purple\nwarn [e] e\n```")
+    assert [(f.key, f.known, f.again) for f in p.findings] == [
+        ("a", "warn", "warn"), ("b", "hide", "hide"), ("c", "warn", "note"), ("d", "note", "note"), ("e", "warn", "warn")]
+
+
+def test_a_bad_again_is_ignored_and_reported_like_a_bad_known():
+    p = parse("```status security again=purple\nwarn [k] x\n```")
+    assert [(f.known, f.again) for f in p.findings] == [("hide", "hide")] and len(p.bad_lines) == 1
+
+
 def test_phase1_status_blocks_parse_as_before():
     text = "# Disks\n\n```status\nok all fine\nWARNING [disk:/] / at 91%\nerror [x] boom\n```\n```metrics\nused 3\n```\n"
     p = parse(text)
@@ -177,3 +200,112 @@ def test_kind_never_changes_a_findings_ident():
 def test_attributes_inside_a_log_fence_never_count():
     p = parse("````log\n```status security\nwarn [k] x\n```\n````")
     assert p.findings == [] and p.bad_lines == []
+
+
+def test_verdict_text_third_part():
+    assert blocks.verdict_text(0, 0) == "All good"
+    assert blocks.verdict_text(0, 0, 3) == "All good · 3 suggestions"
+    assert blocks.verdict_text(0, 0, 1) == "All good · 1 suggestion"
+    assert blocks.verdict_text(2, 3, 3) == "2 things need you · 3 notes · 3 suggestions"
+    assert blocks.verdict_text(1, 0, 2) == "1 thing needs you · 2 suggestions"
+
+
+def _hide(*texts):
+    return lambda f: any(t in f.text for t in texts)
+
+
+def test_drop_status_lines_keeps_the_rest_as_written():
+    text = ("Intro\n\n```status security known=hide\nwarn [a] alpha one\nwarn [b] beta two\n```\n"
+            "```status\nwarn [c] alpha plain\n```\n~~~log\nwarn [d] alpha in a log\n~~~\n")
+    out = blocks.drop_status_lines(text, _hide("alpha"))
+    assert out == ("Intro\n\n```status security known=hide\nwarn [b] beta two\n```\n"
+                   "```status\nwarn [c] alpha plain\n```\n~~~log\nwarn [d] alpha in a log\n~~~\n")    # only security
+    assert blocks.drop_status_lines(text, lambda f: False) is text
+
+
+def test_drop_status_lines_drops_a_block_left_empty_and_survives_odd_fences():
+    text = "a\n````status security\nwarn [a] alpha\n\n````\nb\n"
+    assert blocks.drop_status_lines(text, _hide("alpha")) == "a\nb\n"
+    unclosed = "a\n```status sec\nwarn [a] alpha\nwarn [b] beta"    # no closing line: the block runs to the end
+    assert blocks.drop_status_lines(unclosed, _hide("alpha")) == "a\n```status sec\nwarn [b] beta"
+    crlf = "```status security\r\nwarn [a] alpha\r\nwarn [b] beta\r\n```\r\n"
+    assert parse(blocks.drop_status_lines(crlf, _hide("alpha"))).findings[0].key == "b"
+    assert blocks.drop_status_lines("", _hide("x")) == ""
+
+
+# -- a group block: one thing, its members each their own ------------------------------------------------------------
+
+HEAD_WORDS = "CVEs remote, no login, high impact: webd (exposed tcp/8443)"
+GROUP_HEAD = "warn [cve:net/webd] " + HEAD_WORDS
+GROUP_FENCE = "status security known=hide again=warn group"
+ONE, TWO, THREE = ("warn [cve:net:CVE-2026-100%d] CVE-2026-100%d remote" % (n, n) for n in (1, 2, 3))
+
+
+def fenced(info, *lines):
+    return "```%s\n%s\n```\n" % (info, "\n".join(lines))
+
+
+def test_a_group_block_gives_members_and_no_head():
+    p = parse(fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO))
+    assert [f.key for f in p.findings] == ["cve:net:CVE-2026-1001", "cve:net:CVE-2026-1002"]
+    assert {(f.group, f.head) for f in p.findings} == {("cve:net/webd", HEAD_WORDS)} and p.bad_lines == []
+    assert p.findings[0].kind == "security" and p.findings[0].again == "warn"
+
+
+def test_group_word_is_read_in_any_case():
+    for word in ("GROUP", "Group"):
+        p = parse(fenced("status security " + word, GROUP_HEAD, ONE))
+        assert [f.group for f in p.findings] == ["cve:net/webd"] and p.bad_lines == []
+
+
+def test_a_bad_group_head_reads_as_plain_lines():
+    for head in ("warn no key", "warn [hk:x] t", "warn [event:1] t", "warn [a b] t", "warn [k]", "what is this"):
+        p = parse(fenced(GROUP_FENCE, head, ONE, TWO))
+        assert not any(f.group or f.head for f in p.findings), head
+        assert "status group" in p.bad_lines, head
+        assert {"cve:net:CVE-2026-1001", "cve:net:CVE-2026-1002"} <= {f.key for f in p.findings}, head
+
+
+def test_group_on_a_plain_block_is_ignored():
+    p = parse(fenced("status group", GROUP_HEAD, ONE))
+    assert [f.key for f in p.findings] == ["cve:net/webd", "cve:net:CVE-2026-1001"]
+    assert not any(f.group for f in p.findings)
+
+
+def test_group_face():
+    one, two = Finding("warn", "a", "its own words"), Finding("fail", "b", "other words")
+    assert blocks.group_face("CVEs", [one]) == ("warn", "its own words")
+    assert blocks.group_face("CVEs", [one, one]) == ("warn", "2 CVEs")
+    assert blocks.group_face("CVEs", [one, two]) == ("fail", "2 CVEs")
+
+
+def test_drop_status_lines_shows_a_group_as_one_line():
+    text = "before\n\n" + fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO, THREE) + "\nafter\n"
+    out = blocks.drop_status_lines(text, lambda f: f.key == "cve:net:CVE-2026-1002")
+    assert "warn [cve:net/webd] 2 " + HEAD_WORDS in out.splitlines()
+    assert "```status security known=hide again=warn" in out.splitlines() and "group\n" not in out
+    assert "CVE-2026-100" not in out and "before" in out and "after" in out
+    [f] = parse(out).findings
+    assert (f.key, f.text, f.kind, f.group) == ("cve:net/webd", "2 " + HEAD_WORDS, "security", "")
+
+
+def test_drop_status_lines_shows_a_group_even_with_nothing_hidden():
+    out = blocks.drop_status_lines(fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO), lambda f: False)
+    assert [f.text for f in parse(out).findings] == ["2 " + HEAD_WORDS]
+
+
+def test_drop_status_lines_with_one_member_left_shows_its_text():
+    out = blocks.drop_status_lines(fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO), lambda f: f.key.endswith("1002"))
+    assert "warn [cve:net/webd] CVE-2026-1001 remote" in out.splitlines()
+
+
+def test_drop_status_lines_drops_a_group_left_empty():
+    text = "before\n\n" + fenced(GROUP_FENCE, GROUP_HEAD, ONE, TWO) + "\nafter\n"
+    out = blocks.drop_status_lines(text, lambda f: f.key.startswith("cve:net:"))
+    assert "status" not in out and "cve:net" not in out and "before" in out and "after" in out
+
+
+def test_hidden_is_never_asked_of_a_groups_head():
+    asked = []
+    blocks.drop_status_lines(fenced(GROUP_FENCE, GROUP_HEAD, ONE), lambda f: asked.append(f.key))
+    assert asked == ["cve:net:CVE-2026-1001"]

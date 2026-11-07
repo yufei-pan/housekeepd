@@ -1,0 +1,9 @@
+title = "Inventory"
+description = "What is on the host: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes."
+card = true
+order = 90
+every = "6h"
+timeout = "120s"
+host = "all"
+user = "root"
+triage = false

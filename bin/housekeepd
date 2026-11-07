@@ -270,6 +270,7 @@ def main(argv=None):
              every("cases", 5, cases.tick, stop),
              every("pump", 15, notifier.pump, stop),
              every("look", 60, cases.maybe_look, stop),
+             every("scout", 60, engine.agent.maybe_scout, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(
                  cases, engine.safe, store.last_created("digest") or now - 86400, now)), stop),
              every("thin", 3600, store.thin, stop),

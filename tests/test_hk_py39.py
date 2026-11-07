@@ -5,7 +5,7 @@ import pytest
 
 from hk_testlib import HK, py39
 
-TOOL_FILES = sorted(list((HK / "tools").glob("*/run")) + list((HK / "tools" / "_lib").glob("*.py")))
+TOOL_FILES = sorted(list((HK / "tools").glob("*/run")) + list((HK / "tools").glob("*/*.py")))
 
 
 COMPILE_ALL = "import sys\nfor f in sys.argv[1:]:\n    compile(open(f).read(), f, 'exec')\n"

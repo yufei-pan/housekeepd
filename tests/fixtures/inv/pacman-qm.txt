@@ -1,0 +1,2 @@
+yay-bin 13.1.0-1
+yay-bin-debug 13.1.0-1

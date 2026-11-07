@@ -111,6 +111,8 @@ class RunResult:
     maxrss_kb: int | None
     reason: str | None
     run_id: int | None = None    # the store's run row; set by the engine
+    rows: list | None = None    # an inventory block's rows, None with no block; set by the engine
+    rows_whole: bool = True    # False when a block never closed: its missing rows say nothing
 
     @property
     def ok(self):

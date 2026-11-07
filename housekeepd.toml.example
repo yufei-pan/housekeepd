@@ -65,12 +65,22 @@ look_at = "07:30"
 #     empty: Claude Code reads its working folder with no tap in a strict turn, so a folder with files in it is open to
 #     whatever steers the turn. Other paths are reached by their full names
 # path = []              # folders added to its PATH: a list, or one string with `:` between them
-# typed_mode = "default" # the permission mode when you typed the words; anything else always runs in default. One of
+# typed_mode = "default" # the permission mode when you typed the words, but on a suggestion, which is always strict; anything else always runs in default. One of
 #     default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default
 # max_running = 3        # how many turns no words started run at once, at least 1; typed words never wait
 # notes = ""             # a file appended to its system prompt
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
 #     permissions.allow, ask and deny are added to the core's rules; any other key is taken from this file
+
+# The scout: one Claude Code turn a day that reads across the fleet and files suggestions. Off until `at` is set.
+[scout]
+# at = ""                # its time each day, in the time zone above, such as "05:30"; empty means off
+# model = ""             # its --model; empty means what the agent uses
+# effort = ""            # its --effort; likewise
+# notes = ""             # a file appended to its system prompt
+# reads = []             # what it may read: absolute paths of files or folders, no wildcards
+# max_new = 3            # suggestions it may file in a local day, at least 1; dismissed ones and refilings count
+# max_waiting = 10       # with this many waiting it files only security matters, at least 1
 
 # Where things live; the defaults match `make install` and the unit, so there is rarely a reason to set these.
 [paths]

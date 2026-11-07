@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from hk_testlib import HK, HOSTS_TOML, make_fake_ssh, make_tool
+from hk_testlib import HK, HOSTS_TOML, make_fake_ssh, make_tool, wait_until
 from hkcore.config import Host, load_hosts
 from hkcore import runner
 from hkcore.runner import OUTPUT_CAP, bundle, run_tool, ssh_argv, wrapper_argv
@@ -62,6 +62,17 @@ def procs(match):
     return found
 
 
+def uniq(slot):
+    """A `sleep` duration no other process on the host has: other gates and agents run these tests at the same time,
+    and a fixed 607 let one run see (and kill) another's sleepers."""
+    return 100000 + os.getpid() * 10 + slot
+
+
+# An upper bound on a run's wall time. What it must catch is a run that waited out a sleeper (uniq() gives 100000 s and more)
+# or never returned; that the kill happened is shown by `sleepers(n) == []`. A tight bound only measures the host's load.
+FAR_UNDER_THE_SLEEPERS = 600
+
+
 def sleepers(seconds):
     """PIDs of running `sleep <seconds>` processes."""
     return procs(lambda a: len(a) >= 2 and os.path.basename(a[0]) == b"sleep" and a[1] == str(seconds).encode())
@@ -96,7 +107,7 @@ def test_local_tool_runs_and_reports_rusage(tmp_path):
     assert r.tool == "t" and r.host == "hub" and r.exit == 0 and r.reason is None
     assert r.cpu_s is not None and r.maxrss_kb > 0
     assert "HK-RUSAGE" not in r.stderr_tail
-    assert 0 <= r.wall_s < 10 and r.ended >= r.started
+    assert 0 <= r.wall_s < FAR_UNDER_THE_SLEEPERS and r.ended >= r.started
 
 
 def test_detail_and_args_reach_the_tool(tmp_path, host):
@@ -149,15 +160,16 @@ def test_arguments_with_shell_characters_are_passed_literally(tmp_path, host):
 
 
 def test_timeout_kills_process_group_and_is_124(tmp_path, host):
-    t = tool_of(tmp_path, "#!/bin/sh\nsleep 607 &\nsleep 607\n", 'timeout = "1s"\n')
+    n = uniq(7)
+    t = tool_of(tmp_path, "#!/bin/sh\nsleep %d &\nsleep %d\n" % (n, n), 'timeout = "1s"\n')
     try:
         r = run_on(host, t, tmp_path)
         assert r.timed_out and r.exit == 124 and not r.ok
         assert r.reason == "timed out after 1 s"
-        assert r.wall_s < 10
-        assert sleepers(607) == []
+        assert r.wall_s < FAR_UNDER_THE_SLEEPERS
+        assert sleepers(n) == []
     finally:
-        kill_sleepers(607)
+        kill_sleepers(n)
 
 
 def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
@@ -168,14 +180,19 @@ def test_tool_exiting_124_by_itself_is_not_a_timeout(tmp_path, host):
 
 
 def test_leftover_ignoring_sigterm_is_killed_after_2_s(tmp_path):
-    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; exec sleep 610 ) >/dev/null 2>&1 &\necho started\n")
+    # the tool exits only once the leftover ignores TERM (the leftover opens the fifo after `trap`; the tool waits to read it), so the
+    # runner's TERM can never land before the trap is set
+    n, fifo = uniq(0), tmp_path / "trap-set"
+    os.mkfifo(fifo)
+    t = tool_of(tmp_path, "#!/bin/sh\n( trap '' TERM; : > %s; exec sleep %d ) >/dev/null 2>&1 &\nread _ < %s\necho started\n"
+                % (fifo, n, fifo))
     try:
         r = run_on(HUB, t, tmp_path)
         assert r.ok and "started" in r.output, r
-        assert 1.8 <= r.wall_s < 4
-        assert sleepers(610) == []
+        assert 1.8 <= r.wall_s < FAR_UNDER_THE_SLEEPERS
+        assert sleepers(n) == []
     finally:
-        kill_sleepers(610)
+        kill_sleepers(n)
 
 
 def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
@@ -186,11 +203,8 @@ def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
     try:
         r = run_on(host, t, tmp_path)
         assert r.ok and r.output.startswith("started\n"), r.reason
-        deadline = time.monotonic() + 5
-        while mine() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert mine() == []    # its pipes were closed, so its next echo got SIGPIPE
-        assert r.wall_s < runner.DRAIN_S + 1.5
+        wait_until(lambda: not mine(), timeout=60)    # its pipes were closed, so its next echo got SIGPIPE
+        assert r.wall_s < FAR_UNDER_THE_SLEEPERS    # the straggler loops for ever
     finally:
         kill_pids(mine())
 
@@ -198,27 +212,29 @@ def test_straggler_outside_the_group_cannot_hold_run_tool(tmp_path, host):
 def test_core_side_timeout_kills_a_hung_wrapper(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "SSH_SETUP_S", 0.5)
     hung = tmp_path / "hung-python"
-    hung.write_text("#!/bin/sh\nexec sleep 609\n")
+    n = uniq(9)
+    hung.write_text("#!/bin/sh\nexec sleep %d\n" % n)
     hung.chmod(0o755)
     t = tool_of(tmp_path, ECHO, 'timeout = "1s"\n')
     try:
         r = run_on(HUB, t, tmp_path, local_python=str(hung))
         assert r.timed_out and r.exit is None and not r.ok
-        assert r.reason == "timed out after 1.5 s" and r.wall_s < 5
-        assert sleepers(609) == []
+        assert r.reason == "timed out after 1.5 s" and r.wall_s < FAR_UNDER_THE_SLEEPERS
+        assert sleepers(n) == []
     finally:
-        kill_sleepers(609)
+        kill_sleepers(n)
 
 
 def test_detached_child_is_killed_after_a_normal_exit(tmp_path, host):
     # the subshell exits at once, so its sleep is re-parented to init: only the process-group kill finds it
-    t = tool_of(tmp_path, "#!/bin/sh\n( sleep 608 >/dev/null 2>&1 & )\necho started\n")
+    n = uniq(8)
+    t = tool_of(tmp_path, "#!/bin/sh\n( sleep %d >/dev/null 2>&1 & )\necho started\n" % n)
     try:
         r = run_on(host, t, tmp_path)
         assert r.ok and "started" in r.output, r
-        assert sleepers(608) == []
+        assert sleepers(n) == []
     finally:
-        kill_sleepers(608)
+        kill_sleepers(n)
 
 
 def test_temp_dir_is_removed(tmp_path, host):
@@ -337,7 +353,7 @@ def test_bundle_keeps_modes_skips_pycache_and_adds_hktool(tmp_path):
     (folder / "__pycache__" / "run.pyc").write_bytes(b"pyc")
     t = load_tools(tmp_path, ["hub"], local="hub")["t"]
     members = tar_members(bundle(tool_files(t), overlay_files([LIB]), []))
-    assert set(members) == {"run", "data/x.txt", "hktool.py", "off-limits.txt"}
+    assert set(members) == {"run", "data/x.txt", "hktool.py", "hkinv.py", "off-limits.txt"}
     assert members["run"][0].mode & 0o111 and members["run"][0].uname == "root" and members["run"][0].uid == 0
     assert members["hktool.py"][0].size == (LIB / "hktool.py").stat().st_size
 

@@ -23,8 +23,9 @@ PARAM_TYPES = ("date", "int", "number", "text", "bool", "choice", "host")
 DEFAULT_EVERY = 60.0
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_ORDER = 1000
-CONFIRM_REQUIRED = "confirm required"    # a `changes` tool run without `confirm`; `hk read` knows these words
+CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
+INVENTORY_TOOL = "inventory"    # the one tool whose `inventory` block is the host's whole inventory (Engine._apply_ok)
 TAMPERED = "changed since you approved it"    # an agent tool whose folder isn't what its row in the store says
 UNAPPROVED = "never approved: nobody reviewed this folder"    # a folder in the agent layer with no row at all
 
@@ -58,6 +59,8 @@ def parse_duration(text):
         pos, parts = m.end(), parts + 1
     if not t or pos != len(t):
         raise ValueError("not a duration: %r (use 60s, 5 min, 1h30m, 2 days)" % text)
+    if not math.isfinite(total):    # a number of 309 digits is infinity
+        raise ValueError("not a duration: too long")
     return total
 
 
@@ -91,11 +94,18 @@ class Tool:
     label: str = ""    # the fix's words, with {param} placeholders; "" means the "Run: tool args" form
     layer: str = "repo"    # "repo" (paths.tools) or "agent" (paths.agent_tools)
     off: str = ""    # why it's turned off; "" means it's on
+    triage: bool = True    # false: off triage's belt, and its known items get no Security review
+    needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
+    runs_per_case: int = 0    # the runs one case may make; 0 means no count
 
 
 class ToolOff(LookupError):
     """A run of a tool that's turned off; the text says why. A LookupError so that whatever handles a tool that can't
     be run handles this too; `/api/run` answers it with 409 before its LookupError branch."""
+
+
+class TooManyRuns(Exception):
+    """A run of a tool past its `runs_per_case` for that case; the text says so. `/api/run` answers it with 429."""
 
 
 class ArgError(ValueError):
@@ -188,9 +198,9 @@ def _params(table, host_names, today):
     return out
 
 
-def _flag(data, key):
+def _flag(data, key, default=False):
     try:
-        return parse_bool(data.get(key, False))
+        return parse_bool(data.get(key, default))
     except ValueError as e:
         raise _SpecError("%s: %s" % (key, e))
 
@@ -233,6 +243,13 @@ def _fill(tool, data, host_names, today, local=None):
     if tool.auto and not tool.changes:
         raise _SpecError("auto needs changes = true")
     tool.label = _label(data.get("label", ""), tool.params)
+    tool.triage = _flag(data, "triage", True)
+    tool.needs_confirm = _flag(data, "needs_confirm")
+    if tool.needs_confirm and (tool.card or "every" in data):
+        raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")
+    tool.runs_per_case = data.get("runs_per_case", 0)
+    if isinstance(tool.runs_per_case, bool) or not isinstance(tool.runs_per_case, int) or tool.runs_per_case < 0:
+        raise _SpecError("runs_per_case must be a whole number, 0 or more")
 
 
 def _label(value, params):
@@ -572,7 +589,8 @@ def inventory(tools):
     return [{
         "name": t.name, "title": label(t) + " (each host)" if "{host}" in t.title else t.title,
         "description": t.description, "card": t.card, "order": t.order,
-        "every": t.every, "timeout": t.timeout, "changes": t.changes, "hosts": t.hosts, "user": t.user,
+        "every": t.every, "timeout": t.timeout, "changes": t.changes, "needs_confirm": t.needs_confirm, "hosts": t.hosts,
+        "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
         "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer, "off": t.off,

@@ -5,12 +5,16 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk status [--json]            hk list [--json]            hk history <metric> [--host H] [--since 24h] [--json]
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
-    hk show [<id>] [--open] [--detail] [--json]    hk read <tool> [host] [key=value ...]    hk settle [--] <answer>...
+    hk show [<id>] [--open] [--detail] [--json]    hk show --suggestions [--json]
+    hk read <tool> [host] [key=value ...]    hk settle [--] <answer>...
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
-    hk case <id> dismiss|noise|should-push|expected    hk expected HOST TOOL KEY [--undo]
+    hk case <id> dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
+    hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
     hk prompts [--json]    hk prompt <id> allow|deny [reason...]    hk prompt <id> answer [<label>...] [--other TEXT]...
+    hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]
+    hk scout [--json]
 
 Every request opens its own connection (housekeepd closes the connection after any error answer). Exit codes:
 0 ok, 1 something needs you (`status`) or housekeepd answered with an error, 2 a wrong command line (the
@@ -34,6 +38,7 @@ from urllib.parse import quote, urlencode
 from hkcore import term
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
+from hkcore.inventory import KINDS
 from hkcore.safelist import SAFE_VERBS
 from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 
@@ -47,9 +52,12 @@ HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T -
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
 CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] [--json]   |   "
-               "hk case <id> dismiss|noise|should-push|expected")
-CASE_USAGE = "Usage: hk case <id> [--detail] [--json]   |   hk case <id> dismiss|noise|should-push|expected [--json]"
-SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]"
+               "hk case <id> dismiss|noise|should-push|expected|accept|task")
+CASE_USAGE = ("Usage: hk case <id> [--detail] [--json]   |   hk case <id> noise|should-push|expected [--json]   |   "
+              "hk case <id> dismiss|accept|task [--json] [reason...]")
+SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]   |   hk show --suggestions [--json]"
+SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] "
+                 "BODY... | -   (with HK_CASE set)")
 SETTLE_USAGE = "Usage: hk settle [--json] [--] <answer>...   |   hk settle -   (with HK_CASE set)"
 EXPECTED_USAGE = "Usage: hk expected HOST TOOL KEY [--undo] [--json]"
 TELL_USAGE = "Usage: hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] [--json] TEXT... | -"
@@ -58,12 +66,14 @@ SAFE_USAGE = ("Usage: hk safe [list|ls] [--json]   |   hk safe pause|resume|remo
 ASK_USAGE = ("Usage: hk ask [--case N] [--no-wait] [--json] TEXT... | -   |   hk ask --case N [--look] [--no-wait] [--json]"
              "   |   hk ask --finding N [--no-wait] [--json] [TEXT... | -]")
 STOP_USAGE = "Usage: hk stop <case> [--json]"
+SCOUT_USAGE = "Usage: hk scout [--json]"
 PROMPT_USAGE = ("Usage: hk prompts [--json]   |   hk prompt <id> allow|deny [reason...] [--json]   |   "
                 "hk prompt <id> answer [<label>...] [--other TEXT]... [--json]")
 TOOL_USAGE = ("Usage: hk tool propose <folder> [--replaces TOOL]... [--json]   |   hk tool approve <id> [--json]   |   "
               "hk tool reject <id> [--json] [reason...]\n"
               "       hk tool rm|remove|delete <name> [--json]   |   hk tool disable|off <name> [--json] [reason...]   |   "
               "hk tool enable|on <name> [--json]")
+INVENTORY_USAGE = "Usage: hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]"
 NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
@@ -71,15 +81,17 @@ Commands:
   dashboard   the verdict, what needs you, then a box per thing housekeepd watches (the default; this is
               also what the `hwstat` command shows).  hk dashboard -h  lists its options.
   status      the verdict and the findings; exit 1 when something needs you.  --json for the raw answer.
-  list        every tool: reads or changes, hosts, parameters, title (also: ls).  --json for the raw answer.
+  list        every tool: reads, changes or confirm, hosts, parameters, title (also: ls).  --json for the raw answer.
   run         run a tool and stream its output:
                 hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
               exit = the tool's exit (3: incomplete, a source did not answer), 124 timed out,
               255 host unreachable, 2 a refused argument.
-  read        run a tool that only reads, the same way; a tool that changes something is refused:
+  read        run a tool that only reads, the same way; a tool that changes something or takes a confirm is refused:
                 hk read <tool> [host] [--host H] [--detail] [--raw] [key=value | --key value ...]
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
+  inventory   what the inventory tool stored of each host, or what changed in a window (also: inv):
+                hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]
   cases       one line per case: id, state, host, kind, age, title — the triage model's why (also: case).
                 hk cases [--open] [--json]
   case <id>   one case: header, evidence, why, fix, then the timeline, tool outputs folded:
@@ -89,10 +101,19 @@ Commands:
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
+              a suggestion's too; after dismiss, accept or task every later word is the reason:
+                hk case <id> accept           Claude carries it out, and each change takes a tap (also: accepted)
+                hk case <id> task             keep it for later, with no expiry (also: make-it-a-task)
+                hk case <id> dismiss [reason...]   close it; the scout reads the reason
   show        the cases or one case, as cases and case show them; it never taps a case:
                 hk show [<id>] [--open] [--detail] [--json]
+                hk show --suggestions [--json]     the suggestions waiting, then the tasks
   settle      Claude's answer to the note it works on (HK_CASE); it closes the note, and the digest shows it:
                 hk settle [--json] [--] <answer>...    (hk settle - reads stdin)
+  suggest     the scout's filing of one idea (HK_CASE; hk suggest -h says it all):
+                hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
+  scout       start the scout's look now, beside its daily one; one runs at a time:
+                hk scout [--json]
   expected    Expected by item (a known listener, a Security review's entry), or its Undo (also: expect):
                 hk expected HOST TOOL KEY [--undo] [--json]
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
@@ -147,6 +168,20 @@ class Fail(Exception):
 
 # -- the daemon -------------------------------------------------------------------------------------
 
+def _leave_on_ctrl_c(code, out=b"", err=b""):
+    """Ctrl-C writes these bytes and ends the process on the spot, from wherever it is. A KeyboardInterrupt only exists
+    to unwind, and unwinding through a half-made socket or response is what makes the standard library complain after
+    Ctrl-C. `os.write`, not `say`: a buffered write inside a handler can re-enter the writer it interrupted."""
+    def leave(signum, frame):
+        for fd, data in ((1, out), (2, err)):
+            try:
+                os.write(fd, data)
+            except OSError:    # a closed pipe or terminal: nobody to tell
+                pass
+        os._exit(code)
+    signal.signal(signal.SIGINT, leave)
+
+
 class _UnixConnection(http.client.HTTPConnection):
     def __init__(self, path, timeout):
         super().__init__("localhost", timeout=timeout)
@@ -192,7 +227,10 @@ class Client:
             headers["Content-Type"] = "application/json"
         conn = _UnixConnection(self.sock, timeout)
         try:
-            conn.request(method, path, body=data, headers=headers)
+            try:
+                conn.request(method, path, body=data, headers=headers)
+            except (BrokenPipeError, ConnectionResetError):
+                pass    # it stopped reading, and may have said why (a body over a route's limit): no answer is "down"
             resp = conn.getresponse()
             if not 200 <= resp.status < 300:
                 self._refused(resp.status, resp.read())
@@ -364,7 +402,9 @@ def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=N
     """({'--name': True | value}, positionals). `--name=value` and `--name value` both work; names are not case
     sensitive; anything else starting with a dash is an unknown option. A `repeated` option keeps a list of its values.
     With `words_from` N, the first positional after N others starts the words: from there on everything is a
-    positional, so free text keeps its dashes (`--` does the same earlier)."""
+    positional, so free text keeps its dashes (`--` does the same earlier). A function in its place says, from the
+    positionals so far, whether they have started."""
+    started = words_from if callable(words_from) else lambda words: words_from is not None and len(words) > words_from
     found, positional = {}, []
     args = list(argv)
     i = 0
@@ -379,7 +419,7 @@ def split_options(argv, usage, *, flags=(), valued=(), repeated=(), words_from=N
             continue
         if not a.startswith("-") or a == "-":    # `-` alone is stdin
             positional.append(a)
-            if words_from is not None and len(positional) > words_from:
+            if started(positional):
                 positional.extend(args[i:])
                 break
             continue
@@ -480,6 +520,7 @@ def cmd_dashboard(client, opts, usage_name):
         return 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     tty = sys.stdout.isatty()
+    _leave_on_ctrl_c(0, b"\x1b[?25h" if tty else b"")    # Ctrl-C is how a refreshing view ends: no error, the cursor back
     if tty:
         say("\x1b[?25l")    # no cursor while redrawing
     drawn = False
@@ -495,8 +536,6 @@ def cmd_dashboard(client, opts, usage_name):
                 text = "hk: %s\n" % e.message    # a blip once it is running: keep trying
             say("\x1b[H\x1b[2J" + text)
             time.sleep(max(0.0, opts.interval - (time.monotonic() - started)))
-    except KeyboardInterrupt:
-        return 0
     finally:
         if tty:
             say("\x1b[?25h")
@@ -528,7 +567,7 @@ def param_text(name, p):
 def cmd_list(client, argv):
     found, extra = split_options(argv, LIST_USAGE, flags=("--json",))
     if found.get("--help"):
-        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads or changes, hosts, parameters "
+        say(LIST_USAGE + "\n\nEvery tool: name (\"(agent)\" after an agent's), reads, changes or confirm, hosts, parameters "
             "(name:type=default), title.\nOne that's off or broken says so and why instead.\n")
         return 0
     if extra:
@@ -547,7 +586,7 @@ def cmd_list(client, argv):
             rows.append((name, "broken: " + term.safe(t["error"]), None, None, None))
             continue
         hosts = t.get("hosts")
-        rows.append((name, "changes" if t.get("changes") else "reads",
+        rows.append((name, "changes" if t.get("changes") else "confirm" if t.get("needs_confirm") else "reads",
                      term.safe(hosts if isinstance(hosts, str) else ",".join(hosts or [])),
                      term.safe(" ".join(param_text(n, p) for n, p in (t.get("params") or {}).items())),
                      term.safe(t.get("title") or "")))
@@ -632,18 +671,19 @@ def cmd_run(client, argv):
     parsed = parse_run(argv)
     if parsed is None:
         say(RUN_USAGE + "\n\nRuns the tool on housekeepd and streams its output (rendered on a terminal, raw markdown\n"
-            "otherwise or with --raw). A tool that changes something is run: typing the command is the confirmation.\n"
+            "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation.\n"
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument.\n")
         return 0
     tool, host, args, detail, raw = parsed
-    return _stream_tool(client, {"tool": tool, "args": args, "detail": detail, "confirm": True}, host, raw)
+    payload = {"tool": tool, "args": args, "detail": detail, "confirm": True}
+    return _stream_tool(client, payload, host, raw)
 
 
 def cmd_read(client, argv):
     parsed = parse_run(argv, READ_USAGE, host_word=True)
     if parsed is None:
         say(READ_USAGE + "\n\nRuns a tool that only reads, as hk run does, and never needs a tap: it is the same request\n"
-            "with no confirmation, so a tool that changes something is refused. The word after the tool is the host.\n"
+            "with no confirmation, so a tool that takes a confirm is refused. The word after the tool is the host.\n"
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
         return 0
     tool, host, args, detail, raw = parsed
@@ -651,14 +691,18 @@ def cmd_read(client, argv):
         return _stream_tool(client, {"tool": tool, "args": args, "detail": detail}, host, raw)
     except Fail as e:
         if e.status == 409 and e.message == CONFIRM_REQUIRED:
-            raise Fail(2, "%s changes things: use hk run" % tool) from None
+            raise Fail(2, "%s takes a confirm: use hk run" % tool) from None
         raise
 
 
 def _stream_tool(client, payload, host, raw):
-    """POST /api/run, its output as it comes; the exit code."""
+    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set:
+    what a tool's runs_per_case counts by."""
     if host:
         payload["host"] = host
+    case = os.environ.get("HK_CASE", "").strip()
+    if case.isascii() and case.isdigit():
+        payload["case"] = case
     tty = sys.stdout.isatty()
     live = term.LiveStream(term_width(), want_color("auto"), history_values(client)) if tty and not raw else None
     done = None
@@ -733,6 +777,149 @@ def cmd_history(client, argv):
     return 0
 
 
+# -- inventory --------------------------------------------------------------------------------------
+
+INVENTORY_HELP = """%s
+
+What the inventory tool stored, one row a line: host, kind, source, name, version, flags. Each word must be in a
+row's name or source, in any case. A word that names a host (when several do, the first) is the host instead;
+--host H names it outright, and a -- anywhere on the line makes every word a word, so `hk inventory -- web1` searches
+that word on every host. At most 64 words.
+
+With no words and no --kind, or a host alone: the counts per host, then every row but the packages (their counts are in
+the first lines; --kind package lists them).
+
+Options:
+  --host H        The host, by name, address or alias: every word is then a word.
+  --kind K        Only these kinds, comma-separated or repeated: %s.
+  --changes 7d    What changed in that window instead, packages included: new, changed or gone, newest first. It says
+                  which hosts were not read whole inside the window (stderr, first), and says "nothing changed"
+                  only of the hosts that were, naming them.
+  --limit N       How many rows or changes at most (default 2000, a whole number above 0); a read that was cut says so
+                  on stderr, first.
+  --json          The raw answer.
+
+Exit: 0 shown, even with nothing to show; 2 a wrong command line; 3 housekeepd not answering."""
+COLUMN_MAX = 40    # a longer cell sticks out, and doesn't pad every other row
+
+
+def _table(rows):
+    """Lines of `rows`, each a list of safe cells, in columns. The last column isn't padded."""
+    widths = [min(COLUMN_MAX, max(term.vwidth(r[i]) for r in rows)) for i in range(len(rows[0]) - 1)]
+    return ["  ".join([c + " " * (w - term.vwidth(c)) for c, w in zip(r, widths)] + r[-1:]).rstrip() + "\n" for r in rows]
+
+
+def _kind_count(kind, n):
+    return "%d %s" % (n, kind if n == 1 else "binaries" if kind == "binary" else kind + "s")
+
+
+def _count_lines(counts):
+    rows = [[term.safe(host), ", ".join(_kind_count(k, kinds[k]) for k in KINDS if k in kinds)]
+            for host, kinds in counts.items()]
+    return _table(rows) if rows else []
+
+
+def _row_lines(rows):
+    return _table([[term.safe(r[k]) or "-" for k in ("host", "kind", "source", "name", "version", "flags")] for r in rows])
+
+
+def _change_lines(changes):
+    def version(c):
+        return ("%s -> %s" % (c["was"], c["version"])) if c["change"] == "changed" else c["version"]
+
+    return _table([[_stamp(c["at"])] + [term.safe(v) or "-" for v in (c["host"], c["change"], c["kind"], c["source"],
+                                                                      c["name"], version(c), c["flags"])]
+                   for c in changes])
+
+
+def _scope(data, hosts=None):
+    """What a read covered, as the server settled it: `vps, kinds unit, matching openssl`. `hosts`: these only, by name."""
+    parts = [", ".join(term.safe(h) for h in hosts) if hosts else term.safe(data["host"]) if data["host"] else "all hosts"]
+    if data["kinds"] and not data.get("overview"):
+        parts.append("kinds " + ",".join(data["kinds"]))
+    if data["words"]:
+        parts.append("matching " + term.safe(" ".join(data["words"])))
+    return ", ".join(parts)
+
+
+def _read_note(read, changes):
+    """What an answer says of a host it could not speak for, or None when the host was read whole inside the window.
+    `changes`: the answer is a changes one (rows have no window)."""
+    name = term.safe(read["host"])
+    if read["state"] == "never":
+        return "%s: never been read whole by the inventory tool\n" % name
+    if read["state"] == "late":
+        return "%s: last read whole %s, so %s\n" % (name, term._age(read["age"]),
+                                                    "what changed since is not known" if changes else "its rows are as of then")
+    if read["state"] == "new":
+        return "%s: first read whole %s, so nothing older is known\n" % (name, term._age(read["base_age"]))
+    return None
+
+
+def _notes(data, changes):
+    """The notes of the hosts that were not read whole inside the window, one line each."""
+    return [n for n in (_read_note(r, changes) for r in data["reads"]) if n]
+
+
+def _show_changes(data, window):
+    changes = data["changes"]
+    if data["capped"]:
+        say(_capped(changes, data), sys.stderr)
+    say("".join(_notes(data, True)), sys.stderr)    # first, and not on stdout: a pipe or a cut result keeps it
+    if not changes:
+        fresh = [r["host"] for r in data["reads"] if r["state"] == "fresh"]
+        if not fresh:
+            say("not known what changed in the last %s (%s): no host's whole reads cover it\n"
+                % (term.safe(window), _scope(data)))
+        else:    # of the hosts read whole inside the window, and no other
+            say("nothing changed in the last %s (%s)\n" % (term.safe(window), _scope(
+                data, None if len(fresh) == len(data["reads"]) else fresh)))
+        return 0
+    n = data["total"]
+    say("%d change%s in the last %s, newest first\n" % (n, "" if n == 1 else "s", term.safe(window))
+        + "".join(_change_lines(changes)))
+    return 0
+
+
+def _capped(rows, data):
+    return "showing %d of %d: narrow it with a host, words or --kind, or raise --limit\n" % (len(rows), data["total"])
+
+
+def cmd_inventory(client, argv):
+    found, words = split_options(argv, INVENTORY_USAGE, flags=("--json",), valued=("--changes", "--limit", "--host"),
+                                 repeated=("--kind",))
+    if found.get("--help"):
+        say(INVENTORY_HELP % (INVENTORY_USAGE, ", ".join(KINDS)) + "\n")
+        return 0
+    limit = _utf8(found["--limit"]).strip() if "--limit" in found else ""    # the route says if it is no number of rows
+    changes = _utf8(found.get("--changes", "")).strip()
+    q = {"q": " ".join(_utf8(word) for word in words).strip(), "host": _utf8(found.get("--host", "")).strip(),
+         "kind": ",".join(_utf8(kind) for kind in found.get("--kind", ())), "changes": changes, "limit": limit,
+         "literal": "1" if "--" in argv else ""}
+    data = client.get_json("/api/inventory?" + urlencode({name: value for name, value in q.items() if value}))
+    if "--json" in found:
+        say(json.dumps(data) + "\n")
+        return 0
+    if changes:
+        return _show_changes(data, changes)
+    rows, counts, host = data["rows"], data["counts"], data["host"]
+    if not counts or (host and host not in counts):
+        say("nothing stored %s: the inventory tool stores rows when a scheduled run ends\n"
+            % ("for %s yet" % term.safe(host) if host else "yet"))
+        return 0
+    if data["capped"]:
+        say(_capped(rows, data), sys.stderr)    # first, and not on stdout: a pipe or a cut result keeps it
+    say("".join(_notes(data, False)), sys.stderr)
+    out = []
+    if data["overview"]:
+        out += _count_lines({host: counts[host]} if host else counts)
+        out.append("left out of the rows: %s (hk inventory --kind %s lists them)\n"
+                   % (", ".join(data["left_out"]), ",".join(data["left_out"])))
+    out += _row_lines(rows) if rows else ["no row matches (%s)\n" % _scope(data)]
+    say("".join(out))
+    return 0
+
+
 # -- cases, tell, notes ---------------------------------------------------------------------------
 
 TELL_HELP = """%s
@@ -784,7 +971,7 @@ CASES_HELP = """%s
 hk cases lists the cases, newest first (housekeepd keeps the last 200), one line each:
   <id> <state> <host> <kind> <age> <title> — <the first line of the why, or "kept quiet by …">
 state is open, needs-claude (a note triage could not settle), claude-looked (such a note Claude has looked at) or
-closed. --open lists the open ones only.
+closed. --open lists the open ones only. hk show --suggestions lists the suggestions waiting, then the tasks.
 hk case <id> shows one case: its header, evidence, the triage model's why and suggestions, the fix on offer (tap it
 on the page or the push), then the timeline with tool outputs folded; --detail unfolds them.
 --json prints housekeepd's answer as it is. Exit: 0 shown, 2 no such case, 3 housekeepd not answering."""
@@ -848,7 +1035,7 @@ def _case_id(text, usage=CASE_USAGE):
 
 def cmd_cases(client, argv):
     """hk cases / hk case: the list, or one case when an id is given (either word does both)."""
-    found, positional = split_options(argv, CASES_USAGE, flags=("--json", "--open", "--detail"))
+    found, positional = split_options(argv, CASES_USAGE, flags=("--json", "--open", "--detail"), words_from=_reason_started)
     if found.get("--help"):
         say(CASES_HELP % CASES_USAGE + "\n")
         return 0
@@ -860,10 +1047,14 @@ def cmd_cases(client, argv):
 def cmd_show(client, argv):
     """hk show: what hk cases and hk case print, and nothing else: the two-word form that taps a case isn't here, so a
     rule can let it through with no tap."""
-    found, positional = split_options(argv, SHOW_USAGE, flags=("--json", "--open", "--detail"))
+    found, positional = split_options(argv, SHOW_USAGE, flags=("--json", "--open", "--detail", "--suggestions"))
     if found.get("--help"):
         say(CASES_HELP % SHOW_USAGE + "\n")
         return 0
+    if "--suggestions" in found:
+        if positional:
+            raise UsageError("--suggestions lists them all: it takes no case id", SHOW_USAGE)
+        return _show_suggestions(client, "--json" in found)
     if len(positional) > 1:
         raise UsageError("one case id at most: hk show only reads (hk case %s taps it)" % " ".join(positional),
                          SHOW_USAGE)
@@ -917,6 +1108,24 @@ def cmd_settle(client, argv):
     return 0
 
 
+def _show_suggestions(client, as_json):
+    """The waiting suggestions, then the tasks, from the status's open cases: one list for the page and for this."""
+    open_cases = client.get_json("/api/status").get("open_cases") or []
+    ideas = [c for c in open_cases if isinstance(c, dict) and c.get("kind") == "suggestion"]
+    waiting, tasks = ([c for c in ideas if c.get("idea") == idea] for idea in ("new", "task"))
+    if as_json:
+        say(json.dumps({"waiting": waiting, "tasks": tasks}) + "\n")
+        return 0
+    out = []
+    for name, rows in (("Waiting", waiting), ("Tasks", tasks)):
+        if rows:
+            out.append(name + ":\n")
+        out += [term.safe("  %s %s %s %s" % (c.get("id"), ", ".join(map(str, c.get("hosts") or [])), _age_of(c.get("opened")),
+                                             c.get("title") or "")) + "\n" for c in rows]
+    say("".join(out) or "No suggestions waiting.\n")
+    return 0
+
+
 def _show_cases(client, found, positional, usage=CASE_USAGE):
     """The list, or the one case in `positional`; `usage` is the command's own, for a case id that isn't one."""
     if positional:
@@ -937,8 +1146,10 @@ def _show_cases(client, found, positional, usage=CASE_USAGE):
 
 
 TAP_WORDS = {"dismiss": "dismiss", "dismissed": "dismiss", "close": "dismiss", "expected": "expected",
-             "expect": "expected"}
-TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected"}
+             "expect": "expected", "accept": "accept", "accepted": "accept", "task": "task", "make-it-a-task": "task"}
+TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected", "accept": "accepted", "task": "kept as a task"}
+REASON_TAPS = ("dismiss", "accept", "task")    # with the id first, the words after one of these are its reason
+CASE_ID = re.compile(r"\s*(?:#|case[/#:]?)?\d+\s*", re.I)
 
 
 def _tap_word(text):
@@ -947,19 +1158,35 @@ def _tap_word(text):
     return TAP_WORDS.get(word) or teach_verb(word)
 
 
+def _reason_started(words):
+    """`hk case <id> dismiss|accept|task` has a word after it: that word starts the reason."""
+    return len(words) > 2 and bool(CASE_ID.fullmatch(words[0])) and _tap_word(words[1]) in REASON_TAPS
+
+
 def _tap_case(client, positional, as_json):
-    """hk case <id> <verb>, the id and the verb in either order."""
-    ids = [i for i, p in enumerate(positional) if re.fullmatch(r"\s*(?:#|case[/#:]?)?\d+\s*", p, re.I)]
+    """hk case <id> <verb>, the id and the verb in either order, and with the id first the reason of a verb that has
+    one: every later word, so a number in it is no second id."""
+    reason = ""
+    if _reason_started(positional):
+        positional, reason = positional[:2], _utf8(" ".join(positional[2:]))
+    ids = [i for i, p in enumerate(positional) if CASE_ID.fullmatch(p)]
     if len(ids) != 1 or ids[0] not in (0, len(positional) - 1):
         raise UsageError("one case id and one action are needed", CASE_USAGE)
     cid = _case_id(positional.pop(ids[0]))
     verb = _tap_word(" ".join(positional))
     if verb is None:
-        raise UsageError("unknown action: %s (dismiss, noise, should-push or expected)" % " ".join(positional),
+        raise UsageError("unknown action: %s (dismiss, noise, should-push, expected, accept or task)" % " ".join(positional),
                          CASE_USAGE)
-    answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {})
+    answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {"reason": reason} if reason else {})
+    if reason and verb != "dismiss":
+        say("hk: a reason is kept only with dismiss: this one wasn't\n", sys.stderr)
     if as_json:
         say(json.dumps(answer) + "\n")
+    elif answer.get("already") and verb == "dismiss":
+        kept = ": the reason wasn't kept" if reason else ""
+        say(term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept)) + "\n")
+    elif answer.get("already"):
+        say("case %d: accepted already\n" % cid)
     elif answer.get("note"):
         say(term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"])) + "\n")
     else:
@@ -971,11 +1198,12 @@ def cmd_expected(client, argv):
     found, positional = split_options(argv, EXPECTED_USAGE, flags=("--undo", "--json"))
     if found.get("--help"):
         say(EXPECTED_USAGE + "\n\nMarks one baseline item Expected (it stops counting against the Security card and "
-            "never pushes),\nor with --undo forgets that mark, so the item is new again at its next sighting. KEY is "
+            "never pushes),\nor with --undo forgets that mark: its next sighting counts it again, and pushes unless its case is still open. KEY is "
             "the item's\nkey as the page lists it (security: listen:tcp/9090:cockpit.socket, setuid: "
             "setuid:/usr/bin/sudo,\nlogins: login:root@203.0.113.9); a listener's port alone (listen:tcp/9090) "
-            "names it when one program\nholds that port. Words after TOOL are joined by spaces. Exit: 0 done, 2 no "
-            "such item or a wrong\ncommand line, 3 housekeepd not answering.\n")
+            "names it when one program\nholds that port; cve: cve:net/webd (all of a program's CVEs) or "
+            "cve:net:CVE-2026-1001 (one). --undo\ntakes the same keys. Words after TOOL are joined by spaces. Exit: 0 "
+            "done, 2 no such item or a wrong\ncommand line, 3 housekeepd not answering.\n")
         return 0
     if len(positional) < 3:
         raise UsageError("HOST, TOOL and KEY are needed", EXPECTED_USAGE)
@@ -987,7 +1215,7 @@ def cmd_expected(client, argv):
     elif not undo:
         say(term.safe("%s %s %s: expected" % (host, tool, answer.get("key") or key)) + "\n")
     elif answer.get("changed"):
-        say(term.safe("%s %s %s: no longer expected (new again at its next sighting)" % (host, tool, key)) + "\n")
+        say(term.safe("%s %s %s: no longer expected (it counts again at its next sighting)" % (host, tool, key)) + "\n")
     else:
         say(term.safe("%s %s %s: was not marked expected; nothing to undo" % (host, tool, key)) + "\n")
     return 0
@@ -1030,7 +1258,9 @@ def _show_case(client, cid, as_json, detail):
         out.append("\nTimeline:\n")
     for ln in lines:
         text = str(ln.get("text") or "").splitlines() or [""]
-        what = "%s: %s" % (ln.get("kind"), text[0]) if ln.get("kind") else text[0]
+        kind = str(ln.get("kind") or "")    # a line whose text is, or starts with the word(s) of, its kind (`kept quiet by …`) reads once
+        once = text[0] == kind or text[0].startswith(kind + " ")    # at a word boundary: "your backup" keeps its `you:`
+        what = "%s: %s" % (kind, text[0]) if kind and not once else text[0]
         out.append(term.safe("  %s  %s" % (_stamp(ln.get("ts"), "%m-%d %H:%M"), what)) + "\n")
         out += [_indented(t, " " * 15) for t in text[1:]]
         if ln.get("detail"):
@@ -1073,6 +1303,47 @@ def _proposal_lines(p):
     if p.get("reason"):
         out.append(term.safe("Reason: %s" % p["reason"]) + "\n")
     return out
+
+
+SUGGEST_HELP = """%s
+
+The scout files one idea with this, on a case running a scout turn (HK_CASE). The server decides everything: the
+refusals are words to act on, exit 2. KEY names the idea for good: lower case, spaces read as `-`, then letters, digits
+and `:._-`, at most 81. A key with an open case can't be filed; a closed one comes back only with --again saying what
+changed, which goes on top of the body. A title is at most 120 characters and a body at most 4 KB.
+--host names what it is about (repeat it for more; none means the home host). --security files a security matter,
+pushed at digest time, at most 2 a turn. Options end at the first other word; `-` alone reads the body from stdin,
+which is how a body keeps its quotes, backticks and rule words:
+
+  hk suggest --key old-cron --title 'An old cron job' - <<'EOF'
+  What it found, and why it matters.
+  EOF
+
+Exit: 0 filed, 2 refused with the reason or a wrong command line, 3 housekeepd not answering."""
+
+
+def cmd_suggest(client, argv):
+    found, words = split_options(argv, SUGGEST_USAGE, flags=("--security", "--json"),
+                                 valued=("--key", "--title", "--again"), repeated=("--host",), words_from=0)
+    if found.get("--help"):
+        say(SUGGEST_HELP % SUGGEST_USAGE + "\n")
+        return 0
+    case = os.environ.get("HK_CASE", "").strip()
+    if not case.isascii() or not case.isdigit():
+        raise UsageError("HK_CASE must name the case: only a running scout turn files a suggestion", SUGGEST_USAGE)
+    for name in ("--key", "--title"):
+        if name not in found:
+            raise UsageError("%s is needed" % name, SUGGEST_USAGE)
+    body = _stdin_text() if words == ["-"] else _utf8(" ".join(words))
+    if not body.strip():
+        raise UsageError("the body is needed (the words, or - to read stdin)", SUGGEST_USAGE)
+    request = {"case": case, "key": _utf8(found["--key"]), "title": _utf8(found["--title"]), "body": body,
+               "hosts": [_utf8(host) for host in found.get("--host", [])], "security": "--security" in found}
+    if "--again" in found:
+        request["again"] = _utf8(found["--again"])
+    answer = client.post_json("/api/suggest", request)
+    say(json.dumps(answer) + "\n" if "--json" in found else "case %s: filed\n" % answer.get("case"))
+    return 0
 
 
 def cmd_tell(client, argv):
@@ -1432,12 +1703,10 @@ def cmd_ask(client, argv):
         if not wait:
             say(json.dumps(reply) + "\n" if as_json else "case %d: Claude has it (hk ask --case %d follows it)\n" % (cid, cid))
             return 0
+    _leave_on_ctrl_c(130, err=("hk: case %d goes on: hk ask --case %d follows it, hk stop %d ends it\n"
+                               % (cid, cid, cid)).encode())    # from the case number on, a Ctrl-C says the turn goes on
     say(json.dumps({"case": cid}) + "\n" if as_json else "case %d\n" % cid)
-    try:
-        return _follow(client, cid, after, wait, as_json, body is not None)
-    except KeyboardInterrupt:
-        say("hk: case %d goes on: hk ask --case %d follows it, hk stop %d ends it\n" % (cid, cid, cid), sys.stderr)
-        return 130
+    return _follow(client, cid, after, wait, as_json, body is not None)
 
 
 def cmd_stop(client, argv):
@@ -1452,6 +1721,20 @@ def cmd_stop(client, argv):
     cid = _case_id(positional[0], STOP_USAGE)
     answer = client.post_json("/api/ask/%d/stop" % cid, {})
     say(json.dumps(answer) + "\n" if "--json" in found else "case %d: stop sent\n" % cid)
+    return 0
+
+
+def cmd_scout(client, argv):
+    found, positional = split_options(argv, SCOUT_USAGE, flags=("--json",))
+    if found.get("--help"):
+        say(SCOUT_USAGE + "\n\nStarts the scout's look now, on a case of its own, and leaves its daily one as it is. Exit: 0 "
+            "started, 1 the scout can't look\n(Claude Code is off, or the `[scout] notes` file can't be read: the message says which), "
+            "2 one is running already,\n3 housekeepd not answering.\n")
+        return 0
+    if positional:
+        raise UsageError("hk scout takes no words", SCOUT_USAGE)
+    answer = client.post_json("/api/scout", {})
+    say(json.dumps(answer) + "\n" if "--json" in found else "case %d: the scout is looking\n" % answer["case"])
     return 0
 
 
@@ -1707,19 +1990,21 @@ def cmd_prompt(client, argv):
 # -- entry ------------------------------------------------------------------------------------------
 
 FREE_TEXT_OPTIONS = {"ask": ("--no-wait", "--json", "--look", "--case", "--finding", "-h", "--help"),
-                     "settle": ("--json", "-h", "--help")}    # what may stand before the words of these verbs
+                     "settle": ("--json", "-h", "--help"),    # what may stand before the words of these verbs
+                     "suggest": ("--key", "--title", "--host", "--again", "--security", "--json", "-h", "--help")}
+SUGGEST_VALUED = ("--key", "--title", "--host", "--again")
 
 
 def take_globals(argv):
-    """(argv without --socket/--token-file, socket, token file). For `ask` and `settle` they are taken only before the
-    words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that. `hk prompt`
-    does the same for a reason: it starts at the third word (after the id and the verb), unless that is `answer`, whose
-    words take options anywhere."""
+    """(argv without --socket/--token-file, socket, token file). For `ask`, `settle` and `suggest` they are taken only
+    before the words: from the first word on, everything is the text, so `hk ask what does --socket do` asks that, and
+    an option's value is no word. `hk prompt` does the same for a reason: it starts at the third word (after the id and
+    the verb), unless that is `answer`, whose words take options anywhere. So does `hk case`, for a verb with a reason."""
     sock = os.environ.get("HK_SOCKET") or DEFAULT_SOCKET
     token = os.environ.get("HK_TOKEN_FILE") or DEFAULT_TOKEN
     rest = []
     verb, seen = None, False
-    words = []    # `hk prompt`: its words so far (the id and the verb come first, then a reason)
+    words = []    # `hk prompt` and `hk case`: their words so far (the id and the verb come first, then a reason)
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -1749,10 +2034,17 @@ def take_globals(argv):
                 if len(words) > 2 and "answer" not in words[:2]:
                     rest.extend(argv[i - 1:])    # a reason: it starts here
                     break
+        elif verb == "cases":
+            if not a.startswith("-") or a == "-":
+                words.append(a)
+                if _reason_started(words):
+                    rest.extend(argv[i - 1:])    # a reason: it starts here
+                    break
         elif verb in FREE_TEXT_OPTIONS and name.lower() not in FREE_TEXT_OPTIONS[verb]:
             rest.extend(argv[i - 1:])    # the first word: the text starts here
             break
-        elif name.lower() in ("--case", "--finding") and not eq and i < len(argv):
+        elif (name.lower() in ("--case", "--finding") or verb == "suggest" and name.lower() in SUGGEST_VALUED) \
+                and not eq and i < len(argv):
             rest.append(a)
             a, i = argv[i], i + 1
         rest.append(a)
@@ -1764,7 +2056,8 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "notes": "notes", "note": "notes", "expected": "expected", "expect": "expected",
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
-            "prompts": "prompt", "tool": "tool"}
+            "prompts": "prompt", "tool": "tool", "inventory": "inventory", "inv": "inventory", "suggest": "suggest",
+            "scout": "scout"}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
                  "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
@@ -1799,6 +2092,7 @@ def agent_refusal(argv, env):
 
 def main(argv, prog="hk"):
     """Runs one command line and returns the exit code."""
+    _leave_on_ctrl_c(130)    # Ctrl-C ends it where it is; a command with something to say or undo sets its own
     try:
         sys.stdout.reconfigure(errors="replace")
     except (AttributeError, ValueError):
@@ -1823,7 +2117,8 @@ def main(argv, prog="hk"):
         return {"status": cmd_status, "list": cmd_list, "run": cmd_run, "history": cmd_history, "cases": cmd_cases,
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,
-                "stop": cmd_stop, "prompt": cmd_prompt, "tool": cmd_tool}[command](client, argv[1:])
+                "stop": cmd_stop, "prompt": cmd_prompt, "tool": cmd_tool, "inventory": cmd_inventory,
+                "suggest": cmd_suggest, "scout": cmd_scout}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)
@@ -1835,5 +2130,3 @@ def main(argv, prog="hk"):
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())    # `hk run x | head`: no traceback at exit
         return 141
-    except KeyboardInterrupt:
-        return 130

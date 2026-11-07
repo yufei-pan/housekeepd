@@ -177,11 +177,12 @@ def quiet_line(quiet, page_url, name):
 def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None, known=(), extras=None):
     """(title, body) of the daily digest from engine.status(): open warn/fail lines, then notes; then, from
     `extras` (CaseBook.digest_parts and SafeList.digest_parts), the Daily look (at most LOOK_LINES_MAX lines), the
-    Inbox answers, what was Fixed automatically, every Auto-fix paused, the notes needing Claude Code and what
-    triage kept quiet; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
+    Inbox answers, the Suggestions filed and how many more wait, what is New on hosts, what was Fixed automatically,
+    every Auto-fix paused, the notes needing Claude Code, what triage kept quiet, and the scout's and Monday's tasks
+    lines; then the warn and fail findings `cleared` since the last digest (closed store rows: host,
     text, first seen, how long it lasted), the 24 h numbers and the page link. Over BODY_MAX bytes, cleared lines go
-    first, then the look lines, then the fixed ones, then the inbox lines, then open ones; a paused line never goes
-    (a pause is never forgotten), and nor does the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order)
+    first, then the look lines, the fixed ones, the host lines, the suggestions, the inbox lines, then open ones; a
+    paused line never goes (a pause is never forgotten), and nor do the scout's line, the tasks line and the `Off:` line of each tool that's off. A finding in `extras["autofixed_findings"]` (the ids of the fixed lines, in order)
     is not also listed as cleared while its fixed line is shown; one whose line was cut stays in the cleared lines."""
     rank = {"fail": 0, "warn": 1, "note": 2}
     zone = zone or datetime.timezone.utc
@@ -192,6 +193,9 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     inbox = [scrub_push(_oneline(x), known)[:300] for x in extras.get("inbox_lines") or ()]
     fixed = [scrub_push(_oneline(x), known)[:300] for x in extras.get("autofix_lines") or ()]
     paused = [scrub_push(_oneline(x), known)[:300] for x in extras.get("paused_lines") or ()]
+    ideas = [scrub_push(_oneline(x), known)[:300] for x in extras.get("suggestion_lines") or ()]
+    fresh = [scrub_push(_oneline(x), known)[:300] for x in extras.get("host_lines") or ()]
+    ideas_more = extras.get("suggestions_more") or 0
     tail = ["Auto-fix paused:"] + paused if paused else []
     for off in status.get("tools_off") or ():
         since = datetime.datetime.fromtimestamp(off["since"], zone).strftime("%Y-%m-%d")
@@ -203,6 +207,7 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")
     if quiet:
         tail.append(quiet)
+    tail += [cut_bytes(scrub_push(_oneline(extras[k]), known), 300) for k in ("scout_line", "tasks_line") if extras.get(k)]
     # `autofixed_findings`: the ids of `autofix_lines`, in order. A finding with a fixed line leaves "Cleared" only
     # while that line is shown.
     ids = list(extras.get("autofixed_findings") or ())
@@ -220,17 +225,29 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
             return []
         return [head] + items[:n] + (["… %d more on the page" % (len(items) - n)] if n < len(items) else [])
 
-    def build(n, lk, ik, fk, k):
+    def suggestions(n):
+        if not ideas_more:
+            return section("Suggestions:", ideas, n)
+        return (section("Suggestions:", ideas, n) or ["Suggestions:"]) + ["%d %swaiting" % (ideas_more, "more " if ideas else "")]
+
+    def new_on_hosts(n):    # a cut says no number: `fresh` may end in a `… n more` of its own
+        if not fresh:
+            return []
+        return ["New on hosts:"] + fresh[:n] + (["… more in hk inventory --changes 1d"] if n < len(fresh) else [])
+
+    def build(n, lk, ik, fk, k, hk, sk):
         more = ["... and %d more on the page" % (len(lines) - n)] if n < len(lines) else []
         hidden = set(ids[:fk])
         shown = [text for cid, text in gone if cid is None or cid not in hidden]
         part = (["Cleared since the last digest:"] + shown[:k] + (["… %d more" % (len(shown) - k)]
                                                                   if k < len(shown) else []) if shown else [])
         return "\n".join(lines[:n] + more + section("Daily look:", looks, lk) + section("Inbox:", inbox, ik)
+                         + suggestions(sk) + new_on_hosts(hk)
                          + section("Fixed automatically:", fixed, fk) + tail + part + footer)
 
-    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed), min(len(gone), CLEARED_MAX)]
-    for i in (4, 1, 3, 2, 0):    # what goes first: cleared, look, fixed, inbox, then the open findings
+    counts = [len(lines), min(len(looks), LOOK_LINES_MAX), len(inbox), len(fixed), min(len(gone), CLEARED_MAX),
+              len(fresh), len(ideas)]
+    for i in (4, 1, 3, 5, 6, 2, 0):    # what goes first: cleared, look, fixed, host lines, suggestions, inbox, open findings
         while counts[i] > 0 and len(build(*counts).encode()) > BODY_MAX:
             counts[i] -= 1
     return "housekeepd: " + status["verdict"]["text"], build(*counts)

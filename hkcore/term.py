@@ -34,7 +34,9 @@ _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")
 _STRONG = (re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), re.compile(r"(^|[^A-Za-z0-9_])__(?=\S)(.+?)(?<=\S)__(?![A-Za-z0-9_])"))
 _LINE_END = re.compile(r"\r\n|\r|\n")    # the line breaks blocks.segments() splits on
 _TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
-_BIDI = "\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069"
+# Bidi marks and overrides, the line and paragraph separators (str.splitlines() breaks a line at them, a terminal doesn't),
+# and the tag block, which draws nothing and reaches a model as text.
+_BIDI = "\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f"
 # A colour span inside drawn text is two marks, U+FDD0+i before it and U+FDE0+i after it (i: its level's index in
 # SPAN_LEVELS). They are noncharacters, take no columns, and come only from _mark(): safe() replaces any in tool text.
 _MARK_OPEN, _MARK_CLOSE = 0xFDD0, 0xFDE0
@@ -45,8 +47,8 @@ _CODE_SPAN = re.compile(r"(`+)(?!`)(.*?[^`])\1(?!`)|`+")    # web/md.js inline()
 
 
 def safe(text):
-    """`text` with tabs expanded and every control character (ESC, BEL, C1, bidi marks and overrides) replaced by
-    U+FFFD."""
+    """`text` with tabs expanded and every control character (ESC, BEL, C1, bidi marks and overrides, U+2028 and U+2029,
+    the tag block) replaced by U+FFFD."""
     return _CONTROL.sub("\ufffd", str(text).replace("\t", "    "))
 
 
@@ -661,6 +663,9 @@ def _head(status, host, width, compact=False):
         if len(need) > NEED_SHOWN:
             _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
         lines.extend(_note_lines(notes, width))
+        ideas = (status.get("verdict") or {}).get("suggestions") if host is None else 0
+        if ideas:
+            _emit(lines, "%d suggestion%s: hk show --suggestions" % (ideas, "" if ideas == 1 else "s"), "dim", width, "clip")
         for c in listed[:NEED_SHOWN]:
             _emit(lines, _case_line(c), _case_style(c), width, "clip")
         if len(listed) > NEED_SHOWN:

@@ -13,64 +13,24 @@ program on a known port is new. Each names its first process's command line, mas
 parameter holds the keys housekeepd's Expected taps cover (the engine fills it on every run): they print no
 finding and count as expected on the card, like a line of the list."""
 from collections import namedtuple
-import ipaddress
-import os
 from pathlib import Path
 import re
 import sys
 
+from hkinv import Sock, WILDCARDS, beyond, clean_name, parse_ss, script_of    # Sock too: its tests read it here
 import hktool
-from hktool import Report, color, run_cmd
+from hktool import Report, color, expected_keys, run_cmd
 
 Finding = namedtuple("Finding", "level key text")
-Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
 Entry = namedtuple("Entry", "proto port process comment")    # port: int or "*"; process: "-" = any
 Match = namedtuple("Match", "sock unit entry prog")    # prog: the key's program part (program())
 
-LOOPBACK_IFACES = {"lo"}
-TAILNET_IFACES = {"tailscale0"}
-TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
-USER = re.compile(r'\("(.*?)",pid=(\d+)')
 CMDLINE_MAX = 100
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
-WILDCARDS = {"*", "0.0.0.0", "[::]", "::"}
 KEY_ODD = re.compile(r"[^\w.@+-]")
-# Interpreters, whose name alone says little: the key takes their script or module too (script_of). The engine's
-# carry-over (hkcore/engine.py, _listen_who) reads old texts with the same rules.
-INTERPRETER = re.compile(r"(python[\d.]*|node|nodejs|perl[\d.]*|ruby[\d.]*|php[\d.]*|bash|sh|dash|zsh|java)$")
-SHELLS = {"bash", "sh", "dash", "zsh"}
-VALUE_FLAGS = {"-W", "-X", "-cp", "-classpath", "--class-path", "-r", "--require"}    # their value is no script
 
 
 # -- readers ---------------------------------------------------------------------------------------------
-
-def clean_name(text, limit=40):
-    """A process name as one short printable run (it is untrusted; backticks stay, they are only text here)."""
-    s = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
-    return s if len(s) <= limit else s[:limit - 1] + "…"
-
-
-def parse_ss(text):
-    """Sockets from `ss -Hltnup`: Netid State Recv-Q Send-Q Local:Port Peer:Port [users:((\"name\",pid=..,fd=..),..)].
-    A socket without users has the process `kernel` (nfsd, lockd). Lines that are not a socket are skipped."""
-    socks = []
-    for line in text.splitlines():
-        f = line.split(None, 6)
-        if len(f) < 6 or f[0].lower() not in ("tcp", "udp"):
-            continue
-        host_part, _, port = f[4].rpartition(":")
-        m = re.match(r"^(\[[^\]]*\]|[^%]*)(?:%(\S+))?$", host_part)
-        if not m or not port.isdigit():
-            continue
-        names, pids = [], []
-        for n, pid in USER.findall(f[6] if len(f) > 6 else ""):
-            if n not in names:
-                names.append(n)
-            if int(pid) not in pids:
-                pids.append(int(pid))
-        socks.append(Sock(f[0].lower(), m.group(1), m.group(2) or "", int(port), names or ["kernel"], pids))
-    return socks
-
 
 def parse_socket_units(text):
     """[(listen, unit)] from `systemctl list-sockets --all --no-legend --plain` (LISTEN UNIT ACTIVATES; LISTEN may
@@ -83,11 +43,6 @@ def parse_socket_units(text):
     return out
 
 
-def expected_keys(text):
-    """housekeepd's Expected keys from the `expected` parameter: words split on spaces or commas."""
-    return set(k for k in re.split(r"[\s,]+", text or "") if k)
-
-
 def socket_unit(sock, units):
     """The socket unit that owns this socket (a systemd-held one shows only `systemd` as its process), or ""."""
     for listen, unit in units:
@@ -95,21 +50,6 @@ def socket_unit(sock, units):
         if port == str(sock.port) and (host_part == sock.addr or (host_part in WILDCARDS and sock.addr in WILDCARDS)):
             return unit
     return ""
-
-
-def beyond(sock):
-    """True unless the socket is on loopback or the tailnet."""
-    if sock.iface in LOOPBACK_IFACES or sock.iface in TAILNET_IFACES:
-        return False
-    if sock.addr in WILDCARDS:
-        return True
-    try:
-        ip = ipaddress.ip_address(sock.addr.strip("[]"))
-    except ValueError:
-        return True
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return not (ip.is_loopback or any(ip in net for net in TAILNET_NETS))
 
 
 def entry_lines(text):
@@ -148,33 +88,6 @@ def entry_matches(entry, sock, unit="", prog=""):
     if entry.process == "-" or (prog and entry.process == prog):
         return True
     return any(n == entry.process or n.startswith(entry.process + " ") for n in sock.names + ([unit] if unit else []))
-
-
-def script_of(comm, argv):
-    """An interpreter's script or module from its argv: the module after -m, `inline` for -c (and -e, --eval
-    outside the shells), else the first argument that is no flag, by basename. "" when `comm` is no interpreter
-    or there is none (an interactive shell)."""
-    if not argv or not INTERPRETER.match(comm):
-        return ""
-    shell = comm in SHELLS
-    args = [str(a) for a in argv[1:]]
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "-m":
-            return args[i + 1] if i + 1 < len(args) else ""
-        if a.startswith("-m") and not shell and not a.startswith("--"):
-            return a[2:]
-        if a == "-c" or (shell and a.startswith("-") and not a.startswith("--") and "c" in a[1:]) or \
-                (not shell and a in ("-e", "--eval")):
-            return "inline"
-        if a == "--":
-            return os.path.basename(args[i + 1]) if i + 1 < len(args) else ""
-        if a.startswith("-"):
-            i += 2 if a in VALUE_FLAGS else 1
-            continue
-        return os.path.basename(a.rstrip("/")) or a
-    return ""
 
 
 def program(sock, unit, cmdline=lambda pid: None):

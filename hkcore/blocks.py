@@ -48,10 +48,11 @@ def _plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
-def verdict_text(need_you, notes):
+def verdict_text(need_you, notes, suggestions=0):
     head = "All good" if not need_you else "%s %s you" % (_plural(need_you, "thing"),
                                                           "needs" if need_you == 1 else "need")
-    return head + (" · " + _plural(notes, "note") if notes else "")
+    return (head + (" · " + _plural(notes, "note") if notes else "")
+            + (" · " + _plural(suggestions, "suggestion") if suggestions else ""))
 
 
 @dataclass
@@ -59,6 +60,7 @@ class Segment:
     kind: str    # markdown, status, metrics, chart, log, action, code
     info: str    # the fence's info string ("" for markdown)
     body: str
+    span: tuple = field(default=(0, 0, 0), compare=False, repr=False)    # a fence: its line numbers (open, body end, end)
 
 
 _LINES = re.compile(r"\r\n|\r|\n")    # CommonMark line endings; not U+2028, \x0b, \x1c and the rest of splitlines()
@@ -89,17 +91,19 @@ def segments(text, *, keep_blank=False):
         if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
             fence, info = m.group(1), m.group(2).strip()
             body = []
+            first = i
             i += 1
             while i < len(lines):
                 c = _CLOSE.match(lines[i])
                 if c and c.group(1)[0] == fence[0] and len(c.group(1)) >= len(fence):
-                    i += 1
                     break
                 body.append(lines[i])
                 i += 1
+            last = i
+            i = min(i + 1, len(lines))    # past the closing line, when there is one
             flush_md()
             word = info.split(None, 1)[0].lower() if info else ""
-            out.append(Segment(word if word in KINDS else "code", info, "\n".join(body)))
+            out.append(Segment(word if word in KINDS else "code", info, "\n".join(body), (first, last, i)))
         else:
             md.append(lines[i])
             i += 1
@@ -168,6 +172,9 @@ class Finding:
     kind: str = ""    # "" (a card finding), security, hog or detector: what the finding is, apart from its level
     hold: object = None    # float | None: seconds the condition must last before the finding counts
     known: str = "hide"    # what a known (baseline) item shows as: a status level, or hide
+    again: str = "hide"    # what a seen item shows as when it is back with no open security finding: a level, or hide
+    group: str = ""    # the key of the group it is a member of
+    head: str = ""    # that group's words, which group_face counts
 
     @property
     def ident(self):
@@ -204,22 +211,30 @@ _METRIC_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
 
 
 # A status block's info: `status [word ...]`, words read in any case. A word is a kind (FINDING_KINDS or a synonym),
-# hold=<duration> or known=<level|hide>; spaces around "=" are allowed. Any other word, or a bad value, is ignored
-# and recorded in bad_lines, so a newer tool's attribute never breaks an older engine. With two kinds the first wins.
+# hold=<duration>, known=<level|hide>, again=<level|hide> (with no again word it is whatever known is) or the bare word
+# group; spaces around "=" are allowed. Any other word, or a bad value, is ignored and recorded in bad_lines, so a newer
+# tool's attribute never breaks an older engine. With two kinds the first wins.
+# `group` is for a security block alone: its first line, the head, gives the group's key and words, and the other lines
+# are its members. A block without a good head reads as a plain one, with `status group` in bad_lines.
 FINDING_KINDS = ("security", "hog", "detector")
 _KIND_SYNONYMS = {"sec": "security"}
 _HIDE = ("hide", "none", "off")
+GROUP_KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._+@-]{0,120}")    # our rule for a group's key; never `hk:` or `event:`
+_GROUP_WORD = re.compile(r"\s+group(?=\s|$)", re.I)
 
 
 def status_attrs(info, bad=None):
-    """(kind, hold, known) from a status fence's info string. Bad words are appended to `bad` when given."""
-    kind, hold, known = "", None, "hide"
+    """(kind, hold, known, again, grouped) from a status fence's info string. Bad words are appended to `bad` when
+    given."""
+    kind, hold, known, again, grouped = "", None, "hide", None, False
     words = re.sub(r"\s*=\s*", "=", info).split()[1:]    # words[0] is "status"
     for word in words:
         w = word.lower()
         name, sep, value = w.partition("=")
         try:
-            if not sep:
+            if w == "group":
+                grouped = True
+            elif not sep:
                 k = _KIND_SYNONYMS.get(w, w)
                 if k not in FINDING_KINDS:
                     raise ValueError
@@ -228,17 +243,20 @@ def status_attrs(info, bad=None):
                 kind = k
             elif name == "hold":
                 hold = parse_duration(value)
-            elif name == "known":
+            elif name in ("known", "again"):
                 level = "hide" if value in _HIDE else parse_level(value)
                 if level is None:
                     raise ValueError
-                known = level
+                if name == "known":
+                    known = level
+                else:
+                    again = level
             else:
                 raise ValueError
         except ValueError:
             if bad is not None:
                 bad.append("status %s" % word[:200])
-    return kind, hold, known
+    return kind, hold, known, known if again is None else again, grouped    # a returning item shows as `known` says, unless told
 
 
 def parse(text):
@@ -255,19 +273,89 @@ def parse(text):
     return p
 
 
-def _parse_status(body, p, attrs=("", None, "hide")):
-    for line in _LINES.split(body):
+def _status_line(line, attrs):
+    """A status block's line as a Finding with the block's attrs, or None when it is no finding."""
+    m = _STATUS.match(line.strip())
+    level = parse_level(m.group(1)) if m else None
+    key = m.group(2).strip() if m and m.group(2) else None
+    text = m.group(3).strip() if m and m.group(3) else key    # `fail [restic]`: the key is the text
+    if level is None or not text:
+        return None
+    return Finding(level, key or None, text, *attrs)
+
+
+def _group_of(lines, attrs):
+    """(key, text) of the head of a block of `lines` with these attrs, or None: the block isn't a group, or its first
+    line is no good head (a status line under a key of GROUP_KEY's, with words of its own; its level isn't read)."""
+    if not attrs[4] or attrs[0] != "security":
+        return None
+    f = _status_line(next((l for l in lines if l.strip()), ""), attrs[:4])
+    if f is None or not f.key or not GROUP_KEY.fullmatch(f.key) or f.key.startswith(("hk:", "event:")) or f.text == f.key:
+        return None
+    return f.key, f.text
+
+
+def _parse_status(body, p, attrs=("", None, "hide", "hide", False)):
+    lines = _LINES.split(body)
+    group = _group_of(lines, attrs)
+    if attrs[4] and group is None:
+        p.bad_lines.append("status group")
+    shown = attrs[:4] + (group or ("", ""))
+    head = group is not None    # the first line to come is the head, which is no finding
+    for line in lines:
         line = line.strip()
         if not line:
             continue
-        m = _STATUS.match(line)
-        level = parse_level(m.group(1)) if m else None
-        key = m.group(2).strip() if m and m.group(2) else None
-        text = m.group(3).strip() if m and m.group(3) else key    # `fail [restic]`: the key is the text
-        if level is None or not text:
-            p.bad_lines.append(line)
+        if head:
+            head = False
             continue
-        p.findings.append(Finding(level, key or None, text, *attrs))
+        f = _status_line(line, shown)
+        if f is None:
+            p.bad_lines.append(line)
+        else:
+            p.findings.append(f)
+
+
+def group_face(head, members):
+    """(level, text) a group shows with these members: the worst level, and the one member's own text or their count
+    before the head's words. The engine's row and the card both come from here, so they can't disagree."""
+    level = max((m.level for m in members), key=LEVEL_ORDER.__getitem__)
+    return level, members[0].text if len(members) == 1 else "%d %s" % (len(members), head)
+
+
+def drop_status_lines(text, hidden):
+    """`text` without the lines of its `security` status blocks whose finding `hidden(finding)` is true for; a block
+    left with no line goes whole. A group block (`hidden` is asked of its members, never its head) shows as one line under
+    the group's key, as group_face says, in a fence without the word `group`; with no member left it goes whole. The rest
+    is as written. `text` itself when nothing is dropped."""
+    lines = _LINES.split(text)
+    drop, swap = set(), {}
+    for seg in segments(text):
+        if seg.kind != "status":
+            continue
+        attrs = status_attrs(seg.info)
+        if attrs[0] != "security":
+            continue
+        opened, last, end = seg.span
+        body = range(opened + 1, last)
+        group = _group_of(lines[opened + 1:last], attrs)
+        if group is not None:
+            head = next(i for i in body if lines[i].strip())
+            found = (_status_line(lines[i], attrs[:4] + group) for i in body if i != head)
+            members = [f for f in found if f is not None and not hidden(f)]
+            drop.update(range(opened, end) if not members else body)
+            if members:
+                swap[opened] = _GROUP_WORD.sub("", lines[opened])
+                level, words = group_face(group[1], members)
+                swap[head] = "%s [%s] %s" % (level, group[0], words)
+            continue
+        plain = attrs[:4] + ("", "")
+        gone = [i for i in body if (f := _status_line(lines[i], plain)) is not None and hidden(f)]
+        if gone:
+            drop.update(gone)
+            if len(gone) == sum(1 for i in body if lines[i].strip()):
+                drop.update(range(opened, end))
+    return "\n".join(swap.get(i, l) for i, l in enumerate(lines) if i not in drop or i in swap) if drop else text
 
 
 def _parse_metrics(body, p):

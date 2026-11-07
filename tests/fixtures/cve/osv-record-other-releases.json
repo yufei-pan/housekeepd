@@ -1,0 +1,89 @@
+{
+ "id": "DEBIAN-CVE-2023-38039",
+ "details": "When curl retrieves an HTTP response, it stores the incoming",
+ "modified": "2026-10-26T18:02:41.322030738Z",
+ "published": "2023-09-15T04:15:10.127Z",
+ "upstream": [
+  "CVE-2023-38039"
+ ],
+ "affected": [
+  {
+   "package": {
+    "name": "curl",
+    "ecosystem": "Debian:12"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "7.88.1-10+deb12u3"
+      }
+     ]
+    }
+   ],
+   "versions": [
+    "7.88.1-10",
+    "7.88.1-10+deb12u1",
+    "7.88.1-10+deb12u1~bpo11+1"
+   ],
+   "ecosystem_specific": {
+    "urgency": "not yet assigned"
+   }
+  },
+  {
+   "package": {
+    "name": "curl",
+    "ecosystem": "Debian:13"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "8.3.0-1"
+      }
+     ]
+    }
+   ],
+   "ecosystem_specific": {
+    "urgency": "not yet assigned"
+   }
+  },
+  {
+   "package": {
+    "name": "curl",
+    "ecosystem": "Debian:14"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "8.3.0-1"
+      }
+     ]
+    }
+   ],
+   "ecosystem_specific": {
+    "urgency": "not yet assigned"
+   }
+  }
+ ],
+ "schema_version": "1.9.0",
+ "severity": [
+  {
+   "type": "CVSS_V3",
+   "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+  }
+ ]
+}

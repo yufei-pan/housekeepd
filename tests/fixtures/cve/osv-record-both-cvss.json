@@ -1,0 +1,72 @@
+{
+ "id": "GHSA-g4mx-q9vg-27p4",
+ "summary": "urllib3's request body not stripped after redirect from 303 ",
+ "details": "urllib3 previously wouldn't remove the HTTP request body whe",
+ "aliases": [
+  "CVE-2023-45803",
+  "PYSEC-2023-212"
+ ],
+ "modified": "2026-09-10T03:50:03.706889410Z",
+ "published": "2023-10-17T20:15:25Z",
+ "affected": [
+  {
+   "package": {
+    "name": "urllib3",
+    "ecosystem": "PyPI"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "2.0.0"
+      },
+      {
+       "fixed": "2.0.7"
+      }
+     ]
+    }
+   ],
+   "versions": [
+    "2.0.0",
+    "2.0.1",
+    "2.0.2"
+   ]
+  },
+  {
+   "package": {
+    "name": "urllib3",
+    "ecosystem": "PyPI"
+   },
+   "ranges": [
+    {
+     "type": "ECOSYSTEM",
+     "events": [
+      {
+       "introduced": "0"
+      },
+      {
+       "fixed": "1.26.18"
+      }
+     ]
+    }
+   ],
+   "versions": [
+    "0.2",
+    "0.3",
+    "0.3.1"
+   ]
+  }
+ ],
+ "schema_version": "1.9.0",
+ "severity": [
+  {
+   "type": "CVSS_V3",
+   "score": "CVSS:3.1/AV:A/AC:H/PR:H/UI:N/S:U/C:H/I:N/A:N"
+  },
+  {
+   "type": "CVSS_V4",
+   "score": "CVSS:4.0/AV:A/AC:L/AT:P/PR:H/UI:N/VC:H/VI:N/VA:N/SC:N/SI:N/SA:N"
+  }
+ ]
+}

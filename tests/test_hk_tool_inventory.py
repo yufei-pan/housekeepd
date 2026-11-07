@@ -1,0 +1,1500 @@
+"""The inventory tool (tools/inventory/run) and what it adds to hkinv, on a made-up /proc tree under a temp root, with a
+fake `run`. Rows are read back through the real InventoryFilter. No test reads the real /proc or asks a real program."""
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import textwrap
+import time
+
+import pytest
+
+import hkinv
+from hkinv import OsInfo, Proc, Sock
+from hkcore import blocks
+from hkcore.inventory import InventoryFilter
+from hk_testlib import HK, load_run, py39
+from test_hk_hkinv import go_block
+
+DEBIAN = OsInfo("debian", "13", "", "Debian GNU/Linux 13 (trixie)")
+ROCKY = OsInfo("rocky", "9.8", "rhel centos fedora", "Rocky Linux 9.8")
+ROLLING = OsInfo("rolling", "", "", "A rolling distribution")
+USER_SCOPE = "0::/user.slice/user-1000.slice/session-3.scope\n"
+TOKEN = "hk-test-not-a-secret"
+LISTEN = 'tcp LISTEN 0 128 %s:%d %s:* users:(("%s",pid=%d,fd=7))\n'
+
+
+def listener(addr, port, name, pid):
+    return LISTEN % (addr, port, "0.0.0.0", name, pid)
+
+
+class World:
+    """A host: a temp root, its /proc, and the answers of the programs a run asks. `run` is the World itself."""
+
+    def __init__(self, root):
+        self.root = Path(root)
+        self.packages = [("systemd", "257-1", "Debian"), ("openssh-server", "1:9.2-1", "Debian")]
+        self.owned = {"/usr/lib/systemd/systemd": "systemd"}
+        self.answers = {}
+        self.ss = ""
+        self.calls = []
+        self.put("etc/os-release", 'ID=debian\nVERSION_ID=13\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
+        self.proc(1, "/usr/lib/systemd/systemd", comm="systemd", cgroup="0::/init.scope\n")
+
+    def put(self, rel, text=""):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def proc(self, pid, exe, comm=None, argv=None, cgroup=USER_SCOPE, root=None, cwd="/", start=None):
+        base = self.root / "proc" / str(pid)
+        base.mkdir(parents=True)
+        os.symlink(exe, str(base / "exe"))
+        os.symlink(str(root or self.root), str(base / "root"))
+        os.symlink(cwd, str(base / "cwd"))
+        (base / "comm").write_text((comm or os.path.basename(exe))[:15] + "\n")
+        (base / "cmdline").write_bytes(b"\0".join(a.encode() for a in (argv or [exe])) + b"\0")
+        (base / "cgroup").write_text(cgroup)
+        if start is not None:    # field 22, after a comm that may hold anything, a ")" included
+            name = (comm or os.path.basename(exe))[:15]
+            (base / "stat").write_text("%d (%s) S %s %d\n" % (pid, name, " ".join(["1"] * 18), start))
+
+    def container_root(self, name, database=True):
+        root = self.root / "containers" / name
+        root.mkdir(parents=True)
+        if database:
+            (root / "var/lib/dpkg").mkdir(parents=True)
+            (root / "var/lib/dpkg/status").write_text(
+                "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9\n\n")
+            (root / "etc").mkdir()
+            (root / "etc/os-release").write_text("ID=debian\nVERSION_ID=12\n")
+        return root
+
+    def __call__(self, argv, timeout=10, errors="replace"):
+        assert timeout, "every run call has a timeout: %r" % (argv,)
+        self.calls.append(list(argv))
+        for prefix, reply in self.answers.items():
+            if tuple(argv[:len(prefix)]) == prefix:
+                return reply
+        head = argv[0]
+        if head == "ss":
+            return 0, self.ss, ""
+        if argv[:2] == ["dpkg-query", "-W"]:
+            return 0, "".join("%s\t%s\t\t\tii \n" % (n, v) for n, v, _ in self.packages), ""
+        if argv[:2] == ["dpkg-query", "-S"]:
+            return self.dpkg_owners(argv[2:])
+        if argv == ["apt-cache", "policy"]:
+            return 0, self.policy_files(), ""
+        if argv[:2] == ["apt-cache", "policy"]:
+            return 0, self.policy_names(), ""
+        if argv[:2] == ["systemctl", "show"]:
+            return 0, "".join("Id=%s\nActiveState=inactive\nUnitFileState=disabled\n\n" % a
+                              for a in argv if a.endswith(".service")), ""
+        if head == "ip":
+            return 0, "1: lo    inet 127.0.0.1/8 scope host lo\\\n1: lo    inet6 ::1/128 scope host \\\n", ""
+        return 127, "", "%s: not found" % head
+
+    def dpkg_owners(self, paths):
+        out, err = [], []
+        for path in paths:
+            if path.rstrip("/") in self.owned:    # dpkg answers a listed folder without its slash
+                out.append("%s: %s\n" % (self.owned[path.rstrip("/")], path.rstrip("/") if path != "/" else path))
+            else:
+                err.append("dpkg-query: no path found matching pattern %s\n" % path)
+        return (1 if err else 0), "".join(out), "".join(err)
+
+    def policy_files(self):
+        return ("Package files:\n 100 /var/lib/dpkg/status\n     release a=now\n"
+                + "".join(" 500 http://repo.example/%s stable/main amd64 Packages\n"
+                          "     release o=%s,a=stable,c=main\n" % (o, o)
+                          for o in sorted({o for _, _, o in self.packages if o})))
+
+    def policy_names(self):
+        text = ""
+        for name, version, origin in self.packages:
+            text += "%s:\n  Installed: %s\n  Version table:\n *** %s 500\n" % (name, version, version)
+            if origin:
+                text += "        500 http://repo.example/%s stable/main amd64 Packages\n" % origin
+            text += "        100 /var/lib/dpkg/status\n"
+        return text
+
+    def go(self, tool, argv=()):
+        out = io.StringIO()
+        rc = tool.main(list(argv), root=str(self.root), run=self, out=out)
+        return Result(rc, out.getvalue())
+
+
+class Result:
+    def __init__(self, rc, text):
+        self.rc, self.raw = rc, text
+        f = InventoryFilter()
+        self.text = f.feed(text) + f.end()
+        self.seen, self.whole = f.seen, f.whole
+        self.rows = {(r[0], r[1], r[2]): r for r in f.rows}
+        self.parsed = blocks.parse(self.text)
+
+    def row(self, kind, source, name):
+        return self.rows[(kind, source, name)]
+
+    def flags(self, kind, source, name):
+        return self.row(kind, source, name)[4].split()
+
+    def names(self, kind):
+        return sorted(key[2] for key in self.rows if key[0] == kind)
+
+
+@pytest.fixture(autouse=True)
+def no_off_limits(monkeypatch):
+    """off-limits.txt is in a run's tar and not here: the tests' list stands in."""
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])
+
+
+@pytest.fixture
+def tool():
+    return load_run("inventory")
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def ctr(name="web", image="vendor/web:1", digest="sha256:" + "ab" * 32, built="2025-03-04", pid=0, network="bridge",
+        ports=None, restart="unless-stopped", auto_remove=False, labels=None, running=None):
+    """One item of `docker inspect`, in docker's shape."""
+    running = bool(pid) if running is None else running
+    return {"Name": "/" + name, "Image": digest,
+            "Config": {"Image": image, "Labels": labels or {}},
+            "HostConfig": {"RestartPolicy": {"Name": restart}, "AutoRemove": auto_remove, "NetworkMode": network,
+                           "PortBindings": {}},
+            "State": {"Running": running, "Pid": pid},
+            "NetworkSettings": {"Ports": ports or {}}}
+
+
+def docker(world, items, built="2025-03-04T01:02:03Z"):
+    ids = sorted({i["Image"] for i in items})
+    world.answers[("docker", "ps")] = (0, "".join("id%d\n" % n for n in range(len(items))), "")
+    world.answers[("docker", "inspect")] = (0, json.dumps(items), "")
+    world.answers[("docker", "image", "inspect")] = (0, json.dumps([{"Id": i, "Created": built} for i in ids]), "")
+
+
+# -- processes -------------------------------------------------------------------------------------------------------
+
+def test_a_process_in_a_container_root_is_skipped(tool, world):
+    other = world.container_root("c1")
+    world.proc(50, "/opt/inside/server", root=other)
+    world.proc(51, "/opt/outside/server")
+    r = world.go(tool)
+    assert "/opt/outside/server" in r.names("binary")
+    assert "/opt/inside/server" not in r.names("binary")
+    assert not any("/opt/inside/server" in c for call in world.calls for c in call)    # no owner is asked of it
+
+
+def test_a_hardened_unit_with_its_own_mount_namespace_is_kept(tool, world):
+    world.proc(60, "/opt/hard/daemon", cgroup="0::/system.slice/hard.service\n")
+    ns = world.root / "proc" / "60" / "ns"
+    ns.mkdir()
+    os.symlink("mnt:[4026532999]", str(ns / "mnt"))
+    (world.root / "proc" / "1" / "ns").mkdir()
+    os.symlink("mnt:[4026531841]", str(world.root / "proc" / "1" / "ns" / "mnt"))
+    procs = hkinv.processes(str(world.root / "proc"))
+    host = hkinv.host_root_key(str(world.root / "proc"))
+    assert {p.pid: p.root_key == host for p in procs} == {1: True, 60: True}
+    assert ("binary", "proc", "hard.service") in world.go(tool).rows
+
+
+def test_processes_reads_the_fields(world):
+    world.proc(70, "/opt/a/b (deleted)", comm="b", argv=["/opt/a/b", "--x"],
+               cgroup="0::/system.slice/system-b.slice/b@1.service/sub\n")
+    world.proc(71, "/opt/c", cgroup="0::/system.slice/docker-abc.scope\n")
+    world.proc(72, "/opt/d", cgroup="0::/user.slice/user-0.slice/user@0.service/app.slice/d.service\n")
+    (world.root / "proc" / "73").mkdir()    # a kernel thread: no exe
+    (world.root / "proc" / "self").mkdir()
+    procs = {p.pid: p for p in hkinv.processes(str(world.root / "proc"))}
+    assert set(procs) == {1, 70, 71, 72}
+    p = procs[70]
+    assert isinstance(p, Proc)
+    assert (p.exe, p.comm, p.argv, p.unit, p.deleted) == ("/opt/a/b", "b", ["/opt/a/b", "--x"], "b@1.service", True)
+    assert (procs[71].unit, procs[71].deleted) == ("", False)
+    assert procs[72].unit == ""    # a user's service isn't the system's
+
+
+def test_mapped_files_says_which_are_deleted(world):
+    world.proc(80, "/opt/a")
+    (world.root / "proc/80/maps").write_text(
+        "55d-55e r-xp 00000000 fd:00 1001 /opt/a\n"
+        "7f0-7f1 r--p 00000000 fd:00 1002 /usr/lib/libz.so.1 (deleted)\n"
+        "7f1-7f2 rw-p 00000000 00:00 0 \n"
+        "7f2-7f3 rw-p 00000000 00:00 0 [heap]\n"
+        "7f3-7f4 r--p 00000000 00:05 0 /dev/zero (deleted)\n"
+        "7f4-7f5 r--p 00000000 00:05 1028 /dev/zero (deleted)\n"    # what the kernel really prints: an inode, and a name
+        "7f5-7f6 rw-s 00000000 00:01 4097 /memfd:probe (deleted)\n"
+        "7f6-7f7 rw-s 00000000 00:01 4098 /SYSV00000000 (deleted)\n"
+        "7f7-7f8 rw-p 00000000 00:01 4099 /anon_hugepage (deleted)\n")
+    assert hkinv.mapped_files(80, str(world.root / "proc")) == {"/opt/a": False, "/usr/lib/libz.so.1": True}
+    assert hkinv.mapped_files(81, str(world.root / "proc")) == {}
+
+
+def test_an_unowned_exe_is_a_binary_row(tool, world):
+    world.proc(90, "/opt/own/tool")
+    (world.root / "opt/own").mkdir(parents=True)
+    (world.root / "opt/own/tool").write_bytes(b"\x7fELF not go")
+    r = world.go(tool)
+    row = r.row("binary", "proc", "/opt/own/tool")
+    assert row[3].startswith("sha256:") and "running" in row[4].split()
+    assert r.rc == 0 and r.whole
+    assert "1 running from no package" in r.text
+
+
+def test_an_owned_exe_is_no_binary_row(tool, world):
+    world.proc(91, "/usr/sbin/sshd", cgroup="0::/system.slice/ssh.service\n")
+    world.owned["/usr/sbin/sshd"] = "openssh-server"
+    r = world.go(tool)
+    assert r.names("binary") == []
+    assert "running" in r.flags("package", "dpkg", "openssh-server")
+
+
+def test_a_usr_merged_exe_is_asked_by_both_spellings(tool, world):
+    world.proc(92, "/usr/sbin/sshd")
+    world.owned["/sbin/sshd"] = "openssh-server"    # the package lists it the old way
+    r = world.go(tool)
+    assert r.names("binary") == []
+    assert "running" in r.flags("package", "dpkg", "openssh-server")
+
+
+def test_owner_queries_are_one_call(tool, world):
+    world.proc(93, "/opt/a")
+    world.proc(94, "/opt/b")
+    world.proc(95, "/opt/b")
+    world.go(tool)
+    asks = [c for c in world.calls if c[:2] == ["dpkg-query", "-S"]]
+    assert len(asks) == 1 and asks[0].count("/opt/b") == 1
+
+
+def test_an_owner_query_that_does_not_answer_makes_no_binary_rows_and_exit_3(tool, world):
+    world.proc(96, "/opt/a")
+    world.answers[("dpkg-query", "-S")] = (2, "", "dpkg-query: error: cannot read the database\n")
+    r = world.go(tool)
+    assert r.rc == 3 and r.names("binary") == []
+    assert "Not answered: package owners" in r.text
+    assert "running_unowned" not in r.raw
+
+
+def test_owners_per_family():
+    calls = []
+
+    def run(argv, timeout=10, errors="replace"):
+        calls.append(argv)
+        if argv[0] == "pacman":
+            return 1, "/usr/bin/ls is owned by coreutils 9.5-2\n", "error: No package owns /opt/x\n"
+        return 1, "bash\t/usr/bin/bash\nbash\t/usr/bin/sh\nfile /opt/x is not owned by any package\n", ""
+
+    assert hkinv.owners(["/usr/bin/ls", "/opt/x"], ROLLING, run) == ({"/usr/bin/ls": "coreutils"}, True)
+    assert calls[-1][:2] == ["pacman", "-Qo"]
+    assert hkinv.owners(["/usr/bin/bash", "/opt/x"], ROCKY, run) == ({"/usr/bin/bash": "bash"}, True)
+    assert calls[-1][:2] == ["rpm", "-qf"]
+    assert hkinv.owners([], DEBIAN, run) == ({}, True)
+    assert len(calls) == 2
+
+
+def test_owners_reads_dpkg_s_real_lines():
+    out = ("diversion by dash from: /usr/bin/sh\ndiversion by dash to: /usr/bin/sh.distrib\n"
+           "libc-bin, libc6:amd64: /usr/bin/ldd\ncoreutils: /usr/bin/a: b\n")
+
+    def run(argv, timeout=10, errors="replace"):
+        return 0, out, ""
+
+    assert hkinv.owners(["/usr/bin/ldd", "/usr/bin/a: b"], DEBIAN, run) == \
+        ({"/usr/bin/ldd": "libc-bin", "/usr/bin/a: b": "coreutils"}, True)
+
+
+@pytest.mark.parametrize("reply", [(126, "", "cannot start"), (124, "", ""), (127, "", "not found"),
+                                   (1, "", "error: failed to read the database\n")])
+def test_an_owner_query_that_names_nothing_is_not_ok(reply):
+    owners, ok = hkinv.owners(["/opt/x"], ROLLING, lambda argv, timeout=10, errors="replace": reply)
+    assert (owners, ok) == ({}, False)
+
+
+def test_an_owned_listener_flags_its_package(tool, world):
+    world.proc(100, "/usr/sbin/sshd")
+    world.owned["/usr/sbin/sshd"] = "openssh-server"
+    world.ss = listener("0.0.0.0", 41222, "sshd", 100) + listener("[::]", 41222, "sshd", 100)
+    r = world.go(tool)
+    assert r.names("binary") == []
+    flags = r.flags("package", "dpkg", "openssh-server")
+    assert "running" in flags and flags.count("exposed:tcp/41222") == 1
+
+
+def test_an_exe_path_with_a_newline_is_one_row(tool, world):
+    world.proc(101, "/opt/a\nb")
+    r = world.go(tool)
+    assert r.names("binary") == ["/opt/a b"]
+    assert r.parsed.findings == [] and "bad rows" not in r.text
+
+
+def test_flags_past_the_field_cap_become_a_count(tool, world):
+    world.proc(102, "/opt/many")
+    world.ss = "".join(listener("0.0.0.0", port, "many", 102) for port in range(42000, 42200))
+    r = world.go(tool)
+    flags = r.row("binary", "proc", "/opt/many")[4]
+    assert len(flags) <= 400
+    last = flags.split()[-1]
+    assert last.startswith("exposed:+") and "bad rows" not in r.text
+    shown = sum(f.startswith("exposed:tcp/") for f in flags.split())
+    assert shown + int(last.split("+")[1]) == 200
+    assert "exposed:tcp/42000" in flags.split()    # lowest first, so the row doesn't churn
+
+
+def test_an_interpreter_row_is_named_by_its_script(tool, world):
+    world.proc(103, "/opt/py/bin/python3.11", comm="python3.11", argv=["/opt/py/bin/python3.11", "-u", "/srv/app/poller.py"])
+    world.proc(104, "/opt/py/bin/python3.11", comm="python3.11", argv=["python3.11", "-m", "http.server"])
+    r = world.go(tool)
+    assert r.names("binary") == ["python+http.server", "python+poller.py"]
+
+
+def test_a_service_process_is_named_by_its_unit(tool, world):
+    world.proc(105, "/opt/svc/daemon", cgroup="0::/system.slice/svc.service\n")
+    r = world.go(tool)
+    assert r.names("binary") == ["svc.service"]
+    assert {"running", "service"} <= set(r.flags("binary", "proc", "svc.service"))
+
+
+def test_version_shaped_parts_make_one_row_across_an_update(tool, world):
+    assert hkinv.row_name(Proc(1, "/x/versions/2.1.3", "x", ["x"], "", False, (1, 2))) == ("/x/versions/*", "2.1.3", [])
+    assert hkinv.row_name(Proc(1, "/x/versions/2.1.4", "x", ["x"], "", False, (1, 2))) == ("/x/versions/*", "2.1.4", [])
+    assert hkinv.row_name(Proc(1, "/x/deadbee/b/1.0/c", "c", ["c"], "", False, (1, 2))) == ("/x/*/b/*/c", "deadbee/1.0", [])
+    world.proc(106, "/x/versions/2.1.3")
+    assert world.go(tool).row("binary", "proc", "/x/versions/*")[3] == "2.1.3"
+
+
+def go_file(world, rel, block):
+    path = world.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"\x7fELF" + bytes(60) + block + bytes(64))
+
+
+def test_a_go_binary_reads_its_build_info(tool, world):
+    go_file(world, "opt/go/server", go_block())
+    world.proc(107, "/opt/go/server")
+    assert world.go(tool).row("binary", "proc", "/opt/go/server")[3] == "v1.2.3 go1.26.10"
+
+
+def test_a_garbled_go_binary_falls_back_to_a_hash(tool, world):
+    go_file(world, "opt/go/packed", go_block(version=b"\x01\x02garbage"))
+    world.proc(108, "/opt/go/packed")
+    version = world.go(tool).row("binary", "proc", "/opt/go/packed")[3]
+    assert version.startswith("sha256:") and len(version) == len("sha256:") + 12
+
+
+def test_a_go_binary_with_no_module_version_is_hashed(tool, world):
+    go_file(world, "opt/go/dev", go_block(mod=b"path\tx\nmod\tx\t(devel)\t\n"))
+    world.proc(109, "/opt/go/dev")
+    assert world.go(tool).row("binary", "proc", "/opt/go/dev")[3].startswith("sha256:")
+
+
+def test_a_hand_installed_node_reads_its_header_and_its_neighbours_do_not(tool, world):
+    world.put("usr/local/include/node/node_version.h", "#define NODE_MAJOR_VERSION 24\n#define NODE_MINOR_VERSION 1\n"
+                                                       "#define NODE_PATCH_VERSION 0\n")
+    world.put("usr/local/bin/node", "elf")
+    world.put("usr/local/bin/other", "elf")
+    world.proc(110, "/usr/local/bin/node", argv=["/usr/local/bin/node"])
+    world.proc(111, "/usr/local/bin/other")
+    r = world.go(tool)
+    assert r.row("binary", "proc", "/usr/local/bin/node")[3] == "24.1.0"
+    assert r.row("binary", "proc", "/usr/local/bin/other")[3].startswith("sha256:")
+
+
+def test_a_deleted_exe_is_not_hashed_at_its_old_path(tool, world):
+    world.put("opt/gone/server", "the file that replaced it")
+    world.proc(112, "/opt/gone/server (deleted)")
+    assert world.go(tool).row("binary", "proc", "/opt/gone/server")[3] == ""
+
+
+def test_off_limits_paths_are_never_opened(tool, world, monkeypatch):
+    go_file(world, "srv/pool/app/server", go_block())
+    world.proc(113, "/srv/pool/app/server")
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    opened = []
+    real = os.open
+
+    def spy(path, *args, **kwargs):
+        opened.append(str(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", spy)
+    r = world.go(tool)
+    assert r.row("binary", "proc", "/srv/pool/app/server")[3] == ""
+    assert not any(name == "pool" or "pool/" in name for name in opened), opened
+
+
+# -- units and places ------------------------------------------------------------------------------------------------
+
+def test_hand_written_units_regular_files_only(tool, world):
+    world.put("etc/systemd/system/mine.service", "[Service]\n")
+    world.put("etc/systemd/system/idle.service", "[Service]\n")
+    world.put("etc/systemd/system/each@.service", "[Service]\n")
+    world.put("etc/systemd/system/timer.timer", "[Timer]\n")
+    (world.root / "etc/systemd/system/multi-user.target.wants").mkdir()
+    os.symlink("/usr/lib/systemd/system/vendor.service", str(world.root / "etc/systemd/system/vendor.service"))
+    world.answers[("systemctl", "show")] = (
+        0, "Id=idle.service\nActiveState=inactive\nUnitFileState=disabled\n\n"
+           "Id=mine.service\nActiveState=active\nUnitFileState=enabled\n", "")
+    r = world.go(tool)
+    assert r.names("unit") == ["each@.service", "idle.service", "mine.service"]
+    assert r.flags("unit", "systemd", "mine.service") == ["active", "enabled"]
+    assert r.flags("unit", "systemd", "idle.service") == []
+    asked = [c for c in world.calls if c[:2] == ["systemctl", "show"]]
+    assert len(asked) == 1 and "each@.service" not in asked[0]    # a template has no state, and show refuses one
+
+
+def test_a_silent_systemctl_exits_3_and_keeps_the_names(tool, world):
+    world.put("etc/systemd/system/mine.service", "[Service]\n")
+    world.answers[("systemctl", "show")] = (124, "", "")
+    r = world.go(tool)
+    assert r.rc == 3 and r.names("unit") == ["mine.service"] and "Not answered: systemd" in r.text
+
+
+def test_named_places_by_name_only(tool, world, monkeypatch):
+    world.put("opt/app/deep/below/file")
+    world.put("opt/vendorkit/.info/version", "3.1.4\n")
+    world.put("usr/local/bin/tool", "x")
+    world.put("root/bin/script", "x")
+    world.put("home/kim/bin/script", "x")
+    world.put("usr/local/share/not-a-place", "x")
+    (world.root / "opt/shared").mkdir()
+    (world.root / "opt/shared").chmod(0o777)
+    os.symlink("/srv/pool/data", str(world.root / "opt/pool-link"))
+    world.put("srv/pool/data/.info/version", "9.9.9\n")
+    (world.root / "srv/pool/data").chmod(0o777)
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    stats = []
+    real_lstat, real_stat = os.lstat, os.stat
+    monkeypatch.setattr(os, "lstat", lambda p, **k: stats.append(str(p)) or real_lstat(p, **k))
+    monkeypatch.setattr(os, "stat", lambda p, **k: stats.append(str(p)) or real_stat(p, **k))
+    r = world.go(tool)
+    assert r.row("folder", "fs", "/opt/vendorkit")[3] == "3.1.4"
+    assert r.flags("folder", "fs", "/opt/shared") == ["world-writable"]
+    assert r.flags("folder", "fs", "/opt/app") == []
+    assert r.row("folder", "fs", "/opt/pool-link")[3:] == ("", "")
+    assert r.row("binary", "fs", "/usr/local/bin/tool")[3:] == ("", "")    # by name: only what runs is hashed
+    assert ("binary", "fs", "/root/bin/script") in r.rows    # root's bin is the one place of a home
+    assert ("binary", "fs", "/home/kim/bin/script") not in r.rows
+    assert not any("deep" in key[2] or "not-a-place" in key[2] for key in r.rows)
+    assert not any("pool/" in s or "deep" in s or "pool" in s.split("/")[-1:] for s in stats)
+
+
+def test_an_off_limits_entry_is_its_name_and_nothing_else(tool, world, monkeypatch):
+    (world.root / "opt/pool").mkdir(parents=True)
+    (world.root / "opt/pool").chmod(0o777)
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/opt/pool"])
+    stats = []
+    real_lstat = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, **k: stats.append(str(p)) or real_lstat(p, **k))
+    r = world.go(tool)
+    assert r.row("folder", "fs", "/opt/pool")[3:] == ("", "")
+    assert not any(s.endswith("/opt/pool") for s in stats)
+
+
+def uv_tool(world, home, name, version, dist=None):
+    base = "%s/.local/share/uv/tools/%s" % (home, name)
+    world.put(base + "/uv-receipt.toml", "[tool]\nrequirements = []\n")
+    site = base + "/lib/python3.12/site-packages/"
+    world.put(site + "%s-%s.dist-info/METADATA" % (dist or name, version))
+    world.put(site + "zlib_helper-9.9.dist-info/METADATA")
+
+
+def test_uv_receipt_without_running_uv(tool, world):
+    uv_tool(world, "root", "sample-tool", "2.3.4")
+    uv_tool(world, "home/kim", "my-tool", "1.2.3", dist="my_tool")
+    uv_tool(world, "srv/elsewhere", "nowhere", "1.0")
+    world.put("root/.local/share/uv/tools/half/lib/python3.12/site-packages/half-1.0.dist-info/METADATA")    # no receipt
+    r = world.go(tool)
+    assert r.row("tool", "uv", "sample-tool")[3] == "2.3.4"
+    assert r.row("tool", "uv", "my-tool")[3] == "1.2.3"
+    assert ("tool", "uv", "nowhere") not in r.rows and ("tool", "uv", "half") not in r.rows
+    assert not any(c[0] == "uv" for c in world.calls)
+
+
+def test_uv_tools_keep_to_the_off_limits_list(tool, world, monkeypatch):
+    uv_tool(world, "root", "ok-tool", "1.0")
+    uv_tool(world, "srv/pool/u", "hidden", "1.0")
+    (world.root / "home").mkdir()
+    os.symlink("/srv/pool/u", str(world.root / "home/linked"))
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    r = world.go(tool)
+    assert ("tool", "uv", "ok-tool") in r.rows and ("tool", "uv", "hidden") not in r.rows
+
+
+def crates(world, home, installs):
+    world.put(home + "/.cargo/.crates2.json", json.dumps({"installs": installs}))
+
+
+def test_other_package_managers_are_tool_rows(tool, world):
+    world.answers[("npm", "ls")] = (0, json.dumps({"name": "lib", "dependencies": {
+        "@scope/cli": {"version": "2.0.1"}, "npm": {"version": "11.0.0"}}}), "")
+    crates(world, "root", {"ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)": {"bins": ["rg"]},
+                           "local-thing 0.1.0 (path+file:///src/x)": {"bins": ["thing"]}})
+    world.answers[("snap", "list")] = (
+        0, "Name   Version   Rev  Tracking       Publisher  Notes\nexample-snap 1.2  101 latest/stable  vendor**   base\n", "")
+    world.answers[("flatpak", "list")] = (0, "org.example.App\t1.4\n", "")
+    r = world.go(tool)
+    assert r.rc == 0
+    assert r.row("tool", "npm", "@scope/cli")[3] == "2.0.1"
+    assert r.row("tool", "cargo", "ripgrep")[3] == "14.1.0" and r.row("tool", "cargo", "local-thing")[3] == "0.1.0"
+    assert r.row("tool", "snap", "example-snap")[3] == "1.2"
+    assert r.row("tool", "flatpak", "org.example.App")[3] == "1.4"
+
+
+def test_cargo_is_read_from_each_homes_file_and_never_run(tool, world):
+    crates(world, "home/kim", {"fd-find 10.2.0 (registry+x)": {}})
+    world.put("home/lee/.cargo/.crates2.json", "")    # a home with the file empty, below
+    r = world.go(tool)
+    assert r.row("tool", "cargo", "fd-find")[3] == "10.2.0"
+    assert not any(c[0] == "cargo" for c in world.calls)
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[]", '{"installs": 3}', '{"other": {}}', '{"installs": [1]}',
+                                  '{"installs": ["a 1.0.0 (registry+x)"]}', '{"installs": null}', '{"installs": "abc"}',
+                                  '{"installs": [["a"]]}', '{"installs": true}', '[{"installs": {}}]'])
+def test_a_crates_file_that_does_not_parse_is_a_silent_source_and_a_missing_one_is_none(tool, world, text):
+    assert world.go(tool).rc == 0
+    world.put("root/.cargo/.crates2.json", text)
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: cargo" in r.text
+
+
+def test_a_crates_file_keeps_to_the_off_limits_list(tool, world, monkeypatch):
+    crates(world, "root", {"hidden 1.0.0 (registry+x)": {}})
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/root"])
+    r = world.go(tool)
+    assert r.rc == 0 and ("tool", "cargo", "hidden") not in r.rows
+
+
+def test_absent_package_managers_are_fine_and_one_that_cannot_start_is_not(tool, world):
+    assert world.go(tool).rc == 0
+    assert any(c[0] == "npm" for c in world.calls) and any(c[0] == "flatpak" for c in world.calls)
+    world.answers[("snap", "list")] = (126, "", "cannot start")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: snap" in r.text
+
+
+def test_npm_is_asked_for_no_log_and_no_update_check(tool, world):
+    """Run bare, `npm ls -g` writes a log and a stamp in root's home and calls the registry (checked with a local fake
+    registry and a scratch home: 2 GETs and 2 files a run). `--logs-max=0` alone stops those and deletes every log already
+    there, so the logs folder it's given doesn't exist: no GET, nothing new, nothing gone."""
+    world.go(tool)
+    [argv] = [c for c in world.calls if c[0] == "npm"]
+    assert argv == ["npm", "ls", "-g", "--depth=0", "--json", "--logs-max=0", "--logs-dir=/nonexistent/npm-logs",
+                    "--no-update-notifier"]
+
+
+@pytest.mark.skipif(shutil.which("npm") is None, reason="no npm here")
+def test_the_real_npm_keeps_the_logs_in_its_home(tmp_path):
+    logs = tmp_path / ".npm" / "_logs"
+    logs.mkdir(parents=True)
+    (logs / "2026-11-06T00_00_00_000Z-debug-0.log").write_text("planted\n")
+    env = {**os.environ, "HOME": str(tmp_path), "npm_config_registry": "http://127.0.0.1:9/", "npm_config_cache": str(tmp_path / ".npm")}
+    before = sorted(p for p in tmp_path.rglob("*"))
+    tools, ok = hkinv._npm_tools(lambda argv, timeout: hkinv.hktool.run_cmd(argv, 60, env=env))
+    assert ok and sorted(p for p in tmp_path.rglob("*")) == before and not Path(hkinv.NPM_NO_LOGS).exists()
+
+
+def test_npm_with_problems_still_answers_and_garbage_does_not(tool, world):
+    world.answers[("npm", "ls")] = (1, json.dumps({"dependencies": {"a": {"version": "1.0.0"}}, "problems": ["x"]}), "")
+    r = world.go(tool)
+    assert r.rc == 0 and r.row("tool", "npm", "a")[3] == "1.0.0"
+    world.answers[("npm", "ls")] = (1, "npm error something\n", "")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: npm" in r.text
+
+
+def test_pacman_foreign_package_is_flagged(tool, world):
+    world.put("etc/os-release", "ID=rolling\n")
+    world.answers[("pacman", "-Q")] = (0, "foreign-pkg 1.0-1\nglibc 2.42-1\nsystemd 258-1\n", "")
+    world.answers[("pacman", "-Qm")] = (0, "foreign-pkg 1.0-1\n", "")
+    world.answers[("pacman", "-Qo")] = (0, "/usr/lib/systemd/systemd is owned by systemd 258-1\n", "")
+    r = world.go(tool)
+    assert "foreign" in r.flags("package", "pacman", "foreign-pkg")
+    assert r.flags("package", "pacman", "glibc") == []
+    assert r.flags("package", "pacman", "systemd") == ["running"]
+
+
+def test_package_origins_become_flags(tool, world):
+    world.packages += [("vendor-tool", "1.0", "Vendor Packages Inc"), ("left-over", "0.9", "")]
+    r = world.go(tool)
+    assert r.flags("package", "dpkg", "vendor-tool") == ["foreign:Vendor-Packages-Inc"]
+    assert r.flags("package", "dpkg", "left-over") == ["obsolete"]
+    assert r.flags("package", "dpkg", "openssh-server") == []
+
+
+def test_an_unanswered_origin_flags_nothing(tool, world):
+    world.answers[("apt-cache", "policy")] = (124, "", "")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: packages" in r.text
+    assert r.flags("package", "dpkg", "openssh-server") == []
+
+
+def test_the_kernel_is_a_row(tool, world):
+    assert world.go(tool).row("kernel", "uname", "linux")[3] == os.uname().release
+
+
+# -- containers ------------------------------------------------------------------------------------------------------
+
+def test_container_row_flags(tool, world):
+    kept = world.container_root("kept")
+    bare = world.container_root("bare", database=False)
+    world.proc(200, "/app/server", root=kept)
+    world.proc(201, "/app/static", root=bare)
+    both = {"41080/tcp": [{"HostIp": "0.0.0.0", "HostPort": "41120"}, {"HostIp": "::", "HostPort": "41120"}]}
+    docker(world, [
+        ctr("kept", pid=200, ports=both),
+        ctr("bare", pid=201, image="vendor/static:2", digest="sha256:" + "cd" * 32),
+        ctr("test1", restart="no", auto_remove=True),
+        ctr("unit-run", restart="no", labels={"PODMAN_SYSTEMD_UNIT": "x.service"}),
+    ])
+    r = world.go(tool)
+    row = r.row("container", "docker", "kept")
+    assert row[3] == "sha256:" + "ab" * 32
+    flags = row[4].split()
+    assert {"image:vendor/web:1", "built:2025-03-04", "restart:unless-stopped", "running"} <= set(flags)
+    assert flags.count("exposed:tcp/41120") == 1 and "throwaway" not in flags and "no-pkgdb" not in flags
+    assert "no-pkgdb" in r.flags("container", "docker", "bare")
+    assert "throwaway" in r.flags("container", "docker", "test1")
+    assert "running" not in r.flags("container", "docker", "test1")
+    assert "throwaway" not in r.flags("container", "docker", "unit-run")
+    assert "no-pkgdb" not in r.flags("container", "docker", "test1")    # nothing to read while it's stopped
+    assert "3 containers" in r.text    # a throwaway one comes and goes, so it isn't counted
+
+
+def test_any_address_spelling_is_one_flag(tool, world):
+    root = world.container_root("c")
+    world.proc(202, "/app/server", root=root)
+    ports = {"80/tcp": [{"HostIp": "", "HostPort": "41080"}],
+             "81/tcp": [{"HostIp": "0.0.0.0", "HostPort": "41081"}, {"HostIp": "::", "HostPort": "41081"}],
+             "53/udp": [{"HostIp": "[::]", "HostPort": "41535"}]}
+    docker(world, [ctr("c", pid=202, ports=ports)])
+    flags = world.go(tool).flags("container", "docker", "c")
+    assert sorted(f for f in flags if f.startswith("exposed:")) == ["exposed:tcp/41080", "exposed:tcp/41081", "exposed:udp/41535"]
+
+
+def test_a_stopped_container_exposes_nothing(tool, world):
+    item = ctr("off")
+    item["HostConfig"]["PortBindings"] = {"80/tcp": [{"HostIp": "", "HostPort": "41080"}]}
+    docker(world, [item])
+    assert not any(f.startswith("exposed:") for f in world.go(tool).flags("container", "docker", "off"))
+
+
+def test_a_loopback_published_port_alone_is_not_exposed(tool, world):
+    root = world.container_root("c")
+    world.proc(203, "/app/server", root=root)
+    docker(world, [ctr("c", pid=203, ports={"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "41080"}]})])
+    assert not any(f.startswith("exposed:") for f in world.go(tool).flags("container", "docker", "c"))
+
+
+def test_a_host_network_container_takes_its_processes_listeners(tool, world):
+    root = world.container_root("hostnet")
+    world.proc(210, "/app/server", root=root)
+    world.proc(211, "/app/worker", root=root)
+    world.proc(212, "/opt/neighbour")
+    world.ss = (listener("0.0.0.0", 41900, "worker", 211) + listener("127.0.0.1", 41901, "server", 210)
+                + listener("0.0.0.0", 41902, "neighbour", 212))
+    docker(world, [ctr("hostnet", pid=210, network="host")])
+    r = world.go(tool)
+    flags = r.flags("container", "docker", "hostnet")
+    assert "exposed:tcp/41900" in flags and "exposed:tcp/41901" not in flags and "exposed:tcp/41902" not in flags
+    assert "Exposure not known" not in r.text
+
+
+def test_a_host_network_container_unmatched_says_so_on_the_card(tool, world):
+    world.proc(213, "/app/server")    # its main process reads as the host's root
+    docker(world, [ctr("lost", pid=213, network="host"), ctr("gone", pid=214, network="host")])
+    r = world.go(tool)
+    assert not any(f.startswith("exposed:") for f in r.flags("container", "docker", "lost"))
+    assert "Exposure not known: gone, lost" in r.text
+    assert r.rc == 0
+
+
+def test_silent_docker_exits_3_with_a_card_line(tool, world):
+    world.answers[("docker", "ps")] = (1, "", "Cannot connect to the Docker daemon\n")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: docker" in r.text
+    assert r.seen and r.whole and "package" in {k[0] for k in r.rows}    # what did answer is still printed
+    assert "containers" not in {line.split()[0] for line in r.raw.splitlines() if line.startswith("containers ")}
+
+
+def test_a_podman_container_is_a_podman_row(tool, world):
+    world.answers[("podman", "ps")] = (0, "id1\n", "")
+    item = ctr("svc", image="vendor/svc:1")
+    item["Image"], item["ImageDigest"] = "abc123", "sha256:" + "ef" * 32
+    world.answers[("podman", "inspect")] = (0, json.dumps([item]), "")
+    world.answers[("podman", "image", "inspect")] = (0, json.dumps([{"Id": "abc123", "Created": "2025-01-02T00:00:00Z"}]), "")
+    r = world.go(tool)
+    assert r.row("container", "podman", "svc")[3] == "sha256:" + "ef" * 32
+
+
+# -- tunnels ---------------------------------------------------------------------------------------------------------
+
+CONFIG = textwrap.dedent('''\
+    serverAddr = "tunnel.example"
+    auth.token = "%(token)s"
+    token = %(token)s
+
+    [[proxies]]
+    name = "one"
+    type = "tcp"
+    localIP = "127.0.0.1"
+    localPort = 41013 # the site
+
+    [[proxies]]
+    name = "two"
+    localPort = 41015
+
+    [[proxies]]
+    localIP = "192.0.2.7"
+    localPort = 41888
+
+    [[proxies]]
+    name = "three"
+    [proxies.plugin]
+    type = "https2http"
+    localAddr = "127.0.0.1:41010"
+
+    [[proxies]]
+    localIP = "127.0.0.2"
+    [[proxies]]
+    localPort = 41016
+    ''') % {"token": TOKEN}
+
+
+@pytest.fixture
+def tunnel(world, monkeypatch):
+    world.put("run/tunnel.toml", CONFIG)
+    world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    return world
+
+
+def proc_of(argv, pid=300, exe="/opt/tun/tunnelc"):
+    return Proc(pid, exe, os.path.basename(exe), argv, "", False, (1, 2))
+
+
+def test_tunnel_targets_read_pairs_by_section():
+    got = hkinv.tunnel_targets([proc_of(["t", "-c", "/x.toml"])], {"tunnelc"}, read=lambda path: CONFIG.encode())
+    assert got == {("127.0.0.1", 41013), ("127.0.0.1", 41015), ("192.0.2.7", 41888), ("127.0.0.1", 41010),
+                   ("127.0.0.1", 41016)}
+
+
+def test_tunnel_config_other_lines_never_reach_the_output(tool, tunnel, capfd):
+    r = tunnel.go(tool)
+    r2 = tunnel.go(tool, ["--detail"])
+    captured = capfd.readouterr()
+    for text in (r.raw, r2.raw, captured.out, captured.err, repr(r.rows)):
+        assert TOKEN not in text and "tunnel.example" not in text
+
+
+def test_tunnel_marks_only_this_hosts_listener(tool, tunnel):
+    tunnel.proc(301, "/opt/web/server")
+    tunnel.proc(302, "/opt/other/server")
+    tunnel.ss = listener("127.0.0.1", 41013, "server", 301) + listener("127.0.0.1", 41888, "server", 302)
+    r = tunnel.go(tool)
+    assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/server")
+    assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/other/server"))
+
+
+def test_a_wildcard_listener_is_not_marked_by_another_hosts_target():
+    sock = Sock("tcp", "0.0.0.0", "", 41888, ["a"], [1])
+    assert hkinv.exposed_flags([sock], {("192.0.2.7", 41888)}, {"127.0.0.1"}) == {1: ["exposed:tcp/41888"]}
+    assert hkinv.exposed_flags([sock], {("127.0.0.1", 41888)}, {"127.0.0.1"}) == \
+        {1: ["exposed:tcp/41888", "exposed:tunnel/41888"]}
+
+
+def test_a_listener_on_another_address_of_this_host_is_not_the_target():
+    sock = Sock("tcp", "100.64.0.1", "", 41700, ["a"], [1])    # the tunnel reaches loopback's 41700, and this isn't it
+    assert hkinv.exposed_flags([sock], {("127.0.0.1", 41700)}, {"127.0.0.1", "100.64.0.1"}) == {}
+
+
+def test_a_target_at_this_hosts_own_address_is_marked(tool, tunnel):
+    tunnel.answers[("ip",)] = (0, "2: eth0    inet 192.0.2.7/24 brd 192.0.2.255 scope global eth0\\\n", "")
+    tunnel.proc(303, "/opt/web/server")
+    tunnel.ss = listener("192.0.2.7", 41888, "server", 303)
+    flags = tunnel.go(tool).flags("binary", "proc", "/opt/web/server")
+    assert "exposed:tunnel/41888" in flags
+
+
+def test_tunnel_local_addr_form_and_a_relative_config(tool, world, monkeypatch):
+    world.put("srv/tun/conf/c.toml", 'localAddr = "[::1]:7001"\n[[proxies]]\nlocalAddr = "localhost:7002"\n')
+    world.proc(304, "/opt/tun/tunnelc", argv=["tunnelc", "--config=conf/c.toml"], cwd="/srv/tun")
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.proc(305, "/opt/six/server")
+    world.proc(306, "/opt/four/server")
+    world.ss = listener("[::1]", 7001, "server", 305) + listener("127.0.0.1", 7002, "server", 306)
+    r = world.go(tool)
+    assert "exposed:tunnel/7001" in r.flags("binary", "proc", "/opt/six/server")
+    assert "exposed:tunnel/7002" in r.flags("binary", "proc", "/opt/four/server")
+
+
+def test_a_large_or_off_limits_tunnel_config_is_not_read_and_says_so(tool, world, monkeypatch):
+    world.put("srv/pool/c.toml", "localPort = 7003\n")
+    world.put("run/big.toml", "localPort = 7004\n" + "#" * (1 << 20))
+    world.proc(307, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/srv/pool/c.toml"])
+    world.proc(308, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/big.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    unread = []
+    procs = [p for p in hkinv.processes(str(world.root / "proc")) if p.pid in (307, 308)]
+    assert hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unread=unread) == set()
+    assert sorted(unread) == ["/run/big.toml", "/srv/pool/c.toml"]
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text
+
+
+# -- a tunnel config's `includes` ------------------------------------------------------------------------------------
+
+@pytest.fixture
+def including(world, monkeypatch):
+    """A tunnel program whose config holds nothing but `includes`, run in /srv/tun; the tests put the included files."""
+    world.proc(320, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "main.toml"], cwd="/srv/tun")
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.proc(321, "/opt/web/server")
+
+    def run(config, tool, listening=41020):
+        world.put("srv/tun/main.toml", config)
+        world.ss = listener("127.0.0.1", listening, "server", 321)
+        return world.go(tool)
+    world.run = run
+    return world
+
+
+def test_a_config_whose_only_line_is_includes_reaches_a_listener(tool, including):
+    including.put("srv/tun/conf.d/a.toml", "[[proxies]]\nlocalPort = 41020\n")
+    including.put("srv/tun/conf.d/b.txt", "localPort = 41021\n")
+    r = including.run('includes = ["conf.d/*.toml"]\n', tool)
+    assert "exposed:tunnel/41020" in r.flags("binary", "proc", "/opt/web/server")
+    assert r.rc == 0
+    r = including.run('includes = ["conf.d/*.toml"]\n', tool, listening=41021)    # the pattern is on the base name
+    assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+
+
+def test_includes_take_absolute_and_several_entries(tool, including):
+    including.put("elsewhere/one.toml", "localPort = 41020\n")
+    including.put("srv/tun/two.toml", 'localAddr = "127.0.0.1:41021"\n')
+    config = "includes = [ '/elsewhere/*.toml' , \"two.toml\" ]  # both\n"
+    for port in (41020, 41021):
+        flags = including.run(config, tool, listening=port).flags("binary", "proc", "/opt/web/server")
+        assert "exposed:tunnel/%d" % port in flags
+
+
+def test_an_included_file_is_not_followed_for_its_own_includes(tool, including):
+    including.put("srv/tun/a.toml", 'includes = ["b.toml"]\nlocalPort = 41020\n')
+    including.put("srv/tun/b.toml", "localPort = 41021\n")
+    config = 'includes = ["a.toml"]\n'
+    assert "exposed:tunnel/41020" in including.run(config, tool).flags("binary", "proc", "/opt/web/server")
+    r = including.run(config, tool, listening=41021)
+    assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+    assert r.rc == 0    # not following it is no failure
+
+
+def test_a_wildcard_in_the_folder_is_unread_and_never_expanded(tool, including):
+    including.put("srv/tun/x*/a.toml", "localPort = 41020\n")    # a folder that the wildcard would also match
+    including.put("srv/tun/x1/a.toml", "localPort = 41021\n")
+    asked = []
+    procs = [p for p in hkinv.processes(str(including.root / "proc")) if p.pid == 320]
+    for entry in ("/srv/tun/x*/a.toml", "/srv/tun/x?/a.toml", "/srv/tun/x[1]/a.toml"):
+        including.put("srv/tun/main.toml", 'includes = ["%s"]\n' % entry)
+        unread = []
+        got = hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(including.root), unread=unread,
+                                   names=lambda folder: asked.append(folder))
+        assert got == set() and len(unread) == 1 and asked == []
+        r = including.run('includes = ["%s"]\n' % entry, tool)
+        assert r.rc == 3 and "Not answered: tunnel config" in r.text
+        assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+
+
+def test_a_forged_digit_in_a_tunnel_config_is_no_target_and_no_crash(tool, including):
+    for config in ("localPort = \u00b2\n", 'localAddr = "127.0.0.1:1\u00b2"\n', "localPort = \u0663\u0663\n",
+                   "localPort = 99999\n"):
+        r = including.run(config, tool)
+        assert r.rc in (0, 3), config
+        assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server")), config
+
+
+def test_a_pattern_that_cannot_compile_is_an_unread_include_not_a_crash(tool, including, monkeypatch):
+    """Python 3.9 raises re.error for a reversed range such as `[z-a]` where later ones do not; made to raise here on any."""
+    including.put("srv/tun/a.toml", "localPort = 41020\n")
+    real = hkinv.fnmatch.translate
+
+    def translate(pat):
+        if "z-a" in pat:
+            raise hkinv.re.error("bad character range z-a")
+        return real(pat)
+    monkeypatch.setattr(hkinv.fnmatch, "translate", translate)
+    assert hkinv._include_files("/srv/tun/[z-a].toml", lambda folder: ["a.toml"]) is None
+    r = including.run('includes = ["[z-a].toml"]\n', tool)
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text
+    assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+    r = including.run('includes = ["*.toml"]\n', tool)    # an ordinary pattern still reads
+    assert "exposed:tunnel/41020" in r.flags("binary", "proc", "/opt/web/server")
+
+
+def test_a_reversed_range_names_nothing_on_the_python_in_use(including):
+    including.put("srv/tun/a.toml", "localPort = 41020\n")
+    assert hkinv._include_files("/srv/tun/[z-a].toml", lambda folder: ["a.toml"]) in (None, [])
+
+
+def test_an_off_limits_folder_is_never_listed_or_opened(tool, including, monkeypatch):
+    including.put("srv/pool/a.toml", "localPort = 41020\n")
+    including.put("srv/tun/ok.toml", "localPort = 41021\n")
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    touched = []
+    real_listdir, real_open, real_builtin = os.listdir, os.open, open
+
+    def listdir(path="."):
+        touched.append(os.readlink("/proc/self/fd/%d" % path) if isinstance(path, int) else str(path))
+        return real_listdir(path)
+
+    def os_open(path, *a, **kw):
+        touched.append(str(path))
+        return real_open(path, *a, **kw)
+
+    def builtin_open(path, *a, **kw):
+        touched.append(str(path))
+        return real_builtin(path, *a, **kw)
+    monkeypatch.setattr(os, "listdir", listdir)
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr("builtins.open", builtin_open)
+    r = including.run('includes = ["/srv/pool/*.toml", "/srv/pool_b/../pool/a.toml", "ok.toml"]\n', tool)
+    assert not any("pool" in t for t in touched), touched
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text    # unread
+    flags = r.flags("binary", "proc", "/opt/web/server")
+    assert not any(f.startswith("exposed:") for f in flags)    # 41020 is the off-limits file's, and wasn't read
+    assert "exposed:tunnel/41021" in including.run('includes = ["ok.toml"]\n', tool, listening=41021).flags(
+        "binary", "proc", "/opt/web/server")
+
+
+def test_a_pattern_that_matches_a_folder_passes_it_over(tool, including):
+    including.put("srv/tun/conf.d/a.toml", "localPort = 41020\n")
+    including.put("srv/tun/conf.d/sub/b.toml", "localPort = 41021\n")
+    r = including.run('includes = ["conf.d/*"]\n', tool, listening=41020)
+    assert r.rc == 0 and "exposed:tunnel/41020" in r.flags("binary", "proc", "/opt/web/server")
+
+
+def test_a_missing_folder_is_unread_and_a_pattern_matching_nothing_is_not(tool, including):
+    including.put("srv/tun/conf.d/a.txt", "")
+    assert including.run('includes = ["conf.d/*.toml"]\n', tool).rc == 0
+    r = including.run('includes = ["nowhere/*.toml"]\n', tool)
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text
+
+
+@pytest.mark.parametrize("line", ['includes = "a.toml"', "includes = [", 'includes = ["a.toml", 3]', "includes = [a.toml]",
+                                  'includes = ["a.toml"] x', 'includes = ["a\\".toml"]'])
+def test_an_includes_value_of_another_shape_is_unread(tool, including, line):
+    including.put("srv/tun/a.toml", "localPort = 41020\n")
+    r = including.run(line + "\n", tool)
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text
+    assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+
+
+def test_a_token_line_in_an_included_file_reaches_nothing(tool, including, capfd):
+    including.put("srv/tun/a.toml", "auth.token = \"%s\"\ntoken = %s\nlocalPort = 41020\n" % (TOKEN, TOKEN))
+    r = including.run('includes = ["a.toml"]\n', tool)
+    r2 = including.go(tool, ["--detail"])
+    captured = capfd.readouterr()
+    for text in (r.raw, r2.raw, captured.out, captured.err, repr(r.rows)):
+        assert TOKEN not in text
+
+
+def test_an_included_file_is_read_once_however_many_configs_include_it(including):
+    including.put("srv/tun/second.toml", 'includes = ["shared.toml"]\n')
+    including.put("srv/tun/main.toml", 'includes = ["shared.toml", "./shared.toml", "sh*.toml"]\n')
+    including.proc(322, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "second.toml"], cwd="/srv/tun")
+    including.put("srv/tun/shared.toml", "localPort = 41020\n")
+    reads, lists = [], []
+    real = hkinv._read
+
+    def read(root, path, *a, **kw):
+        reads.append(path)
+        return real(root, path, *a, **kw)
+    procs = [p for p in hkinv.processes(str(including.root / "proc")) if p.pid in (320, 322)]
+    import unittest.mock as mock
+    with mock.patch.object(hkinv, "_read", read):
+        got = hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(including.root))
+    assert got == {("127.0.0.1", 41020)}
+    assert sorted(reads).count("/srv/tun/shared.toml") == 1
+
+
+def test_no_tunnel_programs_file_means_none(tmp_path):
+    assert hkinv.tunnel_programs(tmp_path / "absent.txt") == set()
+    assert hkinv.tunnel_programs() == set()    # the core ships no such file
+    (tmp_path / "t.txt").write_text("# a comment\n\n  tunnelc  # the client\nother\n")
+    assert hkinv.tunnel_programs(tmp_path / "t.txt") == {"tunnelc", "other"}
+
+
+def test_a_loopback_listener_named_by_a_tunnel_is_exposed(tool, tunnel):
+    tunnel.proc(309, "/usr/sbin/nginx")
+    tunnel.owned["/usr/sbin/nginx"] = "openssh-server"    # any package
+    tunnel.ss = listener("127.0.0.1", 41015, "nginx", 309)
+    assert "exposed:tunnel/41015" in tunnel.go(tool).flags("package", "dpkg", "openssh-server")
+
+
+def test_a_published_container_port_on_loopback_counts_when_a_tunnel_names_it(tool, tunnel):
+    root = tunnel.container_root("c")
+    tunnel.proc(310, "/app/server", root=root)
+    docker(tunnel, [ctr("c", pid=310, ports={"80/tcp": [{"HostIp": "127.0.0.1", "HostPort": "41013"}]})])
+    assert "exposed:tunnel/41013" in tunnel.go(tool).flags("container", "docker", "c")
+
+
+def test_exposed_flags():
+    socks = [Sock("tcp", "0.0.0.0", "", 80, ["a"], [1]), Sock("tcp", "[::]", "", 80, ["a"], [1]),
+             Sock("udp", "127.0.0.1", "", 53, ["b"], [2]), Sock("tcp", "127.0.0.1", "", 41700, ["c"], [3, 4]),
+             Sock("tcp", "127.0.0.1", "", 41701, ["d"], [5]), Sock("tcp", "100.64.0.1", "", 41702, ["e"], [6])]
+    got = hkinv.exposed_flags(socks, {("127.0.0.1", 41700), ("100.64.0.1", 41702), ("192.0.2.1", 41701)},
+                              {"127.0.0.1", "::1", "100.64.0.1"})
+    assert got == {1: ["exposed:tcp/80"], 3: ["exposed:tunnel/41700"], 4: ["exposed:tunnel/41700"],
+                   6: ["exposed:tunnel/41702"]}
+
+
+# -- one unit, several programs -------------------------------------------------------------------------------------
+
+def test_a_unit_names_one_program_and_the_others_in_it_are_named_by_their_own_path(tool, world):
+    unit = "0::/system.slice/shell.service\n"
+    world.proc(200, "/opt/z/daemon", cgroup=unit)
+    world.proc(201, "/opt/a/helper", cgroup=unit)
+    world.proc(202, "/opt/z/daemon", cgroup=unit)
+    for exe in ("opt/z/daemon", "opt/a/helper"):
+        world.put(exe, "elf " + exe)
+    r = world.go(tool)
+    assert r.names("binary") == ["/opt/a/helper", "shell.service"] and r.row("binary", "proc", "shell.service")[3].startswith("sha256:")
+    first = r.row("binary", "proc", "shell.service")[3]
+    world.proc(199, "/opt/b/passing-child", cgroup=unit)    # with no start time anywhere, the lowest pid is the unit's
+    world.put("opt/b/passing-child", "elf child")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] != first
+    shutil.rmtree(world.root / "proc/199")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] == first
+
+
+def test_a_units_row_belongs_to_its_oldest_program_not_its_lowest_pid(tool, world):
+    """Pids wrap here about hourly: a child forked after the wrap has a pid lower than its parent's."""
+    unit = "0::/system.slice/shell.service\n"
+    world.proc(2000000, "/opt/z/daemon", cgroup=unit, start=100)
+    world.proc(500, "/opt/a/child", cgroup=unit, start=90000)
+    world.put("opt/z/daemon", "elf daemon")
+    world.put("opt/a/child", "elf child")
+    before = world.go(tool).row("binary", "proc", "shell.service")[3]
+    shutil.rmtree(world.root / "proc/500")
+    world.proc(400, "/opt/b/other-child", cgroup=unit, start=95000)
+    world.put("opt/b/other-child", "elf other")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] == before    # the daemon's, whichever child is about
+    world.proc(300, "/opt/c/twin", cgroup=unit, start=100)    # the same start: the lower pid
+    world.put("opt/c/twin", "elf twin")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] != before
+
+
+def test_a_program_whose_start_cannot_be_read_is_never_the_oldest(tool, world):
+    """A child that ends between the cgroup read and the stat read has no start; it is not the unit's program."""
+    unit = "0::/system.slice/shell.service\n"
+    world.proc(2000000, "/opt/z/daemon", cgroup=unit, start=100)
+    world.put("opt/z/daemon", "elf daemon")
+    alone = world.go(tool).row("binary", "proc", "shell.service")[3]
+    world.proc(500, "/opt/a/child", cgroup=unit)    # no stat file at all, and the lower pid
+    world.put("opt/a/child", "elf child")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] == alone
+    (world.root / "proc/500/stat").write_text("500 (child) S garbage\n")    # a stat that is too short to hold a start
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] == alone
+
+
+def test_a_comm_with_a_bracket_does_not_hide_the_start_time(tool, world):
+    unit = "0::/system.slice/shell.service\n"
+    world.proc(200, "/opt/z/daemon", comm="a) S 1 (b", cgroup=unit, start=100)
+    world.put("opt/z/daemon", "elf daemon")
+    alone = world.go(tool).row("binary", "proc", "shell.service")[3]
+    world.proc(100, "/opt/a/child", cgroup=unit, start=900)    # the lower pid, the younger program
+    world.put("opt/a/child", "elf child")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] == alone
+
+
+def test_one_program_in_a_unit_and_outside_it_has_a_version_per_row_whatever_the_pid_order(tool, world):
+    unit = "0::/system.slice/svc.service\n"
+    exe = "/opt/app/versions/2.1.3/app"
+    world.put(exe.lstrip("/"), "elf app")
+    for in_unit, outside in ((120, 121), (121, 120)):
+        world.proc(in_unit, exe, cgroup=unit)
+        world.proc(outside, exe)
+        r = world.go(tool)
+        assert r.row("binary", "proc", "/opt/app/versions/*/app")[3] == "2.1.3", in_unit
+        assert r.row("binary", "proc", "svc.service")[3].startswith("sha256:"), in_unit
+        shutil.rmtree(world.root / ("proc/%d" % in_unit))
+        shutil.rmtree(world.root / ("proc/%d" % outside))
+
+
+def test_a_failed_package_list_does_not_put_every_owned_listener_on_the_exposure_line(tool, world):
+    world.owned["/usr/sbin/sshd"] = "openssh-server"
+    world.proc(150, "/usr/sbin/sshd")
+    world.ss = listener("0.0.0.0", 41022, "sshd", 150)
+    world.answers[("dpkg-query", "-W")] = (1, "", "dpkg-query: error: no database\n")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: packages" in r.text and "Exposure not known" not in r.text
+
+
+def test_a_later_passing_child_cannot_change_the_units_version(tool, world):
+    unit = "0::/system.slice/shell.service\n"
+    world.proc(200, "/opt/z/daemon", cgroup=unit)
+    world.put("opt/z/daemon", "elf daemon")
+    before = world.go(tool).row("binary", "proc", "shell.service")[3]
+    world.proc(900, "/opt/a/helper", cgroup=unit)    # sorts first by path, last by pid
+    world.put("opt/a/helper", "elf helper")
+    assert world.go(tool).row("binary", "proc", "shell.service")[3] == before
+
+
+# -- listeners no row took ---------------------------------------------------------------------------------------------
+
+def test_a_chrooted_listener_and_a_kernel_socket_say_exposure_is_not_known(tool, world):
+    other = world.container_root("jail")
+    world.proc(210, "/opt/jail/daemon", root=other)
+    world.ss = listener("0.0.0.0", 41353, "daemon", 210) + "tcp LISTEN 0 64 0.0.0.0:41204 0.0.0.0:*\n"
+    r = world.go(tool)
+    assert r.rc == 0
+    line = [ln for ln in r.text.splitlines() if ln.startswith("Exposure not known:")][0]
+    assert "daemon:41353" in line and "kernel:41204" in line
+    assert not any(f.startswith("exposed:") for key in r.rows for f in r.rows[key][4].split())
+
+
+def test_a_listener_a_row_took_is_not_said_to_be_unknown(tool, world):
+    world.proc(211, "/opt/web/server")
+    world.ss = listener("0.0.0.0", 41354, "server", 211) + listener("127.0.0.1", 41355, "server", 211)
+    r = world.go(tool)
+    assert "Exposure not known" not in r.text and "exposed:tcp/41354" in r.flags("binary", "proc", "/opt/web/server")
+
+
+def test_a_kernel_socket_on_loopback_is_not_exposed(tool, world):
+    world.ss = "tcp LISTEN 0 64 127.0.0.1:41204 0.0.0.0:*\n"
+    assert "Exposure not known" not in world.go(tool).text
+
+
+# -- tunnel programs that can't be read as a tunnel ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("argv,cwd", [(["tunnelc"], "/srv/tun"), (["tunnelc", "-c"], "/srv/tun")])
+def test_a_tunnel_program_with_no_config_named_says_exposure_is_not_known(tool, including, argv, cwd):
+    including.proc(330, "/opt/tun/tunnelc", argv=argv, cwd=cwd)
+    r = including.run('includes = ["a.toml"]\n', tool)
+    assert r.rc == 0 and "Exposure not known: tunnelc" in r.text and "Not answered" not in r.text
+
+
+def test_a_tunnel_program_whose_config_gives_no_target_says_so(tool, world, monkeypatch):
+    world.put("run/t.toml", "localPort: 41013\n")
+    world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
+
+
+def test_a_tunnel_program_in_a_root_of_its_own_says_so(tool, world, monkeypatch):
+    world.proc(332, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"], root=world.container_root("tun"))
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
+
+
+def test_a_config_that_could_not_be_read_is_not_also_exposure_not_known(tool, world, monkeypatch):
+    world.proc(333, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/missing.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text and "Exposure not known" not in r.text
+
+
+@pytest.mark.parametrize("argv", [["t", "-c/run/t.toml"], ["t", "-c=/run/t.toml"], ["t", "--config=/run/t.toml"],
+                                  ["t", "-c", "/run/t.toml"], ["t", "--config", "/run/t.toml"],
+                                  ["t", "-config", "/run/t.toml"], ["t", "-config=/run/t.toml"]])
+def test_every_spelling_of_the_config_flag_is_read(argv):
+    assert hkinv._config_paths(argv) == ["/run/t.toml"]
+
+
+@pytest.mark.parametrize("argv,want", [(["t", "-cpuprofile", "x"], []), (["t", "-config"], []), (["t", "-c="], []),
+                                       (["t", "-c"], []), (["t", "-cx"], []), (["t", "-c./t.toml"], ["./t.toml"]),
+                                       (["t", "-c=t.toml"], ["t.toml"]), (["t", "-c../t.toml"], ["../t.toml"])])
+def test_a_word_that_only_starts_with_c_is_no_config_flag(argv, want):
+    assert hkinv._config_paths(argv) == want
+
+
+def test_an_includes_line_followed_by_a_long_run_of_spaces_is_not_quadratic():
+    text = 'includes = ["a"' + " " * 60000 + "\n"
+    start = time.monotonic()
+    targets, entries, whole = hkinv._config_targets(text)
+    assert time.monotonic() - start < 10 and not whole and entries == []
+
+
+def test_a_tunnel_program_that_gives_a_target_is_not_unclear():
+    unclear = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read=lambda path: b"localPort = 41700\n", unclear=unclear)
+    assert got == {("127.0.0.1", 41700)} and unclear == []
+
+
+# -- how a target names this host ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ip", ['"0.0.0.0"', "'127.0.0.1'", '"::"', '"::1"', '"127.0.1.1"', '"localhost"', "'localhost'"])
+def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, monkeypatch, ip):
+    world.put("run/t.toml", "[[proxies]]\nlocalIP = %s\nlocalPort = 41013\n" % ip)
+    world.proc(340, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    listening = {"::": "[::1]", "::1": "[::1]", "127.0.1.1": "127.0.1.1"}.get(ip.strip("\"'"), "127.0.0.1")
+    world.proc(341, "/opt/web/server")
+    world.ss = listener(listening, 41013, "server", 341)
+    assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
+
+
+def test_this_hosts_own_name_reaches_its_listeners_and_another_name_does_not(tool, world, monkeypatch):
+    monkeypatch.setattr(hkinv.socket, "gethostname", lambda: "Box.example")
+    world.put("run/t.toml", 'localAddr = "box:41013"\n[[proxies]]\nlocalIP = "other"\nlocalPort = 41014\n')
+    world.proc(342, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.proc(343, "/opt/web/server")
+    world.ss = listener("127.0.0.1", 41013, "server", 343) + listener("127.0.0.1", 41014, "server", 343)
+    flags = world.go(tool).flags("binary", "proc", "/opt/web/server")
+    assert "exposed:tunnel/41013" in flags and "exposed:tunnel/41014" not in flags
+
+
+# -- off-limits, again -------------------------------------------------------------------------------------------------
+
+def test_an_off_limits_exe_is_never_passed_to_a_package_manager_whichever_it_is(world, monkeypatch):
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    for info in (DEBIAN, ROCKY, ROLLING):
+        world.calls.clear()
+        got = hkinv.owners(["/srv/pool/x", "/opt/ok"], info, world)
+        asked = [c for call in world.calls for c in call]
+        assert "/srv/pool/x" not in asked and not any("pool" in c for c in asked), (info, asked)
+    assert hkinv.owners(["/srv/pool/x"], DEBIAN, world) == ({}, True)
+
+
+def test_a_link_in_a_named_place_cannot_lead_the_stat_into_an_off_limits_folder(tool, world, monkeypatch):
+    world.put("srv/pool1/secret", "x")
+    os.symlink("../srv", str(world.root / "opt"))    # /opt is a link to /srv
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    stats = []
+    real = os.lstat
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **k: stats.append(str(p)) or real(p, *a, **k))
+    r = world.go(tool)
+    assert not any("pool1" in st for st in stats), stats
+    assert ("folder", "fs", "/opt/pool1") in r.rows and r.row("folder", "fs", "/opt/pool1")[3:] == ("", "")
+
+
+# -- names and kinds ---------------------------------------------------------------------------------------------------
+
+def test_named_places_keep_their_names(tool, world):
+    world.put("usr/local/bin/2to3", "x")
+    world.put("usr/local/bin/7zz", "x")
+    (world.root / "opt/1password").mkdir(parents=True)
+    (world.root / "opt/3rdparty").mkdir()
+    (world.root / "opt/3rdparty").chmod(0o777)
+    r = world.go(tool)
+    assert {"/usr/local/bin/2to3", "/usr/local/bin/7zz"} <= set(r.names("binary"))
+    assert r.names("folder") == ["/opt/1password", "/opt/3rdparty"]
+    assert r.flags("folder", "fs", "/opt/1password") == [] and r.flags("folder", "fs", "/opt/3rdparty") == ["world-writable"]
+
+
+def test_every_entry_of_a_bin_folder_is_a_program_a_link_too(tool, world):
+    world.put("usr/local/bin/real", "x")
+    os.symlink("real", str(world.root / "usr/local/bin/alias"))
+    os.symlink("/nowhere", str(world.root / "usr/local/bin/dangling"))
+    world.put("root/bin/mine", "x")
+    os.symlink("mine", str(world.root / "root/bin/link"))
+    r = world.go(tool)
+    assert r.names("binary") == ["/root/bin/link", "/root/bin/mine", "/usr/local/bin/alias",
+                                 "/usr/local/bin/dangling", "/usr/local/bin/real"]
+    assert r.names("folder") == []
+
+
+def test_a_name_with_a_control_character_is_never_passed_to_a_package_manager(tool, world):
+    crafted = "/tmp/x\t/tmp/y"
+    world.proc(220, crafted)
+    world.proc(221, "/tmp/y")
+    world.owned["/tmp/y"] = "wrongly-owned"    # what a forged line would claim
+    r = world.go(tool)
+    assert not any(crafted in c for call in world.calls for c in call)
+    assert "/tmp/x /tmp/y" in r.names("binary")    # unowned: its own row, the control character a space
+
+
+def test_an_rpm_line_made_of_a_path_cannot_hide_a_program():
+    """rpm says `file <path> is not owned by any package` for a path asked; a path holding a tab and another path would
+    read as `name<TAB>path`. Such a path is never asked."""
+    asked = []
+
+    def rpm(argv, timeout=10, errors="replace"):
+        asked.append(argv)
+        return 1, "".join("file %s is not owned by any package\n" % p for p in argv[4:]), ""
+    owned, ok = hkinv.owners(["/tmp/x\t/tmp/y", "/tmp/y"], ROCKY, rpm)
+    assert owned == {} and not any("/tmp/x" in c for c in asked[0])
+
+
+def test_a_key_met_with_several_versions_prints_each_and_the_store_chooses(tool, world):
+    world.packages = [("kernel-core", "6.1.0-1", "Debian"), ("kernel-core", "6.10.0-1", "Debian"), ("kernel-core", "6.9.0-1", "Debian")]
+    r = world.go(tool)
+    versions = [row[3] for row in r.parsed.metrics and [x for x in InventoryFilter_rows(r)] if row[2] == "kernel-core"]
+    assert sorted(versions) == ["6.1.0-1", "6.10.0-1", "6.9.0-1"]
+
+
+def InventoryFilter_rows(result):
+    f = InventoryFilter()
+    f.feed(result.raw)
+    f.end()
+    return f.rows
+
+
+def test_a_key_has_one_set_of_flags_whatever_its_versions():
+    """The store keeps the highest version of a key, so what is said of any version must be said of all."""
+    rows = tool_rows()
+    rows.add("package", "dpkg", "k", "1", ["a"])
+    rows.add("package", "dpkg", "k", "2")
+    rows.add("package", "dpkg", "k", flags=["running"])
+    rows.add("binary", "proc", "b", flags=["early"])
+    rows.add("binary", "proc", "b", "h1", ["late"])
+    assert rows.flat() == [("binary", "proc", "b", "h1", "early late"), ("package", "dpkg", "k", "1", "a running"),
+                           ("package", "dpkg", "k", "2", "a running")]
+
+
+def test_exposure_of_a_lower_version_of_a_key_is_on_the_row_the_store_keeps(tool, world):
+    world.proc(110, "/opt/x/1.2/server")
+    world.proc(111, "/opt/x/1.3/server")
+    world.ss = listener("0.0.0.0", 41080, "server", 110)
+    r = world.go(tool)
+    rows = [row for row in InventoryFilter_rows(r) if row[2] == "/opt/x/*/server"]
+    assert sorted((row[3], "exposed:tcp/41080" in row[4].split()) for row in rows) == [("1.2", True), ("1.3", True)]
+
+
+def tool_rows():
+    return load_run("inventory").Rows()
+
+
+# -- a name that isn't UTF-8 -------------------------------------------------------------------------------------------
+
+def test_detail_with_a_name_that_is_not_utf8_does_not_crash_a_strict_stdout(tool, world):
+    world.proc(230, "/opt/odd/\udcffprog", comm="prog", argv=["/opt/odd/prog"])
+    out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8", errors="strict")
+    assert tool.main(["--detail"], root=str(world.root), run=world, out=out) == 0
+    out.flush()
+
+
+def test_cell_clears_what_a_field_clears_on_python_3_9(tmp_path):
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    code = "import sys; sys.path.insert(0, %r); import hktool; sys.stdout.reconfigure(encoding='utf-8', errors='strict'); " \
+           "print(hktool.cell('a\\udcffb\\x85c\\x9fd'))" % str(HK / "tools" / "_lib")
+    done = subprocess.run([py, "-c", code], capture_output=True, text=True, env={**os.environ, "LANG": "en_US.UTF-8"})
+    assert done.returncode == 0 and done.stdout == "a b c d\n", done.stderr[-500:]
+
+
+# -- the packages count ------------------------------------------------------------------------------------------------
+
+def test_a_packages_source_that_did_not_answer_prints_no_packages_metric(tool, world):
+    world.answers[("apt-cache",)] = (1, "", "E: failed")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: packages" in r.text
+    assert "packages" not in r.parsed.metrics and "containers" in r.parsed.metrics
+
+
+# -- output ----------------------------------------------------------------------------------------------------------
+
+def test_block_only_without_detail_and_rows_are_tabbed(tool, world):
+    world.proc(400, "/opt/own/tool")
+    r = world.go(tool)
+    assert r.seen and r.whole
+    assert "```inventory\n" in r.raw
+    lines = r.raw.split("```inventory\n")[1].split("```")[0].splitlines()
+    assert lines and all(line.count("\t") == 4 for line in lines)
+    assert r.text.startswith("2 packages, 0 containers, 1 running from no package")
+    assert r.parsed.metrics == {"packages": 2, "containers": 0, "running_unowned": 1}
+    d = world.go(tool, ["--detail"])
+    assert not d.seen and "```inventory" not in d.raw
+    assert "/opt/own/tool" in d.raw and "| binary |" in d.raw
+    assert "openssh-server" not in d.raw    # every row but packages
+
+
+def test_a_silent_ss_exits_3(tool, world):
+    world.answers[("ss",)] = (127, "", "ss: not found")
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: sockets" in r.text
+
+
+def test_an_unreadable_proc_exits_3(tool, tmp_path):
+    w = World(tmp_path)
+    for path in sorted((tmp_path / "proc").rglob("*"), reverse=True):
+        path.unlink() if path.is_symlink() or path.is_file() else path.rmdir()
+    (tmp_path / "proc").rmdir()
+    r = w.go(tool)
+    assert r.rc == 3 and "Not answered: processes" in r.text
+    assert "running_unowned" not in r.raw
+
+
+def test_a_missing_off_limits_list_fails_the_run(tool, world, monkeypatch):
+    def gone(path=None):
+        raise FileNotFoundError("off-limits.txt")
+    monkeypatch.setattr(hkinv.hktool, "off_limits", gone)
+    with pytest.raises(OSError):
+        world.go(tool)
+
+
+def test_tool_toml_is_the_brief():
+    from hkcore.toolspec import load_tools
+    t = load_tools(HK / "tools", ["hub", "vm1"], local="hub")["inventory"]
+    assert t.error is None or not t.error
+    assert (t.title, t.card, t.order, t.every, t.timeout, t.user, t.triage) == ("Inventory", "one", 90, 21600, 120, "root", False)
+    assert t.hosts == ["hub", "vm1"]
+
+
+def test_runs_on_python_39(tmp_path):
+    py = py39()
+    if py is None:
+        pytest.skip("no Python 3.9 (uv python find 3.9)")
+    root = tmp_path / "root"
+    w = World(root)
+    w.proc(500, "/opt/own/tool")
+    w.put("opt/own/tool", "elf")
+    w.put("opt/vendorkit/.info/version", "3.1.4\n")
+    w.put("etc/systemd/system/mine.service", "[Service]\n")
+    uv_tool(w, "root", "sample-tool", "2.3.4")
+    lib, bin_dir = tmp_path / "lib", tmp_path / "bin"
+    lib.mkdir()
+    bin_dir.mkdir()
+    (lib / "off-limits.txt").write_text("")
+    for name in ("hktool.py", "hkinv.py"):
+        (lib / name).write_bytes((HK / "tools" / "_lib" / name).read_bytes())
+    fakes = {
+        "ss": "printf 'tcp LISTEN 0 128 0.0.0.0:41120 0.0.0.0:* users:((\"tool\",pid=500,fd=7))\\n'",
+        "dpkg-query": 'if [ "$1" = -W ]; then printf \'systemd\\t257-1\\t\\t\\tii \\n\'; else '
+                      "echo 'systemd: /usr/lib/systemd/systemd'; echo 'dpkg-query: no path found matching pattern /opt/own/tool' >&2; "
+                      "echo 'dpkg-query: no path found matching pattern /lib/systemd/systemd' >&2; exit 1; fi",
+        "apt-cache": 'if [ "$#" = 1 ]; then printf \' 500 http://repo.example stable/main amd64 Packages\\n     release o=Debian,a=stable\\n\'; else '
+                     "printf 'systemd:\\n *** 257-1 500\\n        500 http://repo.example stable/main amd64 Packages\\n'; fi",
+        "systemctl": "printf 'Id=mine.service\\nActiveState=active\\nUnitFileState=enabled\\n'",
+    }
+    for name, body in fakes.items():
+        path = bin_dir / name
+        path.write_text("#!/bin/sh\n%s\n" % body)
+        path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    shim = textwrap.dedent('''
+        import importlib.machinery, importlib.util, os, sys
+        sys.path.insert(0, %(lib)r)
+        loader = importlib.machinery.SourceFileLoader("inventory_run", %(run)r)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        allowed = (%(tmp)r, "/proc/self/fd/", sys.prefix, sys.base_prefix, "/dev/null")
+        outside = []
+        def hook(event, args):
+            if event in ("open", "os.listdir", "os.scandir") and args and isinstance(args[0], (str, bytes)):
+                path = os.fsdecode(args[0])
+                if path.startswith("/") and not path.startswith(allowed):
+                    outside.append(path)
+        sys.addaudithook(hook)
+        rc = mod.main([], root=%(root)r)
+        sys.stderr.write("rc=%%d outside=%%r\\n" %% (rc, sorted(set(outside))))
+    ''') % {"lib": str(lib), "run": str(HK / "tools" / "inventory" / "run"), "root": str(root), "tmp": str(tmp_path)}
+    env = {"PATH": str(bin_dir)}    # only the fakes: any other program is absent
+    r = subprocess.run([py, "-I", "-c", shim], capture_output=True, text=True, timeout=60, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "rc=0 outside=[]" in r.stderr, r.stderr
+    assert "/opt/own/tool\tsha256:" in r.stdout and "exposed:tcp/41120" in r.stdout
+    assert "tool\tuv\tsample-tool\t2.3.4\t" in r.stdout and "folder\tfs\t/opt/vendorkit\t3.1.4\t" in r.stdout

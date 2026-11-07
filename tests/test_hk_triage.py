@@ -11,7 +11,7 @@ from hk_testlib import FakeEngine, FakeRun
 from hkcore import triage
 from hkcore.cases import WAIT_S, CaseBook
 from hkcore.config import Config, Host
-from hkcore.llm import LLM
+from hkcore.llm import LLM, LLMError
 from hkcore.store import Store
 from hkcore.toolspec import ArgError, Param, Tool, ToolOff
 from hkcore.triage import (Triage, Verdict, belt, cap_output, check_verdict, fix_tools, messages_for, new_marker,
@@ -145,6 +145,20 @@ def test_fields_kept_only_for_their_kinds():
     review, _ = check_verdict(full, {"kind": "review", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert len(review.suggestions) == 40 and review.suggestions[0] == {"item": "k0", "suggestion": "s"}
     assert not review.attention and not review.digest and review.security is False
+
+
+def test_check_verdict_says_how_many_suggestions_it_kept():
+    review = {"kind": "review", "host": "hub"}
+
+    def given(n):
+        return {"why": "w", "suggestions": [{"item": "k%d" % i, "suggestion": "s"} for i in range(n)] + [{"item": "z"}]}
+    v, note = check_verdict(given(44), review, TOOLS, W_HOSTS, TODAY)
+    assert len(v.suggestions) == 40 and v.suggestions[-1]["item"] == "k39"
+    assert note == "suggestions: 40 of 44 kept"
+    v, note = check_verdict(given(40), review, TOOLS, W_HOSTS, TODAY)    # all kept; a shapeless item isn't one given
+    assert len(v.suggestions) == 40 and note is None
+    _, note = check_verdict(given(44), {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)    # not a look's field
+    assert note is None
 
 
 def drop(fix, case=RULE):
@@ -351,9 +365,20 @@ def test_an_unreadable_answer_fails_the_triage(world):
     assert store.case(cid)["triage"] == "retry" and notifier.calls == []
 
 
+def test_a_cut_reply_fails_the_triage_naming_the_cut(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    half = '{"why": "w", "suggestions": [{"item": "a", "sugg'
+    llm.replies = [{"choices": [{"message": {"content": half}, "finish_reason": "length"}]}]
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "retry" and notifier.calls == []
+    failed = [ln["text"] for ln in store.lines(cid) if ln["text"].startswith("triage failed: ")]
+    assert failed == ["triage failed: reply cut at the token limit (16384 tokens)"]
+
+
 def test_queue_moves_on_after_a_failed_triage(world, monkeypatch):
     store, book, engine, llm, t, notifier = world
-    monkeypatch.setattr(triage, "REQUEST_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(triage, "TRIAGE_MAX_S", 0.5)
     first = rule_case(store, book, ident="a")
     second = rule_case(store, book, ident="b")
     llm.replies = [("hang", 3), '{"why": "second is fine"}']
@@ -380,6 +405,50 @@ def test_the_triage_is_bounded_in_all(world, monkeypatch):
     started = time.monotonic()
     t.run_one(book.next_triage())
     assert time.monotonic() - started < 2 and store.case(cid)["triage"] == "retry"
+
+
+class SlowModel:
+    """The model on a moved clock: each reply takes `takes` seconds, and one that outlasts `timeout` fails as LLM's
+    does. `given` holds the timeout of each request."""
+
+    def __init__(self, t, replies, takes):
+        self.now, self.replies, self.takes, self.timeout, self.given = 0.0, replies, takes, None, []
+        t.llm, t._mono = self, lambda: self.now
+
+    def chat(self, messages, *, effort):
+        self.given.append(self.timeout)
+        self.now += min(self.takes, self.timeout)
+        if self.takes > self.timeout:
+            raise LLMError("timeout")
+        return self.replies.pop(0)
+
+
+def test_a_slow_reply_may_use_all_the_triage_has(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    model = SlowModel(t, ['{"why": "slow but whole"}'], triage.REQUEST_TIMEOUT_S + 50)
+    t.run_one(book.next_triage())
+    assert store.case(cid)["triage"] == "done" and model.given == [triage.TRIAGE_MAX_S]
+
+
+def test_the_triages_budget_still_ends_a_slow_reply(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    model = SlowModel(t, [run_req("journal"), run_req("journal")], 200)
+    t.run_one(book.next_triage())
+    assert model.given == [360, 160]    # the second gets only what is left
+    assert store.case(cid)["triage"] == "retry"
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"] == ["triage failed: timeout"]
+
+
+def test_a_triage_with_nothing_left_asks_no_more(world):
+    store, book, engine, llm, t, notifier = world
+    cid = rule_case(store, book)
+    model = SlowModel(t, [run_req("journal"), run_req("journal"), '{"why": "too late"}'], 180)
+    t.run_one(book.next_triage())
+    assert model.given == [360, 180]
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"] == [
+        "triage failed: timeout (the triage took over 360 s)"]
 
 
 def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
@@ -610,7 +679,8 @@ def test_the_worker_hands_the_tools_output_to_the_unit_check(world):
     llm.replies = [_json.dumps(dict(fix, why="made up"))]    # no tool run: the unit is named nowhere
     t.run_one(book.next_triage())
     assert _json.loads(store.case(cid2)["verdict"])["fix"] is None
-    assert [ln["text"] for ln in store.lines(cid2) if ln["text"].startswith("fix dropped: unit-restart: unit frps")]
+    assert [ln["text"] for ln in store.lines(cid2) if ln["kind"] == "fix dropped"] == [
+        "unit-restart: unit frps.service is not named in the case or in what the tools returned"]
 
 
 def test_a_host_naming_the_cases_own_host_is_tolerated():
@@ -677,3 +747,10 @@ def test_triage_asking_for_an_off_tool_gets_an_error_text(world):    # it went o
     t.run_one(book.next_triage())
     assert store.case(cid)["triage"] == "done"
     assert "error: journal is off: x" in llm.bodies()[1]["messages"][3]["content"]
+
+
+def test_belt_leaves_out_a_triage_false_card():
+    quiet = tool("quiet-card", card="one", hosts=HOSTS)
+    quiet.triage = False
+    assert [t["name"] for t in belt({**TOOLS, "quiet-card": quiet})] == [t["name"] for t in belt(TOOLS)]
+    assert "quiet-card" in [t["name"] for t in belt({"quiet-card": tool("quiet-card", card="one", hosts=HOSTS)})]

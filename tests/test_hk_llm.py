@@ -20,7 +20,7 @@ def test_chat_sends_key_effort_and_returns_content(fake_llm):
     method, path, headers, body = fake_llm.requests[-1]
     assert (method, path) == ("POST", "/v1/chat/completions")
     assert headers["Authorization"] == "Bearer " + KEY
-    assert json.loads(body) == {"model": "m1", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 4096,
+    assert json.loads(body) == {"model": "m1", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 16384,
                                 "temperature": 0.2, "reasoning_effort": "low", "stream": False}
 
 
@@ -163,3 +163,51 @@ def test_a_deeply_nested_answer_is_a_bad_answer(fake_llm, monkeypatch):
     with pytest.raises(LLMError) as e:
         g.chat([], effort="low")
     assert e.value.reason == "bad answer"
+
+
+def _answer(content, **choice):
+    return {"choices": [dict({"index": 0, "message": {"role": "assistant", "content": content}}, **choice)]}
+
+
+@pytest.mark.parametrize("content", ['{"why": "x", "suggestions": [{"item": "a", "sugg', '{"why": "whole"}', "", None])
+def test_a_reply_cut_at_the_limit_is_named(fake_llm, content):    # whatever the content: a reasoning cut leaves none
+    fake_llm.replies = [_answer(content, finish_reason="length")]
+    with pytest.raises(LLMError) as e:
+        LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
+    assert e.value.reason == "reply cut at the token limit (16384 tokens)"
+
+
+def test_the_cut_names_the_limit_it_asked_for(fake_llm):
+    fake_llm.replies = [_answer("x", finish_reason="length")]
+    with pytest.raises(LLMError) as e:
+        LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low", max_tokens=100)
+    assert e.value.reason == "reply cut at the token limit (100 tokens)"
+
+
+def test_a_long_reply_passes(fake_llm):
+    text = "x" * 20480
+    fake_llm.replies = [_answer(text, finish_reason="stop")]
+    assert LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low") == text
+
+
+def test_a_reply_with_no_finish_reason_passes(fake_llm):    # older servers
+    fake_llm.replies = [_answer("hello"), _answer("hi", finish_reason=None)]
+    g = LLM(fake_llm.url, KEY, "m", timeout=5)
+    assert g.chat([], effort="low") == "hello" and g.chat([], effort="low") == "hi"
+
+
+@pytest.mark.parametrize("answer", [{"choices": []}, {"choices": ["x"]}, {"choices": [{"finish_reason": "stop"}]},
+                                    _answer(None, finish_reason="stop")])
+def test_a_shapeless_answer_stays_a_bad_answer(fake_llm, answer):
+    fake_llm.replies = [answer]
+    with pytest.raises(LLMError) as e:
+        LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
+    assert e.value.reason == "bad answer"
+
+
+def test_chat_asks_for_16384_by_default(fake_llm):
+    fake_llm.replies = ["a", "b"]
+    g = LLM(fake_llm.url, KEY, "m", timeout=5)
+    g.chat([], effort="low")
+    g.chat([], effort="low", max_tokens=100)
+    assert [b["max_tokens"] for b in fake_llm.bodies()] == [16384, 100]
