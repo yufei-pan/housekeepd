@@ -20,7 +20,7 @@ def test_chat_sends_key_effort_and_returns_content(fake_llm):
     method, path, headers, body = fake_llm.requests[-1]
     assert (method, path) == ("POST", "/v1/chat/completions")
     assert headers["Authorization"] == "Bearer " + KEY
-    assert json.loads(body) == {"model": "m1", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 16384,
+    assert json.loads(body) == {"model": "m1", "messages": [{"role": "user", "content": "hi"}], "max_tokens": 32768,
                                 "temperature": 0.2, "reasoning_effort": "low", "stream": False}
 
 
@@ -174,7 +174,7 @@ def test_a_reply_cut_at_the_limit_is_named(fake_llm, content):    # whatever the
     fake_llm.replies = [_answer(content, finish_reason="length")]
     with pytest.raises(LLMError) as e:
         LLM(fake_llm.url, KEY, "m", timeout=5).chat([], effort="low")
-    assert e.value.reason == "reply cut at the token limit (16384 tokens)"
+    assert e.value.reason == "reply cut at the token limit (32768 tokens)"
 
 
 def test_the_cut_names_the_limit_it_asked_for(fake_llm):
@@ -205,9 +205,9 @@ def test_a_shapeless_answer_stays_a_bad_answer(fake_llm, answer):
     assert e.value.reason == "bad answer"
 
 
-def test_chat_asks_for_16384_by_default(fake_llm):
+def test_chat_asks_for_32768_by_default(fake_llm):
     fake_llm.replies = ["a", "b"]
     g = LLM(fake_llm.url, KEY, "m", timeout=5)
     g.chat([], effort="low")
     g.chat([], effort="low", max_tokens=100)
-    assert [b["max_tokens"] for b in fake_llm.bodies()] == [16384, 100]
+    assert [b["max_tokens"] for b in fake_llm.bodies()] == [32768, 100]

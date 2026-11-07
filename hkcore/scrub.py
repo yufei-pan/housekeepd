@@ -10,8 +10,6 @@ from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
-WHY_LINES = 3
-WHY_CHARS = 300
 
 # ---------------------------------------------------------------- copied from claude_scrub.py -------------------
 SCHEME = r'[a-z][a-z0-9+.\-]{0,31}://'
@@ -120,14 +118,9 @@ def _plain(line):
 
 def push_why(lines, known=()):
     """The triage model's why as a push carries it: plain (spans and control characters out first, so a secret split by
-    them is whole again), redacted, at most WHY_LINES lines and WHY_CHARS characters, a cut marked with `…`."""
+    them is whole again), redacted, every line. Nothing is cut here: the body's bound is BODY_MAX, and the push that
+    builds the body cuts the why to fit and marks it (`notify.cut_marked`)."""
     if isinstance(lines, str):
         lines = [lines]
     plain = [p for p in (redact(_plain(x), known) for x in "\n".join(map(str, lines)).splitlines()) if p]
-    text = "\n".join(plain[:WHY_LINES])
-    cut = len(plain) > WHY_LINES
-    if len(text) > WHY_CHARS:
-        text, cut = text[:WHY_CHARS - 1].rstrip(), True
-    if cut:
-        text = text[:WHY_CHARS - 1] + "…"
-    return text
+    return "\n".join(plain)

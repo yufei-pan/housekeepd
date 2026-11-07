@@ -28,7 +28,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class LLM:
-    def __init__(self, url, key, model="", *, timeout=150):
+    def __init__(self, url, key, model="", *, timeout):
         self.url = str(url).rstrip("/")
         self._key = key
         self.model = model or ""
@@ -101,10 +101,13 @@ class LLM:
             return False
         return True
 
-    def chat(self, messages, *, effort, max_tokens=16384):
+    def chat(self, messages, *, effort, max_tokens=32768):
         """The answer's `choices[0].message.content` (its `reasoning_content` is ignored). A `finish_reason` of
         "length" raises, whatever the content: reasoning spends the same tokens, so a cut can leave half a reply or
-        none. A server that sends no `finish_reason` is taken at its word."""
+        none. A server that sends no `finish_reason` is taken at its word.
+        `max_tokens` 32768: the user's figure for a reasoning model, enough for almost anything; the largest replayed
+        xhigh call used 7,334 reasoning tokens (8,952 in all), and a server that preallocates KV cache per request can
+        still run several requests at this size."""
         body = {"model": self.model_id(), "messages": messages, "max_tokens": int(max_tokens), "temperature": 0.2,
                 "reasoning_effort": effort, "stream": False}
         answer = self._request("POST", "/chat/completions", body)

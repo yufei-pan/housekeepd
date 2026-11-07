@@ -945,3 +945,17 @@ def test_scout_line_is_scrubbed():
     assert "hunter-pass-77" not in body
     [line] = [l for l in body.splitlines() if l.startswith("Scout: ")]
     assert line.startswith("Scout: found ") and line.endswith(" in a file")    # one line, in the digest's own form
+
+
+def test_cut_marked_cuts_inside_the_limit_and_says_so():
+    assert notify.cut_marked("short", 10) == "short"
+    cut = notify.cut_marked("é" * 100, 21)    # 2 bytes each
+    assert cut.endswith("…") and len(cut.encode()) <= 21 and cut.startswith("éé")
+    assert notify.cut_marked("abc", 2) == "" and notify.cut_marked("abcdef", 3) == "…"
+
+
+def test_digest_inbox_and_look_lines_are_not_cut_at_300():
+    line = "note: " + "i" * 600
+    extras = dict(EXTRAS, inbox_lines=[line], look_lines=["vps: " + "l" * 600])
+    _, body = digest_text(STATUS, {}, 0, PAGE, extras=extras)
+    assert line in body and "vps: " + "l" * 600 in body

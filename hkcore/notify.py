@@ -93,6 +93,14 @@ def cut_bytes(text, limit):
     return clean_text(text).encode()[:limit].decode(errors="ignore")
 
 
+def cut_marked(text, limit):
+    """`text` cut to at most `limit` UTF-8 bytes, the cut marked with a closing `…` (3 bytes) inside the limit."""
+    text = clean_text(text)
+    if len(text.encode()) <= limit:
+        return text
+    return cut_bytes(text, limit - 3).rstrip() + "…" if limit >= 3 else ""
+
+
 def _label(text):
     """A button label for ntfy's simple Actions format: `,`, `;` and `=` (its separators) and quotes become
     spaces, then one line of at most LABEL_MAX characters."""
@@ -200,8 +208,10 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     extras = extras or {}
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
     lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known)[:300] for f in rows]
-    looks = [scrub_push(_oneline(x), known)[:300] for x in extras.get("look_lines") or ()]
-    inbox = [scrub_push(_oneline(x), known)[:300] for x in extras.get("inbox_lines") or ()]
+    # The model's own lines (a look's digest lines, an answered note's why) are never cut by a count of their own: the
+    # body's BODY_MAX bound below drops whole lines and says "… N more on the page".
+    looks = [scrub_push(_oneline(x), known) for x in extras.get("look_lines") or ()]
+    inbox = [scrub_push(_oneline(x), known) for x in extras.get("inbox_lines") or ()]
     fixed = [scrub_push(_oneline(x), known)[:300] for x in extras.get("autofix_lines") or ()]
     paused = [scrub_push(_oneline(x), known)[:300] for x in extras.get("paused_lines") or ()]
     ideas = [scrub_push(_oneline(x), known)[:300] for x in extras.get("suggestion_lines") or ()]

@@ -6,11 +6,10 @@ ANT = "sk-ant-api03-" + "a" * 30
 GHP = "ghp_" + "B" * 36
 
 
-def test_push_why_redacts_and_cuts():
+def test_push_why_redacts_and_cuts_nothing():
     assert "[redacted]" in push_why(["key " + ANT]) and ANT not in push_why(["key " + ANT])
-    text = push_why(["x" * 500, "y", "z", "w"])
-    assert len(text) <= 300 and text.endswith("…")
-    assert push_why(["a", "", "b", "c", "d"]) == "a\nb\nc…"
+    assert push_why(["x" * 500, "y", "z", "w"]) == "x" * 500 + "\ny\nz\nw"    # the push builder bounds the body
+    assert push_why(["a", "", "b", "c", "d"]) == "a\nb\nc\nd"
     assert push_why("one\ntwo") == "one\ntwo"
 
 

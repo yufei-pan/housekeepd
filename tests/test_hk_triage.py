@@ -15,7 +15,7 @@ from hkcore.llm import LLM, LLMError
 from hkcore.store import Store
 from hkcore.toolspec import ArgError, Param, Tool, ToolOff
 from hkcore.triage import (Triage, Verdict, belt, cap_output, check_verdict, fix_tools, messages_for, new_marker,
-                           parse_reply, quote, request_of)
+                           parse_reply, quote, request_of, review_keys)
 
 HOSTS = ["hub", "gpu1", "vps"]
 W_HOSTS = [Host(n, n == "hub", n, [], False, []) for n in HOSTS]    # Host objects, as the daemon passes them
@@ -43,6 +43,14 @@ TOOLS = {
 RULE = {"kind": "rule", "host": "hub", "title": "hub: smbd failed", "opened": 1793700000.0}
 
 
+def test_parse_reply_turns_a_lone_surrogate_into_a_replacement_character():
+    """A JSON escape of half a surrogate pair decodes to a str that sqlite and a push's encode refuse: before, such a
+    verdict was never stored and its push raised on every tick."""
+    got = parse_reply('{"verdict": {"why": "disk \\ud83d full", "push": true}, "\\udc00k": ["\\ud800"]}')
+    assert got == {"verdict": {"why": "disk \ufffd full", "push": True}, "\ufffdk": ["\ufffd"]}
+    got["verdict"]["why"].encode()    # encodes: nothing left to refuse
+
+
 def test_parse_reply_takes_the_one_object_after_think_and_fences():
     assert parse_reply('<think>{"verdict":{"why":"no"}}</think>```json\n{"run":{"tool":"journal"}}\n```') == \
         {"run": {"tool": "journal"}}
@@ -52,9 +60,54 @@ def test_parse_reply_takes_the_one_object_after_think_and_fences():
 
 def test_parse_reply_none_for_prose_two_objects_or_arrays():    # no "first object anywhere"
     for text in ['<think>{"verdict":{"why":"no"}}</think>```json\n{"run":{"tool":"journal"}}\n``` {"why":"x"}',
-                 'Here you go: {"why": "x"}', '{"why": "x"} thanks', '{"why": "a"}{"why": "b"}', '[{"why": "x"}]',
+                 'Here you go: {"why": "x"}', '{"why": "x"} thanks', '{"why": "a"}{"why": "b"}',
+                 '[{"why": "x"}, {"why": "y"}]', '[]', '[[{"why": "x"}]]',
                  '"why"', "", "<think>still going {\"why\": \"x\"}", '{"why": NaN}', None]:
         assert parse_reply(text) is None, text
+
+
+# Replies the model really sent in the 2026-11-07 replay, each once a "bad answer" that failed its triage (host and
+# unit names replaced).
+SEEN_REQUESTS = [
+    ('[{"run": {"tool": "security", "host": "hub", "args": {}}}]', "security", {}),
+    ('[\n  {\n    "tool": "security",\n    "host": "vps",\n    "args": {}\n  }\n]', "security", {}),
+    ('[{"tool": "security", "host": "gpu1", "args": {"expected": ""}}]', "security", {"expected": ""}),
+    ('[{"tool": "guests", "host": "hub"}]', "guests", {}),
+    ('[run]\n{"tool": "host", "host": "hub", "args": {}}', "host", {}),
+    ('[tool: {"tool": "host", "host": "hub", "args": {}}]', "host", {}),
+    ('<tool_call>\n{"run": {"tool": "unit-status", "host": "hub", "args": {"unit": "backup-nightly.service"}}}\n'
+     '</tool_call>', "unit-status", {"unit": "backup-nightly.service"}),
+]
+
+
+@pytest.mark.parametrize("text,tool,args", SEEN_REQUESTS)
+def test_the_request_shapes_the_model_sends_are_read(text, tool, args):
+    assert request_of(parse_reply(text)) == {"tool": tool, "host": text.split('"host": "')[1].split('"')[0],
+                                             "args": args}
+
+
+def test_a_verdict_missing_its_last_brace_is_read():
+    seen = ('{"why":"CVE watch flagged grpc on hub for CVE-2023-44487 (HTTP/2 Rapid Reset, known exploited). This is '
+            'a vulnerability/patch alert, not an observed intrusion."')
+    assert parse_reply(seen) == {"why": seen[8:-1]}
+    assert parse_reply('{"why": "a", "attention": [{"title": "t"}') == {"why": "a", "attention": [{"title": "t"}]}
+    assert parse_reply('{"why": "say \\"hi\\""') == {"why": 'say "hi"'}
+
+
+def test_shapes_that_could_mean_more_stay_bad_answers():
+    for text in ["[run]",    # seen: a label and no request
+                 '{"why": "cut', '{"why": "a",', '{"why": "a", "push":', '{"why": "a", "n": 1', '{"why": "a", "push": tru',
+                 '{"why": "a", "push"', '{"why": "a"]', '{"why": "a"}}', '[{"run": {"tool": "host"}}, {"why": "b"}]',
+                 '<tool_call>{"run": {"tool": "host"}}', '[tool: ]', 'run: {"tool": "host"}',
+                 '<tool_call>\n{"run": {"tool": "a"}}\n</tool_call>\n<tool_call>\n{"run": {"tool": "b"}}\n</tool_call>']:
+        assert parse_reply(text) is None, text
+
+
+def test_a_bare_tool_object_is_a_request_but_one_with_a_why_is_a_verdict():
+    assert parse_reply('{"tool": "journal", "args": {"since": "2h"}}') == {"run": {"tool": "journal",
+                                                                                   "args": {"since": "2h"}}}
+    assert parse_reply('{"tool": "journal", "why": "w"}') == {"tool": "journal", "why": "w"}
+    assert parse_reply('{"tool": 3}') == {"tool": 3}    # not a name: left as it is, so it is no request and no why
 
 
 def test_cap_output_keeps_head_and_tail_on_lines():
@@ -110,6 +163,12 @@ def test_messages_name_the_fields_for_each_kind():
     assert '"push"' not in system({"kind": "note"}) and '"security"' in system({"kind": "note"})
     assert '"digest"' in system({"kind": "look"}) and '"attention"' in system({"kind": "look"})
     assert '"suggestions"' in system({"kind": "review"})
+    assert "only for entries that need the user's attention" in system({"kind": "review"})
+    assert "key, copied exactly from the evidence, without its tool name" in system({"kind": "review"})
+    assert "list entry" not in system({"kind": "review"})    # the seeded list is the scout's
+    assert "at most 40" not in system({"kind": "review"}) and "200 characters" not in system({"kind": "capture"})
+    assert "the verdict first" in system({"kind": "capture"})
+    assert "Claim nothing the evidence does not show" in system({"kind": "look"})
     assert '"fix" (optional)' not in system({"kind": "capture"}) and 'give no "fix"' in system({"kind": "capture"})
 
 
@@ -118,7 +177,7 @@ def test_check_verdict_why_lines_and_push_only_where_the_model_decides():
     assert v.why == ["a", "b", "c"] and v.push is None
     v, _ = check_verdict({"verdict": {"why": ["x" * 300, "", "  y\x07z "], "push": False}},
                          {"kind": "capture", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-    assert len(v.why[0]) == 200 and v.why[0].endswith("…") and v.why[1] == "y z" and v.push is False
+    assert v.why[0] == "x" * 300 and v.why[1] == "y z" and v.push is False    # never cut: the push cuts its own copy
     v, _ = check_verdict({"why": "w", "push": "false"}, {"kind": "hog", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
     assert v.push is None    # not a JSON bool
     assert check_verdict({"why": " \n "}, RULE, TOOLS, W_HOSTS, TODAY) == (None, "no why")
@@ -143,22 +202,60 @@ def test_fields_kept_only_for_their_kinds():
     assert look.attention[0] == {"title": "t" * 79 + "…", "why": ["because"], "security": True}
     assert look.attention[1]["security"] is False
     review, _ = check_verdict(full, {"kind": "review", "host": "hub"}, TOOLS, W_HOSTS, TODAY)
-    assert len(review.suggestions) == 40 and review.suggestions[0] == {"item": "k0", "suggestion": "s"}
+    assert len(review.suggestions) == 50 and review.suggestions[0] == {"item": "k0", "suggestion": "s"}    # no cap
     assert not review.attention and not review.digest and review.security is False
 
 
-def test_check_verdict_says_how_many_suggestions_it_kept():
-    review = {"kind": "review", "host": "hub"}
+REVIEW = {"kind": "review", "host": "hub"}
+REVIEW_ITEMS = [{"tool": "setuid", "key": "setuid:/usr/bin/su"}, {"tool": "security", "key": "listen:tcp/40404:python3"}]
 
-    def given(n):
-        return {"why": "w", "suggestions": [{"item": "k%d" % i, "suggestion": "s"} for i in range(n)] + [{"item": "z"}]}
-    v, note = check_verdict(given(44), review, TOOLS, W_HOSTS, TODAY)
-    assert len(v.suggestions) == 40 and v.suggestions[-1]["item"] == "k39"
-    assert note == "suggestions: 40 of 44 kept"
-    v, note = check_verdict(given(40), review, TOOLS, W_HOSTS, TODAY)    # all kept; a shapeless item isn't one given
-    assert len(v.suggestions) == 40 and note is None
-    _, note = check_verdict(given(44), {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY)    # not a look's field
-    assert note is None
+
+def test_review_keys_are_the_items_and_their_evidence_form():
+    keys = review_keys(REVIEW_ITEMS)
+    assert keys == {"setuid:/usr/bin/su": "setuid:/usr/bin/su", "setuid setuid:/usr/bin/su": "setuid:/usr/bin/su",
+                    "listen:tcp/40404:python3": "listen:tcp/40404:python3",
+                    "security listen:tcp/40404:python3": "listen:tcp/40404:python3"}
+
+
+def test_a_review_keeps_every_suggestion_on_a_real_key_and_repairs_the_tool_prefix():
+    keys = review_keys(REVIEW_ITEMS)
+    given = {"why": "w", "suggestions": [    # the malformed keys are copied from the 2026-11-07 replay's answers
+        {"item": "security listen:tcp/40404:python3", "suggestion": "close it: " + "a long reason " * 30},
+        {"item": "setuid setuid:/usr/bin/su", "suggestion": "fine"},
+        {"item": " listen:tcp/40404:python3 ", "suggestion": "move it to the tailnet"},
+        {"item": "setuid:/usr/bin/su  # seeded 2026-11-01, not reviewed", "suggestion": "the comment is no part of the key"},
+        {"item": "tcp 22 sshd", "suggestion": "a seeded list entry: the scout's, not this review's"},
+        {"item": "sshd", "suggestion": "made up"}, {"item": "setuid:/usr/bin/sudo", "suggestion": "not reviewed"},
+        {"item": "listen:tcp/9090", "suggestion": "half a key"}, {"item": "# only a comment", "suggestion": "x"}]}
+    v, note = check_verdict(given, REVIEW, TOOLS, W_HOSTS, TODAY, keys=keys)
+    assert [s["item"] for s in v.suggestions] == ["listen:tcp/40404:python3", "setuid:/usr/bin/su",
+                                                  "listen:tcp/40404:python3", "setuid:/usr/bin/su"]
+    assert v.suggestions[0]["suggestion"].endswith("a long reason")    # never cut
+    assert note == ("suggestions: 5 dropped, not an item of this review: tcp 22 sshd, sshd, setuid:/usr/bin/sudo, …")
+    v, note = check_verdict({"why": "w", "suggestions": given["suggestions"][:4]}, REVIEW, TOOLS, W_HOSTS, TODAY,
+                            keys=keys)
+    assert len(v.suggestions) == 4 and note is None
+    v, note = check_verdict(given, REVIEW, TOOLS, W_HOSTS, TODAY)    # no keys given: items are not checked
+    assert len(v.suggestions) == 9 and note is None
+    _, note = check_verdict(given, {"kind": "look", "host": "hub"}, TOOLS, W_HOSTS, TODAY, keys=keys)
+    assert note is None    # not a look's field
+
+
+def test_a_review_triage_checks_keys_against_the_store(world):
+    store, book, engine, llm, t, notifier = world
+    store.set_item("setuid", "hub", "setuid:/usr/bin/su", "new", "a setuid file", NOW)
+    store.set_item("logins", "hub", "login:root@192.0.2.9", "new", "root logged in", NOW)    # not reviewed here
+    cid = store.add_case(host="hub", source="look", kind="review", title="Security review: hub",
+                         ident="review:security,setuid", evidence="Known items on hub: ...", opened=NOW, triage="queued")
+    llm.replies = [_json.dumps({"why": "two need you", "suggestions": [
+        {"item": "setuid setuid:/usr/bin/su", "suggestion": "drop the bit"},
+        {"item": "tcp 22 sshd", "suggestion": "tailnet only"},
+        {"item": "login:root@192.0.2.9", "suggestion": "not in this review"}]})]
+    t.run_one(book.next_triage())
+    v = _json.loads(store.case(cid)["verdict"])
+    assert [s["item"] for s in v["suggestions"]] == ["setuid:/usr/bin/su"]
+    assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "suggestions"] == [
+        "2 dropped, not an item of this review: tcp 22 sshd, login:root@192.0.2.9"]
 
 
 def drop(fix, case=RULE):
@@ -215,8 +312,8 @@ def test_belt_has_no_changes_tools():
 
 
 def test_one_timeout_constant():
-    assert triage.REQUEST_TIMEOUT_S == 150 and triage.TRIAGE_MAX_S == 360 and triage.MAX_CALLS == 8
-    assert triage.TOOL_OUTPUT_CAP == 16384 and triage.PROBE_EVERY_S == 120
+    assert triage.REQUEST_TIMEOUT_S == 10 and triage.TRIAGE_MAX_S == 600 and triage.MAX_CALLS == 8
+    assert triage.TOOL_OUTPUT_CAP == 16384 and triage.PROBE_EVERY_S == 120 and triage.EFFORT == "xhigh"
     assert Verdict(why=["a"]).digest is not Verdict(why=["b"]).digest
 
 
@@ -323,7 +420,7 @@ def test_triage_runs_tools_then_verdict_and_records_the_timeline(world):
     assert [m["role"] for m in second] == ["system", "user", "assistant", "user"]
     assert "lock held by pid 4242" in second[3]["content"] and "<<DATA " in second[3]["content"]
     assert notifier.calls[0][2].startswith("a stale lock from pid 4242")
-    assert all(b["reasoning_effort"] == "low" for b in llm.bodies())
+    assert all(b["reasoning_effort"] == "xhigh" for b in llm.bodies())
 
 
 def test_queue_order_is_priority_then_age(world):
@@ -340,10 +437,10 @@ def test_queue_order_is_priority_then_age(world):
         order.append(case["id"])
         t.run_one(case)
     assert order == [a, b, look] and book.next_triage() is None
-    assert [x["reasoning_effort"] for x in llm.bodies()] == ["low", "low", "medium"]
+    assert [x["reasoning_effort"] for x in llm.bodies()] == ["xhigh"] * 3    # one level, whatever the priority
 
 
-def test_eight_calls_then_a_ninth_request_fails_the_triage(world):
+def test_eight_runs_then_a_ninth_request_fails_the_triage(world):
     store, book, engine, llm, t, notifier = world
     cid = rule_case(store, book)
     llm.replies = [run_req("journal")] * 9
@@ -373,7 +470,7 @@ def test_a_cut_reply_fails_the_triage_naming_the_cut(world):
     t.run_one(book.next_triage())
     assert store.case(cid)["triage"] == "retry" and notifier.calls == []
     failed = [ln["text"] for ln in store.lines(cid) if ln["text"].startswith("triage failed: ")]
-    assert failed == ["triage failed: reply cut at the token limit (16384 tokens)"]
+    assert failed == ["triage failed: reply cut at the token limit (32768 tokens)"]
 
 
 def test_queue_moves_on_after_a_failed_triage(world, monkeypatch):
@@ -434,9 +531,9 @@ def test_a_slow_reply_may_use_all_the_triage_has(world):
 def test_the_triages_budget_still_ends_a_slow_reply(world):
     store, book, engine, llm, t, notifier = world
     cid = rule_case(store, book)
-    model = SlowModel(t, [run_req("journal"), run_req("journal")], 200)
+    model = SlowModel(t, [run_req("journal"), run_req("journal")], 350)
     t.run_one(book.next_triage())
-    assert model.given == [360, 160]    # the second gets only what is left
+    assert model.given == [600, 250]    # the second gets only what is left
     assert store.case(cid)["triage"] == "retry"
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"] == ["triage failed: timeout"]
 
@@ -444,11 +541,11 @@ def test_the_triages_budget_still_ends_a_slow_reply(world):
 def test_a_triage_with_nothing_left_asks_no_more(world):
     store, book, engine, llm, t, notifier = world
     cid = rule_case(store, book)
-    model = SlowModel(t, [run_req("journal"), run_req("journal"), '{"why": "too late"}'], 180)
+    model = SlowModel(t, [run_req("journal"), run_req("journal"), '{"why": "too late"}'], 300)
     t.run_one(book.next_triage())
-    assert model.given == [360, 180]
+    assert model.given == [600, 300]
     assert [ln["text"] for ln in store.lines(cid) if ln["kind"] == "triage"] == [
-        "triage failed: timeout (the triage took over 360 s)"]
+        "triage failed: timeout (the triage took over 600 s)"]
 
 
 def test_retry_once_after_probe_succeeds_then_gives_up(world, monkeypatch):
@@ -547,7 +644,7 @@ def test_daily_look_reads_open_findings_and_the_last_days_cases(world):
     t.run_one(store.case(vps["id"]))
     body = llm.bodies()[0]
     user = body["messages"][1]["content"]
-    assert body["reasoning_effort"] == "medium"
+    assert body["reasoning_effort"] == "xhigh"
     assert "This is the daily look at vps" in user and "Open findings on vps:" in user
     assert "- fail host: frps failed" in user and "rule, open: frps failed (triage: frps lost its config)" in user
     assert "check vps's prune" in user    # the host's notes-and-cases view includes the note's case

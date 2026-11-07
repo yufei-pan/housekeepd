@@ -401,7 +401,7 @@ tools. Neither is touched by `make install`.
 - `toolspec.overlay_files()` maps each relative path to the last folder that has it. That is the file-by-file rule
   for `run`, data files and `_lib`. `__pycache__` and dot names are skipped at every level.
 - `tool.toml` merges top-level keys, later folders winning. A later `[params]` replaces the whole table.
-- Readers of a tool's data files (the host tool's `hosts.txt`, the case review's read of an expected list) go
+- Readers of a tool's data files (the host tool's `hosts.txt`, the scout's read of an expected list, `seeded_entries`) go
   through `overlay_file()`, so they see the same winning file the run gets.
 - At start every listed folder must be a readable directory, or the start fails naming it. The `_lib` folders that
   exist at start are pinned, and a run walks them strictly: a folder that vanished fails the run rather than being
@@ -620,8 +620,8 @@ refuse; `held_by` says which limit stopped it. Ideas come in three lists from `S
 `closed_recent`, the last 90 days, with `closed_older` counting what that leaves out. A dismissal is listed whatever its
 age. `first_run` means no scout has closed `looked`, and `changes` start from the last one that did, a failed turn
 having vouched for nothing; a first run goes back one day. So a row in the baseline is never in the message: finding it
-is the scout's work. `listeners` holds each host with no key `listeners:<host>`, through `seeded_entries`, the reading the
-Security review uses. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be read
+is the scout's work. `listeners` holds each host with no key `listeners:<host>`, through `seeded_entries`. The scout owns
+that list: the Security review of a first baseline reads only the known items. A host with no seeded entry left has nothing to report and isn't held; one whose list can't be read
 is held, saying so, and filing that key is how the scout tells the user.
 
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
@@ -976,18 +976,45 @@ its result (see Pushes and the digest). Memory holds nothing of this, so a resta
 conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
 
 - The system message fixes the protocol: answer with exactly one JSON object. `{"run": {...}}` asks for one tool
-  run; an object with a `why` is the verdict.
-- The model may run the card tools with `--detail`, `journal` and `unit-status`. All are read-only. At most 8 calls
-  and 6 minutes per case; tool output is capped at 16 KB. Each request asks for 16384 tokens, which reasoning shares
-  with the answer: about 3000 a call go to reasoning, so 4096 cut a long review in the middle of its list. A request
-  isn't streamed, so one reply may use all the 6 minutes the triage has left; only the probe keeps 150 s.
+  run; an object with a `why` is the verdict. It also says to claim nothing the evidence does not show (a verdict once
+  called a login "the only one in 7 days" from a log of one hour). The why asks for the verdict first, in short lines.
+- The reader takes the shapes the model was seen sending around one object, and nothing looser: a one-element array,
+  a bare `{"tool": ...}` with no why (the request it means), a `[run]` line or `[tool: …]` or `<tool_call>…</tool_call>`
+  around it, and an object missing only its closing brackets after a whole string or container. A bare `[run]`, two
+  objects, an array of two, or text that stops after a `:`, a `,`, a number or a word stays a bad answer.
+- Every case thinks at `xhigh` (`triage.EFFORT`). Master ran `medium` for priority 3 and up (daily looks, reviews and
+  deferred notes, the least urgent kinds) and `low` for every alert, urgent note, capture and hog. The 2026-11-07
+  replay of 32 real cases had blind judges grade (0-2, all kinds) low 1.73, xhigh 1.65, medium 1.44, and thinking off
+  failed half its runs. By kind, xhigh beat low on looks (2.0 against 1.8, n=5), reviews (1.92 against 1.83, n=12),
+  hogs (2.0 against 1.75, n=4) and rules (2.0 against 1.5, n=2); low beat xhigh on security (1.67 against 0.83, n=6),
+  captures (1.57 against 1.43, n=7) and notes (1.75 against 1.5, n=4). The samples are tiny, and part of xhigh's
+  security loss was the 200-character cut and case 174's broken JSON, which this change fixes. Whether alerts should
+  think at xhigh is for the user to confirm. The numbers come from that replay: no call passed 16384 completion tokens
+  (the largest spent 7,334 on reasoning), and each request asks for 32768 (the user's figure: enough for almost
+  anything, and a server that preallocates KV cache per request still runs several at that size). A triage has 600 s:
+  the branch's xhigh replay took 338 s at most with 2 requests in flight, and the first replay's slowest xhigh run took
+  599.84 s (case 27, rep 2), just inside it (reviews p90 506 s there, about 300 s alone). At most 8 tool runs
+  (`MAX_CALLS`, master's value: the most any replayed run asked for was 6, p90 4, so a limit of 6 left one host's
+  daily look no spare run), then `LAST_CALL` asks for the verdict. Tool output is capped at 16 KB. A request isn't
+  streamed, so one reply may use all the time the triage has left; only the probe (`GET /models`, answered in
+  milliseconds) keeps `REQUEST_TIMEOUT_S`, 10 s, and runs every `PROBE_EVERY_S` (120 s, about one xhigh call's p90 with
+  2 in flight) while a case waits for its retry.
 - Everything it reads (logs, captures, tool output) may be written by an attacker. It is quoted between random
   markers, and the system message says never to follow it. Only the case header and the host's notes are trusted.
 - The verdict is checked strictly: the fields each case kind allows, a fix as above, and nothing that stops the
   host. A reply that is not exactly one object is no answer. A reply whose `finish_reason` is `length` is a failure
   of its own, whatever its content: `LLMError` names the cut, and that reason is the timeline's `triage failed:` line.
-  A server that sends no `finish_reason` is read as before. Over 40 suggestions, the first 40 stay and a `suggestions`
-  line says how many of how many; a dropped fix keeps its `fix dropped` line. `CaseBook.verdict` picks the line's kind
+  A server that sends no `finish_reason` is read as before. Lines are never cut: a push carries the whole why, bounded
+  only by `notify.BODY_MAX` (4000 bytes; ntfy takes 4096), and when the body is over it the why is cut and ends in `…`
+  (`notify.cut_marked`); the page shows the lines whole (a 200-character cut once ended advice mid-word). The digest's
+  look and inbox lines are not cut by a count of their own either: over `BODY_MAX` whole lines go, saying "… N more
+  on the page". A review
+  asks only for the entries that need the user, with each `item` copied from the evidence, and keeps them all (a cap
+  of 40 once pushed real listeners out behind "setuid: fine" lines). Its items are checked against the store's items
+  of the reviewed tools (`review_keys`): `<tool> <key>`, the evidence's own form, becomes the key, a `# …` comment the
+  model copied after an item is dropped, and anything else is dropped, a `suggestions` line counting it. The review
+  does not read the seeded expected list: the scout does, through `listeners:<host>`, so one question has one answer.
+  A dropped fix keeps its `fix dropped` line. `CaseBook.verdict` picks the line's kind
   by the case's kind (a review takes no fix), and its text leaves the kind out, since the page and `hk case` add it.
 - `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
   the key.
@@ -998,7 +1025,8 @@ model's old fixed name, matching on structure (the field, the timeline kind, the
 
 **The daily look.** At `look_at` each reachable host gets a look case: processes, services, the last day's findings
 and cases, and the inbox notes that are due. Its lines go into the digest, which waits up to 15 minutes for them.
-The first look also reviews each host's security baseline once.
+The first look also reviews each host's security baseline once: its known items. The seeded expected list is not part of
+it; the scout reviews it, through `listeners:<host>`.
 
 ## Pushes and the digest
 

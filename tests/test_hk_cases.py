@@ -213,6 +213,20 @@ def test_push_why_is_scrubbed_of_the_configs_secrets(store, book, notifier):
     assert notifier.calls[0][2].splitlines()[0] == "key [redacted] and token [redacted] on hk-topic-xyz"
 
 
+def test_push_carries_the_whole_why_and_says_when_it_cuts(store, book, notifier):
+    why = "Restart frps now. " + "x" * 543    # 561 characters in one line: the length of case 158's why in the replay
+    cid, _ = open_fail(store, book)
+    book.verdict(cid, Verdict([why, "second line", "third line"]), None, NOW + 5)
+    assert notifier.calls[0][2].splitlines()[:3] == [why, "second line", "third line"]    # a cut of 300 lost the advice
+    long = ["Restart frps now.", "y" * 6000, "last line"]    # over BODY_MAX (4000 bytes) with the lines after it
+    cid, _ = open_fail(store, book, ident="unit:other.service", text="other.service failed")
+    book.verdict(cid, Verdict(long), None, NOW + 6)
+    body = notifier.calls[1][2]
+    assert len(body.encode()) <= 4000 and "Restart frps now." in body and "last line" not in body
+    assert body.split("\n")[-2].endswith("…")    # the why says it was cut; the line after it is whole
+    assert "since" in body    # the case's own line after the why stays
+
+
 def test_restart_mid_wait_pushes_once_at_the_old_deadline(store, notifier):
     first = book_for(store, notifier)
     cid, _ = open_fail(store, first)
@@ -943,24 +957,18 @@ tcp 445 smbd  # seeded 2026-11-01, not reviewed
 """
 
 
-def test_review_reads_the_expected_list_through_the_overlay(store, notifier, tmp_path):
-    pub, site = tmp_path / "pub", tmp_path / "site"
+def test_review_evidence_has_the_known_items_and_no_seeded_list(store, notifier, tmp_path):
+    pub = tmp_path / "pub"
     (pub / "security" / "expected").mkdir(parents=True)
-    (site / "security" / "expected").mkdir(parents=True)
-    book = vps_book(store, notifier, tmp_path, tools_dirs=(pub, site))
-    (site / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)    # the list only in the site folder
-    ev = book._review_evidence("hub", [], ["security"])
-    assert "- tcp 22 sshd  # seeded 2026-11-01, not reviewed" in ev and "- tcp 445 smbd" in ev
-    (pub / "security" / "expected" / "hub.txt").write_text("tcp 1 public  # seeded 2026-11-01, not reviewed\n")
-    ev = book._review_evidence("hub", [], ["security"])
-    assert "tcp 22 sshd" in ev and "public" not in ev    # the site's copy wins
-    ev = book._review_evidence("vps", [], ["security"])
-    assert "(none)" in ev and "could not be read" not in ev    # no list at all: nothing to review
-    (site / "security" / "expected" / "vps.txt").mkdir()    # a broken site copy is never skipped for the public one
-    assert "(the list could not be read: " in book._review_evidence("vps", [], ["security"])
+    book = vps_book(store, notifier, tmp_path, tools_dirs=(pub,))
+    (pub / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)    # the scout's to review, not the review's
+    items = [{"tool": "security", "key": "listen:tcp/9090", "text": "systemd listens on *:9090"}]
+    ev = book._review_evidence("hub", items)
+    assert "- security listen:tcp/9090: systemd listens on *:9090" in ev and "tool name before it" in ev
+    assert "seeded" not in ev and "sshd" not in ev and "expected list" not in ev
 
 
-def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifier, tmp_path):
+def test_first_look_reviews_each_baseline_once(store, notifier, tmp_path):
     book = vps_book(store, notifier, tmp_path)
     (tmp_path / "tools" / "security" / "expected").mkdir(parents=True)
     (tmp_path / "tools" / "security" / "expected" / "hub.txt").write_text(SEEDED_LIST)
@@ -985,21 +993,21 @@ def test_first_look_reviews_each_baseline_once_with_seeded_entries(store, notifi
             store.update_case(c["id"], triage="done")
     assert book.digest_parts(NOW, NOW)["look_pending"] is False    # a review never holds up the digest
     ev = reviews[0]["evidence"]
-    for want in ("security listen:tcp/9090: systemd (cockpit)", "security listen:tcp/47123", "setuid /usr/bin/sudo",
-                 "- tcp 22 sshd  # seeded 2026-11-01, not reviewed", "- tcp 445 smbd"):
+    for want in ("security listen:tcp/9090: systemd (cockpit)", "security listen:tcp/47123", "setuid /usr/bin/sudo"):
         assert want in ev, want
-    assert "4444" not in ev and "8317" not in ev    # a seen item, and an entry the user added on purpose
-    assert "seeded" not in reviews[1]["evidence"]    # vps's review is of logins only: no listener list
+    assert "4444" not in ev    # a seen item
+    assert "seeded" not in ev and "sshd" not in ev and "smbd" not in ev    # the list is the scout's: `listeners:hub`
     verdict, _ = check_verdict({"why": "two of these face the internet", "suggestions": [
         {"item": "listen:tcp/47123", "suggestion": "a forgotten http.server: stop it"},
-        {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}]}, reviews[0], {}, HOSTS, None)
+        {"item": "listen:tcp/9090", "suggestion": "move to the tailnet"}]}, reviews[0], {}, HOSTS, None)
     book.verdict(reviews[0]["id"], verdict, None, local("2026-11-03T07:40:00"))
     case = store.case(reviews[0]["id"])
     assert case["closed"] is None and notifier.calls == []    # it stays open for the user, and never pushes
     shown = book.detail(case["id"], NOW)["verdict"]["suggestions"]
     assert shown[0] == {"item": "listen:tcp/47123", "suggestion": "a forgotten http.server: stop it",
                         "expected": {"tool": "security", "host": "hub", "key": "listen:tcp/47123"}}
-    assert shown[1] == {"item": "tcp 445 smbd", "suggestion": "move to the tailnet"}    # a list entry: no item
+    assert shown[1] == {"item": "listen:tcp/9090", "suggestion": "move to the tailnet",
+                        "expected": {"tool": "security", "host": "hub", "key": "listen:tcp/9090"}}
     assert store.meta_get("review:security:hub") is not None and store.meta_get("review:setuid:hub") is not None
     assert store.meta_get("review:logins:vps") is None
     book.maybe_look(local("2026-11-04T07:30:00"))    # vps's review is still open: not queued twice; hub is done
@@ -1823,7 +1831,7 @@ def test_scout_brief_first_run_and_its_window(store, notifier, tmp_path):
     assert [(c["host"], c["name"], c["change"]) for c in brief["changes"]] == [("vps", "newer.service", "new")]
 
 
-def test_seeded_entries_reads_the_list_as_review_evidence_did(store, notifier, tmp_path):
+def test_seeded_entries_reads_the_list_through_the_overlay(store, notifier, tmp_path):
     pub, site = tmp_path / "pub", tmp_path / "site"
     (pub / "security" / "expected").mkdir(parents=True)
     (site / "security" / "expected").mkdir(parents=True)
@@ -1838,10 +1846,6 @@ def test_seeded_entries_reads_the_list_as_review_evidence_did(store, notifier, t
     (site / "security" / "expected" / "vps.txt").rmdir()
     (site / "security" / "expected" / "vps.txt").write_text("# nothing seeded\ntcp 9 reviewed\n")
     assert book.seeded_entries("vps") == []
-    ev = book._review_evidence("hub", [], ["security"])
-    assert "Entries in the Security card's expected list for hub, seeded and not reviewed:\n" \
-        "- tcp 22 sshd  # seeded 2026-11-01, not reviewed\n- tcp 445 smbd  # seeded 2026-11-01, not reviewed\n" in ev
-    assert "- (none)" not in ev and "(none)" in book._review_evidence("vps", [], ["security"])
 
 
 def test_scout_brief_holds_a_host_with_an_unreadable_list_and_drops_ones_with_no_list_or_nothing_left(store, notifier, tmp_path):

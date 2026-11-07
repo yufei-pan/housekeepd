@@ -21,7 +21,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import ACTIONS_MAX, PRIORITY, clean_text, cut_bytes
+from hkcore.notify import ACTIONS_MAX, BODY_MAX, PRIORITY, clean_text, cut_bytes, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
@@ -71,8 +71,11 @@ NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
 #   3 times the longest of 18 measured notes (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
-LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
-#   the longest of 9 measured reviews used 9,322 bytes (57%)
+# bytes of a daily look's evidence (open findings and the last day's cases). 16384 was passed on a busy day at the
+# triage-xhigh branch's why lengths (the hub, 2026-11-06: 66 cases, about 16.3 KB), and a cut loses cases from the
+# middle (cap_output keeps the first quarter and the last three quarters). 65536 is 4 times that busiest measured
+# day and far inside the model's 262,144-token context.
+LOOK_EVIDENCE_MAX = 65536
 LOOK_KINDS = ("look", "review")
 CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
@@ -738,7 +741,7 @@ class CaseBook:
                              and (t, host) not in reviewing)
                 if due:
                     self._queue_look(host, "review", "Security review: %s" % host, "review:" + ",".join(due),
-                                     self._review_evidence(host, [i for t in due for i in known[host][t]], due), now)
+                                     self._review_evidence(host, [i for t in due for i in known[host][t]]), now)
                     queued += 1
         return bool(queued)
 
@@ -767,26 +770,12 @@ class CaseBook:
         except OSError:
             return None
 
-    def _review_evidence(self, host, items, tools):
-        """The first baselines of `tools` on the host (their known items, by key) and, when `security` is one of
-        them, its repo list's entries still marked `seeded …, not reviewed`. No list at all is "(none)"; a list that exists
-        and cannot be read says so."""
+    def _review_evidence(self, host, items):
+        """The first baselines of the reviewed tools on the host: their known items, by key. The host's seeded
+        expected list is not here: the scout reviews it, through the `listeners:<host>` key (`seeded_entries`)."""
         lines = ["Known items on %s (its first baseline; nobody has reviewed them):" % host]
         lines += ["- %s %s: %s" % (i["tool"], i["key"], one_line(i["text"] or "")) for i in items]
-        if "security" not in tools:
-            return cap_output("\n".join(lines + ["", 'For each item, "item" is its key (after the tool name).']),
-                              LOOK_EVIDENCE_MAX)
-        lines += ["", "Entries in the Security card's expected list for %s, seeded and not reviewed:" % host]
-        try:
-            seeded = self._seeded_list(host)
-        except FileNotFoundError:    # no list at all is nothing to review, as `seeded_entries` reads it
-            lines.append("(none)")
-        except OSError as e:    # one that exists and can't be read says so
-            lines.append("(the list could not be read: %s)" % (e.strerror or e))
-        else:
-            lines += ["- " + ln for ln in seeded] or ["(none)"]
-        lines += ["", 'For a known item, "item" is its key (after the tool name). For a list entry, "item" is the '
-                      'entry without its comment. Say which should be closed, moved to the tailnet, or are fine.']
+        lines += ["", 'For each item, "item" is its key, copied exactly, without the tool name before it.']
         return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX)
 
     def digest_parts(self, since, now):
@@ -1008,8 +997,10 @@ class CaseBook:
         if case.get("push_id") is not None and joined:    # one more push on a group's case: what it is for leads
             lines.insert(0, "%s since the last push" % joined[-1])
         v = _as_dict(verdict)
+        why_at = None
         if v and v.get("why"):
             lines.append(scrub.push_why(v["why"], self.config.secrets()))
+            why_at = len(lines) - 1
         if case["source"] in ("finding", "safe"):
             f = self.store.finding(case["finding_id"])
             text = f["text"] if f and case["source"] == "finding" else case["title"]
@@ -1037,9 +1028,13 @@ class CaseBook:
             ask = self._ask_action(case, now)
             if ask is not None:
                 actions = [*(actions or ()), ask]
+        body = "\n".join(x for x in lines if x) or OPEN_CASE
+        over = len(body.encode()) - BODY_MAX
+        if over > 0 and why_at is not None:    # the why carries the advice: it gives way, marked, for the lines after it
+            lines[why_at] = cut_marked(lines[why_at], max(0, len(lines[why_at].encode()) - over))
+            body = "\n".join(x for x in lines if x) or OPEN_CASE
         try:
-            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text),
-                                      "\n".join(x for x in lines if x) or OPEN_CASE,
+            pid = self.notifier.queue(kind, "%s: %s" % (case["host"], text), body,
                                       PRIORITY[kind], click=page + "#case/%d" % case["id"] if page else None,
                                       actions=actions, security=bool(case.get("security")), case_id=case["id"])
         except Exception as e:

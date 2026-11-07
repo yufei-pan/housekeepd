@@ -276,10 +276,11 @@ The model gets one case at a time and may run only read-only tools: the cards wi
 installed tool that changes something, on the case's own host, with arguments that tool accepts. Nothing is sent
 anywhere but `triage_url`.
 
-Each request asks for at most 16384 tokens, thinking included. A reply stopped at that limit fails the triage, and the
-case's timeline says `triage failed: reply cut at the token limit (16384 tokens)`; like any failed triage it runs once
-more when the model next answers. A review keeps at most 40 suggestions, and its timeline says how many it was given
-(`suggestions: 40 of 44 kept`).
+Every triage thinks at `xhigh` and has 600 s and at most 8 tool runs. Each request asks for at most 32768 tokens,
+thinking included. A reply stopped at that limit fails the triage, and the case's timeline says `triage failed: reply
+cut at the token limit (32768 tokens)`; like any failed triage it runs once more when the model next answers. A review
+lists only the entries that need you; a suggestion naming no item of the review is dropped, and its timeline says so
+(`suggestions: 1 dropped, not an item of this review: …`).
 
 **The daily look.** At `look_at` (07:30) the model looks over each host: processes, services, the last day's
 findings and cases, and the inbox notes that are due. It writes a few lines into the digest, which waits up to 15
