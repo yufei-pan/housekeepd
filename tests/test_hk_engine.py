@@ -4457,3 +4457,330 @@ def test_status_counts_suggestions_and_all_good_stays_reachable(engine):
     engine.cases.accept(ids[1], NOW)
     engine.cases.dismiss(ids[2], NOW)
     assert engine.status(NOW)["verdict"]["suggestions"] == 0
+
+
+# -- Resolve: "I fixed it" (docs/design.md, Cases) ----------------------------------------------------------------------
+
+def _finding_case(engine, host="vps", line=WARN_UNIT):
+    feed(engine, "host", host, [line])
+    return engine.finding_case(row_of(engine, "host", host, "unit:smbd")["id"], engine.clock.t)
+
+
+def test_resolve_on_a_findings_case_runs_its_check_now_and_closes_when_it_is_gone(engine):
+    cid = _finding_case(engine)
+    case = engine.store.case(cid)
+    assert engine.cases.taps(case) == ["resolve"]    # no Dismiss: only its finding, or a check of it, closes it
+    assert engine.cases.detail(cid, engine.clock.t)["resolve_check"] == {"tool": "host", "host": "vps"}
+    fid = case["finding_id"]
+    engine.runner.script[("host", "vps")] = status_block([])    # the user fixed it: the next run doesn't print it
+    answer = engine.resolve_case(cid, engine.clock.t, "restarted smbd")
+    assert answer["check"] == "fixed" and answer["words"] == "host on vps no longer shows it"
+    assert answer["closed"] == "resolved: restarted smbd"    # one run is enough: no wait for the debounce's second
+    assert engine.store.finding(fid)["closed"] is not None
+    assert [c[:2] for c in engine.runner.calls] == [("host", "vps")]
+    [run] = engine.store._dicts("SELECT * FROM runs WHERE id = ?", (answer["run"],))
+    assert run["scheduled"] == 0 and run["tool"] == "host"    # the user's run, applied as its scheduled one would be
+    lines = engine.store.lines(cid)
+    check = next(ln for ln in lines if ln["kind"] == "check")
+    assert check["text"] == "the user's check: host on vps no longer shows it; the user said: restarted smbd"
+    assert check["run_id"] == answer["run"]
+    assert [ln["kind"] for ln in lines].index("check") < [ln["kind"] for ln in lines].index("closed")
+    assert engine.cases.taps(engine.store.case(cid)) == []
+    assert engine.resolve_case(cid, engine.clock.t) == {"already": True, "closed": "resolved: restarted smbd"}
+
+
+def test_resolve_when_the_check_still_shows_it_keeps_the_case_open_and_says_what(engine):
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = status_block(["fail [unit:smbd] smbd.service failed again"])
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert answer == {"check": "still", "words": "host on vps still shows it: fail smbd.service failed again",
+                      "closed": None, "run": answer["run"]}
+    assert engine.store.case(cid)["closed"] is None
+    assert engine.store.finding(engine.store.case(cid)["finding_id"])["closed"] is None
+    assert [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "check"] == [
+        "the user's check: host on vps still shows it: fail smbd.service failed again"]
+
+
+@pytest.mark.parametrize("how, words", [
+    (dict(exit=None, timed_out=True), "it timed out"),
+    (dict(exit=255, unreachable=True), "the host did not answer"),
+    (dict(exit=3), "a source it reads did not answer"),
+    (dict(exit=1, reason="exit 1"), "exit 1")])
+def test_resolve_when_the_check_cant_tell_leaves_the_case_open(engine, how, words):
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([]), **how)
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert (answer["check"], answer["words"], answer["closed"]) == ("unknown", "host on vps could not tell: " + words, None)
+    assert engine.store.case(cid)["closed"] is None
+    assert engine.store.finding(engine.store.case(cid)["finding_id"])["closed"] is None
+
+
+def test_resolve_on_an_incomplete_run_that_prints_it_says_still_there(engine):
+    cid = _finding_case(engine)
+    engine.runner.script[("host", "vps")] = result("host", "vps", engine.clock.t, status_block([WARN_UNIT]), exit=3)
+    assert engine.resolve_case(cid, engine.clock.t)["check"] == "still"
+
+
+def test_resolve_on_a_pushed_fail_closes_it_the_usual_way_with_its_resolved_push(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    assert kinds(engine) == ["fail"] and engine.cases.taps(case)[0] == "resolve"
+    engine.runner.script[("host", "vps")] = status_block([])
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("fixed", "resolved")
+    assert kinds(engine) == ["fail", "resolved"]
+    assert "the finding cleared" in [ln["text"] for ln in engine.store.lines(case["id"]) if ln["kind"] == "resolved"]
+
+
+def test_resolve_on_a_rule_case_whose_finding_drops_to_warn_says_it_is_still_there(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner.script[("host", "vps")] = status_block([FRPS.replace("fail", "warn", 1)])
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("still", "no longer fail")    # the case closed; the finding is there
+    assert answer["words"] == "host on vps still shows it: warn frps.service failed"
+    assert engine.store.finding(case["finding_id"])["closed"] is None
+
+
+def test_resolve_on_a_look_case_whose_fail_is_seen_a_second_time_says_still(engine):
+    """The reviewer's probe: the check's run is the fail's second sighting, so a rule case opens and the finding's case
+    closes `a rule case follows`; the finding is printed, so the answer is still, never fixed."""
+    feed(engine, "host", "vps", [FRPS])    # a fail's first sighting: no rule case yet
+    fid = row_of(engine, "host", "vps", "unit:frps.service")["id"]
+    cid = engine.finding_case(fid, engine.clock.t)    # Look into it: a `finding` case
+    engine.runner.script[("host", "vps")] = status_block([FRPS])    # not fixed: the check prints it again
+    answer = engine.resolve_case(cid, engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("still", "a rule case follows")
+    assert answer["words"].startswith("host on vps still shows it: fail ")
+    assert engine.store.finding(fid)["closed"] is None
+
+
+def test_a_scheduled_run_older_than_a_resolve_check_does_not_reopen_what_it_found_fixed(engine):
+    """The reviewer's probe: a run that read the host before the fix ends after the check applied; it only finishes
+    its row."""
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.clock.t += 30
+    stale_id = engine.store.start_run("host", "vps", True, engine.clock.t)    # still running when the user taps
+    engine.clock.t += 5
+    engine.runner.script[("host", "vps")] = status_block([])    # the fix is in
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("fixed", "resolved")
+    engine.clock.t += 1
+    engine.apply(engine.tools["host"], host_of("vps"), stale_id,
+                 result("host", "vps", engine.clock.t, status_block([FRPS]), ), engine.clock.t)
+    assert open_rows(engine) == [] and kinds(engine) == ["fail", "resolved"]
+    assert engine.status(engine.clock.t)["verdict"]["need_you"] == 0
+    [run] = engine.store._dicts("SELECT * FROM runs WHERE id = ?", (stale_id,))
+    assert run["ended"] is not None    # its row is finished
+
+
+class _During:
+    """The runner, but before the check's own run returns `before()` runs (a scheduled run that ends meanwhile), and the
+    check then reads `output`."""
+    def __init__(self, engine, before, output):
+        self.inner, self.before, self.out, self.engine = engine.runner, before, output, engine
+
+    def __getattr__(self, k):
+        return getattr(self.inner, k)
+
+    def __call__(self, tool, host, args, detail, **kw):
+        self.before()
+        return result(tool.name, host.name, self.engine.clock(), self.out)
+
+
+def test_resolve_when_an_older_run_closes_the_finding_and_the_check_prints_it_says_still(engine):
+    """The reviewer's probe 1a: a scheduled run that began before the tap misses the fail a second time and closes it; the
+    check prints it again (a new row). Still, never fixed, and no Resolved push."""
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    feed(engine, "host", "vps", [])    # one miss
+    engine.clock.t += 30
+    older = engine.store.start_run("host", "vps", True, engine.clock.t)
+
+    def before():
+        engine.clock.t += 2
+        engine.apply(engine.tools["host"], host_of("vps"), older,
+                     result("host", "vps", engine.clock.t, status_block([])), engine.clock.t)
+        engine.clock.t += 2
+    engine.runner = _During(engine, before, status_block([FRPS]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "still" and "still shows it: fail" in answer["words"]
+    assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"]    # the fail is open again
+    assert kinds(engine) == ["fail", "resolved"]    # the older run's own close: the Resolve added no second one
+
+
+def _newer_run(engine, lines, exit=0):
+    """A scheduled run that starts after the tap and ends first, while the check runs."""
+    def before():
+        engine.clock.t += 2
+        rid = engine.store.start_run("host", "vps", True, engine.clock.t)
+        engine.clock.t += 2
+        engine.apply(engine.tools["host"], host_of("vps"), rid,
+                     result("host", "vps", engine.clock.t, status_block(lines), exit=exit), engine.clock.t)
+    return before
+
+
+def _check_line(engine, case):
+    [line] = [ln for ln in engine.store.lines(case["id"]) if ln["kind"] == "check"]
+    return line
+
+
+def test_resolve_after_a_newer_run_that_prints_it_says_still_in_words_that_name_that_run(engine):
+    """The reviewer's probe: a run that started after the tap prints the fail; the check's own output doesn't. Still, and the
+    check line says whose read decided it (its fold holds the check's own output)."""
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner = _During(engine, _newer_run(engine, [FRPS]), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "still"
+    assert answer["words"].startswith("a run of host on vps that read the host after the check still shows it: fail")
+    assert _check_line(engine, case)["text"] == "the user's check: " + answer["words"]
+    assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
+
+
+def test_resolve_after_a_newer_clean_run_closes_it_the_usual_way_on_one_read(engine):
+    """One clean read is enough once a person says it is fixed: the newer run read the host after the tap, so it counts as
+    the check does, whether or not an earlier run had missed the finding once."""
+    fail_twice(engine, "vps", FRPS)    # first tap: no earlier miss
+    [case] = engine.store.cases(limit=10)
+    engine.runner = _During(engine, _newer_run(engine, []), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert (answer["check"], answer["closed"]) == ("fixed", "resolved")
+    assert answer["words"] == "a run of host on vps that read the host after the check no longer shows it"
+    assert open_rows(engine) == [] and kinds(engine) == ["fail", "resolved"]
+
+
+def test_resolve_after_a_newer_clean_run_that_closed_it_by_its_second_miss_is_fixed_with_one_push(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    feed(engine, "host", "vps", [])    # one miss before the tap: the newer run's is the second
+    engine.runner = _During(engine, _newer_run(engine, []), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "fixed" and open_rows(engine) == [] and kinds(engine) == ["fail", "resolved"]
+
+
+def test_resolve_after_a_newer_incomplete_run_that_does_not_print_it_could_not_tell(engine):
+    fail_twice(engine, "vps", FRPS)
+    [case] = engine.store.cases(limit=10)
+    engine.runner = _During(engine, _newer_run(engine, [], exit=3), status_block([]))
+    answer = engine.resolve_case(case["id"], engine.clock.t)
+    assert answer["check"] == "unknown"
+    assert answer["words"] == ("a run of host on vps that read the host after the check could not tell: "
+                               "a source it reads did not answer")
+    assert [r["ident"] for r in open_rows(engine)] == ["unit:frps.service"] and kinds(engine) == ["fail"]
+
+
+def test_resolve_by_word_closes_a_capture_as_resolved_never_as_dismissed(engine):
+    eid = engine.on_event("vps", {"title": "OOM killed restic", "body": "b"}, engine.clock.t)
+    [case] = [c for c in engine.store.cases(limit=10) if c["event_id"] == eid]
+    assert engine.cases.taps(case) == ["resolve", "noise", "should-push", "dismiss"]
+    assert engine.cases.detail(case["id"], engine.clock.t)["resolve_check"] is None    # the word closes it: no tool
+    assert engine.resolve_case(case["id"], engine.clock.t, "more swap") == {"closed": "resolved by the user: more swap"}
+    c = engine.store.case(case["id"])
+    assert c["close_reason"] == "resolved by the user: more swap" and not c["close_reason"].startswith("dismissed")
+    assert [ln["text"] for ln in engine.store.lines(case["id"]) if ln["kind"] == "resolved"] == ["by the user: more swap"]
+    assert engine.runner.calls == [] and calls(engine) == []    # nothing ran, nothing pushed
+    other = engine.cases.open_note("a note", host="vps", now=engine.clock.t)
+    engine.resolve_case(other, engine.clock.t)
+    assert engine.store.case(other)["close_reason"] == "resolved by the user"
+
+
+def test_resolve_takes_the_kinds_its_rule_says(engine):
+    """Per kind, as docs/design.md maps it: checked, closed by the word, or none."""
+    now = engine.clock.t
+    taps = lambda cid: engine.cases.taps(engine.store.case(cid))
+    refused = lambda cid: engine.cases.resolve_refused(engine.store.case(cid))
+    assert "resolve" in taps(engine.cases.open_ask("why is it slow", now))
+    attention = engine.store.add_case(host="vps", source="look", kind="look", title="x", ident="attention:1:0",
+                                      opened=now, decided="digest", triage="done")
+    assert "resolve" in taps(attention)
+    daily = engine.store.add_case(host="vps", source="look", kind="look", title="look", ident="daily", opened=now,
+                                  triage="queued")
+    assert "resolve" not in taps(daily) and "daily look" in refused(daily)
+    # a security matter nothing checks (a note, a look's, the scout's) takes the word once it has pushed, as Dismiss does:
+    # a fixed one reads `resolved`, never `dismissed`; before its push it is refused, as Dismiss is
+    for security in (engine.cases.open_note("odd sudoers", host="vps", security=True, now=now),
+                     engine.store.add_case(host="vps", source="look", kind="security", title="y", opened=now,
+                                           security=1, decided=None, triage="done")):
+        assert "resolve" not in taps(security) and "pushes before it can be resolved" in refused(security)
+        with pytest.raises(ValueError, match="pushes before it can be resolved"):
+            engine.resolve_case(security, now)
+    pushed = engine.store.add_case(host="vps", source="look", kind="security", title="z", opened=now, security=1,
+                                   decided="push", triage="done")
+    assert "resolve" in taps(pushed) and refused(pushed) is None
+    assert engine.resolve_case(pushed, now, "locked it down") == {"closed": "resolved by the user: locked it down"}
+    for kind in ("tool", "scout", "suggestion"):
+        cid = engine.store.add_case(host="vps", source="scout", kind=kind, title=kind, opened=now, decided="none",
+                                    triage="off")
+        assert "resolve" not in taps(cid), kind
+    closed = engine.cases.open_ask("done", now)
+    engine.dismiss_case(closed, now)
+    assert "resolve" not in taps(closed)
+
+
+def test_resolve_on_a_security_case_checks_and_has_none_when_its_tool_reports_events(engine):
+    case = new_listener_pushed(engine)
+    assert engine.cases.taps(case)[0] == "resolve"    # a listener can be closed: its check sees it go
+    engine.tools["security"].events = True    # what a logins-like tool says: it happened, no fix clears it
+    assert "resolve" not in engine.cases.taps(case)
+    assert "no fix clears" in engine.cases.resolve_refused(case) and "Expected" in engine.cases.resolve_refused(case)
+    with pytest.raises(ValueError, match="no fix clears"):
+        engine.resolve_case(case["id"], engine.clock.t)
+    assert engine.cases.detail(case["id"], engine.clock.t)["resolve_why"] == engine.cases.resolve_refused(case)    # the page's dim line
+    engine.tools["security"].events = False
+    engine.set_tool_off("security", "testing", "page", engine.clock.t)    # its finding closes, its case stays open
+    case = engine.store.case(case["id"])
+    assert case["closed"] is None and "dismiss" in engine.cases.taps(case)
+    assert "resolve" in engine.cases.taps(case)    # nothing checks it now: the word closes it, where Dismiss may
+    assert engine.resolve_case(case["id"], engine.clock.t) == {"closed": "resolved by the user"}
+
+
+def test_the_login_reason_names_expected_only_when_the_case_has_it(engine):
+    case = new_listener_pushed(engine)
+    engine.tools["security"].events = True
+    assert "tap Expected" in engine.cases.resolve_refused(case)    # a baseline item to mark: the tap is there
+    engine.mark_expected(case["id"], engine.clock.t)
+    case = engine.store.case(case["id"])
+    assert engine.cases.expectable_items(case) == []    # nothing left to mark, and the case has closed
+    case = engine.store.add_case(host="hub", source="finding", kind="finding", title="x", ident="host/unit:x",
+                                 opened=engine.clock.t)
+    engine.store.update_case(case, finding_id=engine.store.upsert_finding(
+        "security", "hub", "unit:x", key="unit:x", level="warn", text="x", now=engine.clock.t, seen_streak=1,
+        missing_streak=0, expires=None))
+    why = engine.cases.resolve_refused(engine.store.case(case))
+    assert "no fix clears" in why and "Expected" not in why    # a finding with no item to mark has no Expected tap
+
+
+def test_a_finding_case_nothing_can_check_has_no_resolve_and_says_why(engine):
+    cid = _finding_case(engine)
+    engine.tools["host"].off = "testing"    # the tool is off, its finding still open: nothing to run
+    case = engine.store.case(cid)
+    assert "resolve" not in engine.cases.taps(case)
+    assert "closes when its finding clears" in engine.cases.resolve_refused(case)
+    assert "closes when its finding clears" in engine.cases.detail(cid, engine.clock.t)["resolve_why"]
+    daily = engine.store.add_case(host="vps", source="look", kind="look", title="look", ident="daily",
+                                  opened=engine.clock.t, triage="queued")
+    assert engine.cases.detail(daily, engine.clock.t)["resolve_why"] is None    # it has its own words to end
+    with pytest.raises(ValueError, match="closes when its finding clears"):
+        engine.resolve_case(cid, engine.clock.t)
+
+
+def test_the_logins_tool_reports_events():
+    from hkcore.toolspec import load_tools as load
+    from hk_testlib import HK
+    tools = load(HK / "tools", [h.name for h in HOSTS], "hub")
+    assert tools["logins"].events and not tools["security"].events
+
+
+def test_the_daily_look_reads_how_a_case_closed(engine):
+    note = engine.cases.open_note("the fan is loud", host="vps", now=engine.clock.t)
+    engine.resolve_case(note, engine.clock.t, "new fan")
+    ask = engine.cases.open_ask("x", engine.clock.t)
+    engine.store.update_case(ask, host="vps")
+    engine.dismiss_case(ask, engine.clock.t)
+    look = engine.store.add_case(host="vps", source="look", kind="look", title="look", ident="daily",
+                                 opened=engine.clock.t, triage="queued")
+    evidence = engine.cases.evidence_for(engine.store.case(look), engine.clock.t)
+    assert "- note, closed (resolved by the user: new fan): the fan is loud" in evidence
+    assert "- ask, closed (dismissed): x" in evidence

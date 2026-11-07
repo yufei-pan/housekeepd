@@ -293,6 +293,11 @@ class Store:
         return self._write("INSERT INTO runs (tool, host, scheduled, started, case_id) VALUES (?, ?, ?, ?, ?)",
                            (tool, host, int(bool(scheduled)), started, case_id))
 
+    def run_exit(self, run_id: int):
+        """The exit code the run's row kept, or None (no such run, or it has none: it timed out or never started)."""
+        rows = self._query("SELECT exit FROM runs WHERE id = ?", (run_id,))
+        return rows[0][0] if rows else None
+
     def case_runs(self, tool: str, case_id: int) -> int:
         """The runs of this tool for this case, the one running now included."""
         return self._query("SELECT count(*) FROM runs WHERE tool=? AND case_id=?", (tool, case_id))[0][0]

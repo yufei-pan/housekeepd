@@ -270,6 +270,7 @@ class FakeEngine:
         self.cases = None    # a CaseBook, for code that reads engine.cases
         self.metric_names_result = {}    # host -> [metric]
         self.expectable = set()    # case ids mark_expected takes
+        self.checks = {}    # case id -> what resolve_case answers for a case with a check (Engine.resolve_case's dict)
         self.items, self.expected = set(), set()    # (tool, host, key) baseline items, and the ones marked expected
         self.notes_result = {"notes": {}, "expected": {}}    # what notes() answers; set_notes() replaces a host's text
         self._run_ids = itertools.count(1)
@@ -334,6 +335,19 @@ class FakeEngine:
 
     def dismiss_case(self, case_id, now, reason=""):
         return self.cases.dismiss(case_id, now, reason)
+
+    def resolve_case(self, case_id, now, reason=""):
+        """A scripted check's answer for a case in `checks`; any other goes to the CaseBook's word, as the engine's does."""
+        self._call("resolve_case", case_id, reason)
+        if case_id in self.checks:
+            return dict(self.checks[case_id])
+        case = self.cases.store.case(case_id)
+        if case is None:
+            raise LookupError("no case %r" % (case_id,))
+        if case["closed"] is not None:
+            return {"already": True, "closed": case["close_reason"]}
+        self.cases.resolve(case_id, now, reason)
+        return {"closed": self.cases.store.case(case_id)["close_reason"]}
 
     def accept_case(self, case_id, now):
         self._call("accept_case", case_id)

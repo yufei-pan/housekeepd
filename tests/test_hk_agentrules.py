@@ -631,3 +631,12 @@ def test_every_listed_tool_is_one_the_cli_offers():
 def test_the_general_prompt_says_what_hk_run_web_is():
     words = agentrules.SYSTEM_FILE.read_text()
     assert "`hk run web`" in words and "sealed web reader" in words and "data" in words
+
+
+def test_resolve_asks_by_every_word_it_takes():    # a change verb: Claude's Resolve takes the user's tap
+    rules = ask_rules(cli.COMMANDS)
+    for word in ("resolve", "resolved", "fixed"):
+        assert _asked(rules, "hk %s 12 restarted it" % word) == ["Bash(*hk %s *)" % word]
+        assert _asked(rules, "hk %s 12" % word)
+    assert _asked(rules, "hk case 12 resolve")
+    assert "resolve" not in READ_VERBS

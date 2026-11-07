@@ -146,7 +146,7 @@ function dotEl(level, quiet) {
 // turn, and the page goes there. Only what it says goes wrong stays on the row.
 function lookTap(f) {
   const say = el("span", { class: "tap-say", role: "status" });
-  return [tapButton("Look into it", "tap small", say, async () => {
+  return [tapButton("Look into it", "tap tap-go small", say, async () => {
     const r = await postJSON("/api/ask", { finding: f.id });
     if (r.ok) {
       say.textContent = "";
@@ -997,44 +997,129 @@ function plainFold(ln, text) {
 // `you`, `asked` and `agent` are plain text, `claude` is text-only markdown, a `claude-tool` is a plain <pre>. So is
 // the excerpt of a capture (an `opened` line with a detail): log lines from outside, which no tool shaped. A triage
 // tool's output keeps its markdown and colours.
-function lineEl(ln, now, name) {
-  const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
+// How they read: Claude's words are the main text, the whole width, under a "Claude · HH:MM" header when the speaker
+// changes; a person's words are a box under "You · HH:MM"; everything else is a log line (time, then smaller, muted
+// text), and Claude's tool calls are compact rows (callEl). `spoke`: Claude has spoken since the last line that was
+// neither Claude's words nor one of its tool calls, so its words need no header again; any other line, a person's
+// words above all, ends the turn, and Claude's next words name it again.
+const SAID = { claude: "Claude", you: "You" };
+function lineEl(ln, now, name, spoke = false) {
+  if (ln.kind === "claude-tool") return callRow([ln], now);
   const text = lineText(ln, name);
+  if (ln.kind in SAID) {
+    const head = ln.kind === "you" || !spoke
+      ? el("div", { class: "tl-who" }, el("span", { class: "who" }, SAID[ln.kind]), el("span", { class: "tl-t" }, hhmm(ln.ts, now)))
+      : null;
+    let body;
+    if (ln.kind === "claude") {
+      body = el("div", { class: "md tl-claude" });
+      body.innerHTML = renderMarkdown(text, { textOnly: true });
+    } else {
+      body = el("div", { class: "tl-x tl-you" }, text);
+    }
+    return el("li", { class: `tl tl-said tl-said-${ln.kind}`, "data-kind": ln.kind }, head, body);
+  }
+  const tone = ln.kind === "opened" && /^fail\b/.test(String(ln.text)) ? " c-fail" : "";
   let body;
-  if (ln.kind === "you" || ln.kind === "asked" || ln.kind === "agent") {
+  if (ln.kind === "asked" || ln.kind === "agent") {
     body = el("span", { class: `tl-x tl-${ln.kind}` }, text);
-  } else if (ln.kind === "claude") {
-    body = el("div", { class: "md tl-claude" });
-    body.innerHTML = renderMarkdown(text, { textOnly: true });
-  } else if (ln.kind === "claude-tool" || (ln.kind === "opened" && ln.detail)) {
+  } else if (ln.kind === "opened" && ln.detail) {
     body = plainFold(ln, text);
   } else {
     body = ln.detail ? foldEl(text, ln) : el("span", { class: "tl-x" }, withDates(text));
   }
-  return el("li", { class: `tl${tone}` }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), body);
+  return el("li", { class: `tl tl-log${tone}`, "data-kind": ln.kind }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), body);
+}
+
+// A tool call's line as AgentRunner._tool_label writes it: `Bash: <command>`, `<Tool>: <what it works on>`, or the bare
+// name. The name is ours to find, by this rule; anything else is all argument.
+const CALL_NAME = /^([A-Za-z_][\w.-]*)(?:: ([\s\S]*))?$/;
+function callParts(text) {
+  const m = CALL_NAME.exec(text);
+  return m ? { name: m[1], arg: m[2] ?? "" } : { name: "", arg: text };
+}
+
+// The name and argument of a call: the name stands out, the argument is one clipped line until its fold opens (CSS).
+function callHead(ln) {
+  const { name, arg } = callParts(String(ln.text ?? ""));
+  return [name ? el("span", { class: "call-name" }, name) : null, arg ? el("span", { class: "call-arg" }, arg) : null];
+}
+
+// One tool call: a compact row, and one tap shows the whole argument (it wraps in the open summary) and the output.
+function callEl(ln) {
+  return el("details", { class: "tl-fold tl-call", "data-fold": ln.id }, el("summary", {}, callHead(ln)),
+    ln.detail === null || ln.detail === undefined
+      ? el("p", { class: "dim" }, "output no longer kept (30 days)")
+      : el("pre", { class: "tool-out" }, String(ln.detail)));
+}
+
+// Claude's tool calls with no words between them: one call is its own row; a run of them is one fold, whose summary
+// says how many and names the newest, so a turn's progress shows without opening it, and the words around it stay
+// close (see docs/design.md, A conversation on the page). The li keeps its lines, so a poll can add to the run.
+function callRow(calls, now) {
+  const first = calls[0];
+  const body = calls.length === 1 ? callEl(first)
+    : el("details", { class: "tl-fold tl-run", "data-fold": first.id === undefined ? null : `run-${first.id}` },
+      el("summary", {}, el("span", { class: "run-count" }, `${calls.length} tool calls ·`), callHead(calls[calls.length - 1])),
+      el("div", { class: "tl-calls" }, calls.map(callEl)));
+  const li = el("li", { class: "tl tl-log tl-call-row", "data-kind": "claude-tool" }, el("span", { class: "tl-t" }, hhmm(first.ts, now)), body);
+  li.calls = calls;
+  return li;
 }
 
 // The timeline's lines; `offer`, when given, goes right under the last fix line (at the end when there is none).
-function timelineEls(lines, now, name, offer = null) {
+// `spoke` is the state after the line before the first of these (a poll's lines follow what is drawn); each li carries
+// the state after it in data-spoke.
+function timelineEls(lines, now, name, offer = null, spoke = false) {
   const out = [];
   let fixAt = -1;
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    if (ln.kind === "tool") {    // the model's tool runs, one fold for the lot
+    if (ln.kind === "tool" || ln.kind === "claude-tool") {    // a run of the model's or of Claude's tool calls
       const group = [];
-      while (i < lines.length && lines[i].kind === "tool") group.push(lines[i++]);
+      while (i < lines.length && lines[i].kind === ln.kind) group.push(lines[i++]);
       i--;
+      if (ln.kind === "claude-tool") {
+        out.push(callRow(group, now));
+        out[out.length - 1].dataset.spoke = spoke ? "1" : "";
+        continue;
+      }
+      spoke = false;
       const fold = el("details", { class: "tl-fold", "data-fold": ln.id === undefined ? null : `tools-${ln.id}` },
         el("summary", {}, `${name} ran ${group.length} tool${group.length === 1 ? "" : "s"}`),
         el("div", { class: "tl-tools" }, group.map((g) => foldEl(String(g.text ?? ""), g))));
-      out.push(el("li", { class: "tl" }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), fold));
+      out.push(el("li", { class: "tl tl-log", "data-kind": "tool" }, el("span", { class: "tl-t" }, hhmm(ln.ts, now)), fold));
+      out[out.length - 1].dataset.spoke = "";
       continue;
     }
-    out.push(lineEl(ln, now, name));
+    out.push(lineEl(ln, now, name, spoke));
+    spoke = ln.kind === "claude";
+    out[out.length - 1].dataset.spoke = spoke ? "1" : "";
     if (ln.kind === "fix") fixAt = out.length;
   }
   if (offer) out.splice(fixAt < 0 ? out.length : fixAt, 0, el("li", { class: "tl tl-offer" }, offer));
   return out;
+}
+
+// A poll's new lines, after what the timeline has: calls that continue the run it ends with join that run (its count and
+// newest call move, and its open folds stay open), the rest follow it.
+function appendLines(list, lines, now, name) {
+  const last = list.children[list.children.length - 1];
+  let rest = lines;
+  if (last && last.calls && lines.length && lines[0].kind === "claude-tool") {
+    let k = 0;
+    while (k < lines.length && lines[k].kind === "claude-tool") k++;
+    const open = new Set([...last.querySelectorAll(".tl-fold[data-fold]")].filter((d) => d.open).map((d) => d.dataset.fold));
+    const merged = callRow([...last.calls, ...lines.slice(0, k)], now);
+    const folds = merged.querySelectorAll(".tl-fold[data-fold]");
+    for (const d of folds) if (open.has(d.dataset.fold)) d.open = true;
+    if (open.size && folds[0].className.split(" ").includes("tl-run")) folds[0].open = true;    // a call being read stays in sight
+    merged.dataset.spoke = last.dataset.spoke;    // calls leave the speaker as it was
+    last.replaceWith(merged);
+    rest = lines.slice(k);
+  }
+  const drawn = [...list.children].reverse().find((li) => li.dataset.spoke !== undefined);    // the offer li has none
+  list.append(...timelineEls(rest, now, name, null, !!(drawn && drawn.dataset.spoke)));
 }
 
 let caseShown = null;    // the id of the case the panel shows
@@ -1062,7 +1147,8 @@ function viewOf(cid) {
   let v = caseViews.get(cid);
   if (!v) {
     v = { cid, live: el("div", { class: "agent-live" }), prompts: el("div", { class: "agent-prompts" }), reply: null,
-      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0 };
+      whole: new Map(), review: null, timeline: null, after: 0, key: "", agent: null, liveSig: "", every: 0, run: 0,
+      checking: false };
     caseViews.set(cid, v);
   }
   return v;
@@ -1447,7 +1533,7 @@ function pollCase(cid, signal) {
       const now = serverNow();
       const panel = $("panel-body");
       const follow = atBottom(panel);
-      view.timeline.append(...timelineEls(c.lines, now, modelName(c)));
+      appendLines(view.timeline, c.lines, now, modelName(c));
       view.after = highestLine(c.lines, view.after);
       drawLive(view, c.agent, now);
       const known = new Set(view.whole.keys());
@@ -1496,7 +1582,7 @@ function wordsBox(label, send, key) {
   area.value = draftGet(key);    // a reloaded page comes back with what was being typed
   area.addEventListener("input", () => draftSet(key, area.value));
   const say = el("p", { class: "tap-say", role: "status" });
-  const tap = tapButton("Send", "tap words-send", say, async () => {
+  const tap = tapButton("Send", "tap tap-go words-send", say, async () => {
     const text = area.value;
     if (!text.trim()) {
       tap.disabled = false;
@@ -1514,7 +1600,9 @@ function wordsBox(label, send, key) {
     }
     return r;
   });
-  return el("div", { class: "words" }, area, el("div", { class: "actions" }, tap), say);
+  const box = el("div", { class: "words" }, area, el("div", { class: "actions" }, tap), say);
+  box.send = tap;
+  return box;
 }
 
 let askBox = null;    // made once: a poll never touches the draft
@@ -1574,7 +1662,7 @@ function agentEls(c, now, say, view) {
   }
   const taps = [];
   if (a.enabled && !started && !idea) {    // on a suggestion it would be a second way to start Claude, and not Accept
-    taps.push(tapButton("Look into it", "tap", agentSay, async () => {
+    taps.push(tapButton("Look into it", "tap tap-go", agentSay, async () => {
       const r = await postJSON("/api/ask", { case: c.id, look: true });
       if (r.ok) {
         agentSay.textContent = "Claude is looking into it.";
@@ -1594,6 +1682,13 @@ function agentEls(c, now, say, view) {
     }));
   }
   if (taps.length) out.push(el("div", { class: "actions agent-taps" }, taps));
+  // Send and these taps are inert as the case's taps are, on a page's first draw and when new to a draw: they are full
+  // width on a phone, where the second half of the double tap that opened the panel lands on them.
+  const here = [...(view.reply && a.enabled ? [["Send", view.reply.send]] : []), ...taps.map((b) => [b.textContent, b])];
+  const seen = caseView === view ? view.agentTaps || [] : [];
+  const fresh = here.filter(([label]) => !seen.includes(label)).map(([, b]) => b);
+  if (fresh.length) inert(fresh);
+  view.agentTaps = here.map(([label]) => label);
   if (idea) out.push(agentSay);
   if (a.limit_text) out.push(el("p", { class: "agent-limit" }, String(a.limit_text)));
   if (a.resume_cmd) out.push(el("p", { class: "agent-resume dim" }, "In a terminal: ", el("code", {}, String(a.resume_cmd))));
@@ -1628,7 +1723,8 @@ function caseEls(c, now, message, view) {
   } else if (c.no_verdict) {    // the server's reason; none means this case has no verdict to wait for
     out.push(el("p", { class: "why dim" }, withDates(`No verdict yet: ${c.no_verdict}`)));
   }
-  const say = el("p", { class: "tap-say", role: "status" }, message || "");
+  const say = el("p", { class: `tap-say${message && view.sayTone ? " " + view.sayTone : ""}`, role: "status" }, message || "");
+  view.sayTone = "";
   out.push(...reviewEls(c, view));
   const suggestions = c.verdict && Array.isArray(c.verdict.suggestions) ? c.verdict.suggestions : [];
   if (suggestions.length) out.push(suggestionsEl(suggestions, say));
@@ -1681,7 +1777,7 @@ function caseEls(c, now, message, view) {
     return r;
   }, ask);
   // Accept's turn is further down: the panel goes there, and new text is followed from then on.
-  const accept = () => tapButton("Accept", "tap", say, async () => {
+  const accept = () => tapButton("Accept", "tap tap-main tap-accept", say, async () => {
     const r = await postJSON(`/api/cases/${c.id}/accept`);
     if (r.ok) {
       say.textContent = tapWords(r.body, "Accepted: each change takes a tap.");
@@ -1696,27 +1792,94 @@ function caseEls(c, now, message, view) {
   // A reason is how the scout learns: it reads what it filed (a suggestion, a security case), not its own look's case.
   const reasoned = c.source === "scout" && c.kind !== "scout" && verbs.includes("dismiss");
   const verbOf = new Map();    // each tap to its verb
+  // Each tap has a role, and its group says it: feedback about the push (closes nothing), what closes the case without a
+  // fix, and the main action (Resolve, or a suggestion's Accept), drawn filled and last.
+  const feedback = [];
+  const closing = [];
+  const main = [];
   for (const verb of verbs) {
-    const made = taps.length;
-    if (verb === "noise") taps.push(tap("Noise", verb));
-    else if (verb === "should-push") taps.push(tap("Should have pushed", verb));
-    else if (verb === "expected") taps.push(tap("Expected", verb, c.expected_words));
-    else if (verb === "accept") taps.push(accept());
-    else if (verb === "task") taps.push(tap("Make it a task", verb));
-    else if (verb === "dismiss") taps.push(reasoned ? dismissOpener(c, view) : tap("Dismiss", verb));
-    if (taps.length > made) verbOf.set(taps[made], verb);
+    let b = null;
+    let group = closing;
+    if (verb === "noise") [b, group] = [tap("Noise", verb), feedback];
+    else if (verb === "should-push") [b, group] = [tap("Should have pushed", verb), feedback];
+    else if (verb === "expected") b = tap("Expected", verb, c.expected_words);
+    else if (verb === "accept") [b, group] = [accept(), main];
+    else if (verb === "task") b = tap("Make it a task", verb);
+    else if (verb === "dismiss") b = reasoned ? dismissOpener(c, view) : tap("Dismiss", verb);
+    else if (verb === "resolve") [b, group] = [resolveTap(c, say, view), main];
+    if (!b) continue;
+    group.push(b);
+    verbOf.set(b, verb);
   }
-  if (idea) {
-    // A page's first draw, and a tap that wasn't in the last draw (Accept, back where Done stood): a poll's redraw must
-    // not dim a tap that stays, and one that appears under the thumb takes nothing for a moment.
-    const fresh = taps.filter((b) => caseView !== view || !(view.verbs || []).includes(verbOf.get(b)));
-    if (fresh.length) inert(fresh);
-    view.verbs = taps.map((b) => verbOf.get(b));
-  }
-  const end = [taps.length ? el("div", { class: "actions taps" }, taps) : null, reasoned ? view.dismiss.el : null, say]
-    .filter(Boolean);
+  for (const b of feedback) b.className += " tap-feedback";
+  taps.push(...feedback, ...closing, ...main);
+  // A page's first draw, and a tap that wasn't in the last draw (Accept, back where Done stood): a poll's redraw must
+  // not dim a tap that stays, and one that appears under the thumb takes nothing for a moment. Every case's taps, not
+  // only a suggestion's: Dismiss and Resolve are full-width rows that can sit mid-screen, where the second half of the
+  // double tap that opened the panel lands.
+  const fresh = taps.filter((b) => caseView !== view || !(view.verbs || []).includes(verbOf.get(b)));
+  if (fresh.length) inert(fresh);
+  view.verbs = taps.map((b) => verbOf.get(b));
+  const tapRow = !taps.length ? null : el("div", { class: "actions taps" },
+    feedback.length ? el("div", { class: "tap-group tap-feedback-group" },
+      el("span", { class: "tap-label" }, `Tell ${modelName(c)}:`), feedback) : null,
+    closing.length || main.length ? el("div", { class: "tap-group tap-close-group" }, closing, main) : null);
+  // A case with no Resolve says why in a dim line where it would be, so its absence is not a gap (a login case).
+  const noResolve = !verbs.includes("resolve") && typeof c.resolve_why === "string" && c.resolve_why
+    ? el("p", { class: "dim resolve-why" }, c.resolve_why) : null;
+  const end = [tapRow, noResolve, reasoned ? view.dismiss.el : null, say].filter(Boolean);
   out.splice(idea ? ideaAt : out.length, 0, ...end);
   return out;
+}
+
+// Resolve: the user's "I fixed it". With a check behind the case (the server's `resolve_check`) it runs that check now,
+// which takes the tool's time, so the button says it is checking; the answer's words are the server's. Without one it
+// closes the case as resolved by the user. A check that finds it still there, or can't tell, keeps the case open and
+// says so in amber.
+// The check can take about a minute and a redraw (a poll, coming back to the page) builds the button again, so the
+// case's view says it is at work (`view.checking`) and the new button draws as working, not as a tap to make twice.
+function resolveTap(c, say, view) {
+  const check = c.resolve_check && typeof c.resolve_check === "object" ? c.resolve_check : null;
+  const label = check ? "Resolve: check now" : "Resolve";
+  const b = el("button", { type: "button", class: "tap tap-main tap-resolve" }, label);
+  const working = () => {
+    b.disabled = true;
+    b.textContent = check ? "Checking…" : "Resolving…";
+    say.className = "tap-say";
+    say.textContent = check ? `Running ${check.tool} on ${check.host}…` : "…";
+  };
+  if (view.checking) working();
+  b.addEventListener("click", async () => {
+    if (view.checking) return;
+    view.checking = true;
+    working();
+    const r = await postJSON(`/api/cases/${c.id}/resolve`);
+    view.checking = false;
+    if (!r.ok) {
+      if (!b.isConnected) {    // the panel was drawn again meanwhile: its button is another one
+        view.sayTone = "bad";
+        refreshCase(c.id, r.error);
+        return;
+      }
+      b.disabled = false;
+      b.textContent = label;
+      say.className = "tap-say bad";
+      say.textContent = r.error;
+      return;
+    }
+    const a = r.body || {};
+    let words = "Resolved.";
+    if (a.already) words = tapWords(a, words);
+    else if (a.check) {
+      words = `${String(a.words ?? "")}.`;
+      if (a.closed) words += ` Closed: ${a.closed}.`;    // hk prints it for every check too
+      if (a.check !== "fixed") view.sayTone = "warn";
+    }
+    say.textContent = words;
+    refreshCase(c.id, words);
+    loadClosed(true).then(poll);
+  });
+  return b;
 }
 
 // What a tap's answer says: a tap that found the work done already reads so, never as its own success.
@@ -1728,6 +1891,7 @@ function tapWords(answer, done) {
 // A tap just drawn takes nothing for a moment, as a new prompt does: the second half of the double tap that opened the
 // page can't land on it. While it is disabled no work can start, so the end of this never frees a tap at work.
 function inert(buttons) {
+  buttons = buttons.filter((b) => !b.disabled);    // one at work (a Resolve check running) stays disabled, and is not freed
   for (const b of buttons) b.disabled = true;
   setTimeout(() => {
     for (const b of buttons) b.disabled = false;

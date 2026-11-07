@@ -478,3 +478,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: a disk at 75 % of its space ran out of inodes twice in one night. Containers, health checks and tests failed with ENOSPC while the card said the disks were fine and no finding opened. Agents' notes were the only report.
 - Original design was wrong because: it read "full" as bytes. The kernel refuses a new file at either limit, and the statvfs answer the tool already read held both numbers.
 - Lesson: a check of whether something is full watches every limit that refuses the write, not the one that is easiest to show. Here it cost nothing: the numbers were in the answer already read.
+
+## 2026-11-07 A closed case says how it closed to whoever judges from it
+- Changed: the daily look's evidence lists each closed case as `closed (<close reason>)`, where it said only `closed`; Resolve adds the close reason `resolved by the user`, apart from `dismissed`.
+- Why we had to change: Resolve ("I fixed it") had to read as fixed to the triage model and the scout, never as "not a problem". The look's evidence said only `closed`, so a dismissed case, a fixed one and one whose tool went off all read alike, and the model judged a host's last day without knowing which.
+- Original design was wrong because: it treated "closed" as the fact a reader needs. How a case ended is the decision a person made (or the cause the server saw), and a reader that judges from a list of cases needs that, not its end alone.
+- Lesson: a record a reader judges from says how it ended, in the words it was closed with, not only that it ended. Give each way a person can end something its own word from the first version (fixed, not a problem, expected), since two closes that read alike teach a reader the wrong thing.

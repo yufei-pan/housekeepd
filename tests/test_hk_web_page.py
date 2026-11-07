@@ -341,13 +341,30 @@ def test_page_fixture_starts_and_serves_its_cases():
         assert {"ask", "tool"} <= kinds and any(c["kind"] not in ("ask", "tool") for c in status["open_cases"])
         details = {c["id"]: json.loads(_fixture_call(port, "GET", "/api/cases/%d" % c["id"])[1])
                    for c in status["open_cases"]}
-        planted = [d for d in details.values() if d["kind"] == "ask" and len(d["lines"]) > 5]
+        planted = [d for d in details.values() if d["title"] == "A conversation with every kind of line"]
         assert len(planted) == 1
         for kind in ("you", "claude", "claude-tool", "asked", "agent"):
             line = next(ln for ln in planted[0]["lines"] if ln["kind"] == kind)
             assert "```action" in line["text"] and "{{ok:" in line["text"], kind
-        finding = next(d for d in details.values() if d.get("source") == "finding")
+        finding = next(d for d in details.values() if d.get("source") == "finding" and "app" in d["title"])
         assert any(ln["kind"] == "tool" and "```action" in ln["detail"] for ln in finding["lines"])
+        # what the case page's screenshots need: a long turn, notes, and a finding a Resolve tap finds fixed or not
+        turn = next(d for d in details.values() if d["kind"] == "ask" and d["title"].startswith("app.service went down"))
+        kinds_in_turn = [ln["kind"] for ln in turn["lines"]]
+        assert kinds_in_turn.count("claude-tool") >= 10 and kinds_in_turn.count("you") == 2
+        assert finding["taps"][0] == "resolve" and finding["resolve_check"] == {"tool": "app-check", "host": "hub"}
+        disk = next(d for d in details.values() if d.get("source") == "finding" and "/var" in d["title"])
+        assert disk["resolve_check"] == {"tool": "disk", "host": "hub"}
+        login = next(d for d in details.values() if d.get("source") == "finding" and "logged in" in d["title"])
+        assert "resolve" not in login["taps"] and "expected" in login["taps"] and login["resolve_check"] is None
+        assert "no fix clears" in login["resolve_why"] and "Expected" in login["resolve_why"]
+        notes = [d for d in details.values() if d["kind"] == "note"]
+        assert {tuple(d["taps"]) for d in notes} == {("resolve", "noise", "should-push", "dismiss"), ("resolve", "dismiss")}
+        assert all(d["resolve_check"] is None for d in notes)
+        code, body = _fixture_call(port, "POST", "/api/cases/%d/resolve" % disk["id"], {"code": status["run_code"]})
+        assert code == 200 and json.loads(body)["check"] == "fixed"
+        code, body = _fixture_call(port, "POST", "/api/cases/%d/resolve" % finding["id"], {"code": status["run_code"]})
+        assert code == 200 and json.loads(body)["check"] == "still"
         running = [d for d in details.values() if d["agent"] and d["agent"]["live"]]
         assert len(running) == 1 and "```action" in running[0]["agent"]["live"]["text"]
         assert running[0]["agent"]["live"]["tool"]

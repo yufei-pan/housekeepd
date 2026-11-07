@@ -147,6 +147,14 @@ def result_stats_runs(store):
         store.finish_run(rid, result(started=1000.0 + i * 10, wall=1.0 + i, **kw))
 
 
+def test_run_exit_is_the_rows_exit_and_none_without_one(store):
+    done = store.start_run("restic", "hub", True, 1000.0)
+    store.finish_run(done, result(started=1000.0, exit=3, reason="exit 3"))
+    assert store.run_exit(done) == 3
+    assert store.run_exit(store.start_run("restic", "hub", True, 1010.0)) is None    # not finished: no exit yet
+    assert store.run_exit(10 ** 6) is None
+
+
 def test_run_stats(store):
     result_stats_runs(store)
     s = store.run_stats(0)[0]

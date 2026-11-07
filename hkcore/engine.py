@@ -25,14 +25,14 @@ import urllib.parse
 from hkcore import toolspec
 from hkcore.agent import AgentOff, AgentRunner
 from hkcore.blocks import LEVEL_ORDER, buttons_for, drop_status_lines, group_face, one_line, parse, verdict_text
-from hkcore.cases import (ACCEPT_WORDS, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S, UNREACHABLE, CaseBook,
-                          needs_you)
+from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
+                          UNREACHABLE, CaseBook, _reason, needs_you)
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
 from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
 from hkcore.proposals import Proposals
-from hkcore.runner import RunResult, run_tool
+from hkcore.runner import INCOMPLETE, RunResult, run_tool
 from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
 
@@ -167,6 +167,33 @@ def _ruling(state, f, row):
         shown = f.known if state == "known" else f.again
         return "hide" if shown in ("hide", "ok") else shown
     return None
+
+
+def _printed(parsed):
+    """What a run printed as findings: ident -> its worst Finding, with `ok` lines and the core's own idents left out.
+    _fold makes a group's members one row of it."""
+    current = {}
+    for f in parsed.findings:
+        if f.level == "ok" or _core_ident(f.ident):
+            continue
+        seen = current.get(f.ident)
+        if seen is None or LEVEL_ORDER[f.level] > LEVEL_ORDER[seen.level]:
+            current[f.ident] = f
+    return current
+
+
+def _could_not_tell(r):
+    """Why a run can't say whether a finding is gone, or "" when it can: one that failed, timed out or never reached
+    its host, or an incomplete one (exit 3: a source that didn't answer may hold it)."""
+    if r.unreachable:
+        return "the host did not answer"
+    if r.timed_out:
+        return "it timed out"
+    if r.incomplete:
+        return "a source it reads did not answer"
+    if not r.ok:
+        return one_line(r.reason or ("exit %s" % r.exit if r.exit is not None else "it failed"))[:FIX_REASON_MAX]
+    return ""
 
 
 def _fold(current):
@@ -635,6 +662,9 @@ class Engine:
                 return
             here = tool.run_on == "local"    # it ran on this host: it says nothing about `host`
             with self._lock:
+                last = self.store.latest(tool.name, host.name)
+                if last and last["run_id"] is not None and last["run_id"] > run_id:    # a newer run was applied while this
+                    return    # one ran (a Resolve check's, say): this older read of the host must not undo what that found
                 if self._tool_left(tool.name):    # while it ran: nothing would ever close what this opens
                     return
                 if r.unreachable and not here:
@@ -659,13 +689,7 @@ class Engine:
         self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None)
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not r.incomplete and not r.truncated, now)
-        current = {}
-        for f in parsed.findings:
-            if f.level == "ok" or _core_ident(f.ident):
-                continue
-            seen = current.get(f.ident)
-            if seen is None or LEVEL_ORDER[f.level] > LEVEL_ORDER[seen.level]:
-                current[f.ident] = f
+        current = _printed(parsed)
         rows = {row["ident"]: row for row in self.store.open_findings()
                 if row["tool"] == tool.name and row["host"] == host.name}
         if GREY in rows:
@@ -1311,6 +1335,81 @@ class Engine:
             or self.cases.dismiss(case_id, now, reason)
         self.agent.stop_turn(case_id, "dismissed", now)
         return closed
+
+    def resolve_case(self, case_id, now, reason=""):
+        """Resolve, the user's "I fixed it": the answer, {"closed": how} or {"already": True, "closed": how}, and for a
+        check {"check": "fixed" | "still" | "unknown", "words", "closed": how or None, "run"}. ValueError with the
+        reason for a case that takes no Resolve (CaseBook.resolve_refused), LookupError for no such case.
+
+        With no check behind the case the user's word closes it (CaseBook.resolve), and its turn stops, as on a Dismiss. With
+        one (CaseBook.check_of) the finding's tool runs now on its host, as the user's run with its normal limits, and is
+        applied as its scheduled run would be, out of the engine's lock while it runs. Then, under the lock: a run that
+        can't tell leaves the case open; a finding the run closed, or a case that closed with it (a rule case whose finding
+        left `fail`), is fixed; a finding it printed is still there; one it didn't print closes now, the usual way
+        (_close: a Resolved push when it pushed, and its case closes as when its finding clears), with no wait for a
+        second run: the debounce keeps the watch from a flap, and here a person says it is fixed and asked for this run.
+        A finding the run printed is still there whatever became of its case (or of its row: a flap may have closed it and
+        opened another, whose level and text are the answer); `closed` says how the case closed. When a scheduled run was
+        applied while the check ran, that run read the host later, so its output is what is read, and a finding it doesn't
+        print is not closed on one read: `unknown`. Each
+        check adds a `check` line with the run's whole output. The reason goes on that line and after the close reason."""
+        with self._lock:
+            case = self.cases._case(case_id)
+            if case["closed"] is not None:
+                return {"already": True, "closed": self.cases.shown(case["close_reason"] or "")}
+            refused = self.cases.resolve_refused(case)
+            if refused:
+                raise ValueError(refused)
+            check = self.cases.check_of(case)
+            if check is None:
+                self.cases.resolve(case_id, now, reason)
+        if check is None:
+            self.agent.stop_turn(case_id, "resolved", now)    # out of the locks: it writes to a process
+            return {"closed": self.cases.shown(self.store.case(case_id)["close_reason"])}
+        tool, f = check
+        host = find_host(self.hosts, f["host"])
+        run_id, r = self._run(tool, host, toolspec.resolve_args(tool, {}, self._today()), False, None, False)
+        why = _reason(reason, self.config.secrets())
+        with self._lock:
+            now = self.clock()
+            self.apply(tool, host, run_id, r, now)    # as a scheduled run: the card and the findings follow
+            last = self.store.latest(tool.name, host.name)    # a scheduled run applied while the check ran is newer: it
+            superseded = bool(last and last["run_id"] is not None and last["run_id"] > run_id)    # read the host later
+            printed = _printed(parse(last["output"] if superseded else r.output))
+            _fold(printed)
+            row, ident = self.store.finding(f["id"]), f["ident"]
+            live = self.store.open_finding(tool.name, host.name, ident)    # a flap may have closed the case's row and
+            where = "%s on %s" % (tool.name, host.name)    # opened a new one
+            if superseded:    # it started after the tap, so it read the host after the fix: it is judged as the check is
+                where = "a run of %s on %s that read the host after the check" % (tool.name, host.name)
+                incomplete = self.store.run_exit(last["run_id"]) == INCOMPLETE    # applied: it was ok or incomplete
+                unsure = "a source it reads did not answer" if incomplete else ""
+            else:
+                incomplete = r.incomplete
+                unsure = _could_not_tell(r)
+            if self.stopping:
+                unsure = "housekeepd is stopping"
+            gone = False
+            if unsure and not (incomplete and ident in printed):
+                state, words = "unknown", "%s could not tell: %s" % (where, unsure)
+            elif live is not None and ident in printed:    # whatever became of the case (a rule case that closed as its
+                state, words = "still", "%s still shows it: %s %s" % (    # fail dropped to warn)
+                    where, live["level"], one_line(live["text"]))
+            elif row["closed"] is not None or self.store.case(case_id)["closed"] is not None:
+                state, words = "fixed", "%s no longer shows it" % where
+            else:
+                state, words, gone = "fixed", "%s no longer shows it" % where, True
+            self.store.add_line(case_id, now, "check", "%s: %s%s" % (
+                CHECK_LINE, words, "; the user said: " + why if why else ""),
+                detail=r.output or None, run_id=run_id)
+            if gone and not self._close(row, now):    # its Resolved push could not be queued: the next run tries again
+                words += "; the case closes at its next run (its Resolved push could not be queued)"
+            case = self.store.case(case_id)
+            if why and case["closed"] is not None and case["closed"] >= now:    # it closed in this check: the reason too
+                self.store.update_case(case_id, close_reason="%s: %s" % (case["close_reason"], why))
+                case = self.store.case(case_id)
+            closed = self.cases.shown(case["close_reason"]) if case["closed"] is not None else None
+        return {"check": state, "words": words, "closed": closed, "run": run_id}
 
     def accept_case(self, case_id, now):
         """Accept: the idea is accepted and a person's strict turn carries it out, quoting its title and body as data.

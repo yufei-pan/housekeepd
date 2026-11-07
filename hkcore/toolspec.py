@@ -97,6 +97,7 @@ class Tool:
     triage: bool = True    # false: off triage's belt, and its known items get no Security review
     needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
     runs_per_case: int = 0    # the runs one case may make; 0 means no count
+    events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
 
 
 class ToolOff(LookupError):
@@ -247,6 +248,7 @@ def _fill(tool, data, host_names, today, local=None):
     tool.needs_confirm = _flag(data, "needs_confirm")
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")
+    tool.events = _flag(data, "events")
     tool.runs_per_case = data.get("runs_per_case", 0)
     if isinstance(tool.runs_per_case, bool) or not isinstance(tool.runs_per_case, int) or tool.runs_per_case < 0:
         raise _SpecError("runs_per_case must be a whole number, 0 or more")

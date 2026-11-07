@@ -1165,10 +1165,10 @@ def test_a_security_item_open_only_as_a_plain_case_still_pushes(store, book, not
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these
     cid, _ = open_fail(store, book)
     taps = lambda **kw: (store.update_case(cid, **kw), book.detail(cid, NOW)["taps"])[1]
-    assert taps(kind="capture", source="event") == ["noise", "should-push", "dismiss"]
-    assert taps(kind="hog", source="finding") == ["noise", "should-push"]
-    assert taps(kind="note", source="inbox", urgent=1) == ["noise", "should-push", "dismiss"]
-    assert taps(kind="note", source="inbox", urgent=1, security=1, decided="push") == ["dismiss"]
+    assert taps(kind="capture", source="event") == ["resolve", "noise", "should-push", "dismiss"]
+    assert taps(kind="hog", source="finding") == ["noise", "should-push"]    # no tool here: nothing to check
+    assert taps(kind="note", source="inbox", urgent=1) == ["resolve", "noise", "should-push", "dismiss"]
+    assert taps(kind="note", source="inbox", urgent=1, security=1, decided="push") == ["resolve", "dismiss"]    # fixed: resolved
     assert taps(kind="security", source="look", security=1, decided=None) == []    # it pushes first
     assert taps(kind="security", source="finding", ident="security/listen:tcp/4444") == []    # no baseline item
     store.set_item("security", "vps", "listen:tcp/4444", "seen", "nc", NOW)

@@ -16,6 +16,7 @@
   --amber-bg: #fff6e5;
   --red-bg: #fdeceb;
   --blue-bg: #eaf1fc;
+  --on-fill: #ffffff;    /* text on a filled button */
   --focus: #2563c9;
   --band: rgba(37, 99, 201, 0.16);
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.06);
@@ -39,6 +40,7 @@
     --amber-bg: #2c2414;
     --red-bg: #2f1917;
     --blue-bg: #17233a;
+    --on-fill: #0b0e12;
     --focus: #6ea2ff;
     --band: rgba(110, 162, 255, 0.2);
     --shadow: none;
@@ -360,11 +362,37 @@ pre.evidence {
 button.fix-run, button.prompt-allow, button.review-approve {
   border: 2px solid var(--amber); font-weight: 600; min-height: 40px;
 }
+/* The timeline (docs/design.md, A conversation on the page): Claude's words are the main text, the whole width; a
+   person's are a box with a blue edge; the daemon's lines and Claude's tool calls are a log, smaller and muted, with the
+   time first. */
 ul.timeline { list-style: none; padding: 0; margin: 0; display: grid; gap: 3px; }
 li.tl { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: baseline; }
 .tl-t { font-family: var(--mono); font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .tl-x { overflow-wrap: anywhere; white-space: pre-line; }
+li.tl-log { font-size: 14px; color: var(--muted); }
+li.tl-log details.tl-fold > summary { color: var(--muted); }
 li.tl.c-fail .tl-x { color: var(--red); }
+li.tl-said { display: block; margin: 10px 0 4px; }
+.tl-who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 2px; }
+.who { font-size: 13px; font-weight: 600; }
+li.tl-said-claude .who { color: var(--text); }
+li.tl-said-you .who { color: var(--blue); }
+li.tl-said-claude + li.tl-said-claude { margin-top: 6px; }
+.tl-you { display: block; background: var(--blue-bg); border-left: 3px solid var(--blue); border-radius: 6px;
+  padding: 6px 10px; color: var(--text); }
+/* A tool call: the name stands out, the argument is one line clipped until its fold opens, then it wraps whole. */
+li.tl-call-row { font-size: 13px; }
+details.tl-call > summary, details.tl-run > summary { display: flex; align-items: baseline; min-width: 0;
+  white-space: normal; }
+.call-arg, .run-count + .call-name { margin-left: 6px; }
+details.tl-call > summary::before, details.tl-run > summary::before { margin-right: 4px; flex: none; }
+.call-name { color: var(--text); font-weight: 600; flex: none; }
+.run-count { flex: none; }
+.call-arg { font-family: var(--mono); font-size: 13px; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+details.tl-call[open] > summary .call-arg { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tl-calls { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 4px 14px; }
+.tl-calls pre.tool-out { margin: 2px 0 6px; }
 details.tl-fold > summary { cursor: pointer; color: var(--text); list-style: none; overflow-wrap: anywhere; white-space: pre-wrap; }
 details.tl-fold > summary::-webkit-details-marker { display: none; }
 details.tl-fold > summary::before { content: "\25B8  "; color: var(--muted); }
@@ -374,11 +402,26 @@ details.tl-fold > .md, details.tl-fold > .dim { margin: 4px 0 6px; }
 .tl-tools { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin: 4px 0 4px 14px; }
 .ev-fold { margin-top: 12px; }
 .ev-fold > summary { color: var(--muted); font-size: 13px; }
-.actions.taps { margin-top: 16px; gap: 20px; }    /* room between Accept and Make it a task: each acts on one tap */
+/* The case's taps by role (docs/design.md, The page): feedback about the push on the left, what closes the case on the
+   right with the main action last. 20 px between taps, and between the groups: a thumb lands on one. */
+.actions.taps { margin-top: 16px; gap: 20px; align-items: center; }
+.tap-group { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; min-width: 0; }
+.tap-close-group { margin-left: auto; }
+.tap-label { font-size: 13px; color: var(--muted); }
+button.tap-feedback { color: var(--muted); font-size: 14px; }
+button.tap-main { font-weight: 600; color: var(--on-fill); border-color: transparent; }
+button.tap-resolve { background: var(--green); }
+button.tap-accept { background: var(--blue); }
+button.tap-main:hover { filter: brightness(1.08); border-color: transparent; }
+/* A tap that starts Claude's work (Look into it, Send): a blue outline, so the case keeps one filled main action. */
+button.tap-go { border-color: var(--blue); color: var(--blue); font-weight: 600; }
 button.tap.small { min-height: 30px; padding: 2px 10px; }
+.resolve-why { font-size: 13px; margin: 16px 0 0;    /* the taps row's own top margin: it stands where Resolve would */
+  overflow-wrap: anywhere; }
 .tap-say { font-size: 13px; color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
 .tap-say:empty { display: none; }
 .tap-say.bad { color: var(--red); }
+.tap-say.warn { color: var(--amber); font-weight: 500; }    /* a Resolve check that found it still there, or could not tell */
 ul.suggestions, ul.items { list-style: none; padding: 0; margin: 4px 0; display: grid; gap: 6px; }
 /* One row grid for every item with a tap (review suggestions, a host's known and expected items): the text, then
    its button at the right, top-aligned. */
@@ -406,7 +449,7 @@ li.safe-offer-row { display: grid; gap: 2px; }
 
 .ask { margin: 10px 0 4px; }
 .words { margin: 10px 0 6px; }
-.words .actions { margin-top: 6px; }
+.words .actions { margin-top: 6px; justify-content: flex-end; }    /* Send is at the box's right edge */
 textarea.words-text {
   display: block;
   width: 100%;
@@ -419,12 +462,12 @@ textarea.words-text {
   resize: vertical;
   overflow-wrap: anywhere;
 }
-button.words-send { font-weight: 600; }
 .ask-foot, .agent-limit, .agent-off, .agent-resume { font-size: 13px; margin: 6px 0; overflow-wrap: anywhere; }
 .ask-foot:empty { display: none; }
 .agent-limit { color: var(--amber); }
 .agent-resume code { background: var(--code-bg); border-radius: 4px; padding: 0 3px; font-family: var(--mono); }
-.agent-taps { margin: 8px 0; }
+.agent-taps { margin: 20px 0 8px; }    /* 20 px under Send: a thumb lands on one */
+@media (min-width: 601px) { .agent-taps { justify-content: flex-end; } }    /* Look into it and Stop at the right, as the taps below */
 .agent-live:empty, .agent-prompts:empty { display: none; }
 /* A prompt: what would run, wrapped (pre.tool-out), so a long unbroken command never pushes its buttons off a phone. */
 .prompt {
@@ -585,6 +628,18 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .review-file > summary { display: block; padding: 12px 0; min-height: 44px; }
   .tl-tools details.tl-fold > summary { display: block; padding: 4px 0; }
   .tl-tools { margin-left: 4px; }
+  /* A call row and a run are full taps too (flex, so the argument still clips); the calls inside an open run stay
+     compact, like a triage run's. */
+  .timeline > li > details.tl-call > summary, .timeline > li > details.tl-run > summary { display: flex; }
+  .tl-calls details.tl-call > summary { padding: 4px 0; }
+  .tl-calls { margin-left: 4px; }
+  /* The taps on a phone: each group fills the width; the closing taps share a row, and the main action is alone at the
+     bottom, full width, where the thumb is when the page is scrolled to its end. */
+  .actions.taps, .tap-group { width: 100%; }
+  .words .actions button, .agent-taps button { flex: 1 1 100%; }    /* Send fills the width right under its box, and Look into it too */
+  .tap-close-group { margin-left: 0; }
+  .tap-close-group > button { flex: 1 1 0; }
+  .tap-close-group > button.tap-main { flex: 1 0 100%; }
   details.tool > summary, .tasks > summary { min-height: 44px; }
   .tasks > summary { padding: 12px 0; }
   dialog.panel {

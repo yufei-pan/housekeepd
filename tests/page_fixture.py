@@ -65,6 +65,47 @@ CVE_LINES = ("Asked 380 of 412; 1 known exploited, no service runs any; 2 expose
              "with a fix", "6 packages no repository has", "2 programs run replaced files",
              "Not asked: 26 vendor-repo, the running kernel")
 INVENTORY_LINES = ("412 packages, 3 containers, 2 running from no package",)
+# A disk check that fails until the fixture's flag file exists: seed() opens its case, then makes the file, so a Resolve tap
+# on the page finds it fixed, after 2 s, so the button's "Checking…" shows. App's check always fails, so a Resolve there
+# finds it still there.
+DISK = ("#!/bin/sh\nif [ -f %s ]; then sleep 2; printf '```status\\nok /var has room\\n```\\n'; "
+        "else printf '```status\\nfail [disk:/var] /var is 97%%%% full on hub\\n```\\n'; fi\n")
+# A login, as the real logins tool reports one: a security finding with known=hide, so the first run takes the baseline (no
+# login), and a login the second run shows is new: a security case with Expected but no Resolve (no fix clears a login).
+LOGINS_TOML = 'title = "Logins"\ncard = false\nevery = "1h"\nhost = "hub"\nevents = true\n'
+LOGINS = ("#!/bin/sh\nn=$(cat %s 2>/dev/null || echo 0); echo $((n + 1)) > %s\nif [ \"$n\" -ge 1 ]; then\n"
+          "printf '```status security known=hide\\nwarn [login:root@203.0.113.9] root logged in from 203.0.113.9 (ssh)\\n```\\n'\n"
+          "else printf '```status security known=hide\\n```\\n'; fi\n")
+# A long turn as a real one reads: the user's words, Claude's words between runs of tool calls, a reply, a prompt's answer.
+TURN = [
+    ("you", "app.service went down twice this morning. Why, and can you fix it?", None),
+    ("claude", "I'll start with the unit's state and its recent journal, then look at what it depends on.", None),
+    ("claude-tool", "Bash: systemctl status app.service --no-pager", "● app.service - App\n   Active: failed (Result: exit-code)"),
+    ("claude-tool", "Bash: journalctl -u app.service --since '06:00' --no-pager | tail -n 80",
+     "06:12 app[812]: error: cannot open /var/lib/app/cache: No space left on device\n06:12 systemd[1]: app.service: Failed"),
+    ("claude-tool", "Bash: df -h /var /var/lib/app", "Filesystem  Size  Used Avail Use% Mounted on\n/dev/sda2    40G   39G  1.0G  97% /var"),
+    ("claude-tool", "Read: /etc/app/app.conf", "workers = 4\ncache_dir = /var/lib/app/cache\nlog_level = debug"),
+    ("claude-tool", "Bash: du -xh --max-depth=2 /var | sort -h | tail -n 15", "2.1G /var/lib/docker\n31G /var/log/app"),
+    ("claude-tool", "Grep: log_level", "/etc/app/app.conf:3:log_level = debug"),
+    ("claude-tool", "Bash: ls -l --time-style=long-iso /var/log/app/ | head -n 40 && find /var/log/app -name '*.log' "
+     "-size +1G -printf '%s %p\\n' | sort -n | tail -n 5", "-rw-r----- 1 app app 31G 2026-11-07 06:12 app.log"),
+    ("claude", "**Found it.** `/var` is 97% full, and almost all of it is one log:\n\n- `/var/log/app/app.log` is **31 GB**: "
+     "`log_level = debug` in `/etc/app/app.conf` since the last deploy\n- the app's cache lives on `/var` too, so when the "
+     "log fills the disk the cache can't be written and the unit exits\n\nNothing rotates that log: there's no "
+     "`/etc/logrotate.d/app`.", None),
+    ("claude-tool", "Bash: cat /etc/logrotate.d/app", "cat: /etc/logrotate.d/app: No such file or directory"),
+    ("claude-tool", "Bash: git -C /etc log --oneline -3 -- app/app.conf", "4f2a1c9 app: debug logging for the 11-05 deploy"),
+    ("claude", "Here's what I'd do: set `log_level = info`, add a daily rotation that keeps 7 days, truncate the current "
+     "log, and restart the unit. Shall I go ahead?", None),
+    ("you", "Yes, go ahead, but keep the last 1 GB of the log.", None),
+    ("claude-tool", "Bash: tail -c 1G /var/log/app/app.log > /var/log/app/app.log.1 && : > /var/log/app/app.log", ""),
+    ("asked", "Claude asked to run `systemctl restart app.service`: allowed (page)", None),
+    ("claude-tool", "Bash: systemctl restart app.service && systemctl is-active app.service", "active"),
+    ("claude", "Done. `app.service` is active again and `/var` is at **22%**. The rotation is in "
+     "`/etc/logrotate.d/app` (daily, 7 kept), and the log level is back to `info`. If it goes down again it won't be "
+     "the disk: the card will say so.", None),
+    ("agent", "the turn ended", None),
+]
 PROPOSED = {"run": "#!/bin/sh\nprintf '```status\\nok newer check\\n```\\n'\n", "tool.toml": CARD % "New check"}
 
 
@@ -107,6 +148,9 @@ def scripts():
             *[[{"text": "You said something: this is the fake."}, {"result": "success", "text": "done"}]] * SPARE_TURNS]
 
 
+FIXED = None    # the disk check's flag file, set by main()
+
+
 def seed(engine):
     now = time.time()
     agent, cases, store = engine.agent, engine.cases, engine.store
@@ -115,9 +159,20 @@ def seed(engine):
             future.result()
     engine.set_tool_off("retired", "the fixture turned it off", "page", now)
 
-    finding = next(c for c in cases.briefs(open_only=True) if c["source"] == "finding")
+    finding = next(c for c in cases.briefs(open_only=True) if c["source"] == "finding" and "app" in c["title"])
     now = time.time()    # the runs above left their lines first
     cases.add_tool_line(finding["id"], now, "ran unit-status app.service", PLANTED, None)
+    login = next(r for r in store.open_findings() if r["tool"] == "logins")
+    engine.finding_case(login["id"], now)    # Look into it on the login: its case is the open security case, Expected and no Resolve
+    FIXED.touch()    # the disk's case is open: a Resolve tap now finds it gone
+
+    turn = cases.open_ask(TURN[0][1], now - 620)    # opened just before its first line    # a long turn, as a real one reads, for the case page's timeline
+    for n, (kind, text, detail) in enumerate(TURN):
+        cases.add_agent_line(turn, now - 600 + 20 * n, kind, text, detail=detail)
+    store.update_case(turn, agent_last="ok")
+    cases.open_note("The backup disk on hub clicked twice last night; I swapped its cable. Check it stays quiet.",
+                    host="hub", urgent=True, now=now)    # an urgent note: Resolve, the feedback taps and Dismiss
+    cases.open_note("Look at web1's certificate before the 20th.", host="web1", now=now)    # a deferred note
 
     planted = cases.open_ask("A conversation with every kind of line", now)
     for kind in LINE_KINDS:
@@ -171,10 +226,13 @@ def main():
     base = Path(tempfile.mkdtemp(prefix="hk-page-fixture-"))
     try:
         fake = make_fake_claude(base / "fake", scripts())
-        for name, title, run in (("power", "Power", OK), ("app-check", "App", FAILS), ("old-check", "Old check", OK),
+        global FIXED
+        FIXED = base / "fixed"
+        for name, title, run in (("power", "Power", OK), ("app-check", "App", FAILS), ("disk", "Disk", DISK % FIXED),
+                                 ("old-check", "Old check", OK), ("logins", None, LOGINS % (base / "logins-runs", base / "logins-runs")),
                                  ("retired", "Retired", OK), ("cve", "CVE watch", lines_tool(CVE_LINES)),
                                  ("inventory", "Inventory", lines_tool(INVENTORY_LINES))):
-            make_tool(base / "tools", name, CARD % title, run)
+            make_tool(base / "tools", name, LOGINS_TOML if name == "logins" else CARD % title, run)
         hosts = load_hosts(HOSTS_TOML)
         tools = load_tools(base / "tools", [h.name for h in hosts], "hub")
         (base / "cli.token").write_text("fixture-cli-token\n")

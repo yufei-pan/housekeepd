@@ -44,7 +44,7 @@ import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone, ScoutBusy
-from hkcore.cases import TEXT_MAX, SuggestRefused, TooLong, parse_after, teach_verb
+from hkcore.cases import TEXT_MAX, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
@@ -917,19 +917,24 @@ class _Handler(BaseHTTPRequestHandler):
         return req
 
     def _case_tap(self, cid, verb, req, now):
-        """dismiss (`reason` is optional), noise or should-push (and their synonyms), expected, or a suggestion's accept
-        and task, on case `cid`. A repeated accept, or a dismiss of a case
-        closed already, is a success that says `already` (and, for the dismiss, how it closed)."""
+        """resolve or dismiss (`reason` is optional for both), noise or should-push (and their synonyms), expected, or a
+        suggestion's accept and task, on case `cid`. A repeated accept, or a resolve or dismiss of a case closed already,
+        is a success that says `already` (and, for those two, how it closed). Resolve answers Engine.resolve_case's
+        dict: a check's outcome is a success whatever it found (`check` says what)."""
         engine = self.server.engine
         word = verb.strip().lower()
-        if word not in ("dismiss", "expected", "expect", "accept", "task") and teach_verb(verb) is None:
-            raise _Reply(400, "unknown action %r: use dismiss, noise, should-push, expected, accept or task" % verb[:40])
+        if word not in ("dismiss", "expected", "expect", "accept", "task") and teach_verb(verb) is None \
+                and resolve_verb(verb) is None:
+            raise _Reply(400, "unknown action %r: use resolve, dismiss, noise, should-push, expected, accept or task"
+                         % verb[:40])
         if engine.cases.store.case(cid) is None:
             raise _Reply(404, "no case %d" % cid)
         reason = req.get("reason")
         if reason is not None and not isinstance(reason, str):
             raise _Reply(400, "reason: expected text", code="bad_reason")
         try:
+            if resolve_verb(verb):
+                return {"ok": True, **engine.resolve_case(cid, now, reason or "")}
             if word == "dismiss":
                 if engine.dismiss_case(cid, now, reason or ""):
                     return {"ok": True}

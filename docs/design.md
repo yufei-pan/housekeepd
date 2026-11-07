@@ -40,7 +40,7 @@ folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its
 the tools it turned off, which removing it turns on again.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `label`, `triage`, `needs_confirm`, `runs_per_case` and `[params]`.
+`host`, `user`, `run_on`, `auto`, `label`, `triage`, `needs_confirm`, `runs_per_case`, `events` and `[params]`.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
@@ -55,6 +55,8 @@ The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`,
   `/api/run` passes it on, and `_run` keeps it in `runs.case_id`. At the limit `run_now` raises `toolspec.TooManyRuns`,
   a 429 with `code` `runs_per_case`, whose words say to write up what the turn has. A run with no `case` isn't counted, so
   the page and triage aren't. Two parallel calls can pass the count by one or two; that isn't worth a lock.
+- `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
+  24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
 - A bad value in any of the three makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
@@ -513,6 +515,51 @@ holds no other case off: `open_for_finding` closes it (`a rule case follows`) wh
 that case opens and pushes as it would have; `_hog_due` doesn't count it; a detector case wouldn't push, so it stays
 instead. A turn still running goes on, as on any case that closes. The status's `look` on a finding (the agent is on and the
 finding has no case) is the one answer the page and `hk` show.
+
+**Resolve** is the user's "I fixed it" (`resolve`, also `resolved` and `fixed`: `cases.RESOLVE_WORDS`, the route's and
+`hk`'s one list). `CaseBook.resolve_refused` is the one rule, and `taps` lists `resolve` first where it allows it;
+`check_of` says how. A case whose finding is open and whose finding's tool can run now (installed, working, on, scheduled,
+changing nothing, on that host, not `events`) is checked; `detail` names the check in `resolve_check` (`{tool, host}`, or
+None). Without a check Resolve closes by the user's word wherever Dismiss may close the case (`_dismiss_refused`, asked
+with the verb `resolved`): `capture`, `note`, `ask`, a look's attention item, `review` and `autofix` once its finding is
+closed; a security note, a security case from a look or the scout, and a security case whose tool is off (Dismiss's
+orphan), once they have pushed, so a fixed security matter reads `resolved by the user` and not `dismissed`, which the
+daily look and the scout read as "not a problem". Kinds: `rule`, `detector`, `hog`, `finding` and `security` from a finding
+are checked while their finding is open and its tool can run. What the word never closes: a finding's case, which closes
+when its finding clears (so `events`, such as logins, and a tool that can't run now give none), and a security case before
+it has pushed (it pushes first, as for Dismiss). `tool` (Approve or Reject), `scout`, `suggestion` (Accept, task, Dismiss:
+their own words, which the scout reads) and the daily look itself (`look`, ident `daily`) have none. A case with no
+Resolve that might be expected to have one says why: `detail`'s `resolve_why` is the refusal's own words and the page draws
+them dim where Resolve would be (not for the kinds that have their own words to end).
+
+By word (`CaseBook.resolve`): a `resolved` line `by the user[: <reason>]`, the case decided `none` if it wasn't, and the
+close reason `resolved by the user` or `resolved by the user: <reason>` (`RESOLVED_BY_USER`), never `dismissed`. The
+reason is redacted and cut as Dismiss's (`_reason`, 500 characters). `Engine.resolve_case` then stops the case's turn,
+as `dismiss_case` does, so a closed case can't spawn later.
+
+A check (`Engine.resolve_case`): the finding's tool runs now through `_run` with its scheduled arguments, as the user's
+run (`runs.scheduled` 0, its normal timeout and output cap, no `runs_per_case` count: a person's action), out of the
+engine's lock, and is applied as a scheduled run (`apply`), so the card and the findings follow as if the run came
+early. A scheduled run that started before it and ends after (a slow one that read the host before the fix) is older
+than the run last applied for that tool and host (`latest.run_id`), so `apply` only finishes its row: an older read of
+the host never undoes a newer one, whether a check's or the next scheduled run's. Under the lock it then reads what the run printed (`_printed`, folded as `_apply_ok` folds groups): a run that
+failed, timed out, didn't reach the host, or (exit 3) didn't print the finding is `unknown` and changes nothing; a finding
+the run printed, for which an open finding exists for (tool, host, ident), is `still` with that row's level and text now,
+whatever became of its case or of the case's own row (a flap can close it and open another) (a `finding` case
+closes `a rule case follows` when the check is the fail's second sighting, a rule case `no longer fail` when it drops to
+warn: `closed` says how the case closed, `words` what the finding is). When a scheduled run was applied while the check ran
+(`latest.run_id` newer than the check's), it started after the tap and so read the host after the fix: it is judged as
+the check would be, its output is what is read (`Store.run_exit` says whether it was incomplete), and the words, and the
+`check` line, name it ("a run of <tool> on <host> that read the host after the check …"; the line's fold still holds the
+check's own output). One clean read is enough, as for the check: a finding it doesn't print closes the usual way, and an
+incomplete one that doesn't print it is `unknown`. A finding the apply closed, or one the run didn't
+print and a case that closed, is `fixed`; one it didn't print and that is still open closes now through `Engine._close`, the usual way (its Resolved push when it pushed, and
+its case closes as when its finding clears, `cleared before the push` or `resolved`). The debounce's second missing run is
+waived there: it keeps automatic watching from a flap, and here a person says it is fixed and asked for this run. Each
+check adds a `check` line, `the user's check: <words>`, with the run's whole output (a run's own output cap bounds it) and its run id,
+before any close line it causes; a reason goes on that line and after the close reason (`resolved: <reason>`). The
+answer is `{check, words, closed, run}`. The daily look's evidence says how each closed case closed (`closed (<reason>)`),
+so a fixed case never reads like a dismissed one; `hk case` and the page show `close_reason` already.
 
 **Scouts and suggestions.** A `scout` case is one turn of the daily scout (`[scout]`, off until `at` is set), and a
 `suggestion` is an idea it filed. Both have source `scout`, open decided (`none`) with triage off, as a `finding` case does,
@@ -1211,6 +1258,40 @@ the send sends `{reason}` when there is one; on an accepted idea, which closes `
 once like any case. Rows say `idea` and `task`, and an empty list says `None waiting`. An
 answer with `already` reads as that (`Closed already: <how>`, `Accepted already.`), never as the tap's success.
 
+**How a turn reads.** Claude's words (`claude`) are the main text: the body size and colour, the panel's whole width, under
+a `Claude · HH:MM` header when Claude hasn't spoken since the last line that wasn't Claude's words or a tool call (the
+`spoke` flag, carried on each `li` as `data-spoke`, which a poll's lines continue from), so a turn's later words carry
+none, and Claude's answer after a person's reply or a daemon line names it again. A person's words (`you`) are a box with a blue edge under `You · HH:MM`. Every other line is a log
+line (`li.tl-log`): the time first, 14 px, muted, with `opened: fail` still red. A tool call (`claude-tool`) is a compact
+13 px row: the name before `: ` (`CALL_NAME`, letters, digits, `_`, `.`, `-`: `_tool_label`'s `Bash: <command>`,
+`<Tool>: <what>` or the bare name; anything else is all argument) semibold in the text colour, the argument in mono on one
+clipped line, wrapping whole once its fold opens over the output. Calls with no words between them are one run: one call
+is its own row, and two or more fold into one (`callRow`), whose summary says `N tool calls ·` and the newest call. A poll
+whose calls continue the run the timeline ends with joins that run (`appendLines`): its count and newest call move, and
+open folds stay open (a run whose call is being read opens with it). Why a run folds: at the phone's 44 px a row, 20 calls
+are more than an 844 px screen, so Claude's words before and after them never share one; folded they are a row apart, and
+the count, the newest call and the live `Running:` line keep a turn's progress in sight. A run of one would be the same
+row plus a tap, which is the only boundary.
+
+**The case's taps** are the server's `taps`, grouped by role: Noise and Should have pushed (feedback about the push; they
+close nothing) under `Tell <triage name>:`; then what closes the case without a fix (Expected, Dismiss or Done, Make it a
+task); then the main action, filled and last (Resolve green, Accept blue). A desktop row has the feedback on the left and
+the rest at the right edge, the main action rightmost; under 600 px each group takes the width, the closing taps share a
+row and the main action is alone at full width at the bottom, where a thumb is when the page is scrolled to its end. Taps
+stay 20 px apart, and so do the groups. Look into it and Send start Claude's work, so they wear a blue outline
+(`tap-go`) and the case keeps one filled main action; Send sits at the right edge of its box on a desktop and fills the
+width right under it on a phone. A case's taps are inert for 600 ms when new to a draw (not only a suggestion's: Dismiss
+and Resolve can sit mid-screen under the second half of the double tap that opened the panel), and so are Send and Look
+into it or Stop (`agentEls`: full width on a phone). `inert` leaves a button that is disabled alone: a Resolve check
+at work stays disabled when the case is opened again. A case with no Resolve
+says why in a dim line where it would be (`resolve_why`: a login case; it names Expected only when the case has
+that tap, `expectable_items`). Resolve reads `Resolve: check now` when `resolve_check` names a check, says `Checking…` and `Running
+<tool> on <host>…` while the request runs, then the server's `words` (amber when the check found it still there or could
+not tell, kept through the redraw by `view.sayTone`). While a check runs `view.checking` is set, so a redraw (a poll,
+coming back to the page) draws the button at work (`Checking…`, disabled) and a second tap starts nothing; the answer
+redraws the case with its words. The fix button, Allow and Approve keep their amber edge: they run
+something on a host.
+
 `lineEl` keeps a conversation's lines away from the data blocks: `you`, `asked` and `agent` are text, `claude` is
 `{textOnly: true}`, and a `claude-tool` (and a capture's excerpt) is a fold with a `<pre>` set as text, never
 `foldEl`. `liveEl` draws `live.text` text-only and `Running: <tool text> (age)`, the age moved by `updateAges`; with
@@ -1267,10 +1348,15 @@ over `IDEA_BODY_MAX` itself, as `hk tell` does, so a huge one never reaches the 
 since it is always bare, `ask_rules` also makes `Bash(*hk scout)`: the space in `Bash(*hk scout *)` may not match it.
 
 `hk show --suggestions` reads `open_cases` from the status, the list the page draws: the waiting ones, then `Tasks:`.
+`hk resolve <id> [reason...]` (also `resolved`, `fixed`) and `hk case <id> resolve [reason...]` post to
+`/api/cases/<id>/resolve` with no timeout of their own, as `hk run` waits for its stream: the server ends a check at the
+tool's timeout. Every word after the id is the reason (`take_globals` and `split_options` stop there). Exit 0 when the case
+closed, now or before; 1 when the check found it still there or could not tell; 2 when the case takes no Resolve. It isn't
+in `READ_VERBS`, so `ask_rules` asks for each of its words.
 `hk case <id> accept|task|dismiss [reason...]` post to `/api/cases/<id>/<verb>` `{reason?}`, under the run code from a page
 and the `hk case` ask rule. With the id first and one of these verbs second, every later word is the reason (`take_globals`
-and `split_options` both stop there), so `hk case 5 dismiss not since 2025` holds no second id. Only Dismiss keeps a reason:
-`hk` says so on stderr for the other two.
+and `split_options` both stop there), so `hk case 5 dismiss not since 2025` holds no second id. Only Resolve and Dismiss keep a
+reason: `hk` says so on stderr for Accept and Make it a task.
 
 `hk ask` posts to `/api/ask` (`--finding N` as `{finding, look: true}`, or with the words; `hk status` shows ` [finding N]`
 and one line saying how, for a finding marked `look`), then polls `GET /api/cases/<id>?after=<line id>` every second, each

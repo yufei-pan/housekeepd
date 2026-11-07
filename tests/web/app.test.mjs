@@ -414,7 +414,7 @@ test("case view orders evidence, why, fix, timeline", async () => {
   const tl = byClass(panelBody(), "timeline")[0].children;
   assert.deepEqual(tl.map((li) => byClass(li, "tl-t")[0].textContent.length), [5, 5, 5, 5]);    // HH:MM
   assert.match(tl[0].textContent, /opened: fail restic 3 h old/);
-  assert.equal(tl[0].className, "tl c-fail");
+  assert.equal(tl[0].className, "tl tl-log c-fail");
   assert.match(tl[1].textContent, /owl ran 2 tools/);    // folded together
   const html = tl[1].descendants().map((e) => e.html || "").join("");
   assert.match(html, /earlyoom killed restic/);
@@ -486,6 +486,7 @@ test("noise and should-push only on the kinds triage decides; expected only on s
 
   sent.length = 0;
   await showCase({ ...CASE, id: 39, kind: "capture", source: "event", fix: null, taps: ["noise", "dismiss"] });
+  calm();    // the moment a drawn tap takes nothing is over
   answers.push({ status: 403, body: { error: "this run needs the page's run code: reload the page" } },
     { status: 200, body: { ok: true, note: 'noise: "x" (2026-11-03)' } });
   statuses.push({ ...status(T, []), run_code: "code-4" });    // the refetch after the refusal
@@ -500,6 +501,7 @@ test("noise and should-push only on the kinds triage decides; expected only on s
 
 test("Expected asks in the words the server sent", async () => {
   await showCase({ ...CASE, id: 37, kind: "security", fix: null, taps: ["expected"], expected_words: "Mark these 30 as expected on hub? A new one still alerts." });
+  calm();
   confirms.length = 0;
   answers.push({ status: 200, body: { ok: true } });
   named(panelBody(), "Expected").click();
@@ -1022,6 +1024,7 @@ test("a case page has a reply box from the start, and look into it beside it onl
   const c = talk(202, {}, { kind: "rule", source: "finding" });
   await showCase(c);
   assert.deepEqual(buttons(panelBody()).map((b) => b.textContent), ["Send", "Look into it"]);
+  calm();    // the moment a drawn tap takes nothing is over
   const box = area(panelBody());
   assert.ok(box);
   sent.length = 0;    // the words may say what to do: they start the conversation, no Look needed first
@@ -1045,6 +1048,7 @@ test("a case page has a reply box from the start, and look into it beside it onl
   assert.equal(named(panelBody(), "Look into it"), undefined);
   assert.ok(named(panelBody(), "Stop") && area(panelBody()));
   await showCase(talk(204, { state: "idle", session: SID, resume_cmd: RESUME }));    // a session, no turn: a reply starts one
+  calm();
   assert.equal(named(panelBody(), "Look into it"), undefined);
   assert.equal(named(panelBody(), "Stop"), undefined);
   sent.length = 0;
@@ -1080,16 +1084,17 @@ test("claude text is text-only, and tool output is a plain pre", async () => {
   const md = byClass(tl[0], "md")[0];
   assert.match(md.html, /<strong>yes<\/strong> \{\{ok:fine\}\}/);    // the span stays as written
   assert.ok(!md.html.includes('class="findings"'), md.html);    // the status fence is plain code
-  const fold = tl[1].descendants().find((e) => e.tagName === "DETAILS");
-  assert.equal(fold.className, "tl-fold");
-  assert.equal(byClass(fold, "md").length, 0);
-  assert.equal(fold.children[0].textContent, "Bash: ls");
+  const [run, fold, old] = tl[1].descendants().filter((e) => e.tagName === "DETAILS");    // two calls in a row: one run
+  assert.equal(run.className, "tl-fold tl-run");
+  assert.equal(fold.className, "tl-fold tl-call");
+  assert.equal(byClass(tl[1], "md").length, 0);
+  assert.deepEqual(fold.children[0].children.map((e) => [e.className, e.textContent]), [["call-name", "Bash"], ["call-arg", "ls"]]);
   const pre = fold.children[1];
   assert.equal(pre.tagName, "PRE");
   assert.equal(pre.textContent, output);    // textContent: every character as it came
   assert.equal(pre.html, undefined);
-  assert.equal(tl[2].descendants().find((e) => e.tagName === "DETAILS").textContent, "Bash: oldoutput no longer kept (30 days)");
-  for (const [i, text] of [[3, "**mine**"], [4, "Claude asked to run `x`: allowed (page)"], [5, "stopped"]]) {
+  assert.equal(old.textContent, "Basholdoutput no longer kept (30 days)");
+  for (const [i, text] of [[2, "**mine**"], [3, "Claude asked to run `x`: allowed (page)"], [4, "stopped"]]) {
     assert.ok(tl[i].textContent.endsWith(text), tl[i].textContent);
     assert.ok(tl[i].descendants().every((e) => e.html === undefined));
   }
@@ -1411,6 +1416,7 @@ test("stop posts the run code", async () => {
     await showCase(talk(221, { state, session: SID, resume_cmd: RESUME }));
     assert.ok(named(panelBody(), "Stop"), state);
   }
+  calm();
   sent.length = 0;
   confirms.length = 0;
   gets["/api/cases/221"] = talk(221, { state: "closing", session: SID, resume_cmd: RESUME });
@@ -1595,6 +1601,7 @@ test("with the agent off in the middle of a turn the page keeps Stop and the liv
 test("a draft survives a reload, goes when it is sent, and a storage that refuses changes nothing", async () => {
   storage.clear();
   await showCase(talk(433, { state: "idle", session: SID, resume_cmd: RESUME }));
+  calm();
   const box = area(panelBody());
   box.value = "half a thought";
   box.on.input();
@@ -1610,6 +1617,7 @@ test("a draft survives a reload, goes when it is sent, and a storage that refuse
   storage.broken = true;
   try {
     await showCase(talk(434, { state: "idle", session: SID, resume_cmd: RESUME }));
+    calm();
     assert.equal(area(panelBody()).value, "");
     area(panelBody()).value = "still works";
     area(panelBody()).on.input();
@@ -1623,6 +1631,7 @@ test("a draft survives a reload, goes when it is sent, and a storage that refuse
 
 test("a second tap on Send while the first is in flight sends nothing more", async () => {
   await showCase(talk(435, { state: "idle", session: SID, resume_cmd: RESUME }));
+  calm();
   area(panelBody()).value = "once";
   sent.length = 0;
   const send = named(panelBody(), "Send");
@@ -2823,8 +2832,8 @@ test("a link in a body goes through safeHref", async () => {
 
 test("Accept, Make it a task and Dismiss come from the server's taps", async () => {
   await showCase(ideaPage(53));
-  const labels = () => byClass(panelBody(), "taps")[0].children.map((b) => b.textContent);
-  assert.deepEqual(labels(), ["Accept", "Make it a task", "Dismiss"]);
+  const labels = () => buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent);
+  assert.deepEqual(labels(), ["Make it a task", "Dismiss", "Accept"]);    // the main action last: right, or under on a phone
   await showCase(ideaPage(54, { taps: ["dismiss"] }));
   assert.deepEqual(labels(), ["Dismiss"]);
   sent.length = 0;
@@ -3030,7 +3039,7 @@ test("Dismiss it sits on the reason field's row", () => {
 
 test("an accepted idea's tap reads Done, and so does the answer", async () => {
   await showCase(ideaPage(85, ACCEPTED));
-  assert.deepEqual(byClass(panelBody(), "taps")[0].children.map((b) => b.textContent), ["Done"]);
+  assert.deepEqual(buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent), ["Done"]);
   calm();
   named(panelBody(), "Done").click();    // the opener
   assert.equal(byClass(panelBody(), "dismiss-box")[0].hidden, false);
@@ -3218,4 +3227,289 @@ test("the logo survives an image error and loads again, the same tone included",
   assert.equal(sets.length, before + 1, "the same src is set again, so it loads");
   assert.equal(brand.parent, home);
   assert.equal(banner().hidden, true);
+});
+
+// -- a turn that reads easily, and taps with roles (docs/design.md, A conversation on the page; The page) --------------
+
+const kindsOf = (list) => list.children.map((li) => li.className);
+
+test("Claude's words are the main text, a person's are a box, and the rest is a log", async () => {
+  await showCase(talk(400, {}, { lines: [ln(1, "you", "why did app stop?"), ln(2, "claude", "Looking."),
+    ln(3, "claude-tool", "Bash: df -h", "97%"), ln(4, "claude", "**Full.**"), ln(5, "asked", "Claude asked: allowed (page)"),
+    ln(6, "claude", "Done."), ln(7, "agent", "the turn ended"), ln(8, "opened", "fail app down")] }));
+  const list = byClass(panelBody(), "timeline")[0];
+  assert.deepEqual(kindsOf(list), ["tl tl-said tl-said-you", "tl tl-said tl-said-claude", "tl tl-log tl-call-row",
+    "tl tl-said tl-said-claude", "tl tl-log", "tl tl-said tl-said-claude", "tl tl-log", "tl tl-log c-fail"]);
+  const who = (li) => byClass(li, "who").map((e) => e.textContent);
+  assert.deepEqual(list.children.map(who), [["You"], ["Claude"], [], [], [], ["Claude"], [], []]);    // at a change of speaker
+  assert.equal(byClass(list.children[0], "tl-t")[0].textContent.length, 5);    // the time is in the header
+  assert.equal(byClass(list.children[0], "tl-you")[0].textContent, "why did app stop?");
+  assert.equal(byClass(list.children[3], "tl-t").length, 0);    // a turn's later words: no header, no time
+  assert.deepEqual(byClass(list.children[2], "call-name").map((e) => e.textContent), ["Bash"]);
+  assert.deepEqual(byClass(list.children[2], "call-arg").map((e) => e.textContent), ["df -h"]);
+  assert.equal(byClass(list.children[2], "tl-run").length, 0);    // one call is its own row, no fold around it
+});
+
+test("a tool's name is ours to find: what doesn't fit the rule is all argument", async () => {
+  await showCase(talk(401, {}, { lines: [ln(1, "claude-tool", "mcp__web__fetch: https://example.com/a: b"),
+    ln(2, "claude", "x"), ln(3, "claude-tool", "TodoWrite"), ln(4, "claude", "y"), ln(5, "claude-tool", "<b>odd</b>: x")] }));
+  const list = byClass(panelBody(), "timeline")[0];
+  const parts = (li) => [byClass(li, "call-name").map((e) => e.textContent), byClass(li, "call-arg").map((e) => e.textContent)];
+  assert.deepEqual(parts(list.children[0]), [["mcp__web__fetch"], ["https://example.com/a: b"]]);
+  assert.deepEqual(parts(list.children[2]), [["TodoWrite"], []]);
+  assert.deepEqual(parts(list.children[4]), [[], ["<b>odd</b>: x"]]);
+  assert.ok(list.descendants().every((e) => e.html === undefined || !e.html.includes("<b>odd")));    // text, never markup
+});
+
+test("a run of calls is one fold that names how many and the newest, and a poll's calls join it", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const calls = [3, 4, 5].map((i) => ln(i, "claude-tool", `Bash: step ${i}`, `out ${i}`));
+  const c = talk(402, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(2, "claude", "Checking."), ...calls] });
+  await showCase(c);
+  const list = byClass(panelBody(), "timeline")[0];
+  assert.equal(list.children.length, 2);
+  const run = () => byClass(list.children[1], "tl-run")[0];
+  assert.equal(run().children[0].children[0].textContent, "3 tool calls ·");
+  assert.deepEqual(byClass(run().children[0], "call-arg").map((e) => e.textContent), ["step 5"]);    // the newest
+  assert.equal(byClass(run(), "tl-call").length, 3);
+  byClass(run(), "tl-call")[1].open = true;    // the reader opens the second call
+  pollAnswers.push(answer(c, {}, [ln(6, "claude-tool", "Read: /etc/app.conf", "x"), ln(7, "claude", "Found it.")]));
+  await fire();
+  assert.equal(list.children.length, 3);    // merged, then the words
+  assert.equal(run().children[0].children[0].textContent, "4 tool calls ·");
+  assert.deepEqual(byClass(run().children[0], "call-name").map((e) => e.textContent), ["Read"]);
+  assert.equal(byClass(run(), "tl-call")[1].open, true);    // what was being read stays open, and so does its run
+  assert.equal(run().open, true);
+  assert.deepEqual(byClass(list.children[2], "who").map((e) => e.textContent), []);    // still Claude's turn: no header
+  pollAnswers.push(answer(c, {}, [ln(8, "claude-tool", "Bash: one more", "y")]));
+  await fire();
+  assert.equal(list.children.length, 4);
+  assert.equal(byClass(list.children[3], "tl-run").length, 0);    // a new run of one, after the words
+  pollAnswers.push(answer(c, {}, [ln(9, "claude-tool", "Bash: and another", "z")]));
+  await fire();
+  assert.equal(list.children.length, 4);    // a row of one becomes a run of two
+  assert.equal(byClass(list.children[3], "tl-run")[0].children[0].children[0].textContent, "2 tool calls ·");
+});
+
+test("taps are grouped by role: feedback, what closes it, then the main action last", async () => {
+  await showCase({ ...CASE, id: 410, kind: "capture", source: "event", fix: null,
+    taps: ["resolve", "noise", "should-push", "dismiss"], resolve_check: null });
+  const row = byClass(panelBody(), "taps")[0];
+  const [feedback, close] = row.children;
+  assert.equal(feedback.className, "tap-group tap-feedback-group");
+  assert.equal(byClass(feedback, "tap-label")[0].textContent, "Tell owl:");    // the triage model's name
+  assert.deepEqual(buttons(feedback).map((b) => [b.textContent, b.className]),
+    [["Noise", "tap tap-feedback"], ["Should have pushed", "tap tap-feedback"]]);
+  assert.equal(close.className, "tap-group tap-close-group");
+  assert.deepEqual(buttons(close).map((b) => [b.textContent, b.className]),
+    [["Dismiss", "tap"], ["Resolve", "tap tap-main tap-resolve"]]);
+  await showCase({ ...CASE, id: 411, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } });
+  assert.deepEqual(buttons(byClass(panelBody(), "taps")[0]).map((b) => b.textContent), ["Resolve: check now"]);
+  assert.equal(byClass(panelBody(), "tap-feedback-group").length, 0);    // no feedback taps: no label either
+});
+
+test("Resolve with a check says it is checking, then the server's words; still there reads amber", async () => {
+  const c = { ...CASE, id: 412, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } };
+  await showCase(c);
+  calm();
+  sent.length = 0;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (opts && opts.method === "POST" ? (await held, realFetch(url, opts)) : realFetch(url, opts));
+  answers.push({ status: 200, body: { ok: true, check: "still", words: "app-check on hub still shows it: fail app down",
+    closed: null, run: 9 } });
+  const b = named(panelBody(), "Resolve: check now");
+  b.click();
+  await settle();
+  assert.equal(b.textContent, "Checking…");
+  assert.equal(b.disabled, true);
+  assert.ok(byClass(panelBody(), "tap-say").some((e) => e.textContent === "Running app-check on hub…"));
+  release();
+  await settle();
+  await settle();
+  globalThis.fetch = realFetch;
+  assert.equal(sent[0][0], "/api/cases/412/resolve");
+  assert.equal(sent[0][1].code, "code-9");    // the run code, as every page tap
+  const say = byClass(panelBody(), "tap-say").find((e) => e.textContent.includes("still shows it"));
+  assert.equal(say.textContent, "app-check on hub still shows it: fail app down.");
+  assert.equal(say.className, "tap-say warn");
+  gets["/api/cases/413"] = { ...c, id: 413 };
+  await showCase({ ...c, id: 413 });
+  calm();
+  answers.push({ status: 200, body: { ok: true, check: "fixed", words: "app-check on hub no longer shows it",
+    closed: "resolved", run: 10 } });
+  named(panelBody(), "Resolve: check now").click();
+  await settle();
+  await settle();
+  const fixed = byClass(panelBody(), "tap-say").find((e) => e.textContent.includes("no longer"));
+  assert.equal(fixed.textContent, "app-check on hub no longer shows it. Closed: resolved.");
+  assert.equal(fixed.className, "tap-say");
+  await showCase({ ...c, id: 414, resolve_check: null });
+  calm();
+  answers.push({ status: 400, body: { error: "the case is closed" } });
+  named(panelBody(), "Resolve").click();
+  await settle();
+  assert.equal(named(panelBody(), "Resolve").disabled, false);    // a refusal gives the tap back, with the words
+  assert.ok(byClass(panelBody(), "tap-say").some((e) => e.textContent.includes("the case is closed")));
+});
+
+test("Claude's answer after a person's reply names Claude again, with the time", async () => {
+  await showCase(talk(420, {}, { lines: [ln(1, "claude", "Looking."), ln(2, "claude-tool", "Bash: df", "x"),
+    ln(3, "you", "and the logs?"), ln(4, "claude-tool", "Read: /var/log/a", "x"), ln(5, "claude-tool", "Read: /var/log/b", "y"),
+    ln(6, "claude", "Done."), ln(7, "claude-tool", "Bash: more", "z"), ln(8, "claude", "Also this.")] }));
+  const list = byClass(panelBody(), "timeline")[0];
+  const who = (li) => byClass(li, "who").map((e) => e.textContent);
+  assert.deepEqual(list.children.map(who), [["Claude"], [], ["You"], [], ["Claude"], [], []]);    // not after its own tools
+  assert.equal(byClass(list.children[4], "tl-t")[0].textContent.length, 5);    // and the time comes with the name
+  assert.deepEqual(list.children.map((li) => li.dataset.spoke), ["1", "1", "", "", "1", "1", "1"]);
+});
+
+test("a poll's Claude words after a person's reply and calls carry the header, and none inside a turn", async () => {
+  await pollWith({});
+  pollTimers.length = 0;
+  const c = talk(421, { state: "running", session: SID, resume_cmd: RESUME }, { lines: [ln(1, "you", "go"), ln(2, "claude", "On it.")] });
+  await showCase(c);
+  const list = byClass(panelBody(), "timeline")[0];
+  pollAnswers.push(answer(c, {}, [ln(3, "claude-tool", "Bash: a", "x"), ln(4, "claude", "Half way.")]));
+  await fire();
+  assert.deepEqual(list.children.map((li) => byClass(li, "who").map((e) => e.textContent)), [["You"], ["Claude"], [], []]);
+  pollAnswers.push(answer(c, {}, [ln(5, "you", "and?"), ln(6, "claude-tool", "Bash: b", "y"), ln(7, "claude", "Done.")]));
+  await fire();
+  assert.deepEqual(list.children.map((li) => byClass(li, "who").map((e) => e.textContent)),
+    [["You"], ["Claude"], [], [], ["You"], [], ["Claude"]]);
+});
+
+test("a redraw while Resolve checks keeps the button at work, and a second tap starts nothing", async () => {
+  const c = { ...CASE, id: 422, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } };
+  await showCase(c);
+  calm();
+  sent.length = 0;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (opts && opts.method === "POST" ? (await held, realFetch(url, opts)) : realFetch(url, opts));
+  answers.push({ status: 200, body: { ok: true, check: "still", words: "app-check on hub still shows it: fail x", closed: null, run: 3 } });
+  named(panelBody(), "Resolve: check now").click();
+  await settle();
+  listeners.visibilitychange();    // coming back to the page draws the case again
+  await settle();
+  calm();
+  const b = named(panelBody(), "Checking…");
+  assert.equal(b.disabled, true);    // the new button is at work, not a tap to make twice
+  assert.ok(byClass(panelBody(), "tap-say").some((e) => e.textContent === "Running app-check on hub…"));
+  b.click();
+  release();
+  await settle();
+  await settle();
+  globalThis.fetch = realFetch;
+  assert.equal(sent.filter(([u]) => u === "/api/cases/422/resolve").length, 1);
+  assert.ok(!named(panelBody(), "Resolve: check now").disabled);    // the answer landed on the drawn page
+  assert.ok(byClass(panelBody(), "tap-say").some((e) => e.textContent.includes("still shows it")));
+});
+
+test("opening the case again during a check keeps the button disabled, and one tap is one check", async () => {
+  const c = { ...CASE, id: 428, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } };
+  await showCase(c);
+  calm();
+  sent.length = 0;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => (opts && opts.method === "POST" ? (await held, realFetch(url, opts)) : realFetch(url, opts));
+  answers.push({ status: 200, body: { ok: true, check: "still", words: "app-check on hub still shows it: fail x", closed: null, run: 3 } });
+  named(panelBody(), "Resolve: check now").click();
+  await settle();
+  window.location.hash = "";
+  winListeners.hashchange();    // Back: the panel closes
+  await showCase(c);    // opened again from the list while the check runs: every tap is new to this draw
+  const b = named(panelBody(), "Checking…");
+  assert.equal(b.disabled, true);
+  calm();    // the moment of no taps ends: it must not free a tap at work
+  assert.equal(b.disabled, true);
+  b.click();
+  release();
+  await settle();
+  await settle();
+  globalThis.fetch = realFetch;
+  assert.equal(sent.filter(([u]) => u === "/api/cases/428/resolve").length, 1);
+});
+
+test("a check that finds it still there says how its case closed, as hk does", async () => {
+  await showCase({ ...CASE, id: 429, fix: null, taps: ["resolve"], resolve_check: { tool: "app-check", host: "hub" } });
+  calm();
+  answers.push({ status: 200, body: { ok: true, check: "still", words: "app-check on hub still shows it: warn x",
+    closed: "a rule case follows", run: 4 } });
+  named(panelBody(), "Resolve: check now").click();
+  await settle();
+  await settle();
+  assert.ok(byClass(panelBody(), "tap-say").some((e) => e.textContent === "app-check on hub still shows it: warn x. Closed: a rule case follows."));
+});
+
+test("Look into it and Send are inert when a case is first drawn, and a redraw leaves them alone", async () => {
+  await showCase(talk(430, {}, {}));
+  assert.equal(named(panelBody(), "Look into it").disabled, true);    // the double tap that opened the panel lands nowhere
+  assert.equal(named(panelBody(), "Send").disabled, true);
+  calm();
+  assert.ok(!named(panelBody(), "Look into it").disabled && !named(panelBody(), "Send").disabled);
+  listeners.visibilitychange();
+  await settle();
+  assert.ok(!named(panelBody(), "Look into it").disabled && !named(panelBody(), "Send").disabled);
+  window.location.hash = "";
+  winListeners.hashchange();
+  await showCase(talk(430, {}, {}));    // opened again: inert again
+  assert.equal(named(panelBody(), "Look into it").disabled, true);
+  calm();
+});
+
+test("any case's new taps are inert for a moment, and a redraw does not dim ones that stay", async () => {
+  await showCase({ ...CASE, id: 423, kind: "capture", source: "event", fix: null, taps: ["resolve", "dismiss"], resolve_check: null });
+  assert.equal(named(panelBody(), "Dismiss").disabled, true);    // the double tap that opened the panel lands nowhere
+  assert.equal(named(panelBody(), "Resolve").disabled, true);
+  calm();
+  assert.ok(!named(panelBody(), "Dismiss").disabled);
+  listeners.visibilitychange();
+  await settle();
+  assert.ok(!named(panelBody(), "Dismiss").disabled);
+  assert.ok(!named(panelBody(), "Resolve").disabled);
+});
+
+test("a case with no Resolve says why in a dim line, and Resolve's absence is not a gap otherwise", async () => {
+  const why = "logins reports what happened, which no fix clears: it closes when the finding clears, or tap Expected";
+  await showCase({ ...CASE, id: 424, kind: "security", fix: null, taps: ["expected"], resolve_why: why });
+  const line = byClass(panelBody(), "resolve-why");
+  assert.deepEqual(line.map((e) => e.textContent), [why]);
+  assert.ok(line[0].className.includes("dim"));
+  await showCase({ ...CASE, id: 425, fix: null, taps: ["resolve"], resolve_check: null, resolve_why: null });
+  assert.equal(byClass(panelBody(), "resolve-why").length, 0);
+  await showCase({ ...CASE, id: 426, fix: null, taps: ["resolve"], resolve_check: null, resolve_why: "x" });
+  assert.equal(byClass(panelBody(), "resolve-why").length, 0);    // it has Resolve: nothing to explain
+});
+
+test("Look into it and Send start work (blue outline); the taps and their groups are 20 px apart", () => {
+  assert.match(CSS, /button\.tap-go \{ border-color: var\(--blue\); color: var\(--blue\);/);
+  assert.match(CSS, /\.actions\.taps \{ margin-top: 16px; gap: 20px; align-items: center; \}/);
+  assert.match(CSS, /\.tap-group \{ display: flex; flex-wrap: wrap; align-items: center; gap: 20px;/);
+  assert.match(CSS, /\.words \.actions \{ margin-top: 6px; justify-content: flex-end; \}/);    // Send at the box's right edge
+  const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
+  assert.match(phone, /\.words \.actions button, \.agent-taps button \{ flex: 1 1 100%; \}/);
+});
+
+test("Look into it and Send wear the starts-work look", async () => {
+  await showCase(talk(427, {}, {}));
+  const cls = (label) => named(panelBody(), label).className.split(" ");
+  assert.ok(cls("Send").includes("tap-go") && cls("Look into it").includes("tap-go"));
+  assert.ok(!cls("Look into it").includes("tap-main"));    // the one filled main action stays Resolve or Accept
+});
+
+test("the main action is filled, and on a phone it is alone at full width, under the closing taps", () => {
+  assert.match(CSS, /button\.tap-main \{[^}]*color: var\(--on-fill\)/);
+  assert.match(CSS, /button\.tap-resolve \{ background: var\(--green\); \}/);
+  assert.match(CSS, /button\.tap-accept \{ background: var\(--blue\); \}/);
+  const phone = CSS.slice(CSS.indexOf("@media (max-width: 600px)"));
+  assert.match(phone, /\.tap-close-group > button \{ flex: 1 1 0; \}/);
+  assert.match(phone, /\.tap-close-group > button\.tap-main \{ flex: 1 0 100%; \}/);
+  assert.match(CSS, /li\.tl-log \{ font-size: 14px; color: var\(--muted\); \}/);
+  assert.match(CSS, /details\.tl-call\[open\] > summary \.call-arg \{ white-space: pre-wrap;/);
 });

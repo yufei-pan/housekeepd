@@ -8,7 +8,8 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk show [<id>] [--open] [--detail] [--json]    hk show --suggestions [--json]
     hk read <tool> [host] [key=value ...]    hk settle [--] <answer>...
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
-    hk case <id> dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
+    hk case <id> resolve|dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
+    hk resolve <id> [--json] [reason...]
     hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] BODY... | -
     hk safe [--json]              hk safe pause|resume|remove ENTRY    hk safe approve OFFER
     hk ask [--case N] [--no-wait] [--json] TEXT... | -    hk ask --case N [--look]    hk ask --finding N    hk stop <case>
@@ -36,7 +37,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from hkcore import term
-from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, TEXT_MAX, teach_verb
+from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, RESOLVE_WORDS, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.inventory import KINDS
 from hkcore.safelist import SAFE_VERBS
@@ -52,9 +53,10 @@ HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T -
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
 CASES_USAGE = ("Usage: hk cases [--open] [--json]   |   hk case <id> [--detail] [--json]   |   "
-               "hk case <id> dismiss|noise|should-push|expected|accept|task")
+               "hk case <id> resolve|dismiss|noise|should-push|expected|accept|task")
 CASE_USAGE = ("Usage: hk case <id> [--detail] [--json]   |   hk case <id> noise|should-push|expected [--json]   |   "
-              "hk case <id> dismiss|accept|task [--json] [reason...]")
+              "hk case <id> resolve|dismiss|accept|task [--json] [reason...]")
+RESOLVE_USAGE = "Usage: hk resolve <id> [--json] [reason...]"
 SHOW_USAGE = "Usage: hk show [<id>] [--open] [--detail] [--json]   |   hk show --suggestions [--json]"
 SUGGEST_USAGE = ("Usage: hk suggest --key KEY --title TITLE [--host H]... [--again WHY] [--security] [--json] "
                  "BODY... | -   (with HK_CASE set)")
@@ -97,7 +99,8 @@ Commands:
   case <id>   one case: header, evidence, why, fix, then the timeline, tool outputs folded:
                 hk case <id> [--detail] [--json]      (--detail unfolds them; also: cases <id>)
               and the page's taps on it, a reason printed and exit 2 when the case cannot take one:
-                hk case <id> dismiss          close it, no push
+                hk case <id> resolve [reason...]   you or Claude fixed it (as hk resolve)
+                hk case <id> dismiss          close it, no push: it was not a problem
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
@@ -105,6 +108,10 @@ Commands:
                 hk case <id> accept           Claude carries it out, and each change takes a tap (also: accepted)
                 hk case <id> task             keep it for later, with no expiry (also: make-it-a-task)
                 hk case <id> dismiss [reason...]   close it; the scout reads the reason
+  resolve     you or Claude fixed it (also: resolved, fixed); every word after the id is the reason:
+                hk resolve <id> [--json] [reason...]
+              a case about a finding runs the finding's check now and closes only if it is gone (exit 1 when it is
+              still there or the check could not tell); another case closes as resolved by you, never as dismissed
   show        the cases or one case, as cases and case show them; it never taps a case:
                 hk show [<id>] [--open] [--detail] [--json]
                 hk show --suggestions [--json]     the suggestions waiting, then the tasks
@@ -254,8 +261,8 @@ class Client:
             raise Fail(3, "housekeepd refused the token in %s (run as root)" % self.token_file)
         raise Fail(2 if 400 <= status < 500 else 1, message, status)
 
-    def get_json(self, path, method="GET", body=None):
-        conn, resp = self.open(method, path, body)
+    def get_json(self, path, method="GET", body=None, timeout=GET_TIMEOUT_S):
+        conn, resp = self.open(method, path, body, timeout=timeout)
         try:
             return json.loads(resp.read())
         except (OSError, http.client.HTTPException):
@@ -265,8 +272,8 @@ class Client:
         finally:
             conn.close()
 
-    def post_json(self, path, body):
-        return self.get_json(path, "POST", body)
+    def post_json(self, path, body, timeout=GET_TIMEOUT_S):
+        return self.get_json(path, "POST", body, timeout)
 
     def stream_run(self, payload):
         """The events of POST /api/run, one dict per line, as they arrive."""
@@ -1146,9 +1153,10 @@ def _show_cases(client, found, positional, usage=CASE_USAGE):
 
 
 TAP_WORDS = {"dismiss": "dismiss", "dismissed": "dismiss", "close": "dismiss", "expected": "expected",
-             "expect": "expected", "accept": "accept", "accepted": "accept", "task": "task", "make-it-a-task": "task"}
+             "expect": "expected", "accept": "accept", "accepted": "accept", "task": "task", "make-it-a-task": "task",
+             **{word: "resolve" for word in RESOLVE_WORDS}}
 TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected", "accept": "accepted", "task": "kept as a task"}
-REASON_TAPS = ("dismiss", "accept", "task")    # with the id first, the words after one of these are its reason
+REASON_TAPS = ("resolve", "dismiss", "accept", "task")    # with the id first, the words after one of these are its reason
 CASE_ID = re.compile(r"\s*(?:#|case[/#:]?)?\d+\s*", re.I)
 
 
@@ -1175,11 +1183,13 @@ def _tap_case(client, positional, as_json):
     cid = _case_id(positional.pop(ids[0]))
     verb = _tap_word(" ".join(positional))
     if verb is None:
-        raise UsageError("unknown action: %s (dismiss, noise, should-push, expected, accept or task)" % " ".join(positional),
-                         CASE_USAGE)
+        raise UsageError("unknown action: %s (resolve, dismiss, noise, should-push, expected, accept or task)"
+                         % " ".join(positional), CASE_USAGE)
+    if verb == "resolve":
+        return _resolve(client, cid, reason, as_json)
     answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {"reason": reason} if reason else {})
     if reason and verb != "dismiss":
-        say("hk: a reason is kept only with dismiss: this one wasn't\n", sys.stderr)
+        say("hk: a reason is kept only with resolve and dismiss: this one wasn't\n", sys.stderr)
     if as_json:
         say(json.dumps(answer) + "\n")
     elif answer.get("already") and verb == "dismiss":
@@ -1192,6 +1202,42 @@ def _tap_case(client, positional, as_json):
     else:
         say("case %d: %s\n" % (cid, TAP_DONE[verb]))
     return 0
+
+
+def _resolve(client, cid, reason, as_json):
+    """Resolve, for hk resolve and hk case <id> resolve: exit 0 when the case closed (now or before), 1 when its check
+    found the finding still there or could not tell. A check runs the finding's tool, so the wait is the tool's: the
+    server ends it at the tool's timeout, and hk waits for that answer as hk run does."""
+    answer = client.post_json("/api/cases/%d/resolve" % cid, {"reason": reason} if reason else {}, timeout=None)
+    check = answer.get("check")
+    if as_json:
+        say(json.dumps(answer) + "\n")
+    elif answer.get("already"):
+        kept = ": the reason wasn't kept" if reason else ""
+        say(term.safe("case %d: closed already (%s)%s" % (cid, answer.get("closed") or "how isn't known", kept)) + "\n")
+    elif check is None:
+        say(term.safe("case %d: %s" % (cid, answer.get("closed") or "resolved")) + "\n")
+    else:
+        head = {"fixed": "fixed", "still": "still there", "unknown": "not known"}.get(check, str(check))
+        closed = " (closed: %s)" % answer["closed"] if answer.get("closed") else ""
+        say(term.safe("case %d: %s: %s%s" % (cid, head, answer.get("words") or "", closed)) + "\n")
+    return 0 if answer.get("already") or check in (None, "fixed") else 1
+
+
+def cmd_resolve(client, argv):
+    found, positional = split_options(argv, RESOLVE_USAGE, flags=("--json",), words_from=1)
+    if found.get("--help"):
+        say(RESOLVE_USAGE + "\n\nYou or Claude fixed the case. On a case about a finding (a failing check, a security item, "
+            "a hog),\nit runs that finding's tool on its host now, as its scheduled run would, and closes the case only if "
+            "the\nfinding is gone; otherwise the case stays open and hk says what is still there. On a case with no "
+            "finding\n(a note, a capture, an ask, a security note once it has pushed), it closes it as resolved by you: never "
+            "as dismissed,\nwhich means it was not a problem. Every word after the id is the reason, kept with the "
+            "case.\nExit: 0 closed, 1 still there or the check could not tell, 2 the case takes no Resolve or a wrong "
+            "command\nline, 3 housekeepd not answering.\n")
+        return 0
+    if not positional:
+        raise UsageError("a case id is needed", RESOLVE_USAGE)
+    return _resolve(client, _case_id(positional[0], RESOLVE_USAGE), _utf8(" ".join(positional[1:])), "--json" in found)
 
 
 def cmd_expected(client, argv):
@@ -2034,10 +2080,10 @@ def take_globals(argv):
                 if len(words) > 2 and "answer" not in words[:2]:
                     rest.extend(argv[i - 1:])    # a reason: it starts here
                     break
-        elif verb == "cases":
+        elif verb in ("cases", "resolve"):
             if not a.startswith("-") or a == "-":
                 words.append(a)
-                if _reason_started(words):
+                if _reason_started(words) or (verb == "resolve" and len(words) > 1):
                     rest.extend(argv[i - 1:])    # a reason: it starts here
                     break
         elif verb in FREE_TEXT_OPTIONS and name.lower() not in FREE_TEXT_OPTIONS[verb]:
@@ -2057,7 +2103,7 @@ COMMANDS = {"dashboard": "dashboard", "status": "status", "list": "list", "ls": 
             "safe": "safe", "safe-list": "safe", "safe_list": "safe", "safelist": "safe",
             "show": "show", "read": "read", "settle": "settle", "ask": "ask", "stop": "stop", "prompt": "prompt",
             "prompts": "prompt", "tool": "tool", "inventory": "inventory", "inv": "inventory", "suggest": "suggest",
-            "scout": "scout"}
+            "scout": "scout", **{word: "resolve" for word in RESOLVE_WORDS}}
 AGENT_REFUSED = {"ask": "an agent doesn't type as the user: hk ask is the user's",
                  "prompt": "an agent answers no prompt, its own or another's: that is the user's",
                  "prompts": "an agent answers no prompt, so it has no use for their list: that is the user's"}
@@ -2118,7 +2164,7 @@ def main(argv, prog="hk"):
                 "tell": cmd_tell, "notes": cmd_notes, "expected": cmd_expected,
                 "safe": cmd_safe, "show": cmd_show, "read": cmd_read, "settle": cmd_settle, "ask": cmd_ask,
                 "stop": cmd_stop, "prompt": cmd_prompt, "tool": cmd_tool, "inventory": cmd_inventory,
-                "suggest": cmd_suggest, "scout": cmd_scout}[command](client, argv[1:])
+                "suggest": cmd_suggest, "scout": cmd_scout, "resolve": cmd_resolve}[command](client, argv[1:])
     except UsageError as e:
         if e.message:
             say("%s: %s\n" % (prog, term.safe(e.message)), sys.stderr)

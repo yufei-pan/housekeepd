@@ -754,7 +754,7 @@ def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):
     book.update_case(cid, kind="capture", source="event", verdict=None, triage="queued")
     code, out, _ = run_hk(["case", str(cid)], srv)
     assert code == 0 and "No verdict yet: still queued" in out
-    assert ("Taps: hk case %d noise | should-push | dismiss" % cid) in out
+    assert ("Taps: hk case %d resolve | noise | should-push | dismiss" % cid) in out
 
 
 def test_hk_notes_append_from_stdin(srv):
@@ -883,6 +883,39 @@ def test_hk_case_taps(srv, book):
         assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk case"), argv
     assert len(srv.engine.calls) == before    # nothing was sent
     assert isinstance(srv.engine.cases, CaseBook)
+
+
+def test_hk_resolve_and_its_synonyms(srv, book):
+    note = srv.engine.cases.open_note("the fan is loud", now=time.time(), host="hub")
+    code, out, err = run_hk(["resolve", str(note), "a", "new", "fan", "--json"], srv)    # every word after the id: the reason
+    assert (code, out) == (0, "case %d: resolved by the user: a new fan --json\n" % note)    # options end at the words
+    assert book.case(note)["close_reason"] == "resolved by the user: a new fan --json"
+    assert run_hk(["Resolved", "#%d" % note], srv)[:2] == (0, "case %d: closed already (resolved by the user: a new fan --json)\n" % note)
+    other = srv.engine.cases.open_note("the disk clicks", now=time.time(), host="hub")
+    assert run_hk(["fixed", str(other)], srv)[:2] == (0, "case %d: resolved by the user\n" % other)
+    third = srv.engine.cases.open_note("third", now=time.time(), host="hub")
+    assert run_hk(["case", str(third), "resolve", "swapped", "it"], srv)[:2] == (
+        0, "case %d: resolved by the user: swapped it\n" % third)
+    rule = _rule_case(book)
+    srv.engine.checks[rule] = {"check": "still", "words": "host on hub still shows it: fail x", "closed": None, "run": 4}
+    code, out, err = run_hk(["resolve", "--json", str(rule)], srv)
+    assert code == 1 and json.loads(out)["check"] == "still"    # still there: exit 1, as something needing you
+    code, out, err = run_hk(["resolve", str(rule)], srv)
+    assert (code, out) == (1, "case %d: still there: host on hub still shows it: fail x\n" % rule)
+    srv.engine.checks[rule] = {"check": "fixed", "words": "host on hub no longer shows it", "closed": "resolved", "run": 5}
+    assert run_hk(["resolve", str(rule)], srv)[:2] == (
+        0, "case %d: fixed: host on hub no longer shows it (closed: resolved)\n" % rule)
+    assert ("resolve_case", rule, "") in srv.engine.calls
+    sec = srv.engine.cases.open_note("odd sudoers", now=time.time(), host="hub", security=True)
+    code, out, err = run_hk(["resolve", str(sec)], srv)
+    assert code == 2 and out == "" and "pushes before it can be resolved" in err and "Usage" not in err
+    for argv in (["resolve"], ["resolve", "x12"]):
+        code, out, err = run_hk(argv, srv)
+        assert code == 2 and err.splitlines()[-1].startswith("Usage: hk resolve"), argv
+    code, out, _ = run_hk(["resolve", "-h"], srv)
+    assert code == 0 and "never as dismissed" in out
+    code, out, _ = run_hk(["-h"], srv)
+    assert "hk resolve <id>" in out and "resolve [reason...]" in out
 
 
 def test_hk_expected_and_undo(srv):
@@ -2925,7 +2958,7 @@ def test_a_dismiss_of_a_closed_case_shows_how_it_closed_as_the_detail_does(srv, 
 def test_a_reason_on_accept_or_task_says_it_was_not_kept(srv, book):
     cid = _idea(srv)
     code, out, err = run_hk(["case", str(cid), "task", "for", "monday"], srv)
-    assert (code, out) == (0, "case %d: kept as a task\n" % cid) and "only with dismiss" in err
+    assert (code, out) == (0, "case %d: kept as a task\n" % cid) and "only with resolve and dismiss" in err
 
 
 def test_hk_case_on_a_note_is_the_servers_words(srv, book):

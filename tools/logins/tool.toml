@@ -5,3 +5,4 @@ every = "5m"
 timeout = "60s"
 host = "all"
 user = "root"
+events = true    # a login happened: no fix clears it, so its cases have no Resolve check (Expected says it was fine)

@@ -251,6 +251,17 @@ line to that host's notes, which the model reads in every triage. You can also e
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
 group it marks all of them, and a later new one still alerts.
 
+**Resolve.** When you or Claude fixed what a case is about, tap **Resolve** (or `hk resolve <id> [reason]`). On a case
+about a finding (a failing check, a security item, a hog) it runs that finding's check on its host now, and the case
+closes only if the finding is gone; otherwise it stays open and says what is still there. Any other case it takes (a note,
+a capture, a conversation, what a daily look raised) closes as `resolved by the user`, never as dismissed: Dismiss means
+"not a problem", and the daily look and the scout read the difference. That includes a security matter nothing checks (a
+security note, one from a look) once it has pushed. A login case has no Resolve: a login happened, and no fix clears it
+(Expected says it was fine; the page says so where Resolve would be). A finding that still shows when you tap Resolve
+stays open and says so, even if its case moved on meanwhile. On the page the main action, Resolve (or a suggestion's Accept), is filled and comes last: full width at the
+bottom on a phone, rightmost on a desktop; Expected and Dismiss sit before it, and Noise and Should have pushed, which
+close nothing, stand apart under "Tell <model>:".
+
 ## Triage
 
     triage_url = "http://127.0.0.1:8080/v1"
@@ -331,6 +342,10 @@ Everything here goes through the API. `POST /api/ask` takes `{text, case?}`, `{c
 with the case; words are at most 16 KB. A finding that is unknown or has closed is a 404. `POST /api/ask/<case>/stop` stops
 a turn. `POST /api/scout` starts a scout's look now: 202 with the case, 409 (`running`) with one on, 503 (`agent_off`) with the
 agent off; `/api/status` has `scout`, with `enabled`, `why`, `at` (the daily time, empty with none set), `running`, `last_at` and `last_line`.
+`POST /api/cases/<id>/resolve` (also `/resolved`, `/fixed`) takes `{reason?}` and answers `{"closed"}` when the word
+closed the case, `{"already", "closed"}` when it had closed, and for a check `{"check": "fixed"|"still"|"unknown", "words",
+"closed", "run"}`, a 200 whatever the check found; a case that takes no Resolve is a 400 in words. A check waits for the
+tool, up to its timeout.
 `POST /api/cases/<id>/accept`, `/task` and `/dismiss` take `{reason?}` (only Dismiss keeps it): Accept and Make it a task
 on anything but an open suggestion are a 400 in words (codes `not_a_suggestion`, `accepted_already`), a repeated Accept is a
 200 with `already`, a Dismiss of a case closed already is a 200 with `already` and `closed` (how it closed; the reason is not
@@ -437,9 +452,13 @@ marked seeded and not reviewed.
                              a host not read whole inside the window gets a line of its own on stderr, first, and
                              "nothing changed" names only the hosts that were, never one that wasn't; --limit cuts both, and says so on stderr, first
     hk cases [--open]        one line per case, with the model's why
-    hk case <id>             one case; hk case <id> dismiss|noise|should-push|expected|accept|task taps it; after
-                             dismiss, accept or task every later word is the reason, kept with dismiss, so a number
-                             in it is no second id (accept: also accepted; task: also make-it-a-task)
+    hk case <id>             one case; hk case <id> resolve|dismiss|noise|should-push|expected|accept|task taps it;
+                             after resolve, dismiss, accept or task every later word is the reason, kept with resolve
+                             and dismiss, so a number in it is no second id (accept: also accepted; task: also
+                             make-it-a-task; resolve: also resolved, fixed)
+    hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
+                             closes only if the finding is gone (exit 1 if still there or the check can't tell);
+                             another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks
     hk read <tool> [host] [k=v ...]   hk run for a tool that only reads; one that takes a confirm is refused

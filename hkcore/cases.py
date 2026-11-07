@@ -44,6 +44,7 @@ FIX_CHANGED = "this fix has changed: open the case for the current one"
 TEACH = {"noise": "noise", "quiet": "noise", "should-push": "should-push", "missed": "should-push",
          "should-have-pushed": "should-push"}
 TEACH_LINE = {"noise": "noise", "should-push": "should have pushed"}
+RESOLVE_WORDS = ("resolve", "resolved", "fixed")    # the route's and hk's, one list
 
 FINDING_CASE = "finding"    # a finding's case that only a tap opened: no rule behind it, no triage, it never pushes
 FINDING_KINDS = ("rule", "security", "hog", "detector", FINDING_CASE)
@@ -71,7 +72,13 @@ IDEA_TITLE_MAX = 120    # characters of a suggestion's title
 IDEA_BODY_MAX = 4096    # bytes (UTF-8) of its body, the --again line included
 SECURITY_PER_RUN = 2    # --security filings of one scout turn
 IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
-DISMISS_REASON_MAX = 500    # characters of a Dismiss's reason kept
+DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept
+RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
+CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
+NO_RESOLVE = {    # kinds that never take Resolve, and why: each has its own words for how it ends
+    "tool": "a tool case is approved or rejected, not resolved",
+    "scout": "a scout's look is not a problem to resolve: Stop or Dismiss it",
+    "suggestion": "a suggestion is accepted, kept as a task or dismissed (Done, once accepted)"}
 IDEA_TAPS = {"new": ("accept", "task", "dismiss"), "task": ("accept", "dismiss"), "accepted": ("dismiss",)}
 RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Accept starts it again
 ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
@@ -120,6 +127,11 @@ def _verdict_of(case):
 def teach_verb(verb):
     """`noise` or `should-push` for a teach verb and its synonyms (any case, `_` or spaces for `-`), else None."""
     return TEACH.get(re.sub(r"[\s_-]+", "-", str(verb).strip().lower()))
+
+
+def resolve_verb(verb):
+    """`resolve` for Resolve and its synonyms (any case, `_` or spaces for `-`), else None."""
+    return "resolve" if re.sub(r"[\s_-]+", "-", str(verb).strip().lower()) in RESOLVE_WORDS else None
 
 
 def quoted_title(title):
@@ -210,9 +222,10 @@ def _claude_label(case):
     return "Claude looked" if looked else "for Claude Code"
 
 
-def _dismiss_refused(case, orphan=False, zone=None):
+def _dismiss_refused(case, orphan=False, zone=None, verb="dismissed"):
     """Why Dismiss is refused for this case, or None when it may be dismissed. `orphan`: its finding closed because
-    its tool went off, so nothing will ever close the case but a tap. `zone` words the time a held case pushes."""
+    its tool went off, so nothing will ever close the case but a tap. `zone` words the time a held case pushes. `verb`
+    words the tap in the reason: Resolve closes where Dismiss may (resolve_refused), so it asks the same question."""
     if case["source"] == "finding" and not orphan:
         return "a %s case closes when its finding clears; it cannot be dismissed" % case["kind"]
     if case["closed"] is not None:
@@ -220,8 +233,14 @@ def _dismiss_refused(case, orphan=False, zone=None):
     if (case.get("security") or case["kind"] == "security") and case["decided"] is None:
         due = case.get("deadline")
         when = " at %s" % datetime.datetime.fromtimestamp(due, zone).strftime("%H:%M") if due and zone else ""
-        return "a security case pushes before it can be dismissed: try again after its push%s" % when
+        return "a security case pushes before it can be %s: try again after its push%s" % (verb, when)
     return None
+
+
+def _reason(text, secrets):
+    """A person's reason for a Dismiss or a Resolve as it is kept: one line, redacted before the cut, so no part of a
+    secret survives it."""
+    return scrub.redact(one_line(clean_text(text or "")), secrets)[:DISMISS_REASON_MAX].rstrip()
 
 
 def _same_title(title):
@@ -1527,7 +1546,7 @@ class CaseBook:
         an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. ValueError for a finding's case (it closes when its
         finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a rule fail
         or a security push. The reason is redacted before the cut, so no part of a secret survives it."""
-        why = scrub.redact(one_line(clean_text(reason or "")), self.config.secrets())[:DISMISS_REASON_MAX].rstrip()
+        why = _reason(reason, self.config.secrets())
         with self._locked():
             case = self._case(case_id)
             if case["closed"] is not None and case["source"] != "finding":
@@ -1540,6 +1559,67 @@ class CaseBook:
                 self.store.update_case(case_id, decided="none", decided_at=now)
             word = "done" if case["idea"] == "accepted" else "dismissed"    # the reason is the key's memory either way
             self._close(self.store.case(case_id), word + ": " + why if why else word, now)
+            return True
+
+    def check_of(self, case):
+        """The check behind the case, which Resolve runs: (tool, finding) when the case's finding is open and its tool
+        can run it now (installed, working, on, scheduled and changing nothing, on the finding's host) and what that tool
+        finds can be fixed (not `events`, such as a login, which happened); else None."""
+        if case["closed"] is not None or case.get("finding_id") is None:
+            return None
+        f = self.store.finding(case["finding_id"])
+        if f is None or f["closed"] is not None:
+            return None
+        tool = self.tools.get(f["tool"])
+        if tool is None or tool.error or tool.off or tool.events or tool.every is None or tool.changes:
+            return None
+        if tool.hosts != "any" and f["host"] not in tool.hosts:
+            return None
+        return tool, f
+
+    def resolve_refused(self, case):
+        """Why Resolve is refused for this case, or None when it takes it. With a check (check_of) it runs the check.
+        Without one the user's word closes the case wherever Dismiss may close it (_dismiss_refused: not a finding's
+        case, which closes when its finding clears, and not a security case before it has pushed), so a fixed matter
+        reads `resolved by the user` and not `dismissed`. A tool, a scout and a suggestion have their own words to end,
+        and a daily look is triage's read of a host, not a problem."""
+        if case["closed"] is not None:
+            return "the case is closed"
+        if case["kind"] in NO_RESOLVE:
+            return NO_RESOLVE[case["kind"]]
+        if case["kind"] == "look" and case["ident"] == "daily":
+            return "a daily look is triage's read of the host: it closes by itself"
+        if self.check_of(case) is not None:
+            return None
+        refused = _dismiss_refused(case, self._off_orphan(case), self.zone, "resolved")
+        if refused is None:
+            return None
+        if case["source"] != "finding":
+            return refused
+        f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+        tool = self.tools.get(f["tool"]) if f is not None else None
+        if tool is not None and tool.events and f["closed"] is None:
+            return "%s reports what happened, which no fix clears: it closes when the finding clears%s" % (
+                tool.name, ", or tap Expected" if self.expectable_items(case) else "")
+        return "a %s case closes when its finding clears, and the finding can't be checked again now" % case["kind"]
+
+    def resolve(self, case_id, now, reason=""):
+        """Resolve by the user's word, for a case Resolve takes with no check (Engine.resolve_case decides which, under
+        its lock): a `resolved` line, and the case closes `resolved by the user` (or `...: <reason>`), never `dismissed`,
+        with no push. True when it closed, False when it had closed already. ValueError, with resolve_refused's reason,
+        for a case that takes no Resolve."""
+        why = _reason(reason, self.config.secrets())
+        with self._locked():
+            case = self._case(case_id)
+            if case["closed"] is not None:
+                return False
+            refused = self.resolve_refused(case)
+            if refused:
+                raise ValueError(refused)
+            self.store.add_line(case_id, now, "resolved", "by the user" + (": " + why if why else ""))
+            if case["decided"] is None:
+                self.store.update_case(case_id, decided="none", decided_at=now)
+            self._close(self.store.case(case_id), RESOLVED_BY_USER + (": " + why if why else ""), now)
             return True
 
     def teach(self, case_id, verb, now):
@@ -1646,6 +1726,7 @@ class CaseBook:
         return {**row, **self.brief(case), "close_reason": self.shown(case["close_reason"]), "verdict": verdict,
                 "actions": _json_of(case.get("actions"), []), "lines": lines, "fix": fix, "no_verdict": no_verdict,
                 "taps": self.taps(case), "expected_words": self.expected_words(case), "triage_name": self.triage_name,
+                "resolve_check": self.resolve_check(case), "resolve_why": self.resolve_why(case),
                 "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),
                 "agent": self.agent.view(case, with_code, cut=after is not None) if self.agent is not None else None,
@@ -1673,6 +1754,20 @@ class CaseBook:
         listed = set(_json_of(case["listed"], []))
         return [i for i in members if i["key"] in listed]
 
+    def resolve_check(self, case):
+        """What Resolve runs on this case, for the page (its button says what it checks): {"tool", "host"}, or None when
+        it runs nothing (it closes the case by the user's word, or there is no Resolve)."""
+        check = self.check_of(case) if self.resolve_refused(case) is None else None
+        return {"tool": check[0].name, "host": check[1]["host"]} if check else None
+
+    def resolve_why(self, case):
+        """The page's dim line where Resolve would be, for an open case that has none and might be expected to: the
+        refusal's own words. None when it has Resolve, or has its own words to end (a tool, a scout, a suggestion, a
+        daily look)."""
+        if case["kind"] in NO_RESOLVE or (case["kind"] == "look" and case["ident"] == "daily"):
+            return None
+        return self.resolve_refused(case) if case["closed"] is None else None
+
     def expected_words(self, case):
         """What Expected asks before it marks, the one source for the page, or None with nothing to mark."""
         items = self.expectable_items(case)
@@ -1683,7 +1778,8 @@ class CaseBook:
         return "Mark these %d as expected on %s? A new one still alerts." % (len(items), case["host"])
 
     def taps(self, case):
-        """The taps this case takes now, in the order the page shows them: noise and should-push where triage
+        """The taps this case takes now, in the order hk lists them: resolve where resolve_refused() allows it (the
+        page shows `resolve_check` for what it does), noise and should-push where triage
         decides, expected where expectable_items() finds any, dismiss where dismiss() allows it, but never for a tool
         case, which has Approve and Reject. An open suggestion's are by its `idea`. The page and hk show exactly these,
         so neither repeats the rules."""
@@ -1692,7 +1788,8 @@ class CaseBook:
                 return []
             retry = case["idea"] == "accepted" and _turn_failed(case)
             return list(RETRY_TAPS if retry else IDEA_TAPS.get(case["idea"], ()))
-        out = ["noise", "should-push"] if decides_push(case) else []
+        out = ["resolve"] if self.resolve_refused(case) is None else []
+        out += ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_items(case):
             out.append("expected")
         if case["kind"] != "tool" and _dismiss_refused(case, self._off_orphan(case), self.zone) is None:
@@ -1781,7 +1878,8 @@ class CaseBook:
         lines += ["", "Cases on %s still open or from the last 24 h:" % host]
         for c in reversed(recent):    # the oldest first
             why = (_verdict_of(c) or {}).get("why") or []
-            lines.append("- %s, %s: %s%s" % (c["kind"], "open" if c["closed"] is None else "closed",
+            how = "open" if c["closed"] is None else "closed (%s)" % one_line(self.shown(c["close_reason"] or "?"))
+            lines.append("- %s, %s: %s%s" % (c["kind"], how,
                                               one_line(c["title"] or ""),
                                               " (triage: %s)" % one_line(str(why[0])) if why else ""))
         if not recent:

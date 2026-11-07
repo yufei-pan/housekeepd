@@ -1107,6 +1107,29 @@ def test_case_taps_via_api(tool_srv):
     assert tool_srv.store.case(rule)["closed"] is None
 
 
+def test_resolve_via_api_checks_a_findings_case_and_closes_another_by_word(tool_srv):
+    from test_hk_engine import FRPS, status_block
+    rule = make_fix_case(tool_srv)
+    tool_srv.engine.runner.script[("host", "vps")] = status_block([FRPS])    # still failing
+    status, body = post(tool_srv, "/api/cases/%d/resolve" % rule)
+    assert status == 200 and body["ok"] and body["check"] == "still" and body["closed"] is None
+    assert "still shows it: fail frps.service failed" in body["words"]
+    tool_srv.engine.runner.script[("host", "vps")] = status_block([])    # fixed
+    status, body = post(tool_srv, "/api/cases/%d/Fixed" % rule)    # a synonym, any case
+    assert status == 200 and (body["check"], body["closed"]) == ("fixed", "resolved")
+    eid = tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed"}, time.time())
+    [case] = [c for c in tool_srv.store.cases(limit=10) if c["event_id"] == eid]
+    assert post(tool_srv, "/api/cases/%d/resolved" % case["id"], {"reason": "a newer coturn"}) == (
+        200, {"ok": True, "closed": "resolved by the user: a newer coturn"})
+    assert post(tool_srv, "/api/cases/%d/resolve" % case["id"]) == (
+        200, {"ok": True, "already": True, "closed": "resolved by the user: a newer coturn"})
+    assert post(tool_srv, "/api/cases/%d/resolve" % case["id"], {"reason": 5}, )[0] == 400
+    note = tool_srv.engine.cases.open_note("odd sudoers", host="vps", security=True, now=time.time())
+    status, body = post(tool_srv, "/api/cases/%d/resolve" % note)
+    assert status == 400 and "pushes before it can be resolved" in body["error"]    # as Dismiss: it pushes first
+    assert post(tool_srv, "/api/cases/%d/resolve" % note, code=False)[0] == 403    # a page tap carries the run code
+
+
 def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
     from test_hk_engine import COCKPIT, NC, SEC, feed_kind, wait
     e = tool_srv.engine
