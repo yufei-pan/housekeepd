@@ -1,10 +1,11 @@
 # housekeepd: see README.md.
 #   make test      run the tests (python3 -m pytest -q tests)
+#   make fuzz      random turns and restarts against the fake CLI, one run per core, 40 s each; FUZZ= passes options
 #   make install   copy housekeepd into its fixed layout, then reload systemd and restart housekeepd if it runs
 # DESTDIR only stages the files (the tests use it); the runtime paths stay fixed, and nothing is reloaded or
 # restarted when it is set.
 .POSIX:
-.PHONY: help test install
+.PHONY: help test fuzz install
 
 LIB = $(DESTDIR)/usr/local/lib/housekeepd
 BIN = $(DESTDIR)/usr/local/bin
@@ -13,10 +14,14 @@ ETC = $(DESTDIR)/etc/housekeepd
 
 help:
 	@echo "make test     run the tests"
+	@echo "make fuzz     random turns and restarts against the fake CLI (not part of make test)"
 	@echo "make install  install housekeepd, hk and hwstat, the unit and (only when absent) the example config"
 
 test:
 	python3 -m pytest -q tests
+
+fuzz:
+	python3 tests/fuzz_turns.py $(FUZZ)
 
 install:
 	rm -rf $(LIB).new $(LIB).old

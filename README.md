@@ -292,7 +292,8 @@ With `[agent] command` set, any case can hold a conversation with the real Claud
 its own session. Typed words run in `typed_mode` (on a suggestion, strict), and everything else in the strict `default` mode. A message during
 a turn reaches Claude in that turn; one in the moment the process is closing is kept and starts `--resume` when it
 exits. A failure is a line on the case with Claude's own words, and nothing retries by itself, except that a session
-Claude no longer has starts a new one with the case's evidence again. `/api/status` says whether the agent is on, and
+Claude no longer has starts a new one with the case's evidence again. Words you sent that a failed turn may have read wait
+for your next message (a line says so), behind a note telling Claude to check what was done before repeating anything. `/api/status` says whether the agent is on, and
 why not. A turn has only the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
 permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which take a tap in their strict rules.
 
@@ -644,6 +645,11 @@ and names the key. `watchdog/hk-watchdog.conf.example` shows every key. To insta
 This runs `python3 -m pytest -q tests`, and needs pytest. The page's renderer tests need `node`, and one check needs
 a Python 3.9 from `uv python find 3.9`; each is skipped when missing.
 
+    make fuzz
+
+This drives random words, taps and restarts against the fake CLI, one run per core for 40 s each, and counts the words lost.
+It isn't part of `make test`, because a gate must not depend on chance.
+
 ## Known limits
 
 Each is explained in `docs/limitations.md`.
@@ -668,7 +674,8 @@ Each is explained in `docs/limitations.md`.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
 - A known CVE that goes and later comes back stays silent.
-- A word typed as a turn ends, followed by a crash in that moment, leaves no trace.
+- A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
+- After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
 - The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;
   no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts pushes three times; one
@@ -679,8 +686,6 @@ Each is explained in `docs/limitations.md`.
   which goes only to the scout.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- A person's reply still running at the next look's time costs that day's look, with no line to say so.
-- A security case left open by a tool that went off has no taps after 30 days, until the tool comes back.
 - The web reader can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it

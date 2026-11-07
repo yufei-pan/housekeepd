@@ -31,6 +31,7 @@ import uuid
 
 from hkcore import agentrules, scrub, triage
 from hkcore.blocks import one_line, strip_spans
+from hkcore.cases import IDLE_STATES, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
 CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process
@@ -76,7 +77,6 @@ DENIED_WORDS = ("denied by your permission settings", "covered by a Read deny ru
 # nothing but the CLI itself can have written it.
 NO_SESSION = "No conversation found with session ID"
 SCOUT_DAY_KEY = "scout_day"    # meta: the local day the schedule last looked, written first so a restart can't look twice
-SCOUT_LIVE_STATES = ("running", "waiting", "queued", "closing", "limited")    # an open scout in one is on: no second one
 SCOUT_BASH_TIMEOUT_MS = "600000"    # for a prompt that forgets its `timeout`: Bash backgrounds a call at 120 s by default
 
 
@@ -209,6 +209,40 @@ def _words_for(case, text, typed):
     if not held:
         return text, bool(typed)
     return _joined(held["text"], text), bool(held["typed"] or typed)
+
+
+def _held_text(told, at):
+    """`agent_held` for words a process's end leaves (`_left`)."""
+    return json.dumps({"text": _joined(*(w for w, _ in told)), "typed": any(t for _, t in told), "at": at})
+
+
+def _typed_to(proc, typed):
+    """What a word told to this process keeps of `typed`: a process with no taps makes the word its own, so a reply can't
+    lift a strict turn, and a word to a look stays the look's. The rule itself; each caller knows the word was told to it."""
+    return bool(typed) and proc.mode not in NO_TAP_MODES
+
+
+def _left(proc, given, held, *, goes_on=False):
+    """[(text, typed)] a process's end leaves, in the order told: `given`, written with nothing to prove it was taken; what
+    never reached it; then what the row held, which came last. A user's Stop dropped all but the row's. `goes_on`: the next
+    turn carries this one on, so the outbox counts as told to it."""
+    outbox = [(w, _typed_to(proc, t) if goes_on else t) for w, t in proc.outbox]
+    mine = () if proc.dropped else (*((w, t) for w, t in given if w), *outbox)
+    return [*mine, *([(held["text"], held["typed"])] if held else ())]
+
+
+def _unproved(given):
+    """`given` after an end that proves nothing of it: one message that says so, never typed, so a look or a tell that
+    carries it stays what it is, and a person's next word decides the mode as it does anyway."""
+    words = _joined(*(w for w, _ in given))
+    return [(agentrules.unproved_message(words), False)] if words else []
+
+
+def _no_carry_on(given):
+    """`given` without `_carry_on_due`'s note: a retry's failed end keeps what was told meanwhile, never the note. A stop's
+    end does keep it: its next start is the retry."""
+    note = agentrules.limit_message()
+    return [(w[len(note):].lstrip("\n") if w.startswith(note) else w, t) for w, t in given]
 
 
 def _wants_result(case):
@@ -646,8 +680,8 @@ class AgentRunner:
                 proc.outbox.append((text, typed))
                 send = proc
             elif proc is not None or (not typed and case["agent_state"] in HOLDING_STATES):
-                if proc is not None and proc.mode in NO_TAP_MODES and case["agent_state"] != "closing":
-                    typed = False    # a reply to a live strict process stays strict, the prompt gone or not
+                if proc is not None and case["agent_state"] != "closing":
+                    typed = _typed_to(proc, typed)    # a reply to a live strict process stays strict, the prompt gone or not
                 held = _with_held(_held_of(case), text, typed, now)
                 self.store.update_case(case_id, agent_held=json.dumps(held))
             else:
@@ -674,13 +708,16 @@ class AgentRunner:
         return None
 
     def _next_from_the_queue(self):
-        """The oldest queued case, claimed, or None when there is none or no slot is free. One claim per call, and the
-        caller launches it before the next, so a store failure on a later claim can't leave an earlier one unlaunched."""
+        """The oldest queued case, claimed, or None when there is none, or no slot is free and none is typed. One claim per
+        call, and the caller launches it before the next, so a store failure on a later claim can't leave an earlier one
+        unlaunched."""
         with self._lock:
             if self._stopping():    # or a stop landing in `tick`'s loop would claim and give back the same case forever
                 return None
             queued = sorted(self.store.agent_cases(("queued",)), key=lambda c: _held_of(c)["at"])
-            if not queued or self._free_slots() <= 0:
+            if self._free_slots() <= 0:    # a person's words a stop left here take no slot, as they never do
+                queued = [c for c in queued if _held_of(c)["typed"]]
+            if not queued:
                 return None
             words, typed = _words_for(queued[0], "", False)
             return self._claim(queued[0], words, self._mode(queued[0], typed), typed=typed)
@@ -745,8 +782,8 @@ class AgentRunner:
         return self.store.cases(open_only=True, kind="scout", limit=1000000)
 
     def _live_scout(self):
-        """The open scout that is on, or None: a reply running on a closed one is no scout. Newest first."""
-        return next((c for c in self._open_scouts() if c["agent_state"] in SCOUT_LIVE_STATES), None)
+        """The open scout whose look is on, or None. Newest first."""
+        return next((c for c in self._open_scouts() if look_on(c)), None)
 
     def maybe_scout(self, now):
         """Once a local day, at or after `[scout] at`: writes the day first, closes `failed` what an earlier look left
@@ -763,7 +800,7 @@ class AgentRunner:
         with self._scout_start:
             self.store.meta_set(SCOUT_DAY_KEY, today)    # first: a restart mid-way never looks twice in a day
             for case in self._open_scouts():
-                if case["agent_state"] not in SCOUT_LIVE_STATES:
+                if case["agent_state"] in IDLE_STATES:
                     self.cases.scout_failed(case["id"], now)
             if self._live_scout() is not None:
                 return False
@@ -1287,7 +1324,7 @@ class AgentRunner:
         proc.typed_at = proc.started if typed else None
         proc.scout = self._scouts(case, typed) if scout is None else scout
         if proc.scout:
-            proc.unseen = deque([(words, False)])    # as `_flush` marks a word to a process with no taps
+            proc.unseen = deque([(words, _typed_to(proc, typed))])
         self.store.void_prompts(case["id"], proc.started)    # a row the last end couldn't void: no prompt of this one yet
         self.store.update_case(case["id"], agent_state="running", agent_session=proc.session, agent_held=None,
                                agent_last="", agent_resume_at=None,
@@ -1403,15 +1440,12 @@ class AgentRunner:
                     if self._procs.get(proc.case_id) is not proc:
                         return
                     del self._procs[proc.case_id]
-                unseen = [(w, typed) for w, typed in proc.unseen if w]    # the first message's place may be empty
-                if proc.dropped or (began and not (unseen or proc.outbox)):
+                # the first message's place may be empty
+                if proc.dropped or (began and not (any(w for w, _ in proc.unseen) or proc.outbox)):
                     return
                 held = _held_of(self._case(proc.case_id))
-                outbox = [(w, typed and not proc.scout and (not began or proc.mode not in NO_TAP_MODES)) for w, typed in proc.outbox]
-                words = [*unseen, *outbox, *([(held["text"], held["typed"])] if held else [])]
-                fields = {"agent_held": json.dumps({"text": _joined(*(w for w, _ in words)),
-                                                    "typed": any(typed for _, typed in words),
-                                                    "at": held["at"] if held else proc.started})}
+                told = _left(proc, proc.unseen, held, goes_on=began or proc.scout)
+                fields = {"agent_held": _held_text(told, held["at"] if held else proc.started)}
                 if not began:
                     fields["agent_state"] = "queued"
                     if not proc.resumed:
@@ -1423,7 +1457,7 @@ class AgentRunner:
     def _abandon(self, proc, line, *, ran=False, outage=True):
         """The process never ran (`ran` False: a new session never began, so it isn't kept), or its end couldn't be
         handled (`ran`): the case goes `idle` and `failed`, its prompts are void, and the words Claude was given and
-        never answered (`ran` False: all of them; else only what is in the outbox) wait in `agent_held` for the next
+        never answered (`ran` False: all of them; else what is unseen or in the outbox) wait in `agent_held` for the next
         message. Nothing retries. The line and the prompts come first, while the process is still in the table, so a
         message meanwhile lands in its outbox; then one lock block takes the process out, reads the words and writes
         the row, so none can be lost or overwrite a new spawn. A store that fails still can't wedge the case: the
@@ -1449,16 +1483,14 @@ class AgentRunner:
             for id in [id for id, asked in self._asked.items() if asked["proc"] is proc]:
                 del self._asked[id]    # even when the store couldn't void the row: nothing can answer for it now
             case = self._case(proc.case_id)
-            given = [] if ran or proc.dropped else proc.sent
-            outbox = [] if proc.dropped else list(proc.outbox)
-            words = [*given, *(t for t, _ in outbox)]
-            typed = bool(given and proc.typed_at is not None) or any(typed for _, typed in outbox)
-            text = "\n\n".join(w for w in words if w)
+            held = _held_of(case)
+            given = _no_carry_on(proc.unseen if ran else [(w, proc.typed_at is not None) for w in proc.sent])
+            told = _left(proc, _unproved(given) if ran and proc.saw_init else given, held)
             fields = {"agent_state": "idle", "agent_last": "failed", "agent_push_result": 0}
             if not (ran or proc.resumed):
                 fields["agent_session"] = ""
-            if text:
-                fields["agent_held"] = json.dumps(_with_held(_held_of(case), text, typed, self.clock()))
+            if told:
+                fields["agent_held"] = _held_text(told, held["at"] if held else self.clock())
             self._forget_push(proc.case_id)    # nothing is tried again: the episode, if any, is over
             self.store.update_case(proc.case_id, **fields)
             outage = outage and self._note_failure(proc, self.clock())
@@ -1485,7 +1517,7 @@ class AgentRunner:
         with proc.write_lock:
             while proc.stdin is not None and proc.outbox:
                 text, typed = proc.outbox[0]
-                seen = (text, typed and proc.mode not in NO_TAP_MODES)    # a strict process stays strict
+                seen = (text, _typed_to(proc, typed))
                 proc.unseen.append(seen)    # before the write: a `result` read between the two would clear it, not miss it
                 if not self._write(proc, _user_line(text, proc.session)):
                     try:    # it never got through; the reader, which takes no lock, may have cleared it
@@ -1779,7 +1811,8 @@ class AgentRunner:
     def _finish(self, proc):
         """The process is gone. Held words and whatever never got through start `--resume`; a good or stopped turn goes
         idle; a failed one the limit refused waits for its reset; a session that isn't there starts over once with the
-        evidence and every word it was given; anything else is a failure line, and nothing retries by itself. While the
+        evidence and every word it was given; anything else is a failure line, and nothing retries by itself: words written
+        and not proved taken go with whatever does start, or wait in `agent_held` for the next message. While the
         daemon stops, none of that: the row stays for the next start, which continues the turn."""
         code = proc.popen.wait()
         proc.stderr_reader.join(STDERR_WAIT_S)
@@ -1795,9 +1828,14 @@ class AgentRunner:
         good = proc.result is not None and _good(proc.result)
         limited = not (good or missing or stopped) and proc.limit is not None and proc.limit["status"] == "rejected"
         resume_at = None
-        # what is still unseen came after a result that closed a turn: that result proves nothing of it. `limited` alone
-        # proves no turn closed: it needs a result after an `init`, as `good` does
-        unseen = [u for u in proc.unseen if u[0]] if proc.saw_init and proc.result is not None and (good or limited) else ()
+        # what is still unseen came after a result that closed a turn: that result proves nothing of it, so it starts a turn
+        # of its own. `limited` alone proves no turn closed: it needs a result after an `init`, as `good` does, and a retry
+        # resumes the session, which has what the CLI took. On any other end nothing retries for it: it goes along with
+        # whatever does start, or waits for the next message
+        closed_a_turn = proc.saw_init and proc.result is not None and (good or limited)
+        unseen = [u for u in _no_carry_on(proc.unseen) if u[0]] if closed_a_turn or not limited else ()
+        if proc.saw_init and not closed_a_turn:    # it took the first word, so the rest may have been read: held untyped, with a caution
+            unseen = _unproved(unseen)
         if limited:
             resume_at = self._retry_at(proc.limit, now)
             with self._lock:
@@ -1815,7 +1853,7 @@ class AgentRunner:
             except Exception as e:    # it closes `failed` at the next `at`; a spawn still has to start
                 self._log("closing scout case %d" % proc.case_id, e)
         spawn = None
-        push = outage = False
+        push = outage = kept = False
         result_of = None    # the row and the word, when this turn's end pushes its result
         with self._lock:
             del self._procs[proc.case_id]
@@ -1823,8 +1861,7 @@ class AgentRunner:
                 missing = limited = False
             case = self._case(proc.case_id)
             held = _held_of(case)
-            # in the order they were told: written and unread, written since, then what was held (it came last)
-            told = [*(() if proc.dropped else (*unseen, *proc.outbox)), *([(held["text"], held["typed"])] if held else ())]
+            told = _left(proc, () if missing else unseen, held)
             typed = any(t for _, t in told)
             words = _joined(*(w for w, _ in told))
             if missing:
@@ -1833,7 +1870,7 @@ class AgentRunner:
                 spawn.sent = [*proc.sent, words]
                 spawn.unseen.extendleft(reversed([u for u in proc.unseen if u[0]]))    # the old process took none of its words
                 spawn.no_words = proc.no_words and not typed
-            elif told:
+            elif told and (closed_a_turn or proc.outbox or held):
                 spawn = self._admit(case, words, typed, now)
             elif limited:
                 self.store.update_case(proc.case_id, agent_state="limited", agent_last="limited",
@@ -1841,13 +1878,17 @@ class AgentRunner:
                 push = self._claim_push(proc.case_id, proc.limit["resets_at"], proc.typed_at is not None)
             else:
                 last = "stopped" if proc.stop_at is not None else "ok" if good else "failed"
-                self.store.update_case(proc.case_id, agent_state="idle", agent_last=last, agent_push_result=0)
+                self.store.update_case(proc.case_id, agent_state="idle", agent_last=last, agent_push_result=0,
+                                       **({"agent_held": _held_text(told, now)} if told else {}))
+                kept = bool(told)
                 self._forget_push(proc.case_id)
                 if last == "ok" and self.store.meta_get(FAILING_KEY):
                     self.store.meta_set(FAILING_KEY, "")    # it works again
                 outage = last == "failed" and self._note_failure(proc, now)
                 if _wants_result(case) and last != "stopped":    # a stop has said so already
                     result_of = (case, last)
+        if kept:    # the words wait for the next message, and nothing else says so
+            self._say(proc, "agent", agentrules.kept_words_line(proc.saw_init))
         if push:
             self._push(proc.case_id, "Claude is out of limit", self._when(proc.limit["resets_at"], resume_at))
         if result_of is not None:

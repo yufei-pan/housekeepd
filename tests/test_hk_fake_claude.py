@@ -1102,3 +1102,20 @@ def test_no_tools_flag_lists_them_all(tmp_path, start):
     proc.say("x")
     proc.next("result")
     assert "SendMessage" in proc.next("system", "init")["tools"]
+
+
+def test_a_second_process_on_a_live_session_is_logged_as_an_overlap(tmp_path, start):
+    """The fuzz harness counts these: the kernel drops the session's lock on any death, so only a live one counts."""
+    fake = make_fake_claude(tmp_path, [[{"wait_message": True}, DONE]] * 3)
+    one = start(fake, "--session-id", SID, "--permission-mode", "manual")
+    wait_until(lambda: len(fake.spawns()) == 1)
+    two = start(fake, "--resume", SID, "--permission-mode", "manual")
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert [e["overlap"] for e in fake._log() if "overlap" in e] == [SID]
+    one.p.kill()
+    one.p.wait()
+    two.p.kill()
+    two.p.wait()
+    start(fake, "--resume", SID, "--permission-mode", "manual")    # the others are dead: no lock held
+    wait_until(lambda: len(fake.spawns()) == 3)
+    assert len([e for e in fake._log() if "overlap" in e]) == 1

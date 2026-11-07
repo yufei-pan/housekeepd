@@ -5,6 +5,7 @@ from pathlib import Path
 
 from hkcore import scrub, triage
 from hkcore.blocks import one_line
+from hkcore.cases import KEPT_WORDS
 from hkcore.cli import COMMANDS, TOOL_VERBS
 
 # Commands with no tap rule. `suggest` is allowed only by SCOUT_ALLOW: in another turn a call is a plain prompt.
@@ -303,6 +304,17 @@ def restart_message(held):
     text = ("housekeepd restarted, which ended your last turn. Carry on from where you were. A command you had running "
             "may or may not have finished, so check before repeating one that changes something.")
     return "%s\n\n%s" % (text, held) if held else text
+
+
+def unproved_message(words):
+    """Words a process ended on with nothing to show it took them: they go again, and say so."""
+    return ("Claude Code ended before it showed it had taken the words below, so they may or may not have reached you. "
+            "Check what was done before repeating anything that changes something.\n\n%s" % words)
+
+
+def kept_words_line(checked):
+    """The line on a case whose last words wait for the next message (`checked`: with the caution before them)."""
+    return "%s: they go with your next message%s." % (KEPT_WORDS, ", with a note to check first" if checked else "")
 
 
 def limit_message():

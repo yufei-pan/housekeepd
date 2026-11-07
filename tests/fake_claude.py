@@ -38,7 +38,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA
 # A step's name is the first of these it holds: {"result":…,"text":…} is a result.
 STEPS = ("wait_user", "wait_message", "result", "tool", "ask", "question", "plan", "control", "denied", "task",
          "background", "rate_limit", "partial", "text", "noise", "raw_hex", "huge", "event", "stderr", "sleep", "exit",
-         "kill_self", "ignore_term", "wait_file", "wait_eof")
+         "kill_self", "ignore_term", "wait_file", "wait_eof", "answer_words")
 # Words as the real CLI printed them.
 CUT = ("The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the "
        "new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to "
@@ -194,6 +194,12 @@ class Fake:
                 signal.signal(signum, self.on_signal)
             self.log(argv=self.argv, env={k: os.environ[k] for k in LOG_ENV if k in os.environ}, cwd=os.getcwd(),
                      mode=self.mode)
+            # one live process to a session: the kernel drops this lock on any death, so SIGKILL can't make it over-count
+            self.session_lock = os.open(os.path.join(self.dir, "lock-" + re.sub(r"\W", "_", self.sid)), os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                fcntl.flock(self.session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                self.log(overlap=self.sid)
 
     def check_startup(self):
         """The refusals the real CLI makes before it reads a message (messages from 2.1.318)."""
@@ -647,6 +653,12 @@ class Fake:
         """Waits (60 s at most) until stdin has ended: what follows happens with the input closed, with no timer."""
         with self.cond:
             self.cond.wait_for(lambda: self.eof, 60)
+
+    def do_answer_words(self, step):
+        """A turn with a good result for every further word, until stdin ends: as the real CLI starts on a word at once."""
+        while True:
+            self.do_wait_user(step)
+            self.result("success", step["answer_words"])
 
     def do_exit(self, step):
         self.exit(step["exit"])

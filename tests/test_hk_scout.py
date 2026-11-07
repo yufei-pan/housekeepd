@@ -530,6 +530,18 @@ def test_status_says_why_with_the_agent_off(build, fake, clock):
     assert scouts(runner) == []
 
 
+def test_a_kept_word_line_is_not_a_looks_last_line(runner, fake, clock):
+    play(fake, [{"text": "half way"}, {"wait_message": True}, {"exit": 1}], GOOD)
+    assert runner.maybe_scout(clock.t) is True
+    cid = scouts(runner)[0]["id"]
+    wait_until(lambda: runner._procs.get(cid) is not None and runner._procs[cid].saw_init)
+    runner.ask(cid, "my word to the look", clock.t)
+    settle(runner, clock, cid)
+    lines = [ln["text"] for ln in runner.store.lines(cid) if ln["kind"] == "agent"]
+    assert lines[-1] == agentrules.kept_words_line(True) and lines[-2].startswith("Claude Code exited")
+    assert lines[-2] in runner.cases._scout_said(row(runner, cid))
+
+
 def test_status_names_the_one_running_and_the_last_line(runner, fake, clock, tmp_path):
     assert runner.scout_status() == {"enabled": True, "why": "", "at": "05:30", "running": None, "last_at": None,
                                      "last_line": ""}
@@ -1044,3 +1056,106 @@ def test_a_scout_turn_whose_shared_settings_file_breaks_is_the_outage(build, fak
     runner._launch(proc, clock.t)
     assert "settings file" in " ".join(texts(runner, cid, "agent"))
     assert runner.store.meta_get(FAILING_KEY) and len(pushes(runner, "Claude Code is failing")) == 1
+
+
+def replying(runner, fake, clock, tmp_path):
+    """A reply on a failed look, held on a gate. It starts a minute before the next `at`: a day's clock move would trip the
+    6-hour cap."""
+    gate = tmp_path / "reply.go"
+    cid = failed_scout(runner, fake, clock, [{"wait_file": str(gate)}] + REPLY_DONE, GOOD)
+    clock.t += DAY - 60
+    runner.ask(cid, "restart the unit", clock.t)
+    wait_until(lambda: len(fake.spawns()) == 2)
+    assert row(runner, cid)["agent_reply"] == 1 and state(runner, cid) == "running"
+    return cid, gate
+
+
+def stopped_look(runner, fake, clock, tmp_path):
+    """A look a person stopped, its process still on its way out."""
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}], GOOD)
+    cid = runner.scout_now(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1 and runner._procs[cid].saw_init)
+    runner.stop_turn(cid, "", clock.t)
+    assert state(runner, cid) == "closing" and row(runner, cid)["agent_last"] == "stopped"
+    return cid, gate
+
+
+def test_a_reply_running_at_the_next_at_costs_no_look(runner, fake, clock, tmp_path):
+    cid, gate = replying(runner, fake, clock, tmp_path)
+    clock.t += 60
+    assert runner.maybe_scout(clock.t) is True
+    new = [c["id"] for c in scouts(runner) if c["id"] != cid]
+    assert len(new) == 1
+    wait_until(lambda: len(fake.spawns()) == 3)
+    assert is_the_scouts(fake.spawns()[2])
+    assert row(runner, cid)["closed"] is None    # a person's conversation isn't closed under it
+    settle(runner, clock, new[0])
+    assert row(runner, new[0])["close_reason"] == "looked"
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["closed"] is None and row(runner, cid)["agent_last"] == "ok"
+    clock.t += DAY
+    play(fake, GOOD)
+    assert runner.maybe_scout(clock.t) is True
+    assert row(runner, cid)["close_reason"] == "failed"
+    settle(runner, clock, [c["id"] for c in scouts(runner) if c["closed"] is None][0])
+
+
+def test_hk_scout_beside_a_reply_is_a_new_look_and_the_status_names_no_look(runner, fake, clock, tmp_path):
+    cid, gate = replying(runner, fake, clock, tmp_path)
+    assert runner.scout_status()["running"] is None
+    new = runner.scout_now(clock.t)
+    assert new != cid and runner.scout_status()["running"] == new
+    settle(runner, clock, new)
+    gate.write_text("")
+    settle(runner, clock, cid)
+
+
+def test_hk_scout_just_after_hk_stop_starts_a_new_look(runner, fake, clock, tmp_path):
+    cid, gate = stopped_look(runner, fake, clock, tmp_path)
+    assert runner.scout_status()["running"] is None
+    new = runner.scout_now(clock.t)
+    assert new != cid
+    gate.write_text("")
+    settle(runner, clock, new)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["closed"] is None and row(runner, cid)["agent_last"] == "stopped"
+
+
+def test_a_stopped_look_at_the_next_at_costs_no_look(runner, fake, clock, tmp_path):
+    cid, gate = stopped_look(runner, fake, clock, tmp_path)
+    assert runner.maybe_scout(clock.t) is True
+    assert row(runner, cid)["closed"] is None    # no turn has ended on it yet: the following `at` closes it
+    gate.write_text("")
+    settle(runner, clock, [c["id"] for c in scouts(runner) if c["id"] != cid][0])
+    settle(runner, clock, cid)
+
+
+def test_a_reply_waiting_for_the_limit_is_no_look(runner, fake, clock):
+    cid = failed_scout(runner, fake, clock, out_of_limit(clock.t + 600), GOOD)
+    runner.ask(cid, "restart the unit", clock.t)
+    settle(runner, clock, cid, "limited")
+    assert row(runner, cid)["agent_reply"] == 1
+    new = runner.scout_now(clock.t)
+    assert new != cid
+    settle(runner, clock, new)
+
+
+def test_a_good_look_in_closing_is_still_on(runner, fake, clock, tmp_path):
+    gate = tmp_path / "gate"
+    play(fake, GOOD + [{"wait_file": str(gate)}])
+    cid = runner.scout_now(clock.t)
+    settle(runner, clock, cid, "closing")
+    assert row(runner, cid)["agent_last"] == "ok"
+    with pytest.raises(ScoutBusy):
+        runner.scout_now(clock.t)
+    gate.write_text("")
+    settle(runner, clock, cid)
+
+
+def test_digest_reads_a_reply_on_a_failed_look_as_the_look_it_answered(runner, fake, clock, tmp_path):
+    cid, gate = replying(runner, fake, clock, tmp_path)
+    assert runner.cases._scout_said(row(runner, cid)).startswith("failed")
+    gate.write_text("")
+    settle(runner, clock, cid)

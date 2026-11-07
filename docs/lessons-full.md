@@ -441,3 +441,22 @@ entries go last, in the same commit as the change:
 - Why we had to change: a push about two CVEs carried `Restart frps`. All 8 fixes the model had proposed on security cases were restarts that ended nothing, one of them of the daemon itself and one of docker, and one named a unit that doesn't exist.
 - Original design was wrong because: the field said "when one listed fix tool would fix it" and trusted the model to answer none. No listed tool ends these.
 - Lesson: don't ask a model for what no listed tool can do. Leave the field out and the answer can't be wrong.
+
+## 2026-11-06 A row says a turn is going, not whose
+- Changed: `status.scout.running` and `POST /api/scout`'s 409 now mean a look, not any turn on an open scout's case. A reply, or a look a person stopped that is still exiting, reads as none: a new look starts, on `hk scout` and at `at`.
+- Why we had to change: a reply on a failed look cost that day's look with no line, and `hk scout` called a stopped look busy.
+- Original design was wrong because: it took "a turn is going on this case" for "the look is on". A reply is a turn, and `closing` lasts until the process has gone.
+- Lesson: a state column answers "is something at work", and whether that is the thing you asked about is a second question. Answer it in one function every client shares, from the field that says so: `look_on`, read by `hk scout`, the daily look, the status and the digest.
+
+## 2026-11-06 A failed end keeps the words
+- Changed: on a failed or capped end, words written to a process and not proved taken go with whatever does start, or wait in `agent_held` for the next message. Nothing retries by itself, a closed turn still starts its leftover words, a person's Stop still drops them, and a limit still leaves them to the session its retry resumes. A word the CLI did read can now be sent again.
+- Why we had to change: `_finish` dropped such a word when the process died with no result, so a word could vanish with the case ending `ok`: A is written, the CLI dies, B can't be written, and the `--resume` gets B alone.
+- Original design was wrong because: `_hold_words` and `_abandon` keep these words and `_finish` kept them only after a turn it could prove closed. Three functions answered one question three ways, and the bug lived in the disagreement. "For a person's words, a repeat beats a loss" named the answer already.
+- Review found: held as they were, such a word kept its typed mark, so a look tap or a `tell` that carried it ran it again in typed mode with no `change nothing without asking`, and the repeat went bare while a restart's repeat carried a warning. The repeat was far commoner than the rescue (about 13 to 1 on the fake's mix), so it matters. Now a word that may have been read (the process reached `init`) is held as one untyped message that says so and asks to check first; a process that never reached `init` took nothing, so its words stay bare and typed. A line on the case says they are kept.
+- Lesson: one function lists what a process's end leaves (`_left`), so the next rule about words is one edit. The exception is a limit: holding those words as well repeats a word the CLI read, because the retry resumes the session by itself, and only the whole gate caught that.
+
+## 2026-11-06 A clean random run is a rate, not a proof
+- Changed: the random harness is in the repo as `tests/fuzz_turns.py` (`make fuzz`), and says what a clean result could still have missed. The deferred rework of a process's end shrank to `_left` and `_typed_to`.
+- Why we had to change: an entry quoted "0 of 4496 words lost in randomized restarts" as a reason to leave this code alone. The same harness then lost 4 of 135,593. At that rate 0 of 4496 was the likely result (about 88%). Once its fake answered every word, in place of stalling at the end of its script, the unchanged code lost 127 of 220,679: a rate belongs to its harness too.
+- Original design was wrong because: it read a clean run as a property of the code. The entry also planned around a rework that would save "about 40 lines"; measured, the deepest honest merge saved 12 code lines and no file lines. And the first form of the word fix looked green on the two test files named for it, while a third held the ruling it broke.
+- Lesson: work out what a run of that size could have missed before quoting it. Measure a rework's saving before planning around it. Run the whole gate on a change to shared behaviour.

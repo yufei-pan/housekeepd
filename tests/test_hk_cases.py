@@ -1937,6 +1937,15 @@ def test_digest_scout_line_each_state(book, state, line):
     assert book.digest_parts(SINCE, NOW)["scout_line"] == line
 
 
+def test_digest_has_no_scout_line_for_a_reply_on_an_old_look(book):
+    """A look from before the last digest, with a person's reply running on it: that turn is not a look."""
+    cid = scouting(book, NOW - 2 * DAY)
+    book.store.update_case(cid, agent_reply=1)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == ""
+    book.store.update_case(cid, agent_reply=0)
+    assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: still running"    # and the look itself still counts
+
+
 def test_digest_scout_line_is_the_first_line_of_what_it_said(book):
     looked(book, scouting(book))
     assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: Read the release notes of the proxy"
@@ -2198,3 +2207,13 @@ def test_group_evidence_is_cut(store, book):
     book.group_changed(cid, row, [(str(n), "CVE-2026-%d %s" % (n, "x" * 200)) for n in range(5000)], set(), True, NOW + 1)
     evidence = store.case(cid)["evidence"]
     assert len(evidence.encode()) <= EXCERPT_MAX and evidence.startswith("warn CVE watch: 3 CVEs remote\nCVE-2026-0 ")
+
+
+@pytest.mark.parametrize("state, reply, last, on", [
+    ("running", 0, "", True), ("waiting", 0, "", True), ("queued", 0, "", True), ("limited", 0, "", True),
+    ("closing", 0, "ok", True), ("closing", 0, "", True), ("closing", 0, "stopped", False),
+    ("running", 1, "", False), ("waiting", 1, "", False), ("closing", 1, "ok", False), ("queued", 1, "", False),
+    ("limited", 1, "", False), ("idle", 0, "failed", False), ("", 0, "", False),
+])
+def test_look_on(state, reply, last, on):
+    assert cases_module.look_on({"agent_state": state, "agent_reply": reply, "agent_last": last}) is on

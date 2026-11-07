@@ -141,22 +141,6 @@ don't raise these again.
 - Revisit when: a planted row misleads someone.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
 
-### What becomes of a process's end is decided in three functions
-- Kind: deferred.
-- What the operator sees: nothing. `_finish`, `_hold_words` and `_abandon` each work out what happens to the words left when a Claude Code process ends, and the rule about typed words lives in five places, so a change to it has to be made in each.
-- Why: this code has just passed its hardest tests, among them 0 of 4496 words lost in randomized restarts; reworking it now risks more than the 40 or so lines it would save.
-- Revisit when: this code next needs a change.
-- Approved: 2026-11-05, "Later, write it down (Recommended)".
-
-### A security case left by a tool that went off has no taps after 30 days
-- Kind: deferred.
-- What the operator sees: a security case whose tool went off stays open under Needs you, with Dismiss. Past 30 days it has
-  no taps at all, a Dismiss by hand refuses with `a security case closes when its finding clears`, and it sits there until
-  the tool comes back.
-- Why: `_off_orphan` reads "its tool went off" from the closed finding, and `Store.thin` deletes closed findings at 30 days.
-  The row a rule still reads goes by the age of its table, against "A decision still in force outlives the keep time".
-- Revisit when: the next version, with "What becomes of a process's end is decided in three functions".
-
 ### A hand-run script has no row of its own
 - Kind: known limitation.
 - What the operator sees: a script started by hand on the distro's own interpreter, with no unit, has no inventory row.
@@ -256,14 +240,6 @@ don't raise these again.
 - Revisit when: the tool holds state, or a feed goes silent on a release we keep.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)"; widened the same day, "Accept, write it down (Recommended)".
 
-### A reply running at the next `at` costs that day's look
-- Kind: deferred.
-- What the operator sees: a person's reply on a failed look is still running when the next look is due. No look opens
-  that day and no line says so, and `hk scout` calls the reply a look (`the scout is already looking`).
-- Why: `_live_scout` goes by the case's state, not by whether the running turn is a reply; the fix belongs with the
-  rework named in "What becomes of a process's end is decided in three functions".
-- Revisit when: that rework.
-
 ### A look can push the same matter as a held filing
 - Kind: known limitation.
 - What the operator sees: when the morning's daily look finds by itself what the scout filed with `--security` earlier,
@@ -287,10 +263,22 @@ don't raise these again.
 ### A word typed as a turn ends, then a crash in that moment, leaves no trace
 - Kind: known limitation.
 - What the operator sees: a word typed just as a turn ends, with a crash in that same moment, is gone: no reply, and no
-  line saying it was lost. Saying it again works.
-- Why: Claude Code doesn't confirm what it read, so housekeepd can't tell a word taken from one that wasn't.
-- Revisit when: the CLI acknowledges its input.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)".
+  line saying it was lost. So is a word sent just as Claude Code hits the usage limit, if it crashes before its result.
+  Saying it again works.
+- Why: Claude Code doesn't confirm what it read, so housekeepd can't tell a word taken from one that wasn't. After a
+  limit the retry resumes the session, so holding the word would repeat one it had read.
+- Revisit when: the CLI acknowledges its input, or a word is seen lost at a limit.
+- Approved: 2026-11-06, "Accept, write it down (Recommended)"; the limit, 2026-11-06, the same pick.
+
+### A word after a crash can reach Claude twice
+- Kind: known limitation.
+- What the operator sees: Claude Code dies with no result after words were sent to it. The case says they go with the
+  next message, and that message carries them behind a note to check what was done first. Claude may already have read
+  them, so the same instruction can reach it twice, however long after.
+- Why: Claude Code never says which words it took, so the choice is a possible repeat or a possible loss, and a repeat
+  beats a loss. The note asks it to check before repeating anything that changes something.
+- Revisit when: Claude Code confirms the messages it took.
+- Approved: 2026-11-06, "Keep and resend, write it down (Recommended)".
 
 ### An agent turn can message your other live Claude sessions
 - Kind: known limitation.
@@ -299,3 +287,11 @@ don't raise these again.
 - Why: the maintainer wants turns to have `SendMessage` and `ListAgents`.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
+
+### `test_a_long_outage_pushes_once_and_spends_one_note_an_hour` fails now and then under load
+- Kind: deferred.
+- What the operator sees: nothing in the daemon. In the test run, on a loaded host, the test fails now and then at its
+  `settle` (3 of 120 runs on this branch, 2 of 120 on the code before it, side by side), and passes when run again alone.
+- Why: a test timing, not a daemon fault. Not verified: the first note's process may fail before `_pick_up` reaches the
+  third note, so `_failing` is already true and the third never starts.
+- Revisit when: the next change to the outage tests, or a gate fails on it twice in a row.

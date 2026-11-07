@@ -2744,6 +2744,108 @@ def test_a_carry_on_goes_through_the_slots(one_slot, fake, clock, gate):
     assert said(fake, 2) == [agentrules.limit_message()]
 
 
+def test_a_carry_on_that_dies_before_init_holds_no_note(runner, fake, clock, monkeypatch):
+    """The carry-on's note is housekeepd's, not the person's: a retry that fails holds nothing of it for the next message."""
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), [{"exit": 1}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    dropped = unseen_init(monkeypatch)
+    clock.t = reset
+    runner.tick(clock.t)
+    wait_until(lambda: dropped)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
+
+
+def carried_on(runner, fake, clock, retry):
+    """A case at the limit whose reset has passed, its retry about to go: `retry` is the second spawn's script."""
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), retry)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset
+    return cid
+
+
+def test_a_carry_on_the_cli_cant_start_for_holds_no_note(runner, fake, clock, monkeypatch):
+    cid = carried_on(runner, fake, clock, [{"exit": 0}])
+    popen = GatedPopen(monkeypatch, 1)
+    popen.gate.set()
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
+
+
+def test_a_stop_at_a_carry_ons_launch_keeps_the_carry_on_for_the_next_start(tmp_path, fake, clock, daemon):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), GOOD)
+    runner = daemon.boot()
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    clock.t = reset
+    with runner._lock:
+        runner._carry_on_due(clock.t)
+        proc = runner._next_from_the_queue()
+    daemon.stop.set()
+    runner._launch(proc, clock.t)    # the stop caught it before the Popen
+    runner = daemon.boot()
+
+    def went():
+        clock.t += 1
+        runner.tick(clock.t)
+        return len(fake.spawns()) == 2 and said(fake, 1)
+    wait_until(went)
+    assert said(fake, 1) == [agentrules.limit_message()]
+    settle(runner, clock, cid)
+
+
+def test_a_reply_on_a_queued_carry_on_that_dies_keeps_only_the_reply(runner, fake, clock, monkeypatch):
+    cid = carried_on(runner, fake, clock, [{"exit": 1}])
+    with runner._lock:
+        runner._carry_on_due(clock.t)
+    assert row(runner, cid)["agent_state"] == "queued"
+    dropped = unseen_init(monkeypatch)
+    runner.ask(cid, "my reply", clock.t)
+    wait_until(lambda: dropped)
+    settle(runner, clock, cid)
+    held = what_is_held(runner, cid)
+    assert (held["text"], held["typed"]) == ("my reply", True)
+
+
+def test_a_look_tap_on_a_queued_carry_on_that_dies_holds_no_note(runner, fake, clock, monkeypatch):
+    cid = carried_on(runner, fake, clock, [{"exit": 1}])
+    with runner._lock:
+        runner._carry_on_due(clock.t)
+    dropped = unseen_init(monkeypatch)
+    runner.look(cid, clock.t)
+    wait_until(lambda: dropped)
+    settle(runner, clock, cid)
+    assert agentrules.limit_message() not in (row(runner, cid)["agent_held"] or "")
+
+
+def test_a_carry_on_that_reached_init_and_died_holds_no_note(runner, fake, clock):
+    cid = carried_on(runner, fake, clock, [{"exit": 1}])
+    runner.tick(clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
+
+
+def test_a_carry_on_that_dies_holds_the_words_told_meanwhile_and_not_the_note(runner, fake, clock, monkeypatch):
+    reset = clock.t + 3600
+    play(fake, out_of_limit(reset), [{"exit": 1}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid, "limited")
+    runner.tell(cid, "your tool was approved", clock.t)
+    dropped = unseen_init(monkeypatch)
+    clock.t = reset
+    runner.tick(clock.t)
+    wait_until(lambda: dropped)
+    settle(runner, clock, cid)
+    held = what_is_held(runner, cid)
+    assert (held["text"], held["typed"]) == ("your tool was approved", False)
+
+
 def test_typed_reply_while_limited_starts_at_once(runner, fake, clock):
     reset = clock.t + 3600
     play(fake, out_of_limit(reset), GOOD)
@@ -5122,3 +5224,263 @@ def test_no_pick_up_with_the_agent_off(tmp_path):
     assert state(runner, cid) == "" and not runner._procs and texts(runner, cid, "agent") == []
     runner.close()
     runner.store.close()
+
+
+# -- what a process's end leaves ---------------------------------------------------------------------------------
+
+HELD = {"text": "held", "typed": True, "at": 1.0}
+
+
+def a_process(mode="auto", outbox=(), dropped=False):
+    proc = agent_module._Process(1, "session", mode, True, "", False)
+    proc.outbox = list(outbox)
+    proc.dropped = dropped
+    return proc
+
+
+@pytest.mark.parametrize("mode, typed, kept", [("auto", True, True), ("auto", False, False), ("acceptEdits", True, True),
+                                               ("default", True, False), ("dontAsk", True, False)])
+def test_typed_to(mode, typed, kept):
+    assert agent_module._typed_to(a_process(mode), typed) is kept
+
+
+def test_left_is_in_the_order_told_and_skips_an_empty_place():
+    proc = a_process(outbox=[("b", True)])
+    assert agent_module._left(proc, [("", False), ("a", False)], HELD) == [("a", False), ("b", True), ("held", True)]
+
+
+def test_left_after_a_stop_is_only_what_the_row_held():
+    proc = a_process(outbox=[("b", True)], dropped=True)
+    assert agent_module._left(proc, [("a", False)], HELD) == [("held", True)]
+    assert agent_module._left(proc, [("a", False)], None) == []
+
+
+@pytest.mark.parametrize("mode, goes_on, typed", [("default", True, False), ("default", False, True), ("auto", True, True)])
+def test_left_outbox_goes_on_only_lifts_nothing(mode, goes_on, typed):
+    assert agent_module._left(a_process(mode, outbox=[("b", True)]), (), None, goes_on=goes_on) == [("b", typed)]
+
+
+DYING_TURN = [{"text": "working"}, {"wait_message": True}, {"exit": 1}]
+
+
+def a_dying_turn(runner, fake, clock, *later):
+    """A turn on its way, past its first word, that dies on the next word written to it."""
+    play(fake, DYING_TURN, *later)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    return cid
+
+
+def what_is_held(runner, cid):
+    return json.loads(row(runner, cid)["agent_held"])
+
+
+def test_a_word_written_to_a_turn_that_dies_waits_for_the_next_message(runner, fake, clock):
+    cid = a_dying_turn(runner, fake, clock, GOOD)
+    runner.ask(cid, "second words", clock.t)
+    settle(runner, clock, cid)
+    assert (state(runner, cid), row(runner, cid)["agent_last"]) == ("idle", "failed")
+    assert len(fake.spawns()) == 1    # nothing retries by itself
+    held = what_is_held(runner, cid)
+    assert (held["text"], held["typed"]) == (agentrules.unproved_message("second words"), False)    # it may have been read
+    runner.ask(cid, "third", clock.t)
+    wait_until(lambda: said(fake, 1))
+    assert said(fake, 1) == [agentrules.unproved_message("second words") + "\n\nthird"]    # the caution comes first
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"    # a person's word is typed, as ever
+    settle(runner, clock, cid)
+
+
+def test_a_held_word_is_said_on_the_case(runner, fake, clock):
+    cid = a_dying_turn(runner, fake, clock, GOOD)
+    runner.ask(cid, "restart nginx", clock.t)
+    settle(runner, clock, cid)
+    said_so = [t for t in texts(runner, cid, "agent") if "last words" in t]
+    assert said_so == [agentrules.kept_words_line(True)]
+    assert "next message" in said_so[0] and "check" in said_so[0]
+
+
+def test_a_word_a_cli_that_never_began_kept_is_said_without_the_caution(runner, fake, clock, monkeypatch):
+    play(fake, GOOD, [{"exit": 1}])
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    dropped = unseen_init(monkeypatch)
+    runner.ask(cid, "two", clock.t)
+    wait_until(lambda: dropped)
+    settle(runner, clock, cid)
+    assert [t for t in texts(runner, cid, "agent") if "last words" in t] == [agentrules.kept_words_line(False)]
+    assert "check" not in agentrules.kept_words_line(False)
+
+
+def test_a_good_end_says_nothing_of_words(runner, fake, clock):
+    play(fake, GOOD)
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert [t for t in texts(runner, cid, "agent") if "last words" in t] == []
+
+
+def test_a_look_after_a_held_word_stays_a_look(runner, fake, clock):
+    """The word may have run: it is held untyped, so a tap that means "find out" doesn't re-run it in typed mode."""
+    cid = a_dying_turn(runner, fake, clock, GOOD)
+    runner.ask(cid, "restart nginx", clock.t)
+    settle(runner, clock, cid)
+    assert runner.look(cid, clock.t) is True
+    wait_until(lambda: said(fake, 1))
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert said(fake, 1) == [agentrules.unproved_message("restart nginx")]
+    settle(runner, clock, cid)
+
+
+def test_a_tell_after_a_held_word_stays_strict(runner, fake, clock):
+    cid = a_dying_turn(runner, fake, clock, GOOD)
+    runner.ask(cid, "restart nginx", clock.t)
+    settle(runner, clock, cid)
+    runner.tell(cid, "The tool hk-x was approved.", clock.t)
+    wait_until(lambda: said(fake, 1))
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "default"
+    assert said(fake, 1) == [agentrules.unproved_message("restart nginx") + "\n\nThe tool hk-x was approved."]
+    settle(runner, clock, cid)
+
+
+def test_unproved_is_one_untyped_message_or_nothing():
+    assert agent_module._unproved([]) == [] and agent_module._unproved([("", True)]) == []
+    assert agent_module._unproved([("a", True), ("", False), ("b", False)]) == [(agentrules.unproved_message("a\n\nb"), False)]
+
+
+def test_later_words_go_on_with_the_written_one(runner, fake, clock, monkeypatch):
+    cid = a_dying_turn(runner, fake, clock, GOOD)
+    proc = runner._procs[cid]
+    release, real = threading.Event(), runner._finish
+
+    def held_back(p):
+        release.wait(10)
+        real(p)
+    monkeypatch.setattr(runner, "_finish", held_back)
+    runner.ask(cid, "word A", clock.t)    # written: the fake reads it and exits 1
+    wait_until(lambda: proc.popen.poll() is not None)
+    runner.ask(cid, "word B", clock.t)    # the pipe is broken, so it stays in the outbox
+    release.set()
+    wait_until(lambda: len(fake.spawns()) == 2 and said(fake, 1))
+    settle(runner, clock, cid)
+    assert said(fake, 1) == [agentrules.unproved_message("word A") + "\n\nword B"]
+    assert row(runner, cid)["agent_last"] == "ok"
+
+
+def test_a_limit_with_no_result_doesnt_send_a_read_word_again(runner, fake, clock, monkeypatch):
+    """A refusal after init proves no turn closed. A word waiting in the outbox starts a turn, and goes without the one the
+    CLI wrote, which a repeat would only duplicate: the limit keeps what it proved."""
+    play(fake, [{"text": "working"}, {"rate_limit": {"status": "rejected", "resetsAt": clock.t + 3600}},
+                {"wait_message": True}, {"exit": 1}], GOOD)
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    proc = runner._procs[cid]
+    release, real = threading.Event(), runner._finish
+
+    def held_back(p):
+        release.wait(10)
+        real(p)
+    monkeypatch.setattr(runner, "_finish", held_back)
+    runner.ask(cid, "word A", clock.t)
+    wait_until(lambda: proc.popen.poll() is not None)
+    runner.ask(cid, "word B", clock.t)
+    release.set()
+    wait_until(lambda: len(fake.spawns()) == 2 and said(fake, 1))
+    assert said(fake, 1) == ["word B"]
+    settle(runner, clock, cid)
+
+
+def test_a_limit_with_no_result_and_nothing_waiting_says_it_is_out_of_limit(runner, fake, clock):
+    play(fake, [{"text": "working"}, {"rate_limit": {"status": "rejected", "resetsAt": clock.t + 3600}},
+                {"wait_message": True}, {"exit": 1}])
+    cid = runner.ask(None, "first", clock.t)
+    wait_until(lambda: "working" in texts(runner, cid, "claude"))
+    runner.ask(cid, "word A", clock.t)
+    settle(runner, clock, cid, "limited")
+    assert any(t.startswith("out of limit") for t in texts(runner, cid, "agent"))
+
+
+def test_a_stop_still_drops_a_written_word(runner, fake, clock):
+    cid = a_dying_turn(runner, fake, clock)
+    runner._procs[cid].unseen.append(("written, unread", True))
+    runner.stop_turn(cid, "", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "stopped" and row(runner, cid)["agent_held"] is None
+    assert len(fake.spawns()) == 1
+
+
+def test_a_taken_word_isnt_held_after_a_failure(runner, fake, clock):
+    """The first word left `unseen` at its `init`: a crash in that turn holds nothing, as ever."""
+    play(fake, [{"text": "half way"}, {"exit": 1}])
+    cid = runner.ask(None, "go", clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and row(runner, cid)["agent_held"] is None
+
+
+def test_a_word_a_failing_cli_never_began_on_is_held(runner, fake, clock, monkeypatch):
+    play(fake, GOOD, [{"exit": 1}])
+    cid = runner.ask(None, "one", clock.t)
+    settle(runner, clock, cid)
+    dropped = unseen_init(monkeypatch)
+    runner.ask(cid, "two", clock.t)
+    wait_until(lambda: dropped)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "failed" and len(fake.spawns()) == 2
+    assert (what_is_held(runner, cid)["text"], what_is_held(runner, cid)["typed"]) == ("two", True)    # it took nothing: bare
+
+
+def test_a_6_hour_stop_keeps_a_written_word(runner, fake, clock):
+    cid = a_dying_turn(runner, fake, clock)
+    proc = runner._procs[cid]
+    proc.unseen.append(("written, unread", True))
+    runner._process_too_old(proc, clock.t)
+    settle(runner, clock, cid)
+    assert row(runner, cid)["agent_last"] == "stopped" and what_is_held(runner, cid)["text"] == agentrules.unproved_message("written, unread")
+    assert len(fake.spawns()) == 1
+
+
+def test_a_written_word_survives_an_end_that_raised(runner, fake, clock, monkeypatch):
+    real, raised = runner._void_prompts, []
+
+    def fails_once(proc, *args):
+        if not raised:
+            raised.append(1)
+            raise RuntimeError("store hiccup")
+        real(proc, *args)
+    monkeypatch.setattr(runner, "_void_prompts", fails_once)
+    cid = a_dying_turn(runner, fake, clock)
+    runner.ask(cid, "written, then the end raised", clock.t)
+    wait_until(lambda: raised and not runner._procs)
+    assert row(runner, cid)["agent_last"] == "failed"
+    held = what_is_held(runner, cid)
+    assert (held["text"], held["typed"]) == (agentrules.unproved_message("written, then the end raised"), False)
+
+
+def test_a_typed_word_in_the_outbox_of_a_strict_spawn_the_daemon_stop_caught_stays_typed(runner, clock):
+    """It never began, so the word wasn't told to the process: it keeps its mark, and starts as typed words do."""
+    case = runner.store.case(note(runner, clock))
+    with runner._lock:
+        proc = runner._claim(case, "", "default", typed=False)
+        proc.outbox.append(("typed words", True))
+    runner._hold_words(proc, False)
+    held = what_is_held(runner, case["id"])
+    assert (held["text"], held["typed"], state(runner, case["id"])) == ("typed words", True, "queued")
+    assert case["id"] not in runner._procs
+
+
+def test_typed_words_in_queued_take_no_slot(tmp_path, fake, clock, daemon, gate):
+    """A typed word held in `closing`; a restart leaves it `queued`; the one slot is held by a strict turn on a prompt."""
+    play(fake, closing_run(gate), [{"ask": BASH}, {"wait_message": True}], GOOD)
+    runner = daemon.boot(max_running=1)
+    cid = runner.ask(None, "go", clock.t)
+    in_closing(runner, clock, cid)
+    runner.ask(cid, "the held words", clock.t)
+    runner = daemon.boot(max_running=1)
+    assert state(runner, cid) == "queued" and json.loads(row(runner, cid)["agent_held"])["typed"] is True
+    other = runner.cases.open_note("a note", now=clock.t, host="hub")
+    with runner._lock:
+        proc = runner._claim(runner.store.case(other), "", "default", typed=False)
+    runner._launch(proc, clock.t)
+    asked(runner, other)
+    for _ in range(5):
+        clock.t += 1
+        runner.tick(clock.t)
+    assert runner._free_slots() <= 0 and state(runner, cid) != "queued"

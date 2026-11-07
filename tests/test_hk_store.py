@@ -1591,3 +1591,19 @@ def test_set_item_keeps_grp(store):
     store.set_group("cve", "hub", "g", ["a"], True)
     store.set_item("cve", "hub", "a", "expected", "text", NOW + 1)
     assert store.item("cve", "hub", "a")["grp"] == "g"
+
+
+def test_thin_keeps_a_closed_finding_an_open_case_reads(store):
+    old = NOW - KEEP_30D - 10
+    kept = finding(store, "a", old)
+    store.close_finding(kept, old + 5, off="noisy")
+    case = store.add_case(host="hub", source="finding", kind="security", ident="t/a", finding_id=kept, opened=old)
+    gone = finding(store, "b", old)
+    store.close_finding(gone, old + 5)
+    store.add_case(host="hub", source="finding", kind="security", ident="t/b", finding_id=gone, opened=old, closed=old + 6)
+    store.add_case(host="hub", source="note", kind="note", ident="t/c", opened=old)    # open, with no finding at all
+    store.thin(NOW)
+    assert store.finding(kept) is not None and store.finding(gone) is None
+    store.update_case(case, closed=NOW)
+    store.thin(NOW + 1)
+    assert store.finding(kept) is None    # it goes with the case it stayed for

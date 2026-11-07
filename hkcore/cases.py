@@ -79,6 +79,7 @@ IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
 HOST_LINES_MAX = 8    # New on hosts lines in the digest, then "… N more"
 SCOUT_FIRST_WINDOW_S = 86400    # how far a first scout's inventory changes go back: it has no last run to start from
+KEPT_WORDS = "Claude Code ended before it showed it took your last words"    # the start of the line on a case whose words wait
 IDLE_STATES = ("", "idle")    # no turn is at work on the case, or waiting to be
 
 
@@ -86,6 +87,15 @@ def _turn_failed(case):
     """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again, and
     to close `expired` and not done."""
     return case["agent_state"] in IDLE_STATES and case["agent_last"] == "failed"
+
+
+def look_on(case):
+    """A scout case's look is at work or waiting to be. A row that says a turn is going doesn't say the turn is the look: a
+    reply isn't (`agent_reply`: once a case has had one, no later turn on it is), and a look a person stopped isn't, though
+    its row says `closing` until its process has gone. One reading, for `hk scout`, the daily look, the status and the
+    digest."""
+    return (case["agent_state"] not in IDLE_STATES and not case["agent_reply"]
+            and (case["agent_state"], case["agent_last"]) != ("closing", "stopped"))
 
 
 def priority_of(kind, urgent=False):
@@ -802,17 +812,16 @@ class CaseBook:
         """What `case`, a scout, comes to in a few words: its closing text's first line, or how it stands."""
         if case["close_reason"] == "looked":
             return ((_verdict_of(case) or {}).get("why") or ["looked"])[0]
-        if case["closed"] is None and case["agent_state"] == "limited":
-            return "waiting for the usage limit"
-        if case["closed"] is None and case["agent_state"] not in IDLE_STATES:
-            return "still running"
+        if case["closed"] is None and look_on(case):
+            return "waiting for the usage limit" if case["agent_state"] == "limited" else "still running"
         # closing `failed` adds nothing to the words the turn's end left on the case; a later turn's `started` is no reason
         reason = case["close_reason"] if case["close_reason"] != "failed" else ""
         # a reply is no reason: not one after the close, nor one before it (its first word is a `you` line)
         end = ("closed", "you") if case["agent_reply"] else ("closed",)
         lines = itertools.takewhile(lambda ln: ln["kind"] not in end, self.store.lines(case["id"]))
         words = reason or next((ln["text"] for ln in reversed(list(lines))
-                                if ln["kind"] == "agent" and ln["text"] != "started"), "")
+                                if ln["kind"] == "agent" and ln["text"] != "started"
+                                and not ln["text"].startswith(KEPT_WORDS)), "")    # that line comes after the reason
         dismissed = (case["close_reason"] or "").startswith("dismissed")    # a person's, whatever the last turn did
         if (case["agent_last"] == "stopped" and not case["agent_reply"]) or dismissed:    # a look's Stop or the 6-hour cap, or a Dismiss: its words say which
             return words or "stopped"
@@ -821,8 +830,7 @@ class CaseBook:
     def _scout_line(self, cases, since, waiting):
         """`Scout: <what it said>`, of the newest scout opened since the last digest. One still on from before that
         counts: while it is, no other opens. So does one that closed `looked` since, though it opened before. With the list full it says so first, whether or not there was a look."""
-        scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (
-            c["closed"] is None and c["agent_state"] not in IDLE_STATES) or (
+        scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (c["closed"] is None and look_on(c)) or (
             c["close_reason"] == "looked" and c["closed"] >= since))]
         said = self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"]))) if scouts else ""
         if waiting >= self.config.scout.max_waiting:

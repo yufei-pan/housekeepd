@@ -267,7 +267,10 @@ class Store:
             # the newest row stays, so ids are never reused (a run id names its out/<id>/ folder)
             db.execute("DELETE FROM runs WHERE started < ? AND id < (SELECT max(id) FROM runs)", (now - RUNS_KEEP_S,))
             old = now - KEEP_30D
-            db.execute("DELETE FROM findings WHERE closed IS NOT NULL AND closed < ?", (old,))
+            # a row an open case still reads stays, and goes with that case (a security case whose tool went off); the IS NOT
+            # NULL matters as it does below
+            db.execute("DELETE FROM findings WHERE closed IS NOT NULL AND closed < ? AND id NOT IN "
+                       "(SELECT finding_id FROM cases WHERE closed IS NULL AND finding_id IS NOT NULL)", (old,))
             db.execute("DELETE FROM events WHERE ts < ?", (old,))
             db.execute("DELETE FROM pushes WHERE created < ?", (old,))
             db.execute("UPDATE timeline SET detail=NULL WHERE ts < ? AND detail IS NOT NULL", (old,))

@@ -1161,3 +1161,28 @@ def test_thin_keeps_the_current_approved_copy(engine):
     assert frozen(engine, still_open).exists()    # nobody decided yet
     review = review_of(engine, rejected)    # a thinned proposal still reads
     assert review["files"] == [] and review["state"] == "rejected" and "gone" in review["words"][-1]
+
+
+def test_a_security_case_left_by_a_tool_gone_off_keeps_dismiss_past_30_days(engine):
+    case = _pushed_new_listener(engine)
+    engine.set_tool_off("security", "noisy", "cli", engine.clock.t)
+    finding = engine.store.case(case["id"])["finding_id"]
+    engine.clock.t += 31 * 86400
+    engine.store.thin(engine.clock.t)
+    assert engine.store.finding(finding) is not None
+    assert "dismiss" in engine.cases.taps(engine.store.case(case["id"]))
+    assert engine.cases.dismiss(case["id"], engine.clock.t) is True
+    assert engine.status(engine.clock.t)["verdict"]["need_you"] == 0
+    engine.store.thin(engine.clock.t + 1)
+    assert engine.store.finding(finding) is None    # it goes with what it stayed for
+
+
+def test_a_tool_back_with_the_item_gone_keeps_dismiss_past_30_days(engine):
+    case = _pushed_new_listener(engine)
+    engine.set_tool_off("security", "noisy", "cli", engine.clock.t)
+    engine.set_tool_on("security", engine.clock.t)
+    for _ in range(3):
+        feed_kind(engine, "security", "hub", SEC, [COCKPIT, HTTP])    # the listener has gone meanwhile
+    engine.clock.t += 31 * 86400
+    engine.store.thin(engine.clock.t)
+    assert "dismiss" in engine.cases.taps(engine.store.case(case["id"]))

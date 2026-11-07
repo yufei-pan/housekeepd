@@ -608,12 +608,12 @@ is held, saying so, and filing that key is how the scout tells the user.
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
 `[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta
 `scout_day` first, so a restart never looks twice in a day. An open scout with no turn going (`idle`, or never started)
-closes `failed`, with no push of its own, and one in `running`, `waiting`, `queued`, `closing` or `limited` means none that day. Else
+closes `failed`, with no push of its own, and one whose look is on (`look_on`) means none that day. A reply running on one, or a look a person stopped that is still exiting, is no look: a new one opens, and the old case waits for the following `at`. Else
 `open_scout`, and `_admit`, so it takes a slot and queues like any start nobody asked for at that moment. `scout_now`
 (`hk scout`, `POST /api/scout`) is a person's tap: AgentOff with the agent or the scout's own files off, `ScoutBusy` with one
 on, but a scout `queued` for a slot is started now (`look`), and one `limited` stays busy, saying it waits for the limit;
 else `open_scout` and `look`, with no slot, and `scout_day` stays as it is, and it needs no `at`. Both hold one start lock from the check to the
-claim, so two at once start one; a reply running on a closed scout is no scout on.
+claim, so two at once start one; a reply running on a scout, closed or not, is no scout on.
 - *What differs.* `_mode(case, typed)` gives a scout's own turn `SCOUT_MODE`, and other typed words `typed_mode`. A scout's
   own turn (`_scouts`) is a scout's case that has had no reply (`cases.agent_reply`, below) with no typed words, or with typed
   words that find it waiting (`queued` for a slot or `limited`) holding none typed: they join the look, decided at the door as a suggestion's are.
@@ -643,7 +643,7 @@ claim, so two at once start one; a reply running on a closed scout is no scout o
   A scout whose first turn was a typed one ran as a general turn, so it isn't `looked`, and closes `failed` there too.
 - *`status.scout`* is `scout_status`: `enabled` and `why` for the daily look (the agent off first, then no `at`), `at` (its
   time as `HH:MM`, `""` with none, so a client tells a look stopped by a fault from no look asked for without reading `why`),
-  `running` (the case or null), and `last_at` and `last_line` of the one that closed last: its closing text's first line,
+  `running` (the case whose look is on, or null: by `look_on`, a reply, or a look a person stopped that is still exiting, is none), and `last_at` and `last_line` of the one that closed last: its closing text's first line,
   or how it closed (the digest's `Scout:` words, from the same function). A closed look's words are read up to its `closed`
   line, as `_closing_text` does, so a reply after it never moves them; a person's Dismiss is `dismissed: <reason>` however
   the last turn ended (`stop_turn` leaves an idle row as it was).
@@ -756,7 +756,14 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   process was given and anything held; then held words and undelivered lines start `--resume`, typed mode if any were
   typed, through the slots if not; then a stop is `idle`/`stopped`, and a good last result `idle`/`ok`; then a turn the
   limit refused is `limited`; then a failure line (the result's words, else stderr's last line, else how it ended) and
-  `idle`/`failed`; the failure line comes even when words are waiting. A new `init` forgets the last result, so a crash in
+  `idle`/`failed`; the failure line comes even when words are waiting. Words written to the process and not proved taken
+  (`_left` lists them) start a turn of their own after a turn that closed. On a failed or capped end they go with whatever
+  does start, or wait in `agent_held` for the next message: nothing retries for them, and a word the CLI did read can be sent
+  again. After an `init` such a word may have been read, so it is held as one untyped message that says so and asks Claude
+  to check what was done first (`agentrules.unproved_message`, `_unproved`): a look or a `tell` that carries it keeps its
+  mode, a person's next word is typed as ever, and a line on the case says the words are kept. A process that never
+  reached `init` took nothing, so its words stay bare and keep their mark. A limit retry's carry-on note is not a word: a failed end
+  holds what was told with it and never the note, and a daemon stop keeps it, since the next start is the retry. A Stop drops them, and a limit leaves them to the session its retry resumes. A new `init` forgets the last result, so a crash in
   a later turn isn't taken for the earlier good one, and a failed result it forgets gets its failure line first (not one a
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
@@ -1325,7 +1332,8 @@ One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` 
 waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests),
 `tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),
 `inventory` and `meta`. A database from an older version gains its new columns in place when opened. Lock order is the engine, then the CaseBook, then the
-store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine.
+store; the AgentRunner sits between the CaseBook and the store. The CaseBook never calls the engine. A closed finding goes at
+30 days, unless an open case still reads it: then it goes with that case.
 
 `inventory` is its own history: one open row per (host, kind, source, name), and each gone row beside it for a year.
 Only a scheduled run writes it, in one transaction per run (`Store.inventory_apply`), and a tool that printed no block
