@@ -31,7 +31,7 @@ Pkg = namedtuple("Pkg", "name version source source_version origin")
 # 0 a port the engine picks
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway")
 GoInfo = namedtuple("GoInfo", "module version go")
-Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start", defaults=(0,))    # deleted: of the exe alone; start: since boot, 0 unknown
+Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, False))    # deleted: of the exe alone; start: since boot, 0 unknown
 
 READ_LIMIT = 32 << 20
 MAX_LINKS = 8
@@ -1217,6 +1217,13 @@ def _start_time(stat_text):
     return int(fields[19]) if len(fields) > 19 and fields[19].isdecimal() else 0
 
 
+def _has_tty(stat_text):
+    """Field 7 of /proc/<pid>/stat: the process has a controlling terminal. Most programs a person or their editor starts
+    do, and a getty does too; `setsid`, a closed session and a tool with no terminal leave none."""
+    fields = stat_text.rpartition(")")[2].split()
+    return len(fields) > 4 and fields[4] not in ("0", "-1")
+
+
 def processes(proc="/proc"):
     """[Proc] for every process with an exe, by pid; a kernel thread has none, and one that ends meanwhile isn't listed.
     root_key tells a container's process from the host's: a hardened unit has a mount namespace of its own and the same
@@ -1231,9 +1238,10 @@ def processes(proc="/proc"):
             continue
         deleted = exe.endswith(_DELETED)
         argv = hktool.read_cmdline(name, os.path.dirname(proc.rstrip("/"))) or []
+        stat = _text(_proc_text(base + "/stat"))
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
                           argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
-                          _start_time(_text(_proc_text(base + "/stat")))))
+                          _start_time(stat), _has_tty(stat)))
     return found
 
 

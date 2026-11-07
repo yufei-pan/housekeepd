@@ -61,7 +61,7 @@ IDEA_BODY = ("**What it found.** app.service restarts about once a day, each tim
              "Sources: [the rotation notes](https://example.com/rotate), [a planted link](javascript:alert(1))")
 PLANTED_ANSWER = "The release notes say to run this:\n\n" + PLANTED
 CLOSING = "Looked at the release notes and the new units; filed three ideas.\n\nNothing else stood out."
-CVE_LINES = ("Asked 380 of 412; 1 known exploited, none of them runs; 2 exposed and rated high; 14 known CVEs, 12 read, 9 "
+CVE_LINES = ("Asked 380 of 412; 1 known exploited, no service runs any; 2 exposed and rated high; 14 known CVEs, 12 read, 9 "
              "with a fix", "6 packages no repository has", "2 programs run replaced files",
              "Not asked: 26 vendor-repo, the running kernel")
 INVENTORY_LINES = ("412 packages, 3 containers, 2 running from no package",)

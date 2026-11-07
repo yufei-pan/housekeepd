@@ -9,7 +9,7 @@ from a repository no feed covers is not asked, and the card says so.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push:
-- `cve:kev:<CVE>`: on CISA's known-exploited list, and something of it runs or it's in a kept running container;
+- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service runs it or it's in a kept running container;
 - `cve:net:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a tunnel.
 Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
 one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
@@ -368,7 +368,7 @@ def how_of(flags):
     return {f.split(":", 1)[1] for f in flags}
 
 
-def program_subjects(r, host_procs, owned, by_pid):
+def program_subjects(r, host_procs, owned, by_pid, serving):
     """The running programs no package owns: a Go binary is asked by its build info, and anything else is named."""
     subjects = {}
     for p in host_procs:
@@ -377,30 +377,32 @@ def program_subjects(r, host_procs, owned, by_pid):
         program = os.path.basename(p.exe)
         if p.exe not in subjects:
             info = hkinv.go_info(p.exe, root=r.root)
-            subjects[p.exe] = go_subjects(r, info, program) if info else []
+            subjects[p.exe] = go_subjects(r, info) if info else []
             if not info:
                 r.paths.append(hkinv.cut_path(p.exe)[0])
         how = how_of(by_pid.get(p.pid, ()))
-        for s in subjects[p.exe] if how else ():
-            s.expose(program, how)
+        for s in subjects[p.exe]:
+            if p.pid in serving:
+                s.runs = True
+                s.programs.add(program)
+            if how:
+                s.expose(program, how)
 
 
-def go_subjects(r, info, program):
+def go_subjects(r, info):
     if "Go dependencies" not in r.tails:
         r.tails.append("Go dependencies")
     found = []
     for name, version in (("stdlib", stdlib_version(info.go)), (info.module, go_version(info.version))):
         if name and version:
             s = r.subject("Go", name, version)
-            s.programs.add(program)
-            s.runs = True
             found.append(s)
         elif name:
             r.count("Go build with no release", "Go builds with no release")
     return found
 
 
-def tool_subjects(r, tools, host_procs, by_pid):
+def tool_subjects(r, tools, host_procs, by_pid, serving):
     """uv, npm and cargo tools through OSV. A tool's program is a process named for it, by its exe or its script."""
     pids = {}
     for p in host_procs:
@@ -415,7 +417,7 @@ def tool_subjects(r, tools, host_procs, by_pid):
         else:
             s = r.subject(LANGUAGES[source], name, version)
             s.programs.add(name)
-            s.runs = s.runs or name in pids
+            s.runs = s.runs or any(pid in serving for pid in pids.get(name, ()))
             for pid in pids.get(name, ()):
                 how = how_of(by_pid.get(pid, ()))
                 if how:
@@ -615,7 +617,7 @@ def rate_exposed(r):
 
 
 def judge_running(r, kev, running):
-    """Whether something runs of each host package hit by the list. Read only for those: it costs a question each."""
+    """Whether a service runs something of each host package hit by the list. Read only for those: it costs a question each."""
     for s in r.subjects.values():
         if s.packages and not s.runs and any(k in kev for k in s.vulns):
             files, ok = hkinv.package_files(s.packages, r.info, r.run)
@@ -686,6 +688,8 @@ def gather(os_info, feeds, run, root="/"):
         unclear = list(unclear) + ["tunnel config"]
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
+    listening = {pid for sock in socks for pid in sock.pids}
+    serving = {p.pid for p in host_procs if not p.tty or p.pid in listening}    # a terminal's program with no listener counts as serving no one
     scripts = {p.pid: hkinv.script_path(p.exe, p.argv) for p in host_procs}    # pid: what an interpreter runs, or ""
     scripts = {pid: s for pid, s in scripts.items() if s}
     exposed_scripts = [s for pid, s in scripts.items() if by_pid.get(pid)]    # only these need an owner
@@ -695,14 +699,14 @@ def gather(os_info, feeds, run, root="/"):
 
     host_subjects(r, pkgs, kernel)
     if owners_ok:
-        program_subjects(r, host_procs, owned, by_pid)
+        program_subjects(r, host_procs, owned, by_pid, serving)
     tools, tools_silent = hkinv.lang_tools(run, hkinv.homes(root), root)
     for source in tools_silent:
         if source in NO_FEED:    # only ever counted: its silence hides nothing
             r.named.append(NO_FEED[source][1] + " not counted")
         else:
             silent.append(source)
-    tool_subjects(r, tools, host_procs, by_pid)
+    tool_subjects(r, tools, host_procs, by_pid, serving)
     owned_exposure(r, host_procs, owned, by_pid, kernel, scripts)
 
     taken = set(host_pids)
@@ -719,7 +723,9 @@ def gather(os_info, feeds, run, root="/"):
     silent_release(r, unasked)    # after the last OSV read, `rate_exposed`: its misses make `ask` refuse OSV
 
     maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in host_procs}
-    judge_running(r, facts.kev, {p.exe for p in host_procs} | set(scripts.values()) | {path for found in maps.values() for path in found})
+    served = [p for p in host_procs if p.pid in serving]
+    judge_running(r, facts.kev, {p.exe for p in served} | {scripts[p.pid] for p in served if p.pid in scripts}
+                  | {path for p in served for path in maps[p.pid]})
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
@@ -816,7 +822,7 @@ def head_line(facts, kev, listed, live, net, tapped):
     elif live:
         words.append("%d known exploited, %d of them running" % (len(listed), len(live)))
     elif listed:
-        words.append("%d known exploited, none of them runs" % len(listed))
+        words.append("%d known exploited, no service runs any" % len(listed))
     elif not facts.asked:
         words.append("no package asked")
     else:
@@ -868,7 +874,7 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
 
     section("Known exploited, something runs", [kev_text(k, kev[k], listed[k]) for k in sorted(live)])
     section("Exposed, remote, no login, high impact", [net_text(k, net[k]) for k in sorted(net)])
-    section("Known exploited, nothing runs",
+    section("Known exploited, no service runs it",
             ["%s (%s): %s" % (k, cell("%s %s" % (kev[k]["vendorProject"], kev[k]["product"]), NAME_MAX),
                               names_of({s.name for s in listed[k]})) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))

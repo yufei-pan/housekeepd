@@ -674,6 +674,8 @@ Each is explained in `docs/limitations.md`.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
 - A known CVE that goes and later comes back stays silent.
+- A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
+- A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
 - The CVE card's "Not asked" line names what no feed answers for, and a record with no rating is counted, never clear;

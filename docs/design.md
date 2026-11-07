@@ -172,14 +172,15 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
   of its records. `fixed_in` says only that a fix exists, so a text never gives a version.
 - `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of its
-  packages among the exes, the scripts and the mapped files of host processes, or a setuid one. Only an interpreter (the
+  packages among the exes, the scripts and the mapped files of host processes, or a setuid one. A process with a controlling
+  terminal and no TCP or UDP listener doesn't count: it is nearly always a person's or their editor's, and it serves no one. Only an interpreter (the
   exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
   first argument that is no option (`-W ignore` and `-X utf8` take their value), when that is an absolute path
   (`python3 -u /usr/bin/x` is `/usr/bin/x`, `python3 -m foo` has none), without a closing slash, which the package
   managers don't spell. A daemon that is a script runs as its interpreter, and `owned_exposure` credits the script's
   owner beside the interpreter's. A file another program was handed is no script: `less README` or `find /usr` runs
   nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a tool
-  by its process), or in a kept running container. On the list with nothing running is a card count.
+  by its process), or in a kept running container. On the list with no service running it is a card count.
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
   container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's

@@ -460,3 +460,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: an entry quoted "0 of 4496 words lost in randomized restarts" as a reason to leave this code alone. The same harness then lost 4 of 135,593. At that rate 0 of 4496 was the likely result (about 88%). Once its fake answered every word, in place of stalling at the end of its script, the unchanged code lost 127 of 220,679: a rate belongs to its harness too.
 - Original design was wrong because: it read a clean run as a property of the code. The entry also planned around a rework that would save "about 40 lines"; measured, the deepest honest merge saved 12 code lines and no file lines. And the first form of the word fix looked green on the two test files named for it, while a third held the ruling it broke.
 - Lesson: work out what a run of that size could have missed before quoting it. Measure a rework's saving before planning around it. Run the whole gate on a change to shared behaviour.
+
+### 2026-11-06 A cgroup names who hosts a process, not who started it
+- Changed: for the known-exploited tier, a process with a controlling terminal and no listening socket no longer counts as something that runs. `Proc` gained `tty`. The card's "Known exploited, nothing runs" became "Known exploited, no service runs it".
+- Why we had to change: an editor's language server loaded a library with a known-exploited CVE, and the phone got a security push about a program that serves nothing.
+- Original design was wrong because: it took any process that maps a file for a way in. The first idea, "has a unit", wouldn't have helped: a web terminal is a service, so everything typed in it sits in that service's cgroup.
+- Lesson: ask the question you mean. A cgroup says who hosts a process. A controlling terminal is the nearest sign a person started it, though a getty has one and `setsid` leaves none, and a listening socket says someone can reach it.

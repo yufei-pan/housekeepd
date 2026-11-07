@@ -69,8 +69,10 @@ class Host(World):
         self.packages.append((name, version, origin))
         self.sources[name] = (source or name, source_version or version)
 
-    def running(self, pid, exe, package=None, argv=None, maps=()):
+    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0):
         self.proc(pid, exe, argv=argv)
+        if tty:    # field 7, its controlling terminal
+            (self.root / "proc" / str(pid) / "stat").write_text("%d (x) S 1 1 1 %d %s\n" % (pid, tty, " ".join(["1"] * 15)))
         if package:
             self.owned[exe] = package
         if maps:
@@ -174,8 +176,46 @@ def test_a_security_finding_comes_back_amber_after_it_closes(tool, host, fake):
 def test_kev_hit_nothing_runs_is_a_card_line(tool, host, fake):
     openssl_on_kev(host, fake)
     r = go(tool, host, fake)
-    assert not r.findings and "1 known exploited, none of them runs" in r
+    assert not r.findings and "1 known exploited, no service runs any" in r
     assert r.metrics["kev"] == 1
+
+
+def test_a_program_a_terminal_started_is_not_something_that_runs(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/bin/clangd", "clangd", maps=["/usr/lib/libssl.so.3"], tty=34825)
+    r = go(tool, host, fake)
+    assert not r.findings and "1 known exploited, no service runs any" in r
+
+
+def test_an_exe_a_terminal_started_is_not_something_that_runs(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.files["libssl3"].append("/usr/bin/ssl-tool")
+    host.running(50, "/usr/bin/ssl-tool", "libssl3", tty=34825)
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
+
+
+def test_a_script_a_terminal_started_is_not_something_that_runs(tool, host, fake):
+    host.package("python3.13", "3.13-1")
+    host.package("tool-svc", "1-1")
+    host.files["tool-svc"] = ["/usr/bin/tool-svc"]
+    host.running(50, "/usr/bin/python3.13", "python3.13", argv=["/usr/bin/python3.13", "/usr/bin/tool-svc"], tty=34825)
+    hit(fake, record("DEBIAN-" + A, name="tool-svc"), name="tool-svc", version="1-1")
+    fake.add_kev(A)
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
+
+
+def test_a_terminal_program_that_listens_runs(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"], tty=34825)
+    host.ss = listener("127.0.0.1", 8080, "webd", 50)
+    assert "cve:kev:" + A in go(tool, host, fake).findings
+
+
+def test_a_service_beside_a_terminal_program_still_runs(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/bin/clangd", "clangd", maps=["/usr/lib/libssl.so.3"], tty=34825)
+    host.running(51, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    assert "cve:kev:" + A in go(tool, host, fake).findings
 
 
 def test_setuid_file_counts_as_running(tool, host, fake):
@@ -783,6 +823,32 @@ def test_a_go_program_asks_its_module_and_stdlib(tool, host, fake, tmp_path):
     assert "Go dependencies" in r
 
 
+def test_a_go_program_a_terminal_started_is_asked_and_does_not_run(tool, host, fake, tmp_path):
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
+    fake.add_kev(A)
+    host.ss = ""
+    stat = host.root / "proc/80/stat"
+    stat.write_text("80 (server) S 1 1 1 34825 %s\n" % " ".join(["1"] * 15))
+    r = go(tool, host, fake)
+    assert ("Go", "example.com/tool", "1.2.3") in asked(fake) and "cve:kev:" + A not in r.findings
+    stat.write_text("80 (server) S 1 1 1 0 %s\n" % " ".join(["1"] * 15))
+    assert "cve:kev:" + A in go(tool, host, fake).findings
+
+
+def test_a_go_program_counts_by_any_process_and_names_only_what_serves(tool, host, fake, tmp_path):
+    go_program(host, fake, tmp_path, record("GO-2026-1", eco="Go", name="example.com/tool", aliases=[A], vector=HIGH))
+    fake.add_kev(A)
+    host.ss = ""
+    stat = host.root / "proc/80/stat"
+    stat.write_text("80 (server) S 1 1 1 34825 %s\n" % " ".join(["1"] * 15))
+    host.running(81, "/opt/tool/server")
+    assert "cve:kev:" + A in go(tool, host, fake).findings    # a second process of the exe serves
+    other = host.put("opt/tool/aaa-lsp")
+    other.write_bytes((host.root / "opt/tool/server").read_bytes())
+    host.running(82, "/opt/tool/aaa-lsp", tty=34825)
+    assert "aaa-lsp" not in go(tool, host, fake).findings["cve:kev:" + A].text
+
+
 @pytest.mark.parametrize("version, sent", [("v0.72.0", "0.72.0"), ("v2.1.0+incompatible", "2.1.0+incompatible"),
                                            ("(devel)", None), ("v0.0.0-20240101000000-abcdefabcdef", None),
                                            ("v1.2.4-0.20240101000000-abcdefabcdef", None), ("", None)])
@@ -793,6 +859,15 @@ def test_go_module_versions(tool, version, sent):
 @pytest.mark.parametrize("go, sent", [("go1.26.10", "1.26.10"), ("go1.20", "1.20.0"), ("go1.23rc1", None)])
 def test_go_stdlib_versions(tool, go, sent):
     assert tool.stdlib_version(go) == sent
+
+
+def test_a_language_tool_a_terminal_started_does_not_run(tool, host, fake):
+    uv_tool(host, "root", "sample-tool", "2.3.4")
+    hit(fake, record("PYSEC-2026-1", eco="PyPI", name="sample-tool", aliases=[A], vector=HIGH), name="sample-tool",
+        version="2.3.4", eco="PyPI")
+    host.running(50, "/usr/bin/python3.13", "python3", argv=["python3", "/usr/local/bin/sample-tool"], tty=34825)
+    fake.add_kev(A)
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
 
 
 def test_a_tool_of_a_language_is_asked_and_its_program_found(tool, host, fake):
@@ -1001,7 +1076,7 @@ def test_a_script_daemon_runs_and_its_package_is_exposed(tool, host, fake):
     fake.add_kev(A, "SaltStack", "Salt")
     r = go(tool, host, fake)
     assert "salt-master (exposed tcp/4505)" in r.findings["cve:net:" + A].text
-    assert "cve:kev:" + A in r.findings and "none of them runs" not in r
+    assert "cve:kev:" + A in r.findings and "no service runs any" not in r
 
 
 def test_a_script_daemon_that_is_not_exposed_still_runs_for_kev(tool, host, fake):
@@ -1028,7 +1103,7 @@ def test_a_file_a_program_was_handed_is_no_script(tool, host, fake):
     host.running(50, "/usr/bin/less", "less", argv=["less", "/usr/share/doc/libssl3/README"])
     host.running(51, "/usr/bin/find", "findutils", argv=["find", "/usr", "-name", "x"])
     r = go(tool, host, fake)
-    assert "cve:kev:" + A not in r.findings and "1 known exploited, none of them runs" in r
+    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
 
 
 def test_a_daemons_config_credits_no_package(tool, host, fake):
@@ -1263,7 +1338,7 @@ def test_detail_is_tiers_then_fortnight_then_counts_never_every_id(tool, host, f
     busy_host(host, fake)
     r = go(tool, host, fake, ["--detail"])
     text = r.text
-    order = [text.index(w) for w in ("Exposed, remote", "Known exploited, nothing runs", "Added to the list in the last 14 days",
+    order = [text.index(w) for w in ("Exposed, remote", "Known exploited, no service runs it", "Added to the list in the last 14 days",
                                      "By package")]
     assert order == sorted(order)
     assert "VendorZ Gadget CVE-2026-2222" in text

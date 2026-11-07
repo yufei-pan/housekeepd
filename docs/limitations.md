@@ -173,12 +173,35 @@ don't raise these again.
 ### A CVE push can be off target, stale or repeated per host
 - Kind: known limitation.
 - What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
-  run, or one a vendor already patched without moving the version. One CVE on three hosts is three pushes. One Expected
-  tap per program and tier per host ends each.
+  run, one a vendor already patched without moving the version, or one whose record needs conditions this host doesn't
+  meet. A program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes)
+  counts as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per
+  host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one.
-- Revisit when: more than one false push a month.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
+  said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
+
+### A known-exploited CVE in a program run from a terminal doesn't push
+- Kind: known limitation.
+- What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,
+  so a known-exploited CVE only it uses stays on the card under "no service runs it", with no push. A server left running
+  in a terminal counts once it listens on one. One behind a Unix socket, or one that only calls out, doesn't. Nor does a
+  browser started from a terminal, though the same browser from a menu should count (not tested).
+- Why: the first day's pushes showed what the wider rule costs: an editor's language server loaded a listed library and
+  the phone buzzed about a program that serves nothing.
+- Revisit when: a real attack path through such a program.
+- Approved: 2026-11-06, "Count services only (Recommended)"; browsers, 2026-11-06, and a Unix socket, 2026-11-07, each
+  "Accept, write it down (Recommended)".
+
+### A push spent on one program silences a later one on the same CVE
+- Kind: deferred.
+- What the operator sees: a CVE's item names the CVE and no program. Once it has pushed for one program and cleared, a
+  real service on the same CVE comes back amber with no push.
+- Why: the item's key was chosen so one CVE is one memory per host. Telling programs apart needs a change to the key and
+  to how a group's item returns, which older items must survive.
+- Revisit when: the next change to the CVE watch's items.
 
 ### The web reader can't watch a video
 - Kind: known limitation.

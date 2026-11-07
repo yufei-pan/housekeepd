@@ -823,6 +823,13 @@ def test_podman_that_does_not_answer_is_never_read_as_no_engine():
     assert hkinv.containers(run, "podman") == ([], False)
 
 
+@pytest.mark.parametrize("stat, tty", [("50 (clangd) S 1 2 3 34825 5", True), ("50 (sshd) S 1 2 3 0 5", False),
+                                       ("50 (a) b) S 1 2 3 34825 5", True), ("50 (x) S 1 2 3 -1 5", False),
+                                       ("50 (x) S 1", False), ("", False)])
+def test_a_controlling_terminal_is_read_from_field_7(stat, tty):
+    assert hkinv._has_tty(stat) is tty
+
+
 def test_no_containers_is_ok_with_none_and_asks_nothing_more():
     run = fake_run((["docker", "ps"], (0, "", "")))
     assert hkinv.containers(run) == ([], True) and len(run.calls) == 1
