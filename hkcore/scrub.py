@@ -4,12 +4,28 @@ The rules below are copied from claude-scrub (its claude_scrub.py) at commit
 de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
 VALUE_RULES and the names, helpers and checks they use. When claude-scrub's patterns change, copy them again
 with the new commit here."""
+import functools
 import re
 
 from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
+# A piece of a `known` value left by a cut (cap_output, cut_bytes, a [:n]) is redacted when it is at least this long:
+# the floor secretfiles.MIN_CHARS sets for a whole value read from a key file (the shortest password services accept,
+# NIST SP 800-63B-4's floor with a second factor), since a shorter piece gives away less than a whole value we already
+# let through.
+PIECE_MIN = 8
+# These decide whether a value looks like a key (key_shaped), for the pieces below and for secretfiles' values
+# under a name that doesn't mark a secret. 16 characters: under the shortest key format scrub knows (an AWS key id is
+# 20); on the reviewer's 56 ordinary names (model ids, regions, project ids, paths; tests pin the main ones) the length
+# floor changed nothing anywhere from 8 to 16, the run rule below decides. 12 for the longest run of letters and digits:
+# it keeps a uuid4's last group (12) and 97-100% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%), and no
+# tested model id, region, project id or path has such a run except `postgresql16`.
+_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=-]{16,}")
+_KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
+# What a cut piece's run of token characters ends at: any character outside these.
+_TOKEN_CHAR = re.compile(r"[A-Za-z0-9+/_\-]")
 
 # ---------------------------------------------------------------- copied from claude_scrub.py -------------------
 SCHEME = r'[a-z][a-z0-9+.\-]{0,31}://'
@@ -90,16 +106,69 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
 ]
 # ---------------------------------------------------------------- end of the copy -------------------------------
 
+
+def key_shaped(v):
+    """The one question 'does this value look like a key': 16 or more characters of `A-Za-z0-9+/_=-`, with a run of 12
+    or more letters and digits that holds both a letter and a digit (the numbers and their reasons are above)."""
+    return _KEY_SHAPE.fullmatch(v) is not None and any(mixed(r) for r in _KEY_RUN.findall(v))
+
+
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
 _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
 
 
+@functools.lru_cache(maxsize=1)    # only the live set is ever asked for: Config.secrets() gives one tuple until a file changes
+def _known(known):
+    """`known` (a tuple) as (the values redact() takes, longest first; those of them that have pieces), cached, since
+    Config.secrets() gives the same tuple on every call until a secret file changes. No `=` inside a value that has
+    pieces (padding at the end is fine): a whole `NAME=value` line from an env file is known whole, and its head must
+    not make the variable name a piece."""
+    values = tuple(sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True))
+    return values, tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("="))
+
+
+def _pieces(s, values):
+    """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters, or its last, where the run
+    of token characters in `s` ends (so before any character that isn't one: `...`, `)`, a space, an escape, the end of
+    the text). Whole values are gone already."""
+    spans = []
+    for v in values:
+        head, tail = v[:PIECE_MIN], v[-PIECE_MIN:]
+        i = s.find(head)
+        while i >= 0:
+            n = PIECE_MIN
+            while n < len(v) and i + n < len(s) and s[i + n] == v[n]:
+                n += 1
+            if n < len(v) and (i + n == len(s) or not _TOKEN_CHAR.match(s[i + n])):
+                spans.append((i, i + n))
+            i = s.find(head, i + 1)
+        j = s.find(tail)
+        while j >= 0:
+            end, n = j + PIECE_MIN, PIECE_MIN
+            while n < len(v) and end - n > 0 and s[end - n - 1] == v[-n - 1]:
+                n += 1
+            if n < len(v) and (end - n == 0 or not _TOKEN_CHAR.match(s[end - n - 1])):
+                spans.append((end - n, end))
+            j = s.find(tail, j + 1)
+    if not spans:
+        return s
+    out, at = [], 0
+    for a, b in sorted(spans):
+        if a >= at:    # an overlapping span widens the redaction before it
+            out += [s[at:a], REDACTED]
+        at = max(at, b)
+    return "".join(out) + s[at:]
+
+
 def redact(text, known=()):
-    """`text` with every secret replaced by [redacted]: the `known` values first (longest first), then
-    claude-scrub's token patterns (the whole match), then its value patterns (group 1, when its check agrees)."""
+    """`text` with every secret replaced by [redacted]: the `known` values first (longest first), then any piece of one
+    a cut left (_pieces), then claude-scrub's token patterns (the whole match), then its value patterns (group 1, when
+    its check agrees)."""
     s = str(text)
-    for value in sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True):
+    values, cuttable = _known(tuple(known))
+    for value in values:
         s = s.replace(value, REDACTED)
+    s = _pieces(s, cuttable)
     for rx in _TOKENS:
         s = rx.sub(REDACTED, s)
     for rx, check in _VALUES:

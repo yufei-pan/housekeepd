@@ -14,6 +14,7 @@ This is the inside view, for someone changing the code. The README covers instal
     hkcore/triage.py   the triage protocol and its worker; hkcore/llm.py is the HTTP client
     hkcore/notify.py   ntfy pushes, the rate limit, the daily cap, the digest
     hkcore/scrub.py    secret patterns out of anything that leaves the machine
+    hkcore/secretfiles.py  the exact values in the operator's key files (`secret_paths`), for scrub's known values
     hkcore/store.py    the SQLite history
     hkcore/web.py      the HTTP API on a unix socket, and the page's files
     hkcore/cli.py      hk and hwstat; hkcore/term.py draws for the terminal
@@ -1018,6 +1019,11 @@ conversation with the model over an OpenAI-compatible chat API (`llm.LLM`):
   by the case's kind (a review takes no fix), and its text leaves the kind out, since the page and `hk case` add it.
 - `llm.py` ignores proxy settings and refuses redirects, so the key goes only to `triage_url`. Errors never quote
   the key.
+- **The model never receives a secret.** `Triage._redacted` is the one door: every message is redacted of
+  `Config.secrets()` and the token patterns as it is sent, whatever built it (title, evidence, a daily look's read,
+  the host's notes, tool output), so a path added later is covered too. A tool's output is also redacted before it is
+  capped and stored as the timeline's `tool` line. Since the model sees no key, it can't hand one on, whole or in
+  pieces, in a push, the digest or a fix. See "Secrets" under Pushes and the digest.
 
 Stored text never holds the model's name: the code writes the token `{model}` and `CaseBook.detail()` puts in
 `triage_name` when it shows the text. At every start, `store.py` rewrites text an older version stored with the
@@ -1046,7 +1052,7 @@ it; the scout reviews it, through `listeners:<host>`.
 - At most 100 pushes a day. The rest are held and counted in the digest. A security push is never held.
 - A failed send is retried after 1, 2, 4, 8 and 16 minutes. A 401 or 403 is never retried; a 429 is.
 - Every title and body goes through `scrub.redact()`, with the config's own secrets as known values, and is cut
-  to ntfy's limits. `notify.shown_body()` is the one transform of a body, for the send and for the check below.
+  to ntfy's limits (see Secrets below). `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. Its `push_id` goes on the prompt's row. It is `security` for the
   notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
@@ -1101,6 +1107,75 @@ it; the scout reviews it, through `listeners:<host>`.
   cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
   findings; a paused line is never cut, and the `Scout:` and `Tasks:` lines are cut to 300 bytes. A host line's cut says no
   number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own.
+
+### Secrets
+
+`Config.secrets()` is the one known set: the triage key, every event token, and every value in the files under
+`secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
+conversation lines, the triage model's door, the first message of a Claude Code session and the scout's), so a value
+added there needs no new call site.
+
+- **Reading.** `secretfiles.SecretFiles` reads every regular file under each path, as root. A symlink to a file or a
+  folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met
+  twice, by a loop, is walked once, by (device, inode). Text is UTF-8 (a BOM is dropped, a byte that isn't UTF-8 costs
+  only its own line); a file with a NUL byte is "not text".
+- **Which values (`secretfiles.values_of`): no format is parsed.** Format parsers were tried first and every review
+  found another format they got wrong (YAML `name:` headers, URLs, paths and the word `password` under secret names,
+  JSON numbers under `token_*`). The rule is the same for env, toml, yaml, json, ini, netrc and a bare key:
+  1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
+     but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
+     is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught.
+  2. *A name.* The value after a name that matches `scrub.KEYWORD` or the password family (`password`, `passwd`,
+     `passphrase`, `passcode` anywhere in the name; `pass`, `pwd`, `pw`, `pin` as whole parts) counts at 8 characters or
+     more: the quoted string, the rest of the line, or the part before the first `,` or `}`. Each pair is found by a
+     lookahead, so a later pair on a line (`{"port": 5432, "password": "..."}`, flow YAML) is seen. An address, a path or
+     a placeholder, judged by its whole shape (`_NOT_A_SECRET`), is not a value, and a digits-only value counts only
+     under a password-family name (`token_expiry: 1793520000` is a time).
+  3. *Lines.* Every line is a value whole (exact), except comments, `[header]`/`[[header]]` lines and a YAML `name:`
+     header; a one-line file counts whole whatever it is. The password after `password` on a line made entirely of
+     netrc's words counts, and so does the last field of a `.pgpass` line.
+  **Key-shaped** is one function, `scrub.key_shaped`: 16 or more characters of `A-Za-z0-9+/_=-` with a run of 12 or
+  more letters and digits that has both a letter and a digit (the reasons for both numbers are beside them in
+  `scrub.py`); the cut-piece rule uses it too.
+  *Measured* on a made-up corpus of 31 files, 39 secrets and 38 log lines (`tests/hk_secret_corpus.py`), against the
+  parser it replaced (`hkcore/secretfiles.py` at 58b2bb6):
+
+  | rule | code lines | logs wiped (of 38) | secrets missed (of 39) | cut pieces left |
+  |---|---|---|---|---|
+  | parse each format (58b2bb6) | 78 | 13 | 4 | 1 |
+  | format-free | 32 | 1 | 4 | 0 |
+
+  The one log it wipes is the exact line of a file (`PGHOST=db.internal not reachable`). It also catches 100% of
+  password-manager passwords in every form tried (bare, `password =`, one-line JSON).
+  **Known limitation** (approved 2026-11-07, `docs/limitations.md`): a password marked only by its section or parent
+  (`[passwords]` then `forgejo = Summer2024!`; YAML `secrets:` then `  db: hunterhunter`; JSON
+  `{"passwords": {"db": "..."}}`), a value that is not key-shaped under a plain name (`note = P@ssw0rd-2024`), and an
+  8-character base64 `auth` in a docker config. The exact line is still known. `test_known_limitation_what_the_rule_still_misses`
+  pins them.
+- **The floor.** A value under 8 characters is left out (`MIN_CHARS`): 8 is the shortest password services accept and
+  the floor NIST SP 800-63B-4 (2025, Password Verifiers section) sets for a password used only with a second factor (15 for one alone);
+  what is shorter in a key file is a label (`default`, `true`, a user name) that redacting would wipe from every log. The triage key and tokens keep scrub's own `KNOWN_MIN` of 6.
+- **Cut pieces.** A cut (`cap_output`, `cut_bytes`, a `[:n]`) can leave part of a value that no longer matches it whole.
+  `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`, with no `=`
+  inside: a whole `NAME=value` line is a value too, and must not make the variable name a piece) where the text's run of token characters ends: before `...`,
+  `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
+  whole value we already let through. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+- **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
+  read again only when a file's path, inode, mtime, ctime or size changed, so a key added later counts at once,
+  without a restart.
+- **Nothing read is ever written anywhere.** A path that can't be read is one stderr line naming the path and the
+  reason (the OS's words, or `not text (N files)` for the files with a NUL byte under that named path: one line and one
+  note per named path, not per file, so a pass store or `.git` under the folder adds one), said once until it changes.
+  The start log has `secret paths: <paths> (<n> files, <n> known secrets in all)`; the file count makes a huge linked
+  tree visible.
+- **A missing path warns, and doesn't stop the start.** `load_config` refuses a relative path or one with a
+  wildcard (`~` is root's home), but keeps one that doesn't exist: refusing would leave the fleet unwatched, and a
+  missing folder has no values on disk to leak. `Config.secret_problems()` lists every path that can't be read now (a
+  missing path, a folder that can't be listed, a file that isn't text), `self_stats` gives them as `secret_paths`
+  (`path`, `reason`: never a value), and the housekeepd tool's `judge_self` warns `secret-path:<path>`: "nothing in it is
+  redacted until it is back". A "not text" file is a note, so a binary key file doesn't keep the card amber. The key is
+  read in any case and spelling (`secret_paths`, `Secret-Paths`, `secret_files`, `secret_folders`), all of them
+  joined, so a misspelt key never drops the list.
 
 ## The page and the API
 

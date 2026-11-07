@@ -14,6 +14,7 @@ import sys
 import time
 import traceback
 
+from hkcore import scrub
 from hkcore.blocks import one_line as _line
 from hkcore.config import find_host
 from hkcore.llm import LLMError
@@ -616,6 +617,17 @@ class Triage:
         reviewed = set((case.get("ident") or "").partition(":")[2].split(","))
         return review_keys([i for i in self.cases.store.items(host=case["host"]) if i["tool"] in reviewed])
 
+    def _known(self):
+        config = getattr(self.cases, "config", None)
+        return config.secrets() if config is not None else ()
+
+    def _redacted(self, messages):
+        """The one door to the model: every message as sent, redacted of the config's secrets (the secret files'
+        values included) and the token patterns, so no path to it (title, evidence, notes, tool output) can hand it a
+        key, whole or cut."""
+        known = self._known()
+        return [dict(m, content=scrub.redact(m["content"], known)) for m in messages]
+
     def _run_tool(self, request, case, belt_names):
         """(text for the model, output for the timeline, run id). Errors are text too, and count as a call."""
         tools = self.engine.tools
@@ -630,6 +642,7 @@ class Triage:
             text = "error: %s" % _line(e)
             return text, text, None
         output = r.output if r.ok else "%s\n(the run did not finish cleanly: %s)" % (r.output, r.reason or "failed")
+        output = scrub.redact(output, self._known())    # before the cap and the timeline line, which store it cut
         return output, output, getattr(r, "run_id", None)
 
     def run_one(self, case):
@@ -677,7 +690,7 @@ class Triage:
                 return self._fail(cid, "timeout (the triage took over %d s)" % TRIAGE_MAX_S)
             self.llm.timeout = left    # one triage at a time: ours to set
             try:
-                reply = self.llm.chat(messages, effort=EFFORT)
+                reply = self.llm.chat(self._redacted(messages), effort=EFFORT)
             except LLMError as e:
                 return self._fail(cid, e.reason)
             obj = parse_reply(reply)

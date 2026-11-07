@@ -336,3 +336,26 @@ don't raise these again.
   filesystem that went silent at 80% or more makes its run incomplete until its samples leave the 6 h window.
 - Why: reporting it needs remembered state in the host tool (which mounts it saw writable last run), and the tool keeps none.
 - Revisit when: the next change to the host tool.
+
+### A secret marked only by its section or parent, or not key-shaped under a plain name, is known only as its line
+- Kind: known limitation.
+- What the operator sees: in a file under `secret_paths`, a password whose only secret marker is its section or
+  parent name (`[passwords]` then `forgejo = <pw>`; YAML `secrets:` then `  db: <pw>`; JSON `{"passwords": {"db":
+  "<pw>"}}`), a value that doesn't look like a key under a plain name (`note = <a password with a symbol>`), or a
+  base64 docker `auth` of 8 characters is redacted only where its whole line appears. The value alone, in a log or a
+  push, is not.
+- Why: the rule judges a value by its shape across all text and by the name right before it, never by parsing each
+  format. Three review rounds of a format parser each found another format it read wrong (13 of 38 made-up log lines
+  wiped); the format-free rule wipes 1 and misses these shapes. Tracking sections and YAML parents is the part that
+  kept needing patches. Keep such a secret under a password, token or secret name, or one value per file.
+- Revisit when: a real secret file needs a section or parent to mark its values.
+- Approved: 2026-11-07, the maintainer picked "Known limitation (Recommended)".
+
+### housekeepd's API serves stored text unredacted
+- Kind: deferred.
+- What the operator sees: `hk case`, `hk run` and the page show finding titles, evidence, capture excerpts and tool
+  output as stored. A key that already sits in a log line is shown whole, and a Claude Code turn that reads it sends
+  it to its model provider, which the classifier's file rules can't see.
+- Why: the redaction door covers the triage model and pushes only; the API's output is the next door.
+- Revisit when: the next version: redact the API's output with the same secrets, at the source, so the CLI, the page
+  and Claude Code all get one answer (approved 2026-11-07, "Redact at the API").

@@ -178,6 +178,17 @@ def off_limits_lines(hosts):
     return ["off-limits: %s: %s" % (h.name, ", ".join(h.off_limits)) for h in hosts if h.off_limits]
 
 
+def secrets_line(config):
+    """What the start log says of `secret_paths`: the paths, how many files were read and how many values are redacted
+    in all, counted now, so a path that can't be read is named at the start (on the line before) and a huge linked tree
+    shows in the file count. Never a value."""
+    if not config.secret_paths:
+        return "secret paths: none"
+    known = len(config.secrets())
+    return "secret paths: %s (%d files, %d known secrets in all)" % (
+        ", ".join(config.secret_paths), config.secret_file_count(), known)
+
+
 class _StartError(Exception):
     pass
 
@@ -279,6 +290,7 @@ def main(argv=None):
     log(site_layer_line(config.tools_dirs, overrides, added))
     for line in off_limits_lines(hosts) + agentrules.skipped_off_limits_lines(hosts):
         log(line)
+    log(secrets_line(config))
     log("agent: %s" % (engine.agent.off_reason() or "on"))
     log("started: %d tools (%d broken), %d hosts, socket %s%s, triage %s" % (
         len(tools), sum(bool(t.error) for t in tools.values()), len(hosts), config.socket,

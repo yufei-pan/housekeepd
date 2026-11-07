@@ -1116,7 +1116,8 @@ def test_self_stats_shape(engine):
     (engine.config.out_dir / "7" / "a.png").write_bytes(b"x" * 100)
     s = engine.self_stats(engine.clock.t)
     assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
-                      "broken_tools"}
+                      "secret_paths", "broken_tools"}
+    assert s["secret_paths"] == []
     assert s["pid"] == os.getpid() and s["rss_kb"] > 1000 and s["threads"] >= 1 and s["uptime_s"] >= 0
     assert s["cpu_s"] > 0 and s["db_bytes"] > 0 and s["out_bytes"] == 100
     assert s["pushes"] == {"sent_24h": 1, "failed_24h": 0, "refused_24h": 0, "held_24h": 0, "queued": 1,
@@ -4270,6 +4271,15 @@ def test_no_agent_path_means_no_variable(tmp_path):
 def test_no_agent_command_means_no_variable(engine):
     engine.run_now("updates", "hub", {}, False, None)
     assert "HK_AGENT_COMMAND" not in dict(engine.runner.envs)["hub"]
+
+
+def test_self_stats_names_a_secret_path_that_cannot_be_read_and_never_a_value(engine, tmp_path):
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "k").write_text("a-made-up-secret-value-7\n")
+    engine.config.secret_paths = (str(tmp_path / "keys"), str(tmp_path / "gone"))
+    s = engine.self_stats(engine.clock.t)
+    assert s["secret_paths"] == [{"path": str(tmp_path / "gone"), "reason": "No such file or directory"}]
+    assert "a-made-up-secret-value-7" not in repr(s)
 
 
 def test_self_stats_says_whether_a_tool_is_scheduled(engine):

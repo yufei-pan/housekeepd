@@ -157,7 +157,11 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 - A **prompt from Claude** still unanswered after 20 s pushes, and is never held back either. Its push carries the whole
   command through the ntfy topic, where anyone with the topic can read it (see Known limits).
 
-Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub).
+Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
+takes out the exact contents of the files under `secret_paths` (your key folder, say), and the same redaction runs on
+everything the triage model is sent, so it never reads a key and can't pass one on. A value under 8 characters in
+those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
+and names it, and nothing in it is redacted until it is back.
 
 **Talking to Claude from the page.** The **Ask Claude** box at the top of the home page opens a new case with your
 words and takes you to it. A case page has a reply box from the start (words that say what to do start the
@@ -683,6 +687,9 @@ Each is explained in `docs/limitations.md`.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
 - Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
+- In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
+  under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
+- `hk case`, `hk run` and the page show stored text unredacted, keys that sat in a log line included.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in, and it can read any key on the host.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.

@@ -56,7 +56,7 @@ def num(value, default=0):
 
 def judge_self(data):
     """Findings from the /api/self answer: tools that fail, run long or cost a lot, broken tools, the daemon's own
-    memory and database, and push health. Running long and costing a lot are about what runs by itself, so they judge
+    memory and database, push health, and `secret_paths` that can't be read. Running long and costing a lot are about what runs by itself, so they judge
     only a scheduled tool; an answer with no `scheduled` (an older daemon's) judges all of them."""
     out = []
     for t in data.get("tools") or []:
@@ -86,6 +86,13 @@ def judge_self(data):
         out.append(Finding("warn", "rss", "housekeepd uses %d MiB of memory" % (data["rss_kb"] // 1024)))
     if num(data.get("db_bytes")) >= DB_WARN_BYTES:
         out.append(Finding("warn", "db", "the history database is %.1f GiB" % (data["db_bytes"] / 1024.0 ** 3)))
+    for sp in data.get("secret_paths") or []:    # paths and reasons only, never a value
+        path, reason = cell(sp.get("path"), 120), cell(sp.get("reason") or "cannot read", 80)
+        if reason.startswith("not text"):    # a binary key file holds no text a log could quote: a note, not an amber card
+            out.append(Finding("note", "secret-path:" + path, "secret_paths: %s: %s, so %s skipped" % (path, reason, "it is" if reason == "not text (1 file)" else "they are")))
+        else:
+            out.append(Finding("warn", "secret-path:" + path,
+                               "secret_paths: %s: %s, so nothing in it is redacted until it is back" % (path, reason)))
     p = data.get("pushes") or {}
     failed, refused = num(p.get("failed_24h")), num(p.get("refused_24h"))
     if failed or refused:

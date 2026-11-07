@@ -274,6 +274,33 @@ def _scout_reads(value):
     return tuple(found)
 
 
+def _is_secret_paths_key(key):
+    """secret_paths in any case, with -, _, spaces or nothing between the words, singular or plural, and the synonyms
+    files, folders and dirs for paths: a misspelt key never drops the list."""
+    return re.fullmatch(r"secrets?(paths?|files?|folders?|dirs?|directories)",
+                        re.sub(r"[-_\s]", "", str(key)).lower()) is not None
+
+
+def _secret_paths(value):
+    """Absolute paths (a leading ~ is root's home: the daemon runs as root) with no wildcard, from a list or one string
+    with commas between. A path that doesn't exist yet is kept: the daemon starts, and warns on its card until it is
+    there (Config.secret_problems), since refusing to start would leave the fleet unwatched."""
+    items = value.split(",") if isinstance(value, str) else str_list(value)
+    found = []
+    for item in items:
+        path = os.path.expanduser(item.strip())
+        if not path:
+            continue
+        if not path.startswith("/"):
+            raise ValueError("expected an absolute path, got %r" % (item,))
+        if re.search(r"[*?\[]", path):
+            raise ValueError("expected a path with no wildcard, got %r" % (item,))
+        path = path.rstrip("/") or "/"
+        if path not in found:
+            found.append(path)
+    return tuple(found)
+
+
 @dataclass
 class AgentConfig:
     """`[agent]`: how the daemon runs Claude Code. An empty command means it doesn't."""
@@ -330,6 +357,8 @@ class Config:
     agent_tools: object = None    # paths.agent_tools; read agent_tools_dir, which has the default
     proposals: object = None    # paths.proposals; read proposals_dir, which has the default
     path: object = field(default=None, compare=False)    # the file load_config read it from, when it was given one
+    secret_paths: tuple = ()    # files and folders whose contents are secrets: their values join secrets()
+    _secret_files: object = field(default=None, compare=False, repr=False)    # secret_paths' reader, made at first use
 
     # These three derive from `db`, so a non-standard install stays out of the real state folder.
     @property
@@ -360,10 +389,33 @@ class Config:
         return resolve_zone(self.timezone)
 
     def secrets(self):
-        """The values that must never leave in a push or a log: the triage key and every event token, the non-empty
-        ones. Push text is scrubbed of them (scrub.redact's `known`). The ntfy topic is not one: whoever reads
-        the push has it already."""
-        return tuple(dict.fromkeys(v for v in (self.triage_key, *self.tokens.values()) if v))
+        """The values that must never leave in a push or reach the triage model: the triage key, every event token
+        and every value in the files under `secret_paths` (secretfiles.py, re-read when a file there changes), the
+        non-empty ones. Every redaction point takes these as scrub.redact's `known`. The ntfy topic is not one:
+        whoever reads the push has it already."""
+        found = (self.triage_key, *self.tokens.values())
+        if self.secret_paths:
+            found += self._reader().values()
+        return tuple(dict.fromkeys(v for v in found if v))
+
+    def _reader(self):
+        from hkcore.secretfiles import SecretFiles    # here, not at the top: secretfiles imports scrub, which reaches config
+        if self._secret_files is None or self._secret_files.paths != tuple(self.secret_paths):
+            self._secret_files = SecretFiles(self.secret_paths)
+        return self._secret_files
+
+    def secret_file_count(self):
+        """How many files under `secret_paths` the last read took values from (0 before the first secrets() call)."""
+        return self._reader().files if self.secret_paths else 0
+
+    def secret_problems(self):
+        """[{"path", "reason"}] of every path under `secret_paths` that can't be read now, so nothing in it is redacted
+        (a missing path, a folder that can't be listed, a file that isn't text). Paths and reasons, never a value."""
+        if not self.secret_paths:
+            return []
+        reader = self._reader()
+        reader.values()    # re-walks, so this is the state now
+        return [{"path": p, "reason": r} for p, r in reader.problems]
 
 
 def load_config(path=None):
@@ -410,6 +462,8 @@ def load_config(path=None):
     get("digest_at", _time, lambda v: setattr(c, "digest_at", v))
     get("look_at", _time, lambda v: setattr(c, "look_at", v))
     get("events_listen", _listen, lambda v: setattr(c, "events_listen", v))
+    for key in [k for k in data if _is_secret_paths_key(k)]:
+        get(key, _secret_paths, lambda v: setattr(c, "secret_paths", tuple(dict.fromkeys(c.secret_paths + v))))
     tokens = data.get("tokens", {})
     if not isinstance(tokens, dict):
         raise ValueError("%s: tokens: expected a table of client = token" % path)

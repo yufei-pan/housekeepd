@@ -51,6 +51,13 @@ fix_buttons = "http"
 # When the triage model's daily look starts, in the time zone above. The digest waits up to 15 minutes past digest_at for it.
 look_at = "07:30"
 
+# Files and folders whose contents are secrets (a list, or one string with commas between; `~` is root's home).
+# housekeepd reads every file under each, as root, and redacts from every push, the digest, stored lines and everything
+# the triage model is sent: every key-shaped string in them, every line whole, and the value after a name like
+# `password` or `token`, in any file format. A key added later counts at once; a symlink in a folder is followed. A
+# path that doesn't exist starts the daemon anyway, and the housekeepd card warns until it is there.
+secret_paths = []
+
 # One token per client allowed to post events: the key is the client's name (here firewatcher on a VPS, through
 # tailscale serve, and firewatcher on this machine, on events_listen).
 # Make each with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
