@@ -195,6 +195,7 @@ def test_detail_size_is_the_filesystem_size_not_the_df_total(tmp_path, monkeypat
 def test_disk_percent_counts_like_df(monkeypatch):
     class St:    # an ext4 root: 1000 blocks, 100 free, only 50 of them for non-root users
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 100, 50, 1
+        f_files, f_ffree = 0, 0
 
     class Over(St):
         f_blocks, f_bfree, f_bavail, f_frsize = 1000, 60, 40, 1
@@ -214,6 +215,61 @@ def test_disk_percent_counts_like_df(monkeypatch):
 def test_disk_free_text():
     f = host.judge_disks({"/": (96 * 2 ** 30, 100 * 2 ** 30)})
     assert f.findings[0].text == "/ at 96% (4.0 GiB free)"
+
+
+def test_inode_levels_follow_the_disks():
+    f = host.judge_inodes({"/": (96, 100), "/big": (37401472, 37404672), "/boot": (90, 100), "/ok": (89, 100)})
+    assert keys(f) == [("fail", "inodes:/"), ("fail", "inodes:/big"), ("warn", "inodes:/boot")]
+    text = {fi.key: fi.text for fi in f.findings}
+    assert text["inodes:/"] == "/ inodes at 96% (4 free)"
+    assert text["inodes:/big"] == "/big inodes at 99% (3,200 free)"
+
+
+def test_inodes_count_like_df(monkeypatch):
+    class St:    # room for data and no inodes: df -i says 37404672 inodes, 37401472 used, 3200 free
+        f_blocks, f_bfree, f_bavail, f_frsize = 1000, 250, 250, 1
+        f_files, f_ffree = 37404672, 3200
+
+    class NoTable(St):    # btrfs and vfat keep no inode table, and answer 0 and 0
+        f_files, f_ffree = 0, 0
+
+    mounts = host.read_mounts(mountinfo([("/dev/sda1", "/", "ext4", "rw", "8:1", "/")]))
+    monkeypatch.setattr(host.os, "statvfs", lambda path: St)
+    inodes = {}
+    usage = host.collect_disks(mounts, host.real_statvfs(host.Path("/")), GLOBS, inodes=inodes)
+    assert usage == {"/": (750, 1000)} and inodes == {"/": (37401472, 37404672)}
+    monkeypatch.setattr(host.os, "statvfs", lambda path: NoTable)
+    inodes = {}
+    assert host.collect_disks(mounts, host.real_statvfs(host.Path("/")), GLOBS, inodes=inodes) == {"/": (750, 1000)}
+    assert inodes == {}
+
+
+def test_a_disk_out_of_inodes_shows_wherever_the_disk_does(tmp_path, monkeypatch):
+    """Found live: a disk at 75 % of its space had no inodes left, every write failed, and the card said "disks ok"."""
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+              statvfs=lambda p: (750, 250, 1000, 9999, 10000))
+    text = out.getvalue()
+    assert "| / | ext4 | 1000 B | 750 B | 250 B | 75% | 99% |" in text
+    assert "{{fail:/ inodes 99%}}" in text
+    blocks = parse_output(text)
+    assert "fail [inodes:/] / inodes at 99% (1 free)" in blocks["status"][0].splitlines()
+    metrics = dict(l.split() for l in blocks["metrics"][0].splitlines())
+    assert float(metrics["inode_pct.root"]) == 99.99 and float(metrics["disk_pct.root"]) == 75.0
+
+
+def test_a_filesystem_with_no_inode_count_says_so(tmp_path, monkeypatch):
+    """Its cell is "-", never 0%, and it gives no metric: nothing was measured, so nothing reads as fine."""
+    root = build_root(tmp_path)
+    monkeypatch.setenv("HK_HOST", "hub")
+    out = io.StringIO()
+    host.main(["--detail"], root=root, run=fake_run(RUN_TABLE), interval=0, out=out,
+              statvfs=lambda p: (750, 250, 1000, 0, 0))
+    text = out.getvalue()
+    assert "| / | ext4 | 1000 B | 750 B | 250 B | 75% | - |" in text
+    assert "inode_pct" not in text and "inodes:" not in text
 
 
 def test_slug():
@@ -983,7 +1039,7 @@ def test_whole_run_on_python_39(tmp_path):
 def test_the_card_colours_values_past_hwstat_limits():
     base = {"purpose": "", "cpu_pct": 10.0, "mhz": None, "cpu_temp": 50.0, "cpu_w": None, "core_w": None,
             "load": [1.0, 1.0, 1.0], "cpu_facts": {"threads": 4}, "mem_pct": 50.0, "mem_total": 2 ** 30,
-            "swap_used": 0, "swap_total": 2 ** 30, "dimm_temp": 40.0, "usage": {"/": (1, 10)}, "nvme": [], "ssd": {},
+            "swap_used": 0, "swap_total": 2 ** 30, "dimm_temp": 40.0, "usage": {"/": (1, 10)}, "inodes": {}, "nvme": [], "ssd": {},
             "net_rx": 0, "net_tx": 0, "top_cpu": [], "top_mem": []}
 
     def card(**kw):

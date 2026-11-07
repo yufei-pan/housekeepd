@@ -507,11 +507,12 @@ def disk_targets(mounts, globs):
     return sorted(t for _, t in chosen.values())
 
 
-def collect_disks(mounts, statvfs, globs, sizes=None):
+def collect_disks(mounts, statvfs, globs, sizes=None, inodes=None):
     """{mount: (used, total)} the way df counts: total = used + what a non-root user can still use (blocks reserved
-    for root are neither). statvfs(path) -> (used, avail[, filesystem size]) or None; it is never called on a path
-    in off-limits.txt (`globs`) or below one. When `sizes` is a dict it receives each mount's filesystem size (df's
-    Size column)."""
+    for root are neither). statvfs(path) -> (used, avail[, filesystem size[, inodes used, inodes total]]) or None; it
+    is never called on a path in off-limits.txt (`globs`) or below one. When `sizes` is a dict it receives each mount's
+    filesystem size (df's Size column). When `inodes` is a dict it receives each mount's (used, total) inodes, as df -i
+    counts them; a filesystem with no inode table (btrfs, vfat) says 0 and gets no entry."""
     usage = {}
     for target in disk_targets(mounts, globs):
         if never_stat(target, globs):
@@ -524,13 +525,16 @@ def collect_disks(mounts, statvfs, globs, sizes=None):
             usage[target] = (r[0], r[0] + r[1])
             if sizes is not None:
                 sizes[target] = r[2] if len(r) > 2 else r[0] + r[1]
+            if inodes is not None and len(r) > 4 and r[4] > 0:
+                inodes[target] = (r[3], r[4])
     return usage
 
 
 def real_statvfs(root):
     def statvfs(target):
         st = os.statvfs(str(root / target.lstrip("/")) if str(root) != "/" else target)
-        return ((st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize)
+        return ((st.f_blocks - st.f_bfree) * st.f_frsize, st.f_bavail * st.f_frsize, st.f_blocks * st.f_frsize,
+                st.f_files - st.f_ffree, st.f_files)
     return statvfs
 
 
@@ -684,6 +688,17 @@ def judge_disks(usage):
     return j
 
 
+def judge_inodes(inodes):
+    """A disk out of inodes refuses every new file with ENOSPC however much space it has left, so it counts as full."""
+    j = Judged()
+    for mount, (used, total) in sorted(inodes.items()):
+        pct = used / total * 100.0
+        level = "fail" if pct >= FAIL_PCT else "warn" if pct >= WARN_PCT else None
+        if level:
+            j.add(level, "inodes:" + mount, "%s inodes at %d%% (%s free)" % (cell(mount, 80), int(pct), format(total - used, ",")))
+    return j
+
+
 def nvme_mounts(mounts, usage):
     """{"nvme1": (mount point, used, total)} for the NVMe controllers that hold a mounted, measured filesystem."""
     out = {}
@@ -821,12 +836,14 @@ def with_unknown(text, unknown):
     return text + (" · %s" % color("dim", "%d unknown" % unknown) if unknown else "")
 
 
-def disk_summary(usage):
-    """"ok (12)" or the worst ones, amber or red as their findings."""
-    bad = sorted(((u / t * 100.0, m) for m, (u, t) in usage.items() if u / t * 100.0 >= WARN_PCT), reverse=True)
+def disk_summary(usage, inodes):
+    """"ok (12)" or the worst ones, short of space or of inodes, amber or red as their findings."""
+    rows = [(u / t * 100.0, cell(m, 30)) for m, (u, t) in usage.items()]
+    rows += [(u / t * 100.0, cell(m, 30) + " inodes") for m, (u, t) in inodes.items()]
+    bad = sorted((r for r in rows if r[0] >= WARN_PCT), reverse=True)
     if not bad:
         return ok_count(len(usage))
-    return ", ".join(graded("%s %d%%" % (cell(m, 30), int(p)), p, (WARN_PCT, FAIL_PCT)) for p, m in bad[:3])
+    return ", ".join(graded("%s %d%%" % (name, int(p)), p, (WARN_PCT, FAIL_PCT)) for p, name in bad[:3])
 
 
 def nvme_summary(devs):
@@ -883,7 +900,7 @@ def render(report, d, detail):
         lines.append(" · ".join(mem))
     disks = []
     if d["usage"] or not (d["nvme"] or d["ssd"]):
-        disks.append("disks " + disk_summary(d["usage"]))
+        disks.append("disks " + disk_summary(d["usage"], d["inodes"]))
     if d["nvme"]:
         disks.append("NVMe " + nvme_summary(d["nvme"]))
     if d["ssd"]:
@@ -935,9 +952,10 @@ def render_detail(report, d):
         report.md("### CPU and memory\n\n" + table(["Item", "Value"], rows))
     usage = d["usage"]
     if usage:
-        rows = [(cell(m, 60), cell(d["fstypes"].get(m, ""), 20), size(d["sizes"].get(m, t)), size(u), size(t - u), "%d%%" % int(u / t * 100))
+        rows = [(cell(m, 60), cell(d["fstypes"].get(m, ""), 20), size(d["sizes"].get(m, t)), size(u), size(t - u), "%d%%" % int(u / t * 100),
+                 "%d%%" % int(d["inodes"][m][0] / d["inodes"][m][1] * 100) if m in d["inodes"] else "-")
                 for m, (u, t) in sorted(usage.items())]
-        report.md("### Filesystems\n\n" + table(["Mount", "Type", "Size", "Used", "Free", "Full"], rows))
+        report.md("### Filesystems\n\n" + table(["Mount", "Type", "Size", "Used", "Free", "Full", "Inodes"], rows))
     if d["nvme"]:
         rows = []
         for n in d["nvme"]:
@@ -1022,8 +1040,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         f_ssd = pool.submit(collect_ssd_health, ssds, run)
         f_units = pool.submit(collect_units, core, run)
         f_cont = pool.submit(collect_containers, containers, run)
-        sizes = {}
-        f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes)
+        sizes, inodes = {}, {}
+        f_disks = pool.submit(collect_disks, mounts, statvfs, globs, sizes, inodes)
         rc, sensors_text, _ = f_sensors.result()
         nvme_devs = f_nvme.result()
         ssd = f_ssd.result()
@@ -1049,7 +1067,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
         "dimm_temp": sens["dimm_temp"], "dimm_temps": sens["dimm_temps"], "ccd_temps": sens["ccd_temps"],
         "mem_avail": mem_avail, "mem_cache": buff_cache(meminfo), "swap_total": meminfo.get("SwapTotal"),
         "load": read_loadavg(root), "cpu_facts": read_cpu_facts(root),
-        "usage": usage, "sizes": sizes, "fstypes": {m.target: m.fstype for m in mounts},
+        "usage": usage, "sizes": sizes, "inodes": inodes, "fstypes": {m.target: m.fstype for m in mounts},
         "nvme": nvme_devs, "nvme_mounts": nvme_mounts(mounts, usage), "ssd": ssd, "hdds": hdds,
         "net_rx": net_rx, "net_tx": net_tx, "ifaces": ifaces,
         "net_snap": n2, "links": {n: link_speed(root, n) for n in ifaces}, "top_cpu": top_cpu, "top_mem": top_mem,
@@ -1065,7 +1083,7 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
     report = Report()
     render(report, d, detail)
     judged = Judged()
-    for j in (judge_disks(usage), judge_nvme(nvme_devs), judge_ssds(ssd),
+    for j in (judge_disks(usage), judge_inodes(inodes), judge_nvme(nvme_devs), judge_ssds(ssd),
               judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
@@ -1082,6 +1100,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
             report.metric(metric, round(value, 2))
     for mount, (used, total) in sorted(usage.items()):
         report.metric("disk_pct." + slug(mount), round(used / total * 100.0, 2))
+    for mount, (used, total) in sorted(inodes.items()):
+        report.metric("inode_pct." + slug(mount), round(used / total * 100.0, 2))
     for dev in nvme_devs:
         if dev["temp"] is not None:
             report.metric("nvme_temp_c." + dev["ctrl"], round(dev["temp"], 2))

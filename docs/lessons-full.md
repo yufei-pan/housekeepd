@@ -472,3 +472,9 @@ entries go last, in the same commit as the change:
 - Why we had to change: in strict mode every command off a short allow list took a tap. Two notes about one alarm and a battery case drew 117 prompts in half an hour, 116 allowed, a deploy among them.
 - Original design was wrong because: a request that fixes go through one approval step became a tap on every command in any turn nobody typed, because those turns read text outsiders can write. Nobody counted the taps, and the question was never put.
 - Lesson: count what a prompt costs before making it the rule. A control a person clicks through is worse than none: it says something was checked. Tap what is rare and matters.
+
+## 2026-11-07 A disk has two limits
+- Changed: `host` reads inode use from the statvfs answer it already had: a finding `inodes:<mount>` at the disks' levels (warn 90 %, fail 95 %), an `inode_pct.<mount>` metric, an Inodes column in the Filesystems table, and the card's disks entry names such a mount as it names one short of space. A filesystem with no inode table (btrfs, vfat) answers 0: its cell is "-", with no metric and no finding.
+- Why we had to change: a disk at 75 % of its space ran out of inodes twice in one night. Containers, health checks and tests failed with ENOSPC while the card said the disks were fine and no finding opened. Agents' notes were the only report.
+- Original design was wrong because: it read "full" as bytes. The kernel refuses a new file at either limit, and the statvfs answer the tool already read held both numbers.
+- Lesson: a check of whether something is full watches every limit that refuses the write, not the one that is easiest to show. Here it cost nothing: the numbers were in the answer already read.

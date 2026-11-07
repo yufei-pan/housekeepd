@@ -79,7 +79,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 
 | Tool | What it does |
 |---|---|
-| `host` | one card per host: CPU, memory, disks, NVMe and SSD health, network, top processes, failed units, core services |
+| `host` | one card per host: CPU, memory, disks (space and inodes), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot |
 | `security` | listening sockets reachable beyond loopback and the tailnet, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
