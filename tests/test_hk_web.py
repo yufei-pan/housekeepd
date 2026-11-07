@@ -27,7 +27,7 @@ from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.proposals import PROPOSAL_GONE
 from hkcore.store import Store
-from hkcore.toolspec import CONFIRM_REQUIRED, ArgError, TooManyRuns, load_tools
+from hkcore.toolspec import CONFIRM_REQUIRED, ArgError, load_tools
 
 OWNER = "owner@example.com"
 EV = {"title": "disk stall", "body": "sdw timed out"}
@@ -896,26 +896,16 @@ def test_a_socket_folder_that_is_not_private_is_refused():
         shutil.rmtree(base, ignore_errors=True)
 
 
-def test_loopback_listener_caps_its_connections(srv):
+def test_loopback_listener_serves_many_connections_at_once(srv):
+    """No cap on connections at once (the old 16 is gone, 2026-11-07): 40 held open, and a request still answers."""
     held = []
     try:
-        for _ in range(web.TCP_MAX_CONNECTIONS):
-            c = socket.create_connection(srv.tcp, timeout=5)
-            held.append(c)
-        assert wait_until(lambda: srv.servers[1].active == web.TCP_MAX_CONNECTIONS)
-        with socket.create_connection(srv.tcp, timeout=5) as extra:
-            try:
-                extra.sendall(b"GET /api/health HTTP/1.1\r\n\r\n")
-                assert extra.recv(100) == b""    # closed at once, nothing answered
-            except (ConnectionResetError, BrokenPipeError):
-                pass
-        held.pop().close()
-        assert wait_until(lambda: srv.servers[1].active < web.TCP_MAX_CONNECTIONS)
+        for _ in range(40):
+            held.append(socket.create_connection(srv.tcp, timeout=5))
         assert tcp_request(srv, "GET", "/api/health")[0] == 200
     finally:
         for c in held:
             c.close()
-    assert wait_until(lambda: srv.servers[1].active == 0)
 
 
 @pytest.mark.parametrize("path", ["unix", "tcp"])
@@ -2166,13 +2156,6 @@ def test_with_the_agent_off_the_tap_is_gone_and_a_post_says_why_and_opens_nothin
     assert agent_srv.store.cases() == []
 
 
-def test_run_over_the_count_is_429_with_its_code(srv):
-    words = "web has run 30 times for this case, its limit: write up what you have"
-    srv.engine.runs["web"] = FakeRun(error=TooManyRuns(words))
-    code, _, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "web", "case": 7, "confirm": True}, headers=user(srv))
-    assert code == 429 and json.loads(body) == {"error": words, "code": "runs_per_case"}
-
-
 def test_a_refusal_with_no_code_has_no_code_field(srv):
     code, _, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "nope"}, headers=user(srv))
     assert code == 404 and set(json.loads(body)) == {"error"}
@@ -2229,10 +2212,10 @@ def test_inventory_route_filters_and_counts(srv):
                       "overview": False, "left_out": []}
     assert answer["rows"][0]["first_seen"] == 100.0 and answer["rows"][0]["last_seen"] == 200.0
     code, answer = inventory_get(srv, "")    # nothing asked is the overview: every host, all but the packages
-    assert code == 200 and e.calls[-1] == ("installed_rows", None, OVERVIEW_KINDS, (), 2000) and answer["host"] is None
+    assert code == 200 and e.calls[-1] == ("installed_rows", None, OVERVIEW_KINDS, (), None) and answer["host"] is None
     assert answer["overview"] is True and answer["left_out"] == ["package"] and answer["kinds"] == list(OVERVIEW_KINDS)
     code, answer = inventory_get(srv, "q=nginx")    # a word, or a kind, is a question and not the overview
-    assert e.calls[-1] == ("installed_rows", None, (), ("nginx",), 2000) and answer["overview"] is False
+    assert e.calls[-1] == ("installed_rows", None, (), ("nginx",), None) and answer["overview"] is False
     assert answer["left_out"] == []
     assert inventory_get(srv, "kind=packages")[0] == 200 and e.calls[-1][2] == ("package",)
     code, answer = inventory_get(srv, "kind=binary,nonsense")
@@ -2252,7 +2235,7 @@ def test_a_host_alone_is_that_hosts_overview(srv):
     e.hosts = load_hosts(HOSTS_TOML)
     for query in ("host=hub", "q=HUB", "host=hub&q="):
         code, answer = inventory_get(srv, query)
-        assert code == 200 and e.calls[-1] == ("installed_rows", "hub", OVERVIEW_KINDS, (), 2000), query
+        assert code == 200 and e.calls[-1] == ("installed_rows", "hub", OVERVIEW_KINDS, (), None), query
         assert answer["host"] == "hub" and answer["overview"] is True and answer["words"] == []
 
 
@@ -2260,12 +2243,12 @@ def test_literal_makes_every_word_a_word_and_none_a_host(srv):
     e = srv.engine
     e.hosts = load_hosts(HOSTS_TOML)
     code, answer = inventory_get(srv, "q=vps&literal=1")
-    assert code == 200 and e.calls[-1] == ("installed_rows", None, (), ("vps",), 2000) and answer["host"] is None
+    assert code == 200 and e.calls[-1] == ("installed_rows", None, (), ("vps",), None) and answer["host"] is None
     inventory_get(srv, "q=vps%20nginx&literal=1&changes=1h")
     call = [c for c in e.calls if c[0] == "installed_changes"][-1]
     assert call[:2] == ("installed_changes", None) and call[3:] == ((), ("vps", "nginx"))
     inventory_get(srv, "host=hub&q=vps&literal=1")    # a host named outright is still the host
-    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), 2000)
+    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), None)
 
 
 @pytest.mark.parametrize("value, literal", [("1", True), ("true", True), ("YES", True), ("On", True), ("0", False),
@@ -2273,8 +2256,8 @@ def test_literal_makes_every_word_a_word_and_none_a_host(srv):
 def test_literal_is_on_only_for_a_word_that_means_on(srv, value, literal):
     srv.engine.hosts = load_hosts(HOSTS_TOML)
     inventory_get(srv, "q=vps&literal=" + value)
-    assert srv.engine.calls[-1] == (("installed_rows", None, (), ("vps",), 2000) if literal
-                                    else ("installed_rows", "vps", OVERVIEW_KINDS, (), 2000))
+    assert srv.engine.calls[-1] == (("installed_rows", None, (), ("vps",), None) if literal
+                                    else ("installed_rows", "vps", OVERVIEW_KINDS, (), None))
 
 
 def test_literal_of_anything_else_is_400(srv):
@@ -2292,17 +2275,17 @@ def test_a_host_word_in_q_is_the_host(srv):
     e = srv.engine
     e.hosts = load_hosts(HOSTS_TOML)
     assert inventory_get(srv, "q=VPS%20nginx")[1]["host"] == "vps"
-    assert e.calls[-1] == ("installed_rows", "vps", (), ("nginx",), 2000)
+    assert e.calls[-1] == ("installed_rows", "vps", (), ("nginx",), None)
     inventory_get(srv, "q=nginx%20ops@vps")    # find_host's whole rule, anywhere in the words
-    assert e.calls[-1] == ("installed_rows", "vps", (), ("nginx",), 2000)
+    assert e.calls[-1] == ("installed_rows", "vps", (), ("nginx",), None)
     inventory_get(srv, "q=192.0.2.74")    # an alias
-    assert e.calls[-1] == ("installed_rows", "vm1", OVERVIEW_KINDS, (), 2000)
+    assert e.calls[-1] == ("installed_rows", "vm1", OVERVIEW_KINDS, (), None)
     inventory_get(srv, "q=hub%20vps")    # one host: the next is a word
-    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), 2000)
+    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), None)
     inventory_get(srv, "host=hub&q=vps")    # a host was named: every word is a word
-    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), 2000)
+    assert e.calls[-1] == ("installed_rows", "hub", (), ("vps",), None)
     inventory_get(srv, "q=nginx")
-    assert e.calls[-1] == ("installed_rows", None, (), ("nginx",), 2000)
+    assert e.calls[-1] == ("installed_rows", None, (), ("nginx",), None)
     inventory_get(srv, "q=VPS%20nginx&changes=1h")    # the same rule in a window
     call = [c for c in e.calls if c[0] == "installed_changes"][-1]
     assert call[:2] == ("installed_changes", "vps") and call[3:] == ((), ("nginx",))
@@ -2495,6 +2478,7 @@ def test_suggest_files_and_answers_201(agent_srv):
     (409, "open", 1, {"key": "idea-0"}),
     (429, "max_new", 3, {"key": "idea-9"})])
 def test_suggest_refusals_carry_their_code(agent_srv, status, code, before, fields):
+    agent_srv.engine.cases.config.scout.max_new = 3    # a site that set the cap: it still caps
     scout = running_scout(agent_srv)
     for n in range(before):
         filed_idea(agent_srv, scout, key="idea-%d" % n)

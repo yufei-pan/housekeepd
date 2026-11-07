@@ -42,7 +42,9 @@ TRACKER_HIGH = ("Critical", "High")
 DNF_HIGH = ("Critical", "Important")
 DNF_COMMAND = ["dnf", "-C", "-q", "updateinfo"]
 DNF_STALE_S = 3 * 86400
+#   dnf's cache refreshes daily; three days old is a cache that stopped
 RECENT_DAYS = 14
+#   a fortnight of KEV entries, the scout design's line (a call)
 LINE_MAX = 8    # what one card line lists before it sums the rest
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question

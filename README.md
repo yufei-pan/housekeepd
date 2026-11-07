@@ -86,7 +86,6 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
 | `cve` | which known CVEs apply to each host, every 6 hours, by the distribution's own record; pushes only what is known exploited and runs, or remote, no login and high impact on an exposed program, and says on the card what no feed could answer for |
-| `web` | reads the web on one topic in a sealed Claude whose process holds the login, but no key, file or history of ours (the model doesn't see the login; it does see the account's email), with `hk run web question='curl release notes'`; never `hk read`, no card, no schedule. A question is a topic in words, never an address, and a case may ask at most 30 |
 | `housekeepd` | housekeepd watching itself: failing or slow tools, its own memory, database and pushes |
 | `setuid`, `logins`, `disk-trend` | detectors with no card: new setuid files, new ssh login addresses, disks filling fast |
 | `journal`, `unit-status` | read-only evidence the triage model may ask for |
@@ -103,8 +102,6 @@ file pattern (`conf.d/*.toml`; a relative one is against the program's working f
 way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
 file `inventory` knows of no tunnel. A script run by hand on the distro's own interpreter, with no unit, has no row of
 its own: a port it opens shows on the interpreter's package row (see Known limits).
-`web/reader-flags.txt` holds words added to the end of the reader's command, such as `--model` and `--effort`; it is empty
-in the core, so a site's copy sets them.
 
 ## The site layer
 
@@ -308,18 +305,19 @@ for your next message (a line says so), behind a note telling Claude to check wh
 why not. A turn has only the built-in tools housekeepd names for it (`--tools`, `AGENT_TOOLS` in `hkcore/agentrules.py`), whatever its
 permission rules say: no crons, no routines; messaging your other live sessions is allowed (the scout's turn has neither tool); a built-in tool a new Claude Code adds stays out until it is added there. `--tools` does not name MCP tools: the scout passes `--strict-mcp-config` and has none, and other turns keep yours, which take a tap in their strict rules.
 
-Typed words always start at once, and so does your own tap on Look into it or Ask Claude. `max_running` limits only the
-turns nobody asked for at that moment (a note picked up, a tool's verdict, a carry-on); over it they queue, oldest first,
-while a note just waits for a free slot. Stop interrupts the turn and voids its prompts, and drops what waits for it, with
+Typed words always start at once, and so do turns nobody asked for at that moment (a note picked up, a tool's verdict,
+a carry-on): there is no cap on how many run at once. A config that sets `[agent] max_running` still caps those: over it
+they queue, oldest first, while a note just waits for a free slot. Stop interrupts the turn and voids its prompts, and drops what waits for it, with
 a line; a process that won't go gets SIGTERM after 10 s and SIGKILL 5 s later, and so does one still there 10 s after its turn
-ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. A
-process past 6 hours is stopped too, with a line and a push. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
+ended (a hook can hold it): a line says so, the good turn stays good, and a reply held meanwhile starts at once. No turn is
+stopped for running long, and no prompt is denied for waiting: it waits for you, or on the scout for the next day's look,
+which denies it saying a newer run took over. Out of limit is not a failure: the case goes `limited`, with one push saying when it tries again, and
 tries again by itself in strict mode (a scout's turn in its own) every hour or at the reset, whichever comes first, so credits bought mid-window
 take effect within the hour with nothing typed; going `limited` again says nothing more. A turn running on bought
 credits is not out of limit. A typed reply starts it at once, and Stop cancels it.
 
 A note the model couldn't settle starts a strict turn by itself, urgent and security notes first and then oldest
-first, with no daily cap: `max_running` is the only limit, and none starts while out of limit. It changes nothing
+first, with no daily cap and, unless `max_running` is set, no cap at once; none starts while out of limit. It changes nothing
 without a tap. If Claude settles the note, that is one Inbox line in the digest and no push. If it needs you, its
 prompt pushes. If it ends with the note open, the note stays under "Needs you", labelled `Claude looked`, and an
 urgent or security note pushes the result. One try only: a pick-up that fails stays there too, labelled `for Claude
@@ -410,19 +408,20 @@ suggestion is strict, a reply you type on it included, so each change takes a ta
 If Accept's turn fails, Accept is offered again. Its title and body reach Claude quoted as data, so what a suggestion says to run comes to you as
 the exact command, with Deny beside it. With the agent off Accept is refused and the idea stays as it was. An accepted one closes `done` by **Done** on its page (`hk case <id> dismiss` is the same verb; your reason is kept: `done: <reason>`), or after 7 days idle (`expired`, if its last turn failed and nobody tried again: the read is of the last turn only, so Accept's own turn may have gone well before a later one failed). One left waiting
 closes `expired` 30 days after it was filed or last talked about, and it may come back. housekeepd remembers every key, on all hosts, with no end: an
-open key can't be filed twice, and a closed one comes back only saying what changed. `[scout] max_new` (3) limits what it
-files in a local day, however those ended, and with `[scout] max_waiting` (10) waiting it files only security matters.
-A security matter is a security case, at most 2 a turn: it counts toward neither limit, and waits for `digest_at` to
-push, once. `[scout] at` turns the scout on; see `housekeepd.toml.example` for its keys.
+open key can't be filed twice, and a closed one comes back only saying what changed. Nothing caps what it files by
+default; a config may set `[scout] max_new` (what it files in a local day, however those ended) and `[scout] max_waiting`
+(with that many waiting it files only security matters). A security matter is a security case: it counts toward neither,
+and waits for `digest_at` to push, once. Past 4 pushes in 10 minutes the rest go as one summary, so a flood never floods. `[scout] at` turns the scout on; see `housekeepd.toml.example` for its keys.
 
 The scout looks once a day at `[scout] at`, taking a slot like any turn nobody asked for; `hk scout` starts one now, beside
-that, and needs no `at`. One runs at a time, and one still on at `at` means none that day. A good turn closes its case, and its closing
+that, and needs no `at`. One runs at a time: one still on at the next `at` is replaced by the new one (its prompts denied, saying a newer run took over). A good turn closes its case, and its closing
 text is what the next run reads. A failed one is the usual "Claude Code is failing" push and stays open until the next `at`, which closes it and tries again; out of
 limit is `limited`, as anywhere.
 
-The scout's turn runs in Claude Code's `dontAsk` mode, on rules of its own, with `Bash` and `Read` its only tools: it reads the fleet through `hk`, reads the
-web through `hk run web`, reads the files `[scout] reads` names, files its suggestions with `hk suggest`, and everything else is
-refused with no prompt. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
+The scout's turn runs in `[agent] turn_mode`, like every turn nobody typed, with an allow list of its own and every turn's
+asks and denies, and `Bash`, `Read`, `WebSearch` and `WebFetch` its only tools: it reads the fleet through `hk`, the web
+with Claude Code's own search and fetch, the files `[scout] reads` names, and files its suggestions with `hk suggest`.
+Anything else goes to the mode (the classifier in `auto`), and a write takes your tap, as on any turn. A word you type while the look is running (or waiting for a slot or a limit) joins it, under the same rules; a reply once it has ended is an ordinary turn in `typed_mode`. A `[scout] notes` file that can't be read stops only the scout (`hk scout` and `status.scout.why` say so), not your other turns. A look that failed with no `[scout] at` to retry it closes after 7 days idle. Its system prompt is `hkcore/agent-scout.md` and the `[scout] notes` file, in place of the
 agent's. Its first message says how many it may file today, and quotes what it already said (each dismissal with your
 reason, whatever its age), what its last seven runs ended with and what the inventory shows changed since. Until each
 host has a suggestion under the key `listeners:<host>`, it also asks for a review of that host's expected listeners still
@@ -528,7 +527,6 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # order = 30          # the card's place on the page
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # needs_confirm = true   # it changes nothing, but a run takes a confirm as above: a page run asks once, hk read refuses; it can have no card or every
-    # runs_per_case = 30  # the runs one case may make with hk run or hk read (from HK_CASE); past it, a 429. 0 or absent: no count
     # triage = false      # off triage's belt, and its known items get no Security review
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
@@ -683,8 +681,8 @@ Each is explained in `docs/limitations.md`.
 - `hk tell` works only on the hub, as root.
 - A listener that names itself, or its script, like a known program on that port doesn't push.
 - A site `tool.toml` that sets `[params]` replaces the public tool's whole `[params]` table.
-- A typed conversation in `auto` has only the model's judgment and the classifier against planted text.
-- The agent runs as root. Its rules narrow what it does, but they don't wall it in.
+- Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
+- Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in, and it can read any key on the host.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
@@ -703,16 +701,14 @@ Each is explained in `docs/limitations.md`.
   Expected tap per program and tier per host ends each.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
-- The web reader can see the logged-in account's email in its turn; only the model's rules keep it out of the summary,
-  which goes only to the scout.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
-- The web reader can't watch a video: it reads a video's title and description and what people wrote about it, never
+- The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it
   reads that.
-- A scout steered by planted text could put what it read into its web questions, a few words at a time, each a line on
-  its case; its web reader can tell that an internal port answers, though not read it.
+- The scout reads the web as every turn can, so planted text could steer it as it could any turn in `auto`: only the
+  model and the classifier stand in the way (see Known limits).
 
 ## More
 

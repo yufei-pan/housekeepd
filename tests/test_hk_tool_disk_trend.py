@@ -31,8 +31,9 @@ def series(start_pct, per_h, hours=6.0, step_min=10, newest_age=60):
 
 
 class Api:
-    def __init__(self, metrics, down=False):
-        self.metrics, self.down, self.paths, self.failing = metrics, down, [], ()
+    def __init__(self, metrics, down=False, card_age=60):
+        """`card_age`: seconds since the host card's `host.cpu_pct` last sample; None for no sample at all."""
+        self.metrics, self.down, self.paths, self.failing, self.card_age = metrics, down, [], (), card_age
 
     def __call__(self, path):
         self.paths.append(path)
@@ -45,7 +46,12 @@ class Api:
         if u.path == "/api/metrics":
             assert q["host"] == "hub" and q["prefix"] == "host.disk_pct."
             return 200, {"host": "hub", "metrics": sorted(self.metrics)}
-        assert u.path == "/api/history" and q["since"] == "6h" and q["host"] == "hub"
+        assert u.path == "/api/history" and q["host"] == "hub"
+        if q["metric"] == "host.cpu_pct":    # the host card's own heartbeat
+            assert q["since"] == "1h"
+            return 200, {"metric": q["metric"], "host": "hub",
+                         "points": [] if self.card_age is None else [[NOW - self.card_age, 5, 5, 5]]}
+        assert q["since"] == "6h"
         return 200, {"metric": q["metric"], "host": "hub", "points": self.metrics[q["metric"]]}
 
 
@@ -84,18 +90,76 @@ def test_disk_trend_stale_or_short_history_is_incomplete():
     # the API does not answer
     rc, text, p = go(Api({}, down=True))
     assert rc == 3 and p.findings == []
-    # the host's newest sample is older than 15 min: no findings, even for a disk about to fill
-    rc, text, p = go(Api({"host.disk_pct.root": series(85, 2.0, newest_age=16 * 60)}))
+    # the host card is silent for 16 min: no findings, even for a disk about to fill
+    rc, text, p = go(Api({"host.disk_pct.root": series(85, 2.0, newest_age=16 * 60)}, card_age=16 * 60))
     assert rc == 3 and p.findings == [] and "15 min" in text
+    # the card could not be read: the API did not answer for it
+    api = Api({"host.disk_pct.root": series(85, 2.0)})
+    api.failing = ("metric=host.cpu_pct",)
+    rc, text, p = go(api)
+    assert rc == 3 and p.findings == [] and "did not answer" in text
     # a live disk with under 4 h of samples cannot be judged; the others still are
     rc, text, p = go(Api({"host.disk_pct.root": series(85, 2.0, hours=3.5),
                           "host.disk_pct.mnt_a": series(85, 2.0)}))
     assert rc == 3 and [f.key for f in p.findings] == ["disk-fast:mnt_a"]
-    # a filesystem whose samples stopped while the host reports others is gone: skipped, the run is whole
-    rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.0), "host.disk_pct.mnt_old": series(85, 2.0, newest_age=3 * 3600, hours=2)}))
+    # a filesystem under 80% whose samples stopped while the host reports others is gone: skipped, the run is whole
+    rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.0), "host.disk_pct.mnt_old": series(50, 2.0, newest_age=3 * 3600, hours=2)}))
     assert rc == 0 and p.findings == []
     # no disk metrics at all: nothing to judge, whole
     assert go(Api({}))[0] == 0
+
+
+def test_disk_trend_a_young_mount_under_80_percent_does_not_make_the_run_incomplete():
+    # a throwaway mount 2 h old at 40% could make no finding at any slope: the run is whole
+    rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.1), "host.disk_pct.mnt_tmp": series(40, 5.0, hours=2.0)}))
+    assert rc == 0 and p.findings == [] and "history yet" not in text
+    # one at 80% or more cannot be judged yet, so the run is incomplete and says why
+    rc, text, p = go(Api({"host.disk_pct.root": series(50, 0.1), "host.disk_pct.mnt_tmp": series(85, 0.0, hours=2.0)}))
+    assert rc == 3 and p.findings == [] and "80% full or more has under 4 h" in text
+
+
+def test_disk_trend_a_host_whose_card_stopped_is_unknown_not_clear():
+    # the card stopped 7 h ago (say the root disk filled and the host tool could not run): nothing in the 6 h window,
+    # which is no proof that no disk is filling, so the run is incomplete and nothing closes
+    rc, text, p = go(Api({"host.disk_pct.root": []}, card_age=7 * 3600))
+    assert rc == 3 and p.findings == [] and "no host card sample" in text
+    rc, text, p = go(Api({"host.disk_pct.root": []}, card_age=None))
+    assert rc == 3 and p.findings == []
+
+
+def test_disk_trend_a_reporting_card_with_no_disk_sample_has_nothing_to_trend():
+    # a read-only root is never sampled, or once a day: with the card reporting there is nothing to trend
+    for age_h in (0.1, 3, 5.9):
+        noon = [[NOW - age_h * 3600, 46.7, 46.7, 46.7]]
+        rc, text, p = go(Api({"host.disk_pct.root": noon, "host.disk_pct.boot": noon}))
+        assert rc == 0 and p.findings == [], age_h
+    assert go(Api({"host.disk_pct.root": []}))[0] == 0    # a lingering metric name with no sample in 6 h
+    # a filesystem under 80% whose samples stopped 20 min ago while the card reports is gone, not a silent host
+    assert go(Api({"host.disk_pct.root": series(60, 1.0, newest_age=20 * 60)}))[0] == 0
+
+
+def test_disk_trend_a_full_filesystem_that_drops_off_a_reporting_card_is_unknown_not_resolved():
+    """The host tool leaves a mount out of the card when it turns read-only or statvfs fails, so a filesystem that
+    filled can go silent while the card reports: nothing may close for it."""
+    filling = {"host.disk_pct.root": series(50, 0.1), "host.disk_pct.srv_data": series(78, 3.0)}
+    rc, text, p = go(Api(filling))
+    assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("fail", "disk-fast:srv_data")]
+    # its samples stop 20 min ago at 96%: no finding to keep open, but the run is incomplete, so nothing closes
+    gone = dict(filling, **{"host.disk_pct.srv_data": series(78, 3.0, newest_age=20 * 60)})
+    rc, text, p = go(Api(gone))
+    assert rc == 3 and p.findings == []
+    assert "srv_data stopped reporting at 96% full, so its trend is unknown" in text and "history yet" not in text
+    # as the only filesystem too
+    rc, text, p = go(Api({"host.disk_pct.srv_data": series(78, 3.0, newest_age=20 * 60)}))
+    assert rc == 3 and "stopped reporting at 96% full" in text
+    # silent at exactly 80% is unknown; silent just under is gone
+    assert go(Api({"host.disk_pct.root": series(80, 0.0, newest_age=20 * 60)}))[0] == 3
+    assert go(Api({"host.disk_pct.root": series(79.9, 0.0, newest_age=20 * 60)}))[0] == 0
+    # a read-only root sampled once a day at 46% (and a boot partition) stays whole
+    noon = [[NOW - 3 * 3600, 46.7, 46.7, 46.7]]
+    assert go(Api({"host.disk_pct.root": noon, "host.disk_pct.boot": noon}))[0] == 0
+    # its samples leave the 6 h window: nothing left to judge
+    assert go(Api({"host.disk_pct.srv_data": []}))[0] == 0
 
 
 def test_disk_trend_names_the_slug_as_the_host_card_stores_it():
@@ -130,7 +194,7 @@ def test_disk_trend_against_a_real_api(base):
     now = time.time()
     pts = [[now - 6 * 3600 + i * 600, 0, 80 + i * 2 / 6.0, 0] for i in range(37)]    # up to 92%, +2 points/h
     engine.metric_names_result = {"hub": ["host.disk_pct.root", "host.cpu_pct"]}
-    engine.history_result = {("host.disk_pct.root", "hub"): pts}
+    engine.history_result = {("host.disk_pct.root", "hub"): pts, ("host.cpu_pct", "hub"): [[now - 30, 4, 5, 6]]}
     c = Config(socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out",
                tools_dirs=(HK / "tools",), events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk")
     c.cli_token.write_text("tok")

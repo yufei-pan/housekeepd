@@ -23,12 +23,18 @@ REPO_REMOVE = "that's a repo tool: hk tool disable turns it off"
 PROPOSAL_GONE = "this proposal was already decided or replaced"
 EDITED = "the frozen copy changed after it was proposed, so it isn't what you'd be approving: propose it again"
 KEEP_S = 30 * 86400    # how long a decided proposal's frozen copy stays
+#   not measured: the 2 stored proposals are 263 and 382 bytes, so disk is no reason; a month to look back at what was decided
 REASON_MAX = 1000
 PROPOSAL_FILES_MAX = 32
+#   10 times the most files in a real tool folder (3)
 LINE_MAX = 500    # a longer line can hide its tail off the edge of a phone
+#   twice the longest line in any real tool (251 characters); it keeps code from hiding off a phone's edge
 BLANKS_MAX = 20
+#   10 times the longest run of blank lines in a real tool (2): a longer run hides what follows it
 PATH_DEPTH_MAX = 16    # a deeper tree overflows the recursion of a copy or a digest, which would be a 500
+#   16 times the deepest real tool folder (1)
 DIFF_LINES_MAX = 1500    # more lines than this differing: not diffed (difflib is quadratic), shown whole
+#   difflib is quadratic: a diff this size takes well under a second
 APPROVING = ".approving-"    # in the proposals folder while an Approve is between its first write and its last
 _HUNK = re.compile(r"@@ -(\d+)(,\d+)? \+(\d+)(,\d+)? @@")
 _IDENT = re.compile(r"tool:(\d+)")

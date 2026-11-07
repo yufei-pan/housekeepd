@@ -2455,13 +2455,6 @@ def test_hk_run_sends_the_case_from_hk_case(srv):
             assert srv.engine.run_cases[-1] == want, (verb, env)
 
 
-def test_hk_run_over_the_count_is_exit_2_with_the_words(srv):
-    from hkcore.toolspec import TooManyRuns
-    srv.engine.runs["web"] = FakeRun(error=TooManyRuns("web has run 2 times for this case, its limit: write up what you have"))
-    code, out, err = run_hk(["run", "web"], srv, env={"HK_CASE": "7"})
-    assert (code, out) == (2, "") and err == "hk: web has run 2 times for this case, its limit: write up what you have\n"
-
-
 def test_hk_read_says_it_takes_a_confirm(srv):
     srv.engine.runs["web"] = FakeRun(lines=["never\n"], needs_confirm=True)
     code, out, err = run_hk(["read", "web", "question=q"], srv)
@@ -2486,7 +2479,7 @@ def test_hk_inventory_prints_counts_then_rows_and_says_the_packages_are_left_out
     srv.engine.installed_rows_result = INV_ANSWER
     code, out, err = run_hk(["inventory"], srv)
     assert code == 0 and err == ""
-    assert inv_calls(srv) == [("installed_rows", None, OVERVIEW, (), 2000)]    # one read: the server's rule
+    assert inv_calls(srv) == [("installed_rows", None, OVERVIEW, (), None)]    # one read: the server's rule
     lines = out.splitlines()
     assert lines[0].split() == ["hub", "2621", "packages,", "14", "binaries,", "19", "containers"]
     assert lines[1].split() == ["vps", "900", "packages"]
@@ -2507,25 +2500,25 @@ def test_hk_inventory_a_host_alone_is_one_read_of_that_hosts_overview(srv):
     srv.engine.installed_rows_result = {**INV_ANSWER, "host": "hub", "overview": True, "left_out": ["package"]}
     code, out, _ = run_hk(["inventory", "HUB"], srv)
     assert code == 0 and out.splitlines()[0].split()[:2] == ["hub", "2621"] and "vps" not in out.split("\n")[0]
-    assert inv_calls(srv) == [("installed_rows", "hub", OVERVIEW, (), 2000)]
+    assert inv_calls(srv) == [("installed_rows", "hub", OVERVIEW, (), None)]
     assert "900" not in out    # the counts are the host's
     del srv.engine.calls[:]
     srv.engine.installed_rows_result = INV_ANSWER    # a word that isn't a host: every kind
     code, out, _ = run_hk(["inventory", "nginx"], srv)
-    assert code == 0 and inv_calls(srv) == [("installed_rows", None, (), ("nginx",), 2000)]
+    assert code == 0 and inv_calls(srv) == [("installed_rows", None, (), ("nginx",), None)]
 
 
 def test_hk_inventory_host_option_and_double_dash(srv):
     srv.engine.hosts = load_hosts(HOSTS_TOML)
     srv.engine.installed_rows_result = INV_ANSWER
     assert run_hk(["inventory", "--host", "vps", "nginx"], srv)[0] == 0
-    assert inv_calls(srv)[-1] == ("installed_rows", "vps", (), ("nginx",), 2000)
+    assert inv_calls(srv)[-1] == ("installed_rows", "vps", (), ("nginx",), None)
     assert run_hk(["inventory", "--host=vps", "vps"], srv)[0] == 0    # the host is named: the word is a word
-    assert inv_calls(srv)[-1] == ("installed_rows", "vps", (), ("vps",), 2000)
+    assert inv_calls(srv)[-1] == ("installed_rows", "vps", (), ("vps",), None)
     assert run_hk(["inventory", "--", "vps"], srv)[0] == 0    # after --, a word is a word on every host
-    assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("vps",), 2000)
+    assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("vps",), None)
     assert run_hk(["inventory", "--", "--kind"], srv)[0] == 0    # and a dash is no option
-    assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("--kind",), 2000)
+    assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("--kind",), None)
     assert "--host" in run_hk(["inventory", "-h"], srv)[1] and "--" in run_hk(["inventory", "-h"], srv)[1]
     code, out, err = run_hk(["inventory", "--host", "nowhere"], srv)
     assert code == 2 and "no host named nowhere" in err
@@ -2540,7 +2533,7 @@ def test_hk_inv_is_the_same_and_json_is_raw(srv):
     assert code == 0 and {k: answer[k] for k in ("rows", "total", "capped", "counts", "host", "words")} == {
         k: INV_ANSWER[k] for k in ("rows", "total", "capped", "counts", "host", "words")}
     assert answer["overview"] is True and answer["left_out"] == ["package"] and answer["kinds"] == list(OVERVIEW)
-    assert inv_calls(srv)[-1] == ("installed_rows", None, OVERVIEW, (), 2000)
+    assert inv_calls(srv)[-1] == ("installed_rows", None, OVERVIEW, (), None)
     code, out, _ = run_hk(["INV", "-h"], srv)
     assert code == 0 and "Usage: hk inventory" in out
     assert "inventory" in run_hk(["help"], srv)[1]
@@ -2781,7 +2774,7 @@ def test_hk_inventory_bytes_that_arent_utf8_make_no_traceback(srv, argv):
                         *argv], capture_output=True, env=base_env())
     assert r.returncode in (0, 2) and b"Traceback" not in r.stderr, r.stderr
     if argv[1] == b"caf\xe9":
-        assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("caf�",), 2000)
+        assert inv_calls(srv)[-1] == ("installed_rows", None, (), ("caf�",), None)
 
 
 # -- hk suggest, the taps on a suggestion, hk show --suggestions ---------------------------------------------------
@@ -2871,11 +2864,8 @@ def test_hk_suggest_prints_the_servers_words(srv, book):
 
 def test_hk_suggest_leaves_the_body_limit_to_the_server(srv, book):
     srv.engine.cases.config = dataclasses.replace(srv.engine.cases.config, scout=ScoutConfig(max_new=20))
-    code, out, err = _suggest(srv, ["--key", "a", "--title", "b", "-"], input="x" * 4096)
-    assert code == 0 and err == ""    # the limit is the body's own 4096 bytes
-    code, out, err = _suggest(srv, ["--key", "c", "--title", "b", "--again", "it changed", "-"], input="x" * 4096)
-    assert code == 2 and out == "" and "with its --again line is at most 4096 bytes" in err    # the server counts the line
-    assert _filed(book, "c") is None
+    code, out, err = _suggest(srv, ["--key", "a", "--title", "b", "-"], input="x" * 20000)
+    assert code == 0 and err == ""    # no body limit of its own since 2026-11-07: only the route's 64 KiB
     code, out, err = _suggest(srv, ["--key", "d", "--title", "b", "-"], input="x" * 200000)
     assert code == 2 and out == "" and "over 64 KiB" in err and _filed(book, "d") is None
 

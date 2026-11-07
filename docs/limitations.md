@@ -83,20 +83,30 @@ don't raise these again.
 ### Every turn in auto is guarded against planted text only by the model and the classifier
 - Kind: known limitation.
 - What the operator sees: with `turn_mode = "auto"` no turn takes a tap for a read or for most changes, a typed one or one
-  nobody typed. A turn that reads a planted log line has only the model's judgment and the classifier in the way, and a
+  nobody typed, the daily scout's included (since 2026-11-07). A turn that reads a planted log line has only the model's
+  judgment and the classifier in the way, and a
   probe saw the classifier pass `curl … | sh`. A plain `ssh host systemctl restart x` takes no tap. `hk` commands that
   change something and the site's ask list still tap.
+- Turns run as root and can read the host's keys, by the user's choice. No deny rule keeps a secret out: what stands
+  between a key and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
+  be an attack) and the redaction hook on tool results.
 - Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 116 of 117 prompts in half an
-  hour were allowed, a deploy among them, because nobody reads them all.
-- Revisit when: a turn is seen to follow planted text.
+  hour were allowed, a deploy among them, because nobody reads them all. A wall around keys was weighed: running every
+  turn as a dedicated unprivileged user is a real kernel boundary, but turns would lose root work (ssh, restarts,
+  deploys). On one host a root process can't be walled off from root's files, so the old deny list of secret paths
+  was a spelling filter that a glob passed, and it went.
+- Revisit when: a turn is seen to follow planted text, or a key is seen in what a turn sent.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)", for typed turns; 2026-11-07, every turn: "ask for permission
-  for everything literally is just more dangerous because absolutely no one is going to read every single one of them".
+  for everything literally is just more dangerous because absolutely no one is going to read every single one of them";
+  2026-11-07, "Stay root": "Turns keep every root ability, including ssh, restarts and deploys. Keys stay readable,
+  guarded only by the model, its instructions and the redaction hook; the deny rules for secrets go, since they never
+  stopped a glob."
 
 ### The agent runs as root, and its rules narrow it without walling it in
 - Kind: known limitation.
 - What the operator sees: the permission patterns cover what Claude usually writes, not `sh -c`, an interpreter or
-  `env -u HK_AGENT`. A determined agent could edit installed tools, read the token, or send forged page headers to the
-  socket.
+  `env -u HK_AGENT`. A determined agent could edit installed tools, read the token or any key on the host, or send forged
+  page headers to the socket.
 - Why: an unprivileged agent would lose `claude --resume` from the user's root terminal and most of its reach.
 - Revisit when: an unprivileged agent would still be useful.
 - Approved: 2026-11-04, "Accept, write it down (Recommended)".
@@ -205,11 +215,13 @@ don't raise these again.
   to how a group's item returns, which older items must survive.
 - Revisit when: the next change to the CVE watch's items.
 
-### The web reader can't watch a video
+### The scout can't watch a video
 - Kind: known limitation.
 - What the operator sees: a suggestion can come from a video's title and description, or from what people wrote about
   it, never from what's said in it.
-- Why: the fetched page has no transcript, and a transcript fetcher is a new part that its site keeps breaking.
+- Why: the fetched page has no transcript, and a transcript fetcher is a new part that its site keeps breaking. (Written
+  of the scout's web reader; since 2026-11-07 the scout fetches with Claude Code's own WebFetch, which reads the page the
+  same way.)
 - Revisit when: the scout visibly misses what you see in videos.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)".
 
@@ -224,16 +236,20 @@ don't raise these again.
 
 ### What a steered scout can still send out
 - Kind: known limitation.
-- What the operator sees: nothing, unless someone plants text. A log line or a web page's summary could steer the
-  daily scout. It reads logs and tool output through `hk`, and the files in `[scout] reads`. If steered, it could put
-  what it read into web search questions: at most 200 characters a question, 30 a run, with no address and no word
-  over 24 characters. Each question is a line on the scout's case. The web reader can also tell whether an internal
-  port answers, though not read it.
-- Why: blocking this removes the daily look's web. Blocking internal addresses slowed a run from 5 s to 136 s, and
-  plain HTTP and bad certificates fail anyway.
-- Revisit when: a question is seen carrying what doesn't belong, or a service inside has a valid public certificate
-  and is reachable by address.
-- Approved: 2026-11-05, "Accept, write it down (Recommended)".
+- What the operator sees: nothing, unless someone plants text. The scout is now a turn like every other: it runs in
+  `[agent] turn_mode` with Claude Code's own WebSearch and WebFetch, so planted text in a log, an event or a page could
+  steer it to send what it read out in a search or an address, as it could any turn in `auto`. That is the entry
+  "Every turn in auto is guarded against planted text only by the model and the classifier": the same exposure, the
+  same guard. What keeps a secret out of what any turn sends is the source: the redaction of what a turn reads, and
+  instructions that treat text outsiders can write as hostile (turns run as root and can read keys: see that entry).
+- Why: the sealed web reader with its question caps (200 characters, 30 a run, no address, words of 24) prevented
+  nothing: a key can leave in 20-character pieces in fewer than 30 questions, an address can be spelled out, and the caps
+  are in the open code for anyone who can plant text to read. It cost a second Claude session for every lookup (about
+  50 to 70K tokens of harness context, the user's figure), time, and what the scout could read.
+- Revisit when: a turn is seen to follow planted text.
+- Approved: 2026-11-05, "Accept, write it down (Recommended)", for the reader's caps; rewritten 2026-11-07, the user's
+  pick "Built-in web for the scout (Recommended)": "The scout gets WebSearch and WebFetch like every other turn. The
+  separate web reader and its four caps are removed, and the limitation is rewritten to match."
 
 ### Program names go to OSV
 - Kind: known limitation.
@@ -242,15 +258,6 @@ don't raise these again.
   private code host.
 - Why: that name is how those programs are matched to a record; without it they can't be asked about at all.
 - Revisit when: OSV can be asked by hash.
-- Approved: 2026-11-06, "Accept, write it down (Recommended)".
-
-### The web reader can see the account's email
-- Kind: known limitation.
-- What the operator sees: nothing, unless a page is planted. Claude Code puts the logged-in account's email in the web
-  reader's turn, and no flag removes it, so only the model's rules stop a page from getting it into the summary. The
-  summary goes only to the scout.
-- Why: the CLI offers no way to leave the email out of the turn.
-- Revisit when: the CLI gains a flag for it.
 - Approved: 2026-11-06, "Accept, write it down (Recommended)".
 
 ### A kept container's silent release closes its findings
@@ -320,3 +327,12 @@ don't raise these again.
 - Why: a test timing, not a daemon fault. Not verified: the first note's process may fail before `_pick_up` reaches the
   third note, so `_failing` is already true and the third never starts.
 - Revisit when: the next change to the outage tests, or a gate fails on it twice in a row.
+
+### A mount that turns read-only vanishes from the host card without a word
+- Kind: deferred.
+- What the operator sees: a writable mount that turns read-only (a full btrfs forcing itself read-only, ext4 with
+  `errors=remount-ro`) or whose statvfs fails is left out of the host card, so the card's own fill finding for it
+  resolves too, and nothing says "a writable mount went read-only". `disk-trend` keeps its own finding open: a
+  filesystem that went silent at 80% or more makes its run incomplete until its samples leave the 6 h window.
+- Why: reporting it needs remembered state in the host tool (which mounts it saw writable last run), and the tool keeps none.
+- Revisit when: the next change to the host tool.

@@ -19,9 +19,12 @@ from hkcore.config import Host
 from hkcore.toolspec import Tool, overlay_files, tool_files
 
 OUTPUT_CAP = 1 << 20
+#   190 times the largest stored card output (5,560 bytes, 2026-11-07); it bounds a runaway tool's memory
 STDERR_TAIL = 4096
+#   display: a failure line's last lines
 SSH_SETUP_S = 25       # core-side limit = tool.timeout + this: ssh connect (10 s) + the wrapper's 5 s grace + margin
 DRAIN_S = 2            # how long the readers may take once the wrapper has exited
+#   the readers end with the pipe; no run in the measured week needed more
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 

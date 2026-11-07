@@ -67,23 +67,27 @@ look_at = "07:30"
 # path = []              # folders added to its PATH: a list, or one string with `:` between them
 # typed_mode = "default" # the permission mode when you typed the words, but on a suggestion
 #     default, auto, acceptEdits, plan, dontAsk, bypassPermissions, in any case; manual means default
-# turn_mode = "default"  # the same for every other turn: a Look, Ask Claude, a note's pick-up, and any turn on a suggestion.
+# turn_mode = "default"  # the same for every other turn: a Look, Ask Claude, a note's pick-up, the scout's daily look, and any
+#     turn on a suggestion.
 #     `default` asks a tap for each command that isn't on the allow list, which is many: `auto` is the one to use once you
 #     have read "Every turn in auto" in docs/limitations.md
-# max_running = 3        # how many turns no words started run at once, at least 1; typed words never wait
+# max_running = 3        # absent (the default): no cap on turns no words started. Set, at least 1, that many run at once and
+#     the rest queue; typed words never wait. A prompt nobody answers keeps its slot until it is answered
 # notes = ""             # a file appended to its system prompt
 # settings = ""          # a JSON file merged into the settings it gets: how you add rules, a model or an effort.
 #     permissions.allow, ask and deny are added to the core's rules; any other key is taken from this file
 
 # The scout: one Claude Code turn a day that reads across the fleet and files suggestions. Off until `at` is set.
 [scout]
-# at = ""                # its time each day, in the time zone above, such as "05:30"; empty means off
+# at = ""                # its time each day, in the time zone above, such as "05:30"; empty means off. The scout reads the
+#     web with WebSearch and WebFetch, so it needs `turn_mode = "auto"` above: in `default` every one of them waits for a tap
 # model = ""             # its --model; empty means what the agent uses
 # effort = ""            # its --effort; likewise
 # notes = ""             # a file appended to its system prompt
 # reads = []             # what it may read: absolute paths of files or folders, no wildcards
-# max_new = 3            # suggestions it may file in a local day, at least 1; dismissed ones and refilings count
-# max_waiting = 10       # with this many waiting it files only security matters, at least 1
+# max_new = 3            # absent (the default): no cap. Set, suggestions it may file in a local day, at least 1; dismissed
+#     ones and refilings count. The push window folds a flood of pushes into one summary, so no cap is needed for that
+# max_waiting = 10       # absent: no cap. Set, with this many waiting it files only security matters, at least 1
 
 # Where things live; the defaults match `make install` and the unit, so there is rarely a reason to set these.
 [paths]

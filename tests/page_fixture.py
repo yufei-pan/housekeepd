@@ -205,7 +205,7 @@ def seed_scout(engine):
     cases.make_task(file("later", "Keep this one for later"), time.time())
     accepted = file("accepted", "Accepted, with a prompt open")
     file("exposed", "A planted page says the admin port is open", PLANTED, security=True)
-    cases.add_agent_line(scout, time.time(), "claude-tool", "hk run web question='release notes'", detail=PLANTED_ANSWER)
+    cases.add_agent_line(scout, time.time(), "claude-tool", "WebFetch: https://example.com/release-notes", detail=PLANTED_ANSWER)
     cases.add_agent_line(scout, time.time(), "claude", CLOSING)
     store.update_case(scout, agent_state="idle", agent_last="ok")
     cases.close_scout(scout, time.time())

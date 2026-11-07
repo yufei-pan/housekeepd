@@ -772,13 +772,15 @@ def test_garbage_on_stdout_never_stops_the_reader(runner, fake, clock):
                 {"event": {"type": "stream_event", "event": {"type": "content_block_delta", "delta": "odd"}}},
                 {"event": {"type": ["a", "list"]}},
                 {"event": {"type": "system", "subtype": "background_tasks_changed", "tasks": "odd"}},
-                {"huge": 9 << 20},
+                {"huge": 1 << 20},
                 {"text": "still reading"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     settle(runner, clock, cid)
-    assert texts(runner, cid, "claude") == ["still reading"]
-    dropped = [t for t in texts(runner, cid, "agent") if "8 MiB" in t]
-    assert len(dropped) == 1
+    # a long line is read whole now (2026-11-07): no line cap, as every line is a message. A 1 MiB one, as a 9 MiB one
+    # costs about 16 s of redaction alone (measured), which a test needn't pay to show there is no cut
+    said = texts(runner, cid, "claude")
+    assert said[-1] == "still reading" and len(said) == 2 and len(said[0]) > 1 << 19
+    assert not [t for t in texts(runner, cid, "agent") if "MiB" in t]
     assert row(runner, cid)["agent_last"] == "ok"
 
 
@@ -1617,21 +1619,18 @@ def test_dead_process_voids_its_prompts(runner, fake, clock):
     assert not tool_lines(runner, cid)
 
 
-def test_prompt_unanswered_for_4h_is_denied(runner, fake, clock):
-    play(fake, [{"ask": BASH, "output": "never"}] + GOOD)
+def test_a_prompt_outlives_the_old_4_hours_and_waits_for_its_answer(runner, fake, clock):
+    """No prompt ends by time: the old 4-hour denial is gone (2026-11-07). A day later the answer still lands."""
+    play(fake, [{"ask": BASH, "output": "ran it"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    clock.t += runner.PROMPT_MAX_S - 1
-    runner.tick(clock.t)
-    assert runner.store.prompt(p["id"])["state"] == "open" and not responses(fake)
-    clock.t += 1
-    runner.tick(clock.t)
-    assert runner.store.prompt(p["id"])["state"] == "denied"
+    for later in (4 * 3600 + 1, 6 * 3600, 2 * 86400):
+        runner.tick(clock.t + later)
+        assert runner.store.prompt(p["id"])["state"] == "open" and not responses(fake)
+    clock.t += 2 * 86400
+    runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
     settle(runner, clock, cid)
-    assert responses(fake)[0]["response"] == {"behavior": "deny", "message": "nobody answered in 4 hours"}
-    assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: nobody answered in 4 hours"]
-    with pytest.raises(agent_module.PromptGone):
-        runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
+    assert responses(fake)[0]["response"]["behavior"] == "allow" and row(runner, cid)["agent_last"] == "ok"
 
 
 def test_a_cancel_request_voids_the_prompt(runner, fake, clock):
@@ -2072,22 +2071,6 @@ def test_a_store_that_fails_at_the_end_of_a_process_does_not_wedge_the_case(runn
     assert texts(runner, cid, "claude") == ["again"]
 
 
-def test_a_store_error_on_the_oversized_line_notice_keeps_the_reader_going(runner, fake, clock, monkeypatch, capsys):
-    play(fake, [{"huge": 9 << 20}, {"text": "still reading"}] + GOOD)
-    real = runner.cases.add_agent_line
-
-    def failing(case_id, now, kind, text, detail=None):
-        if "MiB" in text:
-            raise RuntimeError("database or disk is full")
-        return real(case_id, now, kind, text, detail)
-
-    monkeypatch.setattr(runner.cases, "add_agent_line", failing)
-    cid = runner.ask(None, "go", clock.t)
-    settle(runner, clock, cid)
-    assert texts(runner, cid, "claude") == ["still reading"]
-    assert row(runner, cid)["agent_last"] == "ok"
-    assert "disk is full" in capsys.readouterr().err
-
 
 def test_a_value_error_in_a_handler_is_logged_not_swallowed(runner, fake, clock, monkeypatch, capsys):
     play(fake, [{"text": "hello"}, {"text": "after"}] + GOOD)
@@ -2247,7 +2230,7 @@ def test_stop_with_a_prompt_open_adds_no_second_line(runner, fake, clock):
     assert not tool_lines(runner, cid)    # it never ran
     assert row(runner, cid)["agent_last"] == "stopped"
     assert not runner._asked
-    clock.t += runner.PROMPT_MAX_S + 1    # nothing is left to deny
+    clock.t += 5 * 3600    # nothing is left to answer
     runner.tick(clock.t)
     assert runner.store.prompt(p["id"])["state"] == "void"
     assert len(responses(fake)) == 0
@@ -2579,6 +2562,7 @@ def test_a_held_tell_at_a_process_exit_goes_through_the_slots(one_slot, fake, cl
 
 
 def test_typed_words_never_queue_and_waiting_prompts_cant_starve_them(runner, fake, clock):
+    runner.config.agent.max_running = 3    # a site that set the key: it still caps
     play(fake, [{"ask": BASH}], [{"ask": BASH}], [{"ask": BASH}], [{"wait_file": "/nonexistent"}])
     waiting = [note(runner, clock) for _ in range(3)]
     for cid in waiting:
@@ -2662,33 +2646,16 @@ def test_a_typed_turn_that_starts_over_still_takes_no_slot(one_slot, fake, clock
     assert state(runner, other) == "running"
 
 
-def test_process_over_6h_is_stopped_with_a_line_and_a_push(runner, fake, clock):
+def test_a_process_is_never_stopped_for_its_age(runner, fake, clock):
+    """The old 6-hour stop is gone (2026-11-07): the longest real turn took 1.75 h and none hung."""
     play(fake, [LONG_TOOL])
     cid = runner.ask(None, "go", clock.t)
     wait_until(lambda: runner._live(cid))
-    start = clock.t
-    runner.tick(start + runner.PROCESS_MAX_S - 1)
-    assert not interrupts(fake) and state(runner, cid) == "running"
-    runner.tick(start + runner.PROCESS_MAX_S)
-    assert "stopped: it ran for 6 hours" in texts(runner, cid, "agent")
-    runner.tick(start + runner.PROCESS_MAX_S + 1)
-    assert [p[:2] for p in pushes(runner)] == [("agent", "hub: Claude was stopped after 6 hours")]
+    for later in (6 * 3600, 3 * 86400):
+        runner.tick(clock.t + later)
+    assert not interrupts(fake) and state(runner, cid) == "running" and not pushes(runner)
+    runner.stop_turn(cid, "", clock.t)
     wait_until(lambda: state(runner, cid) == "idle")
-    assert row(runner, cid)["agent_last"] == "stopped"
-    assert len(interrupts(fake)) == 1
-
-
-def test_words_held_when_6h_runs_out_still_start_a_resume(runner, fake, clock, gate):
-    play(fake, closing_run(gate), GOOD)
-    cid = runner.ask(None, "one", clock.t)
-    in_closing(runner, clock, cid)
-    runner.ask(cid, "two", clock.t)
-    assert json.loads(row(runner, cid)["agent_held"])["text"] == "two"    # before the tick: its SIGKILL starts the resume
-    clock.t += runner.PROCESS_MAX_S
-    runner.tick(clock.t)
-    gate.write_text("")
-    settle(runner, clock, cid)
-    assert said(fake, 1) == ["two"]
 
 
 def test_rate_limit_goes_limited_with_one_push_and_the_time(runner, fake, clock):
@@ -4121,13 +4088,12 @@ def test_prompt_push_is_not_held_by_the_daily_cap_and_a_summary_names_it(runner,
     asked(runner, other)
     clock.t += runner.PROMPT_PUSH_S
     runner.tick(clock.t)
-    notifier.pump(clock.t)
-    assert len(sent) == notify.WINDOW_MAX    # both wait for the window
+    notifier.pump(clock.t)    # the window is full, and the prompt goes anyway, with its buttons (2026-11-07)
+    assert len(sent) == notify.WINDOW_MAX + 1 and sent[-1]["title"] == "hub: Claude wants to run on hub"
+    assert [a["label"] for a in sent[-1]["actions"]] == ["Allow", "Deny"]
     clock.t += notify.WINDOW_S + 1
-    notifier.pump(clock.t)
-    summary = sent[-1]
-    assert summary["title"] == "housekeepd: 2 more alerts" and summary["actions"] is None
-    assert summary["body"].splitlines()[0] == "hub: Claude wants to run on hub"
+    notifier.pump(clock.t)    # the held fail waits for the window, and goes alone: one is no summary
+    assert [s["title"] for s in sent[notify.WINDOW_MAX + 1:]] == ["other %d" % notify.WINDOW_MAX]
 
 
 def test_view_buttons_are_links_to_the_case(runner, fake, clock):
@@ -4194,18 +4160,6 @@ def test_a_stop_pushes_no_result_and_forgets_it(runner, fake, clock, gate):
     assert row(runner, cid)["agent_push_result"] == 0
     settle(runner, clock, cid)
     assert not runner.notifier.pushes
-
-
-def test_a_turn_stopped_at_6_hours_pushes_that_and_no_result(runner, fake, clock):
-    play(fake, [{"text": "working"}, {"wait_message": True}])
-    cid = look_case(runner, clock)
-    runner.look(cid, clock.t, push_result=True)
-    wait_until(lambda: "working" in texts(runner, cid, "claude"))
-    clock.t += runner.PROCESS_MAX_S
-    runner.tick(clock.t)
-    settle(runner, clock, cid)
-    assert [p[1].split(": ")[1] for p in pushes(runner)] == ["Claude was stopped after 6 hours"]
-    assert row(runner, cid)["agent_push_result"] == 0
 
 
 def test_a_spawn_that_cant_start_pushes_its_failure(runner, fake, clock, monkeypatch):
@@ -4870,6 +4824,7 @@ def test_note_triage_couldnt_settle_starts_a_strict_turn(runner, fake, clock):
 
 
 def test_oldest_first_and_max_running_is_the_only_limit(runner, fake, clock, tmp_path):
+    runner.config.agent.max_running = 3    # a site that set the key: it still caps
     first, second = tmp_path / "first.go", tmp_path / "second.go"
     play(fake, *[[{"wait_file": str(first)}] + GOOD] * 3, *[[{"wait_file": str(second)}] + GOOD] * 3)
     notes = [stuck_note(runner, clock) for _ in range(6)]
@@ -5076,6 +5031,7 @@ def test_credits_bought_lift_the_hold_before_the_reset(runner, fake, clock):
 
 
 def test_a_persons_look_starts_at_once_and_takes_no_slot_while_prompts_hold_every_slot(runner, fake, clock):
+    runner.config.agent.max_running = 3    # a site that set the key: it still caps
     play(fake, [{"ask": BASH}], [{"ask": BASH}], [{"ask": BASH}], [{"wait_file": "/nonexistent"}])
     waiting = [note(runner, clock) for _ in range(3)]
     for cid in waiting:
@@ -5252,9 +5208,15 @@ def a_process(mode="auto", outbox=(), dropped=False):
 
 
 @pytest.mark.parametrize("mode, typed, kept", [("auto", True, True), ("auto", False, False), ("acceptEdits", True, True),
-                                               ("default", True, False), ("dontAsk", True, False)])
+                                               ("default", True, False), ("dontAsk", True, True)])
 def test_typed_to(mode, typed, kept):
     assert agent_module._typed_to(a_process(mode), typed) is kept
+
+
+def test_a_word_to_a_scouts_turn_stays_the_looks_in_any_mode():
+    proc = a_process("auto")
+    proc.scout = True
+    assert agent_module._typed_to(proc, True) is False
 
 
 def test_left_is_in_the_order_told_and_skips_an_empty_place():
@@ -5440,16 +5402,6 @@ def test_a_word_a_failing_cli_never_began_on_is_held(runner, fake, clock, monkey
     assert (what_is_held(runner, cid)["text"], what_is_held(runner, cid)["typed"]) == ("two", True)    # it took nothing: bare
 
 
-def test_a_6_hour_stop_keeps_a_written_word(runner, fake, clock):
-    cid = a_dying_turn(runner, fake, clock)
-    proc = runner._procs[cid]
-    proc.unseen.append(("written, unread", True))
-    runner._process_too_old(proc, clock.t)
-    settle(runner, clock, cid)
-    assert row(runner, cid)["agent_last"] == "stopped" and what_is_held(runner, cid)["text"] == agentrules.unproved_message("written, unread")
-    assert len(fake.spawns()) == 1
-
-
 def test_a_written_word_survives_an_end_that_raised(runner, fake, clock, monkeypatch):
     real, raised = runner._void_prompts, []
 
@@ -5497,3 +5449,36 @@ def test_typed_words_in_queued_take_no_slot(tmp_path, fake, clock, daemon, gate)
         clock.t += 1
         runner.tick(clock.t)
     assert runner._free_slots() <= 0 and state(runner, cid) != "queued"
+
+
+def test_no_cap_on_turns_nobody_typed(runner, fake, clock, tmp_path):
+    """No `max_running`, the default since 2026-11-07 (the user: "No cap"): five notes nobody typed for all start in one
+    tick, past the old 3."""
+    gate = tmp_path / "gate"
+    play(fake, *[[{"wait_file": str(gate)}, {"result": "success", "text": "done"}]] * 5)
+    notes = [stuck_note(runner, clock) for _ in range(5)]
+    runner.tick(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 5)
+    assert all(state(runner, c) == "running" for c in notes) and not runner.store.agent_cases(("queued",))
+    gate.write_text("")
+    for c in notes:
+        settle(runner, clock, c)
+
+
+def test_a_set_max_running_still_caps(tmp_path, fake, clock):
+    """What is accepted stays accepted: a config that sets the key keeps its cap."""
+    runner = make_runner(tmp_path, fake.path, clock, max_running=3)
+    runner.cases.agent = runner
+    gate = tmp_path / "gate"
+    play(fake, *[[{"wait_file": str(gate)}, {"result": "success", "text": "done"}]] * 5)
+    try:
+        notes = [stuck_note(runner, clock) for _ in range(5)]
+        runner.tick(clock.t)
+        wait_until(lambda: len(fake.spawns()) == 3)
+        assert sum(state(runner, c) == "running" for c in notes) == 3
+        gate.write_text("")
+        for c in notes:
+            settle(runner, clock, c)
+    finally:
+        runner.close()
+        runner.store.close()

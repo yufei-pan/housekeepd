@@ -2,7 +2,7 @@ title = "Journal"
 description = "Recent journal lines from one host: all units or one, since a time, optionally only lines containing a text."
 changes = false
 host = "any"
-timeout = "30s"
+timeout = "60s"    # two of 130 measured runs ran to the old inner 25 s; the run's own TIMEOUT_S is 55
 
 [params]
 unit = { type = "text", default = "all", description = "systemd unit, e.g. smbd or smbd.service, or all" }

@@ -9,7 +9,7 @@ import pytest
 
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 from hkcore.agent import AgentOff, AgentRunner
-from hkcore.cases import (ACCEPT_WORDS, ASK_IDLE_CLOSE_S, DISMISS_REASON_MAX, IDEA_BODY_MAX, IDEA_EXPIRE_S, IDEA_TITLE_MAX, SECURITY_PER_RUN,
+from hkcore.cases import (ACCEPT_WORDS, ASK_IDLE_CLOSE_S, DISMISS_REASON_MAX, IDEA_EXPIRE_S,
                           WAIT_S, CaseBook, SuggestRefused, needs_you)
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
@@ -46,7 +46,8 @@ def book_for(store, notifier, **scout):
 
 @pytest.fixture
 def book(store, notifier):
-    return book_for(store, notifier)
+    """A site that set the old caps: a set key still caps. With none set, nothing does (test_no_cap_by_default)."""
+    return book_for(store, notifier, max_new=3, max_waiting=10)
 
 
 def running_scout(book, now=NOW):
@@ -129,7 +130,7 @@ def full_list(book, scout):
 
 
 def two_security(book, scout):
-    for n in range(SECURITY_PER_RUN):
+    for n in range(2):
         filed(book, scout, key="sec-%d" % n, security=True)
 
 
@@ -140,15 +141,12 @@ def two_security(book, scout):
     (400, "bad_key", None, {"key": "semi;colon"}),
     (400, "bad_key", None, {"key": ""}),
     (400, "bad_title", None, {"title": "  \n "}),
-    (400, "bad_title", None, {"title": "t" * (IDEA_TITLE_MAX + 1)}),
     (400, "bad_body", None, {"body": " \n "}),
-    (400, "bad_body", None, {"body": "é" * (IDEA_BODY_MAX // 2 + 1)}),
     (400, "bad_host", None, {"hosts": ["nowhere"]}),
     (409, "open", open_key, {"key": "taken"}),
     (409, "closed", closed_key, {"key": "taken"}),
     (429, "max_new", full_day, {}),
     (429, "max_waiting", full_list, {}),
-    (429, "max_security", two_security, {"security": True}),
 ])
 def test_each_refusal_has_its_code(book, scout, status, code, setup, args):
     if setup is not None:
@@ -216,11 +214,6 @@ def test_closed_key_needs_again_and_files_with_the_line_on_top(store, book, scou
     assert store.suggestion_by_key("same")["id"] == cid
 
 
-def test_again_and_the_body_share_the_size_limit(book, scout):
-    book.dismiss(filed(book, scout, key="same"), NOW)
-    refused("bad_body", filed, book, scout, key="same", body="b" * IDEA_BODY_MAX, again="something changed")
-
-
 def test_expired_key_can_return_with_again(store, book, notifier):
     first = running_scout(book)
     cid = filed(book, first, key="same")
@@ -254,7 +247,8 @@ def test_max_new_counts_the_day_and_again(book, scout):
 
 
 def test_a_day_is_the_local_day(store, notifier):
-    book = CaseBook(store, Config(timezone="Asia/Tokyo"), HOSTS, notifier=notifier, clock=lambda: NOW)
+    book = CaseBook(store, Config(timezone="Asia/Tokyo", scout=ScoutConfig(max_new=3)), HOSTS, notifier=notifier,
+                    clock=lambda: NOW)
     scout = running_scout(book)
     midnight = NOW + 7 * 3600    # 08:00 UTC is 17:00 in Tokyo
     for n in range(3):
@@ -277,7 +271,7 @@ def test_the_daily_count_follows_the_local_day_across_a_clock_change(store, noti
 
     start, end = midnight(first), midnight(first + datetime.timedelta(days=1))
     assert end - start != DAY    # the day this case is about is not 24 hours long
-    book = CaseBook(store, Config(timezone=zone), HOSTS, notifier=notifier, clock=lambda: start)
+    book = CaseBook(store, Config(timezone=zone, scout=ScoutConfig(max_new=3)), HOSTS, notifier=notifier, clock=lambda: start)
     scout = running_scout(book, start)
     filed(book, scout, key="yesterday", now=start - 1)    # the day before: not counted in this one
     for n in range(3):
@@ -314,11 +308,20 @@ def test_tasks_do_not_count_as_waiting(book, scout):
     assert filed(book, scout, key="another")
 
 
-def test_security_at_most_two_a_run(store, book, scout):
-    two_security(book, scout)
-    e = refused("max_security", filed, book, scout, key="third", security=True)
-    assert e.status == 429
-    assert filed(book, running_scout(book, NOW + 1), key="third", security=True, now=NOW + 1)
+def test_no_cap_by_default_files_past_the_old_ones(store, notifier):
+    """No [scout] max_new or max_waiting, the default since 2026-11-07: twelve plain filings in a day (old cap 3), past
+    ten waiting (old 10), five security ones in one run (old 2), a 300-character title (old 120) and a 20 KB body (old
+    4 KB) all file. The brief names no limit."""
+    book = book_for(store, notifier)
+    scout = running_scout(book)
+    for n in range(12):
+        assert filed(book, scout, key="idea-%d" % n)
+    for n in range(5):
+        assert filed(book, scout, key="sec-%d" % n, security=True)
+    long = filed(book, scout, key="long", title="t" * 300, body="b" * 20000)
+    assert store.case(long)["title"] == "t" * 300 and len(store.case(long)["evidence"]) == 20000
+    brief = book.scout_brief(NOW)
+    assert (brief["may_file"], brief["held_by"], brief["waiting"]) == (None, "", 13) and "security_max" not in brief
 
 
 def test_security_counts_toward_neither_limit(book, scout):

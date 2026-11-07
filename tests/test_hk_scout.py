@@ -8,7 +8,8 @@ import pytest
 from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
 from hkcore import agentrules
 from hkcore.agent import FAILING_KEY, AgentOff, AgentRunner, ScoutBusy
-from hkcore.cases import CaseBook
+from hkcore.agent import TAKEN_OVER
+from hkcore.cases import REPLACED, CaseBook
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.store import Store
 from test_hk_agent import Clock, Notes, flag, out_of_limit, play, row, said, settle, state, texts
@@ -39,9 +40,10 @@ def make(tmp_path, fake, clock, *, at=datetime.time(5, 30), command=None, max_ru
     config = Config(db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock", cli_token=tmp_path / "cli.token",
                     timezone="UTC", tokens={"vps": "known-event-token-1"},
                     agent=AgentConfig(command=fake.path if command is None else command, path=("/opt/hk-test-bin",),
-                                      typed_mode="auto", max_running=max_running, notes=str(tmp_path / "agent.md")),
+                                      typed_mode="auto", turn_mode="auto", max_running=max_running,
+                                      notes=str(tmp_path / "agent.md")),
                     scout=ScoutConfig(at=at, model="scout-model", effort="high", notes=str(tmp_path / "scout.md"),
-                                      reads=("/srv/docs",)))
+                                      reads=("/srv/docs",), max_new=3, max_waiting=10))
     config.db.parent.mkdir(parents=True, exist_ok=True)
     store = Store(config.db)
     hosts = load_hosts(HOSTS_TOML)
@@ -143,13 +145,77 @@ def test_restart_after_scout_day_does_not_look_twice(runner, fake, clock, monkey
 
 
 @pytest.mark.parametrize("held", ["running", "waiting", "closing", "queued", "limited"])
-def test_a_running_one_means_none_that_day(runner, fake, clock, held):
+def test_the_next_days_look_replaces_one_still_on(runner, fake, clock, held):
+    """No turn ends by its age (2026-11-07), so the next day's look is how a look nobody watches ends: whatever state
+    yesterday's is in, it closes `replaced` and today's starts."""
+    play(fake, GOOD)
     old = runner.cases.open_scout(AT - DAY)
     runner.store.update_case(old, agent_state=held, agent_resume_at=clock.t + 3600 if held == "limited" else None,
                              agent_held=json.dumps({"text": "", "typed": False, "at": AT - DAY}) if held == "queued" else None)
+    assert runner.maybe_scout(clock.t) is True
+    assert row(runner, old)["close_reason"] == REPLACED and row(runner, old)["agent_state"] == "idle"
+    assert runner.store.meta_get("scout_day") == "2026-11-01"
+    new = [c["id"] for c in scouts(runner) if c["id"] != old]
+    assert len(new) == 1
+    settle(runner, clock, new[0])
+    assert row(runner, new[0])["close_reason"] == "looked"
+
+
+def test_a_newer_look_denies_the_older_ones_prompt_and_ends_its_turn(runner, fake, clock):
+    """A scout's prompt waits for the user, past any hour, until the next run of the job: then it is denied with words
+    that say a newer run took over, its turn stops, and the new look starts."""
+    play(fake, [{"ask": {"tool": "Bash", "input": {"command": "hk tell something"}}, "output": "never"}] + GOOD, GOOD)
+    assert runner.maybe_scout(clock.t) is True
+    old = the_scout(runner)
+    wait_until(lambda: len(runner.store.open_prompts(old)) == 1)
+    prompt = runner.store.open_prompts(old)[0]
+    clock.t += DAY - 60
+    runner.tick(clock.t)    # 24 hours on, still waiting
+    assert runner.store.prompt(prompt["id"])["state"] == "open"
+    clock.t += 60
+    assert runner.maybe_scout(clock.t) is True
+    assert runner.store.prompt(prompt["id"])["state"] == "denied"
+    assert {"behavior": "deny", "message": TAKEN_OVER} in [
+        line["response"]["response"] for line in fake.stdin(0) if line.get("type") == "control_response"]
+    assert "Claude asked to run `hk tell something`: %s" % TAKEN_OVER in texts(runner, old, "asked")
+    assert "stopped: %s" % TAKEN_OVER in texts(runner, old, "agent")
+    assert row(runner, old)["close_reason"] == REPLACED
+    new = [c["id"] for c in scouts(runner) if c["id"] != old][0]
+    settle(runner, clock, old)
+    settle(runner, clock, new)
+    assert row(runner, new)["close_reason"] == "looked" and len(fake.spawns()) == 2
+
+
+def test_a_persons_look_started_earlier_today_is_todays_look(runner, fake, clock, tmp_path):
+    """`hk scout` at 04:30 and `[scout] at` 05:30: the hand-run look is not stopped, its prompts are not denied, no
+    second look opens, and the day is spent."""
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    clock.t = AT - 3600
+    cid = runner.scout_now(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    clock.t = AT
     assert runner.maybe_scout(clock.t) is False
-    assert [c["id"] for c in scouts(runner)] == [old] and row(runner, old)["closed"] is None
-    assert runner.store.meta_get("scout_day") == "2026-11-01" and fake.spawns() == []
+    assert runner.store.meta_get("scout_day") == "2026-11-01"
+    assert [c["id"] for c in scouts(runner)] == [cid] and row(runner, cid)["closed"] is None
+    assert runner.maybe_scout(clock.t + 60) is False    # the day is spent
+    gate.write_text("")
+    settle(runner, clock, cid)
+    assert row(runner, cid)["close_reason"] == "looked" and len(fake.spawns()) == 1
+
+
+def test_a_persons_look_from_yesterday_is_replaced_at_at(runner, fake, clock, tmp_path):
+    gate = tmp_path / "gate"
+    play(fake, [{"wait_file": str(gate)}] + GOOD, GOOD)
+    clock.t = AT - 3600 - DAY
+    cid = runner.scout_now(clock.t)
+    wait_until(lambda: len(fake.spawns()) == 1)
+    clock.t = AT
+    assert runner.maybe_scout(clock.t) is True
+    assert row(runner, cid)["close_reason"] == REPLACED
+    gate.write_text("")
+    for c in scouts(runner):
+        settle(runner, clock, c["id"])
 
 
 def test_a_reply_running_on_a_closed_scout_is_no_scout_running(runner, fake, clock):
@@ -186,7 +252,7 @@ def test_it_takes_a_slot_at_at(build, fake, clock, tmp_path):
     gate.write_text("")
     settle(runner, clock, busy)
     wait_until(lambda: len(fake.spawns()) == 2)
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "dontAsk"
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     wait_until(lambda: said(fake, 1))
     assert "Do today's look." in said(fake, 1)[0]
     looked(runner, clock)
@@ -205,7 +271,7 @@ def test_hk_scout_takes_no_slot_and_leaves_scout_day(build, fake, clock, tmp_pat
     cid = runner.scout_now(clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
     assert row(runner, cid)["kind"] == "scout"
-    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "dontAsk"
+    assert flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     assert runner.store.meta_get("scout_day") in (None, "")
     gate.write_text("")
     settle(runner, clock, busy)
@@ -260,14 +326,14 @@ def test_runs_dont_ask_with_its_own_rules_and_prompt(runner, fake, clock):
     runner.maybe_scout(clock.t)
     looked(runner, clock)
     argv = fake.spawns()[0]["argv"]
-    assert flag(argv, "--permission-mode") == "dontAsk" and fake.mode(0) == "dontAsk"
+    assert flag(argv, "--permission-mode") == "auto" and fake.mode(0) == "auto"
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"][:len(agentrules.SCOUT_ALLOW)] == list(agentrules.SCOUT_ALLOW)
-    assert "Read(//srv/docs/**)" in rules["allow"] and rules["ask"] == []
+    assert "Read(//srv/docs/**)" in rules["allow"] and "Bash(*hk run *)" in rules["ask"]    # a write takes a tap
     prompt = flag(argv, "--append-system-prompt")
     assert agentrules.SCOUT_FILE.read_text().strip() in prompt and NOTES in prompt and GENERAL_NOTES not in prompt
     assert (flag(argv, "--model"), flag(argv, "--effort")) == ("scout-model", "high")
-    assert flag(argv, "--tools") == "Bash,Read" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
+    assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and "--strict-mcp-config" in argv    # `--tools` leaves MCP tools alone
 
 
 def test_no_model_or_effort_set_passes_neither(build, fake, clock):
@@ -286,7 +352,7 @@ def test_general_turn_is_unchanged(runner, fake, clock):
     runner.look(note, clock.t)
     settle(runner, clock, note)
     argv = fake.spawns()[0]["argv"]
-    assert flag(argv, "--permission-mode") == "default"
+    assert flag(argv, "--permission-mode") == "auto"    # a person's look, strict in `turn_mode` (here auto)
     rules = json.loads(flag(argv, "--settings"))["permissions"]
     assert rules["allow"] == list(agentrules.ALLOW) and rules["ask"]
     prompt = flag(argv, "--append-system-prompt")
@@ -338,8 +404,8 @@ def test_first_message_is_scout_message_and_resume_is_words(runner, fake, clock)
     runner.tell(cid, "carry on", clock.t)
     settle(runner, clock, cid)
     assert said(fake, 1) == ["carry on"]
-    assert flag(fake.spawns()[1]["argv"], "--resume") and fake.mode(1) == "dontAsk"
-    assert flag(fake.spawns()[1]["argv"], "--tools") == "Bash,Read"
+    assert flag(fake.spawns()[1]["argv"], "--resume") and fake.mode(1) == "auto"
+    assert flag(fake.spawns()[1]["argv"], "--tools") == "Bash,Read,WebSearch,WebFetch"
     assert "--strict-mcp-config" in fake.spawns()[1]["argv"]    # the scout's flags are the same on a --resume
 
 
@@ -350,7 +416,7 @@ def test_session_gone_starts_over_with_a_fresh_message(runner, fake, clock):
     wait_until(lambda: len(fake.spawns()) == 3 and said(fake, 2))
     first = said(fake, 2)[0]
     assert "You may file" in first and "Do today's look." in first and first.endswith("carry on")
-    assert "--session-id" in fake.spawns()[2]["argv"] and fake.mode(2) == "dontAsk"
+    assert "--session-id" in fake.spawns()[2]["argv"] and fake.mode(2) == "auto"
     wait_until(lambda: "Reading first." in texts(runner, cid, "claude"))
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
@@ -372,8 +438,8 @@ def test_restart_mid_scout_stays_dont_ask(runner, fake, clock, tmp_path):
         again.start(threading.Event())
         wait_until(lambda: len(fake.spawns()) == 2)
         argv = fake.spawns()[1]["argv"]
-        assert flag(argv, "--resume") == session and flag(argv, "--permission-mode") == "dontAsk"
-        assert flag(argv, "--tools") == "Bash,Read" and flag(argv, "--model") == "scout-model"
+        assert flag(argv, "--resume") == session and flag(argv, "--permission-mode") == "auto"
+        assert flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch" and flag(argv, "--model") == "scout-model"
         assert "--strict-mcp-config" in argv
         assert fake.spawns()[1]["env"][TIMEOUT] == "600000"
         wait_until(lambda: said(fake, 1))
@@ -395,7 +461,7 @@ def test_limit_retry_stays_dont_ask(runner, fake, clock):
     runner.tick(clock.t)
     wait_until(lambda: len(fake.spawns()) == 2)
     argv = fake.spawns()[1]["argv"]
-    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
     assert "--strict-mcp-config" in argv
     wait_until(lambda: said(fake, 1))
     assert said(fake, 1) == [agentrules.limit_message()]
@@ -499,13 +565,15 @@ def test_a_failed_turn_stays_idle_and_pushes_failing_once(runner, fake, clock):
     settle(runner, clock, [c["id"] for c in scouts(runner) if c["id"] != cid][0])
 
 
-def test_denials_become_agent_lines_and_the_turn_goes_on(runner, fake, clock):
-    play(fake, [{"ask": {"tool": "Bash", "input": {"command": "ssh web1"}, "description": "go there"}, "output": "never"},
-                {"ask": {"tool": "Read", "input": {"file_path": "/data/x"}}}] + GOOD)
+def test_a_scouts_prompt_waits_for_the_user_like_any_turns(runner, fake, clock):
+    """In `turn_mode` (here auto), what isn't allowed asks, as on any turn nobody typed; an answer lets it go on."""
+    play(fake, [{"ask": {"tool": "Bash", "input": {"command": "ssh web1"}, "description": "go there"}, "output": "ok"}]
+         + GOOD)
     runner.maybe_scout(clock.t)
-    cid = looked(runner, clock)
-    agent = texts(runner, cid, "agent")
-    assert "blocked by a rule: Bash: ssh web1" in agent and "blocked by a rule: Read: /data/x" in agent
+    cid = the_scout(runner)
+    wait_until(lambda: len(runner.store.open_prompts(cid)) == 1)
+    runner.answer(prompt_id=runner.store.open_prompts(cid)[0]["id"], allow=False, who="page", now=clock.t)
+    looked(runner, clock)
     assert runner.store.open_prompts(cid) == [] and row(runner, cid)["close_reason"] == "looked"
 
 
@@ -590,7 +658,7 @@ def test_a_word_typed_to_a_live_scout_stays_the_scouts_after_a_restart(runner, f
     try:
         wait_until(lambda: len(fake.spawns()) == 2)
         argv = fake.spawns()[1]["argv"]
-        assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+        assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
         assert flag(argv, "--model") == "scout-model" and fake.spawns()[1]["env"][TIMEOUT] == "600000"
         wait_until(lambda: said(fake, 1))
         assert said(fake, 1) == [agentrules.restart_message("also look at the backups")]
@@ -613,7 +681,7 @@ def test_a_word_typed_while_a_scout_waits_for_a_slot_joins_its_look(build, fake,
     runner.ask(cid, "and the backups too", clock.t)    # a person's words start at once, with no slot
     wait_until(lambda: len(fake.spawns()) == 2)
     argv = fake.spawns()[1]["argv"]
-    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
     assert fake.spawns()[1]["env"][TIMEOUT] == "600000"
     wait_until(lambda: said(fake, 1))
     first = said(fake, 1)[0]
@@ -633,7 +701,7 @@ def test_a_word_typed_to_a_scout_waiting_for_the_limit_joins_the_look(runner, fa
     runner.ask(cid, "never mind the limit", clock.t)
     wait_until(lambda: said(fake, 1))
     argv = fake.spawns()[1]["argv"]
-    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
     assert "never mind the limit" in said(fake, 1)[0]
     settle(runner, clock, cid)
     case = row(runner, cid)
@@ -656,7 +724,7 @@ def test_a_word_joined_to_a_look_while_the_limit_is_still_on_is_kept(runner, fak
     runner.tick(clock.t)
     wait_until(lambda: len(fake.spawns()) == 3 and said(fake, 2))
     argv = fake.spawns()[2]["argv"]
-    assert flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--resume") == session
+    assert flag(argv, "--permission-mode") == "auto" and flag(argv, "--resume") == session
     assert said(fake, 2) == [agentrules.limit_message()]
     settle(runner, clock, cid)
     assert row(runner, cid)["close_reason"] == "looked"
@@ -718,7 +786,7 @@ def test_a_tap_on_a_scout_waiting_for_a_slot_starts_it(build, fake, clock, tmp_p
     assert state(runner, cid) == "queued"
     assert runner.scout_now(clock.t) == cid
     wait_until(lambda: len(fake.spawns()) == 2)
-    assert len(scouts(runner)) == 1 and flag(fake.spawns()[1]["argv"], "--permission-mode") == "dontAsk"
+    assert len(scouts(runner)) == 1 and flag(fake.spawns()[1]["argv"], "--permission-mode") == "auto"
     settle(runner, clock, cid)
     gate.write_text("")
     settle(runner, clock, busy)
@@ -765,7 +833,7 @@ def gated(tmp_path, fake, *held):
 
 def is_the_scouts(spawn):
     argv = spawn["argv"]
-    return (flag(argv, "--permission-mode") == "dontAsk" and flag(argv, "--tools") == "Bash,Read"
+    return (flag(argv, "--permission-mode") == "auto" and flag(argv, "--tools") == "Bash,Read,WebSearch,WebFetch"
             and "--strict-mcp-config" in argv and flag(argv, "--model") == "scout-model" and spawn["env"].get(TIMEOUT) == "600000")
 
 
@@ -779,7 +847,7 @@ def test_a_word_that_joined_a_queued_look_keeps_the_look_the_scouts_across_a_res
     proc = runner._procs[cid]
     wait_until(lambda: (folder / "called.1").exists() and "and the backups too" in proc.sent)
     assert not proc.saw_init
-    (fake.dir / "sessions.json").write_text(json.dumps({proc.session: {"mode": "dontAsk"}}))    # the CLI would know it
+    (fake.dir / "sessions.json").write_text(json.dumps({proc.session: {"mode": "auto"}}))    # the CLI would know it
     again = restarted(runner)
     try:
         wait_until(lambda: len(fake.spawns()) == 1)
@@ -849,7 +917,7 @@ REPLY_DONE = [{"text": REPLY_SAID}, {"result": "success", "text": REPLY_SAID}]
 
 def is_general(spawn):
     argv = spawn["argv"]
-    return (flag(argv, "--permission-mode") != "dontAsk" and flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
+    return ("--strict-mcp-config" not in argv and flag(argv, "--tools") == ",".join(agentrules.AGENT_TOOLS)
             and "--strict-mcp-config" not in argv and "--model" not in argv and TIMEOUT not in spawn["env"])
 
 

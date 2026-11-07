@@ -27,7 +27,7 @@ This is the inside view, for someone changing the code. The README covers instal
 The core needs Python 3.13 and only the standard library. Everything that runs on a watched host (the tools,
 `hktool.py`, `hkinv.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work.
 
-The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (15 s), the daily
+The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (every second: `PUMP_S`), the daily
 look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
 and a pool for tool runs. The agent's tick runs every second too, and each live Claude Code process has a reader
 thread and a stderr thread.
@@ -40,7 +40,8 @@ folder at start. A tool with a bad `tool.toml` is kept as a broken tool with its
 the tools it turned off, which removing it turns on again.
 
 The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`, `every`, `timeout`, `changes`,
-`host`, `user`, `run_on`, `auto`, `label`, `triage`, `needs_confirm`, `runs_per_case`, `events` and `[params]`.
+`host`, `user`, `run_on`, `auto`, `label`, `triage`, `needs_confirm`, `events` and `[params]`. `runs_per_case` is read as
+nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - `auto = true` (needs `changes = true`) lets an approved safe-list entry run the tool on its own; `label` is the
   words for its fix button, such as `"Restart {unit}"`, with each `{param}` filled from the button's arguments.
 - `host` is a name, a list, `"all"` or `"any"` (the caller picks). With no `host`, the tool runs on the host marked
@@ -51,18 +52,18 @@ The keys: `title`, `description`, `card` (false, true or `"per-host"`), `order`,
 - `needs_confirm = true` makes `run_now` refuse a run without `confirm`, with the 409 a `changes` tool gets, and a page
   run takes its one confirm and the run code (`Engine.tool_needs_code`). It isn't `changes`: `_mark_due` and `fix_tools`
   read `changes` alone, so a run refreshes no card and the tool is never offered as a fix.
-- `runs_per_case = N` (default 0, no count) limits the runs one case may make. `hk run` and `hk read` send `case` from `HK_CASE`,
-  `/api/run` passes it on, and `_run` keeps it in `runs.case_id`. At the limit `run_now` raises `toolspec.TooManyRuns`,
-  a 429 with `code` `runs_per_case`, whose words say to write up what the turn has. A run with no `case` isn't counted, so
-  the page and triage aren't. Two parallel calls can pass the count by one or two; that isn't worth a lock.
+- `hk run` and `hk read` send `case` from `HK_CASE`, `/api/run` passes it on, and `_run` keeps it in `runs.case_id`, so
+  a run's row names the case it was for. Nothing counts by it.
 - `events = true` (default false) says what the tool finds happened and stays in its window (`logins`: a login in the last
   24 h), so no fix clears it: its findings' cases get no Resolve check (`CaseBook.check_of`). Nothing else reads it.
-- A bad value in any of the three makes a broken tool naming the key, and so does `needs_confirm` with a card or an
+- A bad value in any of the three (`triage`, `needs_confirm`, `events`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
 - `/api/self` says of each tool whether it's `scheduled`. The housekeepd card's slow and heavy lines are about what runs
   by itself, so they judge only a scheduled tool (an older daemon's answer, with no such field, judges all); its failing
-  line judges every tool. `failures` counts timeouts and non-zero exits, but not exit 2 of a run someone
+  line judges every tool, and fires at 3 failures in the hour that are also half its runs or more (2026-11-07: at "3"
+  alone 28 warns in a week, the ones at 5 to 10% load blips). Heavy is memory only: its CPU line's one warn was a daily
+  scan, heavy by design. `failures` counts timeouts and non-zero exits, but not exit 2 of a run someone
   asked for (a refused argument, answered where it was typed); a scheduled run's exit 2 counts.
 - `run_on = "local"` runs every host's instance on the hub, for tools that read housekeepd's own history.
 - Durations are tolerant: `60s`, `5 min`, `1h30m`, `2 days`.
@@ -220,40 +221,6 @@ skips, and for `update.service` with no named step unless a `whole` rule allows 
 the update script through `/run/housekeepd-update-only`, which it writes just before `systemctl start` and removes
 after it in any case. The script deletes it on reading and trusts it only for its own unit within 120 s, so no
 state outlives the one run.
-
-**The web reader** (`tools/web`). A turn that can read this fleet's files and fetch any address can be told, by a page,
-to read something and put it in an address, so reading the web and holding things are two processes. Domain lists would
-stop that, and also stop whatever nobody knew to list. No host, card or schedule; it runs on the local host, off triage's
-belt. With `needs_confirm`, `hk read web` is refused, and `hk run web` takes a tap in a strict turn.
-- It runs `HK_AGENT_COMMAND` with `-p <question>`, only `WebSearch` and `WebFetch`, no setting sources, no MCP, no slash
-  commands, no session, `dontAsk`, and `--settings` with those two allowed and `autoMemoryEnabled` false, since without
-  that each question leaves an empty folder under `~/.claude/projects`. `reader-flags.txt`'s words go last: a data file,
-  empty in the core, and no config key.
-- It runs in a new temp folder, removed after, with every `HK_*` variable out of its environment, except that
-  `HK_AGENT_PATH` leads its `PATH`, so a command that needs the `[agent] path` is found. Its folder has to be new: the
-  tool's own holds the tool. The environment keeps the rest, since its login is found from `HOME`. So the reader's
-  process holds the login, which the model doesn't see, and no key, file or history of ours; the model does see the
-  account's email, which the CLI puts in its context and has no switch to leave out. Only the rules in `READER_RULES`
-  stand between a page and it.
-- `question` passes one allow rule of the tool's own (`check_question`): a first character that is a letter or a digit,
-  so it can't read as a flag; at most 200 characters and words of 24; letters, digits, space and `-_+,?`; a `.` only
-  between digits, at most twice in a word, so `3.8` and `1.22.0` pass and a domain or an IP address doesn't. A refusal
-  says what to write. The rule stops an address written plainly; `READER_RULES` tells the reader the question is itself
-  untrusted, for one spelled out in words.
-- The reply is one JSON `result` object. The tool fails it when its `subtype` isn't `success` or `is_error` is
-  true, even if the other says otherwise (an `error_max_turns` with `is_error` false is a failure). Its words are `result`
-  on a success subtype and `errors` (a list of texts) on any other; with none it says "the reader failed", naming the
-  subtype when that is a plain lower-case word. A success prints only
-  in a `log` fence (`Report.log`, whose fence is longer than any in it) under one line saying it is data, so it can't draw
-  a button or a status row.
-- A refused question is exit 2, as `hk run --help` says of a refused argument, and the run stats don't count it as a
-  failure when someone asked for it (a scheduled run's exit 2 still counts): a topic typed wrong is answered where it was
-  typed. No command, a timeout, an error result or no answer is exit 1 with the reason on stderr. Only the words of an
-  error result, or the command's stderr when it printed no result at all (`claude: not found` arrives that way), are a
-  reason: a success with a bad exit says "the reader exited N", so an answer leaves only in its fence.
-  Long runs of backticks or tildes in an answer are cut to 8, so the fence round it stays short and a fold's cut can't
-  reach it. There's no retry. `READER_S` ends the command inside the tool's 9 minutes, so the folder still goes.
-- `runs_per_case = 30` counts a turn's questions, by `HK_CASE`.
 
 ## The markdown stream
 
@@ -576,16 +543,18 @@ first host named, or the home host, and `card` holds them all when there are sev
 memory: `Store.suggestion_by_key` looks by ident alone, so a key is global, and `thin` keeps `idea:` rows past the year,
 dropping only their timelines. An open key is refused, naming its case; a closed one is refused with its date and reason,
 unless `again` says what changed, which goes on top of the body. A closed row's `close_reason` is `dismissed`, `dismissed:
-<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one) or `done: idle for 7 days`; `expired` is also an accepted one whose last turn failed, left 7 days. `max_new` counts what was filed on the local day, however it ended
-and `again` included; `max_waiting` counts the waiting ones: open, with `idea` `new`.
+<reason>`, `expired`, `done`, `done: <reason>` (Dismiss on an accepted one) or `done: idle for 7 days`; `expired` is also an accepted one whose last turn failed, left 7 days. `[scout] max_new`, when set, counts what was filed on the local day, however it ended
+and `again` included; `max_waiting`, when set, counts the waiting ones: open, with `idea` `new`. Neither is set by
+default, and nothing caps a filing (2026-11-07, the user: "no cap"): the push window folds a flood of pushes. A title is
+one line, and a body has no size of its own beyond the route's 64 KiB: a push cuts what is long.
 
 `idea` is `new`, `task` or `accepted`, and `taps` follow it: Accept, Make it a task and Dismiss; Accept and Dismiss; Dismiss.
 `CaseBook.accept` returns False on a repeat, so the engine starts a turn only on True. `Engine.accept_case` checks the agent is on first (`AgentOff`, a 503, nothing changed), then `accept`, then `look` with `cases.ACCEPT_WORDS`: a person's look, strict, with no slot, the words where `NO_WORDS` would be, the title and body quoted as all evidence is. Where `look` starts no turn it returns False, and the words go as typed words go, with no `you` line (`ask(..., you=False)`), so they take no slot: a live process takes them on stdin, a process closing holds them for its `--resume`, and a limited case starts now. Every turn on a suggestion is strict, a typed reply's too, and the mode comes from the case, never from the words: `_claim`, the one place a process is made, gives a case of kind `suggestion` `STRICT_MODE` whatever mode it was handed, so a typed reply, a restart, a carry-on and a lost session's new start all land there, and a live process on a suggestion is always strict. An accepted idea whose last turn failed (`agent_last` is `failed`, no turn at work) offers Accept again, which starts the turn again; nothing is stored for it, and `CaseBook.accept` clears `agent_last` in the same step so a double tap is a repeat. A repeat answers 200 with `already`, so a double tap starts nothing. `Engine.dismiss_case(case_id, now, reason="")` hands the reason to `dismiss`, or to a tool case's Reject, and returns False for a case closed already (the route answers `already`, with how it closed). `tick` closes a `new` one `expired` 30 days after its last line (its filing, when it has no other) and an `accepted` one after 7 days idle, as an ask (`done: idle for 7 days`, or `expired` when its last turn failed, by the read that offers Accept again; it reads the last turn only, not Accept's own), but leaves one
 with a turn at work, and never touches a `task`. `verdict.suggestions` counts the waiting ones and joins `verdict.text`;
 `need_you` and `hk status`'s exit never see them.
 
-`open_scout_security` is `suggest`'s security branch: a `security` case under the same key memory, counted by `sender`, at
-most `SECURITY_PER_RUN` a turn, outside both limits. It has no verdict and no `_apply`: its `deadline` is today's `digest_at`,
+`open_scout_security` is `suggest`'s security branch: a `security` case under the same key memory, with no count per
+turn and outside both limits: the push window folds a flood of them into one summary. It has no verdict and no `_apply`: its `deadline` is today's `digest_at`,
 or now when that has passed, so `tick` holds it across a restart and `decide` pushes it once, and Dismiss waits for that push
 as on any security case.
 
@@ -613,17 +582,13 @@ on patterns: `/srv/foo`, quoted spellings, `//srv`, `/srv/.`, a command that rea
 folder; and `hk settle "see /srv for it"` takes a tap, which is rare and shows the words. The other ask is any command
 that says `HK_CASE`, since the server takes the case from the client's environment and
 `HK_CASE=<another note> hk settle x` would close someone else's note. `allow` for the read verbs and `Read` of
-`/var/log`, `/etc`, `/proc`, `/sys` and `/usr` (not the home folder); `deny` for
-housekeepd's config and token (the folders they default to, and the files too when the config moves them, the config
-file itself included) and each host's `off_limits`, in both the Bash form (`cat`, `ls` and `cd`; a folder has no
-slash after it, so `ls /etc/housekeepd` matches) and the Read form (an `off_limits` entry as the path and as
-everything under it); an `off_limits` entry with nothing but slashes and stars makes no rule, since it would deny
-every command. A deny only matches the spelling it names: with `/etc` readable, a glob such as `cat /etc/hou*/x`
-passes it. That is accepted, because what keeps a secret out of the model's view is the redaction of tool results
-(a hook in Claude Code's own settings), not these rules; the denies stop the plain spelling and the asks protect the
-disks. The generic secret paths (`/etc/shadow*`, SSH host keys,
-`/etc/ssl/private`, `/proc/*/environ` and `mem`; all under an allowed system path) get the Read form only: a Bash form is a deny with no tap, and
-would refuse harmless text such as `hk tell --security "/etc/shadow changed"`. The site's `settings`
+`/var/log`, `/etc`, `/proc`, `/sys` and `/usr` (not the home folder); `deny` for each host's `off_limits`, in both
+the Bash form (`cat`, `ls` and `cd`) and the Read form (the path and everything under it), which protect the disks
+behind them; an `off_limits` entry with nothing but slashes and stars makes no rule, since it would deny every command.
+No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
+process can't be walled off from root's files, so the old denies of housekeepd's config and token and of the generic
+secret paths were a spelling filter a glob passed. What keeps a secret out of the model's view is the model, its
+instructions and the redaction of tool results (a hook in Claude Code's own settings). The site's `settings`
 file is joined to these: its rule lists are added, and its other keys are kept. A settings file that can't be read,
 or whose shape could lose the core's rules, raises `RulesError` rather than running without them. The
 system prompt is `agent-system.md`, then the site's `notes` file, then each host's `off_limits`. A new session's first
@@ -633,13 +598,19 @@ to Anthropic). The message says itself that the quotes are data, because a sessi
 terminal has no system prompt from us.
 
 **The scout's rules.** `settings_for(config, hosts, kind)` and `system_prompt(config, hosts, kind)` take `"scout"`; any
-other kind is a general turn. Its mode is `SCOUT_MODE`, `dontAsk`, where what isn't allowed is refused with no
-`control_request`. Its `allow` is only `SCOUT_ALLOW` and each `[scout] reads` as `Read(//<path>)` and `Read(//<path>/**)`:
-no system paths, since `hk read` reaches every host, and none of the site's allow. Its `ask` is empty, and `Bash(*hk run *)`
-would refuse `hk run web`. Its `deny` is the general one and the site's; the site's other keys stay. `dontAsk` refuses only what would have asked,
-and some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt), so `allow` is not the scout's reach: its spawn passes
-`--tools Bash,Read` (`SCOUT_TOOLS`), not a deny list of names, which new tools would outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools Bash,Read` alone `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server). `agent-scout.md` replaces `agent-system.md`, whose words send a turn to routes
-`dontAsk` refuses, and `[scout] notes` replaces `[agent] notes`; each host's `off_limits` follows as ever.
+other kind is a general turn. Its mode is `[agent] turn_mode`, as for every turn nobody typed, so in `auto` the same
+classifier guards it (it ran in `dontAsk` until 2026-11-07, beside a sealed web reader; see docs/lessons.md). Its `allow`
+is only `SCOUT_ALLOW` and each `[scout] reads` as `Read(//<path>)` and `Read(//<path>/**)`: no system paths, since
+`hk read` reaches every host, and none of the site's allow. Its `ask` and `deny` are every turn's and the site's, so a
+write (`hk tell`, `hk run`) takes a tap and waits for the user, as anywhere; the site's other keys stay. A command outside
+`SCOUT_ALLOW` and the asks goes to the mode: the classifier in `auto`, a prompt in `default`. Rules are not the scout's
+reach, since some tools never ask (`ListAgents` and `SendMessage` ran in `dontAsk` with no denial and no prompt): its
+spawn passes `--tools Bash,Read,WebSearch,WebFetch` (`SCOUT_TOOLS`), not a deny list of names, which new tools would
+outrun, and `--strict-mcp-config`, because `--tools` doesn't touch MCP tools (measured on the real CLI: with `--tools
+Bash,Read` alone `init.tools` still held 160 of them; with both it is `Bash` and `Read`, and no MCP server). It reads the
+web with Claude Code's own WebSearch and WebFetch, as every other turn can. `agent-scout.md` replaces `agent-system.md`,
+whose words are written for a turn on one case, and `[scout] notes` replaces `[agent] notes`; each host's `off_limits`
+follows as ever.
 
 `CaseBook.scout_brief(now)` computes what the scout is told, and `scout_message` only words it: a pure function, with a
 header of ours and everything else quoted under one marker, redacted line by line, and never cut, since what it may not
@@ -656,13 +627,17 @@ is held, saying so, and filing that key is how the scout tells the user.
 **The scout's turn** (`agent.py`). `maybe_scout`, on the daemon's 60 s loop beside `maybe_look`, does nothing with no
 `[scout] at` or the agent off, so a look the agent missed comes when it is back that day. At or after `at` it writes meta
 `scout_day` first, so a restart never looks twice in a day. An open scout with no turn going (`idle`, or never started)
-closes `failed`, with no push of its own, and one whose look is on (`look_on`) means none that day. A reply running on one, or a look a person stopped that is still exiting, is no look: a new one opens, and the old case waits for the following `at`. Else
+closes `failed`, with no push of its own. One whose look is still on (`look_on`), in any state, is replaced
+(`_take_over`): a prompt it holds is denied with `TAKEN_OVER` ("a newer run of this scheduled look took over"), its turn
+stops as a Stop does, and it closes `replaced by the next day's look`. That is the one way a look nobody watches ends,
+since no turn ends by its age or a prompt by time. A reply running on one, or a look a person stopped that is still
+exiting, is no look: a new one opens, and the old case waits for the following `at`. Then
 `open_scout`, and `_admit`, so it takes a slot and queues like any start nobody asked for at that moment. `scout_now`
 (`hk scout`, `POST /api/scout`) is a person's tap: AgentOff with the agent or the scout's own files off, `ScoutBusy` with one
 on, but a scout `queued` for a slot is started now (`look`), and one `limited` stays busy, saying it waits for the limit;
 else `open_scout` and `look`, with no slot, and `scout_day` stays as it is, and it needs no `at`. Both hold one start lock from the check to the
 claim, so two at once start one; a reply running on a scout, closed or not, is no scout on.
-- *What differs.* `_mode(case, typed)` gives a scout's own turn `SCOUT_MODE`, and other typed words `typed_mode`. A scout's
+- *What differs.* `_mode(case, typed)` gives a scout's own turn `turn_mode`, and other typed words `typed_mode`. A scout's
   own turn (`_scouts`) is a scout's case that has had no reply (`cases.agent_reply`, below) with no typed words, or with typed
   words that find it waiting (`queued` for a slot or `limited`) holding none typed: they join the look, decided at the door as a suggestion's are.
   `_claim` sets `proc.scout` from the same test, and that alone picks `settings_for` and `system_prompt`'s kind,
@@ -677,8 +652,8 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
   only a look. The one exception is a session gone at a `--resume`, which starts a look over as the look, as before (`_claim`'s
   `scout=`). An older store gains the column, 0. Typed words held while the daemon stops stay untyped for a look, `_hold_words`
   included, so a word typed during its `Popen` leaves it the look.
-  Words typed to a live scout reach that process, under its rules, and stay untyped across a restart (`NO_TAP_MODES`: a
-  reply to a `default` or `dontAsk` process never becomes a typed one). `off_reason` checks only what every turn needs; a
+  Words typed to a live scout reach that process, under its rules, and stay untyped across a restart (`_typed_to`: a
+  reply to a `default` process or to a scout's own turn never becomes a typed one). `off_reason` checks only what every turn needs; a
   scout notes file that can't be read stops the scout alone, through `scout_off_reason` (`maybe_scout`, `scout_now`,
   `status.scout.why`), saying `[scout] notes`.
 - *The first message* is `scout_message` on a new session, the session-gone restart's included, with any words after it; a
@@ -700,7 +675,7 @@ claim, so two at once start one; a reply running on a scout, closed or not, is n
 in `Config.agent_cwd` (made at the first spawn: by default an empty folder `agent` beside the database, because Claude Code
 reads its working folder with no tap in a strict turn, and what is outside it takes a tap there; a typed turn reaches other
 paths by their full names) and in its own process group. A case has at most one process. Typed words
-run in `typed_mode`, but on a suggestion, which `_claim` keeps in `turn_mode`; a look (also one on a finding) or a `tell` runs in `turn_mode`, and on a scout's case in `dontAsk`. The mode, the settings, the system
+run in `typed_mode`, but on a suggestion, which `_claim` keeps in `turn_mode`; a look (also one on a finding), a `tell` and a scout's own turn run in `turn_mode`. The mode, the settings, the system
 prompt and `--tools` go on every spawn. `--tools` is the built-in tools a turn has, whatever its rules (it names no MCP tool): `AGENT_TOOLS`, a list of what is wanted, or `SCOUT_TOOLS` for a scout's own turn, which also passes `--strict-mcp-config` (every other turn keeps the user's MCP tools, which take a tap under its strict rules). A built-in tool the CLI adds stays out until someone puts it there, so a turn can't
 leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOLS` by the user's explicit allow (docs/limitations.md), and never on `SCOUT_TOOLS`. A new session's first line is `first_message`; a resume sends the words alone.
 - *The lock* is a leaf: under it only memory and the store. Upcalls to the CaseBook, pipe writes and `Popen` come after
@@ -714,7 +689,8 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   go with it. A person's `look` on a `queued` case starts it now with what it holds; on a `limited` one it is a no-op.
   A case id may come as digit text: `ask`, `tell` and `look` all turn it into the row's id before anything looks at
   the process table.
-- *Slots.* `max_running` counts live processes that no words started; that never changes for a process, so a typed
+- *Slots.* `max_running` is not set by default, and then nothing waits for a slot (2026-11-07, the user: "No cap").
+  When a config sets it, it counts live processes that no words started; that never changes for a process, so a typed
   reply to a strict one neither frees its slot nor loosens its mode. Typed words never wait and take no slot, and
   neither does a person's `look` (a tap on Look into it or Ask Claude: claimed at once, strict, `no_words` false), so
   prompts waiting on strict turns can't starve the user. Only the starts nobody asked for at that moment take a slot:
@@ -730,8 +706,9 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   (SIGTERM is the backstop). `tick` sends SIGTERM to the group 10 s after `stop_at`, SIGKILL 5 s after that. A stop
   beats a missing session and a limit, also one that lands while the exit's lines are being written (`_finish` looks
   again under its last lock). A message after a Stop is new intent: it is held, and starts `--resume` at exit. A Stop
-  during the `Popen` sends no first message. A process past 6 hours takes the same path, with a line and a push, except
-  that words held for it survive, since nobody asked for them to go.
+  during the `Popen` sends no first message. No process is stopped for its age (the 6-hour stop went on 2026-11-07:
+  the longest real turn took 1.75 h and none hung; Claude Code bounds its own tool calls, a person can Stop any turn,
+  and the scout's, which nobody watches, is replaced by the next day's).
 - *Out of limit.* Each `rate_limit_event` goes to meta `agent_limit` as `{status, resets_at, kind, at}`, so a restart keeps
   it. Only `rate_limit_info.status == "rejected"` plus a failed turn makes a case `limited`, with one exception, the
   CLI's own: a `rejected` event with `isUsingOverage` true is a turn running on bought credits, and is kept as `allowed`
@@ -784,7 +761,7 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   table so a message meanwhile reaches its outbox; then one lock block takes the process out, reads the words and
   writes the row. A store write is made before the process is registered. If the store fails, the table is still
   freed, so the next message starts a process; the row may read `running` until then.
-- *The reader* reads bytes up to 8 MiB a line; a longer one is dropped to its newline with one `agent` line. A line that
+- *The reader* reads each line whole, however long: every line is a message, and none was near the old 8 MiB cap. A line that
   isn't JSON or isn't an object is skipped, and events are read by `.get`; an error in a handler, or in a store write
   for one line, is logged and the next line is read. `close()` also ends a process whose spawn was in flight, and its
   reader never starts. An event with `parent_tool_use_id` is a subagent's: not
@@ -827,7 +804,10 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   raw or their shown words (clients have only those), and sent in the raw ones. `say`, the lead-in every client shows,
   is built here. A subagent's prompt names the `description` of the task its `agent_id` is.
 - *How a prompt ends.* An answer; a `control_cancel_request`, which voids it with no answer sent; the process's end,
-  which voids it; or 4 hours with no answer, which denies it. Each writes one `asked` line. A `result` while one is open
+  which voids it; or, on a scout, the next day's look, which denies it with `TAKEN_OVER`. Nothing denies a prompt by
+  time: on a note, a Look into it or a typed ask it waits for the user, a day or a week. An answer after an hour costs a
+  cold re-read of the conversation, since Claude's prompt cache keeps it an hour: a cost, never a reason to deny. Each
+  writes one `asked` line. A `result` while one is open
   keeps stdin open, and the grace starts when it ends (a subagent's prompt is the case: the main turn's tools are
   never waiting across a `result`). Stdin closed, a prompt can't be answered: a line, and the process
   is stopped (SIGTERM after 10 s, SIGKILL 5 s later), `agent_last` `stopped`, unless words are held, which still start
@@ -973,8 +953,8 @@ verdict landing after that adds its line and leaves the answer.
 
 **Picking up notes** (`AgentRunner._pick_up`, last in each `tick`). A note the model couldn't settle
 (`Store.pickup_notes`: open, `needs_claude`, no session, an empty `agent_state`) starts a strict no-words turn by
-itself, urgent and security notes first and then oldest first. There is no daily cap: `max_running` is the only limit,
-and each free slot takes one note. The rest wait unmarked, so the queue never fills with notes, and whatever is queued
+itself, urgent and security notes first and then oldest first. There is no daily cap, and with no `max_running` (the default) every
+such note starts at once; with one set, each free slot takes one note. The rest wait unmarked, so the queue never fills with notes, and whatever is queued
 goes first. None starts while the agent is off, `limit_reached`, or failing (below). The empty `agent_state` means one
 try: a spawn that fails clears a session that never began, but leaves `idle`, so nothing retries, and a Stop likewise.
 A failed note stays under Needs you, and a tap or typed words can start it again. It changes nothing without a tap. It
@@ -1024,8 +1004,11 @@ The first look also reviews each host's security baseline once.
 
 `notify.Notifier.queue()` only writes a row; `pump()` sends on its own thread. Rows survive a restart.
 
-- At most 4 pushes per 10 minutes. The rest merge into one summary push, which names every security alert by
-  title and has no buttons.
+- At most 4 pushes per 10 minutes (`WINDOW_MAX`, `WINDOW_S`: notification flood control, the user's choice of
+  2026-11-07). The rest merge into one summary push, which names every security alert by title and has no buttons. A
+  prompt's push (kind `prompt`) and the digest neither count toward it nor wait for it (`WINDOW_FREE`): a person is
+  blocked on a prompt, and a summary can't carry its Allow. In the measured week only prompts were ever held by it.
+- The pump runs every second (`PUMP_S`): at 15 s every push waited 9.4 s at the median for it.
 - **A group's case** pushes once for each run that brings a new member. On an open case that is one more push
   (`CaseBook.group_changed`): the title has the new count and the body starts `<n> more since the last push`. A case
   that hasn't pushed yet does nothing more: its one push carries the count. New means no item and not on the case's
@@ -1038,8 +1021,7 @@ The first look also reviews each host's security baseline once.
   to ntfy's limits. `notify.shown_body()` is the one transform of a body, for the send and for the check below.
 - **A prompt's push** (`agent.prompt_push`, kind `prompt`) is queued by the runner's tick once a prompt has been open
   `PROMPT_PUSH_S`, so someone at the page isn't pinged. Its `push_id` goes on the prompt's row. It is `security` for the
-  notifier's purposes: never held by the cap, and named first in a summary, where its buttons are lost and Needs you
-  answers. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
+  notifier's purposes: never held by the cap. It never waits for the window, so it is never in a summary. Allow and Deny (`POST api/prompt/<code>/allow|deny`) need all of: kind `tool`, tool `Bash`, no
   `requires_user_interaction`, a page URL, a command of at most 240 characters with no run of three spaces (a
   collapsed notification could hide a tail), a tool input holding only `command`, `description`, `timeout` and
   `run_in_background` (Allow answers with the whole input), a command that is ASCII and printable (a look-alike letter,
@@ -1050,7 +1032,7 @@ The first look also reviews each host's security baseline once.
   command, a blank line, and the description (one line, 200 characters).
   Otherwise the title is `<host>: Claude is waiting` and the body the first question of an `AskUserQuestion` or the first
   line of a plan (cut at a word, 200 characters), else the description or the tool's name, with no command. A
-  command is never in a title. The end of a prompt, by an answer, a cancel, a stop, its 4 h or a restart, withdraws a
+  command is never in a title. The end of a prompt, by an answer, a cancel, a stop, the next day's look replacing a scout's, or a restart, withdraws a
   push still queued; a tap on one already sent is a 410. The tick queues under the lock that takes the prompt out of
   memory, so an answer either stops the push or finds its `push_id`.
 - **Ask Claude** (`CaseBook._ask_action`) goes on every case's push when there is room under `ACTIONS_MAX`, a tool case's
@@ -1086,7 +1068,7 @@ The first look also reviews each host's security baseline once.
   `still running`, `failed: <reason>` (the reason being its last `agent` line but `started`), or the person's own
   words for a Stop or Dismiss (`stopped`, `dismissed: <reason>`), which is no failure. `status.scout.last_line` is the
   same answer, computed once (`_scout_said`). With
-  `max_waiting` waiting it starts `it has stopped filing: n are waiting`, whether or not there was a look. On a local
+  `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look. On a local
   Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
   cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
   findings; a paused line is never cut, and the `Scout:` and `Tasks:` lines are cut to 300 bytes. A host line's cut says no
@@ -1095,7 +1077,8 @@ The first look also reviews each host's security baseline once.
 ## The page and the API
 
 `web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). `tailscale serve`
-proxies to it. An optional loopback TCP listener serves only `/api/health` and `/api/events`.
+proxies to it. An optional loopback TCP listener serves only `/api/health` and `/api/events`, with no cap on
+connections at once (its one client sends about ten events a day; `IDLE_S` frees a silent one).
 
 **Who may act as the user:**
 
@@ -1115,10 +1098,10 @@ holds its problem, and the code is kept), and an offer's `/api/safe/<code>` appr
 
 **The inventory.** `GET /api/inventory?host=&kind=&q=&literal=&changes=<duration>&limit=` takes no tap and no code. It
 answers `{"rows", "total", "capped", "counts", "overview", "left_out", ...}`: the open rows (named columns: `host`,
-`kind`, `source`, `name`, `version`, `flags`, `first_seen`, `last_seen`), at most `limit` (2000 by default, a whole number
-above 0), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
+`kind`, `source`, `name`, `version`, `flags`, `first_seen`, `last_seen`), all of them, or at most `limit` when the reader asks for
+fewer (a whole number above 0; no default since 2026-11-07, when the old 2000 already cut the largest watched host), how many matched, whether some were left out, and every host's counts by kind whatever the other filters. A
 read that asks for no words and no kind is the overview, and says so: `overview` is true, `kinds` are `OVERVIEW_KINDS`
-(every kind but `package`, whose thousands would sit behind the cap) and `left_out` names what was left out. With
+(every kind but `package`, whose thousands would flood a bare read) and `left_out` names what was left out. With
 `changes` it answers `{"changes", "total", "capped", "since", "reads"}` instead: `Store.inventory_changes` over that
 window, newest first, cut to `limit` like the rows. Both answers carry `reads`: for each host asked (the one named, or the whole fleet),
 `{"host", "at", "base", "age", "base_age", "state"}`: when the inventory tool last stored a whole run of it and its first
@@ -1341,8 +1324,7 @@ allow it: in another strict turn it is a plain prompt, and the server refuses wh
 to `POST /api/suggest` `{case, key, title, body, hosts?, again?, security?}`, CLI token only (a page caller gets 403, code
 `cli_only`), as `/api/settle`. The answer is 201 `{case}`, or `SuggestRefused`'s status, words and `code`. A field of the
 wrong type is refused under the code of what it fills, and a `case` no row can have is `no_scout_turn`. `-` reads the body
-from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument. `hk` refuses a body
-over `IDEA_BODY_MAX` itself, as `hk tell` does, so a huge one never reaches the route's limit.
+from stdin, which is how it keeps backticks, quotes and words a deny rule would match in an argument.
 
 `hk scout [--json]` posts to `/api/scout` and prints the case. It isn't in `READ_VERBS`, so it takes a tap under `HK_AGENT`, and
 since it is always bare, `ask_rules` also makes `Bash(*hk scout)`: the space in `Bash(*hk scout *)` may not match it.

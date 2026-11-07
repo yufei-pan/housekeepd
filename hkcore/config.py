@@ -282,7 +282,7 @@ class AgentConfig:
     path: tuple = ()    # folders added to the child's PATH
     typed_mode: str = "default"    # the permission mode of a spawn from typed words, on anything but a suggestion
     turn_mode: str = "default"    # the permission mode of every other turn, and of every turn on a suggestion
-    max_running: int = 3
+    max_running: int | None = None    # turns nobody typed at once; None: no cap (the user, 2026-11-07: "No cap")
     notes: str = ""    # a file appended to the system prompt
     settings: str = ""    # a JSON file merged into the settings the child gets
 
@@ -295,8 +295,10 @@ class ScoutConfig:
     effort: str = ""    # its `--effort`; likewise
     notes: str = ""    # a file appended to its system prompt
     reads: tuple = ()    # absolute paths it may read, files or folders
-    max_new: int = 3    # suggestions it may file in a local day
-    max_waiting: int = 10    # with this many waiting, it files only security matters
+    # No cap by default (RULES.md rule 11: no limit until there is a problem; the user, 2026-11-07, on the old 3 and
+    # 10: "no cap"). A set key still caps, as it always did. The push window folds a flood of filings' pushes.
+    max_new: int | None = None    # suggestions it may file in a local day
+    max_waiting: int | None = None    # with this many waiting, it files only security matters
 
 
 @dataclass

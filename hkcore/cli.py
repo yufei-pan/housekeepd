@@ -46,6 +46,7 @@ from hkcore.toolspec import CONFIRM_REQUIRED, PROPOSAL_BYTES_MAX
 DEFAULT_SOCKET = "/run/housekeepd/web.sock"
 DEFAULT_TOKEN = "/run/housekeepd/cli.token"
 GET_TIMEOUT_S = 15
+#   not measured (request times aren't logged): the slowest answers are reads of the store, well under a second
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
 READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail] [--raw] [key=value | --key value ...]"
@@ -703,8 +704,8 @@ def cmd_read(client, argv):
 
 
 def _stream_tool(client, payload, host, raw):
-    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set:
-    what a tool's runs_per_case counts by."""
+    """POST /api/run, its output as it comes; the exit code. Every run sends the turn's own case when `HK_CASE` is set,
+    so the run's row names the case it was for."""
     if host:
         payload["host"] = host
     case = os.environ.get("HK_CASE", "").strip()
@@ -802,8 +803,8 @@ Options:
   --changes 7d    What changed in that window instead, packages included: new, changed or gone, newest first. It says
                   which hosts were not read whole inside the window (stderr, first), and says "nothing changed"
                   only of the hosts that were, naming them.
-  --limit N       How many rows or changes at most (default 2000, a whole number above 0); a read that was cut says so
-                  on stderr, first.
+  --limit N       How many rows or changes at most (a whole number above 0; default all); a read that was cut says
+                  so on stderr, first.
   --json          The raw answer.
 
 Exit: 0 shown, even with nothing to show; 2 a wrong command line; 3 housekeepd not answering."""
@@ -1356,9 +1357,9 @@ SUGGEST_HELP = """%s
 The scout files one idea with this, on a case running a scout turn (HK_CASE). The server decides everything: the
 refusals are words to act on, exit 2. KEY names the idea for good: lower case, spaces read as `-`, then letters, digits
 and `:._-`, at most 81. A key with an open case can't be filed; a closed one comes back only with --again saying what
-changed, which goes on top of the body. A title is at most 120 characters and a body at most 4 KB.
+changed, which goes on top of the body. A title is one line.
 --host names what it is about (repeat it for more; none means the home host). --security files a security matter,
-pushed at digest time, at most 2 a turn. Options end at the first other word; `-` alone reads the body from stdin,
+pushed at digest time. Options end at the first other word; `-` alone reads the body from stdin,
 which is how a body keeps its quotes, backticks and rule words:
 
   hk suggest --key old-cron --title 'An old cron job' - <<'EOF'
@@ -1623,6 +1624,7 @@ ASK_ACTIVE = ("queued", "running", "waiting", "closing")    # a turn is on its w
 ASK_POLL_S = 1
 ASK_QUIET_POLLS = 3    # polls (seconds) `hk ask` prints nothing before it says the turn is going on
 ASK_DOWN_S = 60    # how long a poll waits out housekeepd not answering: a restart carries the turn on
+#   7 times the longest measured restart (1 to 8 s, 12 restarts)
 ASK_WHO = {"claude-tool": "tool"}
 _PROMPT_ID = re.compile(r"#?(\d{1,12})")
 _PROMPT_VERBS = {"allow": "allow", "yes": "allow", "deny": "deny", "no": "deny", "answer": "answer"}

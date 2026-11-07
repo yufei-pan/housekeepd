@@ -13,14 +13,15 @@ READ_VERBS = {"status", "list", "history", "show", "read", "settle", "suggest", 
 ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
          "Bash(hk history:*)", "Bash(hk settle:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Read(//var/log/**)",
          "Read(//etc/**)", "Read(//proc/**)", "Read(//sys/**)", "Read(//usr/**)")
-SCOUT_MODE = "dontAsk"    # what isn't allowed is refused, with no prompt: nobody is there to tap
-# No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow or ask.
+# The scout runs in `[agent] turn_mode`, like every turn nobody typed, so the same classifier guards it in `auto`.
+# No system paths: `hk read` reaches every host. `[scout] reads` come after these, and nothing of the site's allow.
 SCOUT_ALLOW = ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-               "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)", "Bash(hk run web:*)")
-# What a turn has. `dontAsk` refuses only what would have asked, and some tools never ask, so rules aren't a turn's reach:
-# `--tools` is, for the built-in ones. It names no MCP tool: the scout's spawn adds `--strict-mcp-config` for those. A list of
-# what's wanted, not of what isn't: new tools are left out until someone wants them.
-SCOUT_TOOLS = ("Bash", "Read")
+               "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)")
+# What a turn has. Rules aren't a turn's reach: some tools never ask, so no mode or rule stops them. `--tools` is,
+# for the built-in ones. It names no MCP tool: the scout's spawn adds `--strict-mcp-config` for those. A list of
+# what's wanted, not of what isn't: new tools are left out until someone wants them. The scout reads the web with
+# Claude Code's own WebSearch and WebFetch, as every other turn can.
+SCOUT_TOOLS = ("Bash", "Read", "WebSearch", "WebFetch")
 AGENT_TOOLS = ("Bash", "Read", "Edit", "Write", "NotebookEdit", "Task", "AskUserQuestion", "EnterPlanMode", "ExitPlanMode",
                "WebFetch", "WebSearch", "Skill", "ToolSearch", "Monitor", "TaskStop", "SendMessage", "ListAgents")
 RULE_LISTS = ("allow", "ask", "deny")
@@ -90,12 +91,9 @@ def ask_rules(commands, hosts=()):
             + list(ROOT_ASKS) + trees + ["Bash(*HK_CASE*)"])
 
 
-OWN_DIRS = ("/etc/housekeepd", "/run/housekeepd")    # housekeepd's config and its CLI token, where they default to
-# Secrets any host holds. /etc and /proc are allowed, and these live under them. A deny matches only the spelling it
-# names, so a glob (`cat /etc/ssh/ssh_host_*_key`) passes it and runs: what really keeps a secret out of what the
-# model sees is the tool-result redaction hook, not these rules.
-SECRET_PATHS = ("/etc/shadow*", "/etc/gshadow*", "/etc/ssh/*key*", "/etc/ssl/private/**", "/proc/*/environ",
-                "/proc/*/mem")
+# No deny keeps a secret out (2026-11-07, the user's pick "Stay root"): a turn runs as root, and on one host a root
+# process can't be walled off from root's files, so a list of secret paths is a spelling filter (a glob passed it). What
+# keeps a secret out of what the model sees is the model, its instructions and the tool-result redaction hook.
 
 
 def _makes_rule(glob):
@@ -108,24 +106,12 @@ def skipped_off_limits_lines(hosts):
             for host in hosts for glob in host.off_limits if not _makes_rule(glob)]
 
 
-def deny_rules(hosts, config=None):
-    """What the agent may never read. housekeepd's config and token (the folders they default to, and the files
-    `config` names when it moves them) and each host's off_limits get the Bash form (`cat`, `ls` and `cd` need it;
-    no slash after a folder, so `ls /etc/housekeepd` matches) and the Read form, an off_limits entry as the path
-    itself and as everything under it. The generic secret paths get the Read form only: a Bash form would hard-deny
-    harmless text such as `hk tell --security "/etc/shadow changed"`, which has no tap. An off_limits entry with
-    nothing in it but slashes and stars would deny every command, so it makes no rule (the prompt still lists it).
-    Every glob appears once."""
+def deny_rules(hosts):
+    """What the agent may never touch: each host's off_limits, which protect disks a read or a walk would wake, not
+    secrets. Each gets the Bash form (`cat`, `ls` and `cd` need it) and the Read form, as the path itself and as
+    everything under it. An entry with nothing in it but slashes and stars would deny every command, so it makes no
+    rule (the prompt still lists it). Every glob appears once."""
     rules = {}
-    for d in OWN_DIRS:
-        rules["Read(/%s/**)" % d] = rules["Bash(*%s*)" % d] = None
-    if config is not None:
-        for path in (config.path, config.cli_token, config.hosts_file):
-            path = str(path) if path else ""
-            if path and not any(path.startswith(d + "/") for d in OWN_DIRS):
-                rules["Read(/%s)" % path] = rules["Bash(*%s*)" % path] = None
-    for glob in SECRET_PATHS:
-        rules["Read(/%s)" % glob] = None
     for host in hosts:
         for glob in host.off_limits:
             glob = glob.rstrip("/")
@@ -168,14 +154,14 @@ def _scout_reads(paths):
 
 def settings_for(config, hosts, kind=""):
     """What the child gets as --settings: the site's file with the core's rules joined to its own. For kind `scout`,
-    only the deny list is joined: it may do what SCOUT_ALLOW and its reads say and nothing else, and it has no ask list,
-    since `dontAsk` refuses what isn't allowed. Any other kind is a general turn."""
+    its allow list is SCOUT_ALLOW and its reads, not the site's or the general one; its ask and deny lists are every
+    turn's, so a write takes a tap there as anywhere. Any other kind is a general turn."""
     site = _site_settings(config.agent.settings)
     rules = site.get("permissions", {})
-    deny = deny_rules(hosts, config)
+    deny = deny_rules(hosts)
     if kind == "scout":
-        scout = {"allow": list(SCOUT_ALLOW) + _scout_reads(config.scout.reads), "ask": [],
-                 "deny": deny + rules.get("deny", [])}
+        scout = {"allow": list(SCOUT_ALLOW) + _scout_reads(config.scout.reads),
+                 "ask": ask_rules(COMMANDS, hosts) + rules.get("ask", []), "deny": deny + rules.get("deny", [])}
         return {**site, "permissions": {**rules, **scout}}
     core = {"allow": list(ALLOW), "ask": ask_rules(COMMANDS, hosts), "deny": deny}
     return {**site, "permissions": {**rules, **{name: core[name] + rules.get(name, []) for name in RULE_LISTS}}}
@@ -183,7 +169,7 @@ def settings_for(config, hosts, kind=""):
 
 def system_prompt(config, hosts, kind=""):
     """The core's file, the site's notes and each host's off_limits. Kind `scout` has its own file and notes in place of
-    the agent's, whose words send a turn to routes `dontAsk` refuses."""
+    the agent's, which are written for a turn on one case."""
     file, notes = (SCOUT_FILE, config.scout.notes) if kind == "scout" else (SYSTEM_FILE, config.agent.notes)
     parts = [_read(file, "system prompt")]
     if notes:
@@ -237,9 +223,11 @@ def first_message(case, evidence, lines, words, *, now, zone, known):
 
 
 def _may_file(brief):
-    """The header's line on what today's filing can be, from what the book worked out."""
+    """The header's line on what today's filing can be, from what the book worked out. `may_file` None: no cap is set."""
     n, waiting = brief["may_file"], brief["waiting"]
-    security = "A security matter is apart from that: at most %d `--security` filings a run." % brief["security_max"]
+    if n is None:
+        return "%d suggestion%s waiting for the user." % (waiting, "" if waiting == 1 else "s")
+    security = "A security matter is apart from that limit."
     if n:
         return "You may file %d suggestion%s today; %d waiting for the user. %s" % (n, "" if n == 1 else "s", waiting, security)
     why = "%d are waiting for the user, the most allowed" % waiting if brief["held_by"] == "waiting" \

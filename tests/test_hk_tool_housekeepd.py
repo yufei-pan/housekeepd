@@ -49,24 +49,27 @@ def keys(findings):
 
 
 def test_housekeepd_card_names_slow_failing_and_heavy_tools():
-    data = self_with([tool("slow", "hub", mean_wall_s=20, timeout_s=30), tool("failing", "hub", failures_1h=3),
+    data = self_with([tool("slow", "hub", mean_wall_s=20, timeout_s=30), tool("failing", "hub", failures_1h=3, runs_1h=6),
                       tool("heavy", "hub", max_rss_kb=300000), tool("fine", "hub")])
     f = hd.judge_self(data)
     assert {k for _, k in keys(f)} >= {"slow:slow@hub", "tool:failing@hub", "heavy:heavy@hub"}
     assert keys(f) == [("warn", "heavy:heavy@hub"), ("warn", "slow:slow@hub"), ("warn", "tool:failing@hub")]
     texts = {x.key: x.text for x in f}
-    assert texts["tool:failing@hub"] == "failing on hub keeps failing (3 of 60 runs)"
+    assert texts["tool:failing@hub"] == "failing on hub keeps failing (3 of 6 runs)"
     assert not any(x.text.startswith("hub") for x in f)
 
 
 def test_thresholds_are_exact():
     def one(**kw):
         return keys(hd.judge_self(self_with([tool(**kw)])))
-    assert one(failures_1h=2) == [] and one(failures_1h=3) == [("warn", "tool:host@router")]
+    # at least 3, and at least half the hour's runs (2026-11-07: 3 of 30 to 59 were load blips, half or more real faults)
+    assert one(failures_1h=2, runs_1h=2) == [] and one(failures_1h=3, runs_1h=6) == [("warn", "tool:host@router")]
+    assert one(failures_1h=3, runs_1h=7) == [] and one(failures_1h=3, runs_1h=59) == []
+    assert one(failures_1h=29, runs_1h=60) == [] and one(failures_1h=30, runs_1h=60) == [("warn", "tool:host@router")]
     assert one(mean_wall_s=14.9) == [] and one(mean_wall_s=15.0) == [("warn", "slow:host@router")]
     assert one(timeout_s=None, mean_wall_s=99) == []    # a tool that has since been removed has no timeout to compare with
     assert one(max_rss_kb=262143) == [] and one(max_rss_kb=262144) == [("warn", "heavy:host@router")]
-    assert one(cpu_s_1h=119.9) == [] and one(cpu_s_1h=120) == [("warn", "heavy:host@router")]
+    assert one(cpu_s_1h=500) == []    # no CPU line for a tool: its one warn was a daily scan heavy by design
     assert keys(hd.judge_self(self_with(rss_kb=524287))) == [] and keys(hd.judge_self(self_with(rss_kb=524288))) == [("warn", "rss")]
     gib5 = 5 * 1024 ** 3
     assert keys(hd.judge_self(self_with(db_bytes=gib5 - 1))) == [] and keys(hd.judge_self(self_with(db_bytes=gib5))) == [("warn", "db")]
@@ -75,8 +78,8 @@ def test_thresholds_are_exact():
 def test_unreachable_runs_do_not_count_as_failures():
     # the store counts failures without unreachable runs, and its failures already include timeouts
     assert keys(hd.judge_self(self_with([tool(failures_1h=0, unreachable_1h=60, runs_1h=60)]))) == []
-    f = hd.judge_self(self_with([tool(failures_1h=3, timeouts_1h=3, unreachable_1h=10, runs_1h=20)]))
-    assert [x.text for x in f] == ["host on router keeps failing (3 of 20 runs)"]    # timeouts are not added a second time
+    f = hd.judge_self(self_with([tool(failures_1h=3, timeouts_1h=3, unreachable_1h=10, runs_1h=6)]))
+    assert [x.text for x in f] == ["host on router keeps failing (3 of 6 runs)"]    # timeouts are not added a second time
     assert keys(hd.judge_self(self_with([tool(failures_1h=2, timeouts_1h=2)]))) == []
 
 
@@ -134,7 +137,7 @@ def test_housekeepd_tool_still_reads_self_through_api_get(monkeypatch):
         asked.append(path)
         return answers.pop(0)
     monkeypatch.setattr(hktool, "api_get", fake)
-    answers = [(200, self_with([tool("failing", "hub", failures_1h=5)]))]
+    answers = [(200, self_with([tool("failing", "hub", failures_1h=5, runs_1h=5)]))]
     out = io.StringIO()
     assert hd.main([], out=out) == 0 and asked == ["/api/self"]
     assert [f.key for f in blocks.parse(out.getvalue()).findings] == ["tool:failing@hub"]
@@ -178,7 +181,7 @@ def config_in(base, **kw):
 
 def test_housekeepd_tool_against_a_real_api(base):
     engine = FakeEngine()
-    engine.self_result = self_with([tool("failing", "hub", failures_1h=4)], pushes={"ntfy_url_set": False})
+    engine.self_result = self_with([tool("failing", "hub", failures_1h=40)], pushes={"ntfy_url_set": False})
     config = config_in(base)
     stop = serve(engine, config)
     try:
@@ -256,7 +259,7 @@ def test_housekeepd_on_python_39(base):
 def test_an_unscheduled_tool_is_never_heavy_or_slow_and_can_still_be_failing():
     reader = tool("reader", "hub", scheduled=False, max_rss_kb=500 * 1024, cpu_s_1h=300.0, mean_wall_s=500, timeout_s=540)
     assert hd.judge_self(self_with([reader])) == []
-    f = hd.judge_self(self_with([{**reader, "failures_1h": 3}]))
+    f = hd.judge_self(self_with([{**reader, "failures_1h": 30}]))
     assert keys(f) == [("warn", "tool:reader@hub")]
 
 

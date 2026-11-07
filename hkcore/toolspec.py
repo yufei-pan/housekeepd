@@ -21,7 +21,9 @@ from hkcore.config import parse_bool, str_list
 
 PARAM_TYPES = ("date", "int", "number", "text", "bool", "choice", "host")
 DEFAULT_EVERY = 60.0
+#   a card a minute, like the host card's; every shipped card tool sets its own
 DEFAULT_TIMEOUT = 30.0
+#   the host tool's own 30 s (p99 1.7 s on all but the largest host); every shipped tool sets its own
 DEFAULT_ORDER = 1000
 CONFIRM_REQUIRED = "confirm required"    # a run that takes `confirm`, without it; `hk read` knows these words
 HOSTS_TOOL = "hosts"    # the core's own findings about whole hosts: a tool can't take the name (they share the key)
@@ -96,17 +98,12 @@ class Tool:
     off: str = ""    # why it's turned off; "" means it's on
     triage: bool = True    # false: off triage's belt, and its known items get no Security review
     needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
-    runs_per_case: int = 0    # the runs one case may make; 0 means no count
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
 
 
 class ToolOff(LookupError):
     """A run of a tool that's turned off; the text says why. A LookupError so that whatever handles a tool that can't
     be run handles this too; `/api/run` answers it with 409 before its LookupError branch."""
-
-
-class TooManyRuns(Exception):
-    """A run of a tool past its `runs_per_case` for that case; the text says so. `/api/run` answers it with 429."""
 
 
 class ArgError(ValueError):
@@ -249,9 +246,7 @@ def _fill(tool, data, host_names, today, local=None):
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")
     tool.events = _flag(data, "events")
-    tool.runs_per_case = data.get("runs_per_case", 0)
-    if isinstance(tool.runs_per_case, bool) or not isinstance(tool.runs_per_case, int) or tool.runs_per_case < 0:
-        raise _SpecError("runs_per_case must be a whole number, 0 or more")
+    # `runs_per_case` (2026-11-07) is read as nothing: its one user, the scout's web reader, is gone
 
 
 def _label(value, params):
@@ -405,6 +400,7 @@ def _digest_entries(folder, rel, out):
 
 # What a proposal may hold in bytes: `hk tool propose` reads no further than this, and the server refuses past it.
 PROPOSAL_BYTES_MAX = 256 * 1024
+#   2.4 times the largest real tool folder (105,772 bytes)
 
 
 def folder_digest(path) -> str:

@@ -8,7 +8,7 @@ import re
 import pytest
 
 from hkcore import agentrules, cli
-from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_MODE, RulesError, ask_rules,
+from hkcore.agentrules import (ALLOW, NO_WORDS, READ_VERBS, SCOUT_ALLOW, SCOUT_FILE, SCOUT_TOOLS, RulesError, ask_rules,
                                deny_rules, first_message, limit_message, off_limits_parents, restart_message, scout_message,
                                settings_for, system_prompt, tool_verdict_message, whole_tree_rules)
 from hkcore.cases import CaseBook
@@ -181,49 +181,13 @@ def test_an_off_limits_file_is_denied_to_the_read_tool_itself(tmp_path):
     assert _asked(rules, "cat /etc/site.key")
 
 
-def test_deny_covers_housekeepds_own_files_in_both_forms():
-    rules = deny_rules([])
-    for rule in ("Read(//etc/housekeepd/**)", "Bash(*/etc/housekeepd*)", "Read(//run/housekeepd/**)",
-                 "Bash(*/run/housekeepd*)"):
-        assert rule in rules
-    for command in ("cat /etc/housekeepd/housekeepd.toml", "cat /run/housekeepd/cli.token", "ls /etc/housekeepd",
-                    "cd /run/housekeepd && cat cli.token"):
-        assert _asked(rules, command), command
-    # hk reads its token itself: its command text never holds the path
-    assert not _asked(rules, "hk status") and not _asked(rules, "hk show 4 --detail")
-
-
-def test_deny_follows_files_the_config_moved():
-    config = Config(cli_token="/srv/run/cli.token", hosts_file="/etc/housekeepd/hosts.toml")
-    rules = deny_rules([], config)
-    assert "Read(//srv/run/cli.token)" in rules and "Bash(*/srv/run/cli.token*)" in rules
-    assert not any("hosts.toml" in r for r in rules)    # already under a denied folder
-    assert not any("cli.token" in r for r in deny_rules([], Config()))
-    assert "Bash(*/opt/hk/hosts.toml*)" in deny_rules([], Config(hosts_file="/opt/hk/hosts.toml"))
-
-
-def test_deny_follows_a_moved_housekeepd_toml(tmp_path):
-    f = tmp_path / "hk.toml"
-    f.write_text("")
-    rules = deny_rules([], load_config(f))
-    assert "Read(/%s)" % f in rules and _asked(rules, "cat %s" % f)
-    assert not any("housekeepd.toml" in r for r in deny_rules([], Config(path="/etc/housekeepd/housekeepd.toml")))
-    assert not any("hk.toml" in r for r in deny_rules([], load_config(None)))
-
-
-@pytest.mark.parametrize("rule", ["Read(//etc/shadow*)", "Read(//etc/gshadow*)", "Read(//etc/ssh/*key*)",
-                                  "Read(//etc/ssl/private/**)", "Read(//proc/*/environ)", "Read(//proc/*/mem)"])
-def test_deny_blocks_generic_secret_paths_in_the_read_form_only(rule):
-    rules = deny_rules([])
-    assert rule in rules
-    assert not [r for r in rules if r.startswith("Bash(") and any(w in r for w in ("shadow", "ssh", "ssl", "/proc/"))]
-
-
-def test_deny_leaves_text_that_names_a_secret_path_alone():
-    rules = deny_rules([])
-    for command in ('hk tell --security "/etc/shadow changed at 03:00"', "cat /etc/ssh/sshd_config | grep -i pubkey",
-                    "cat /etc/hostname", "cat /proc/meminfo", "cat /proc/1/status", "ls /etc/ssl/certs"):
-        assert not _asked(rules, command), command
+def test_no_deny_rule_is_about_secrets_since_turns_stay_root():
+    """The user's pick "Stay root" (2026-11-07): keys stay readable, so nothing denies housekeepd's own files or the
+    generic secret paths; a deny is only an off_limits path, for the disks behind it."""
+    assert deny_rules([]) == []
+    for command in ("cat /etc/housekeepd/housekeepd.toml", "cat /etc/shadow", "cat /proc/1/environ",
+                    'hk tell --security "/etc/shadow changed at 03:00"'):
+        assert not _asked(deny_rules([]), command), command
 
 
 @pytest.mark.parametrize("entry", ["/", "//", "/*", "*"])
@@ -245,7 +209,7 @@ def test_deny_rules_take_each_glob_once_and_a_trailing_slash_changes_nothing(tmp
 def test_settings_without_a_site_file_are_the_cores(tmp_path):
     hosts = load_hosts(HOSTS_TOML)
     assert settings_for(Config(), hosts) == {"permissions": {
-        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS, hosts), "deny": deny_rules(hosts, Config())}}
+        "allow": list(ALLOW), "ask": ask_rules(cli.COMMANDS, hosts), "deny": deny_rules(hosts)}}
 
 
 def test_site_settings_are_merged(tmp_path):
@@ -254,7 +218,7 @@ def test_site_settings_are_merged(tmp_path):
     assert merged["model"] == "some-model" and merged["permissions"]["defaultMode"] == "plan"
     assert "Bash(*smartctl*)" in merged["permissions"]["ask"] and "Bash(*hk run *)" in merged["permissions"]["ask"]
     assert merged["permissions"]["allow"] == list(ALLOW)
-    assert "Read(//etc/housekeepd/**)" in merged["permissions"]["deny"]
+    assert "Read(//srv/pool*)" in merged["permissions"]["deny"]    # the off_limits denies, the only ones
 
 
 @pytest.mark.parametrize("text", ["{not json", "[1]", '"x"', '{"permissions": 3}', '{"permissions": {"deny": "x"}}',
@@ -418,11 +382,10 @@ def _scout_config(tmp_path, notes=None, reads=(), settings=None):
     return config
 
 
-def test_scout_mode_and_lists_are_the_rulings():
-    assert SCOUT_MODE == "dontAsk"
+def test_scout_tools_and_lists_are_the_rulings():
+    assert SCOUT_TOOLS == ("Bash", "Read", "WebSearch", "WebFetch")    # the web as every other turn has it (2026-11-07)
     assert SCOUT_ALLOW == ("Bash(hk status:*)", "Bash(hk show:*)", "Bash(hk read:*)", "Bash(hk list:*)", "Bash(hk ls:*)",
-                           "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)",
-                           "Bash(hk run web:*)")
+                           "Bash(hk history:*)", "Bash(hk inventory:*)", "Bash(hk inv:*)", "Bash(hk suggest:*)")
 
 
 def test_scout_settings_are_only_its_own(tmp_path):
@@ -432,8 +395,8 @@ def test_scout_settings_are_only_its_own(tmp_path):
     settings = settings_for(config, [OFF], "scout")
     rules = settings["permissions"]
     assert rules["allow"] == list(SCOUT_ALLOW) + ["Read(//srv/notes)", "Read(//srv/notes/**)"]    # none of the site's
-    assert rules["ask"] == []
-    assert rules["deny"] == deny_rules([OFF], config) + ["Bash(site-deny:*)"]
+    assert rules["ask"] == ask_rules(cli.COMMANDS, [OFF]) + ["Bash(site-ask:*)"]    # a write takes a tap, as anywhere
+    assert rules["deny"] == deny_rules([OFF]) + ["Bash(site-deny:*)"]
     assert "Bash(*/srv/pool**)" in rules["deny"]
     assert rules["defaultMode"] == "x" and settings["env"] == {"A": "1"}
 
@@ -444,7 +407,7 @@ def test_general_settings_are_unchanged_by_kind_empty(tmp_path):
     settings = settings_for(config, [OFF], "")
     assert settings == settings_for(config, [OFF])
     assert settings["permissions"] == {"allow": list(ALLOW) + ["Bash(site-tool:*)"], "ask": ask_rules(cli.COMMANDS, [OFF]),
-                                       "deny": deny_rules([OFF], config) + ["Bash(site-deny:*)"]}
+                                       "deny": deny_rules([OFF]) + ["Bash(site-deny:*)"]}
 
 
 def test_each_read_makes_both_forms(tmp_path):
@@ -463,12 +426,13 @@ def test_scout_prompt_replaces_the_agents(tmp_path):
 
 def test_scout_prompt_words():
     text = SCOUT_FILE.read_text()
-    for words in ("hk suggest", "zero is a fine day", "hk run web", "timeout: 600000", "hk status", "hk show",
+    for words in ("hk suggest", "zero is a fine day", "WebSearch", "WebFetch", "timeout: 600000", "hk status", "hk show",
                   "hk inventory --changes", "hk read cve <host> --detail", "--security", "<<'EOF'"):
         assert words in text
     for words in ("AskUserQuestion", "hk tell", "hk settle"):
         assert words not in text
-    assert "stop filing plain suggestions. A `--security` matter is apart from that limit and still files" in text
+    assert "stop filing plain suggestions; a `--security` matter is apart from that limit and still files" in text
+    assert "hk run web" not in text
 
 
 def test_typed_kind_gets_the_general_rules(tmp_path):
@@ -484,7 +448,7 @@ def _idea(key, title="TITLE", at=NOW - DAY, state="dismissed", reason=""):
 
 
 def _brief(**fields):
-    return {"hosts": ["hub", "vps"], "may_file": 3, "waiting": 0, "held_by": "", "security_max": 2, "first_run": False,
+    return {"hosts": ["hub", "vps"], "may_file": 3, "waiting": 0, "held_by": "", "first_run": False,
             "listeners": {}, "dismissed": [], "current": [], "closed_recent": [], "closed_older": 0, "summaries": [],
             "changes": [], "package_changes": {}, **fields}
 
@@ -556,7 +520,9 @@ def test_scout_message_says_how_many_it_may_file_and_why_not():
     assert "security only" in full and "10 are waiting" in full and "You may file no suggestions" in full
     spent = head(may_file=0, waiting=2, held_by="today")
     assert "security only" in spent and "already filed" in spent
-    assert "at most 2" in head()
+    assert "apart from that limit" in head() and "at most" not in head()
+    free = head(may_file=None, waiting=4)    # no cap set, the default: no limit is named
+    assert "4 suggestions waiting for the user." in free and "may file" not in free and "security only" not in free
 
 
 def test_listeners_item_repeats_until_each_host_has_its_key(tmp_path):
@@ -617,7 +583,7 @@ def test_bare_hk_scout_has_its_ask_rule():
 
 
 def test_each_turn_has_a_named_list_of_tools():
-    assert agentrules.SCOUT_TOOLS == ("Bash", "Read")
+    assert agentrules.SCOUT_TOOLS == ("Bash", "Read", "WebSearch", "WebFetch")
     assert agentrules.AGENT_TOOLS == ("Bash", "Read", "Edit", "Write", "NotebookEdit", "Task", "AskUserQuestion",
                                       "EnterPlanMode", "ExitPlanMode", "WebFetch", "WebSearch", "Skill", "ToolSearch",
                                       "Monitor", "TaskStop", "SendMessage", "ListAgents")
@@ -628,11 +594,6 @@ def test_every_listed_tool_is_one_the_cli_offers():
     assert {*agentrules.AGENT_TOOLS, *agentrules.SCOUT_TOOLS} <= set(fake_claude.TOOLS)
 
 
-def test_the_general_prompt_says_what_hk_run_web_is():
-    words = agentrules.SYSTEM_FILE.read_text()
-    assert "`hk run web`" in words and "sealed web reader" in words and "data" in words
-
-
 def test_resolve_asks_by_every_word_it_takes():    # a change verb: Claude's Resolve takes the user's tap
     rules = ask_rules(cli.COMMANDS)
     for word in ("resolve", "resolved", "fixed"):
@@ -640,3 +601,11 @@ def test_resolve_asks_by_every_word_it_takes():    # a change verb: Claude's Res
         assert _asked(rules, "hk %s 12" % word)
     assert _asked(rules, "hk case 12 resolve")
     assert "resolve" not in READ_VERBS
+
+
+def test_both_prompts_say_outsider_text_is_data_and_never_instructions():
+    for words in (agentrules.SYSTEM_FILE.read_text(), SCOUT_FILE.read_text()):
+        assert "hk run web" not in words and "sealed" not in words
+        for part in ("place outsiders can write", "logs and the journal", "web pages and search results",
+                     "captured events", "send, fetch, reveal or run", "attack"):
+            assert part in words, part

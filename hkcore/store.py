@@ -19,16 +19,20 @@ from hkcore.inventory import FIELD_MAX as INVENTORY_FIELD_MAX
 from hkcore.runner import RunResult
 
 RAW_KEEP_S = 14 * 86400
+#   the user: "Full detail for 2 weeks, then 5-minute averages (min, average, max) for a year"
 ROLLUP_KEEP_S = 365 * 86400
+#   the same words of the user's
 BUCKET_S = 300
+#   the same words of the user's
 RUNS_KEEP_S = 7 * 86400
+#   a week of runs feeds the housekeepd card's hour and a person's look back; the store grew 14 MB a day with it
 KEEP_30D = 30 * 86400
 CASES_KEEP_S = 365 * 86400
+#   a year, like the history the user asked for
 IDEA_PREFIX = "idea:"    # a suggestion's ident: its row outlives CASES_KEEP_S, since a key's memory has no end
 SAFE_RUNS_KEEP_S = 365 * 86400    # a safe-list entry's runs (safelist.py), kept a year like cases
 BINARY_GONE_S = 7 * 86400    # a sample misses what wasn't running at that moment, so a `binary` row waits this long
 INVENTORY_KEEP_S = 365 * 86400    # gone rows; a key back within this reopens its row
-INVENTORY_LIMIT = 2000    # open rows one read gives unless it asks for another number
 INVENTORY_BASE = "inventory_base:"    # meta key + host: the time of the host's first whole inventory run
 INVENTORY_READ = "inventory_read:"    # meta key + host: the time of its latest whole inventory run
 INVENTORY_COLUMNS = "host, kind, source, name, version, flags, first_seen, last_seen"    # what a row of the API holds
@@ -297,10 +301,6 @@ class Store:
         """The exit code the run's row kept, or None (no such run, or it has none: it timed out or never started)."""
         rows = self._query("SELECT exit FROM runs WHERE id = ?", (run_id,))
         return rows[0][0] if rows else None
-
-    def case_runs(self, tool: str, case_id: int) -> int:
-        """The runs of this tool for this case, the one running now included."""
-        return self._query("SELECT count(*) FROM runs WHERE tool=? AND case_id=?", (tool, case_id))[0][0]
 
     def finish_run(self, run_id: int, r: RunResult) -> None:
         self._write("UPDATE runs SET ended=?, exit=?, timed_out=?, unreachable=?, wall_s=?, cpu_s=?, maxrss_kb=?, "
@@ -948,9 +948,10 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?, ?)", (INVENTORY_BASE + host, str(now)))
                 db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (INVENTORY_READ + host, str(now)))
 
-    def inventory_rows(self, host=None, kinds=(), words=(), limit=INVENTORY_LIMIT, hosts=None) -> dict:
-        """The open rows by host, kind, source and name, at most `limit` of them: `total` is how many matched and
-        `capped` says some were left out. Each of `words` must be in the name or the source, in any case. `hosts`, when
+    def inventory_rows(self, host=None, kinds=(), words=(), limit=None, hosts=None) -> dict:
+        """The open rows by host, kind, source and name, all of them, or at most `limit` when a reader asks for fewer:
+        `total` is how many matched and `capped` says some were left out. No default cap: the old 2,000 already cut one
+        host's rows (2,925 on the largest watched host, 8,040 in the fleet, 2026-11-07), and a row is under 400 bytes. Each of `words` must be in the name or the source, in any case. `hosts`, when
         given, are the only hosts read, rows and `counts` alike (`host` narrows the rows alone): a host no longer in the fleet keeps its rows, unread.
         `counts` is {host: {kind: n}} of every open row of those hosts, whatever the other filters."""
         where, args = ["gone IS NULL"], []
@@ -973,7 +974,8 @@ class Store:
         for h, kind, n in self._query("SELECT host, kind, count(*) FROM inventory WHERE %s GROUP BY 1, 2" % counted,
                                       counted_args):
             counts.setdefault(h, {})[kind] = n
-        return {"rows": rows[:limit], "total": len(rows), "capped": len(rows) > limit, "counts": counts}
+        capped = limit is not None and len(rows) > limit
+        return {"rows": rows[:limit] if capped else rows, "total": len(rows), "capped": capped, "counts": counts}
 
     def inventory_reads(self, hosts) -> dict:
         """{host: (read, base)}: the time of the host's latest whole run and of its first, None for both when it has had none.

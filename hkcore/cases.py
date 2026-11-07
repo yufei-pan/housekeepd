@@ -27,17 +27,27 @@ from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
 
 WAIT_S = 180    # from the case opening to its push, at the latest
+#   the user's pick, "Wait up to 3 min, then push": it covers all 91 measured verdicts (p99 100 s, max 146 s, 2026-11-07)
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
+#   not measured: no capture or hog has gone to the digest yet; half an hour is how long a late why still beats the digest
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
+#   a day, so a hog that comes back pushes daily at most; two repeats measured, 24.6 h and 38 h apart: too few to size it closer
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
+#   a push is read within a day (not measured: one fix code of 15 was used, 173 s after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
+#   a week with no line: none of the 20 closed asks closed this way (2026-11-07), so it never cut a live one
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
+#   a day, like a fix code: none of the 28 issued was used, so nothing to size it closer by
 ASK_LABEL = "Ask Claude"
 TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
+#   16 times the longest of 169 measured asks (2,696 bytes, p95 965)
 DETAIL_MAX = 16384    # bytes of a conversation line's detail kept, head and tail
+#   95% of 973 measured tool lines fit whole; it is display only (Claude sees the real output)
 EXCERPT_MAX = 16384    # bytes of a capture's excerpt kept on its case
+#   the sender's own cap is 16 KiB too, so the whole event stays under the route's 64 KiB
 HOST_NOTES_MAX = 8192    # bytes (UTF-8) of one host's notes for the triage model
+#   not measured: no host has notes yet
 TITLE_IN_NOTE = 80    # characters of a case title quoted in a Noise or Should-have-pushed line
 FIX_GONE = "this fix was already used or has expired"
 FIX_CHANGED = "this fix has changed: open the case for the current one"
@@ -58,9 +68,11 @@ SETTLED_BY = "Claude"    # who a settled note's verdict names: the answer is Cla
 SHOWN_KINDS = ("kept quiet", "closed", "needs Claude Code", "triage", "no verdict")    # lines that may hold MODEL
 
 NOTE_MAX = 4096    # bytes (UTF-8) of one inbox note
+#   3 times the longest of 18 measured notes (1,287 bytes)
 NOTE_TITLE = 80    # characters of a note's first line kept as its title
 UNREACHABLE = "hk:unreachable"    # the engine's host-down finding: no daily look for that host
 LOOK_EVIDENCE_MAX = 16384    # bytes of a daily look's evidence (open findings and the last day's cases)
+#   the longest of 9 measured reviews used 9,322 bytes (57%)
 LOOK_KINDS = ("look", "review")
 CONVERSATION_KINDS = ("ask", "tool", "scout", "suggestion")    # no finding of their own: their colour is the conversation's
 NO_VERDICT_KINDS = CONVERSATION_KINDS + (FINDING_CASE,)    # triage never looks at these: nothing says a verdict is missing
@@ -68,10 +80,8 @@ SEEDED = re.compile(r"#.*\bseeded\b.*\bnot reviewed\b", re.I)    # a repo list e
 AFTER_WORDS = {"today": 0, "tomorrow": 1}
 
 IDEA_KEY = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")    # a suggestion's key, once read tolerantly (idea_key)
-IDEA_TITLE_MAX = 120    # characters of a suggestion's title
-IDEA_BODY_MAX = 4096    # bytes (UTF-8) of its body, the --again line included
-SECURITY_PER_RUN = 2    # --security filings of one scout turn
 IDEA_EXPIRE_S = 30 * 86400    # a waiting suggestion closes `expired` this long after its last timeline line
+#   a month, the scout design's line: no suggestion has been old enough yet
 DISMISS_REASON_MAX = 500    # characters of a Dismiss's (or a Resolve's) reason kept
 RESOLVED_BY_USER = "resolved by the user"    # a case the user's word closed as fixed: never `dismissed`
 CHECK_LINE = "the user's check"    # the start of a Resolve check's timeline line
@@ -84,16 +94,24 @@ RETRY_TAPS = ("accept", "dismiss")    # an accepted idea whose turn failed: Acce
 ACCEPT_WORDS = "The user accepted this suggestion. Work out the steps and carry them out; each change takes a tap."
 IDEA_DONE_IDLE = "done: idle for 7 days"    # an accepted idea nobody closed: no person's reason
 IDEA_RECENT_S = 90 * 86400    # how far back the scout is told of closed ideas one by one
+#   not measured: three months of closed ideas, told one by one; older ones are counted, never dropped
 HOST_LINES_MAX = 8    # New on hosts lines in the digest, then "… N more"
 SCOUT_FIRST_WINDOW_S = 86400    # how far a first scout's inventory changes go back: it has no last run to start from
+#   a day: the inventory runs every 6 hours, so a first look sees four reads of changes
 KEPT_WORDS = "Claude Code ended before it showed it took your last words"    # the start of the line on a case whose words wait
 IDLE_STATES = ("", "idle")    # no turn is at work on the case, or waiting to be
+REPLACED = "replaced by the next day's look"    # how a scout still on at the next day's look closes
 
 
 def _turn_failed(case):
     """No turn is at work on the case and the last one failed: what an accepted idea reads to offer Accept again, and
     to close `expired` and not done."""
     return case["agent_state"] in IDLE_STATES and case["agent_last"] == "failed"
+
+
+def _full(cap, n):
+    """A count at a cap the config sets; no cap (None, the default) is never full."""
+    return cap is not None and n >= cap
 
 
 def look_on(case):
@@ -476,10 +494,11 @@ class CaseBook:
             self.store.update_case(case_id, verdict=json.dumps({"why": first, "by": SETTLED_BY}))
             self._close(self.store.case(case_id), "looked", now)
 
-    def scout_failed(self, case_id, now):
-        """A scout with no turn going when the next day's look comes: it closes `failed`, with no push of its own."""
+    def scout_failed(self, case_id, now, reason="failed"):
+        """A scout with no turn going when the next day's look comes: it closes `failed`, with no push of its own. One
+        still on closes REPLACED (AgentRunner._take_over)."""
         with self._locked():
-            self._close(self.store.case(case_id), "failed", now)
+            self._close(self.store.case(case_id), reason, now)
 
     def scout_last(self):
         """{"last_at", "last_line"} of the scout that closed last: its closing text's first line, or how it ended."""
@@ -497,8 +516,8 @@ class CaseBook:
     def scout_brief(self, now):
         """What the scout's first message is made of, computed here so it says nothing the server wouldn't hold to:
         - `hosts`, `first_run` (no scout has ended well yet);
-        - `may_file`, what the limits leave today, `waiting`, `held_by` (`waiting`, `today`, or "" when it may file),
-          `security_max`;
+        - `may_file`, what the limits leave today (None with no cap set), `waiting`, `held_by` (`waiting`, `today`, or ""
+          when it may file);
         - `listeners`: {host: seeded entries} for each host with no key `listeners:<host>`. A host with none left has
           nothing to report and isn't held, nor has a host with no list at all; a list that exists and can't be read
           says so;
@@ -507,8 +526,11 @@ class CaseBook:
         - `summaries`, the last seven closing texts;
         - `changes`, every inventory change but a package's since the last good run, and `package_changes`, {host: n}."""
         counts, limits = self.suggestion_counts(now), self.config.scout
-        room = min(limits.max_new - counts["today"], limits.max_waiting - counts["waiting"])
-        held_by = "" if room > 0 else "waiting" if counts["waiting"] >= limits.max_waiting else "today"
+        rooms = [cap - n for cap, n in ((limits.max_new, counts["today"]), (limits.max_waiting, counts["waiting"]))
+                 if cap is not None]
+        room = min(rooms) if rooms else None    # None: no cap is set, so nothing limits today's filing
+        held_by = "" if room is None or room > 0 else "waiting" if _full(limits.max_waiting, counts["waiting"]) \
+            else "today"
         hosts = [host.name for host in self.hosts]
         listeners = {}
         for host in hosts:
@@ -531,8 +553,8 @@ class CaseBook:
         since = last["opened"] if last else now - SCOUT_FIRST_WINDOW_S
         changes = self.store.inventory_changes(None, since, hosts=hosts)
         packages = collections.Counter(c["host"] for c in changes if c["kind"] == "package")
-        return {"hosts": hosts, "may_file": max(room, 0), "waiting": counts["waiting"], "held_by": held_by,
-                "security_max": SECURITY_PER_RUN, "first_run": last is None, "listeners": listeners, **ideas,
+        return {"hosts": hosts, "may_file": None if room is None else max(room, 0), "waiting": counts["waiting"],
+                "held_by": held_by, "first_run": last is None, "listeners": listeners, **ideas,
                 "closed_older": older, "summaries": self.scout_summaries(7),
                 "changes": [c for c in changes if c["kind"] != "package"], "package_changes": dict(packages)}
 
@@ -558,18 +580,14 @@ class CaseBook:
             raise SuggestRefused(400, "bad_key", "a key starts with a letter or digit, then has letters, digits, `:`, "
                                                  "`.`, `_` or `-`, at most 81 in all")
         title = scrub.redact(one_line(clean_text(title or "")), known)    # a lone surrogate can't be stored
-        if not title or len(title) > IDEA_TITLE_MAX:
-            raise SuggestRefused(400, "bad_title", "a title is one line of 1 to %d characters (this one has %d)"
-                                 % (IDEA_TITLE_MAX, len(title)))
+        if not title:    # no length cap: a push cuts a long one, and the route's body limit bounds it
+            raise SuggestRefused(400, "bad_title", "a suggestion needs a title")
         text = scrub.redact(clean_text(body or ""), known).strip()
         if not text:
             raise SuggestRefused(400, "bad_body", "a suggestion needs a body")
         again = scrub.redact(one_line(clean_text(again or "")), known)
         if again:
             text = "Again: %s\n\n%s" % (again, text)
-        if len(text.encode()) > IDEA_BODY_MAX:
-            raise SuggestRefused(400, "bad_body", "a body with its --again line is at most %d bytes (this one has %d)"
-                                 % (IDEA_BODY_MAX, len(text.encode())))
         names = []
         for word in hosts:
             host = find_host(self.hosts, str(word))
@@ -603,23 +621,19 @@ class CaseBook:
         with self._locked():
             filing = self._filing(scout_case, key, title, body, hosts, again, now)
             counts = self.suggestion_counts(now)
-            if counts["today"] >= self.config.scout.max_new:
+            if _full(self.config.scout.max_new, counts["today"]):
                 raise SuggestRefused(429, "max_new", "%d filed today, the limit: keep the best" % counts["today"])
-            if counts["waiting"] >= self.config.scout.max_waiting:
+            if _full(self.config.scout.max_waiting, counts["waiting"]):
                 raise SuggestRefused(429, "max_waiting", "%d are waiting, the limit: only --security files now, so keep "
                                                          "the best for when the list has room" % counts["waiting"])
             return self._file(filing, now, kind="suggestion", idea="new", decided="none", decided_at=now)
 
     def open_scout_security(self, scout_case, *, key, title, body, hosts=(), again="", now):
-        """A security matter of the scout's: a security case under the key's memory, at most SECURITY_PER_RUN a turn,
-        whatever the limits on suggestions. It has no verdict, so tick holds it to today's digest_at (now, once that
+        """A security matter of the scout's: a security case under the key's memory, whatever the limits on suggestions.
+        No count per run: the push window folds a flood of them into one summary push. It has no verdict, so tick holds it to today's digest_at (now, once that
         has passed) and decide pushes it, once; the deadline is stored, so a restart keeps it."""
         with self._locked():
             filing = self._filing(scout_case, key, title, body, hosts, again, now)
-            run = [c for c in self.store.suggestions() if c["kind"] == "security" and c["sender"] == filing["sender"]]
-            if len(run) >= SECURITY_PER_RUN:
-                raise SuggestRefused(429, "max_security", "%d security items filed this run, the limit: keep the worst"
-                                     % len(run))
             at = datetime.datetime.combine(self._day(now), self.config.digest_at, tzinfo=self.zone).timestamp()
             return self._file(filing, now, kind="security", security=1, deadline=max(at, now))
 
@@ -842,7 +856,7 @@ class CaseBook:
                                 if ln["kind"] == "agent" and ln["text"] != "started"
                                 and not ln["text"].startswith(KEPT_WORDS)), "")    # that line comes after the reason
         dismissed = (case["close_reason"] or "").startswith("dismissed")    # a person's, whatever the last turn did
-        if (case["agent_last"] == "stopped" and not case["agent_reply"]) or dismissed:    # a look's Stop or the 6-hour cap, or a Dismiss: its words say which
+        if (case["agent_last"] == "stopped" and not case["agent_reply"]) or dismissed:    # a look's Stop, the next day's look, or a Dismiss: its words say which
             return words or "stopped"
         return "failed: " + words if words else "failed"
 
@@ -852,7 +866,7 @@ class CaseBook:
         scouts = [c for c in cases if c["kind"] == "scout" and (c["opened"] >= since or (c["closed"] is None and look_on(c)) or (
             c["close_reason"] == "looked" and c["closed"] >= since))]
         said = self._scout_said(max(scouts, key=lambda c: (c["opened"], c["id"]))) if scouts else ""
-        if waiting >= self.config.scout.max_waiting:
+        if _full(self.config.scout.max_waiting, waiting):
             full = "it has stopped filing: %d are waiting" % waiting
             said = "%s; %s" % (full, said) if said else full
         return "Scout: " + said if said else ""

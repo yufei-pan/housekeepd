@@ -9,7 +9,8 @@ import time
 import urllib.error
 import urllib.request
 
-ANSWER_MAX = 4 * 1024 * 1024    # bytes of one answer; more is a bad answer
+# No size cap on an answer: `max_tokens` bounds it at the server (the longest real verdict is 6,188 bytes), and the
+# request's deadline bounds a server that sends on and on.
 
 
 class LLMError(Exception):
@@ -51,7 +52,7 @@ class LLM:
         try:
             request = urllib.request.Request(self.url + path, data=data, headers=headers, method=method)
             with self._opener.open(request, timeout=self.timeout) as r:
-                chunks, size = [], 0
+                chunks = []
                 while True:
                     left = deadline - time.monotonic()
                     if left <= 0:    # checked between reads only
@@ -59,9 +60,6 @@ class LLM:
                     chunk = r.read(65536)
                     if not chunk:
                         break
-                    size += len(chunk)
-                    if size > ANSWER_MAX:
-                        raise LLMError("bad answer")
                     chunks.append(chunk)
         except LLMError:
             raise

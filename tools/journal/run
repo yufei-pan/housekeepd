@@ -12,11 +12,14 @@ import hktool
 from hktool import Report, run_cmd
 
 MAX_LINES = 400
+#   the triage design's line (a call): no run's asked count is stored to size it by
 GREP_READ = 20000      # lines journalctl gives when `grep` filters them here
+#   50 times MAX_LINES, so a grep finds its lines in a busy journal
 GREP_MAX = 200         # characters
 SINCE_MAX_S = 7 * 86400
+#   a week, the triage design's line (a call)
 LINE_MAX = 1000        # characters per line shown
-TIMEOUT_S = 25         # inside the tool's 30 s
+TIMEOUT_S = 55         # inside the tool's 60 s, with run_cmd's 4 s to end it: 2 of 130 measured runs reached the old 25 s
 STAMP = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.]+(?:[+-][0-9:]+|Z)?(?=\s)")    # a short-iso line's time
 
 

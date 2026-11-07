@@ -346,7 +346,7 @@ def write_config(tmp_path, text):
 
 def test_agent_defaults_mean_off():
     a = config_mod.Config().agent
-    assert (a.command, a.cwd, a.path, a.typed_mode, a.max_running, a.notes, a.settings) == ("", "", (), "default", 3, "", "")
+    assert (a.command, a.cwd, a.path, a.typed_mode, a.max_running, a.notes, a.settings) == ("", "", (), "default", None, "", "")
     assert a.turn_mode == "default"
 
 
@@ -403,7 +403,7 @@ def test_agent_paths_can_be_set(tmp_path):
 def test_scout_is_off_by_default():
     for c in (Config(), load_config(None)):
         assert c.scout == ScoutConfig()
-        assert c.scout.at is None and c.scout.reads == () and (c.scout.max_new, c.scout.max_waiting) == (3, 10)
+        assert c.scout.at is None and c.scout.reads == () and (c.scout.max_new, c.scout.max_waiting) == (None, None)
 
 
 def test_scout_keys(tmp_path):

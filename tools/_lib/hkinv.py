@@ -34,10 +34,14 @@ GoInfo = namedtuple("GoInfo", "module version go")
 Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, False))    # deleted: of the exe alone; start: since boot, 0 unknown
 
 READ_LIMIT = 32 << 20
+#   13 times the largest package database measured (2.5 MB dpkg status, 2,693 packages)
 MAX_LINKS = 8
+#   a real chain of symlinks is one or two; more is a loop
 COMMAND_S = 30    # each question to a package manager or a container engine
+#   over the longest whole inventory run measured (26.8 s, n=99, 2026-11-07)
 DNF_S = 120    # dnf loads its whole cache to answer
 SS_TIMEOUT_S = 10
+#   ss answers in milliseconds; 10 s is a host in distress, not a slow answer
 
 LOOPBACK_IFACES = {"lo"}
 TAILNET_IFACES = {"tailscale0"}
@@ -517,7 +521,9 @@ _APK_PATH = re.compile(r"^([FR]):(.*)$", re.M)
 _LIST_LINE = re.compile(r"[^\n]+")
 _MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
 PATH_MAX = 4096    # a longer folder or file name in an apk record is no path
+#   Linux's own PATH_MAX
 LIST_BUDGET = 4 * READ_LIMIT    # the bytes of .list files one question may read, hard links and all
+#   10 times all .list files on the largest host together (12.9 MB)
 
 
 def _good(*words):
@@ -755,6 +761,7 @@ def containers(run=run_cmd, command="docker", dates=True):
 GO_MAGIC = b"\xff Go buildinf:"
 GO_ALIGN = 16
 GO_LIMIT = 1 << 30
+#   3.3 times the largest executable on the largest host (307 MB)
 GO_CHUNK = 1 << 20
 GO_BLOCK_MAX = 1 << 20
 GO_TRIES = 16    # aligned magics that are not a block, before the file is given up on; a real binary has one
@@ -840,6 +847,7 @@ _VERSION_SHAPED = re.compile(r"[0-9].*|[0-9a-fA-F]{7,}", re.S)
 _VERSION_TEXT = re.compile(r"[0-9][0-9A-Za-z.+~_-]{0,63}")
 _NODE_LINE = re.compile(r"#define\s+NODE_(MAJOR|MINOR|PATCH)_VERSION\s+(\d+)\s*$", re.M)
 VERSION_FILE_LIMIT = 1 << 20
+#   a version file is a line or two; a megabyte is not one
 
 
 def version_shaped(part):
@@ -1172,6 +1180,7 @@ def script_path(exe, argv):
 
 _DELETED = " (deleted)"
 MAPS_LIMIT = 16 << 20
+#   44 times the largest /proc/<pid>/maps of 1,110 processes measured (375 KB)
 _NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
 _CONFIG_FLAGS = ("-c", "--config", "-config")
 
@@ -1299,6 +1308,7 @@ def row_name(p):
 
 TUNNEL_PROGRAMS_FILE = "tunnel-programs.txt"    # the site's, beside this file
 TUNNEL_CONFIG_LIMIT = 1 << 20
+#   a tunnel config is a few KB; a megabyte is not one
 TUNNEL_DEFAULT_IP = "127.0.0.1"
 _INCLUDE_STRING = r"""(?:"[^"\\\n]*"|'[^'\n]*')"""
 # The one regex that reads a tunnel config. Groups: 1 and 2 are a target key and its value; 3 and 4 are `includes` and a

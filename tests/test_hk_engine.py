@@ -16,7 +16,7 @@ from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
 from hkcore.term import render_dashboard
-from hkcore.toolspec import CONFIRM_REQUIRED, INVENTORY_TOOL, TAMPERED, ArgError, ToolOff, TooManyRuns, folder_digest, load_tools
+from hkcore.toolspec import CONFIRM_REQUIRED, INVENTORY_TOOL, TAMPERED, ArgError, ToolOff, folder_digest, load_tools
 
 NOW = 1793520000.0
 HOSTS = load_hosts(HOSTS_TOML)
@@ -4140,24 +4140,18 @@ def test_needs_confirm_is_refused_without_confirm_and_marks_nothing_due(tmp_path
         engine.store.close()
 
 
-def test_runs_per_case_counts_by_case(tmp_path):
+def test_a_run_names_its_case_and_runs_per_case_counts_nothing(tmp_path):
+    """`runs_per_case` is read as nothing since its one user went (2026-11-07): an old tool.toml with it still loads."""
     make_tools(tmp_path / "tools")
     make_tool(tmp_path / "tools", "counted", 'title = "Counted"\nruns_per_case = 2\nhost = "hub"\n', RUN)
     engine = make_engine(tmp_path, tools=load_tools(tmp_path / "tools", [h.name for h in HOSTS]))
     try:
+        assert engine.tools["counted"].error is None
         first = engine.run_now("counted", "hub", {}, False, None, case=7)
-        engine.run_now("counted", "hub", {}, False, None, case=7)
-        with pytest.raises(TooManyRuns, match="counted has run 2 times for this case, its limit: write up what you have"):
-            engine.run_now("counted", "hub", {}, False, None, case=7)
-        assert len(engine.runner.calls) == 2 and engine.store.case_runs("counted", 7) == 2    # a refusal is no run
-        engine.run_now("counted", "hub", {}, False, None, case=8)
         for _ in range(3):
-            engine.run_now("counted", "hub", {}, False, None)    # no case isn't counted
+            engine.run_now("counted", "hub", {}, False, None, case=7)
+        assert len(engine.runner.calls) == 4
         assert engine.store._query("SELECT case_id FROM runs WHERE id=?", (first.run_id,))[0][0] == 7
-        engine.run_now("power", "hub", {}, False, None, case=7)    # no limit: the case is on the row and nothing counts
-        engine.run_now("power", "hub", {}, False, None, case=7)
-        engine.run_now("power", "hub", {}, False, None, case=7)
-        assert engine.store.case_runs("power", 7) == 3
     finally:
         engine.close()
         engine.store.close()

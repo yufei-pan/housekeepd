@@ -50,19 +50,20 @@ from hkcore.engine import BUSY, FIXING
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
 from hkcore.proposals import ProposalRefused
 from hkcore.safelist import OFFER_GONE, SAFE_VERBS
-from hkcore.store import INVENTORY_LIMIT
-from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, TooManyRuns, parse_duration
+from hkcore.toolspec import CONFIRM_REQUIRED, ToolOff, parse_duration
 
-BODY_MAX = 64 * 1024
-PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text, as JSON
+BODY_MAX = 64 * 1024    # the largest real body is an event, about 17 KB: its excerpt is cut at 16 KiB by its sender
+PROPOSE_BODY_MAX = 512 * 1024    # POST /api/tools/propose: a whole tool's text, as JSON: PROPOSAL_BYTES_MAX (256 KiB)
+# with room for JSON's escapes
 RUN_CODE_REFUSED = "this run needs the page's run code: reload the page"
-DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413
-HEALTH_STALE_S = 120
+DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped, so the client sees the 413 and not
+# a reset. 16 times the route's limit: no real client has sent an oversized body, so the figure is a call
+HEALTH_STALE_S = 120    # the engine's tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
-TCP_MAX_CONNECTIONS = 16    # the loopback listener: more at once are closed straight away
 QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged, whatever the query
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-IDLE_S = 60    # a connection that sends nothing for this long is closed
+IDLE_S = 60    # a connection that sends nothing for this long is closed: every real request sends at once, and a
+# minute frees a client that connected and went quiet (320 such in a week, one a minute, all harmless)
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
@@ -1108,10 +1109,10 @@ class _Handler(BaseHTTPRequestHandler):
         if bad:
             raise _Reply(400, "kind: no kind named %s (%s)" % (bad[0], ", ".join(KINDS)), code="bad_kind")
         kinds = [_KIND_WORDS[word] for word in asked]
-        limit = arg("limit") or str(INVENTORY_LIMIT)
-        if not _LIMIT.fullmatch(limit) or not int(limit):
+        limit = arg("limit") or None    # none asked: every row (a reader that wants fewer asks)
+        if limit is not None and (not _LIMIT.fullmatch(limit) or not int(limit)):
             raise _Reply(400, "limit: expected a whole number of rows above 0, at most 9 digits", code="bad_limit")
-        limit = int(limit)
+        limit = int(limit) if limit else None
         settled = {"host": host, "kinds": list(kinds), "words": words}
         now = self.server.clock()
         since = None
@@ -1124,7 +1125,8 @@ class _Handler(BaseHTTPRequestHandler):
         reads = [_read_state(name, at, base, now, since) for name, (at, base) in engine.installed_reads(fleet).items()]
         if since is not None:
             found = engine.installed_changes(host, since, kinds, words)[::-1]    # the store's order is oldest first
-            return {"changes": found[:limit], "total": len(found), "capped": len(found) > limit, "since": since,
+            capped = limit is not None and len(found) > limit
+            return {"changes": found[:limit] if capped else found, "total": len(found), "capped": capped, "since": since,
                     "reads": reads, **settled}
         overview = not words and not kinds
         if overview:
@@ -1197,8 +1199,6 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "error":
             if isinstance(value, PermissionError):
                 raise _Reply(409, CONFIRM_REQUIRED)
-            if isinstance(value, TooManyRuns):
-                raise _Reply(429, str(value), code="runs_per_case")
             if isinstance(value, RuntimeError) and str(value) in (BUSY, FIXING):    # a fix runs for the finding
                 raise _Reply(409, str(value))
             if isinstance(value, ToolOff):
@@ -1285,34 +1285,11 @@ class _TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     full = False
 
     def __init__(self, address, engine, config, clock):
+        # No cap on connections at once: its one client sends about ten events a day, and IDLE_S frees a stuck one
         self.engine, self.config, self.clock = engine, config, clock
-        self.active = 0    # connections being served
-        self._count = threading.Lock()
         host = address[0].strip("[]")
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         super().__init__((host, address[1]), _Handler)
-
-    def process_request(self, request, client_address):
-        with self._count:
-            full = self.active >= TCP_MAX_CONNECTIONS
-            if not full:
-                self.active += 1
-        if full:
-            self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except BaseException:
-            with self._count:
-                self.active -= 1
-            raise
-
-    def process_request_thread(self, request, client_address):
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            with self._count:
-                self.active -= 1
 
 
 def socket_in_use(path):

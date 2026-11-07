@@ -4,7 +4,7 @@ changes = true
 auto = true
 label = "Restart {unit}"
 host = "any"
-timeout = "60s"
+timeout = "60s"    # systemctl restart gets 40 s (run:46); the 4 measured runs took at most 0.36 s (2026-11-07)
 
 [params]
 unit = { type = "text", description = "systemd unit, e.g. smbd or smbd.service" }

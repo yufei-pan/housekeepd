@@ -18,6 +18,7 @@ import hktool
 from hktool import REBOOT_UPDATER, Report, color, read_journal, run_cmd
 
 STALE = 36 * 3600    # a daily job that has not run for this long counts as failed
+#   a daily job plus 12 h of slack for a run that starts late
 # A pacman kernel version as uname prints it: the dot between the version and the distribution's tag is a dash
 # (1.2.3.tag1-1 becomes 1.2.3-tag1-1)
 PACMAN_KERNEL = re.compile(r"^(\d+(?:\.\d+)*)\.(?=[A-Za-z])")

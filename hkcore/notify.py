@@ -15,12 +15,22 @@ import urllib.request
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 
+# Every number here has its reason beside it (RULES.md rule 11). Measured: the store of the largest watched fleet,
+# 2026-11-02 to 2026-11-07.
+# The push window is notification flood control, at the user's choice (2026-11-07, "Keep 4 per 10 min"): past 4 pushes
+# in 10 minutes the rest wait and go as one summary. A prompt push is outside it (WINDOW_FREE): a person is blocked on
+# it, and a summary can't carry its Allow button. In the measured week only prompts were ever held by it (20 of 121).
 WINDOW_S = 600
 WINDOW_MAX = 4
-DAILY_CAP = 100
-RETRY_DELAYS = (60, 120, 240, 480, 960)
-BODY_MAX = 4000    # bytes
-TITLE_MAX = 250
+WINDOW_FREE = ("digest", "prompt")    # kinds that neither count toward the window nor wait for it
+PUMP_S = 1    # how often the pump looks for a due push. At 15 s every push waited 9.4 s at the median (p95 14.7 s,
+# n=82) for the pump alone; a pump with nothing due is one indexed SELECT, so a queued push now leaves within a second
+DAILY_CAP = 100    # ntfy.sh allows 250 messages a day per IP, shared with the site's other pingers: 100 keeps well
+# inside it. The busiest measured day sent 49 (46 of them security, which the cap never holds)
+RETRY_DELAYS = (60, 120, 240, 480, 960)    # 31 minutes in all, to ride out an ntfy.sh outage of that order. Not
+# measured: no push has failed yet (all 121 went at the first try)
+BODY_MAX = 4000    # bytes: ntfy's message limit is 4096 bytes (its server's "message limit"), less room for its framing
+TITLE_MAX = 250    # characters: display only; the longest real title is 186
 # ntfy priority per push kind. Every kind the CaseBook pushes is here: a case pushes with its own kind.
 PRIORITY = {"fail": 4, "resolved": 3, "digest": 3, "security": 4, "capture": 4, "note": 4, "hog": 4, "fixresult": 3,
             "proposal": 4, "prompt": 4, "agent": 3}
@@ -29,7 +39,8 @@ LABEL_MAX = 40     # characters per action button label
 ACTIONS_MAX = 3    # ntfy refuses a push with more than three actions
 REFUSED = (401, 403)    # never retried; a 429 (ntfy's burst limit, which refills in seconds) is retried
 RATE_LIMITED = "rate limited"    # a waiting push's `error` while it is held back by the window
-LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py)
+LOOK_WAIT_S = 900    # the digest waits at most this long past digest_at for the daily look (here, not in cases.py):
+# the look starts 30 min before the digest; every measured look closed within 5 min (n=21) and review within 16 (n=3)
 LOOK_LINES_MAX = 8    # Daily look lines in the digest, then "… N more on the page"
 
 
@@ -317,10 +328,10 @@ class Notifier:
                     self.store.update_push(p["id"], status="disabled")
                 return
             sent_today = self.store.sent_since(self._midnight(now))
-            in_window = self.store.sent_since(now - WINDOW_S, exclude_kinds=("digest",))
+            in_window = self.store.sent_since(now - WINDOW_S, exclude_kinds=WINDOW_FREE)
 
             # A summary is never folded into a later one: a retried summary waits for a slot of its own.
-            waiting = [p for p in due if p["kind"] not in ("digest", "summary") and p["error"] == RATE_LIMITED]
+            waiting = [p for p in due if p["kind"] not in WINDOW_FREE + ("summary",) and p["error"] == RATE_LIMITED]
             if len(waiting) >= 2 and in_window < WINDOW_MAX and sent_today < DAILY_CAP:
                 title = "housekeepd: %d more alerts" % len(waiting)
                 body = summary_text(waiting, self.config.secrets())
@@ -337,14 +348,14 @@ class Notifier:
                 if sent_today >= DAILY_CAP and not p.get("security"):
                     self.store.update_push(p["id"], status="held")
                     continue
-                if p["kind"] != "digest" and in_window >= WINDOW_MAX:
+                if p["kind"] not in WINDOW_FREE and in_window >= WINDOW_MAX:
                     if p["error"] != RATE_LIMITED:
                         self.store.update_push(p["id"], error=RATE_LIMITED)
                     continue
                 result = self._attempt(p, now)
                 if result:
                     sent_today += 1
-                    if p["kind"] != "digest":
+                    if p["kind"] not in WINDOW_FREE:
                         in_window += 1
                 elif result is None:
                     break    # ntfy is unreachable: the rest wait for their own turn instead of each timing out

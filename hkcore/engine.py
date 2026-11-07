@@ -37,14 +37,18 @@ from hkcore.safelist import SafeList
 from hkcore.toolspec import HOSTS_TOOL, INVENTORY_TOOL
 
 GREY_WARN_S = 600
+#   ten 60 s runs: nothing stayed grey that long in the measured week, so it never misfired
 DEBOUNCE_RUNS = 2
+#   one missed run of a 60 s tool is a blip: unreachable streaks of one run were seen 5 times in a week
 UNREACHABLE_AFTER_S = 180
+#   three 60 s runs: it filtered 5 one-run blips and let both real outages (373 s and longer) through
 EVENT_KEEP_S = 86400
 EVENT_HOST = re.compile(r"[A-Za-z0-9._-]{1,64}")    # a host name an event may bring that nobody configured
 
 GREY = "hk:grey"
 STOPPED = "stopped by housekeepd shutdown"
 NO_DEBOUNCE_EVERY_S = 3600    # a security finding from a tool this slow opens its case at the first sighting
+#   a tool slower than hourly would take hours to confirm a security finding by two runs
 EXPECTED_PARAM = "expected"    # a tool with this param gets the host's Expected item keys on every run
 # An old security listener item's text: `<who>[, <who>...] listens on ..., not on the expected list[ (<command line>)]`.
 _LISTEN_WHO = re.compile(r"(.+?)(?:, | listens on )")
@@ -238,7 +242,7 @@ def tree_bytes(path):
 
 class Engine:
     def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
-                 pool_size=8, slow_pool_size=None, env=None, cases=None):
+                 pool_size=None, slow_pool_size=None, env=None, cases=None):
         self.store, self.config, self.hosts, self.tools = store, config, list(hosts), tools
         self.runner, self.notifier, self.clock = runner, notifier, clock
         self.env = dict(env or {})
@@ -264,7 +268,9 @@ class Engine:
         self.agent = AgentRunner(store, config, hosts, self.cases, notifier, clock=clock)    # no side effect yet
         self.cases.agent = self.agent
         self.proposals = self.cases.proposals = Proposals(self)    # no side effect yet
-        self._pool = ThreadPoolExecutor(pool_size, thread_name_prefix="hk-run")
+        # The fast pool defaults to the core count, as the slow one does: at a fixed 8 it was full in 1,315 spans of a
+        # measured week (2026-11-07), queueing runs up to about 2 s, while the runs mostly wait on ssh
+        self._pool = ThreadPoolExecutor(pool_size or os.cpu_count() or 1, thread_name_prefix="hk-run")
         # see tick. The slow runs wait on ssh, so the pool defaults to the core count: a restart runs them on every
         # host at once, and none queues behind the others
         self._slow_pool = ThreadPoolExecutor(slow_pool_size or os.cpu_count() or 1, thread_name_prefix="hk-slow")
@@ -604,8 +610,7 @@ class Engine:
         return bool(tool is not None and not tool.error and (tool.changes or tool.needs_confirm))
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
-        """A manual run: never touches findings or the card's latest output. `case` puts the case on the run's row, and
-        past the tool's `runs_per_case` for it raises TooManyRuns. A run with no case isn't counted."""
+        """A manual run: never touches findings or the card's latest output. `case` puts the case on the run's row."""
         tool = self._tool_named(tool_name)
         if tool is None:
             raise LookupError("unknown tool %r" % tool_name)
@@ -629,9 +634,6 @@ class Engine:
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
-        if tool.runs_per_case and case is not None and self.store.case_runs(tool.name, case) >= tool.runs_per_case:
-            raise toolspec.TooManyRuns("%s has run %d times for this case, its limit: write up what you have"
-                                       % (tool.name, tool.runs_per_case))
         run_id, r = self._run(tool, host, args, detail, on_output, False, case)
         self.apply(tool, host, run_id, r, self.clock(), scheduled=False)
         if tool.changes:

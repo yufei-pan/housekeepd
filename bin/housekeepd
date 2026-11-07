@@ -23,7 +23,7 @@ from hkcore.cases import CaseBook    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
 from hkcore.engine import Engine, tree_bytes    # noqa: E402
 from hkcore.llm import LLM    # noqa: E402
-from hkcore.notify import Notifier    # noqa: E402
+from hkcore.notify import PUMP_S, Notifier    # noqa: E402
 from hkcore.store import Store    # noqa: E402
 from hkcore.toolspec import approved_digests, load_all, overlay_summary    # noqa: E402
 
@@ -268,7 +268,7 @@ def main(argv=None):
     triage_thread.start()
     loops = [every("agent", 1, engine.agent.tick, stop),
              every("cases", 5, cases.tick, stop),
-             every("pump", 15, notifier.pump, stop),
+             every("pump", PUMP_S, notifier.pump, stop),
              every("look", 60, cases.maybe_look, stop),
              every("scout", 60, engine.agent.maybe_scout, stop),
              every("digest", 60, lambda now: notifier.maybe_digest(now, engine.status(now), digest_extras(

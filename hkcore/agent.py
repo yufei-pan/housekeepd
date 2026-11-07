@@ -31,20 +31,30 @@ import uuid
 
 from hkcore import agentrules, scrub, triage
 from hkcore.blocks import one_line, strip_spans
-from hkcore.cases import IDLE_STATES, look_on
+from hkcore.cases import IDLE_STATES, REPLACED, look_on
 from hkcore.notify import PRIORITY, clean_text, shown_body
 
-CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process
+# Every number here has its reason beside it (RULES.md rule 11). Measured figures are from the store of the largest
+# watched fleet, 2026-11-02 to 2026-11-07. A prompt never ends by time: it waits for an answer, its turn's end, or the
+# next run of the scheduled job that started it (`maybe_scout`). An answer after an hour costs a cold re-read of the
+# conversation, since Claude's prompt cache keeps a turn for an hour: that is a cost, never a reason to deny. No
+# process ends by its age either: the longest real turn was 1.75 h and none hung, Claude Code bounds its own tool
+# calls, a person can Stop any turn, and the one turn nobody watches, the scout's, ends when the next day's starts.
+CLOSE_GRACE_S = 1.0    # after a result: a message crossing it, or the CLI's next turn, keeps the process. Not measured
+# closer: a second covers the CLI starting its own next turn, and no turn has been seen cut by it
 STOP_WAIT_S = 1.0    # a process that didn't end by itself: the unit's SIGTERM can reach it before the daemon's stop event
-PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged
-PROMPT_MAX_S = 4 * 3600    # a prompt nobody answers is denied after this long
-TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends
-STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM
-STOP_KILL_S = 5    # and SIGKILL this long after that
-PROCESS_MAX_S = 6 * 3600    # a process older than this is stopped
-LIMIT_RETRY_S = 3600    # a `limited` case tries again this often, or at its reset if that comes first
-STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line
-LINE_MAX = 8 << 20    # a longer line from the CLI is dropped to its newline
+# (systemd signals the whole cgroup at once, so the race is milliseconds; the 12 measured stops took 0 to 3 s in all)
+PROMPT_PUSH_S = 20    # a prompt still open after this long pushes, so someone at the page isn't pinged: of 169 prompts,
+# half were answered within 9.2 s and 36% were still open at 20 s (2026-11-07)
+TYPED_PUSH_S = 120    # a typed turn this long pushes its result when it ends: 79% of 91 measured turns ended inside it,
+# so a person still at the page sees the result there (2026-11-07)
+STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTERM. Not measured: no stopped process has
+# needed it in the measured week; 10 s is far past an interrupt's answer, so one still there ignored it
+STOP_KILL_S = 5    # and SIGKILL this long after that: the 12 measured service stops each took 0 to 3 s after SIGTERM
+LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
+# reset if that comes first; also how long pick-ups wait after a failed turn nobody typed. One failed try an hour costs
+# a spawn, and no `limited` state was seen in the measured week, so there is nothing to size it closer by
+STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line: the line is display, its last few lines
 WHY_MAX = 200    # characters of `agent_why`
 SHOWN_MAX = 400    # characters of a prompt's `shown` in the status and in a detail polled with `after`
 PUSH_COMMAND_MAX = 240    # a command longer than this, or with a run of three spaces, goes on a push as a link
@@ -54,7 +64,6 @@ PUSH_DESCRIPTION_MAX = 200    # characters of a prompt's description on its push
 STDERR_WAIT_S = 1.0    # for the last of stderr once the process is gone
 KILL_WAIT_S = 1.0
 STRICT_MODE = "default"
-NO_TAP_MODES = (STRICT_MODE, agentrules.SCOUT_MODE)    # a word typed to a process in one of these stays untyped
 LIMIT_KEY = "agent_limit"    # meta: the last rate_limit_event, as JSON, so the hold survives a restart
 FAILING_KEY = "agent_failing"    # meta: when a turn nobody typed last failed, until one ends well: pick-ups wait
 # LIMIT_RETRY_S from then, and then go one at a time
@@ -65,7 +74,7 @@ LABEL_FIELDS = ("file_path", "path", "pattern", "query", "url", "description", "
 NO_OUTPUT = "(no output: the turn ended)"
 WORKING = "Claude is working\u2026"    # what every client says while a turn runs and nothing else shows it
 PROMPT_GONE = "this prompt was already answered or is no longer waiting"
-NOBODY = "nobody answered in 4 hours"
+TAKEN_OVER = "a newer run of this scheduled look took over"    # a prompt's denial and the Stop's line, on `_take_over`
 DENIED = "The user denied this."
 PROMPT_KINDS = {"AskUserQuestion": "question", "ExitPlanMode": "plan"}    # any other tool is kind `tool`
 # How a tool_result reads when the CLI refused the call itself for a deny rule. A Read a rule stopped is one, and only
@@ -78,6 +87,7 @@ DENIED_WORDS = ("denied by your permission settings", "covered by a Read deny ru
 NO_SESSION = "No conversation found with session ID"
 SCOUT_DAY_KEY = "scout_day"    # meta: the local day the schedule last looked, written first so a restart can't look twice
 SCOUT_BASH_TIMEOUT_MS = "600000"    # for a prompt that forgets its `timeout`: Bash backgrounds a call at 120 s by default
+# 10 minutes is Claude Code's own ceiling for a Bash call's timeout, and covers the longest `hk read cve` (57 s measured)
 
 
 class AgentOff(RuntimeError):
@@ -219,7 +229,7 @@ def _held_text(told, at):
 def _typed_to(proc, typed):
     """What a word told to this process keeps of `typed`: a process with no taps makes the word its own, so a reply can't
     lift a strict turn, and a word to a look stays the look's. The rule itself; each caller knows the word was told to it."""
-    return bool(typed) and proc.mode not in NO_TAP_MODES
+    return bool(typed) and proc.mode != STRICT_MODE and not proc.scout
 
 
 def _left(proc, given, held, *, goes_on=False):
@@ -313,7 +323,7 @@ class _Process:
         self.case_id, self.session, self.mode, self.resumed = case_id, session, mode, resumed
         self.no_words = not typed    # what started it, which never changes: a slot is taken for its whole life
         self.scout = False    # a scout's own turn: its tools, rules, prompt and first message. Set by `_claim`
-        self.started = None    # when it was claimed, for PROCESS_MAX_S: set by `_claim`
+        self.started = None    # when it was claimed: set by `_claim`
         self.sent = [words]
         self.unseen = deque([(words, typed)])
         self.outbox = deque()
@@ -343,13 +353,10 @@ class AgentRunner:
     CLOSE_GRACE_S = CLOSE_GRACE_S
     STOP_WAIT_S = STOP_WAIT_S
     STDERR_KEEP = STDERR_KEEP
-    LINE_MAX = LINE_MAX
     PROMPT_PUSH_S = PROMPT_PUSH_S
-    PROMPT_MAX_S = PROMPT_MAX_S
     TYPED_PUSH_S = TYPED_PUSH_S
     STOP_TERM_S = STOP_TERM_S
     STOP_KILL_S = STOP_KILL_S
-    PROCESS_MAX_S = PROCESS_MAX_S
     LIMIT_RETRY_S = LIMIT_RETRY_S
 
     def __init__(self, store, config, hosts, cases, notifier=None, *, clock=time.time):
@@ -484,18 +491,16 @@ class AgentRunner:
                 self._launch(proc, now)
 
     def tick(self, now):
-        """Closes stdin of every process whose grace ran out, stops one past its 6 hours, ends a stopped one that won't
-        go and a finished one that stays after stdin closed, denies a prompt nobody answered, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
+        """Closes stdin of every process whose grace ran out, ends a stopped one that won't go and a finished one that
+        stays after stdin closed, pushes a prompt open for PROMPT_PUSH_S, notes a typed turn past TYPED_PUSH_S,
         and starts what waits for a slot: a `limited` case at its reset becomes a queued one, so one queue decides who is
         next, and a slot the queue leaves free picks up a note. A store that fails on one process costs only that
         process its close, which the next tick tries again; nothing else in this tick waits on it."""
         if self._stopping():
             return
-        due, term, kill, over, lingering = [], [], [], [], []
+        due, term, kill, lingering = [], [], [], []
         with self._lock:
             for proc in self._procs.values():
-                if proc.stop_at is None and now - proc.started >= self.PROCESS_MAX_S:
-                    over.append(proc)
                 if proc.typed_at is not None and proc.stop_at is None and not proc.long_typed \
                         and now - proc.typed_at >= self.TYPED_PUSH_S:
                     try:    # in the row, so a turn a restart carries on still pushes
@@ -529,7 +534,6 @@ class AgentRunner:
                         proc.termed = True
                         term.append(proc)
                         lingering.append(proc)
-            late = [(id, asked) for id, asked in self._asked.items() if now - asked["opened"] >= self.PROMPT_MAX_S]
         for proc in due:
             self._close_stdin(proc)
         for proc in lingering:
@@ -539,14 +543,6 @@ class AgentRunner:
             self._signal(proc, signal.SIGTERM)
         for proc in kill:
             self._signal(proc, signal.SIGKILL)
-        for proc in over:
-            self._process_too_old(proc, now)
-        for id, asked in late:
-            try:
-                self._settle(id, asked, "denied", {"behavior": "deny", "message": NOBODY}, NOBODY, "nobody", now,
-                             NOBODY)
-            except PromptGone:    # answered in the meantime
-                pass
         self._push_prompts(now)
         with self._lock:
             self._carry_on_due(now)
@@ -662,7 +658,7 @@ class AgentRunner:
 
     def _mode(self, case, typed):
         if self._scouts(case, typed):
-            return agentrules.SCOUT_MODE
+            return self.config.agent.turn_mode    # like every turn nobody typed: its rules and tools are its own
         return self.config.agent.typed_mode if typed else self.config.agent.turn_mode
 
     def _deliver(self, case_id, text, typed, now):
@@ -695,7 +691,9 @@ class AgentRunner:
     # -- slots ---------------------------------------------------------------------------------------------
 
     def _free_slots(self):
-        return self.config.agent.max_running - sum(p.no_words for p in self._procs.values())
+        """Slots left for a start nobody asked for at that moment: always one with no `max_running` (the default)."""
+        cap = self.config.agent.max_running
+        return 1 if cap is None else cap - sum(p.no_words for p in self._procs.values())
 
     def _admit(self, case, words, typed, now):
         """Under the lock: a claimed process, or None when a no-words start has to wait its turn. Typed words never
@@ -787,8 +785,10 @@ class AgentRunner:
 
     def maybe_scout(self, now):
         """Once a local day, at or after `[scout] at`: writes the day first, closes `failed` what an earlier look left
-        with no turn going, and, with none still on, opens one that takes a slot like any start nobody asked for at that
-        moment. True when it opened one. The agent off is no day spent: it looks when it comes back."""
+        with no turn going, ends an earlier day's look still on (`_take_over`), and opens one that takes a slot like any
+        start nobody asked for at that moment. A look still on that was opened today (a person's `hk scout` before `at`)
+        is today's look: the day is written and nothing opens. True when it opened one. The agent off is no day spent: it
+        looks when it comes back."""
         at = self.config.scout.at
         if at is None or self.scout_off_reason():
             return False
@@ -799,10 +799,16 @@ class AgentRunner:
             return False
         with self._scout_start:
             self.store.meta_set(SCOUT_DAY_KEY, today)    # first: a restart mid-way never looks twice in a day
+            looked_today = False
             for case in self._open_scouts():
                 if case["agent_state"] in IDLE_STATES:
                     self.cases.scout_failed(case["id"], now)
-            if self._live_scout() is not None:
+                elif look_on(case):
+                    if datetime.datetime.fromtimestamp(case["opened"], self.config.zone).date().isoformat() == today:
+                        looked_today = True
+                    else:
+                        self._take_over(case["id"], now)
+            if looked_today:
                 return False
             cid = self.cases.open_scout(now)
             with self._lock:
@@ -810,6 +816,21 @@ class AgentRunner:
         if proc is not None:
             self._launch(proc, now)
         return True
+
+    def _take_over(self, case_id, now):
+        """The next day's look replaces one still on: it is the one way a look nobody watches ends, since no turn ends
+        by its age. A prompt it holds is denied with words that say so, its turn stops as a Stop does, and its case
+        closes `replaced`. A word typed to it that it held goes with the Stop, as any Stop's does."""
+        with self._lock:
+            open_now = [(id, asked) for id, asked in self._asked.items() if asked["proc"].case_id == case_id]
+        for id, asked in open_now:
+            try:
+                self._settle(id, asked, "denied", {"behavior": "deny", "message": TAKEN_OVER}, TAKEN_OVER,
+                             "housekeepd", now, TAKEN_OVER)
+            except PromptGone:    # answered in the meantime
+                pass
+        self.stop_turn(case_id, TAKEN_OVER, now)
+        self.cases.scout_failed(case_id, now, REPLACED)
 
     def scout_now(self, now):
         """A person's look, beside the schedule: `hk scout`, or the page. It starts at once with no slot, as any tap does,
@@ -894,12 +915,6 @@ class AgentRunner:
                                    "request": {"subtype": "interrupt"}})
             if proc.result is not None or proc.stdin is None:    # no turn to interrupt, so no result will come
                 self._close_stdin(proc)
-
-    def _process_too_old(self, proc, now):
-        """Words waiting for it survive this: unlike a user's Stop, nobody asked for them to go."""
-        self._stop_process(proc, now, "void, stopped after 6 hours")
-        self._say(proc, "agent", "stopped: it ran for 6 hours")
-        self._push(proc.case_id, "Claude was stopped after 6 hours", "open the case to carry on")
 
     def _push(self, case_id, title, body, security=False):
         """A push about a conversation. A failure here costs only the push."""
@@ -1551,11 +1566,11 @@ class AgentRunner:
 
     def _read(self, proc):
         """Every line to its handler until the process ends. Nothing on stdout can stop this: not noise, broken text,
-        an oversized line nor an event in a shape nobody expected."""
+        a long line nor an event in a shape nobody expected."""
         try:
             # readline on the unbuffered pipe itself would read one byte per call
             with io.BufferedReader(proc.popen.stdout, 1 << 16) as stream:
-                while raw := stream.readline(self.LINE_MAX):
+                while raw := stream.readline():    # no length cap: every line is a message, and none was ever near 8 MiB
                     self._line(proc, stream, raw)
         except Exception as e:    # the pipe itself failed: the process is as good as gone
             self._log("reading case %d's pipe" % proc.case_id, e)
@@ -1570,11 +1585,6 @@ class AgentRunner:
 
     def _line(self, proc, stream, raw):
         try:
-            if len(raw) >= self.LINE_MAX and not raw.endswith(b"\n"):
-                while raw and not raw.endswith(b"\n"):
-                    raw = stream.readline(self.LINE_MAX)
-                self._say(proc, "agent", "dropped a line from Claude Code over %d MiB" % (self.LINE_MAX >> 20))
-                return
             try:
                 event = json.loads(raw.decode(errors="replace"))
             except (ValueError, RecursionError):    # noise; only the parse is excused

@@ -4,7 +4,7 @@ changes = true
 auto = true
 label = "Retry the failed update steps ({unit})"
 host = "any"
-timeout = "90m"
+timeout = "90m"    # it waits for a whole update run (START_TIMEOUT 85 min, run:33); one measured run took 1.5 s (2026-11-07)
 
 [params]
 unit = { type = "choice", choices = ["update.service", "apt-daily-upgrade.service", "dnf-automatic.service"] }

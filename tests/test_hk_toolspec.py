@@ -675,14 +675,14 @@ def test_inventory_has_a_layer(tmp_path):
 def test_new_keys_default_to_what_tools_do_today(tmp_path):
     make_tool(tmp_path, "plain", 'title = "Plain"\ncard = true\n', RUN)
     t = load_tools(tmp_path, HOSTS)["plain"]
-    assert (t.triage, t.needs_confirm, t.runs_per_case, t.error) == (True, False, 0, None)
+    assert (t.triage, t.needs_confirm, t.error) == (True, False, None)
     assert inventory({"plain": t})[0]["needs_confirm"] is False
 
 
 def test_new_keys_are_read(tmp_path):
     make_tool(tmp_path, "asker", 'title = "A"\ntriage = false\nneeds_confirm = "Yes"\nruns_per_case = 30\n', RUN)
     t = load_tools(tmp_path, HOSTS)["asker"]
-    assert (t.triage, t.needs_confirm, t.runs_per_case, t.error) == (False, True, 30, None)
+    assert (t.triage, t.needs_confirm, t.error) == (False, True, None)    # runs_per_case is read as nothing
     assert t.changes is False and inventory({"asker": t})[0]["needs_confirm"] is True
 
 
@@ -695,8 +695,7 @@ def test_needs_confirm_with_a_card_or_every_is_a_broken_tool_that_says_why(tmp_p
     assert belt({"t": t}) == []    # a broken tool is not on triage's belt, where a confirm can never be given
 
 
-@pytest.mark.parametrize("line", ["runs_per_case = -1", 'runs_per_case = "x"', "runs_per_case = true", 'needs_confirm = "maybe"',
-                                  'triage = 3'])
+@pytest.mark.parametrize("line", ['needs_confirm = "maybe"', 'triage = 3'])
 def test_a_bad_key_makes_a_broken_tool_naming_it(tmp_path, line):
     make_tool(tmp_path, "t", 'title = "T"\n%s\n' % line, RUN)
     assert line.split(" ")[0] in load_tools(tmp_path, HOSTS)["t"].error

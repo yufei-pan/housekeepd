@@ -7,11 +7,15 @@ spanning at least 4 h projects when the filesystem is full. At 80% or more and f
 - under 3 h to full: a rule `fail`;
 - 3 to 24 h: a `warn` in a detector block (housekeepd opens a detector case).
 
-Exit 3 (incomplete), with no findings, when the API does not answer or the host's newest sample is older than
-15 min (the host card is not reporting). A filesystem whose history cannot be read is not judged, the others are,
-and the run is incomplete, so nothing closes for it. A filesystem whose own samples stopped while others go on is gone
-(unmounted) and is skipped. A live filesystem with less than 4 h of samples cannot be judged yet: the others are
-judged and the run is incomplete."""
+Exit 3 (incomplete), with no findings, when the API does not answer or the host card is not reporting: its
+`host.cpu_pct`, which every host has, has no sample in the last 15 min. With the card reporting, a filesystem with no
+sample in the last 15 min is gone (unmounted, or a read-only root sampled once a day) and is skipped, so a host with
+none has nothing to trend and the run is whole; but one whose last sample was at 80% or more may have dropped off the
+card because it filled (turned read-only, statvfs failed), so its trend is unknown: the run is incomplete, and nothing
+closes for it, until its samples leave the 6 h window. A filesystem whose history cannot be read is not judged, the others
+are, and the run is incomplete, so nothing closes for it. A live filesystem at 80% or more with less than 4 h of
+samples cannot be judged yet: the others are judged and the run is incomplete. Below 80% it could not make a finding
+at any slope, so a young mount (a throwaway one) does not make the run incomplete."""
 import sys
 import time
 from urllib.parse import urlencode
@@ -20,13 +24,21 @@ import hktool
 from hktool import Report, cell, color
 
 PREFIX = "host.disk_pct."
+CARD_METRIC = "host.cpu_pct"    # on every host's card, a sample every minute: whether the card is reporting
 WINDOW_S = 6 * 3600
+#   the triage design's line (a call): the last 6 h rate
 MIN_SPAN_S = 4 * 3600
+#   two thirds of the window, so a slope rests on hours of samples
 FRESH_S = 15 * 60
+#   15 samples of a 60 s host card: older means the host isn't reporting
 FULL_PCT = 80.0
+#   the triage design's line (a call): already 80% full
 FAIL_H = 3.0
+#   the triage design's line (a call): under 3 h to full is a fail
 WARN_H = 24.0
+#   the triage design's line (a call): projected full within a day
 API_TIMEOUT_S = 10
+#   inside the tool's 60 s; the longest of 3,645 measured runs took 5.1 s
 
 
 def mount_of(slug):
@@ -44,6 +56,21 @@ def slope_per_h(points):
     if sxx == 0:
         return 0.0
     return sum((t - mx) * (v - my) for t, v in points) / sxx * 3600.0
+
+
+def card_reporting(host, get, now):
+    """True when the host card has a sample in the last FRESH_S, False when it has none, None when the API
+    could not answer."""
+    status, h = get("/api/history?" + urlencode({"metric": CARD_METRIC, "host": host, "since": "1h"}))
+    if status != 200 or not isinstance(h, dict) or not isinstance(h.get("points"), list):
+        return None
+    for p in h["points"]:
+        try:
+            if now - FRESH_S <= float(p[0]) <= now + 60:
+                return True
+        except (TypeError, ValueError, IndexError):
+            continue
+    return False
 
 
 def read(host, get, now):
@@ -73,15 +100,23 @@ def read(host, get, now):
 
 
 def judge(series, now):
-    """(rows, findings, short): rows (slug, pct, slope, hours or None) for the live filesystems, findings
-    (level, slug, text), and whether a live one has too short a history."""
-    rows, findings, short = [], [], False
+    """(rows, findings, short, silent): rows (slug, pct, slope, hours or None) for the live filesystems, findings
+    (level, slug, text), whether a live one at FULL_PCT or more has too short a history, and the (slug, pct) of those
+    that went silent at FULL_PCT or more."""
+    rows, findings, short, silent = [], [], False, []
     for slug, pts in sorted(series.items()):
-        if not pts or now - pts[-1][0] > FRESH_S:
-            continue    # gone: no recent sample while the host reports others
+        if not pts:
+            continue    # no sample in the 6 h: nothing to judge
+        if now - pts[-1][0] > FRESH_S:
+            # Gone while the card reports. Under FULL_PCT it could not have made a finding (a read-only root, a
+            # throwaway mount). At FULL_PCT or more it may have dropped off the card because it filled (the host tool
+            # leaves a mount out when it turns read-only or statvfs fails), so its trend is unknown, not clear.
+            if pts[-1][1] >= FULL_PCT:
+                silent.append((slug, pts[-1][1]))
+            continue
         pct = pts[-1][1]
         if pts[-1][0] - pts[0][0] < MIN_SPAN_S:
-            short = True
+            short = short or pct >= FULL_PCT    # under FULL_PCT no slope makes a finding: nothing is missing
             rows.append((slug, pct, None, None))
             continue
         slope = slope_per_h(pts)
@@ -91,7 +126,7 @@ def judge(series, now):
             text = "%s fills in about %.1f h (%d%% now, +%.1f points/h over 6 h)" % (
                 cell(mount_of(slug), 80), max(hours, 0.0), int(pct), slope)
             findings.append(("fail" if hours < FAIL_H else "warn", slug, text))
-    return rows, findings, short
+    return rows, findings, short, silent
 
 
 def main(argv=None, get=None, out=None, now=None, host=None):
@@ -106,15 +141,21 @@ def main(argv=None, get=None, out=None, now=None, host=None):
         report.emit(out)
         return hktool.INCOMPLETE
     series, unread = got
-    newest = max((pts[-1][0] for pts in series.values() if pts), default=None)
-    if series and (newest is None or now - newest > FRESH_S):
-        report.md("no disk sample from %s in the last 15 min, so its disk trend is unknown" % cell(host, 60))
+    card = card_reporting(host, get, now)
+    if card is None:
+        report.md("housekeepd's API did not answer, so the disk trend of %s is unknown" % cell(host, 60))
         report.emit(out)
         return hktool.INCOMPLETE
-    rows, findings, short = judge(series, now)
+    if not card:
+        report.md("no host card sample from %s in the last 15 min, so its disk trend is unknown" % cell(host, 60))
+        report.emit(out)
+        return hktool.INCOMPLETE
+    rows, findings, short, silent = judge(series, now)
     levels = {slug: level for level, slug, _ in findings}
     report.md("%d filesystems, %d filling fast" % (len(rows), len(findings))
-              + ("; some have under 4 h of history yet" if short else "")
+              + ("; a filesystem 80% full or more has under 4 h of history yet" if short else "")
+              + "".join("; %s stopped reporting at %d%% full, so its trend is unknown" % (
+                  cell(mount_of(slug), 80), int(pct)) for slug, pct in silent)
               + ("; the history of %s could not be read" % ", ".join(cell(mount_of(s), 80) for s in unread)
                  if unread else ""))
     if hktool.detail(argv):
@@ -132,7 +173,7 @@ def main(argv=None, get=None, out=None, now=None, host=None):
         else:
             report.status("warn", text, "disk-fast:" + slug, kind="detector")
     report.emit(out)
-    return hktool.INCOMPLETE if short or unread else 0
+    return hktool.INCOMPLETE if short or silent or unread else 0
 
 
 if __name__ == "__main__":

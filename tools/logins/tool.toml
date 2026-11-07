@@ -1,8 +1,8 @@
 title = "Logins"
 description = "ssh logins (sshd Accepted lines) in the last 24 h, one item per user and address; a new one is a security finding."
 card = false
-every = "5m"
-timeout = "60s"
+every = "5m"    # a new login shows within 5 min
+timeout = "60s"    # the longest of 7,156 measured runs took 15.6 s; its inner TIMEOUT_S is 50 (2026-11-07)
 host = "all"
 user = "root"
 events = true    # a login happened: no fix clears it, so its cases have no Resolve check (Expected says it was fine)

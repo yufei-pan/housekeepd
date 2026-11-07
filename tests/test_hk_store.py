@@ -1065,11 +1065,15 @@ def test_proposals(tmp_path):
         store.close()
 
 
-def test_case_runs_counts_one_tool_for_one_case(store):
+def case_runs(store, tool, case_id):
+    return store._query("SELECT count(*) FROM runs WHERE tool=? AND case_id=?", (tool, case_id))[0][0]
+
+
+def test_a_run_row_names_its_case(store):
     for tool, case in (("web", 7), ("web", 7), ("web", 8), ("web", None), ("other", 7)):
         store.start_run(tool, "hub", False, NOW, case_id=case)
-    assert store.case_runs("web", 7) == 2 and store.case_runs("web", 8) == 1
-    assert store.case_runs("web", 9) == 0 and store.case_runs("other", 7) == 1
+    assert case_runs(store, "web", 7) == 2 and case_runs(store, "web", 8) == 1
+    assert case_runs(store, "web", 9) == 0 and case_runs(store, "other", 7) == 1
     run = store.start_run("web", "hub", False, NOW)    # no case: the row says so
     assert store._query("SELECT case_id FROM runs WHERE id=?", (run,))[0][0] is None
 
@@ -1083,9 +1087,9 @@ def test_old_runs_table_gains_the_case_column(tmp_path):
     old.commit()
     old.close()
     s = Store(db)
-    assert s.case_runs("web", 1) == 0
+    assert case_runs(s, "web", 1) == 0
     s.start_run("web", "hub", False, 2, case_id=1)
-    assert s.case_runs("web", 1) == 1
+    assert case_runs(s, "web", 1) == 1
     s.close()
 
 
@@ -1102,7 +1106,7 @@ def test_case_runs_uses_an_index_and_a_database_from_before_it_gains_it(tmp_path
     s._db.commit()
     s.close()
     s = Store(db)
-    assert "runs_by_case" in _case_runs_plan(s) and s.case_runs("web", 7) == 1
+    assert "runs_by_case" in _case_runs_plan(s) and case_runs(s, "web", 7) == 1
     s.close()
 
 
@@ -1615,3 +1619,14 @@ def test_thin_keeps_a_closed_finding_an_open_case_reads(store):
     store.update_case(case, closed=NOW)
     store.thin(NOW + 1)
     assert store.finding(kept) is None    # it goes with the case it stayed for
+
+
+def test_an_inventory_read_gives_every_row_by_default(store):
+    """No default cap (2026-11-07): the old 2,000 already cut the largest watched host's 2,925 rows. 3,000 rows come back
+    whole and uncut; a reader that wants fewer still asks, and is told it was cut."""
+    rows = [("package", "dpkg", "pkg-%04d" % n, "1.%d" % n, "") for n in range(3000)]
+    store.inventory_apply("hub", rows, True, NOW)
+    got = store.inventory_rows()
+    assert (len(got["rows"]), got["total"], got["capped"]) == (3000, 3000, False)
+    cut = store.inventory_rows(limit=2000)
+    assert (len(cut["rows"]), cut["total"], cut["capped"]) == (2000, 3000, True)

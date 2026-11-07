@@ -1050,14 +1050,18 @@ def test_the_card_colours_values_past_hwstat_limits():
         return out.getvalue()
     calm = card()
     assert calm.count("{{") == 1 and "disks {{ok:ok}} (1)" in calm    # normal numbers stay plain; ok is green
-    hot = card(cpu_pct=99.0, cpu_temp=95.0, load=[8.0, 1, 1], mem_pct=99.0, swap_used=2 ** 30, dimm_temp=70.0,
-               usage={"/": (91, 100), "/x": (96, 100)})
+    hot = card(cpu_pct=99.0, cpu_temp=95.0, load=[8.0, 1, 1], mem_pct=99.0, mem_pressure=12.5, swap_used=2 ** 30,
+               dimm_temp=70.0, usage={"/": (91, 100), "/x": (96, 100)})
     for span in ("{{warn:99%}}", "{{warn:95 °C}}", "load {{warn:8.00 1.00 1.00}}", "MEM {{warn:99%}}", "swap {{warn:1.0 GiB}}",
                  "DIMM {{warn:70 °C}}", "{{fail:/x 96%}}", "{{warn:/ 91%}}"):
         assert span in hot, span
     assert hot.count("{{fail:") == 1    # vitals have no finding: amber at most; red is the disk's fail finding
-    edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], mem_pct=85.0, swap_used=2 ** 29, dimm_temp=50.0)
-    assert edge.count("{{warn:") == 6 and "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain
+    edge = card(cpu_pct=85.0, cpu_temp=75.0, load=[3.6, 1, 1], mem_pct=85.0, mem_pressure=5.0, swap_used=2 ** 29,
+                dimm_temp=50.0)
+    assert edge.count("{{warn:") == 5 and "MEM 85%" in edge    # at the lines; pressure must pass 5, not reach it
+    full = card(mem_pct=98.0, mem_pressure=0.0)    # a host that holds memory resident, with no stall: plain
+    assert "MEM 98%" in full and "{{warn" not in full
+    assert "MEM {{warn:40%}}" in card(mem_pct=40.0, mem_pressure=30.0)    # stalls on memory however full it is and "load 1.00" in card(cpu_facts={})    # at the limits; no thread count: plain
 
 
 # -- processes with command lines, and hogs -----------------------------------------------------------
@@ -1149,3 +1153,49 @@ def test_no_hog_below_thresholds(tmp_path, monkeypatch):
     text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())    # 89 %, 29.7 %
     assert "status hog" not in text
     assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None) == []    # no MemTotal: no mem hog
+
+
+def test_mem_pressure_reads_full_avg60_or_none(tmp_path):
+    assert host.read_mem_pressure(tmp_path) is None    # no PSI: no line, so no colour
+    (tmp_path / "proc" / "pressure").mkdir(parents=True)
+    (tmp_path / "proc" / "pressure" / "memory").write_text(
+        "some avg10=1.00 avg60=9.50 avg300=0.10 total=1\nfull avg10=0.36 avg60=6.25 avg300=0.09 total=2\n")
+    assert host.read_mem_pressure(tmp_path) == 6.25
+
+
+def test_disk_health_reads_get_the_measured_timeout():
+    """20 s each (2026-11-07): 8 s and 10 s made 48 runs incomplete under load. Inside the tool's 30 s."""
+    seen = {}
+
+    def run(argv, timeout=10):
+        seen[argv[0]] = timeout
+        return 0, '{"smart_status": {"passed": true}}', ""
+    assert host.ssd_health(run, "sda") == "ok"
+    assert seen["smartctl"] == host.DISK_READ_S == 20
+    assert host.DISK_READ_S + 4 + 6 <= 30    # run_cmd ends a late read within 4 s; the rest of the run needs a few
+
+
+def test_every_disk_read_runs_at_once_so_many_disks_fit_in_the_tool_timeout(tmp_path):
+    """23 SSDs read 0.3 s each: in waves of 8 that is 3 x 0.3 s; with a thread per disk it is one read. At 20 s a read,
+    waves would put a host with many disks past the tool's 30 s."""
+    import threading
+    import time
+    lock, live, peak = threading.Lock(), [0], [0]
+
+    def slow_run(argv, timeout=10):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.3)
+        with lock:
+            live[0] -= 1
+        return 0, '{"smart_status": {"passed": true}}', ""
+    ssds = ["sd%s" % c for c in "abcdefghijklmnopqrstuvw"]
+    health = host.collect_ssd_health(ssds, slow_run)
+    assert peak[0] == 23    # all at once; waves of 8 would peak at 8 and take 0.9 s
+    assert set(health.values()) == {"ok"} and len(health) == 23
+    for i in range(12):    # the NVMe reads too
+        (tmp_path / ("sys/class/nvme/nvme%d" % i)).mkdir(parents=True)
+    peak[0] = 0
+    assert len(host.collect_nvme(tmp_path, slow_run)) == 12
+    assert peak[0] == 12

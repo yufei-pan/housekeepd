@@ -15,14 +15,21 @@ from hktool import Report, cell, color
 
 DEFAULT_SOCKET = hktool.DEFAULT_SOCKET
 DEFAULT_TOKEN = hktool.DEFAULT_TOKEN
-FAILING_RUNS = 3              # failed or timed-out runs in the last hour (unreachable runs have the host's finding)
-SLOW_FRACTION = 0.5           # mean wall time against the tool's timeout
-HEAVY_RSS_KB = 262144         # 256 MiB
-HEAVY_CPU_S = 120.0           # CPU seconds in the last hour
-RSS_WARN_KB = 512 * 1024
-DB_WARN_BYTES = 5 * 1024 ** 3
-PUSH_CAP_WARN = 80
-API_TIMEOUT_S = 8
+# Each line's reason is from the store of the largest watched fleet, 2026-11-02 to 2026-11-07.
+# A tool keeps failing when at least FAILING_RUNS and at least FAILING_FRACTION of its last hour's runs failed or timed
+# out (unreachable runs have the host's finding). "3 in an hour" alone gave 28 warns in the week: the ones at 5 to 10%
+# of a fast tool's runs (3 of 30 to 59) were load blips, and every one at half or more was a tool that kept coming
+# back incomplete: a real fault to look at (disk-trend's two, on a host with throwaway mounts and a read-only one,
+# were not, and were fixed in the tool). The 3 keeps one bad run of a slow tool from being "keeps failing".
+FAILING_RUNS = 3
+FAILING_FRACTION = 0.5
+SLOW_FRACTION = 0.5           # mean wall time against the tool's timeout: no tool's mean came near it in the week
+HEAVY_RSS_KB = 262144         # 256 MiB: the largest measured tool run used 185 MiB
+OWN_CPU_S = 120.0             # the daemon's own CPU seconds in the last hour: at most 38 measured
+RSS_WARN_KB = 512 * 1024      # the daemon's memory: at most 76 MiB measured
+DB_WARN_BYTES = 5 * 1024 ** 3    # the store grows about 14 MB a day; a year of rollups is estimated at 1.3 GB
+PUSH_CAP_WARN = 80            # 20 before the daily cap of 100; the busiest measured day sent 49
+API_TIMEOUT_S = 8             # inside the tool's 15 s; the tool's longest measured run took 0.55 s
 
 Finding = namedtuple("Finding", "level key text")
 
@@ -57,7 +64,7 @@ def judge_self(data):
         at = "%s@%s" % (tool, host)
         runs, failed = num(t.get("runs_1h")), num(t.get("failures_1h"))
         # the store's failures already include timeouts, and unreachable runs are not in them
-        if failed >= FAILING_RUNS:
+        if failed >= FAILING_RUNS and failed >= FAILING_FRACTION * runs:
             out.append(Finding("warn", "tool:" + at, "%s on %s keeps failing (%d of %d runs)" % (tool, host, failed, runs)))
         if t.get("scheduled") is False:
             continue
@@ -65,15 +72,15 @@ def judge_self(data):
         if num(timeout) > 0 and num(mean, None) is not None and mean >= SLOW_FRACTION * timeout:
             out.append(Finding("warn", "slow:" + at, "%s on %s takes %.1f s on average, over half its %g s timeout"
                                % (tool, host, mean, timeout)))
-        rss, cpu = num(t.get("max_rss_kb")), num(t.get("cpu_s_1h"))
-        if rss >= HEAVY_RSS_KB or cpu >= HEAVY_CPU_S:
-            why = "%d MiB of memory" % (rss // 1024) if rss >= HEAVY_RSS_KB else "%.0f CPU s in the last hour" % cpu
-            out.append(Finding("warn", "heavy:" + at, "%s on %s is heavy: %s" % (tool, host, why)))
+        # No CPU line for a tool: its one warn in the week was a daily scan that is heavy by design
+        rss = num(t.get("max_rss_kb"))
+        if rss >= HEAVY_RSS_KB:
+            out.append(Finding("warn", "heavy:" + at, "%s on %s is heavy: %d MiB of memory" % (tool, host, rss // 1024)))
     for b in data.get("broken_tools") or []:
         name = cell(b.get("name"), 40)
         out.append(Finding("warn", "broken:" + name, "tool %s is broken: %s" % (name, cell(b.get("error") or "no reason given", 120))))
     own_cpu = data.get("cpu_s_1h")    # None until the daemon has 10 minutes of samples
-    if num(own_cpu) >= HEAVY_CPU_S:
+    if num(own_cpu) >= OWN_CPU_S:
         out.append(Finding("warn", "cpu", "housekeepd used %.0f CPU s in the last hour" % own_cpu))
     if num(data.get("rss_kb")) >= RSS_WARN_KB:
         out.append(Finding("warn", "rss", "housekeepd uses %d MiB of memory" % (data["rss_kb"] // 1024)))
@@ -115,7 +122,8 @@ def detail_table(data):
         failed = num(t.get("failures_1h"))
         rows.append("| %s | %s | %d | %s | %d | %d | %.1f | %.1f | %s | %.1f | %.0f | %s |" % (
             cell(t.get("tool"), 40), cell(t.get("host"), 40), num(t.get("runs_1h")),
-            color("warn", "%d" % failed) if failed >= FAILING_RUNS else "%d" % failed,
+            color("warn", "%d" % failed) if failed >= FAILING_RUNS and failed >= FAILING_FRACTION * num(t.get("runs_1h"))
+            else "%d" % failed,
             num(t.get("timeouts_1h")), num(t.get("unreachable_1h")), num(t.get("mean_wall_s")), num(t.get("max_wall_s")),
             "%g" % t["timeout_s"] if num(t.get("timeout_s"), None) is not None else "-", num(t.get("cpu_s_1h")), rss / 1024.0,
             cell(t.get("last_reason") or "", 60)))

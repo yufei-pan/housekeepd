@@ -520,4 +520,22 @@ def test_the_daemon_has_a_scout_loop(daemon):
         return status["scout"]["last_at"] or any(c["kind"] == "scout" for c in status["open_cases"])
     assert wait_for(seen, 30), daemon.log.read_text()
     assert wait_for(lambda: daemon.get("/api/status")["scout"]["last_line"] == "Looked.", 30), daemon.log.read_text()
-    assert fake.mode(0) == "dontAsk"
+    assert fake.mode(0) == "default"    # `[agent] turn_mode`, like every turn nobody typed
+
+
+def test_a_queued_push_leaves_within_about_a_second(daemon):
+    """The pump runs every PUMP_S, one second (2026-11-07): at 15 s every push waited 9.4 s at the median for it."""
+    from hkcore.notify import PUMP_S
+    assert PUMP_S == 1
+    daemon.start()
+    wait_for(lambda: daemon.get("/api/status"), 15)
+    store = Store(daemon.base / "db" / "h.sqlite")
+    try:
+        time.sleep(2)    # past any push of the start itself
+        before = len(daemon.ntfy.posts)
+        queued = time.monotonic()
+        store.queue_push("fail", "a queued push", "body", 4, time.time())
+        assert wait_for(lambda: len(daemon.ntfy.posts) > before, 5, 0.05)
+        assert time.monotonic() - queued < 2.5    # a second's period, and a little for the post itself
+    finally:
+        store.close()

@@ -1776,7 +1776,7 @@ def test_scout_brief_counts_and_groups(store, notifier, tmp_path):
     brief = book.scout_brief(NOW)
     assert brief["hosts"] == [h.name for h in HOSTS]
     assert brief["waiting"] == 1
-    assert brief["may_file"] == 99 and brief["held_by"] == "" and brief["security_max"] == 2    # one filed today
+    assert brief["may_file"] == 99 and brief["held_by"] == ""    # one filed today
     assert _keys(brief["dismissed"]) == ["wanted", "bare", "with-reason"]    # newest first; `done: <words>` is a reason
     assert [(r["state"], r["reason"]) for r in brief["dismissed"]] == [("done", "did it myself"), ("dismissed", ""),
                                                                        ("dismissed", "not worth it")]
@@ -2091,14 +2091,14 @@ def test_a_scout_on_the_limit_since_before_the_last_digest_is_still_said(book):
 
 
 def test_digest_says_the_scout_stopped_filing(book):
-    first = scouting(book, NOW - 2 * DAY, max_new=20)
+    first = scouting(book, NOW - 2 * DAY, max_new=20, max_waiting=10)    # a site that set the cap
     for n in range(9):
         file_idea(book, first, "idea %d" % n, now=NOW - 2 * DAY)
     assert "stopped filing" not in book.digest_parts(SINCE, NOW)["scout_line"]
     file_idea(book, first, "idea 9", now=NOW - 2 * DAY)
     book.scout_failed(first, NOW - 2 * DAY)
     assert book.digest_parts(SINCE, NOW)["scout_line"] == "Scout: it has stopped filing: 10 are waiting"    # no look since
-    looked(book, scouting(book, max_new=20))
+    looked(book, scouting(book, max_new=20, max_waiting=10))
     assert book.digest_parts(SINCE, NOW)["scout_line"] == ("Scout: it has stopped filing: 10 are waiting; "
                                                            "Read the release notes of the proxy")
 

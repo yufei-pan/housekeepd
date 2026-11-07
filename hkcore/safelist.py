@@ -28,6 +28,7 @@ from hkcore.cases import EXCERPT_MAX
 from hkcore.notify import cut_bytes
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
+#   a day, like a fix code (the safe-list design's line); no offer has been made yet to size it by
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"
@@ -37,8 +38,11 @@ SAFE_VERBS = {"pause": "pause", "resume": "resume", "unpause": "resume", "remove
 VIAS = ("push", "case", "home", "list", "hk")    # approval channels: a label only, it never decides anything
 
 AGAIN_S = 26 * 3600    # a finding first seen within this of the entry's last run start "came back" (a day, plus slack)
+#   the user's pick "Once a day, then push" makes the day; 2 h of slack for a nightly job's start drifting
 NEXT_NIGHT_S = 18 * 3600    # came back this long after or later: "again the next night"
+#   a nightly job's next run lands about a day later: 18 h is past any rerun the same night
 CHECK_RUNS, CHECK_MIN_S, CHECK_MAX_S = 3, 300, 1800    # the check deadline: CHECK_RUNS card runs, clamped
+#   one more than DEBOUNCE_RUNS, so the finding had the two whole runs it needs to close; the 5 and 30 min clamp is the builder's call, not measured (no safe-list run yet)
 # results of a run whose tool started: they count for came back ("unchecked" ran too, and "at most once a day" counts it)
 RAN = ("running", "checking", "worked", "failed", "unchecked")
 AFTER_RESTART = "judged by the finding after a restart"

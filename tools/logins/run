@@ -16,6 +16,7 @@ import hktool
 from hktool import Report, cell, run_cmd
 
 WINDOW_S = 24 * 3600
+#   a day of logins, read each 5 min: a new address shows within one run
 TIMEOUT_S = 50    # inside the tool's 60 s
 # a short-unix line: "<epoch> <host> sshd[<pid>]: Accepted ..."; the message must start with Accepted
 ACCEPTED = re.compile(r"^(\d+(?:\.\d+)?) \S+ sshd(?:-session)?\[\d+\]: Accepted (\S+) for (\S+) from (\S+) port (\d+)\b")
