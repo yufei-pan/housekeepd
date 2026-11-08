@@ -175,8 +175,9 @@ def test_a_newer_look_denies_the_older_ones_prompt_and_ends_its_turn(runner, fak
     clock.t += 60
     assert runner.maybe_scout(clock.t) is True
     assert runner.store.prompt(prompt["id"])["state"] == "denied"
-    assert {"behavior": "deny", "message": TAKEN_OVER} in [
-        line["response"]["response"] for line in fake.stdin(0) if line.get("type") == "control_response"]
+    # the fake logs what it reads from its stdin in its own time: wait for the deny to arrive, not for a moment
+    wait_until(lambda: {"behavior": "deny", "message": TAKEN_OVER} in [
+        line["response"]["response"] for line in fake.stdin(0) if line.get("type") == "control_response"])
     assert "Claude asked to run `hk tell something`: %s" % TAKEN_OVER in texts(runner, old, "asked")
     assert "stopped: %s" % TAKEN_OVER in texts(runner, old, "agent")
     assert row(runner, old)["close_reason"] == REPLACED
