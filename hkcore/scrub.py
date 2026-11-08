@@ -61,13 +61,7 @@ PEM_BODY = r'''(?:\\+[nr]|[\sA-Za-z0-9+/=:\-.,()_])'''    # one character of a b
 # 64: RFC 7468 wraps PEM at 64 (OpenSSH writes 70), so it is the widest floor that still sees every key's full lines.
 # Both cases: hex ids, sha256 sums and overlay2 paths are one case; a random 64-character base64 line lacks a case
 # with odds of about 6e-15 (and would then just be gap).
-# Not an SSH public-key blob (`ssh-ed25519 AAAAC3Nza...` in known_hosts and authorized_keys, `head -1 /etc/ssh/ssh_host_*`):
-# a blob starts with its key type's name length as 4 bytes (under 64: `AAAA` then A-P) and the name, which begins ssh-, sk-
-# or ecdsa- (`[HXn3GWm2]` is the base64 of the length's low bits and the name's first character, then `N[zr]` for `ss`
-# and `sk`, `Vj` for `ec`). It matches ssh-rsa, ssh-dss, ssh-ed25519, ssh-ed448, ecdsa-sha2-*, sk-* and every *-cert-v01
-# type. Measured on 4,200 generated private keys (200 each of 21 types, 86,200 body lines): 0 lines start this way. The
-# bare `AAAA` is not used: 20 of those lines start with it (19 in ecdsa-256 keys), and one could be a no-END key's last run.
-PEM_RUN = r'(?<![A-Za-z0-9+/])(?!AAAA[A-P][HXn3GWm2](?:N[zr]|Vj))(?=[A-Za-z0-9+/]*?[a-z])(?=[A-Za-z0-9+/]*?[A-Z])[A-Za-z0-9+/]{64,}'
+PEM_RUN = r'(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*?[a-z])(?=[A-Za-z0-9+/]*?[A-Z])[A-Za-z0-9+/]{64,}'
 # The furthest apart two body lines can be, and the furthest the END line can be from the last one. It covers the
 # short journal and log formats: the widest gap measured in them is 743 characters (a head to its first line in an
 # encrypted traditional PEM, its two headers and blank line, under delta's line numbers and 24-bit colour,
@@ -95,9 +89,7 @@ PEM_GAP = r'(?:(?!-----(?!-)|\[redacted)[\s\S]){0,%d}?' % PEM_REACH
 # (checked at every cut from 16 on, in all 4,200). In every other type both cases are in before a private bit
 # (OpenSSH at the third character, SEC1 EC at the third of nine header characters); an encrypted key's ciphertext
 # lacks a case in 16 characters 1 time in 2,200 and means nothing without its passphrase.
-# Not `AAAA` at its start: a cut key's first body line starts b3Bl or M (every type above), never AAAA, so a note or output
-# ending in a bare SSH public key (PEM_RUN's comment) is no cut key.
-PEM_CUT = (r'(?<![A-Za-z0-9+/=])(?!AAAA)(?=[A-Za-z0-9+/=]*?[a-z])(?=[A-Za-z0-9+/=]*?[A-Z])'
+PEM_CUT = (r'(?<![A-Za-z0-9+/=])(?=[A-Za-z0-9+/=]*?[a-z])(?=[A-Za-z0-9+/=]*?[A-Z])'
            r'[A-Za-z0-9+/=]{16,}[ \t\r\n]*\Z')
 # A key cut inside its END line: the armour's five dashes, then what the name holds (capitals, digits, spaces) and at
 # most four dashes of the five that close it. PEM_GAP refuses the armour, so without this a text that ends inside the
