@@ -11,7 +11,8 @@ Changes both repos made together, so they are not differences: the END-seeking r
 (S9 there, R35 here: repeated heads cost linear time), one or more backslashes before `n` or `r` in a block (R30:
 JSON in JSON), `_` in a block's body (S10, R40: `grep -rn` output whose path has one), and a JSON escape (`\n`, `\r`,
 `\t`) taken as the edge for every rule that refuses a letter or digit before its match (S13, R33), and each ANSI CSI
-sequence (a colour code) seen as one space before every rule runs (S19, R44). How the rules are
+sequence (a colour code) seen as one space on the lines that hold one (S19, R44). A difference: claude-scrub's S24
+narrowed that sequence to `ESC[...m` and `ESC[K`; here the final byte stays broad (R47, the comment on _CSI). How the rules are
 applied is housekeepd's own: the union of every rule's hits (_hidden), not rewriting in turn. When claude-scrub's
 patterns change, copy them again with the new commit here."""
 import bisect
@@ -313,8 +314,9 @@ def _hits(text, known):
 def _window_hits(text, groups, char, hits):
     """hits() on the lines of `text` that hold one of `groups` (sorted, apart), each group collapsed to `char`, the
     spans mapped back to `text`: a span that starts or ends on a collapsed character covers its group whole. Only
-    those lines: every rule a collapse can help (an edge before a token, a bounded gap, a value after its label) stops
-    at a newline, and every other line reads as it did. The map is a bisect over the groups, so the cost is the lines
+    those lines, and every other line reads as it did: an edge before a token, a bounded gap and a value after its
+    label all lie on one line. The private-key block rules run across lines, so a block with a group on every line
+    is not joined up (deferred in docs/limitations.md: a colour code on every line of a key). The map is a bisect over the groups, so the cost is the lines
     rescanned, not a list as long as the text (a 1 MiB run with one hit rescans one line)."""
     windows = []    # [start, end) of the lines that hold a group, merged
     for x, y in groups:
@@ -347,8 +349,11 @@ def _window_hits(text, groups, char, hits):
     return found
 
 
-# An ANSI CSI sequence (a colour code from `grep --color=always`, FORCE_COLOR, bat), raw or as JSON escapes it. Each is
-# one space to the rules, so a token right after a colour code's `m` has the edge its rule asks for, and a value after
+# An ANSI CSI sequence (a colour code from `grep --color=always`, FORCE_COLOR, bat), raw or as JSON escapes it. The
+# final byte stays broad, unlike claude-scrub's S24: a bare `ESC[` then eats the next character in the collapsed view
+# only, and the hits on the text as it is still find a token or known value there, while a value after a label behind a
+# bare `ESC[` is found only because the collapse makes `ESC[` and that first letter one space (R47). Each is one space
+# to the rules, so a token right after a colour code's `m` has the edge its rule asks for, and a value after
 # a coloured label is still after its label.
 _CSI = re.compile(r"(?:\x1b|\\u001[bB])\[[0-9;?]*[ -/]*[@-~]")
 
@@ -521,26 +526,17 @@ def restore(sent, read, stored, known=()):
 class StderrDoor:
     """The daemon's one stderr writer: every line it writes (request lines, the unexpected-exception handler, every
     `_log` helper, a thread's traceback, a library's warning) goes out as redact(line, known()), whole lines at a time
-    so a secret split across two writes is still seen. `known` is Config.secrets; a write made while it runs (a secret
-    file's own warning) uses the set from before, never asks again."""
+    so a secret split across two writes is still seen. `known` is Config.secrets, asked before the door takes its own
+    lock, never while holding it: it is foreign code that takes its own locks and may log (a secret file's new
+    problem), and that log comes back here. A write made from inside `known` uses the set from before."""
 
     def __init__(self, stream, known):
         self.stream, self.known, self.buf, self.last = stream, known, "", ()
-        self.lock, self.inside = threading.RLock(), threading.local()
+        self.lock, self.inside = threading.Lock(), threading.local()
 
-    def write(self, text):
-        text = str(text)
-        with self.lock:
-            self.buf += text
-            cut = self.buf.rfind("\n") + 1
-            if cut:
-                lines, self.buf = self.buf[:cut], self.buf[cut:]
-                self.stream.write(self._redact(lines))
-        return len(text)
-
-    def _redact(self, text):
-        if getattr(self.inside, "on", False):
-            return redact(text, self.last)
+    def _known_now(self):
+        if getattr(self.inside, "on", False):    # a write from inside known(): the set from before
+            return self.last
         self.inside.on = True
         try:
             self.last = tuple(self.known())
@@ -548,12 +544,28 @@ class StderrDoor:
             pass
         finally:
             self.inside.on = False
-        return redact(text, self.last)
+        return self.last
+
+    def write(self, text):
+        text = str(text)
+        known = self._known_now() if "\n" in text else None    # only a newline completes a line to send
+        with self.lock:
+            self.buf += text
+            cut = self.buf.rfind("\n") + 1
+            if cut and known is not None:
+                lines, self.buf = self.buf[:cut], self.buf[cut:]
+                self.stream.write(redact(lines, known))
+        return len(text)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
 
     def flush(self):
+        known = self._known_now()
         with self.lock:
             if self.buf:
-                self.stream.write(self._redact(self.buf))
+                self.stream.write(redact(self.buf, known))
                 self.buf = ""
             self.stream.flush()
 

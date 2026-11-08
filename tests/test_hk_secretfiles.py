@@ -501,3 +501,26 @@ def test_pem_armour_lines_are_headers_through_the_run_stream_too():
     out += door.end()
     assert out == ["[redacted]\n"] and not any(line in "".join(out) for line in OTHER_KEY_LINES)
     assert values_of("-----BEGIN CERTIFICATE-----\n" + PEM_LINES[0] + "\n-----END CERTIFICATE-----\n") == [PEM_LINES[0]]
+
+
+def test_a_new_problem_logged_through_the_stderr_door_does_not_deadlock(keys, monkeypatch):
+    # the re-review's reproduction: the door asks Config.secrets for the set; a newly added binary file makes values()
+    # log a new problem, and that log is a stderr write that comes back to the door, which asks for the set again
+    import io
+    import threading
+    out = io.StringIO()
+    c = config_for(keys)
+    c.secrets()    # read once: the folder's first problem is said before the door goes in
+    door = scrub.StderrDoor(out, c.secrets)
+    monkeypatch.setattr("sys.stderr", door)
+    (keys / "sub" / "more.bin").write_bytes(b"\x00\x01binary\xff")
+    found = []
+    t = threading.Thread(target=lambda: found.append(c.secrets()), daemon=True)
+    t.start()
+    t.join(timeout=10)    # well past a walk of this small folder; a deadlock never ends
+    assert not t.is_alive(), "Config.secrets() deadlocked on its own log line"
+    assert found and TOKEN in found[0]
+    assert out.getvalue() == "housekeepd: secret_paths: %s: not text (2 files)\n" % keys
+    door.write("after: %s\n" % TOKEN)    # the door still writes, and redacts with the set
+    door.writelines(["one %s " % KV_SECRET, "two\n"])
+    assert out.getvalue().endswith("after: [redacted]\none [redacted] two\n")

@@ -203,7 +203,7 @@ def test_empty_timezone_means_the_system_one(tmp_path, monkeypatch):
 
 def test_unknown_timezone_is_named(tmp_path):
     f = write(tmp_path, "hk.toml", 'timezone = "Amercia/VPS"\n')
-    with pytest.raises(ValueError, match=r"hk\.toml: timezone: unknown time zone 'Amercia/VPS'"):
+    with pytest.raises(ValueError, match=r"hk\.toml: timezone: expected a time zone name"):
         load_config(f)
     g = write(tmp_path, "hk2.toml", 'timezone = "America/Los_Angeles"\n')
     assert load_config(g).timezone == "America/Los_Angeles"
@@ -231,7 +231,7 @@ def test_events_listen_integers_read_like_the_strings(tmp_path):
 def test_timezone_is_matched_case_insensitively(tmp_path):
     f = write(tmp_path, "hk.toml", 'timezone = "europe/berlin"\n')
     assert load_config(f).timezone == "Europe/Berlin"
-    with pytest.raises(ValueError, match="unknown time zone 'europe/nowhere'"):
+    with pytest.raises(ValueError, match="timezone: expected a time zone name"):
         load_config(write(tmp_path, "hk2.toml", 'timezone = "europe/nowhere"\n'))
 
 
@@ -446,3 +446,20 @@ def test_a_scout_read_is_absolute_with_no_wildcard(tmp_path, entry):
 def test_a_scout_that_is_no_table_is_an_error(tmp_path):
     with pytest.raises(ValueError, match="scout: expected a table"):
         load_config(write(tmp_path, "c.toml", 'scout = "05:30"\n'))
+
+
+def test_a_bad_value_is_never_echoed_in_the_error_since_it_is_logged_before_the_stderr_door(tmp_path):
+    # R46: a secret pasted into the wrong key reaches the journal raw if the error quotes it; the error names the
+    # file, the key and what was expected, never the value
+    secret = "Zq8wXy7vUt6sRp5oN4m"
+    hosts = write(tmp_path, "hosts.toml", '[web]\nlocal = "%s"\n' % secret)
+    for body in ('digest_at = "%s"', 'look_at = "%s"', 'events_listen = "%s"', 'timezone = "%s"', 'page_devices = "%s"',
+                 'fix_buttons = "%s"', 'secret_paths = ["%s"]', 'secret_paths = ["/x/%s*"]', 'user_login = ["%s"]',
+                 '[paths]\ndb = ["%s"]', '[agent]\ntyped_mode = "%s"', '[agent]\nmax_running = "%s"',
+                 '[scout]\nat = "%s"', '[scout]\nreads = ["%s"]', '[scout]\nreads = ["/%s?"]'):
+        with pytest.raises(ValueError) as e:
+            load_config(write(tmp_path, "hk.toml", body % secret + "\n"))
+        assert secret not in str(e.value) and "hk.toml: " in str(e.value) and "expected" in str(e.value), body
+    with pytest.raises(ValueError) as e:
+        load_hosts(hosts)
+    assert secret not in str(e.value) and "local" in str(e.value)

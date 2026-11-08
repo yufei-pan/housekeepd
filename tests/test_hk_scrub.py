@@ -609,6 +609,25 @@ def test_a_token_right_after_a_colour_code_is_hidden_in_redact_the_view_and_the_
     assert "Hunter2" "pass9x" not in redact("password: \x1b[1m" + "Hunter2" "pass9x" + "\x1b[0m")    # after a label
 
 
+def test_a_bare_escape_bracket_never_eats_the_first_letter_of_a_token_or_a_known_value():
+    """R47 (claude-scrub's S24): there a bare `ESC[` and a token's first letter read as one code and the token showed.
+    Here the hits on the text as it is still find the token and the known value, and the collapse (any final byte)
+    is what finds a value after a label behind a bare `ESC[`; `[mK]` alone would show that one."""
+    from hkcore import web
+    token, known = "hf" "_" + "Ab1" * 12, "Zq8wXy7vUt6sRp5oN4m"
+    for esc in ("\x1b[", "\\u001b["):
+        for value, keys in ((token, ()), (known, (known,))):
+            text = "x " + esc + value + " y\n"
+            shown = redact(text, keys)
+            assert value[1:] not in shown and shown == "x " + esc + "[redacted] y\n", (esc, value)
+            assert value[1:] not in scrub.notes_view(text, keys)[0]
+            door = web._LineDoor(lambda keys=keys: keys)
+            assert "".join(door.feed(text) + door.end()) == shown
+        for label in ("password: ", "token=", "api_key = "):
+            text = label + esc + "Hunter2" "pass9x y\n"
+            assert "unter2" "pass9x" not in redact(text) and "unter2" "pass9x" not in scrub.notes_view(text)[0], label
+
+
 def test_a_big_text_with_one_hit_costs_little_memory_in_the_extra_rounds():
     """The extra rounds and the colour-code view rescan only the lines that hold a hit or a code, mapped back by a
     bisect over the collapsed groups, never a list of positions as long as the text (claude-scrub's per-character

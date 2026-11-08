@@ -162,8 +162,11 @@ class SecretFiles:
                 self._values, self._seen = tuple(dict.fromkeys(found)), seen
                 self.files = len(files) - len(self._unread) - sum(not_text.values()) + len(not_text)
             now = set(problems + self._unread)
-            for path, reason in sorted(now - self._told):
-                self._log("secret_paths: %s: %s" % (path, reason))
+            tell = ["secret_paths: %s: %s" % (path, reason) for path, reason in sorted(now - self._told)]
             self._told = now
             self.problems = sorted(now)
-            return self._values
+            found = self._values
+        # logged once the lock is let go: the log can be a door that asks for these values again (scrub.StderrDoor)
+        for line in tell:
+            self._log(line)
+        return found

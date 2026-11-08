@@ -367,12 +367,15 @@ don't raise these again.
 ### A private key printed with a prefix on every line shows, unless its file is in `secret_paths`
 - Kind: deferred.
 - What the operator sees: a private key that is not in `secret_paths`, printed with something before every line (the
-  journal's `short-iso` timestamps, `> ` quoting, a Python repr of a list of lines), shows in the page, `hk`, pushes
-  and the triage model's input. A key whose file is in `secret_paths` is hidden in every shape, since its values are
-  known.
-- Why: the private-key rules take a block whose lines are body characters only; a repeated prefix that holds other
-  characters (`[`, `'`, a timestamp's `T`... with `-`) breaks the block, and no other rule takes base64 lines alone.
-- Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix.
+  journal's `short-iso` lines with their `unit[pid]:`, `> ` quoting, a Python repr of a list of lines) or with a
+  colour code on every line (`git diff --color`, `bat`), shows in the page, `hk`, pushes and the triage model's
+  input. A key whose file is in `secret_paths` is hidden in every shape, since its values are known.
+- Why: the private-key rules take a block whose lines are body characters only. What breaks the block is the `[` `]`
+  of `unit[pid]:`, a quote's `>` and a repr's `'` (not the timestamp: `T`, `-`, `:`, `+` and digits are body
+  characters), and no other rule takes base64 lines alone. A colour code is one space to the rules only on the lines
+  that hold one, one line at a time, so codes on every line still break the block.
+- Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix or
+  colour code.
 
 ### A token cut where text is stored can stop matching
 - Kind: deferred.

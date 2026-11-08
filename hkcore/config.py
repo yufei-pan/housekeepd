@@ -25,7 +25,7 @@ def parse_bool(value):
     key = str(value).strip().lower()
     if isinstance(value, (bool, int, str)) and key in _BOOL:
         return _BOOL[key]
-    raise ValueError("expected true or false, got %r" % (value,))
+    raise ValueError("expected true or false")
 
 
 def str_list(value):
@@ -34,7 +34,7 @@ def str_list(value):
         return [value]
     if isinstance(value, list) and all(isinstance(v, (str, int)) and not isinstance(v, bool) for v in value):
         return [str(v) for v in value]
-    raise ValueError("expected a list of strings, got %r" % (value,))
+    raise ValueError("expected a list of strings")
 
 
 @dataclass
@@ -54,7 +54,7 @@ def _off_limits(value):
         return [g.strip() for g in value.split(",") if g.strip()]
     if isinstance(value, list) and all(isinstance(v, str) for v in value):
         return [v.strip() for v in value if v.strip()]
-    raise ValueError("expected a list of path globs, got %r" % (value,))
+    raise ValueError("expected a list of path globs")
 
 
 def _off_limits_of(t, where):
@@ -162,7 +162,7 @@ def _zone(value):
     for known in zoneinfo.available_timezones():
         if known.lower() == name.lower():
             return known
-    raise ValueError("unknown time zone %r" % name)
+    raise ValueError("expected a time zone name like Europe/Paris, and this one is not known")
 
 
 def _time(value):
@@ -172,11 +172,11 @@ def _time(value):
     m = re.fullmatch(r"(\d{1,2})(?::(\d{2})(?::\d{2})?)?", text)
     if m and int(m.group(1)) < 24 and int(m.group(2) or 0) < 60:
         return datetime.time(int(m.group(1)), int(m.group(2) or 0))
-    raise ValueError('expected a time like "08:00", got %r' % (value,))
+    raise ValueError('expected a time like "08:00"')
 
 
 def _listen(value):
-    expected = 'expected "host:port" (or "" / false to turn it off), got %r' % (value,)
+    expected = 'expected "host:port" (or "" / false to turn it off)'
     if not isinstance(value, (str, int)):
         raise ValueError(expected)
     text = str(value).strip()
@@ -211,7 +211,8 @@ def _devices(value):
             try:
                 address = tailnet_address(word)
             except ValueError:
-                raise ValueError("%r is not an address: list `tailscale ip -4` of each phone or laptop" % word)
+                raise ValueError("expected addresses, and one entry is not one: list `tailscale ip -4` of each phone "
+                                 "or laptop")
             if address not in found:
                 found.append(address)
     return tuple(found)
@@ -224,7 +225,7 @@ def _fix_buttons(value):
     """`http` (the button runs the fix) or `view` (it opens the case); a few synonyms, any case."""
     word = str(value).strip().lower()
     if word not in FIX_BUTTONS:
-        raise ValueError('expected "http" or "view", got %r' % (value,))
+        raise ValueError('expected "http" or "view"')
     return FIX_BUTTONS[word]
 
 
@@ -237,7 +238,7 @@ def _typed_mode(value):
     for mode in TYPED_MODES:
         if word == mode.lower():
             return "default" if mode == "manual" else mode
-    raise ValueError("expected one of %s, got %r" % (", ".join(TYPED_MODES), value))
+    raise ValueError("expected one of %s" % ", ".join(TYPED_MODES))
 
 
 def _search_path(value):
@@ -248,7 +249,7 @@ def _search_path(value):
 def _at_least_one(value):
     text = str(value).strip() if isinstance(value, (int, str)) and not isinstance(value, bool) else ""
     if not text.isdecimal() or int(text) < 1:
-        raise ValueError("expected a whole number of at least 1, got %r" % (value,))
+        raise ValueError("expected a whole number of at least 1")
     return int(text)
 
 
@@ -266,9 +267,9 @@ def _scout_reads(value):
     for item in str_list(value):
         path = item.strip()
         if path and not path.startswith("/"):
-            raise ValueError("expected an absolute path, got %r" % (item,))
+            raise ValueError("expected an absolute path")
         if re.search(r"[*?\[]", path):
-            raise ValueError("expected a path with no wildcard, got %r" % (item,))
+            raise ValueError("expected a path with no wildcard")
         if path:
             found.append(path.rstrip("/") or "/")
     return tuple(found)
@@ -292,9 +293,9 @@ def _secret_paths(value):
         if not path:
             continue
         if not path.startswith("/"):
-            raise ValueError("expected an absolute path, got %r" % (item,))
+            raise ValueError("expected an absolute path")
         if re.search(r"[*?\[]", path):
-            raise ValueError("expected a path with no wildcard, got %r" % (item,))
+            raise ValueError("expected a path with no wildcard")
         path = path.rstrip("/") or "/"
         if path not in found:
             found.append(path)
@@ -438,12 +439,12 @@ def load_config(path=None):
 
     def text(v):
         if isinstance(v, (dict, list)):
-            raise ValueError("expected text, got %r" % (v,))
+            raise ValueError("expected text")
         return str(v)
 
     def as_path(v):
         if not isinstance(v, str) or not v.strip():
-            raise ValueError("expected a path string, got %r" % (v,))
+            raise ValueError("expected a path string")
         return Path(v)
 
     c = Config(timezone=_system_timezone(), path=os.path.abspath(path) if path is not None else None)

@@ -1223,6 +1223,34 @@ def test_the_stderr_door_keeps_the_last_set_for_a_write_made_while_the_set_is_re
     assert out.getvalue() == "housekeepd: secret path warning\nkey [redacted] here\n"
 
 
+def test_the_stderr_door_asks_for_the_set_before_taking_its_own_lock():
+    # known() waits on a lock of its own that another thread holds while it writes to the door. Asked under the door's
+    # lock, the two would wait on each other for ever
+    import io
+    import threading
+    from hkcore import scrub
+    out, theirs, asking = io.StringIO(), threading.Lock(), threading.Event()
+
+    def known():
+        asking.set()
+        with theirs:
+            return ("Zq8wXy7vUt6sRp5o",)
+    door = scrub.StderrDoor(out, known)
+
+    def other():
+        with theirs:
+            asking.wait(10)
+            door.write("other ")    # no newline: buffered, so this thread never asks known() itself
+    t = threading.Thread(target=other, daemon=True)
+    t.start()
+    w = threading.Thread(target=door.write, args=("Zq8wXy7vUt6sRp5o\n",), daemon=True)
+    w.start()
+    w.join(timeout=10)
+    t.join(timeout=10)
+    assert not (w.is_alive() or t.is_alive()), "the door deadlocked on a lock inside known()"
+    assert out.getvalue() == "other [redacted]\n"
+
+
 def test_a_huge_case_id_is_404_not_500(tool_srv, capfd):    # Step: int() refuses over 4300 digits
     long = "9" * 4301
     assert get(tool_srv, "/api/cases/" + long)[0] == 404

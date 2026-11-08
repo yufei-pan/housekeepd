@@ -1144,9 +1144,9 @@ cap planted glued tokens cost a full scan each, 800 of them 8.9 s), since a hit 
 to `[redacted]` did: `curl -H "Authorization: Bearer <a 370-character JWT>" -u alice:<pw>` hides the password. This
 covers what a rule finds on the text, or on it with the hits so far collapsed; not every order rules could have run
 in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
-escaped break). Each ANSI CSI sequence (a colour code from `grep --color=always`, raw or JSON-escaped as `\u001b[`) is one space
+escaped break). Each ANSI CSI sequence (a colour code from `grep --color=always`, raw or JSON-escaped as `\u001b[`; any final byte, so a bare `ESC[` and the letter after it are one space too, which a value after a label behind it needs) is one space
 to the rules on the lines that hold one, positions mapped back the same way, so a token right after a colour code's `m` meets its rule's edge (the codes
-themselves stay). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
+themselves stay). A private key with a colour code on every line is not joined up into one block (deferred: docs/limitations.md). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
 not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The private-key rules take
 one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
 that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,
