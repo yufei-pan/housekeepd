@@ -28,7 +28,8 @@ from hkcore.cases import EXCERPT_MAX
 from hkcore.notify import cut_bytes
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
-#   a day, like a fix code (the safe-list design's line); no offer has been made yet to size it by
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); no offer
+#   has been made yet
 OFFER_GONE = "this offer was already used or has expired"
 OFFER_BUTTON = "Do this automatically next time"
 RESUME_BUTTON = "Resume auto-fix"

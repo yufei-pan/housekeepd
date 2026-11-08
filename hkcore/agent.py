@@ -53,7 +53,8 @@ STOP_TERM_S = 10    # a stopped process with no exit after this long gets SIGTER
 STOP_KILL_S = 5    # and SIGKILL this long after that: the 12 measured service stops each took 0 to 3 s after SIGTERM
 LIMIT_RETRY_S = 3600    # a `limited` case tries again this often when its reset is unknown or further off, or at its
 # reset if that comes first; also how long pick-ups wait after a failed turn nobody typed. One failed try an hour costs
-# a spawn, and no `limited` state was seen in the measured week, so there is nothing to size it closer by
+# a spawn, and with the maintainer's plan a limit is rare (the maintainer's pick, 2026-11-07; no `limited` state in
+# the measured week)
 STDERR_KEEP = 4096    # bytes of a process's stderr kept for its failure line: the line is display, its last few lines
 WHY_MAX = 200    # characters of `agent_why`
 SHOWN_MAX = 400    # characters of a prompt's `shown` in the status and in a detail polled with `after`

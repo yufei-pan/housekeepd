@@ -34,11 +34,13 @@ P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, th
 HOG_AGAIN_S = 86400    # at most one hog case per (host, key) per day
 #   a day, so a hog that comes back pushes daily at most; two repeats measured, 24.6 h and 38 h apart: too few to size it closer
 FIX_TTL_S = 86400    # a one-tap fix code lasts until its case closes or this long
-#   a push is read within a day (not measured: one fix code of 15 was used, 173 s after it was issued)
+#   the maintainer's pick (2026-11-07): a push read the next morning still works (one fix code of 15 was used, 173 s
+#   after it was issued)
 ASK_IDLE_CLOSE_S = 7 * 86400    # an idle ask with no open prompt closes after this long with no new line
 #   a week with no line: none of the 20 closed asks closed this way (2026-11-07), so it never cut a live one
 ASK_CODE_TTL_S = 86400    # an Ask Claude button's code lasts this long
-#   a day, like a fix code: none of the 28 issued was used, so nothing to size it closer by
+#   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); none of
+#   the 28 issued was used
 ASK_LABEL = "Ask Claude"
 TEXT_MAX = 16384    # bytes of typed words an ask takes; here so `hk` can read it: it can't import the agent
 #   16 times the longest of 169 measured asks (2,696 bytes, p95 965)
