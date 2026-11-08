@@ -506,9 +506,11 @@ def test_message_in_closing_is_held_and_resumes_at_exit(runner, fake, clock, gat
     assert row(runner, cid)["agent_last"] == "ok"
 
 
-def test_message_crossing_result_is_answered_before_the_close(runner, fake, clock):
-    """A message written in the grace reaches the same process, and cancels the close."""
-    play(fake, [{"text": "a"}, {"result": "success", "text": "one"},
+def test_message_crossing_result_is_answered_before_the_close(runner, fake, clock, gate):
+    """A message written in the grace reaches the same process, and cancels the close. The process takes the message
+    only once the gate opens, after the tick: an answer that came before it (the whole second turn, on a fast host) would
+    arm the close again from the old time, and the tick would close it, which is no crossing."""
+    play(fake, [{"text": "a"}, {"result": "success", "text": "one"}, {"wait_file": str(gate)},
                 {"wait_user": True}, {"text": "b"}, {"result": "success", "text": "two"}])
     cid = runner.ask(None, "first", clock.t)
     wait_until(lambda: runner._procs[cid].close_at is not None)
@@ -516,6 +518,7 @@ def test_message_crossing_result_is_answered_before_the_close(runner, fake, cloc
     clock.t += runner.CLOSE_GRACE_S + 1
     runner.tick(clock.t)
     assert state(runner, cid) == "running"
+    gate.write_text("")
     wait_until(lambda: "b" in texts(runner, cid, "claude"))
     settle(runner, clock, cid)
     assert len(fake.spawns()) == 1
