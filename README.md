@@ -162,12 +162,14 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came. A private key printed with something before every line (journal timestamps, `> ` quotes) is hidden only
-when its file is under `secret_paths` (docs/limitations.md). Host notes keep their keys through a save: the notes show each hidden value numbered (`[redacted 1]`,
-`[redacted 2]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
+when its file is under `secret_paths` (docs/limitations.md). Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
+notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
 its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
 refused (409) with the words to keep it, delete it or retype its secret; so is moving a value away from the label that
-hides it (it would show), and a save made after the notes or a secret changed ("reload the notes"). With `hk notes
-HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too. `hk notes HOST --append` adds a line at the server. A run's live output after a line that only names a
+hides it (it would show), a marker from another copy of the notes (an older one pasted back after a reload, or another
+host's), and a save made after the notes or a secret changed ("reload the notes"). With `hk notes
+HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too; a marker from an older print is
+refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A run's live output after a line that only names a
 private-key header shows that stretch, up to the next line a key's body can't hold, as one `[redacted]`, and goes
 on. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber

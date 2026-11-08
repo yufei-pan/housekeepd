@@ -173,7 +173,9 @@ class TooLong(ValueError):
 
 class NotesMarkers(ValueError):
     """A whole save of host notes that can't be mapped back to the stored notes (set_notes): `code` is "stale" when the
-    notes or a secret changed since the client read them, "markers" when a hidden-value marker was changed."""
+    notes or a secret changed since the client read them, "other_view" when a marker names another view of the notes
+    (an older copy, or another host's), "markers" when a hidden-value marker was changed, "shown" when a value put back
+    would show where it was moved."""
 
     def __init__(self, code, words):
         super().__init__(words)
@@ -185,6 +187,9 @@ NOTES_SHOWN = ("that hidden value would show where it was moved: keep it after i
 NOTES_STALE = "the notes or a secret changed since you read them: reload the notes"
 NOTES_MARKERS = ("a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload the "
                  "notes")
+# Not "delete it": in a whole save, deleting a marker from another copy drops the current value at that place.
+NOTES_OTHER_VIEW = ("a hidden-value marker is from another copy of the notes (an older one, or another host's): "
+                    "reload the notes and make your change there, or retype its secret")
 
 
 def _add_line(notes, line):
@@ -1685,11 +1690,13 @@ class CaseBook:
     def set_notes(self, host, text, now, read=None):
         """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as
         they are now shown (scrub.notes_view), the client's next `read`. The text was edited from `read`, the view the
-        client was shown, whose markers are numbered: each `[redacted N]` goes back as hidden value N's raw text
-        (scrub.restore), so a save never writes a marker over a value. With no `read` (a page from before it was sent),
-        a text with no marker is stored as typed. NotesMarkers ("stale") when `read` is not the view as it reads now,
-        or there is no `read` and the text holds a marker; NotesMarkers ("markers") when a marker isn't a number of the
-        view or is damaged, or a value put back would show where it was moved; TooLong over the limit."""
+        client was shown, whose markers are numbered and named by their view: each `[redacted N tag]` (or `[redacted N]`
+        with no tag) goes back as hidden value N's raw text (scrub.restore), so a save never writes a marker over a
+        value. With no `read` (a page from before it was sent), a text with no marker is stored as typed.
+        NotesMarkers ("stale") when `read` is not the view as it reads now, or there is no `read` and the text holds a
+        marker; ("other_view") when a marker's tag names another view than the notes as they read now; ("markers")
+        when a marker isn't a number of the view or is damaged; ("shown") when a value put back would show where it was
+        moved; TooLong over the limit."""
         with self._locked():
             stored = self.store.host_note(host)
             text = str(text)
@@ -1703,8 +1710,10 @@ class CaseBook:
                     whole = scrub.restore(text, str(read), stored, known)
                 except scrub.Stale:
                     raise NotesMarkers("stale", NOTES_STALE)
+                except scrub.OtherView:
+                    raise NotesMarkers("other_view", NOTES_OTHER_VIEW)
                 except scrub.Shown:
-                    raise NotesMarkers("markers", NOTES_SHOWN)
+                    raise NotesMarkers("shown", NOTES_SHOWN)
                 if whole is None:
                     raise NotesMarkers("markers", NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:

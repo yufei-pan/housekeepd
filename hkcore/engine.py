@@ -1039,7 +1039,8 @@ class Engine:
 
     def notes(self):
         """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}. Each host's
-        text is its notes view (scrub.notes_view): every hidden value a numbered marker, which a whole save names."""
+        text is its notes view (scrub.notes_view): every hidden value a numbered marker named by its view
+        (`[redacted 1 7lwg7]`), which a whole save names."""
         have = self.store.all_host_notes()
         with self._lock:
             known = self.known_items()
@@ -1057,7 +1058,8 @@ class Engine:
     def set_notes(self, host, text, now, read=None):
         """Replaces a host's notes (any case of its name), edited from `read` (CaseBook.set_notes), and gives their view
         as it reads now. LookupError for an unknown host, cases.TooLong over the limit, cases.NotesMarkers when the save can't be
-        mapped back (the notes changed since `read`, or a hidden-value marker was changed)."""
+        mapped back (the notes changed since `read`, a marker from another view of the notes, a hidden-value marker
+        changed, or a value put back that would show)."""
         return self.cases.set_notes(self._notes_host(host), text, now, read)
 
     def append_notes(self, host, text, now):

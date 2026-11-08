@@ -615,6 +615,36 @@ test("a second save is edited from the answer's notes, so every value stays on i
   assert.deepEqual(sent[1][1], { text: v2 + "\nd: a new line", read: v2, code: "code-5" });
 });
 
+test("a save refused for a marker from another copy shows the server's words and keeps the draft", async () => {
+  const v1 = "a [redacted 1 bcdfg]\nb [redacted 2 bcdfg]";
+  gets["/api/notes"] = { notes: { hub: v1 }, expected: { hub: [] }, known: { hub: [] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T, []), run_code: "code-6", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  const draft = "a [redacted 1 zzzzz]\nb [redacted 2 zzzzz]\npasted back";    // an older copy's markers
+  area.value = draft;
+  sent.length = 0;
+  answers.push({ status: 409, body: { error: "a hidden-value marker is from another copy of the notes (an older one, "
+    + "or another host's): reload the notes and make your change there, or retype its secret", code: "other_view" } });
+  named(box, "Save").click();
+  await settle();
+  assert.match(byClass(box, "tap-say")[0].textContent, /^409 a hidden-value marker is from another copy/);
+  assert.equal(area.value, draft);    // the draft is kept
+  answers.push({ status: 200, body: { ok: true, notes: v1 } });
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent.map((x) => x[1].read), [v1, v1]);    // the next save sends the same read
+});
+
 test("quiet findings are dim", async () => {
   const hog = { tool: "host", host: "gpu1", key: "hog:cpu:sd-cli", level: "note",
     text: "sd-cli at 100% CPU for 30 min (kept quiet by owl)", since: T - 2000, kind: "hog", case: 50, quiet: true };

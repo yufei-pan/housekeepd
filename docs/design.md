@@ -1153,7 +1153,8 @@ that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `s
 `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), as claude-scrub
 does.
 `redact()` scans every character, marker-shaped text included; it sets aside only an exact `[redacted]` or
-`[redacted N]` (1 to 4 digits, no secret), so a known value can't cut into one.
+`[redacted N]` (1 to 4 digits, no secret), so a known value can't cut into one, and of a named marker `[redacted N tag]`
+only its `[redacted N`: the tag is scanned like any text, so a secret typed where a tag goes is hidden like anywhere.
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
@@ -1355,30 +1356,49 @@ No run has a folder of its own to write into (the runner sets no `HK_OUT`), so n
 **Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
 --append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
 door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s pipeline with each
-hidden value numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an occurrence (1 to 4 digits: an
-8,192-byte note holds at most ~1,365 hidden values of 6 or more characters), so equal values don't
-read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). Text already shaped
+hidden value numbered and named by its view, `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an
+occurrence (1 to 4 digits: an 8,192-byte note holds at most ~1,365 hidden values of 6 or more characters), so equal
+values don't read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). The
+name, the view's tag (`scrub.view_tag`), is the same on every marker of one view: SHA-256 of the view with its markers
+unnamed (`[redacted N]`), its first 8 bytes written as 5 symbols of `0123456789bcdfghjklmnpqrstvwxz` (digits and the
+consonants but `y`, so no tag spells a word). 5 because it is under the 6 characters of the shortest text any rule
+hides (`KNOWN_MIN`), so a tag alone is never a hit and the door leaves every view as it is, for any tag; 30^5 is 24.3
+million tags, so a save holding another view's markers slips through 1 in 24.3 million times, and does harm only when
+the numbers moved. The tag is a pure function of what the view shows: no key, no stored state, the same after a
+restart, and it says nothing a reader wasn't shown (two notes that differ only in a hidden value read alike and share
+a tag). The host is not in it: two hosts whose notes read exactly alike share a tag, and a paste of one into the other
+puts back the receiving host's own values at the same places. Text already shaped
 like a marker in the stored notes (`scrub.MARK`: any case, a space after the `[`, garbled or unclosed; a literal
 someone typed; not claude-scrub's `[REDACTED:label]`, which a turn may copy from its tool output and is text as typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
 so it round-trips and never collides; there the view hides more than `redact()` (which scans it, so a secret inside is
 caught), never less, the one place the two differ. The door leaves the view as it is: a numbered marker is an exact
-marker, which `redact()` sets aside, and a test over every rule and every keyword form pins `redact(view) == view`. A whole
+marker's `[redacted N`, which `redact()` sets aside, then a tag no rule can hit, and a test over every rule, every
+keyword form and 305 tags pins `redact(view) == view`. A whole
 save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the view the client was shown, next to
-`text`. `read` must be the view as it reads now (the current secret set); otherwise the answer is a 409 `stale`, "the
-notes or a secret changed since you read them: reload the notes", which keeps the numbers valid and ends the lost
-update (an append between the read and the save). Then each `[redacted N]` in `text` goes back as hidden value N's raw
-text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes and copies of markers are exact
+`text`. `read` must be the view as it reads now (the current secret set), named or with its markers unnamed (the
+form views had before tags: a page loaded then, or a `--read FILE` printed then); otherwise the answer is a 409 `stale`,
+"the notes or a secret changed since you read them: reload the notes", which ends the lost update (an append between
+the read and the save) and stays the only staleness check for a save with no marker. `read` alone can't keep the
+numbers valid: it is the client's own record, and a reload or a save replaces it while a copy holding the old numbers
+lives on in a clipboard or a file. So next every named marker in `text` must carry the tag of the view as it reads
+now, before any number is looked at; otherwise the answer is a 409 `other_view`, "a hidden-value marker is from another
+copy of the notes (an older one, or another host's): reload the notes and make your change there, or retype its
+secret" (not "delete it": in a whole save that drops the current value at that place). A marker with no name,
+`[redacted N]`, keeps its meaning: value N of the view `read` names. Then each `[redacted N tag]` or `[redacted N]` in
+`text` goes back as hidden value N's raw text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes and copies of markers are exact
 (a copied marker copies its value within the notes, the person's own act). Marker-shaped text left once the numbered
-markers are put back (a bare `[redacted]`, an unknown number, a marker edited or damaged: `[Redacted 1]`, `[redacted 1`)
-is a 409 `markers`: "a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload
+markers are put back (a bare `[redacted]`, an unknown number, a marker edited or damaged: `[Redacted 1]`, `[redacted 1`,
+a tag of 4 or 6 symbols, in upper case or with a vowel) is a 409 `markers`: "a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload
 the notes", never dropped as typed text. A value put back must stay hidden where it lands: unless each lies inside a
 span `redact()` hides in the saved notes (what the triage model and pushes read; marker text the notes held is no
-value), the answer is a 409 `markers`, "that hidden value would show where it was moved:
+value), the answer is a 409 `shown`, "that hidden value would show where it was moved:
 keep it after its label, or retype it; or reload the notes" (a pattern-only secret moved away from its label); a value
 from `secret_paths` is hidden anywhere, so it moves freely. `hk notes HOST --set TEXT --read FILE` sends the view as
 `read` when FILE (`-` stdin) is what `hk notes HOST` prints for the notes now, and FILE itself otherwise (so a change
 since is a 409 `stale`); without `--read` it sends the notes as they are now, and says so
-on stderr when TEXT holds a marker. The page, after a 200, replaces its text by the answer's `notes` (whose numbers are
+on stderr when TEXT holds a marker with no name (a named one is the server's to check, so a `--set` from an older print
+is a 409 `other_view` with or without `--read`). hk checks the size limit itself only for `--append` and for a `--set`
+with no marker: the limit is on the notes with each marker its value again, so the server's 413 decides. The page, after a 200, replaces its text by the answer's `notes` (whose numbers are
 the new view's) when the person didn't type meanwhile, and keeps the old `read` otherwise, so the next save is stale,
 never misnumbered. A save with no `read` (a page from
 before it was sent) is stored as typed when `text` holds no marker, and is a 409 `stale` otherwise. The 200 answer

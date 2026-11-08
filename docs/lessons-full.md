@@ -550,3 +550,24 @@ entries go last, in the same commit as the change:
 - Why we had to change: three review rounds of matching a save's lines by content against the stored notes each left a hole (alike lines swapped values silently, a stale set lost a value, an honest delete was refused), and an append between a read and a save was overwritten. The next design sent `read` and diffed it against `text`; it still had to guess which of several alike `[redacted]` lines a delete was about, and a reversed diff plus slides along runs of alike lines still saved the matcher's guess in about 6% of ambiguous edits (a brute-force check over small cases).
 - Original design was wrong because: it showed two different hidden values as the same text, and then tried to tell them apart from what came back. No matcher can: the information was dropped at the view. The server also had to guess what the client had seen until `read` came with the save.
 - Lesson: a save from a redacted view can't be mapped back unless each marker names its value and the server knows what the client saw. Number the markers at the view, refuse a save whose `read` isn't the view as it reads now (which keeps the numbers valid and ends lost updates), and put each value back by its number, never by matching or diffing text.
+
+## 2026-11-08 A marker names its view
+- Changed: the notes view names every numbered marker by the view it belongs to, `[redacted 3 7lwg7]`: five
+  characters (digits and consonants) of a SHA-256 of the view's text with its markers unnamed, the same on every
+  marker of one view. A whole save refuses a marker whose name is not the view's as it reads now, after the `read`
+  check, with a 409 `other_view` ("a hidden-value marker is from another copy of the notes (an older one, or another
+  host's): reload the notes and make your change there, or retype its secret"). `[redacted N]` with no name keeps its
+  meaning, value N of the view `read` names, and a `read` with no names still counts as the view. `redact()` sets
+  aside only the `[redacted N` of a named marker and scans the name like any text. `hk notes --set` warns on stderr
+  only for markers with no name, and leaves the size of a text with markers to the server. A value put back that
+  would show where it was moved now has its own 409 code, `shown` (it shared `markers` with a changed marker).
+- Why we had to change: a save refused as stale was copied out, the page reloaded and the copy pasted back. The reload
+  made `read` the new view, so the save passed, and where a value had been added or removed above, each old number
+  took the new view's value: a value landed on another line (deferred since 2026-11-07). A copy pasted back after the
+  page's own save, and `hk notes HOST --set` from an older print without `--read`, did the same.
+- Original design was wrong because: the numbers referred to one view, but only `read`, the client's own record of
+  what it was shown, said which. A reload or a save replaces that record, while the text holding the numbers lives on
+  in a clipboard or a file.
+- Lesson: a reference into a view (a number, a position) names the view in its own text, so a copy that outlives the
+  client's record of what it read is refused, never read against a newer view. Name the view by a hash of what it
+  shows: it needs no stored state, survives a restart, and says nothing the reader wasn't shown.

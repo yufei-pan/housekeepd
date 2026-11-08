@@ -770,7 +770,7 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "old")], srv)
     assert srv.engine.notes_read == "an older read"    # sent as it was read: the server refuses a stale one
     code, out, err = run_hk(["notes", "hub", "--set", "a [redacted 1]"], srv)
-    assert code == 0 and "matched against the notes as they are now" in err
+    assert code == 0 and "matched against the notes as they are now" in err and "with no view" in err
     assert srv.engine.notes_read == "x"    # the notes as they are now (the fake stored the last --set)
     code, out, err = run_hk(["notes", "hub", "--set", "plain"], srv)
     assert code == 0 and err == ""
@@ -788,6 +788,42 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     srv.engine.notes_result["notes"]["hub"] = "bell\x07 here\n\ntwo blank [redacted 1]"
     code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", "-"], srv, input=shown)    # --read - alike
     assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted 1]"
+
+
+def test_hk_notes_set_warns_only_for_markers_with_no_view(srv, tmp_path):
+    """A named marker is the server's to check against its view; one with no view, sent without --read, is matched
+    against the notes as they are now, and hk says so."""
+    srv.engine.notes_result = {"notes": {"hub": "db pass [redacted 1 bcdfg]\nend"}, "expected": {}}
+    code, out, err = run_hk(["notes", "hub", "--set", "end\ndb pass [redacted 1 bcdfg]"], srv)
+    assert (code, err) == (0, "")
+    code, out, err = run_hk(["notes", "hub", "--set", "a [redacted 1]"], srv)
+    assert code == 0 and "with no view" in err and "hk notes hub" in err
+    srv.engine.notes_result["notes"]["hub"] = "db pass [redacted 1 bcdfg]\nend"
+    code, shown, _ = run_hk(["notes", "hub"], srv)
+    (tmp_path / "read").write_text(shown)
+    code, out, err = run_hk(["notes", "hub", "--set", "a [redacted 1]", "--read", str(tmp_path / "read")], srv)
+    assert (code, err) == (0, "")
+
+
+def test_hk_notes_set_prints_the_servers_words_for_a_marker_from_another_copy(srv):
+    from hkcore.cases import NOTES_OTHER_VIEW, NotesMarkers
+    srv.engine.notes_result = {"notes": {"hub": "db pass [redacted 1 bcdfg]\nend"}, "expected": {}}
+    srv.engine.notes_error = NotesMarkers("other_view", NOTES_OTHER_VIEW)
+    code, out, err = run_hk(["notes", "hub", "--set", "db pass [redacted 1 zzzzz]\nend"], srv)
+    assert code == 2 and err == "hk: " + NOTES_OTHER_VIEW + "\n"
+
+
+def test_hk_notes_set_leaves_the_size_of_a_text_with_markers_to_the_server(srv):
+    """The limit is on the notes with each marker its value again: a text with markers can be longer than what it
+    saves, so the server decides (its 413); a text with no marker is refused by hk before sending, as before."""
+    srv.engine.notes_result = {"notes": {"hub": "db pass [redacted 1 bcdfg]\nend"}, "expected": {}}
+    big = "db pass [redacted 1 bcdfg]\n" + "x" * 8192
+    code, out, err = run_hk(["notes", "hub", "--set", big], srv)
+    assert ("set_notes", "hub", big) in srv.engine.calls    # posted: the fake's own limit then refuses it
+    assert code == 2 and "at most 8192 bytes" in err
+    plain = "y" * 8193
+    code, out, err = run_hk(["notes", "hub", "--set", plain], srv)
+    assert code == 2 and "at most 8192 bytes" in err and ("set_notes", "hub", plain) not in srv.engine.calls
 
 
 def test_hk_notes_append_from_stdin(srv):

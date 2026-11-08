@@ -368,12 +368,3 @@ don't raise these again.
   that hold one, one line at a time, so codes on every line still break the block.
 - Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix or
   colour code.
-
-### A notes draft pasted back after a reload can put values on the wrong lines
-- Kind: deferred.
-- What the operator sees: a save refused as stale, the draft copied out, the page reloaded, the draft pasted back and
-  saved, when the reload shifted the numbering (a value added or removed above): each `[redacted N]` of the old draft
-  takes the new view's value N, so a value can land on another line.
-- Why: a marker names a number in a view, not the view; the reload made the pasted draft's `read` the new view, so
-  the stale check can't see that the text came from the old one.
-- Revisit when: the next version: markers that name their view (an API change), so such a paste is a 409.

@@ -2718,7 +2718,7 @@ def test_no_answer_carries_a_known_secret_wherever_it_was_stored(agent_srv):
     assert shown["/api/inventory?kind=" + s][0] == 400 and b"[redacted]" in shown["/api/inventory?kind=" + s][1]
     for path in ("/api/cases", "/api/cases/%d" % cid, "/api/inventory?kind=package"):
         assert b"[redacted]" in shown[path][1], path    # it was there, and the door took it out
-    assert b"notes [redacted 1]" in shown["/api/notes"][1]    # the notes view numbers it
+    assert re.search(rb"notes \[redacted 1 [0-9bcdfghjklmnpqrstvwxz]{5}\]", shown["/api/notes"][1])    # numbered, named
     detail = json.loads(shown["/api/cases/%d" % cid][1])
     assert detail["title"] == "case [redacted]" and detail["evidence"] == "evidence [redacted]"
     assert {ln.get("detail") for ln in detail["lines"]} >= {"check out [redacted]", "fix out [redacted]"}
@@ -2729,13 +2729,19 @@ def notes_of(srv, host="hub"):
     return call(srv, "GET", "/api/notes")[1]["notes"][host]
 
 
+def untag(v):
+    """The notes view with ` <tag>` dropped from each marker."""
+    return re.sub(r"(\[redacted [0-9]{1,4}) [0-9bcdfghjklmnpqrstvwxz]{5}\]", r"\1]", v)
+
+
 def test_host_notes_keep_their_secrets_through_a_save_and_an_append(agent_srv):
     s, store = KNOWN_SECRET, agent_srv.store
     store.set_host_note("hub", "db pass %s\nkeep it" % s, time.time())
     shown = notes_of(agent_srv)
-    assert shown == "db pass [redacted 1]\nkeep it"    # the notes view: each hidden value numbered
+    assert untag(shown) == "db pass [redacted 1]\nkeep it"    # the notes view: each hidden value numbered and named
     answer = page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nedited on the page", "read": shown})
-    assert answer == (200, {"ok": True, "notes": "db pass [redacted 1]\nkeep it\nedited on the page"})    # the next read
+    assert answer[0] == 200 and untag(answer[1]["notes"]) == "db pass [redacted 1]\nkeep it\nedited on the page"
+    assert answer[1]["notes"] == notes_of(agent_srv)    # the next read
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page" % s    # the value is back in place
     assert call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "hk notes --append"}) == (200, {"ok": True})
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page\nhk notes --append" % s
@@ -2760,7 +2766,7 @@ def test_a_notes_save_puts_each_numbered_marker_back_and_a_stale_read_is_a_409(a
         return page_post(agent_srv, "/api/notes/hub", {"text": text, "read": notes_of(agent_srv) if read is None else read})
 
     store.set_host_note("hub", "db pass %s\napi token %s\nend" % (k1, k2), time.time())
-    assert notes_of(agent_srv) == "db pass [redacted 1]\napi token [redacted 2]\nend"
+    assert untag(notes_of(agent_srv)) == "db pass [redacted 1]\napi token [redacted 2]\nend"
     assert save("api token [redacted 2]\ndb pass [redacted 1]\nend")[0] == 200    # a swap: each value with its number
     assert store.host_note("hub") == "api token %s\ndb pass %s\nend" % (k2, k1)
     assert save("db pass [redacted 2]\nend")[0] == 200    # a line deleted whole is gone, the other keeps its value
@@ -2794,8 +2800,62 @@ def test_a_notes_save_puts_each_numbered_marker_back_and_a_stale_read_is_a_409(a
     assert store.host_note("hub") == "all new"
     # marker text typed into the raw notes round-trips
     store.set_host_note("hub", "literal [redacted] text", time.time())
-    assert notes_of(agent_srv) == "literal [redacted 1] text"
+    assert untag(notes_of(agent_srv)) == "literal [redacted 1] text"
     assert save(notes_of(agent_srv) + "\nmore")[0] == 200 and store.host_note("hub") == "literal [redacted] text\nmore"
+
+
+def test_a_notes_copy_pasted_back_after_a_reload_is_a_409_other_view(agent_srv):
+    """The deferred entry, end to end: a page's save refused as stale, its draft pasted into the reloaded page."""
+    k1, k2, k3 = KNOWN_SECRET, "Ab3dEf6hIj9kLm2nOp5q", "Zq8wX7cV6bN5mL4kJ3hG"    # made up, key-shaped
+    agent_srv.config.tokens.update(second=k2, third=k3)
+    store = agent_srv.store
+    stored = "db pass %s\napi token %s\nend" % (k1, k2)
+    store.set_host_note("hub", stored, time.time())
+    v1 = notes_of(agent_srv)
+    draft = v1.replace("end", "end, edited")
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "new key %s\n" % k3 + v1, "read": v1})[0] == 200
+    now = "new key %s\n" % k3 + stored    # another page put a value above
+    assert store.host_note("hub") == now
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": draft, "read": v1})
+    assert status == 409 and said["code"] == "stale"
+    v2 = notes_of(agent_srv)    # the reload
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": draft, "read": v2})
+    assert status == 409 and said["code"] == "other_view"
+    assert "another copy of the notes" in said["error"] and "reload the notes" in said["error"]
+    assert store.host_note("hub") == now
+    assert page_post(agent_srv, "/api/notes/hub", {"text": v2.replace("end", "end, edited"), "read": v2})[0] == 200
+    assert store.host_note("hub") == "new key %s\ndb pass %s\napi token %s\nend, edited" % (k3, k1, k2)    # each in place
+
+
+def test_markers_from_another_hosts_notes_are_a_409_other_view(agent_srv):
+    k2 = "Ab3dEf6hIj9kLm2nOp5q"    # made up, key-shaped
+    agent_srv.config.tokens["second"] = k2
+    store = agent_srv.store
+    store.set_host_note("hub", "hub pass %s\nend" % KNOWN_SECRET, time.time())
+    store.set_host_note("vps", "vps pass %s\nend" % k2, time.time())
+    status, said = page_post(agent_srv, "/api/notes/vps", {"text": notes_of(agent_srv), "read": notes_of(agent_srv, "vps")})
+    assert status == 409 and said["code"] == "other_view"
+    assert store.host_note("vps") == "vps pass %s\nend" % k2
+
+
+def test_a_page_loaded_before_view_tags_still_saves(agent_srv):
+    k2 = "Ab3dEf6hIj9kLm2nOp5q"    # made up, key-shaped
+    agent_srv.config.tokens["second"] = k2
+    stored = "db pass %s\napi token %s\nend" % (KNOWN_SECRET, k2)
+    agent_srv.store.set_host_note("hub", stored, time.time())
+    old = untag(notes_of(agent_srv))    # what a page loaded before tags holds
+    assert old == "db pass [redacted 1]\napi token [redacted 2]\nend" != notes_of(agent_srv)    # the view now is named
+    assert page_post(agent_srv, "/api/notes/hub", {"text": old + "\nadded", "read": old})[0] == 200
+    assert agent_srv.store.host_note("hub") == stored + "\nadded"
+
+
+def test_a_value_moved_away_from_its_label_is_a_409_shown(agent_srv):
+    stored = "db pass" "word: " + "Hunter2" "pass9x" + "\nend"    # made up: a pattern-only secret, hidden by its keyword
+    agent_srv.store.set_host_note("hub", stored, time.time())
+    v = notes_of(agent_srv)
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": v.replace("db pass" "word: ", "db: "), "read": v})
+    assert status == 409 and said["code"] == "shown" and "would show" in said["error"]
+    assert agent_srv.store.host_note("hub") == stored
 
 
 def test_the_notes_view_is_the_gets_own_text_under_every_rule(agent_srv):

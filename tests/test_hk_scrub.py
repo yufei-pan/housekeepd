@@ -1,5 +1,6 @@
 """hkcore.scrub: claude-scrub's patterns, copied; push text redacted and cut."""
 import json
+import re
 
 import pytest
 
@@ -117,6 +118,27 @@ def view(stored, known=()):
     return scrub.notes_view(stored, known)[0]
 
 
+# The view's tag, as a test writes it out (not scrub's constants, so a change to them shows here).
+_TAGGED = re.compile(r"\[redacted ([1-9][0-9]{0,3}) ([0-9bcdfghjklmnpqrstvwxz]{5})\]")
+
+
+def untag(v):
+    """The view with ` <tag>` dropped from each marker: the form views had before tags."""
+    return _TAGGED.sub(r"[redacted \1]", v)
+
+
+def tag_of(v):
+    """A view's one tag."""
+    tags = {m.group(2) for m in _TAGGED.finditer(v)}
+    assert len(tags) == 1, v
+    return tags.pop()
+
+
+def mark(v, n):
+    """Marker n as the view `v` shows it."""
+    return "[redacted %d %s]" % (n, tag_of(v))
+
+
 def save(stored, edit, known=(), known_now=None):
     """A whole save as the page makes one: it reads the notes view, the user edits that text, and the save carries
     both; `known_now` is the secret set at the save (another than at the read: a key file changed between)."""
@@ -127,11 +149,125 @@ def save(stored, edit, known=(), known_now=None):
 def test_the_notes_view_numbers_each_hidden_value_in_order():
     stored = "first %s\nsecond %s\nagain %s\nthird line" % (KEY, OTHER, KEY)
     v, raws = scrub.notes_view(stored, (KEY, OTHER))
-    assert v == "first [redacted 1]\nsecond [redacted 2]\nagain [redacted 3]\nthird line"    # equal values, own numbers
+    assert untag(v) == "first [redacted 1]\nsecond [redacted 2]\nagain [redacted 3]\nthird line"    # equal values, own numbers
     assert raws == [KEY, OTHER, KEY]
     assert scrub.MARK.sub(M, v) == redact(stored, (KEY, OTHER))    # redact()'s text, numbered
     assert scrub.notes_view("", (KEY,)) == ("", []) and scrub.notes_view("plain", ()) == ("plain", [])
-    assert scrub.notes_view(KEY + OTHER, (KEY, OTHER))[0] == "[redacted 1]"    # side by side: hits that touch are one
+    assert untag(scrub.notes_view(KEY + OTHER, (KEY, OTHER))[0]) == "[redacted 1]"    # side by side: hits that touch are one
+
+
+def test_the_view_tag_numbers_have_their_reasons():
+    """A tag is shorter than any text a rule hides, so no tag alone is ever a hit; 30 symbols, none a vowel or `y`, so
+    no tag spells a word."""
+    assert scrub.TAG_LEN < scrub.KNOWN_MIN <= scrub.PIECE_MIN
+    assert len(set(scrub.TAG_ALPHABET)) == len(scrub.TAG_ALPHABET) == 30
+    assert not set("aeiouy") & set(scrub.TAG_ALPHABET)
+    assert all(c.isdigit() or c.islower() for c in scrub.TAG_ALPHABET) and scrub.TAG_ALPHABET.isascii()
+
+
+def test_the_notes_view_names_every_marker_by_its_view():
+    stored = "first %s\nsecond %s\nagain %s\nthird line" % (KEY, OTHER, KEY)
+    v = view(stored, (KEY, OTHER))
+    marks = scrub.MARK.findall(v)
+    assert len(marks) == 3 and all(_TAGGED.fullmatch(m) for m in marks)
+    assert len({_TAGGED.fullmatch(m).group(2) for m in marks}) == 1    # one tag a view
+    assert untag(v) == "first [redacted 1]\nsecond [redacted 2]\nagain [redacted 3]\nthird line"
+    assert tag_of(v) == scrub.view_tag(untag(v))
+    assert view("no hidden value here", (KEY,)) == "no hidden value here"
+
+
+def test_a_view_tag_names_what_the_view_shows_and_nothing_else():
+    import os
+    import subprocess
+    import sys
+    known = (KEY, OTHER)
+    a, b = view("db pass %s\nend" % KEY, known), view("db pass %s\nend" % OTHER, known)
+    assert a == b and tag_of(a) == tag_of(b)    # a hidden value is not in the tag
+    assert tag_of(view("db pass %s\nend." % KEY, known)) != tag_of(a)    # one visible character: another tag
+    both = "a %s b %s" % (KEY, OTHER)
+    assert tag_of(view(both, known)) != tag_of(view(both, (OTHER,)))    # KEY left the set and the view changed
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    code = "import sys; sys.path.insert(0, sys.argv[1]); from hkcore import scrub; print(scrub.view_tag(sys.argv[2]))"
+    env = dict(os.environ, PYTHONHASHSEED="random")
+    out = subprocess.run([sys.executable, "-c", code, root, untag(a)], env=env, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == tag_of(a)    # no process state: the same after a restart
+
+
+NEW = "Mn7bVc6XzAs5DfGh"    # made up, key-shaped
+
+
+def test_restore_refuses_a_copy_from_an_older_view_pasted_after_a_reload():
+    """The deferred entry: a save refused as stale, the draft copied, the page reloaded and the draft pasted back. The
+    reload made `read` the new view, and a value added above shifted every number: each value took another line."""
+    known = (KEY, OTHER, NEW)
+    s1 = "db pass %s\napi token %s\nend" % (KEY, OTHER)
+    draft = view(s1, known).replace("end", "end, edited")
+    s2 = "new key %s\n" % NEW + s1
+    with pytest.raises(scrub.OtherView):
+        scrub.restore(draft, view(s2, known), s2, known)
+    with pytest.raises(scrub.Stale):    # `read` is checked first
+        scrub.restore(draft, view(s1, known), s2, known)
+    v2 = view(s2, known)
+    assert scrub.restore(v2.replace("end", "end, edited"), v2, s2, known) == s2.replace("end", "end, edited")
+
+
+def test_restore_refuses_a_copy_pasted_back_after_the_views_own_save():
+    known = (KEY, OTHER)
+    s1 = "db pass %s\napi token %s\nend" % (KEY, OTHER)
+    copy = v1 = view(s1, known)
+    saved = scrub.restore(v1.split("\n", 1)[1], v1, s1, known)    # the first value's line deleted
+    assert saved == "api token %s\nend" % OTHER
+    v2 = view(saved, known)
+    assert untag(v2) == "api token [redacted 1]\nend" and tag_of(v2) != tag_of(v1)    # renumbered
+    with pytest.raises(scrub.OtherView):
+        scrub.restore(copy, v2, saved, known)
+
+
+def test_restore_takes_another_hosts_markers_only_when_its_notes_read_alike():
+    known = (KEY, OTHER)
+    hub, vps = "db pass %s\nend" % KEY, "db pass %s\nother\nend" % OTHER
+    with pytest.raises(scrub.OtherView):
+        scrub.restore(view(hub, known), view(vps, known), vps, known)
+    vps = "db pass %s\nend" % OTHER    # reads exactly as hub does
+    assert scrub.restore(view(hub, known) + "\nmore", view(vps, known), vps, known) == vps + "\nmore"    # its own value
+
+
+def test_an_untagged_marker_keeps_its_meaning_by_read():
+    known = (KEY, OTHER)
+    stored = "db pass %s\napi token %s\nend" % (KEY, OTHER)
+    v = view(stored, known)
+    want = "api token %s\ndb pass %s" % (OTHER, KEY)
+    assert scrub.restore("api token [redacted 2]\ndb pass [redacted 1]", v, stored, known) == want
+    assert scrub.restore("api token %s\ndb pass [redacted 1]" % mark(v, 2), v, stored, known) == want    # mixed
+    assert scrub.restore(untag(v) + "\nmore", untag(v), stored, known) == stored + "\nmore"    # a page from before tags
+    assert scrub.restore(v, untag(v), stored, known) == stored
+    with pytest.raises(scrub.Stale):
+        scrub.restore(untag(v), untag(v), stored + "\nappended", known)
+
+
+def test_a_damaged_tag_is_a_damaged_marker():
+    known = (KEY,)
+    stored = "db pass %s\nend" % KEY
+    v = view(stored, known)
+    t = tag_of(v)
+    for bad in ("[redacted 1 %s]" % t[:4], "[redacted 1 %s0]" % t, "[redacted 1 %sB]" % t[:4],
+                "[redacted 1 %sa]" % t[:4], "[redacted 1  %s]" % t, "[redacted 1 %s" % t, "[redacted 1 %s ]" % t,
+                "[Redacted 1 %s]" % t):
+        assert scrub.restore("db pass %s\nend" % bad, v, stored, known) is None, bad
+
+
+def test_redact_sets_aside_only_the_number_of_a_tagged_marker():
+    assert redact("[redacted 12 bcdfg]", ("redacted",)) == "[redacted 12 bcdfg]"
+    assert redact("[redacted 12 bcdfg]", ("redacted 12",)) == "[redacted 12 bcdfg]"
+    pin, word = "482139", "bcdfgh"    # made up: a 6-digit PIN and 6 consonants, both known
+    tok = "gh" "p_" + "Ab1" * 12
+    for secret in (KEY, pin, tok, word):
+        for text in ("[redacted 3 %s]" % secret, "[redacted 3 %s" % secret, "x [redacted 3 %s] y" % secret):
+            known = (KEY, pin, word)
+            assert secret not in redact(text, known), text
+            v = view(text, known)
+            assert secret not in v and redact(v, known) == v, text
+    assert redact("[redacted 3 bcdfg]", ("3 bcdfg",)) == "[redacted]]"    # a value into the tag: hidden, never shown
 
 
 def test_restore_puts_each_value_back_by_its_number():
@@ -157,20 +293,20 @@ def test_restore_a_delete_among_alike_lines_keeps_each_value_whichever_line_goes
     """R16's rotation case (R15 could only refuse it): two `api token:` lines, the old token above the new one. They
     no longer read alike, so deleting either one keeps exactly the other's value."""
     stored = "api token: %s\napi token: %s\nend" % (KEY, OTHER)    # KEY the old one, OTHER the new
-    assert view(stored, (KEY, OTHER)) == "api token: [redacted 1]\napi token: [redacted 2]\nend"
-    assert save(stored, lambda s: s.replace("api token: [redacted 1]\n", ""), (KEY, OTHER)) == "api token: %s\nend" % OTHER
-    assert save(stored, lambda s: s.replace("api token: [redacted 2]\n", ""), (KEY, OTHER)) == "api token: %s\nend" % KEY
+    assert untag(view(stored, (KEY, OTHER))) == "api token: [redacted 1]\napi token: [redacted 2]\nend"
+    assert save(stored, lambda s: s.replace("api token: %s\n" % mark(s, 1), ""), (KEY, OTHER)) == "api token: %s\nend" % OTHER
+    assert save(stored, lambda s: s.replace("api token: %s\n" % mark(s, 2), ""), (KEY, OTHER)) == "api token: %s\nend" % KEY
     values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
     four = "\n".join(["key:"] + ["data %s" % v for v in values] + ["end"])
     for n in range(4):    # any one of four deleted: the other three keep theirs
-        out = save(four, lambda s: s.replace("data [redacted %d]\n" % (n + 1), ""), values)
+        out = save(four, lambda s: s.replace("data %s\n" % mark(s, n + 1), ""), values)
         assert out == four.replace("data %s\n" % values[n], "")
 
 
 def test_restore_sections_with_alike_lines_swapped_keep_each_its_own_value():
     pw1, pw2 = "Pw1" + "aB9cD8eF", "Pw2" + "zY7xW6vU"    # made up: pattern-only secrets, hidden by their keyword
     stored = "mysql\n  password: %s\npostgres\n  password: %s" % (pw1, pw2)
-    assert view(stored) == "mysql\n  password: [redacted 1]\npostgres\n  password: [redacted 2]"
+    assert untag(view(stored)) == "mysql\n  password: [redacted 1]\npostgres\n  password: [redacted 2]"
     swap = lambda s: "\n".join(s.split("\n")[2:] + s.split("\n")[:2])
     assert save(stored, swap) == "postgres\n  password: %s\nmysql\n  password: %s" % (pw2, pw1)
     values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
@@ -208,14 +344,14 @@ def test_restore_a_marker_shaped_text_in_the_stored_notes_round_trips():
     stored = ("see [redacted] and [redacted 2] or [redacted note]\nkey %s\n[redacted [redacted 1] end\n"
               "[ Redacted x] and [REDACTED" % KEY)    # damaged ones too, by the same loose pattern a save refuses (R20)
     v, raws = scrub.notes_view(stored, (KEY,))
-    assert v == ("see [redacted 1] and [redacted 2] or [redacted 3]\nkey [redacted 4]\n[redacted 5] [redacted 6] end\n"
-                 "[redacted 7] and [redacted 8]")
+    assert untag(v) == ("see [redacted 1] and [redacted 2] or [redacted 3]\nkey [redacted 4]\n[redacted 5] [redacted 6] end\n"
+                        "[redacted 7] and [redacted 8]")
     assert raws == ["[redacted]", "[redacted 2]", "[redacted note]", KEY, "[redacted", "[redacted 1]", "[ Redacted x]",
                     "[REDACTED"]
     assert redact(stored, (KEY,)) == stored.replace(KEY, M)    # redact() leaves marker text as it was
     assert save(stored, lambda s: s, (KEY,)) == stored
     assert save(stored, lambda s: s.split("\n", 1)[1], (KEY,)) == stored.split("\n", 1)[1]
-    assert save(stored, lambda s: s.replace("[redacted 4]", "[redacted 2]"), (KEY,)) == \
+    assert save(stored, lambda s: s.replace(mark(s, 4), mark(s, 2)), (KEY,)) == \
         stored.replace("key " + KEY, "key [redacted 2]")    # the literal's number: the literal, as stored
 
 
@@ -238,7 +374,7 @@ def test_redact_hides_a_secret_inside_marker_shaped_text_and_the_view_hides_such
 def test_restore_a_value_moved_away_from_its_label_is_refused_so_it_never_shows():
     stored = "db password: Hunter2pass9\nother line"    # a pattern-only secret: the door hides it by its keyword
     shown = view(stored)
-    assert shown == "db password: [redacted 1]\nother line"
+    assert untag(shown) == "db password: [redacted 1]\nother line"
     with pytest.raises(scrub.Shown):    # a pattern-only secret moved away from its label would show (R19)
         scrub.restore(shown.replace("db password: ", "db: "), shown, stored)
     with pytest.raises(scrub.Shown):
@@ -251,7 +387,7 @@ def test_restore_a_value_moved_away_from_its_label_is_refused_so_it_never_shows(
 def test_restore_under_another_secret_set_or_after_a_change_is_stale_so_no_value_is_lost():
     stored = "a %s b %s" % (KEY, OTHER)
     page_read = view(stored, (KEY, OTHER))    # the page read the notes while both were known
-    assert page_read == "a [redacted 1] b [redacted 2]"
+    assert untag(page_read) == "a [redacted 1] b [redacted 2]"
     with pytest.raises(scrub.Stale):    # KEY left the set: the notes read otherwise now
         scrub.restore(page_read, page_read, stored, (OTHER, "Mn7bVc6XzAs5DfGh"))
     assert scrub.restore(page_read, page_read, stored, (KEY, OTHER)) == stored
@@ -267,10 +403,10 @@ def test_restore_under_another_secret_set_or_after_a_change_is_stale_so_no_value
 
 def test_restore_a_private_key_block_a_pattern_finds_is_one_hidden_value():
     stored = "x\n" + PEM + "\n" + TOK + "\ny"
-    assert view(stored) == "x\n[redacted 1]\n[redacted 2]\ny"
+    assert untag(view(stored)) == "x\n[redacted 1]\n[redacted 2]\ny"
     assert scrub.notes_view(stored)[1] == [PEM, TOK]
     assert save(stored, lambda s: s) == stored
-    assert save(stored, lambda s: s.replace("\n[redacted 2]", "\nrotate this! (2026)\n[redacted 2]")) == \
+    assert save(stored, lambda s: s.replace("\n" + mark(s, 2), "\nrotate this! (2026)\n" + mark(s, 2))) == \
         "x\n" + PEM + "\nrotate this! (2026)\n" + TOK + "\ny"
     assert save(stored, lambda s: "x\n[redacted 1]\ny") == "x\n" + PEM + "\ny"    # the token's line deleted
     assert save(stored, lambda s: "x\n[redacted 2]\ny") == "x\n" + TOK + "\ny"    # the key's line deleted
@@ -282,7 +418,7 @@ def test_restore_a_key_file_block_is_one_hidden_value():
     known = tuple(PEM_BODY)
     stored = "key:\n" + PEM + "\nend"
     v = view(stored, known)
-    assert v == "key:\n[redacted 1]\nend" and scrub.notes_view(stored, known)[1] == [PEM]
+    assert untag(v) == "key:\n[redacted 1]\nend" and scrub.notes_view(stored, known)[1] == [PEM]
     assert save(stored, lambda s: s, known) == stored
     assert save(stored, lambda s: s + "\nmore", known) == stored + "\nmore"
     assert save(stored + "\nlast", lambda s: "key:\nend\nlast", known) == "key:\nend\nlast"    # the pasted key deleted whole
@@ -332,16 +468,16 @@ def test_redact_and_the_notes_view_are_one_pipeline_over_a_random_corpus():
     hidden value as [redacted]) is redact() exactly; the door leaves the view as it is; the view saved as it is
     round-trips; and any reshuffle of its lines (moves, copies, deletes) saves each value with its marker."""
     import random
-    import re
     import hk_secret_corpus as corpus
     from hkcore import secretfiles
     known = tuple(dict.fromkeys(v for t in corpus.FILES.values() if isinstance(t, str) for v in secretfiles.values_of(t)))
     pieces = list(corpus.LOGS) + [t for t in corpus.FILES.values() if isinstance(t, str)] + list(corpus.SECRETS.values())
-    pieces += ["[redacted]", "[redacted 3]", "[redacted x]", "[Redacted", "plain words", corpus.PEM, "\n".join(_ssh_key(3)),
+    pieces += ["[redacted]", "[redacted 3]", "[redacted 2 bcdfg]", "[redacted 4 zzzz]", "[redacted x]", "[Redacted",
+               "plain words", corpus.PEM, "\n".join(_ssh_key(3)),
                SSH_HEAD + "\n" + "\n".join(_ssh_key(4)) + "\n" + SSH_TAIL, "curl -u u:ab" + known[0],
                "https://u:x" + known[0] + "y@example.com", "key " + known[0][:10], "token: " + KEY]
     known += (SSH_FIRST, KEY)
-    numbered = re.compile(r"\[redacted (\d+)\]")
+    numbered = re.compile(r"\[redacted (\d+)(?: [0-9bcdfghjklmnpqrstvwxz]{5})?\]")
     rnd = random.Random(7)
     for _ in range(1500):
         stored = "\n".join(rnd.choice(pieces) for _ in range(rnd.randrange(1, 6)))
@@ -449,6 +585,17 @@ def test_the_view_passes_the_door_unchanged_under_every_rule():
         for f in fronts:
             line = f + "[redacted %d]" % n
             assert redact(line, (KEY,)) == line, line
+    # a named marker: no rule can start inside its tag, and the tag is under KNOWN_MIN, so no tag is ever a hit
+    import random
+    rnd = random.Random(11)
+    alphabet = "0123456789bcdfghjklmnpqrstvwxz"
+    tags = ["00000", "zzzzz", "pwddd", "pw000", "48213"] + ["".join(rnd.choice(alphabet) for _ in range(5))
+                                                            for _ in range(300)]
+    for n in (1, 9, 99, 999, 9999):
+        for tag in tags:
+            for f in fronts:
+                line = f + "[redacted %d %s]" % (n, tag)
+                assert redact(line, (KEY,)) == line, line
 
 
 def _blocks_without_end():
