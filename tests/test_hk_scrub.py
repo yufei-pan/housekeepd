@@ -1477,3 +1477,58 @@ def test_a_backslash_run_after_a_password_keyword_costs_linear_time():
     start = time.process_time()
     redact(("password: " + "\\" * 200000 + " ") * 5)
     assert time.process_time() - start < 5
+
+
+# ---- a vendor key's public header is no cut piece (claude-scrub's S75, S95) ----
+import random as _random    # noqa: E402
+
+_ALNUM = _string.ascii_letters + _string.digits
+
+
+def _r(n, chars=_ALNUM, rng=_random.Random(7)):
+    return "".join(rng.choice(chars) for _ in range(n))
+
+
+def test_a_vendor_keys_public_prefix_is_no_cut_piece():
+    """Every key of a format starts with its header, so a stored key made `sk-or-v1-[` in scrub's own rule and test
+    lines read as a cut key. A head piece must reach PIECE_MIN past the header (made-up keys)."""
+    keys = {"anthropic": ("sk-ant-api03-", "Zq7" + _r(40)), "openai": ("sk-proj-", "Zq7" + _r(40)),
+            "openrouter": ("sk-or-v1-", _r(40, "0123456789abcdef") + "Z9"), "github": ("github_pat_", "Zq7" + _r(40)),
+            "stripe": ("sk_live_", "Zq7" + _r(24))}
+    for name, (pre, body) in keys.items():
+        key = (pre + body,)
+        for t in (f"startswith('{pre}')", f'"{pre}"', f"{pre}...", f"`{pre}`", f"x = '{pre}' + y", f"{pre} .", f"{pre}\n",
+                  f"r'{pre}['"):
+            assert redact(t, key) == t, (name, t)
+        assert redact("k " + key[0] + " z", key) == "k [redacted] z", name    # the whole key still goes
+        n = len(pre) + scrub.PIECE_MIN
+        assert redact("cut " + key[0][:n] + "...", key) == "cut [redacted]...", (name, "header + 8 hidden")
+        assert redact("cut " + key[0][:n - 1] + "...", key) == "cut " + key[0][:n - 1] + "...", (name, "header + 7 shows")
+        assert redact("cut " + key[0][:n + 5] + "\n", key) == "cut [redacted]\n", name
+        assert redact("..." + key[0][-20:] + " end", key) == "...[redacted] end", (name, "a tail is as before")
+
+
+def test_the_public_header_list_is_closed_and_each_header_belongs_to_a_token_rule():
+    """A closed list: each header is 8 or more, its rule knows a key that starts with it, none is a prefix of another;
+    random tokens, a token of a lower-case alphabet and Slack's ids get no public header, so a cut of 8 or more
+    characters is hidden (a pattern over lower-case words showed up to 39 of 40)."""
+    rules = dict(scrub.TOKEN_RULES)
+    for rule, headers in scrub.PUBLIC_HEADERS.items():
+        for h in headers:
+            assert len(h) >= scrub.PIECE_MIN, (rule, h)
+            body = _r(8) + "-" + _r(40) if rule == "tailscale-key" else "Zq7" + _r(57)
+            m = re.search(rules[rule], h + body)
+            assert m and m.start() == 0, (rule, h)
+            assert scrub.public_len(h + body) == len(h), (rule, h)
+        assert not [a for a in headers for b in headers if a != b and b.startswith(a)], rule
+    slack = "xoxb-" + _r(12, _string.digits) + "-" + _r(12, _string.digits) + "-" + _r(24)
+    lower = tuple(_r(40, "abcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(60))
+    tokens = tuple(_r(40, _ALNUM + "-_") for _ in range(300))
+    for known in (lower, tokens, (slack,)):
+        for t in known:
+            if not scrub.key_shaped(t):
+                continue
+            assert scrub.public_len(t) == 0, t
+            for n in range(8, len(t)):
+                out = redact("cut " + t[:n] + "...", known)
+                assert out == "cut [redacted]...", (n, out[:4])

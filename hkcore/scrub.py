@@ -119,6 +119,22 @@ def nc_app_password(v):
     return all(re.search(c, v) for c in ('[a-z]', '[A-Z]', '[0-9]'))
 
 
+# The fixed headers of the formats the token rules below know, by rule name: only those of PIECE_MIN (8) or more
+# characters. A shorter header (ghp_, glpat-, xoxb-, hf_, AIza, SG., eyJ) can't be a head piece by itself, so listing it
+# would only raise the length a cut must reach and show more of the key. No header is a prefix of another. A test
+# checks that each rule matches a key that starts with each of its headers. Copied from claude-scrub with the rules, and
+# compared with its dict like them: keep the name and the shape (rule name -> tuple). public_len uses it.
+PUBLIC_HEADERS = {
+    'anthropic-key': ('sk-ant-api03-', 'sk-ant-admin01-', 'sk-ant-oat01-', 'sk-ant-sid01-'),
+    'openrouter-key': ('sk-or-v1-',),
+    'openai-key': ('sk-proj-', 'sk-svcacct-', 'sk-admin-'),
+    'github-token': ('github_pat_',),
+    'tailscale-key': ('tskey-auth-', 'tskey-client-', 'tskey-api-'),
+    'pypi-token': ('pypi-AgEIcHlwaS5vcmc',),  # `pypi.org` as a macaroon's location: the same in every token
+    'docker-pat': ('dckr_pat_',),
+    'stripe-key': ('sk_live_', 'sk_test_', 'rk_live_', 'rk_test_'),
+}
+PUBLIC_HEADER_LIST = tuple(h for headers in PUBLIC_HEADERS.values() for h in headers)
 TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('anthropic-key', r'sk-ant-[A-Za-z0-9]{2,8}-[A-Za-z0-9_\-]{20,}'),
     ('openrouter-key', r'sk-or-v1-[A-Za-z0-9]{32,}'),
@@ -180,6 +196,18 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
      nc_app_password),
 ]
 # ---------------------------------------------------------------- end of the copy -------------------------------
+
+
+# A vendor key's public header (`sk-ant-api03-`, `sk-proj-`, `github_pat_`...): a closed list, PUBLIC_HEADERS, each
+# header named under the token rule it belongs to. Every key of the format starts with it, so it is no secret: a head
+# piece must hold PIECE_MIN characters past it, or scrub's own rule and test lines (`'sk-or-v1-['`) read as a cut key.
+# A list and not a pattern: a pattern over lower-case words took the first characters of random base64url tokens (an
+# 8-character cut showed 8 characters of 1.7% of them) and all of a token over [a-z0-9_-] (a cut showed up to 39 of
+# 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public, so its cut is
+# hidden from 8 characters, the safe side.
+@functools.lru_cache(maxsize=None)    # one per known value
+def public_len(v):
+    return next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
 
 
 def key_shaped(v):
@@ -420,7 +448,7 @@ def _piece_spans(s, pieces):
     for m in _overlapping(heads, s):
         for v in by_head.get(m.group()) or [v for v in values if _anchor(v[:PIECE_MIN]).fullmatch(m.group())]:
             end, n = _grow(s, m.end(), v, PIECE_MIN)
-            if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
+            if public_len(v) + PIECE_MIN <= n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
                 spans.append((m.start(), end))
     for m in _overlapping(tails, s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:

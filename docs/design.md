@@ -1247,7 +1247,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`, with no `=`
   inside: a whole `NAME=value` line is a value too, and must not make the variable name a piece) where the text's run of token characters ends: before `...`,
   `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
-  whole value we already let through. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  whole value we already let through. A head piece counts its 8 past a vendor's public header (`scrub.PUBLIC_HEADERS`,
+  claude-scrub's closed list of the token formats' fixed headers of 8 or more: `sk-ant-api03-`, `sk-proj-`,
+  `github_pat_`, `sk_live_`...): every key of the format starts with it, so `'sk-or-v1-['` in a rule's own line is no
+  cut key. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches however a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape
