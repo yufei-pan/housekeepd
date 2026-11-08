@@ -1819,3 +1819,26 @@ def test_the_stream_releases_a_hold_only_where_its_end_read_as_the_texts_end_als
     for size in (1, 7, 4096):
         assert _streamed(text, size) == out, size
 
+
+# ---- K18 pinned (claude-scrub's S109): public-key blobs stay body runs ----
+def test_a_key_cut_or_left_open_before_a_public_key_line_shows_nothing():
+    """K17 left SSH public-key blobs out of the body runs, and K18 took that back: a key cut inside its first body
+    line then a public-key line showed the piece, and a key with no END line then a public key and over 1 KB of log
+    showed its short last line. Made-up key and public key, three shapes, door and stream."""
+    _, body = _made_key("pkcs8", seed=15)
+    pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + _r(43) + " root@host"
+    shapes = {"journal": _per_line(lambda i: "2026-11-08T10:00:%02d+0000 host-01 app[7]: " % i),
+              "quote": _per_line(lambda i: "> "),
+              "bat": _per_line(lambda i: "\x1b[38;5;246m%4d\x1b[0m \x1b[38;5;246m│\x1b[0m " % (i + 1))}
+    filler = "".join("line %d of ordinary log text, nothing in it\n" % i for i in range(30))
+    assert len(filler) > scrub.PEM_REACH
+    for name, f in shapes.items():
+        for k in range(16, 64, 5):    # cut inside the first body line, then a public-key line and more text
+            text = "x\n" + f(PK_HEAD + "\n" + body[0][:k] + "\n") + f(pub + "\nafter the keys\n")
+            out = redact(text)
+            assert _shown([body[0][:k]], out) == [], (name, k)
+            assert _streamed(text, 7) == out, (name, k)
+        text = "x\n" + f(PK_HEAD + "\n" + "\n".join(body) + "\n") + f(pub + "\n") + f(filler)    # no END line
+        out = redact(text)
+        assert _shown(body, out, 8) == [], name
+        assert _streamed(text, 7) == out, name
