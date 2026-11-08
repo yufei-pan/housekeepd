@@ -1366,3 +1366,66 @@ def test_a_note_that_names_a_head_and_ends_in_a_hash_or_a_word_keeps_its_text_an
         assert redact(notes) == notes and view(notes) == notes, last
         assert save(notes, lambda s: s + "\nnew line") == notes + "\nnew line", last
         assert _streamed(notes, 9) == notes, last
+
+
+# ---- an SSH public-key blob is no body run, and a private key's own lines that start AAAA still are ----
+OSSH = "@openssh" "." "com"    # the suffix of OpenSSH's own key type names
+BLOB_TYPES = ["ssh-rsa", "ssh-dss", "ssh-ed25519", "ssh-ed448", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384",
+              "ecdsa-sha2-nistp521", "sk-ssh-ed25519" + OSSH, "sk-ecdsa-sha2-nistp256" + OSSH]
+BLOB_TYPES += [t.replace(OSSH, "") + "-cert-v01" + OSSH for t in BLOB_TYPES if t != "ssh-ed448"]
+
+
+def _blob(name):
+    """A public-key blob as authorized_keys holds one: the name's length as 4 bytes, the name, then made-up key bytes
+    (a real ed25519 or ecdsa-256 one is 68 to 104 characters; the filler makes any type at least 64 with both cases)."""
+    import base64
+    import struct
+    blob = base64.b64encode(struct.pack(">I", len(name)) + name.encode() + bytes((i * 37 + 11) % 256 for i in range(48))).decode()
+    assert len(blob) >= 64 and re.search("[a-z]", blob) and re.search("[A-Z]", blob), name
+    return blob
+
+
+@pytest.mark.parametrize("name", BLOB_TYPES)
+def test_an_ssh_public_key_blob_is_no_body_run_and_no_cut_key(name):
+    """known_hosts, authorized_keys and `head -1 ssh_host_*.pub` print a blob of 68 or more characters with both cases. After
+    a note that names a head it is not a key body: notes keep their text and save, and an output ending in a bare blob is not
+    a key cut inside its first line. 0 of 86,200 body lines of 4,200 generated private keys (21 types) start the way a blob does."""
+    blob = _blob(name)
+    assert not re.match(scrub.PEM_RUN, blob) and not re.search(scrub.PEM_RUN, " " + blob)
+    notes = ("web-01 notes\nthe deploy key is the file starting " + PK_HEAD + ", kept in the vault\n"
+             "its public half: " + name + " " + blob + " deploy@web-01\nrotate it in March.\nask Sam before a reboot.\n")
+    assert redact(notes) == notes and view(notes) == notes
+    assert save(notes, lambda s: s + "\nnew: disk swapped") == notes + "\nnew: disk swapped"
+    assert save(notes, lambda s: s + "\n" + "long note line " * 80) == notes + "\n" + "long note line " * 80
+    head1 = ("==> ssh_host_key.pub <==\n" + name + " " + blob + " root@host\n") * 3    # head -1 on the host key files
+    out = "grep found " + PK_HEAD + " in a note\n" + head1 + "done\n"
+    assert redact(out) == out and _streamed(out, 11) == out
+    for end in ("", "\n"):    # a note or output that ends in the bare blob
+        bare = "the key file starts " + PK_HEAD + "\npublic: " + name + " " + blob + end
+        assert redact(bare) == bare and _streamed(bare, 7) == bare
+
+
+def test_private_key_lines_that_start_with_aaaa_are_still_hidden():
+    """20 of 86,200 OpenSSH private body lines start with AAAA (19 in ecdsa-256 keys), so the bare prefix is no
+    exclusion: made-up keys with such a line in the middle and as the last full run, in three shapes, with and without
+    END. With 1.1 KB after a no-END key the AAAA run is the last of its chain: left out, it would show."""
+    journal = PREFIXED_SHAPES["journal"]
+    shapes = {"journal": journal, "quote": PREFIXED_SHAPES["quote"], "diff": PREFIXED_SHAPES["diff-colour"]}
+    filler = "".join("2026-11-08T10:01:%02d+0000 host-01 app[7]: request done in 12 ms, all fine\n" % i for i in range(15))
+    assert len(filler) > scrub.PEM_REACH
+    for kind in ("openssh", "pkcs8"):
+        for end in (True, False):
+            _, body = _made_key(kind, end=end, seed=7)
+            body = list(body)
+            for at in (2, len(body) - 2):    # in the middle; the last full run (the short line follows)
+                body[at] = "AAAA" + _runs(1, 90 + at, len(body[at]) - 4)[0]
+                assert re.match(scrub.PEM_RUN, body[at])
+            head, tail = (SSH_HEAD, SSH_TAIL) if kind == "openssh" else (PK_HEAD, PK_TAIL)
+            key = head + "\n" + "\n".join(body) + "\n" + (tail + "\n" if end else "")
+            for name, shape in shapes.items():
+                text = "before line\n" + shape(key)
+                out = redact(text + "after line\n")
+                assert _shows8(body, out) == [], (kind, end, name)
+                far = redact(text + filler)
+                assert _shows8(body[:-1], far) == [], (kind, end, name)    # the short last line of a no-END key shows (K1)
+                assert _streamed(text + filler, 7) == far, (kind, end, name)

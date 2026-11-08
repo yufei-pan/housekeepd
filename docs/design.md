@@ -1152,11 +1152,11 @@ not quadratic), and a no-END block's run-on over a cut word stops at PEM armour 
 rule (claude-scrub's `PEM_PREFIXED`, the same text) takes a key with a prefix, a quote mark or a colour code on every
 line (journal lines, `> `, a repr or JSON list of lines, `git diff --color`, `bat`, `grep -n`): from a head, one or
 more body runs (64 or more base64 characters holding both cases, `PEM_RUN`: hex ids, sha256 sums and overlay2 paths
-are one case), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line, or the end
+are one case, and an SSH public-key blob, which starts `AAAA` and a key type's name, is none), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line, or the end
 of the text (a key cut short), or an END line cut short (`PEM_ARMOUR_CUT`: five dashes, what the name holds, at most
 four closing dashes) and the end of the text within reach after it (a newline or an echo of the cut text stays covered);
 or a head and then a base64 piece of 16 or more holding both cases that ends the text (a key cut inside its
-first line, `PEM_CUT`: a hash, a commit id or a word ending a note that names a head is no cut key). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
+first line, `PEM_CUT`: a hash, a commit id, a word or a bare SSH public key ending a note that names a head is no cut key). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
 (`[redacted`, so the notes view's short markers bring no run into reach and the door leaves the view as it is). It is
 one span, prefixes included, so it is one value in the notes view and the stream can send exactly what the door
 would. Its loop is possessive, as the first two rules' now are (a long block keeps no backtracking frame per line or
