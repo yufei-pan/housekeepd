@@ -1416,3 +1416,32 @@ def test_private_key_lines_that_start_with_aaaa_are_still_hidden():
                 far = redact(text + filler)
                 assert _shows8(body[:-1], far) == [], (kind, end, name)    # the short last line of a no-END key shows (K1)
                 assert _streamed(text + filler, 7) == far, (kind, end, name)
+
+
+# ---- JSON inside JSON before a password's quote (claude-scrub's S78) ----
+def test_a_password_in_json_inside_json_is_hidden():
+    """grep and cat over a transcript, jq -c, journalctl -o json and kubectl print JSON that holds JSON as raw text:
+    `\\\\\\"password\\\\\\": \\\\\\"...\\\\\\"`. The password patterns took one backslash before a quote, so two or more
+    levels of escaping showed the value. Each shape at JSON levels 0 to 5, all made up."""
+    v = "Zq7" + "mR4tW9xP" + "k4"
+    shapes = ['{"user": "u", "password": "%s"}', '{"passwd": "%s", "user": "u"}', "{'token': '%s'}",
+              'sshpass -p "%s" ssh host', 'docker login -u u -p "%s" reg.example', 'curl -u "user:%s" https://h.example',
+              'redis-cli -a "%s" ping', 'tool --password "%s" --x', 'mysql password "%s"',
+              'tool --token "%s" --x']    # --token is the cli-flag rule's alone: password-word does not take it
+    for shape in shapes:
+        t = shape % v
+        for level in range(6):
+            out = redact(t)
+            assert v not in out and "[redacted]" in out, (shape, level)
+            t = json.dumps(t)[1:-1]
+    plain = 'the password: \\\\\\ is set; token: \\"short\\"'    # backslashes after a keyword, no value: as it is
+    assert redact(plain) == plain
+
+
+def test_a_backslash_run_after_a_password_keyword_costs_linear_time():
+    """1M backslashes in five runs after a keyword: claude-scrub measured 0.8 s of CPU; a scan per position would be
+    quadratic (hours). 5 s leaves room for a loaded host."""
+    import time
+    start = time.process_time()
+    redact(("password: " + "\\" * 200000 + " ") * 5)
+    assert time.process_time() - start < 5

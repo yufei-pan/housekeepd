@@ -1161,7 +1161,8 @@ first line, `PEM_CUT`: a hash, a commit id or a word ending a note that names a 
 one span, prefixes included, so it is one value in the notes view and the stream can send exactly what the door
 would. Its loop is possessive, as the first two rules' now are (a long block keeps no backtracking frame per line or
 character). The private-key rules take
-one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
+one or more backslashes before `n` or `r` (JSON inside JSON), the password rules any run of backslashes before a
+value's quote (JSON inside JSON again: `jq -c`, `journalctl -o json`, a grep over a transcript), and every rule
 that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,
 `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), as claude-scrub
 does.
