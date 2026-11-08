@@ -139,131 +139,183 @@ SHORTEST = KNOWN_MIN
 
 @functools.lru_cache(maxsize=1)    # only the live set is ever asked for: Config.secrets() gives one tuple until a file changes
 def _known(known):
-    """`known` (a tuple) as (the values redact() looks for; those of them that have pieces), cached: Config.secrets()
-    builds a new tuple each call, but an equal one until a secret file changes, and the cache matches by value. The
-    order is longest first, which no longer matters (every hit is found on the same text, _hits). No `=` inside a value that has
-    pieces (padding at the end is fine): a whole `NAME=value` line from an env file is known whole, and its head must
-    not make the variable name a piece."""
+    """`known` (a tuple) as (the values, longest first; one pattern for all of them; the cut-piece patterns, or None;
+    the longest value's length), cached: Config.secrets() builds a new tuple each call, but an equal one until a
+    secret file changes, and the cache matches by value, so each set's patterns compile once. Only values that look
+    like a key have pieces, and none with `=` inside (padding at the end is fine): a whole `NAME=value` line from an
+    env file is known whole, and its head must not make the variable name a piece."""
     values = tuple(sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True))
-    return (tuple((v, None if _plain_value(v) else re.compile(_escaped_rx(v))) for v in values),
-            tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("=")))
+    cuttable = tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("="))
+    pieces = None
+    if cuttable:    # a cut leaves a head or a tail: found by its first or last PIECE_MIN characters, then grown
+        pieces = (re.compile(_trie_rx(v[:PIECE_MIN] for v in cuttable)),
+                  re.compile(_trie_rx(v[-PIECE_MIN:] for v in cuttable)), cuttable)
+    return values, re.compile(_trie_rx(values)) if values else None, pieces, len(values[0]) if values else 0
 
 
-def _plain_value(v):
-    return v.isascii() and v.isalnum()
+# claude-scrub's known-value matcher (its claude_scrub.py `token_regex`, `encodings` and `trie_regex`, the
+# known-escapes branch), copied: every known value in one trie pattern, each character as every writer encodes it.
+SHORT_ESCAPE = {"\t": "t", "\n": "n", "\r": "r", "\b": "b", "\f": "f", "\a": "a", "\v": "v", "\x1b": "[eE]"}    # JSON, C, bash
+HTML_NAMED = {'"': "quot", "&": "amp", "<": "lt", ">": "gt", "'": "apos"}
 
 
 def _token_rx(tok, root):
-    r"""A pattern for one token of a known value (a character, or a run of backslashes) as text may hold it escaped.
-    A letter or digit is itself. Any other character may sit behind any run of backslashes (JSON at any depth `\"`
-    `\\\"`, `\/`, a repr's `\'`, a shell's `\$`: no depth to choose); a control character is also JSON's `\t` `\n`
-    `\r` `\b` `\f` or `\u00XX`, and a non-ASCII one `\uXXXX` (a surrogate pair for an astral one), hex in either case.
-    A run of k backslashes in the value needs a run of k or more. Runs are possessive, and a value's first token
-    starts only where a run starts (`(?<!\\)`), so a long run of backslashes costs one scan, not one per position:
-    claude-scrub's token_regex, the same rule."""
+    r"""One token of a known value (a character, or a run of backslashes) as it can look in text. An ASCII letter
+    or digit is itself. Any other character matches every way a writer encodes a character in text:
+    - itself behind any run of backslashes (the layers of JSON, repr, shell or Markdown quoting: \" \\\" \/ \' \$);
+    - behind a run of backslashes, an escape: the short forms \t \n \r \b \f \a \v \e (JSON, C, bash); \uXXXX for
+      every such character, two for one beyond the BMP, a lone surrogate included (HTML-safe JSON writes ASCII
+      punctuation so, Python writes DEL so); \xXX and a 3-digit octal below 256 (repr, C); \UXXXXXXXX beyond the BMP
+      (ascii()); \xXX and octal for each UTF-8 byte (bytes repr, bash $'...'). Hex is read in either case;
+    - %XX for each UTF-8 byte, and + for a space (URL, form);
+    - an HTML entity: decimal or hex with any leading zeros, and the named ones;
+    - ' also as '' (SQL), '\'' and '"'"' (shell); " also as "" (CSV).
+    A run of backslashes in the value needs a run at least as long. Runs are possessive, and a root token starts
+    only at the start of a run, so a long run of backslashes costs one scan, not one per position."""
     lead = r"(?<!\\)" if root else ""
-    if tok[0] == "\\":
-        return lead + r"\\{%d,}+" % len(tok)
-    if tok.isascii() and tok < " ":
-        short = {"\t": "t", "\n": "n", "\r": "r", "\b": "b", "\f": "f"}.get(tok)
-        return lead + r"\\*+(?:%s|(?<=\\)(?:%s(?i:u%04x)))" % (re.escape(tok), short + "|" if short else "", ord(tok))
-    if tok.isascii():
-        return re.escape(tok) if tok.isalnum() else lead + r"\\*+" + re.escape(tok)
-    units = tok.encode("utf-16-be")
-    pair = r"\\++".join("(?i:u%02x%02x)" % (units[k], units[k + 1]) for k in range(0, len(units), 2))
-    return lead + r"\\*+(?:%s|(?<=\\)%s)" % (re.escape(tok), pair)
+    if tok[0] == "\\":    # a run of backslashes: as itself, or each backslash encoded
+        return "(?:" + lead + r"\\{%d,}+|%s{%d})" % (len(tok), _encodings("\\", lead), len(tok))
+    if tok.isascii() and tok.isalnum():
+        return re.escape(tok)
+    return _encodings(tok, lead)
 
 
-def _escaped_rx(v):
-    return "".join(_token_rx(tok, n == 0) for n, tok in enumerate(re.findall(r"\\+|[^\\]", v)))
+# How much longer than its value a known value's text can be: the longest form any character takes in _encodings is
+# 12 characters (a 4-byte UTF-8 character as `%F0%9F%98%80`; `&#x1F600;` and `\U0001f600` are 10).
+ENCODED_MAX = 12
 
 
-def _piece_spans(s, values):
-    """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters, or its last, where the run
-    of token characters in `s` ends (so before any character that isn't one: `...`, `)`, a space, an escape, the end of
-    the text). Whole values are gone already. Sorted, and spans that overlap are one (it widens the one before)."""
+def _hexre(h):    # hex digits in either case: a letter as a class, which is cheaper to compile than (?i:...)
+    return "".join("[%s%s]" % (c, c.upper()) if c.isalpha() else c for c in h)
+
+
+def _encodings(tok, lead):
+    """A character that is no ASCII letter or digit, as every writer encodes it (see _token_rx); a backslash here is
+    the encodings of one, not the backslash itself."""
+    code, bs = ord(tok), r"\\++"
+    utf8 = tok.encode("utf-8", "surrogatepass")
+    utf16 = tok.encode("utf-16-be", "surrogatepass")
+    escapes = [bs.join("u" + _hexre(utf16[i:i + 2].hex()) for i in range(0, len(utf16), 2))]
+    if code < 256:
+        escapes += ["x" + _hexre("%02x" % code), "%03o" % code]
+    if code > 0xFFFF:
+        escapes.append("U" + _hexre("%08x" % code))
+    if len(utf8) > 1:
+        escapes += [bs.join("x" + _hexre("%02x" % b) for b in utf8), bs.join("%03o" % b for b in utf8)]
+    if tok in SHORT_ESCAPE:
+        escapes.append(SHORT_ESCAPE[tok])
+    if tok == "\\":
+        alts = [lead + "(?:" + "|".join(bs + e for e in escapes) + ")"]
+    else:    # one lookbehind guards all the escapes: a position with no backslash before it fails them at once
+        alts = [lead + r"\\*+(?:" + re.escape(tok) + r"|(?<=\\)(?:" + "|".join(escapes) + "))"]
+    # an alternative that starts with a literal is skipped at a glance by the regex engine, so % and & come first
+    alts += ["".join("%" + _hexre("%02x" % b) for b in utf8), "&#0*%d;" % code, "&#[xX]0*%s;" % _hexre("%x" % code)]
+    if tok in HTML_NAMED:
+        alts.append("&%s;" % HTML_NAMED[tok])
+    if tok == " ":
+        alts.append(r"\+")
+    if tok == "'":
+        alts += ["''", r"'\\++''", r"""'\\*+"'\\*+"'"""]
+    if tok == '"':
+        alts.append(lead + r'\\*+"\\*+"')
+    return "(?:" + "|".join(alts) + ")"
+
+
+def _trie_rx(words):
+    trie = {}
+    for w in words:
+        node = trie
+        for tok in re.findall(r"\\+|[^\\]", w):
+            node = node.setdefault(tok, {})
+        node[""] = True
+
+    def plain(t):
+        return t.isascii() and t.isalnum()
+
+    def build(node, root):
+        chain = []    # a run of nodes with one child and no value ending there is a plain sequence: no recursion, so
+        while not root and "" not in node and len(node) == 1:    # a value of any length builds (a 9 KB passphrase)
+            (t, node), = node.items()
+            chain.append(_token_rx(t, False))
+        if chain:
+            return "".join(chain) + build(node, False)
+        toks = sorted(k for k in node if k)
+        alts = [_token_rx(t, root) + build(node[t], False) for t in toks]
+        if root and any(not plain(t) for t in toks):
+            # A root whose pattern starts with a lookbehind or a group is tried at every position, which costs ten
+            # times the scan of a literal root. So the letter and digit roots stay literal alternatives, and each
+            # other root sits behind a lookahead of the characters it can start with: a backslash (a run before the
+            # character, or an escape), % and & (URL, HTML), + (a space) and the character itself. One lookahead of
+            # all of them guards the lot, so the roots are tried only where one can match.
+            def first(t):
+                return {"\\", "%", "&"} | ({t[0]} if t[0] != "\\" else set()) | ({"+"} if t == " " else set())
+
+            def look(cs):
+                return "(?=[" + "".join(re.escape(c) for c in sorted(cs)) + "])"
+            other = [look(first(t)) + a for t, a in zip(toks, alts) if not plain(t)]
+            allfirst = set().union(*(first(t) for t in toks if not plain(t)))
+            alts = [a for t, a in zip(toks, alts) if plain(t)]
+            alts.append(look(allfirst) + "(?:" + "|".join(other) + ")")
+        if not alts:
+            return ""
+        s = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
+        return "(?:" + s + ")?" if "" in node else s
+    return build(trie, True) if trie else r"(?!x)x"
+
+
+@functools.lru_cache(maxsize=None)    # one per character of a known value: a set changes only with a secret file
+def _char_at(c):
+    """Character `c` of a known value in any encoding (_token_rx): a pattern to match at a place, and one that ends
+    where a search's end is, for growing a piece backward."""
+    tok = _token_rx(c, False)
+    return re.compile(tok), re.compile("(?:%s)\\Z" % tok)
+
+
+@functools.lru_cache(maxsize=None)
+def _anchor(word):
+    return re.compile(_trie_rx([word]))
+
+
+def _grow(s, at, v, n):
+    """Where the piece of `v` whose first n characters end at `at` ends, and its length: one character at a time."""
+    while n < len(v):
+        m = _char_at(v[n])[0].match(s, at)
+        if not m:
+            break
+        at, n = m.end(), n + 1
+    return at, n
+
+
+def _grow_back(s, at, v, n):
+    """Where the piece of `v` whose last n characters start at `at` starts, and its length."""
+    while n < len(v):
+        m = _char_at(v[-n - 1])[1].search(s, max(0, at - ENCODED_MAX * 2), at)
+        if not m:
+            break
+        at, n = m.start(), n + 1
+    return at, n
+
+
+def _piece_spans(s, pieces):
+    """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters where the run of token
+    characters in `s` ends after them, or its last where that run starts before them (a cut leaves one at `...`,
+    `)`, a space, an escape, the text's edge), as any writer encodes them (_token_rx). Each value's first or last
+    PIECE_MIN characters are found with one pattern, then the piece grows as far as the value goes on: a whole value
+    is the known rule's."""
+    heads, tails, values = pieces
     spans = []
-    for v in values:
-        if not _plain_value(v):    # `+/_-` in it: each may follow a run of backslashes (`\/` in JSON)
-            spans += _escaped_piece_spans(s, v)
-            continue
-        head, tail = v[:PIECE_MIN], v[-PIECE_MIN:]
-        i = s.find(head)
-        while i >= 0:
-            n = PIECE_MIN
-            while n < len(v) and i + n < len(s) and s[i + n] == v[n]:
-                n += 1
-            if n < len(v) and (i + n == len(s) or not _TOKEN_CHAR.match(s[i + n])):
-                spans.append((i, i + n))
-            i = s.find(head, i + 1)
-        j = s.find(tail)
-        while j >= 0:
-            end, n = j + PIECE_MIN, PIECE_MIN
-            while n < len(v) and end - n > 0 and s[end - n - 1] == v[-n - 1]:
-                n += 1
-            if n < len(v) and (end - n == 0 or not _TOKEN_CHAR.match(s[end - n - 1])):
-                spans.append((end - n, end))
-            j = s.find(tail, j + 1)
-    merged = []
-    for x, y in sorted(spans):
-        if merged and x < merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(y, merged[-1][1]))
-        else:
-            merged.append((x, y))
-    return merged
-
-
-def _step(s, p, c):
-    """Where character `c` of a value, read at `s[p]` (after any run of backslashes when it isn't a letter or digit),
-    ends; -1 when it isn't there."""
-    if not (c.isascii() and c.isalnum()):
-        while p < len(s) and s[p] == "\\":
-            p += 1
-    return p + 1 if p < len(s) and s[p] == c else -1
-
-
-def _step_back(s, e, c):
-    """Where character `c` of a value, ending at `s[e]`, starts (with the run of backslashes before it when it isn't a
-    letter or digit); -1 when it isn't there."""
-    if e <= 0 or s[e - 1] != c:
-        return -1
-    e -= 1
-    if not (c.isascii() and c.isalnum()):
-        while e > 0 and s[e - 1] == "\\":
-            e -= 1
-    return e
-
-
-@functools.lru_cache(maxsize=None)    # one pair per known value: the live set changes only when a secret file does
-def _piece_rx(v):
-    return re.compile(_escaped_rx(v[:PIECE_MIN])), re.compile(_escaped_rx(v[-PIECE_MIN:]))
-
-
-def _escaped_piece_spans(s, v):
-    """_piece_spans for one value with punctuation, as text may hold it escaped (_char_rx): the same cut pieces."""
-    spans, (head, tail) = [], _piece_rx(v)
-    m = head.search(s)
-    while m:
-        end, n = m.end(), PIECE_MIN
-        while n < len(v):
-            nxt = _step(s, end, v[n])
-            if nxt < 0:
-                break
-            end, n = nxt, n + 1
-        if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
-            spans.append((m.start(), end))
-        m = head.search(s, m.start() + 1)
-    m = tail.search(s)
-    while m:
-        start, n = m.start(), PIECE_MIN
-        while n < len(v):
-            prev = _step_back(s, start, v[-n - 1])
-            if prev < 0:
-                break
-            start, n = prev, n + 1
-        if n < len(v) and (start == 0 or not _TOKEN_CHAR.match(s[start - 1])):
-            spans.append((start, m.end()))
-        m = tail.search(s, m.start() + 1)
+    for m in heads.finditer(s):
+        for v in values:
+            if _anchor(v[:PIECE_MIN]).fullmatch(m.group()):
+                end, n = _grow(s, m.end(), v, PIECE_MIN)
+                if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
+                    spans.append((m.start(), end))
+    for m in tails.finditer(s):
+        for v in values:
+            if _anchor(v[-PIECE_MIN:]).fullmatch(m.group()):
+                start, n = _grow_back(s, m.start(), v, PIECE_MIN)
+                if n < len(v) and (start == 0 or not _TOKEN_CHAR.match(s[start - 1])):
+                    spans.append((start, m.end()))
     return spans
 
 
@@ -499,16 +551,11 @@ def _hits_once(text, known):
             spans += [(m.start(), _WORD_REST.match(text, m.end()).end()) for m in rx.finditer(text)]    # goes too
         else:
             spans += [m.span() for m in rx.finditer(text)]
-    values, cuttable = _known(tuple(known))
-    for value, rx in values:
-        if rx is not None:    # punctuation or a non-ASCII character: as text may hold it escaped, raw included
-            spans += [m.span() for m in rx.finditer(text)]
-            continue
-        i = text.find(value)
-        while i >= 0:
-            spans.append((i, i + len(value)))
-            i = text.find(value, i + len(value))
-    spans += _piece_spans(text, cuttable)
+    _, values, pieces, _ = _known(tuple(known))
+    if values is not None:
+        spans += [m.span() for m in values.finditer(text)]
+    if pieces is not None:
+        spans += _piece_spans(text, pieces)
     for rx, check in _VALUES:
         spans += [m.span(1) for m in rx.finditer(text) if not check or check(m.group(1))]
     return spans

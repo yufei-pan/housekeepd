@@ -1234,6 +1234,14 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   inside: a whole `NAME=value` line is a value too, and must not make the variable name a piece) where the text's run of token characters ends: before `...`,
   `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
   whole value we already let through. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+- **Known values in any encoding.** A known value matches however a writer encodes its characters: every value in
+  one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
+  letter or digit as itself and every other character also behind any run of backslashes, as a short escape
+  (`\t` ... `\e`), `\uXXXX` (a surrogate pair beyond the BMP, a lone surrogate too), `\xXX`, octal, `\UXXXXXXXX`,
+  `%XX` per UTF-8 byte (`+` for a space), an HTML entity, and a quote doubled (`''`, `'\''`, `'"'"'`, `""`). Letter
+  and digit roots stay literal and the others sit behind one lookahead, so the scan stays close to a literal one.
+  A cut piece is found by its value's first or last 8 characters in the same table, then grown one encoded character
+  at a time. A value's tries compile once per known set.
 - **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
   So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
   evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix

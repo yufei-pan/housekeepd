@@ -848,8 +848,7 @@ def test_an_astral_character_matches_its_surrogate_pair_escape():
 
 def test_a_known_value_without_punctuation_is_matched_as_before():
     plain = "Gx5" + "Hk2Qm9Rt"
-    (got, _), = [(_k, None) for _k in scrub._known((plain,))[0]]
-    assert got == (plain, None)    # no pattern: the plain find, as before
+    assert scrub._trie_rx([plain]) == plain    # letters and digits are themselves: a literal, as fast as a find
     assert scrub.redact("a " + plain + " b", (plain,)) == "a [redacted] b"
     assert scrub.redact("a \\" + plain + " b", (plain,)) == "a \\[redacted] b"
 
@@ -876,3 +875,96 @@ def test_a_long_run_of_backslashes_costs_one_scan():
     start = time.perf_counter()
     scrub.redact("\\" * 200000, ('"ab' + "\\" + "cdefg",))
     assert time.perf_counter() - start < 2    # linear is ~0.1 s here; a scan per position would take minutes
+
+
+# Every encoding a writer gives a character that is no ASCII letter or digit (claude-scrub's encoder block, copied):
+# a value holding each kind of character, bare and inside {"msg": ...}. Secrets are built by concatenation.
+import html as _html    # noqa: E402
+import shlex as _shlex    # noqa: E402
+import string as _string    # noqa: E402
+import urllib.parse as _urlparse    # noqa: E402
+
+ENC_VALUES = {"punct": "Pu" + _string.punctuation + "nctZq1", "space": "sp ac" + "e" + " two" + "Zw2",
+              "control": "co\x00\x01\x07\x08\t\n\x0b\x0c\r\x1b\x1f\x7f" + "ntZe3",
+              "latin": "Lx" + "é ÿ" + "tinZr4", "bmp": "bm" + "中€é" + "pZs5",
+              "astral": "as" + "\U0001F600\U0001F511" + "tralZt6", "surrogate": "su" + "\udc00" + "r" + "\ud800" + "gtZu7"}
+
+
+def _each(v, fn):
+    return "".join(c if (c.isascii() and c.isalnum()) else fn(c) for c in v)
+
+
+def _utf8(c):
+    return c.encode("utf-8", "surrogatepass")
+
+
+def _u_esc(c, fmt="\\u%04x"):
+    u = c.encode("utf-16-be", "surrogatepass")
+    return "".join(fmt % int.from_bytes(u[i:i + 2], "big") for i in range(0, len(u), 2))
+
+
+def _py_esc(c):
+    return "\\x%02x" % ord(c) if ord(c) < 256 else "\\u%04x" % ord(c) if ord(c) < 65536 else "\\U%08x" % ord(c)
+
+
+def _html_named(v):
+    return v.replace("&", "&amp;").replace('"', "&quot;").replace("'", "&apos;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+ENCODERS = {
+    "json": lambda v: json.dumps(v)[1:-1],
+    "json-noascii": lambda v: json.dumps(v, ensure_ascii=False)[1:-1],
+    "json-twice": lambda v: json.dumps(json.dumps(v)[1:-1])[1:-1],
+    "json-slash": lambda v: json.dumps(v)[1:-1].replace("/", "\\/"),
+    "json-upper-hex": lambda v: _each(v, lambda c: _u_esc(c, "\\u%04X")),
+    "json-every-punct-u": lambda v: _each(v, lambda c: _u_esc(c) if c not in '\\"' else json.dumps(c)[1:-1]),
+    "json-html-safe": lambda v: "".join(("\\u%04x" % ord(c)) if c in "<>&='" else json.dumps(c)[1:-1] for c in v),
+    "u-all": lambda v: _each(v, _u_esc),
+    "u-all-twice": lambda v: json.dumps(_each(v, _u_esc))[1:-1],
+    "repr-of-json": lambda v: repr(json.dumps(v))[1:-1],
+    "ascii": lambda v: ascii(v)[1:-1],
+    "py-all": lambda v: _each(v, _py_esc),
+    "py-all-in-json": lambda v: json.dumps(_each(v, _py_esc))[1:-1],
+    "x-bytes": lambda v: _each(v, lambda c: "".join("\\x%02x" % b for b in _utf8(c))),
+    "octal-code": lambda v: _each(v, lambda c: "\\%03o" % ord(c) if ord(c) < 256 else _py_esc(c)),
+    "octal-bytes": lambda v: _each(v, lambda c: "".join("\\%03o" % b for b in _utf8(c))),
+    "octal-bytes-in-json": lambda v: json.dumps(_each(v, lambda c: "".join("\\%03o" % b for b in _utf8(c))))[1:-1],
+    "percent": lambda v: _each(v, lambda c: "".join("%%%02X" % b for b in _utf8(c))),
+    "percent-lower": lambda v: _each(v, lambda c: "".join("%%%02x" % b for b in _utf8(c))),
+    "quote-plus": lambda v: _urlparse.quote_plus(v, errors="surrogatepass"),
+    "html-dec": lambda v: _each(v, lambda c: "&#%d;" % ord(c)),
+    "html-dec-zeros": lambda v: _each(v, lambda c: "&#%05d;" % ord(c)),
+    "html-hex": lambda v: _each(v, lambda c: "&#x%X;" % ord(c)),
+    "html-named": _html_named,
+    "html-escape": _html.escape,
+    "shlex-quote": _shlex.quote,
+    "shell-posix": lambda v: "'" + v.replace("'", "'\\''") + "'",
+    "shell-posix-in-json": lambda v: json.dumps("'" + v.replace("'", "'\\''") + "'")[1:-1],
+    "sql": lambda v: v.replace("'", "''"),
+    "csv": lambda v: v.replace('"', '""'),
+    "csv-in-json": lambda v: json.dumps(v.replace('"', '""'))[1:-1],
+}
+
+
+@pytest.mark.parametrize("name", ENC_VALUES)
+def test_a_known_value_is_hidden_in_every_encoding_a_writer_gives_it(name):
+    value, known = ENC_VALUES[name], tuple(ENC_VALUES.values())
+    failed = []
+    for ename, enc in ENCODERS.items():
+        try:
+            shown = enc(value)
+        except UnicodeError:    # a library that cannot write a lone surrogate
+            continue
+        for ctx in ("login with {} ok", '{{"msg": "{}"}}'):
+            out = scrub.redact(ctx.format(shown), known)
+            if value[-3:] in out or out.count("[redacted]") != 1:
+                failed.append((ename, ctx, out))
+    assert failed == []
+
+
+@pytest.mark.parametrize("enc", ["json-slash", "percent", "html-hex", "u-all"])
+def test_a_cut_piece_of_a_known_value_is_hidden_in_any_encoding(enc):
+    value = "Ab1Cd2Ef3Gh4Ij5/" + "Kl6+Mn7Op8Qr9St0"
+    shown = ENCODERS[enc]
+    assert scrub.redact("cut " + shown(value[:20]) + "...", (value,)) == "cut [redacted]..."
+    assert scrub.redact("cut " + shown(value[-20:]) + " x", (value,)) == "cut [redacted] x"
