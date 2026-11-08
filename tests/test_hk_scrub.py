@@ -1074,6 +1074,7 @@ PREFIXED_SHAPES = {
     "json-list": lambda t: json.dumps(t.splitlines()),
     "json-list-pretty": lambda t: json.dumps(t.splitlines(), indent=2),
     "diff-colour": _per_line(lambda i: "\x1b[32m+", "\x1b[m"),
+    "diff-del": _per_line(lambda i: "\x1b[31m-", "\x1b[m"),    # a removed block: the END line starts with six dashes
     "bat-gutter": _per_line(lambda i: "\x1b[38;5;246m%4d\x1b[0m \x1b[38;5;246m│\x1b[0m " % (i + 1)),
     "compose": _per_line(lambda i: "\x1b[36mweb-1  |\x1b[0m "),
     "kubectl": _per_line(lambda i: "[pod/web-7d9f8b6c5d-x2x9z/app] "),
@@ -1308,6 +1309,27 @@ def test_a_cut_end_line_takes_the_text_after_it_within_reach_and_the_stream_hold
         assert out.endswith(line * lines) == past, lines
         for size in (1, 7, 80, 4096):
             assert _streamed(text, size) == out, (lines, size)
+
+
+@pytest.mark.parametrize("prefix", ["-", "--", "> -", "\x1b[31m-", "x[1]: "])
+def test_the_stream_holds_as_far_as_the_door_takes_after_a_cut_end_line_of_five_or_more_dashes(prefix):
+    """A key printed with a dash before every line (a removed block in a diff) has an END line of six or more dashes. Cut
+    inside it, the rule may start its cut END line at the last five dashes (the gap passes the first), so it reaches up to
+    PEM_REACH past the line's end, not the name's: with 960 to 1,060 characters after the line the stream released at the
+    wrong place in 1,741 to 3,231 of 5,850 to 8,100 texts per key, hiding more than the door in most and showing more in
+    some. The fills here step through the whole window."""
+    for kind in ("openssh", "pkcs8"):
+        key, body = _made_key(kind)
+        shaped = _per_line(lambda i: prefix)(key)
+        at = shaped.index("-----END")
+        for cut in range(at, len(shaped), 3):
+            head = "before line\n" + shaped[:cut] + "\n"
+            for n in range(960, 1062, 5):
+                for tail in ("", "ok\n"):
+                    text = head + ("x[1]: ok\n" * 200)[:n] + "\n" + tail
+                    out = redact(text)
+                    for size in (7, 4096):
+                        assert _streamed(text, size) == out, (kind, cut - at, n, tail, size)
 
 
 def test_a_window_that_ends_before_the_text_is_not_a_cut_end_line_either():

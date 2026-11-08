@@ -224,12 +224,14 @@ class _LineDoor:
             last = first
             for last in _PEM_RUN.finditer(line, first.end()):
                 pass
-            self.gap, away = len(line) - last.end(), -last.end()
+            self.gap, start, before = len(line) - last.end(), last.end(), 0
         else:
-            self.gap, away = self.gap + len(line), self.gap
-        for cut_end in _PEM_ARMOUR.finditer(line, max(0, -away)):    # the rule's cut END line within reach of the run
-            if away + cut_end.start() <= scrub.PEM_REACH:    # before it: the end of the text may come PEM_REACH after
-                self.gap = len(line) - cut_end.end()
+            self.gap, start, before = self.gap + len(line), 0, self.gap
+        cut_end = _PEM_ARMOUR.search(line, start)    # the rule's cut END line, within reach of the last run
+        if cut_end and before + cut_end.start() - start <= scrub.PEM_REACH:
+            # The rule may take the text's end up to PEM_REACH after the cut line's own end, and with five or more
+            # dashes in a row it may start at the last five, so its end is anywhere up to the line's: anchor there.
+            self.gap = 0
         if line.strip(" \t\r\n"):    # blank lines leave the cut branch as it was: it takes them after its piece
             end = _PEM_CUT.search(line)
             self.cut = end is not None and self.since_head + end.start() <= scrub.PEM_REACH
