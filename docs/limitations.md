@@ -363,3 +363,31 @@ don't raise these again.
 - Why: triage runs one case at a time, and a second worker on the same queue doesn't help (two looks at 07:30 take
   both); the fix is a second lane for cases with a push deadline, with a per-request timeout.
 - Revisit when: the next version.
+
+### A private key printed with a prefix on every line shows, unless its file is in `secret_paths`
+- Kind: deferred.
+- What the operator sees: a private key that is not in `secret_paths`, printed with something before every line (the
+  journal's `short-iso` timestamps, `> ` quoting, a Python repr of a list of lines), shows in the page, `hk`, pushes
+  and the triage model's input. A key whose file is in `secret_paths` is hidden in every shape, since its values are
+  known.
+- Why: the private-key rules take a block whose lines are body characters only; a repeated prefix that holds other
+  characters (`[`, `'`, a timestamp's `T`... with `-`) breaks the block, and no other rule takes base64 lines alone.
+- Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix.
+
+### A token cut where text is stored can stop matching
+- Kind: deferred.
+- What the operator sees: text cut when it is stored (a capture's excerpt, a fix's or resolve's output, a look's
+  evidence) can split a token that only a pattern knows (not one from `secret_paths`), so its cut half no longer
+  matches its rule and shows. Known values are safe: their cut pieces are redacted.
+- Why: those call sites cut by bytes before the door, and the door sees only the cut text.
+- Revisit when: the next version: one scrub cut helper that moves a cut back to the start of a hidden span it would
+  split, used at those call sites.
+
+### A notes draft pasted back after a reload can put values on the wrong lines
+- Kind: deferred.
+- What the operator sees: a save refused as stale, the draft copied out, the page reloaded, the draft pasted back and
+  saved, when the reload shifted the numbering (a value added or removed above): each `[redacted N]` of the old draft
+  takes the new view's value N, so a value can land on another line.
+- Why: a marker names a number in a view, not the view; the reload made the pasted draft's `read` the new view, so
+  the stale check can't see that the text came from the old one.
+- Revisit when: the next version: markers that name their view (an API change), so such a paste is a 409.

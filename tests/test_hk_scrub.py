@@ -574,3 +574,56 @@ def test_repeated_heads_with_no_end_cost_linear_time():
     assert time.process_time() - start < 3 and PEM_BODY[0] not in out
     two = "x\n" + PEM.replace("-----END", "-----BEGIN " "PRIVATE KEY-----\n" + PEM_BODY[1] + "\n-----END") + "\ny"
     assert not any(line in redact(two) for line in PEM_BODY)    # a head inside a block still ends hidden
+
+
+def test_a_bounded_gap_counts_each_hit_as_one_character():
+    """R39: `curl-user` looks 300 characters ahead and `short-flag` 200, measured on the text as the old rewriting
+    left it, a hit as `[redacted]`. Each hit counts as one character in the extra rounds, so a long token or known value
+    in that gap no longer pushes the password out of reach."""
+    jwt = "ey" "J" + "A" * 120 + ".ey" "J" + "B" * 120 + "." + "C" * 124    # made up, 370 characters
+    pw = "Pw1" "x9qZ"
+    long_known = "K" + "a1" * 124 + "Z"    # made up, 250 characters
+    for text, known in (('curl https://example.com -H "Authorization: Bearer %s" -u alice:%s' % (jwt, pw), ()),
+                        ('mysql --init-command="%s" -u root -p%s' % (long_known, pw), (long_known,)),
+                        ('redis-cli -h example.com "%s" -a %s' % (long_known, pw), (long_known,))):
+        assert len(text) > 250 and pw not in redact(text, known), text[:20]
+
+
+def test_a_token_right_after_a_colour_code_is_hidden_in_redact_the_view_and_the_stream():
+    """R44 (claude-scrub's S19): a colour code's last letter (`m`, `K`) glued to a token failed the token's
+    `(?<![A-Za-z0-9])`. Each ANSI CSI sequence, raw or JSON-escaped, is one space to the rules, positions mapped back,
+    so the codes stay and the token goes."""
+    from hkcore import web
+    b = "Ab1" * 12
+    shapes = [("\x1b[32m", "hf" "_" + b, "\x1b[0m"),    # a coloured token
+              ("x \x1b[01;31m\x1b[K", "gh" "p_" + b, "\x1b[m\x1b[K y"),    # grep --color=always's match
+              ("\x1b[1m", "sk-" + "A1b2" * 9, ""),
+              ('{"log": "\\u001b[32m', "hf" "_" + b, '\\u001b[0m"}')]    # as JSON escapes it
+    for before, token, after in shapes:
+        text = before + token + after + "\n"
+        shown = redact(text)
+        assert token[3:] not in shown and shown == before + "[redacted]" + after + "\n", repr(before)
+        assert token[3:] not in scrub.notes_view(text)[0]
+        door = web._LineDoor(lambda: ())
+        assert "".join(door.feed(text) + door.end()) == shown
+    assert "Hunter2" "pass9x" not in redact("password: \x1b[1m" + "Hunter2" "pass9x" + "\x1b[0m")    # after a label
+
+
+def test_a_big_text_with_one_hit_costs_little_memory_in_the_extra_rounds():
+    """The extra rounds and the colour-code view rescan only the lines that hold a hit or a code, mapped back by a
+    bisect over the collapsed groups, never a list of positions as long as the text (claude-scrub's per-character
+    lists cost about 76 bytes a character: +3 GB for 40 MB). 1 MiB with one line of hits and one colour code peaks at a
+    few MB (3.9 measured)."""
+    import tracemalloc
+    lines = ["plain log line %06d with nothing secret in it at all\n" % i for i in range(20000)]
+    lines[10000] = "token=" + "Ab1" * 5 + " and gh" "p_" + "Ab1" * 12 + "\n"
+    lines[15000] = "\x1b[32mhf" "_" + "Ab1" * 12 + "\x1b[0m\n"
+    text = "".join(lines)
+    assert len(text) > 1 << 20
+    tracemalloc.start()
+    try:
+        out = redact(text)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert "Ab1" * 5 not in out and peak < 32 << 20

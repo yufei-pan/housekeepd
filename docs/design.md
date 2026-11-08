@@ -802,10 +802,11 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
-  in the runner's memory only: `raw_of`, the push, and what an Allow sends back as `updatedInput`. No client gets it:
+  in the runner's memory only, for what an Allow sends back as `updatedInput` and the refusal's own check. No client
+  gets it:
   every view's `differs` is the row's answer or the door's (`scrub.redact` of `shown` with today's secrets, so a key
   added later counts), and `answer(allow=True)` on a command or a plan that differs is refused at the source with
-  `AllowRefused(ALLOW_WHY)`, from the page, an old cached page, the API, a typed `hk prompt N allow` and a copied push
+  `AllowRefused(ALLOW_WHY)`, a 400 `allow_refused`, from the page, an old cached page, the API, a typed `hk prompt N allow` and a copied push
   button alike: whoever allows it read only the redacted text (docs/lessons.md, 2026-11-05). Deny always works. An Allow
   on a question needs an answer to each one, or it is refused with the words that say what is missing
   and the prompt stays open. An answer is labels from the question's options (exactly one for a single choice, at
@@ -1134,12 +1135,18 @@ union of their hits, hits that overlap or touch one span. Order does not matter,
 taking the blocks after the known values let a known line inside a key (an unencrypted OpenSSH key's first body line is
 the same in every key of its type) break the key's rule, and taking them first let the no-END rule eat the start of a
 token on the next line (the first lines of a key, as `head -4` gives, then `ghp_...`) so no rule saw the rest. A round
-then runs again on the text with every hit so far blanked out (NULs, the same length), until nothing new is found
-(at most 3 more rounds, `scrub.EXTRA_ROUNDS`: in 30,000 glued test texts none needed more than 2, and without a cap
-planted glued tokens cost a full scan each, 800 of them 8.9 s),
-since a hit can make the edge another rule needs (a known value right before a token meets the token's
-`(?<![A-Za-z0-9])`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
-escaped break). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
+then runs again on the lines that hold a hit, each hit so far collapsed to one NUL (positions mapped back by a bisect
+over the hits, so a 1 MiB run with one hit rescans one line and peaks at a few MB), until nothing new is
+found (at most 3 more rounds, `scrub.EXTRA_ROUNDS`: in 30,000 glued test texts none needed more than 2, and without a
+cap planted glued tokens cost a full scan each, 800 of them 8.9 s), since a hit can make the edge another rule needs
+(a known value right before a token meets the token's `(?<![A-Za-z0-9])`), and a rule with a bounded gap
+(`curl-user`'s 300 characters, `short-flag`'s 200) must measure it with each hit as one character, as rewriting each
+to `[redacted]` did: `curl -H "Authorization: Bearer <a 370-character JWT>" -u alice:<pw>` hides the password. This
+covers what a rule finds on the text, or on it with the hits so far collapsed; not every order rules could have run
+in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
+escaped break). Each ANSI CSI sequence (a colour code from `grep --color=always`, raw or JSON-escaped as `\u001b[`) is one space
+to the rules on the lines that hold one, positions mapped back the same way, so a token right after a colour code's `m` meets its rule's edge (the codes
+themselves stay). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
 not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The private-key rules take
 one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
 that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,

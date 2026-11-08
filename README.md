@@ -161,7 +161,8 @@ Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns cop
 takes out the exact contents of the files under `secret_paths` (your key folder, say), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. Host notes keep their keys through a save: the notes show each hidden value numbered (`[redacted 1]`,
+as it came. A private key printed with something before every line (journal timestamps, `> ` quotes) is hidden only
+when its file is under `secret_paths` (docs/limitations.md). Host notes keep their keys through a save: the notes show each hidden value numbered (`[redacted 1]`,
 `[redacted 2]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
 its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
 refused (409) with the words to keep it, delete it or retype its secret; so is moving a value away from the label that

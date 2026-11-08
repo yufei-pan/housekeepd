@@ -49,6 +49,13 @@ class Notes:
         return "cancelled"
 
 
+def _raw_in_memory(runner, prompt_id):
+    """The command, plan or input a waiting prompt keeps in the runner's memory (never in the row); None once gone."""
+    with runner._lock:
+        asked = runner._asked.get(prompt_id)
+        return asked["raw"] if asked else None
+
+
 @pytest.fixture
 def clock():
     return Clock()
@@ -837,6 +844,24 @@ def test_tell_mid_turn_goes_to_stdin(runner, fake, clock):
     assert texts(runner, cid, "you") == ["one"]
 
 
+def test_words_typed_to_claude_go_through_the_door(runner, fake, clock):
+    """R36: Claude is online, and the page shows these words redacted, so Claude reads what the page shows: the first
+    message's words, a typed reply mid-turn, a tool verdict told to it, a deny reason and free text all reach it with a
+    known secret as [redacted], as its `you` lines read."""
+    k = "known-event-token-1"    # one of the config's own secrets
+    play(fake, [{"wait_message": True}, {"ask": BASH}] + GOOD)
+    cid = runner.ask(None, "first words " + k, clock.t)
+    runner.ask(cid, "then " + k, clock.t)
+    runner.tell(cid, "a verdict about " + k, clock.t)
+    p = asked(runner, cid)
+    runner.answer(prompt_id=p["id"], allow=False, message="not with " + k, who="hk", now=clock.t)
+    settle(runner, clock, cid)
+    words = said(fake)
+    assert words and not any(k in w for w in words) and "[redacted]" in words[0]
+    assert responses(fake)[0]["response"]["message"] == "not with [redacted]"
+    assert texts(runner, cid, "you") == ["first words [redacted]", "then [redacted]"]    # what the page shows, too
+
+
 def test_tell_while_limited_or_queued_is_held(runner, fake, clock):
     cid = runner.cases.open_note("a note", now=clock.t, host="hub")
     for want in ("limited", "queued"):
@@ -1131,7 +1156,7 @@ def test_prompt_row_holds_the_redacted_command_and_memory_the_raw(runner, fake, 
     p = asked(runner, cid)
     assert p["kind"] == "tool" and p["tool"] == "Bash" and p["state"] == "open"
     assert p["shown"] == "deploy --token=[redacted] now" and p["differs"] == 1
-    assert runner.raw_of(p["id"]) == TOKEN_COMMAND
+    assert _raw_in_memory(runner, p["id"]) == TOKEN_COMMAND
     assert not [k for k, v in p.items() if TOKEN in str(v)]
     assert state(runner, cid) == "waiting"
     assert len(p["code"]) >= 22 and runner.store.prompt_by_code(p["code"])["id"] == p["id"]
@@ -1149,7 +1174,7 @@ def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert p["shown"] == "echo � end" and p["differs"] == 1 and runner.raw_of(p["id"]) == command
+    assert p["shown"] == "echo � end" and p["differs"] == 1 and _raw_in_memory(runner, p["id"]) == command
 
 
 def test_a_pending_prompts_differs_is_redacted_once_per_secret_set_not_on_every_poll(runner, fake, clock, monkeypatch):
@@ -1216,7 +1241,7 @@ def test_what_runs_is_drawn_with_escapes_and_a_mark_everywhere(runner, fake, clo
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert p["differs"] == 0 and runner.raw_of(p["id"]) == command    # the row and the memory keep what was sent
+    assert p["differs"] == 0 and _raw_in_memory(runner, p["id"]) == command    # the row and the memory keep what was sent
     for got in (runner.status_part()["prompts"][0], runner.view(row(runner, cid))["prompts"][0]):
         assert got["shown"] == drawn and got["mark"] == agent_module.ESCAPED_MARK and got["differs"] is False
         assert "raw" not in got and got["allow_why"] == ""
@@ -1247,7 +1272,7 @@ def test_a_bash_input_with_another_key_is_read_whole(runner, fake, clock):
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
     got = runner.view(row(runner, cid))["prompts"][0]
-    assert json.loads(got["shown"]) == json.loads(runner.raw_of(got["id"])) == tool_input
+    assert json.loads(got["shown"]) == json.loads(_raw_in_memory(runner, got["id"])) == tool_input
     plain = {"command": "ls", "description": "d", "timeout": 5, "run_in_background": False}
     assert agent_module._raw_of("tool", "Bash", plain) == "ls"
 
@@ -1273,7 +1298,7 @@ def test_another_tools_input_shows_as_lines_and_says_its_name(runner, fake, cloc
     play(fake, [{"ask": {"tool": "Write", "input": tool_input}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert runner.raw_of(p["id"]) == (
+    assert _raw_in_memory(runner, p["id"]) == (
         "file_path: /srv/data/x\ncontent:\n    run --token=%s\n    second\n\n    last" % TOKEN)
     assert "hunter2hunter2" not in p["shown"] and "/srv/data/x" in p["shown"] and p["differs"] == 1
     assert runner.view(row(runner, cid))["prompts"][0]["say"] == "Claude wants to use Write on hub"
@@ -1333,7 +1358,7 @@ def test_allow_sends_the_raw_input(runner, fake, clock):
     assert response["subtype"] == "success" and response["response"]["updatedInput"] == tool_input
     done = runner.store.prompt(p["id"])
     assert done["state"] == "allowed" and done["who"] == "page" and done["answered"]
-    assert runner.raw_of(p["id"]) is None
+    assert _raw_in_memory(runner, p["id"]) is None
     assert texts(runner, cid, "asked") == ["Claude asked to run `deploy now`: allowed (page)"]
     assert [ln["detail"] for ln in tool_lines(runner, cid)] == ["shipped"]
 
@@ -1414,13 +1439,14 @@ def test_a_deny_with_no_reason_still_says_something(runner, fake, clock):
     assert responses(fake)[0]["response"]["message"]
 
 
-def test_a_typed_message_goes_through_as_typed(runner, fake, clock):
+def test_a_typed_deny_reason_reaches_claude_through_the_door(runner, fake, clock):
     words = "use password = hunter2hunter2 next time"
     play(fake, [{"ask": BASH}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     runner.answer(prompt_id=asked(runner, cid)["id"], allow=False, message=words, who="page", now=clock.t)
     settle(runner, clock, cid)
-    assert responses(fake)[0]["response"]["message"] == words
+    sent = responses(fake)[0]["response"]["message"]
+    assert sent != words and "[redacted]" in sent and sent.startswith("use password")    # to Claude, redacted (R36)
     assert "hunter2hunter2" not in texts(runner, cid, "asked")[0]
     assert "hunter2hunter2" not in runner.store.prompt(1)["answer"]
 
@@ -1519,7 +1545,7 @@ def test_a_question_is_allowed_only_with_a_valid_answer_to_each(runner, fake, cl
     with pytest.raises(ValueError, match=re.escape(why)):
         runner.answer(prompt_id=p["id"], allow=True, answers=bad, who="hk", now=clock.t)
     assert runner.store.prompt(p["id"])["state"] == "open" and not responses(fake)
-    assert runner.raw_of(p["id"])
+    assert _raw_in_memory(runner, p["id"])
     runner.answer(prompt_id=p["id"], allow=True, answers={"Which color?": "red", "Which fruits?": ["apple"]},
                   who="hk", now=clock.t)    # the same prompt takes a good answer
     settle(runner, clock, cid)
@@ -1539,7 +1565,7 @@ def test_a_question_takes_free_text_as_the_tools_other_does(runner, fake, clock)
     assert "teal, please" in texts(runner, cid, "asked")[0]
 
 
-def test_free_text_counts_for_a_multiple_choice_too_and_is_redacted_where_shown(runner, fake, clock):
+def test_free_text_counts_for_a_multiple_choice_too_and_is_redacted_where_shown_and_sent(runner, fake, clock):
     play(fake, [{"question": QUESTIONS}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
@@ -1547,7 +1573,7 @@ def test_free_text_counts_for_a_multiple_choice_too_and_is_redacted_where_shown(
     runner.answer(prompt_id=p["id"], allow=True, who="hk", now=clock.t,
                   answers={"Which color?": "red", "Which fruits?": {"text": "mango " + secret}})
     settle(runner, clock, cid)
-    assert responses(fake)[0]["response"]["updatedInput"]["answers"]["Which fruits?"] == "mango " + secret
+    assert responses(fake)[0]["response"]["updatedInput"]["answers"]["Which fruits?"] == "mango --token=[redacted]"
     assert TOKEN not in runner.store.prompt(p["id"])["answer"] and TOKEN not in texts(runner, cid, "asked")[0]
 
 
@@ -1615,7 +1641,7 @@ def test_plan_shows_its_text_and_allow_goes_on(runner, fake, clock):
     play(fake, [{"plan": PLAN}, {"text": "on with it"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert p["kind"] == "plan" and p["shown"] == PLAN and p["description"] == "" and runner.raw_of(p["id"]) == PLAN
+    assert p["kind"] == "plan" and p["shown"] == PLAN and p["description"] == "" and _raw_in_memory(runner, p["id"]) == PLAN
     view = runner.view(row(runner, cid))["prompts"][0]
     assert view["say"] == "Claude proposes a plan" and view["shown"] == PLAN and "plan" not in view
     runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
@@ -1643,7 +1669,7 @@ def test_dead_process_voids_its_prompts(runner, fake, clock):
     os.killpg(runner._procs[cid].popen.pid, 9)
     wait_until(lambda: state(runner, cid) == "idle")
     assert runner.store.prompt(p["id"])["state"] == "void"
-    assert runner.raw_of(p["id"]) is None
+    assert _raw_in_memory(runner, p["id"]) is None
     with pytest.raises(agent_module.PromptGone) as gone:
         runner.answer(prompt_id=p["id"], allow=True, who="push", now=clock.t)
     assert str(gone.value) == agent_module.PROMPT_GONE
@@ -1671,7 +1697,7 @@ def test_a_cancel_request_voids_the_prompt(runner, fake, clock):
     wait_until(lambda: [ln for ln in lines(runner, cid, "claude-tool")])
     p = runner.store.prompt(1)
     assert p["state"] == "void" and p["case_id"] == cid
-    assert runner.raw_of(p["id"]) is None
+    assert _raw_in_memory(runner, p["id"]) is None
     assert state(runner, cid) == "running"
     assert texts(runner, cid, "asked") == ["Claude asked to run `touch /srv/data/x`: void, Claude Code withdrew it"]
     assert [ln["detail"] for ln in tool_lines(runner, cid)] == ["ran by itself"]
@@ -2216,10 +2242,10 @@ def test_stop_interrupts_closes_and_voids(runner, fake, clock):
     play(fake, [{"ask": BASH}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    assert runner.raw_of(p["id"])
+    assert _raw_in_memory(runner, p["id"])
     runner.stop_turn(cid, "the user", clock.t)
     assert runner.store.prompt(p["id"])["state"] == "void"
-    assert runner.raw_of(p["id"]) is None    # at once, not at the cancel or the exit
+    assert _raw_in_memory(runner, p["id"]) is None    # at once, not at the cancel or the exit
     assert state(runner, cid) == "closing"
     settle(runner, clock, cid)
     assert len(interrupts(fake)) == 1

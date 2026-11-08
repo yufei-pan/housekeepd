@@ -549,7 +549,7 @@ class Engine:
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock(), case_id=case)
         out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
-        images, inv = ImageFilter(out_dir), InventoryFilter()
+        images, inv = ImageFilter(out_dir, run_id), InventoryFilter()
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 

@@ -218,7 +218,7 @@ def first_message(case, evidence, lines, words, *, now, zone, known):
         "",
         _data_rule(marker),
         "",
-        (words or "").strip() or NO_WORDS,
+        clean(words).strip() or NO_WORDS,    # the person's words go through the door too: Claude is online
     ])
 
 

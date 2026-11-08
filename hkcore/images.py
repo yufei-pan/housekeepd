@@ -18,17 +18,8 @@ from hkcore.blocks import _CLOSE, _LINES, _OPEN
 
 DROPPED = "{{dim:image dropped: not a PNG or JPEG}}\n"
 _MAGIC = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"))
-_UNSAFE = re.compile(r"[^A-Za-z0-9_.-]")
-_IMAGE_EXT = re.compile(r"\.(png|jpe?g)$", re.IGNORECASE)
 _WS = re.compile(rb"\s+")
-NAME_MAX = 64
 IMAGES_MAX = 8    # per run: later image blocks are dropped, so one run cannot make thousands of files
-
-
-def safe_stem(name):
-    """The name's stem with only [A-Za-z0-9_.-] kept, no image extension and no leading or trailing dots."""
-    stem = _IMAGE_EXT.sub("", _UNSAFE.sub("", name)).strip(".")[:NAME_MAX].strip(".")
-    return stem or "image"
 
 
 def _alt(text):
@@ -54,12 +45,13 @@ class ImageFilter:
     serialises the calls (Engine._run holds its lock around each). The folder is made when the first image is
     written, so a run without images, or one whose folder cannot be made, costs only its images."""
 
-    def __init__(self, out_dir):
-        self.out_dir = out_dir
+    def __init__(self, out_dir, run_id):
+        self.out_dir, self.run_id = out_dir, run_id
         self._tail = ""    # an incomplete last line
         self._fence = None    # the open fence's marker
         self._image = None    # (name, alt, body lines) while an image fence is open
         self._written = 0
+        self._next = 1    # the next image's number in this run
 
     def feed(self, piece):
         data = self._tail + piece
@@ -94,16 +86,16 @@ class ImageFilter:
         if c and c.group(1)[0] == self._fence[0] and len(c.group(1)) >= len(self._fence):
             self._fence = None
             if self._image is not None:
-                name, alt, body = self._image
+                _, alt, body = self._image
                 self._image = None
-                return self._write(name, alt, "".join(body))
+                return self._write(alt, "".join(body))
             return raw
         if self._image is not None:
             self._image[2].append(line)
             return ""
         return raw
 
-    def _write(self, name, alt, body):
+    def _write(self, alt, body):
         found = decode(body) if self._written < IMAGES_MAX else None
         if found is None:
             return DROPPED
@@ -112,9 +104,11 @@ class ImageFilter:
             os.makedirs(self.out_dir, exist_ok=True)
         except OSError:
             return DROPPED
-        stem = safe_stem(name)
-        for n in range(1, 1000):
-            fname = stem + ("-%d" % n if n > 1 else "") + ext
+        # named by the run and a count, never by the tool's own name for it: that is text from outside, and a file's
+        # name reaches the page's markdown and the disk without passing the door
+        for n in range(self._next, self._next + 1000):
+            fname = "%s-%d%s" % (self.run_id, n, ext)
+            self._next = n + 1
             try:
                 fd = os.open(os.path.join(self.out_dir, fname),
                              os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)

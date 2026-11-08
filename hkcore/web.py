@@ -44,7 +44,7 @@ import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from hkcore import scrub
-from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone, ScoutBusy
+from hkcore.agent import PROMPT_GONE, AgentOff, AllowRefused, PromptGone, ScoutBusy
 from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
@@ -303,10 +303,10 @@ class _Handler(BaseHTTPRequestHandler):
         super().log_request(code, size)
 
     def send_error(self, code, message=None, explain=None):
-        """http.server's own errors (bad request line, unsupported method, ...) as JSON, logged once (by
-        send_response) like every answer."""
+        """http.server's own errors (bad request line, unsupported method, ...) as JSON through the door, logged once
+        (by send_response) like every answer."""
         self.close_connection = True
-        self._send(code, "application/json", json.dumps({"error": message or HTTPStatus(code).phrase}).encode())
+        self._json(code, {"error": message or HTTPStatus(code).phrase})    # through the door: it can quote the request
 
     def _send(self, status, content_type, body, cache="no-store"):
         self.send_response(status)
@@ -891,6 +891,8 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(503, str(e))
         except PromptGone:
             raise _Reply(410, PROMPT_GONE)
+        except AllowRefused as e:    # its own code, so a client can tell it from a malformed answer
+            raise _Reply(400, str(e), code="allow_refused")
         except LookupError as e:
             raise _Reply(404, str(e))
         except ValueError as e:

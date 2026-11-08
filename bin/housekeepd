@@ -18,7 +18,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside bin/, installed or in the repo
 
-from hkcore import agentrules, triage, web    # noqa: E402
+from hkcore import agentrules, scrub, triage, web    # noqa: E402
 from hkcore.cases import CaseBook    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
 from hkcore.engine import Engine, tree_bytes    # noqa: E402
@@ -227,6 +227,8 @@ def main(argv=None):
     except _StartError as e:
         log(e)
         return 2
+    # From here every line on stderr (the journal) goes through the door: request lines, tracebacks, every `_log`
+    sys.stderr = scrub.StderrDoor(sys.stderr, config.secrets)
     if web.socket_in_use(config.socket):
         log("another housekeepd is listening on %s" % config.socket)
         return 1

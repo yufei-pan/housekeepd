@@ -250,15 +250,18 @@ def test_netrc_words_count_only_on_a_line_made_of_netrcs_own_words_and_pgpass_co
     assert {"pgpassword99", "wildcardpw1"} <= set(found)
 
 
-def test_the_corpus_logs_stay_readable_and_every_corpus_secret_is_redacted_whole_and_cut():
+def test_the_corpus_logs_stay_readable_and_every_corpus_secret_is_redacted_whole_and_cut(monkeypatch):
     """31 made-up files, 39 made-up secrets, 38 made-up log lines (hk_secret_corpus.py), judged on the real code."""
     known = tuple(dict.fromkeys(v for text in FILES.values() for v in values_of(text)))
-    values, cuttable = scrub._known(known)
+    patterns = scrub._TOKENS, scrub._VALUES
 
-    def known_only(text):    # the known values and their cut pieces, without scrub's own patterns
-        for v in values:
-            text = text.replace(v, scrub.REDACTED)
-        return scrub._pieces(text, cuttable)
+    def known_only(text):    # the real pipeline with the known values and their cut pieces alone, no patterns
+        monkeypatch.setattr(scrub, "_TOKENS", [])
+        monkeypatch.setattr(scrub, "_VALUES", [])
+        try:
+            return scrub.redact(text, known)
+        finally:
+            scrub._TOKENS, scrub._VALUES = patterns
     wiped = [line for line in LOGS if scrub.redact(line, known) != scrub.redact(line, ())]
     assert wiped == ["PGHOST=db.internal not reachable"]    # the exact line of a file the operator keeps, the one cost
     missed = {label for label, secret in SECRETS.items() if secret in known_only("value %s seen" % secret)}

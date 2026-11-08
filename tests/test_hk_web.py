@@ -1185,6 +1185,44 @@ def test_page_posts_that_change_state_need_the_run_code(tool_srv):
     assert status_of(tool_srv, "POST", "/api/cases/%d/dismiss" % case["id"], cli, b"") == 200    # an empty body
 
 
+def test_the_daemons_stderr_and_http_servers_own_errors_go_through_the_door(srv, capsys, monkeypatch):
+    """R37: http.server's own error answers go through _json, and with the daemon's one stderr writer (scrub.StderrDoor,
+    which bin/housekeepd installs) the request line, the unexpected-exception handler's line and a `_log` helper's
+    traceback reach the journal redacted."""
+    import sys
+    from hkcore import engine as engine_module, scrub
+    srv.config.tokens["stream"] = STREAM_KEY
+    monkeypatch.setattr(sys, "stderr", scrub.StderrDoor(sys.stderr, srv.config.secrets))
+    status, _, body = unix_request(srv.sock, STREAM_KEY, "/")    # an unsupported method: http.server's send_error
+    assert status == 501 and STREAM_KEY.encode() not in body and b"[redacted]" in body
+    unix_request(srv.sock, "GET", "/api/inventory?kind=" + STREAM_KEY, headers=user(srv))
+    try:
+        raise ValueError("unexpected value %s in a reply" % STREAM_KEY)
+    except ValueError as e:
+        engine_module.Engine._log("running a tool", e)
+    sys.stderr.write("a line split ")
+    sys.stderr.write("across writes " + STREAM_KEY[:10])
+    sys.stderr.write(STREAM_KEY[10:] + " end\n")
+    sys.stderr.flush()
+    err = capsys.readouterr().err
+    assert STREAM_KEY not in err and STREAM_KEY[:10] not in err and err.count("[redacted]") >= 4
+    assert "a line split across writes [redacted] end" in err
+
+
+def test_the_stderr_door_keeps_the_last_set_for_a_write_made_while_the_set_is_read():
+    import io
+    from hkcore import scrub
+    out = io.StringIO()
+    door = None
+
+    def known():    # reading the set writes a warning, as a secret file that can't be read does
+        door.write("housekeepd: secret path warning\n")
+        return ("Zq8wXy7vUt6sRp5o",)
+    door = scrub.StderrDoor(out, known)
+    door.write("key Zq8wXy7vUt6sRp5o here\n")
+    assert out.getvalue() == "housekeepd: secret path warning\nkey [redacted] here\n"
+
+
 def test_a_huge_case_id_is_404_not_500(tool_srv, capfd):    # Step: int() refuses over 4300 digits
     long = "9" * 4301
     assert get(tool_srv, "/api/cases/" + long)[0] == 404
@@ -1798,7 +1836,7 @@ def test_a_prompt_the_door_changes_has_no_raw_and_no_allow_from_any_client(agent
                    lambda: call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {"allow": True}),    # hk prompt N allow
                    lambda: call(agent_srv, "POST", "/api/prompt/%s/allow" % code, {}, NTFY_LIKE)):    # a copied button
         status, said = answer()
-        assert (status, said["error"]) == (400, ALLOW_WHY)
+        assert (status, said["error"], said["code"]) == (400, ALLOW_WHY, "allow_refused")    # R43: its own code
     assert agent_srv.store.prompt(prompt["id"])["state"] == "open" and control_responses(agent_srv) == []
     assert page_post(agent_srv, "/api/prompts/%d" % prompt["id"], {"allow": False}) == (200, {"ok": True})
     assert wait_until(lambda: control_responses(agent_srv))[0]["behavior"] == "deny"    # deny always works
@@ -2784,11 +2822,12 @@ def test_a_private_key_block_with_no_tail_at_the_end_of_a_run_is_sent_as_one_mar
 def test_a_line_that_only_names_a_private_key_head_costs_one_marker_not_the_rest_of_the_run(srv):
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
-    # each held line ends at a line the private-key rule's body can't hold ("[", "_", a quote): plain words it could
+    # each held line ends at a line the private-key rule's body can't hold ("[", "!", a quote; `_` it can since R40):
+    # plain words it could
     got = run_lines(srv, ["ok\n", "grep -- '" + head.strip() + "' file\n", "Nov 07 myapp[12]: started\n", head,
-                          "still_output\n", "last line\n"])
+                          "still output!\n", "last line\n"])
     outs = [x["out"] for x in got if "out" in x]
-    assert outs == ["ok\n", "[redacted]\n", "Nov 07 myapp[12]: started\n", "[redacted]\n", "still_output\n",
+    assert outs == ["ok\n", "[redacted]\n", "Nov 07 myapp[12]: started\n", "[redacted]\n", "still output!\n",
                     "last line\n"]
 
 
@@ -2893,6 +2932,18 @@ def test_a_cut_short_key_glued_to_a_second_keys_head_hides_the_second_key_in_the
 
 
 SSH_HEAD_W = "-----BEGIN OPENSSH " "PRIVATE KEY-----"
+
+
+def test_grep_output_of_a_key_whose_path_has_an_underscore_is_hidden():
+    """R40: `_` is in a private-key block's body (claude-scrub's S10), so `grep -rn` output, every line prefixed by a
+    path with `_` in it and a line number, is one block, in the stored copy and the stream."""
+    from hkcore import scrub
+    lines = ["conf/my_key.pem:%d:%s\n" % (n + 1, x)
+             for n, x in enumerate([PROBE_HEAD] + PROBE_BODY + [PROBE_TAIL])] + ["done\n"]
+    stored = scrub.redact("".join(lines))
+    assert not any(b in stored for b in PROBE_BODY)
+    out = "".join(_stream(lines))
+    assert not any(b in out for b in PROBE_BODY) and out == stored
 
 
 def test_two_private_keys_run_together_are_both_held():

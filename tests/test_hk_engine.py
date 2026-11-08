@@ -1200,10 +1200,11 @@ def test_remote_run_image_lands_in_out_and_status_has_no_base64(engine):
         f.result(10)
     call = next(c for c in engine.runner.calls if c[:2] == ("host", "vps"))
     latest = engine.store.latest("host", "vps")
-    assert b64 not in latest["output"] and "![Disk use](disk.png)\n" in latest["output"]
-    assert (engine.config.out_dir / str(latest["run_id"]) / "disk.png").read_bytes() == PNG
+    name = "%d-1.png" % latest["run_id"]    # named by the run and a count, never by the tool (R38)
+    assert b64 not in latest["output"] and "![Disk use](%s)\n" % name in latest["output"]
+    assert (engine.config.out_dir / str(latest["run_id"]) / name).read_bytes() == PNG
     status = json.dumps(engine.status(engine.clock.t))
-    assert b64 not in status and "disk.png" in status
+    assert b64 not in status and name in status
 
 
 def test_manual_run_streams_the_filtered_text_and_writes_the_image_once(engine):
@@ -1211,8 +1212,8 @@ def test_manual_run_streams_the_filtered_text_and_writes_the_image_once(engine):
     engine.runner.script[("host", "vps")] = output
     pieces = []
     r = engine.run_now("host", "vps", {}, False, pieces.append)
-    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](disk.png)" in r.output
-    assert os.listdir(engine.config.out_dir / str(r.run_id)) == ["disk.png"]
+    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
+    assert os.listdir(engine.config.out_dir / str(r.run_id)) == ["%d-1.png" % r.run_id]
 
 
 def test_runner_output_not_streamed_is_filtered_too(engine):
@@ -1220,7 +1221,7 @@ def test_runner_output_not_streamed_is_filtered_too(engine):
     engine.runner.script[("host", "vps")] = result("host", "vps", NOW, output)    # returned, never streamed
     pieces = []
     r = engine.run_now("host", "vps", {}, False, pieces.append)
-    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](disk.png)" in r.output
+    assert "".join(pieces) == r.output and b64 not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
 
 
 def test_a_broken_listener_still_gets_the_output_filtered(engine):
@@ -1230,7 +1231,7 @@ def test_a_broken_listener_still_gets_the_output_filtered(engine):
     def broken(text):
         raise RuntimeError("gone")
     r = engine.run_now("host", "vps", {}, False, broken)
-    assert b64 not in r.output and "![Disk use](disk.png)" in r.output
+    assert b64 not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
 
 
 def test_remote_run_out_folder_failure_costs_only_its_images(engine):
@@ -4397,14 +4398,14 @@ def test_filters_chain_with_images(engine):    # an image block and an inventory
     for output in (image + inv_output(INV_SSL), inv_output(INV_SSL) + image):
         r = inv_run(engine, output)
         assert r.rows == [tuple(INV_SSL.split("\t"))] and r.rows_whole
-        assert b64 not in r.output and "openssl" not in r.output and "![Disk use](disk.png)" in r.output
-        assert (engine.config.out_dir / str(r.run_id) / "disk.png").read_bytes() == PNG
+        assert b64 not in r.output and "openssl" not in r.output and "![Disk use](%d-1.png)" % r.run_id in r.output
+        assert (engine.config.out_dir / str(r.run_id) / ("%d-1.png" % r.run_id)).read_bytes() == PNG
 
 
 def test_a_last_line_held_by_the_inventory_filter_still_reaches_the_image_filter(engine):
     b = base64.b64encode(PNG).decode()
     r = inv_run(engine, "```image disk.png Disk use\n" + b + "\n```")    # no line ending after the closing fence
-    assert "![Disk use](disk.png)" in r.output and b not in r.output
+    assert "![Disk use](%d-1.png)" % r.run_id in r.output and b not in r.output
 
 
 def test_a_non_streaming_runner_keeps_rows_out_of_the_text(engine):    # F30

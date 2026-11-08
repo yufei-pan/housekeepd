@@ -101,8 +101,8 @@ class ScoutBusy(Exception):
 
 # A prompt the door changes: what a person reads isn't what would run (docs/lessons.md, 2026-11-05). Its view says so,
 # and AgentRunner.answer refuses its Allow from every client.
-ALLOW_WHY = ("It holds what reads as a secret, which housekeepd shows to no one, so it can't be allowed. Deny it and ask "
-             "Claude to read the secret from its file in the command, so the command shows whole.")
+ALLOW_WHY = ("This command or plan holds what reads as a secret, which housekeepd shows to no one, so it can't be "
+             "allowed. Deny it and ask Claude to read the secret from its file instead, so what it runs shows whole.")
 
 
 class AllowRefused(ValueError):
@@ -1109,7 +1109,7 @@ class AgentRunner:
         """Answers an open prompt, by id or by code; returns its row. LookupError for no such prompt, PromptGone when it
         isn't waiting, ValueError for an Allow on a question without a valid answer to each one (the prompt staying
         open). `answers` is {question: label | [labels] | {"text": free text}}. Only `updatedInput` comes from the raw
-        input, and `message` goes through as typed."""
+        input; `message` and free text go to Claude through the door (scrub.redact), as everything typed to it does."""
         row = self.store.prompt(prompt_id) if prompt_id is not None else self.store.prompt_by_code(code)
         if row is None:
             raise LookupError("no prompt %r" % (prompt_id if prompt_id is not None else code,))
@@ -1125,7 +1125,8 @@ class AgentRunner:
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
             outcome = "denied (%s): %s" % (who, typed) if typed else "denied (%s)" % who
-            return self._settle(row["id"], asked, "denied", {"behavior": "deny", "message": typed or DENIED},
+            sent = scrub.redact(typed, self.config.secrets())    # a deny reason reaches Claude: through the door
+            return self._settle(row["id"], asked, "denied", {"behavior": "deny", "message": sent or DENIED},
                                 self._seen(typed), who, now, outcome)
         updated, picked = asked["input"], {}
         if row["kind"] == "question":
@@ -1155,12 +1156,6 @@ class AgentRunner:
             tool_input = dict(line.split(": ", 1) for line in prompt["shown"].split("\n") if ": " in line)
         return self._subject(prompt["kind"], prompt["tool"], prompt["shown"],
                              json.loads(prompt["questions"]) if prompt["questions"] else [], tool_input)
-
-    def raw_of(self, prompt_id):
-        """The command, the plan or the input as JSON, from memory; None once the prompt isn't waiting."""
-        with self._lock:
-            asked = self._asked.get(prompt_id)
-            return asked["raw"] if asked else None
 
     def _differs(self, p, text):
         """Does the door change what would run? The row's own answer from when it opened, or `text` redacted again, so a
@@ -1207,7 +1202,7 @@ class AgentRunner:
                 text = picks.get("text")
                 if not isinstance(text, str) or not text.strip():
                     raise ValueError("free text for %r must be a non-empty text" % (words,))
-                chosen[question["question"]] = text
+                chosen[question["question"]] = scrub.redact(text, self.config.secrets())    # typed: to Claude, redacted
                 continue
             labels = {}
             for label in _labels_of(question):
@@ -1326,7 +1321,7 @@ class AgentRunner:
                 self._arm_close(proc)
 
     def _void_prompts(self, proc, outcome="void, the process ended"):
-        """The process is gone or going, and nothing can answer for it now. The prompt leaves memory here, so `raw_of`
+        """The process is gone or going, and nothing can answer for it now. The prompt leaves memory here, so its raw input
         stops at once and a later cancel request has nothing to say; the tool leaves too, so its cut result has no
         line."""
         voided = self.store.void_prompts(proc.case_id, self.clock())
@@ -1380,7 +1375,9 @@ class AgentRunner:
     def _first_text(self, proc, now):
         """What a spawn's first line says: the words alone on a resume, the quoted case and the words on a new
         session."""
-        words = "\n\n".join(w for w in proc.sent if w)
+        # the person's words go through the door like every other text bound for Claude, which is online: the page
+        # shows them redacted, so Claude reads what the page shows (rule 10)
+        words = scrub.redact("\n\n".join(w for w in proc.sent if w), self.config.secrets())
         if proc.resumed:
             return words or agentrules.NO_WORDS
         if proc.scout:
@@ -1564,7 +1561,7 @@ class AgentRunner:
                 text, typed = proc.outbox[0]
                 seen = (text, _typed_to(proc, typed))
                 proc.unseen.append(seen)    # before the write: a `result` read between the two would clear it, not miss it
-                if not self._write(proc, _user_line(text, proc.session)):
+                if not self._write(proc, _user_line(scrub.redact(text, self.config.secrets()), proc.session)):
                     try:    # it never got through; the reader, which takes no lock, may have cleared it
                         if proc.unseen[-1] is seen:
                             proc.unseen.pop()

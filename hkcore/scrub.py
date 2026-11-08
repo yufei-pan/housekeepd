@@ -1,15 +1,23 @@
-"""Secret patterns out of text that leaves this machine or housekeepd: every push, the triage model's why, and every
+r"""Secret patterns out of text that leaves this machine or housekeepd: every push, the triage model's why, and every
 answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py) at commit
-de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
-VALUE_RULES and the names, helpers and checks they use, except that the first private-key rule's body is the named
-PEM_BODY (the same text), so web.py's stream hold uses the very class the rule does, and stops at the next
-`-----BEGIN ` (claude-scrub's S9: repeated heads with no END cost linear time, not quadratic). When claude-scrub's patterns
-change, copy them again with the new commit here."""
+3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), copied on 2026-11-08: TOKEN_RULES,
+VALUE_RULES and the names, helpers and checks they use. They match it but for these, on purpose:
+- the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
+- the two private-key rules take no `[REDACTED:label]` inside a block: that is claude-scrub's own marker, which its
+  hook writes over a value it hid; housekeepd's own markers are set aside instead (_hidden).
+Changes both repos made together, so they are not differences: the END-seeking rule stops at the next `-----BEGIN `
+(S9 there, R35 here: repeated heads cost linear time), one or more backslashes before `n` or `r` in a block (R30:
+JSON in JSON), `_` in a block's body (S10, R40: `grep -rn` output whose path has one), and a JSON escape (`\n`, `\r`,
+`\t`) taken as the edge for every rule that refuses a letter or digit before its match (S13, R33), and each ANSI CSI
+sequence (a colour code) seen as one space before every rule runs (S19, R44). How the rules are
+applied is housekeepd's own: the union of every rule's hits (_hidden), not rewriting in turn. When claude-scrub's
+patterns change, copy them again with the new commit here."""
 import bisect
 import functools
 import re
+import threading
 
 from hkcore.blocks import one_line, strip_spans
 
@@ -41,7 +49,7 @@ KEYWORD = (r'''(?:(?:(?<![A-Za-z])|(?<=\\[nrt]))(?<!--- )(?i:pass|pwd|pw)|(?i:pa
 QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in quotes, taken whole
 PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
 PEM_TAIL = r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
-PEM_BODY = r'''(?:\\+[nr]|[\sA-Za-z0-9+/=:\-.,()])'''    # one character of a block's body (the stream's hold uses it too)
+PEM_BODY = r'''(?:\\+[nr]|[\sA-Za-z0-9+/=:\-.,()_])'''    # one character of a block's body (the stream's hold uses it too)
 PLACEHOLDERS = {'pass', 'password', 'passwd', 'pw', 'pwd', 'secret', 'token', 'pass123'}
 
 
@@ -129,8 +137,9 @@ SHORTEST = KNOWN_MIN
 
 @functools.lru_cache(maxsize=1)    # only the live set is ever asked for: Config.secrets() gives one tuple until a file changes
 def _known(known):
-    """`known` (a tuple) as (the values redact() takes, longest first; those of them that have pieces), cached, since
-    Config.secrets() gives the same tuple on every call until a secret file changes. No `=` inside a value that has
+    """`known` (a tuple) as (the values redact() looks for; those of them that have pieces), cached: Config.secrets()
+    builds a new tuple each call, but an equal one until a secret file changes, and the cache matches by value. The
+    order is longest first, which no longer matters (every hit is found on the same text, _hits). No `=` inside a value that has
     pieces (padding at the end is fine): a whole `NAME=value` line from an env file is known whole, and its head must
     not make the variable name a piece."""
     values = tuple(sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True))
@@ -169,19 +178,11 @@ def _piece_spans(s, values):
     return merged
 
 
-def _pieces(s, values):
-    """`s` with every cut piece of a value (_piece_spans) replaced by [redacted]."""
-    out, at = [], 0
-    for x, y in _piece_spans(s, values):
-        out += [s[at:x], REDACTED]
-        at = y
-    return "".join(out) + s[at:] if out else s
-
-
 def redact(text, known=()):
-    """`text` with every secret replaced by [redacted] (_hidden: the private-key blocks, then the `known` values longest
-    first, then any piece of one a cut left, then claude-scrub's token patterns, then its value patterns); text that
-    every rule scans all of it, marker-shaped text too, so nothing inside brackets escapes; only an exact marker
+    """`text` with every secret replaced by [redacted]: the union of every rule's hits on the text (_hidden, _hits: the
+    private-key blocks, the `known` values, any piece of one a cut left, claude-scrub's token patterns and its value
+    patterns), hits that overlap or touch one [redacted]. Every rule scans all of it, marker-shaped text too, so
+    nothing inside brackets escapes; only an exact marker
     (`[redacted]`, `[redacted 12]`: nothing but digits, so it holds no secret) is set aside, so a known value such as
     `redacted` can't cut into one and the door leaves the notes view as it is. The notes view is the same pipeline,
     numbered (notes_view)."""
@@ -291,24 +292,75 @@ def _merged(spans):
 
 def _hits(text, known):
     """Every rule's hits on `text`, merged (_merged). Each rule looks at `text` itself, never at another rule's result,
-    so no match can hide another's from its rule. Then again on `text` with every hit so far blanked out (NULs, the
-    same length, so the places stay): a hit can make the edge another rule needs (a known value right before a token
-    is the edge the token's `(?<![A-Za-z0-9])` asks for), as rewriting in turn did. Until a round finds nothing new,
-    at most EXTRA_ROUNDS more, so whatever order rules would run in, what any of them would find is hidden; most texts
-    take one or two rounds."""
+    so no match can hide another's from its rule. Then again on `text` with each hit so far collapsed to one NUL, its
+    positions mapped back: a hit can make the edge another rule needs (a known value right before a token is the edge
+    the token's `(?<![A-Za-z0-9])` asks for), and a rule with a bounded gap (`curl-user`'s 300, `short-flag`'s 200)
+    measures its gap with each hit as one character, as rewriting each to `[redacted]` in turn did. Until a round
+    finds nothing new, at most EXTRA_ROUNDS more: what a rule finds on the text or on it with the hits found so far
+    collapsed is hidden (not every order rules could have run in: a hit that eats the word another rule anchors on,
+    glued with no separator, still hides that one). Most texts take one or two rounds."""
     spans = _merged(_hits_once(text, known))
     for _ in range(EXTRA_ROUNDS):
         if not spans:
             break
-        blank, at = [], 0
-        for x, y in spans:
-            blank += [text[at:x], "\x00" * (y - x)]
-            at = y
-        found = _merged(spans + _hits_once("".join(blank) + text[at:], known))
+        found = _merged(spans + _window_hits(text, spans, "\x00", lambda t: _hits_once(t, known)))
         if found == spans:
             return spans
         spans = found
     return spans
+
+
+def _window_hits(text, groups, char, hits):
+    """hits() on the lines of `text` that hold one of `groups` (sorted, apart), each group collapsed to `char`, the
+    spans mapped back to `text`: a span that starts or ends on a collapsed character covers its group whole. Only
+    those lines: every rule a collapse can help (an edge before a token, a bounded gap, a value after its label) stops
+    at a newline, and every other line reads as it did. The map is a bisect over the groups, so the cost is the lines
+    rescanned, not a list as long as the text (a 1 MiB run with one hit rescans one line)."""
+    windows = []    # [start, end) of the lines that hold a group, merged
+    for x, y in groups:
+        ws, we = text.rfind("\n", 0, x) + 1, text.find("\n", y)
+        we = len(text) if we < 0 else we
+        if windows and ws <= windows[-1][1]:
+            windows[-1][1] = max(windows[-1][1], we)
+        else:
+            windows.append([ws, we])
+    found, g = [], 0
+    for ws, we in windows:
+        parts, marks, spans, at, length = [], [], [], ws, 0    # marks: where each collapsed group sits, in the window
+        while g < len(groups) and groups[g][0] < we:
+            x, y = groups[g]
+            parts += [text[at:x], char]
+            length += x - at
+            marks.append(length)
+            spans.append((x, y))
+            length += 1
+            at, g = y, g + 1
+        parts.append(text[at:we])
+
+        def back(p, end, ws=ws, marks=marks, spans=spans):    # the place in `text` of the window's character p
+            i = bisect.bisect_right(marks, p) - 1
+            if i >= 0 and marks[i] == p:
+                return spans[i][1] if end else spans[i][0]
+            o = ws + p if i < 0 else spans[i][1] + p - marks[i] - 1
+            return o + 1 if end else o
+        found += [(back(x, False), back(y - 1, True)) for x, y in hits("".join(parts)) if y > x]
+    return found
+
+
+# An ANSI CSI sequence (a colour code from `grep --color=always`, FORCE_COLOR, bat), raw or as JSON escapes it. Each is
+# one space to the rules, so a token right after a colour code's `m` has the edge its rule asks for, and a value after
+# a coloured label is still after its label.
+_CSI = re.compile(r"(?:\x1b|\\u001[bB])\[[0-9;?]*[ -/]*[@-~]")
+
+
+def _hits_seen(text, known):
+    """_hits on `text`, and on the lines that hold a CSI sequence as the rules should see them, each sequence one space,
+    the hits mapped back (_window_hits)."""
+    spans = _hits(text, known)
+    csi = [m.span() for m in _CSI.finditer(text)]
+    if not csi:
+        return spans
+    return _merged(spans + _window_hits(text, csi, " ", lambda t: _hits(t, known)))
 
 
 def _hits_once(text, known):
@@ -344,7 +396,7 @@ def _hidden(text, known, literal):
     lits = [m.span() for m in literal.finditer(text)]
     lit_ends = [y for _, y in lits]
     spans = []
-    for x, y in _hits(text, known):
+    for x, y in _hits_seen(text, known):
         k = bisect.bisect_right(lit_ends, x)    # the first literal that ends after x
         if k < len(lits) and lits[k][0] <= x and y <= lits[k][1]:
             continue    # inside one literal
@@ -407,8 +459,15 @@ def notes_view(stored, known=()):
     never collides. The door leaves the view as it is (redact(view) == view, a test over every rule): its markers are
     exact markers, which redact() sets aside. Marker-shaped text the notes held is hidden whole, so the view may hide
     more than redact() there, never less."""
+    view, raws, _ = _view(stored, known)
+    return view, raws
+
+
+def _view(stored, known):
+    """notes_view's (view, raws) and, for each number, whether it is marker text the notes held (no value)."""
     s, marks = _hidden(str(stored), known, MARK)
-    return _render(s, marks, lambda k, raw, literal: "[redacted %d]" % k), [raw for _, raw, _ in marks]
+    return (_render(s, marks, lambda k, raw, literal: "[redacted %d]" % k), [raw for _, raw, _ in marks],
+            [literal for _, _, literal in marks])
 
 
 class Stale(ValueError):
@@ -427,8 +486,8 @@ def restore(sent, read, stored, known=()):
     it stands for. Shown when a value put back would show in the saved notes as redact() reads them (a pattern-only
     secret moved away from its label); a known value is hidden anywhere, so it moves freely. Everything else is as typed, so moves, swaps, deletes
     and copies of markers are exact."""
-    view, raws = notes_view(stored, known)
-    secret = [not lit for _, _, lit in _hidden(str(stored), known, MARK)[1]]    # a literal is no value to keep hidden
+    view, raws, literal = _view(stored, known)
+    secret = [not lit for lit in literal]    # marker text the notes held is no value to keep hidden
     if read != view:
         raise Stale("the notes changed since they were read")
     out, put, at, length = [], [], 0, 0
@@ -457,6 +516,49 @@ def restore(sent, read, stored, known=()):
             if k == len(hidden) or not (hidden[k][0] <= x and y <= hidden[k][1]):
                 raise Shown("a hidden value would show")
     return whole
+
+
+class StderrDoor:
+    """The daemon's one stderr writer: every line it writes (request lines, the unexpected-exception handler, every
+    `_log` helper, a thread's traceback, a library's warning) goes out as redact(line, known()), whole lines at a time
+    so a secret split across two writes is still seen. `known` is Config.secrets; a write made while it runs (a secret
+    file's own warning) uses the set from before, never asks again."""
+
+    def __init__(self, stream, known):
+        self.stream, self.known, self.buf, self.last = stream, known, "", ()
+        self.lock, self.inside = threading.RLock(), threading.local()
+
+    def write(self, text):
+        text = str(text)
+        with self.lock:
+            self.buf += text
+            cut = self.buf.rfind("\n") + 1
+            if cut:
+                lines, self.buf = self.buf[:cut], self.buf[cut:]
+                self.stream.write(self._redact(lines))
+        return len(text)
+
+    def _redact(self, text):
+        if getattr(self.inside, "on", False):
+            return redact(text, self.last)
+        self.inside.on = True
+        try:
+            self.last = tuple(self.known())
+        except Exception:    # a set that can't be read now: the last one, and the patterns
+            pass
+        finally:
+            self.inside.on = False
+        return redact(text, self.last)
+
+    def flush(self):
+        with self.lock:
+            if self.buf:
+                self.stream.write(self._redact(self.buf))
+                self.buf = ""
+            self.stream.flush()
+
+    def __getattr__(self, name):    # fileno, isatty, encoding: the stream's own
+        return getattr(self.stream, name)
 
 
 def _plain(line):
