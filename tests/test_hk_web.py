@@ -555,9 +555,14 @@ def test_static_files_and_traversal(srv):
     (srv.base / "out" / "1" / "evil.js").write_text("alert(1)")
     (srv.base / "out" / "1" / "link.png").symlink_to(srv.base / "cli.token")
     os.mkfifo(srv.base / "out" / "1" / "pipe.png")
+    for name in ("a.svg", "a.ico", "a.webp", "a.html"):    # only what ImageFilter writes (PNG, JPEG) is served from /out: a
+        (srv.base / "out" / "1" / name).write_text("<svg onload=alert(1)>")    # file of any other kind is outside the door
+    (srv.base / "out" / "1" / "y.jpg").write_bytes(b"\xff\xd8\xff")
+    code, headers, body = unix_request(srv.sock, "GET", "/out/1/y.jpg", headers=user(srv))
+    assert (code, headers["content-type"], body) == (200, "image/jpeg", b"\xff\xd8\xff")
     for path in ("/static/../hkcore/web.py", "/static/..%2F..%2Fcli.token", "/static/%2e%2e/web.py", "/static/",
                  "/static/missing.js", "/static/index.html", "/out/1/../../cli.token", "/out/x/x.png",
-                 "/out/1/evil.js", "/out/1/link.png", "/out/1/pipe.png", "/out/2/x.png", "/nope", "/api/nope",
+                 "/out/1/evil.js", "/out/1/a.svg", "/out/1/a.ico", "/out/1/a.webp", "/out/1/a.html", "/out/1/link.png", "/out/1/pipe.png", "/out/2/x.png", "/nope", "/api/nope",
                  "/out/1/x.png/", "//out/../cli.token"):
         assert status_of(srv, "GET", path, headers=user(srv)) == 404, path
 
@@ -2661,13 +2666,39 @@ def test_host_notes_keep_their_secrets_through_a_save_and_an_append(agent_srv):
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page" % s    # the value is back in place
     assert call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "hk notes --append"}) == (200, {"ok": True})
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page\nhk notes --append" % s
-    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted] and [redacted]"})
-    assert status == 409 and said["code"] == "markers" and "type each secret" in said["error"]
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted] and more"})
+    assert status == 409 and said["code"] == "markers" and "or reload the notes" in said["error"]
+    assert "retype its secret" in said["error"] and "delete it whole" in said["error"]
     assert s in store.host_note("hub")    # refused: nothing written
     assert page_post(agent_srv, "/api/notes/hub", {"text": "all retyped: " + s}) == (200, {"ok": True})
     assert store.host_note("hub") == "all retyped: " + s
     assert call(agent_srv, "POST", "/api/notes/hub/append", {"text": "  "})[0] == 400
     assert call(agent_srv, "POST", "/api/notes/nowhere/append", {"text": "x"})[0] == 404
+
+
+def test_a_notes_save_puts_back_by_line_and_a_changed_marker_line_is_a_409(agent_srv):
+    k1, k2 = KNOWN_SECRET, "Ab3dEf6hIj9kLm2nOp5q"    # made up, key-shaped
+    agent_srv.config.tokens["second"] = k2
+    store = agent_srv.store
+    store.set_host_note("hub", "db pass %s\napi token %s\nend" % (k1, k2), time.time())
+    shown = call(agent_srv, "GET", "/api/notes")[1]["notes"]["hub"]
+    assert shown == "db pass [redacted]\napi token [redacted]\nend"
+    # the lines move: each value goes with its own line, never swapped (the second review's case)
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "api token [redacted]\ndb pass [redacted]\nend"}) == (200, {"ok": True})
+    assert store.host_note("hub") == "api token %s\ndb pass %s\nend" % (k2, k1)
+    # a line deleted whole is gone, the other keeps its value
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted]\nend"}) == (200, {"ok": True})
+    assert store.host_note("hub") == "db pass %s\nend" % k1
+    # an edit inside a line with a marker, a marker moved into other text: refused, nothing written
+    for text in ("db: [redacted]\nend", "db pass [redacted] and more\nend"):
+        status, said = page_post(agent_srv, "/api/notes/hub", {"text": text})
+        assert status == 409 and said["code"] == "markers", text
+        assert store.host_note("hub") == "db pass %s\nend" % k1
+    # the page read the notes under an older set (k1 has left): the same save is refused, so no value is lost
+    del agent_srv.config.tokens["second"]
+    agent_srv.config.tokens["vps"] = "Zx8cVb7NmLk6JhGf"
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted]\nend"})[0] == 409
+    assert store.host_note("hub") == "db pass %s\nend" % k1
 
 
 STREAM_KEY = "Pq4Ws8Ed2Rf6Tg0YhUj3"    # made up, key-shaped: a value the door knows
@@ -2696,12 +2727,56 @@ def test_a_runs_stream_goes_through_the_door_line_by_line(srv):
     assert got[-1]["done"]["reason"] == "exit 1: [redacted]"
 
 
-def test_a_private_key_head_with_no_tail_is_held_to_the_end_and_sent_as_one_marker(srv):
+def test_a_private_key_block_with_no_tail_at_the_end_of_a_run_is_sent_as_one_marker(srv):
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
-    got = run_lines(srv, ["ok\n", head, corpus.PEM_BODY[0] + "\n", "trailing text\n"])
+    got = run_lines(srv, ["ok\n", head, corpus.PEM_BODY[0] + "\n", corpus.PEM_BODY[1] + "\n"])
     assert [x["out"] for x in got if "out" in x] == ["ok\n", "[redacted]\n"]
     assert corpus.PEM_BODY[0] not in json.dumps(got)
+
+
+def test_a_line_that_only_names_a_private_key_head_costs_one_marker_not_the_rest_of_the_run(srv):
+    import hk_secret_corpus as corpus
+    head = corpus.PEM.splitlines(True)[0]
+    got = run_lines(srv, ["ok\n", "grep -- '" + head.strip() + "' file\n", "more output here\n", head, "still output\n",
+                          "last line\n"])
+    outs = [x["out"] for x in got if "out" in x]
+    assert outs == ["ok\n", "[redacted]\n", "more output here\n", "[redacted]\n", "still output\n", "last line\n"]
+
+
+def test_a_block_ends_its_hold_at_a_line_that_cannot_be_in_it_and_a_real_block_after_it_is_still_caught(srv):
+    import hk_secret_corpus as corpus
+    lines = corpus.PEM.splitlines(True)
+    got = run_lines(srv, [lines[0], lines[1], "Proc-Type: 4,ENCRYPTED\n", "\n", "free text, not a key\n"] + lines)
+    outs = [x["out"] for x in got if "out" in x]
+    assert outs[0] == "[redacted]\n" and outs[1] == "free text, not a key\n" and outs[2] == "[redacted]\n"
+    assert corpus.PEM_BODY[0] not in json.dumps(got) and "Proc-Type" not in json.dumps(got)    # the headers were in the block
+
+
+def test_the_hold_is_linear_in_the_lines_of_a_block(srv):
+    from hkcore import web
+    door = web._LineDoor(lambda: ())
+    lines = ["MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n"] * 25_000    # 1.2 MB held after a head with no tail
+    start = time.monotonic()
+    out = door.feed("-----BEGIN PRIVATE KEY-----\n")
+    for line in lines:
+        out += door.feed(line)
+    out += door.end()
+    assert out == ["[redacted]\n"] and time.monotonic() - start < 2    # 6.7 s with a re-scan of the whole text a line
+
+
+def test_the_stream_reads_the_current_secret_set_for_each_piece_of_output(srv, monkeypatch):
+    from hkcore import web
+    sets = [()]
+    door = web._LineDoor(lambda: sets[-1])
+    assert door.feed("key %s here\n" % STREAM_KEY) == ["key %s here\n" % STREAM_KEY]    # not known yet
+    sets.append((STREAM_KEY,))    # a key file changed mid-run
+    assert door.feed("key %s here\n" % STREAM_KEY) == ["key [redacted] here\n"]
+    asked = []
+    real = srv.config.secrets
+    monkeypatch.setattr(srv.config, "secrets", lambda: asked.append(1) or real())    # and the route wires it so
+    run_lines(srv, ["a\n", "b\n", "c\n"])
+    assert len(asked) >= 3
 
 
 def test_a_known_key_across_a_line_piece_edge_is_caught_on_both_sides(srv):

@@ -8,11 +8,6 @@ with the new commit here."""
 import functools
 import re
 
-try:
-    from re import _parser as _sre    # Python 3.11 and later
-except ImportError:    # pragma: no cover - older Pythons
-    import sre_parse as _sre
-
 from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
@@ -121,12 +116,11 @@ def key_shaped(v):
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
 _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
-# The shortest text any rule can change: a known value of KNOWN_MIN, or the shortest match of a pattern (its regex's
-# minimum width; `url-password`'s `a://:abc@` is 9). A string shorter than this comes back from redact() as it is, which
-# is exact and spares the door every rule on the short strings an answer is mostly made of (1,790 of the status's
-# 2,781 on 2026-11-07).
-SHORTEST = min([KNOWN_MIN] + [_sre.parse(p).getwidth()[0] for _, p in TOKEN_RULES]
-               + [_sre.parse(p).getwidth()[0] for _, p, _check in VALUE_RULES])
+# The shortest text any rule can change: a known value of KNOWN_MIN characters. Every pattern needs more (its shortest
+# match is 9, `url-password`'s `a://:xxx@`); a test computes that from the rules, so adding a shorter rule fails there.
+# A string shorter than this comes back from redact() as it is, which is exact and spares the door every rule on the
+# short strings an answer is mostly made of (1,790 of the status's 2,781 on 2026-11-07).
+SHORTEST = KNOWN_MIN
 
 
 @functools.lru_cache(maxsize=1)    # only the live set is ever asked for: Config.secrets() gives one tuple until a file changes
@@ -226,16 +220,18 @@ class Door:
     """redact_tree for an answer that is polled (the status every 2 s under `hk dashboard --watch`), with a memo of the
     strings of its last answer: a poll's answer is mostly the strings of the one before, and a string redacts alike
     under the same known set. Exact, and bounded by one answer: each call keeps only the strings it saw, and a new known
-    set starts it empty. Measured 2026-11-07 on a copy of the store (142 made-up secrets): a status poll took 35.6 ms
-    of the daemon's CPU with redact_tree, 5.1 ms with this (4.9 with no door), so two 2 s watches cost 18 CPU s an hour,
-    not 128 against the housekeepd card's 120 warn."""
+    set starts it empty. The memo is one tuple, (known set, strings), read once and replaced whole, so a call never
+    pairs a set with another call's strings. Measured 2026-11-07 on a copy of the store (142 made-up secrets): a status
+    poll took 35.6 ms of the daemon's CPU with redact_tree, 5.1 ms with this (4.9 with no door), so two 2 s watches
+    cost 18 CPU s an hour, not 128 against the housekeepd card's 120 warn."""
 
     def __init__(self):
-        self._known, self._last = None, {}
+        self._memo = (None, {})
 
     def tree(self, value, known=()):
         known = tuple(known)
-        last = self._last if known == self._known else {}
+        memo_known, memo = self._memo
+        last = memo if known == memo_known else {}
         seen = {}
 
         def one(s):
@@ -248,59 +244,81 @@ class Door:
             return r
 
         out = _tree(value, one)
-        self._known, self._last = known, seen    # two answers at once: either one's strings will do for the next
+        self._memo = (known, seen)    # two answers at once: either one's strings will do for the next
         return out
 
 
+def _pem_spans(text):
+    """The (first line, last line) of every private-key block the two private-key rules take whole from `text`: the one
+    redaction that spans lines."""
+    spans = []
+    for rx in _TOKENS:
+        if rx.pattern.startswith(PEM_HEAD):
+            for m in rx.finditer(text):
+                spans.append((text.count("\n", 0, m.start()), text.count("\n", 0, m.end())))
+    return spans
+
+
+def _units(stored, known):
+    """`stored` as [(raw, shown)] in order, one unit a line, except that the lines of a private-key block that redaction
+    takes whole are one unit: `shown` is redact(raw, known), and "\n".join(shown) is redact(stored, known). None when
+    it is not (never seen; the caller then refuses the save rather than guess)."""
+    lines = stored.split("\n")
+    values, _ = _known(tuple(known))
+    replaced = stored
+    for value in values:    # the rules see known values already replaced, as redact() does
+        replaced = replaced.replace(value, REDACTED)
+    merged = {}    # first line of a block -> its last line
+    for first, last in _pem_spans(replaced):
+        merged[first] = max(last, merged.get(first, first))
+    units, i = [], 0
+    while i < len(lines):
+        j, k = i, i
+        while k <= j:    # a block that starts inside this one carries it on
+            j = max(j, merged.get(k, k))
+            k += 1
+        raw = "\n".join(lines[i:j + 1])
+        units.append((raw, redact(raw, known)))
+        i = j + 1
+    if "\n".join(shown for _, shown in units) != redact(stored, known):
+        return None
+    return units
+
+
 def restore(sent, stored, known=()):
-    """`sent`, a client's whole save of a text it read through the door, with each [redacted] put back from `stored`,
-    the raw text the door redacted for it, in order: the i-th marker in `sent` gets what the i-th marker in
-    redact(stored) stands for. None when `sent` holds a marker and the counts differ, since then nobody can tell which
-    value a marker stands for. `sent` with no marker at all is taken as it is: the person typed every value they keep."""
-    marker = REDACTED
-    count = sent.count(marker)
-    if count == 0:
+    """`sent`, a client's whole save of a text it read through the door, with each line that holds a [redacted] put back
+    from `stored`, the raw text: that line must be, character for character, the redacted form of a line of `stored`
+    (as redacted with `known` now), and that line's raw text goes back; lines that are the same once redacted are taken
+    in order. A line with no marker is as typed: a free edit, a new line, a secret typed in. A line deleted whole is
+    gone. None when a line with a marker is no line of `stored` as it reads now (it was edited, a marker moved into
+    other text, or the text was read under another secret set): nobody can tell what its marker stands for."""
+    if REDACTED not in sent:
         return sent
-    parts = redact(stored, known).split(marker)
-    if len(parts) - 1 != count:
+    units = _units(stored, known)
+    if units is None:
         return None
-    hidden = _hidden(stored, parts)
-    if hidden is None:    # redaction that isn't spans of `stored` made into markers: never seen, but no guess
-        return None
-    pieces = sent.split(marker)
-    return "".join(p + (hidden[i] if i < len(hidden) else "") for i, p in enumerate(pieces))
-
-
-def _hidden(stored, parts):
-    """What each marker of redact(stored) == marker.join(parts) stands for: the texts x1..xk, none empty, with stored ==
-    parts[0] + x1 + parts[1] + ... + xk + parts[k]; None if there are none. Each xi is the shortest that still lets the
-    rest match (a backward pass finds the latest start each part may have)."""
-    n, k = len(stored), len(parts) - 1
-    if not stored.startswith(parts[0]) or not stored.endswith(parts[k]) or len(parts[0]) + len(parts[k]) > n:
-        return None
-    latest = [0] * (k + 1)    # latest[i]: the last start of parts[i] from which parts[i:] can still match
-    latest[k] = n - len(parts[k])
-    for i in range(k - 1, 0, -1):
-        limit = latest[i + 1] - 1 - len(parts[i])    # its end must leave a non-empty x before parts[i + 1]
-        if limit < 0:
-            return None
-        start = stored.rfind(parts[i], 0, limit + len(parts[i])) if parts[i] else limit
-        if start < 0:
-            return None
-        latest[i] = start
-    hidden, at = [], len(parts[0])
-    for i in range(1, k + 1):
-        if i == k:
-            start = latest[k]
+    free = {}    # a shown text with a marker -> its raw texts, in order
+    firsts = {}    # the first line of such a text -> the texts that start with it
+    for raw, shown in units:
+        if REDACTED in shown:
+            if shown not in free:
+                firsts.setdefault(shown.split("\n", 1)[0], []).append(shown)
+            free.setdefault(shown, []).append(raw)
+    lines, out, i = sent.split("\n"), [], 0
+    while i < len(lines):
+        if REDACTED not in lines[i]:
+            out.append(lines[i])
+            i += 1
+            continue
+        for shown in firsts.get(lines[i], ()):    # a block taken whole may read as several lines
+            n = shown.count("\n") + 1
+            if free[shown] and "\n".join(lines[i:i + n]) == shown:
+                out.append(free[shown].pop(0))
+                i += n
+                break
         else:
-            start = stored.find(parts[i], at + 1) if parts[i] else at + 1
-            if start < 0 or start > latest[i]:
-                return None
-        if start <= at:
             return None
-        hidden.append(stored[at:start])
-        at = start + len(parts[i])
-    return hidden if at == n else None
+    return "\n".join(out)
 
 
 def _plain(line):

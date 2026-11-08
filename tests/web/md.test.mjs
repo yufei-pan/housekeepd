@@ -75,7 +75,7 @@ test("images only from the run folder", () => {
   const h = renderMarkdown("![a](pack.png)", { runId: 7 });
   assert(h.includes('src="/out/7/pack.png"'), h);
   assert(h.includes('alt="a"'));
-  assert(renderMarkdown("![a](./day_1.webp)", { runId: 7 }).includes('src="/out/7/day_1.webp"'));
+  assert(renderMarkdown("![a](./day_1.jpg)", { runId: 7 }).includes('src="/out/7/day_1.jpg"'));
   for (const src of ["https://x/y.png", "http://x/y.png", "/etc/x.png", "../8/x.png", "sub/x.png", "x.html",
     "javascript:alert(1)", "x.png?y=1", "", "x"]) {
     const bad = renderMarkdown(`![a](${src})`, { runId: 7 });
@@ -226,10 +226,10 @@ test("an action without a host runs on the host its output came from", () => {
 });
 
 test("image names are exactly what the server serves", () => {
-  for (const name of ["a.svg", "a.png", "a.ico", "a.jpg", "a.webp", "./a.png"]) {
+  for (const name of ["a.png", "a.jpg", "./a.png"]) {    // what the daemon writes: PNG and JPEG by magic bytes
     assert(renderMarkdown(`![x](${name})`, { runId: 3 }).includes("<img"), name);
   }
-  for (const name of ["a.jpeg", "a.PNG", "a.Jpg", "a.gif", "a.png.html"]) {
+  for (const name of ["a.jpeg", "a.PNG", "a.Jpg", "a.gif", "a.png.html", "a.svg", "a.ico", "a.webp"]) {
     const h = renderMarkdown(`![alt text](${name})`, { runId: 3 });
     assert(!h.includes("<img") && h.includes("alt text"), name);
   }

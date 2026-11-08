@@ -1152,6 +1152,28 @@ def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
     assert p["shown"] == "echo � end" and p["differs"] == 1 and runner.raw_of(p["id"]) == command
 
 
+def test_a_pending_prompts_differs_is_redacted_once_per_secret_set_not_on_every_poll(runner, fake, clock, monkeypatch):
+    big = "".join("line %05d of an ordinary file about myapp\n" % i for i in range(4500))    # about 200 KB
+    play(fake, [{"ask": {"tool": "Write", "input": {"file_path": "/srv/data/x", "content": big}}}])
+    cid = runner.ask(None, "go", clock.t)
+    p = asked(runner, cid)
+    assert p["differs"] == 0
+    calls = []
+    real = agent_module.scrub.redact
+    monkeypatch.setattr(agent_module.scrub, "redact", lambda text, known=(): calls.append(len(text)) or real(text, known))
+    for _ in range(5):    # polls of the status, and a view of the case
+        assert runner.status_part()["prompts"][0]["differs"] is False
+        assert runner.view(row(runner, cid))["prompts"][0]["differs"] is False
+    assert len([n for n in calls if n > 100_000]) == 1    # the first poll; none after it
+    runner.config.tokens["late"] = "line 00007 of an"    # a secret joins that the text holds: the set changed, so once more
+    assert runner.status_part()["prompts"][0]["differs"] is True
+    assert runner.view(row(runner, cid))["prompts"][0]["differs"] is True
+    assert len([n for n in calls if n > 100_000]) == 2
+    assert runner.answer(prompt_id=p["id"], allow=False, who="page", now=clock.t)["state"] == "denied"
+    runner.status_part()
+    assert runner._differs_memo == {}    # the memo keeps open prompts and no others
+
+
 def test_view_of_a_prompt_the_door_changes_has_no_raw_and_the_servers_why(runner, fake, clock):
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": TOKEN_COMMAND}, "description": "ship"}}])
     cid = runner.ask(None, "go", clock.t)

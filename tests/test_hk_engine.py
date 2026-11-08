@@ -70,13 +70,11 @@ class FakeRunner:
         self.ungated = {"unit-restart"}
         self._lock = threading.Lock()
 
-    def __call__(self, tool, host, args, detail, *, lib_dirs, out_dir, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
         with self._lock:
-            self.calls.append((tool.name, host.name, dict(args), detail, out_dir))
+            self.calls.append((tool.name, host.name, dict(args), detail))
             self.lib_dirs = lib_dirs
             self.envs.append((host.name, dict(env)))
-        if out_dir is not None:
-            assert out_dir.is_dir()
         if self.gate is not None and tool.name not in self.ungated:
             assert self.gate.wait(10)
         spec = self.script.get((tool.name, host.name), "")
@@ -720,13 +718,12 @@ def test_manual_and_detail_runs_do_not_touch_findings(engine):
     assert [r["scheduled"] for r in runs] == [1, 0, 0, 0] and all(r["ended"] for r in runs)
 
 
-def test_manual_run_passes_args_and_out_dir(engine):
+def test_manual_run_passes_args(engine):
     engine.run_now("POWER-DAY", None, {"day": "2026-10-31"}, False, None)
     engine.run_now("host", "root@ROUTER", {}, False, None)
-    (_, host1, args1, _, out1), (_, host2, _, _, out2) = engine.runner.calls
-    assert (host1, args1, host2, out2) == ("hub", {"day": "2026-10-31"}, "router", None)
-    assert out1.parent == engine.config.out_dir and out1.name.isdigit()
-    assert not out1.exists()    # an empty out folder is removed after the run
+    (_, host1, args1, _), (_, host2, _, _) = engine.runner.calls
+    assert (host1, args1, host2) == ("hub", {"day": "2026-10-31"}, "router")
+    assert not list(engine.config.out_dir.glob("*"))    # a run without an image leaves no out folder
 
 
 def test_run_now_result_carries_its_run_id(engine):
@@ -735,14 +732,13 @@ def test_run_now_result_carries_its_run_id(engine):
     assert r.run_id == row["id"] and (row["tool"], row["scheduled"]) == ("power", 0)
 
 
-def test_out_folder_failure_finishes_the_run_row(engine, capsys):
-    engine.config.out_dir.parent.mkdir(parents=True, exist_ok=True)
-    engine.config.out_dir.write_text("a file where the out folder should be")
+def test_a_runner_that_raises_finishes_the_run_row(engine, capsys):
+    engine.runner.script[("power", "hub")] = OSError("the runner broke")
     r = engine.run_now("power", None, {}, False, None)
-    assert r.exit is None and r.reason.startswith("housekeepd error: ") and engine.runner.calls == []
+    assert r.exit is None and r.reason.startswith("housekeepd error: ")
     for f in engine.tick(engine.clock.t):
         f.result(10)
-    runs = engine.store._dicts("SELECT * FROM runs WHERE host='hub'")
+    runs = engine.store._dicts("SELECT * FROM runs WHERE host='hub' AND tool='power'")
     assert runs and all(x["ended"] is not None and x["reason"].startswith("housekeepd error: ") for x in runs)
     assert engine.store.latest("power", "hub")["grey_reason"].startswith("housekeepd error: ")
     capsys.readouterr()
@@ -1060,7 +1056,6 @@ def test_tick_runs_due_instances_once_and_skips_running(engine):
     second = sorted(c[:2] for c in engine.runner.calls[22:])
     assert second == sorted([("power", "hub")] + [("host", h.name) for h in HOSTS])
     assert engine.store.latest("host", "kvm")["output"] == "" and engine.last_tick == NOW + 60
-    assert all((c[4] is not None) == (c[1] == "hub") for c in engine.runner.calls)    # out folders on hub only
 
 
 def test_scheduled_run_uses_param_defaults(tmp_path):
@@ -1116,8 +1111,9 @@ def test_self_stats_shape(engine):
     (engine.config.out_dir / "7" / "a.png").write_bytes(b"x" * 100)
     s = engine.self_stats(engine.clock.t)
     assert set(s) == {"pid", "uptime_s", "rss_kb", "cpu_s", "cpu_s_1h", "threads", "db_bytes", "out_bytes", "pushes", "tools",
-                      "tools_loaded", "tools_off", "secret_paths", "broken_tools"}
+                      "tools_loaded", "tools_off", "tools_ran", "secret_paths", "broken_tools"}
     assert s["tools_loaded"] == len(engine.tools) and s["tools_off"] == sum(1 for t in engine.tools.values() if t.off)
+    assert s["tools_ran"] == len({t["tool"] for t in s["tools"]} & set(engine.tools)) >= 1
     assert s["secret_paths"] == []
     assert s["pid"] == os.getpid() and s["rss_kb"] > 1000 and s["threads"] >= 1 and s["uptime_s"] >= 0
     assert s["cpu_s"] > 0 and s["db_bytes"] > 0 and s["out_bytes"] == 100
@@ -1203,7 +1199,6 @@ def test_remote_run_image_lands_in_out_and_status_has_no_base64(engine):
     for f in engine.tick(engine.clock.t):
         f.result(10)
     call = next(c for c in engine.runner.calls if c[:2] == ("host", "vps"))
-    assert call[4] is None    # a remote tool still gets no HK_OUT
     latest = engine.store.latest("host", "vps")
     assert b64 not in latest["output"] and "![Disk use](disk.png)\n" in latest["output"]
     assert (engine.config.out_dir / str(latest["run_id"]) / "disk.png").read_bytes() == PNG
@@ -1990,7 +1985,6 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
             f.result(10)
         names = sorted(c[1] for c in e.runner.calls)
         assert names == sorted(h.name for h in HOSTS)
-        assert all(c[4] is not None for c in e.runner.calls)    # every one has a local output folder
         assert all(env.get("HK_SOCKET") == "/run/x/w.sock" for _, env in e.runner.envs)
         assert e._last_ok == {}
         e.runner.script[("trend", "vps")] = result("trend", "vps", NOW, unreachable=True, reason=NO_ROUTE)
@@ -2001,7 +1995,7 @@ def test_run_on_local_runs_once_per_host_locally_and_never_marks_reachability(tm
                 f.result(10)
         assert UNREACHABLE not in {r["ident"] for r in e.store.open_findings()}
         e.run_now("trend", "router", {}, False, None)
-        assert e.runner.calls[-1][1] == "router" and e.runner.calls[-1][4] is not None
+        assert e.runner.calls[-1][1] == "router"
     finally:
         e.close()
         e.store.close()
@@ -4167,7 +4161,7 @@ class HeldRunner:
         self.release = threading.Event()
         self.entered, self.finished = [], []
 
-    def __call__(self, tool, host, args, detail, *, lib_dirs, out_dir, env, on_output=None):
+    def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
         self.entered.append(tool.name)
         if tool.name in self.held:
             assert self.release.wait(60)

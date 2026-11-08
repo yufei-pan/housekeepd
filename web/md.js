@@ -139,7 +139,7 @@ export class Settler {
 
 // -- inline markdown --------------------------------------------------------------------------------------
 
-const IMAGE_NAME = /^(?:\.\/)?([A-Za-z0-9_.-]+\.(?:svg|png|ico|jpg|webp))$/;    // exactly web.py's _OUT_NAME
+const IMAGE_NAME = /^(?:\.\/)?([A-Za-z0-9_.-]+\.(?:png|jpg))$/;    // exactly web.py's _OUT_NAME
 
 // A link target: http(s), or relative (no scheme). Anything a browser could read differently (spaces,
 // controls, backslashes, an entity) is dropped rather than guessed at.

@@ -114,6 +114,12 @@ def test_summary_line():
     assert hd.summary({**data, "tools_loaded": 21, "tools_off": 2}).startswith(
         "2 of 21 tools ran in the last hour (2 off) · 440 runs/h")    # an off tool doesn't read as one that failed
     assert hd.summary(self_with([tool("host")])).startswith("1 tool ran in the last hour · ")
+    # the daemon counts what ran among what it holds: a tool since removed has runs in the hour but is not held, and the
+    # card never reads "3 of 2" (the count is the daemon's, not the card's from the runs)
+    gone = {**data, "tools_loaded": 2, "tools_off": 0, "tools_ran": 2}
+    gone["tools"] = data["tools"] + [tool("removed-since")]
+    assert hd.summary(gone).startswith("2 of 2 tools ran in the last hour · ")
+    assert hd.summary({**data, "tools_ran": 1}).startswith("1 tool ran in the last hour · ")    # no tools_loaded: older daemon
     text = hd.summary(self_with(db_bytes=2_500_000_000))
     assert text.endswith("DB 2.5 GB")
     hot = hd.summary(self_with(db_bytes=6 * 1024 ** 3, rss_kb=600 * 1024))

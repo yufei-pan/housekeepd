@@ -1207,3 +1207,33 @@ def test_a_private_key_block_in_a_file_is_refused_and_code_naming_a_password_pas
     assert engine.store.proposals() == []
     run = RUN + "\ntoken = read_token(path)\npassword = os.environ['APP_PASSWORD']\n"
     assert propose(engine, files={**FILES, "run": run})["proposal"]
+
+
+def test_approve_checks_for_secrets_again_so_a_key_added_since_the_propose_is_not_installed(engine):
+    made = propose(engine, files={**FILES, "run": RUN + "\nENDPOINT = 'https://api.example.net/v2/zq8wxy7vut6srp5o'\n"})
+    engine.config.tokens["later"] = "zq8wxy7vut6srp5o"    # joins the known set after the review began
+    with pytest.raises(ProposalRefused) as e:
+        engine.proposals.approve(made["proposal"], "page", NOW + 1)
+    assert "run line " in str(e.value) and "holds what reads as a secret" in str(e.value) and "zq8wxy7" not in str(e.value)
+    assert engine.store.proposal(made["proposal"])["state"] == "open" and not installed(engine).exists()
+    del engine.config.tokens["later"]    # the key is gone from the set: the same proposal approves
+    assert engine.proposals.approve(made["proposal"], "page", NOW + 2)["tool"] == "mine"
+
+
+def test_a_secret_in_a_files_path_or_the_tools_name_is_refused_at_propose_and_at_approve(engine):
+    engine.config.tokens["madeup"] = "zq8wxy7vut6srp5o"
+    with pytest.raises(ValueError, match=r"file 4's path holds what reads as a secret") as e:
+        propose(engine, files={**FILES, "lib/zq8wxy7vut6srp5o.txt": "help\n"})
+    assert "zq8wxy7" not in str(e.value)
+    with pytest.raises(ValueError, match=r"the name holds what reads as a secret"):
+        propose(engine, name="zq8wxy7vut6srp5o")
+    assert engine.store.proposals() == []
+    del engine.config.tokens["madeup"]
+    made = propose(engine, name="myapp-tool")
+    engine.config.tokens["later"] = "myapp-tool"
+    with pytest.raises(ProposalRefused, match=r"the name holds what reads as a secret"):
+        engine.proposals.approve(made["proposal"], "page", NOW + 1)
+    made2 = propose(engine, name="other", files={**FILES, "lib/zq8wxy7vut6srp5o.txt": "help\n"})
+    engine.config.tokens["later"] = "zq8wxy7vut6srp5o"
+    with pytest.raises(ProposalRefused, match=r"file \d+'s path holds what reads as a secret"):
+        engine.proposals.approve(made2["proposal"], "page", NOW + 2)

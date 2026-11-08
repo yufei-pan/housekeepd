@@ -570,10 +570,8 @@ class Engine:
                     pass_on(images.feed(inv.feed(text)))
 
         try:
-            if host.local:    # a remote run's folder is made by its first image (ImageFilter)
-                out_dir.mkdir(parents=True, exist_ok=True)
             r = self.runner(tool, host, args, detail, lib_dirs=self.lib_dirs,
-                            out_dir=out_dir if host.local else None, env=self._tool_env(host), on_output=sink)
+                            env=self._tool_env(host), on_output=sink)
         except Exception as e:    # the run row is finished like any failed run
             self._log("running %s on %s" % (tool.name, host.name), e)
             r = RunResult(tool.name, host.name, started, self.clock(), None, False, False, "", False, "", None, None,
@@ -591,7 +589,7 @@ class Engine:
             done.append(True)
             output = "".join(passed)
         try:
-            out_dir.rmdir()    # most runs write nothing there
+            out_dir.rmdir()    # the folder is made by a run's first image (ImageFilter): most runs have none
         except OSError:
             pass
         return run_id, dataclasses.replace(r, run_id=run_id, output=output,
@@ -1041,21 +1039,22 @@ class Engine:
         return {"notes": {h.name: have.get(h.name, "") for h in self.hosts}, "expected": self.expected_items(),
                 "known": known}
 
-    def set_notes(self, host, text, now):
-        """Replaces a host's notes (any case of its name). LookupError for an unknown host, cases.TooLong over the
-        limit."""
+    def _notes_host(self, host):
+        """The configured host's name (any case of it). LookupError for an unknown host."""
         h = find_host(self.hosts, host)
         if h is None:
-            raise LookupError("unknown host %r" % (str(host)[:60],))
-        self.cases.set_notes(h.name, text, now)
+            raise LookupError("unknown host %r" % (str(host),))
+        return h.name
+
+    def set_notes(self, host, text, now):
+        """Replaces a host's notes (any case of its name). LookupError for an unknown host, cases.TooLong over the
+        limit, cases.NotesMarkers for a line with a hidden value that was changed."""
+        self.cases.set_notes(self._notes_host(host), text, now)
 
     def append_notes(self, host, text, now):
         """Adds `text` as a new line to a host's notes (any case of its name), at the store. LookupError for an unknown
         host, cases.TooLong over the limit."""
-        h = find_host(self.hosts, host)
-        if h is None:
-            raise LookupError("unknown host %r" % (str(host)[:60],))
-        self.cases.append_notes(h.name, text, now)
+        self.cases.append_notes(self._notes_host(host), text, now)
 
     # -- one-tap fixes -------------------------------------------------------------------------------------
 
@@ -1635,8 +1634,10 @@ class Engine:
                            "queued": self.store.push_counts(0).get("queued", 0),
                            "sent_today": self.store.sent_since(midnight), "daily_cap": DAILY_CAP,
                            "ntfy_url_set": bool(self.config.ntfy_url)},
-                # every tool held, broken and off ones included: the start log's `started: N tools`
+                # every tool held, broken and off ones included (the start log's `started: N tools`), how many of
+                # those ran in the hour (a tool since removed has runs but is not held), and how many are off
                 "tools_loaded": len(self.tools), "tools_off": sum(1 for t in self.tools.values() if t.off),
+                "tools_ran": len({s["tool"] for s in tools} & set(self.tools)),
                 "tools": tools, "secret_paths": self.config.secret_problems(),
                 "broken_tools": [{"name": t.name, "error": t.error} for _, t in sorted(self.tools.items())
                                  if t.error and not t.off]}

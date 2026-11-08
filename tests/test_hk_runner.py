@@ -24,7 +24,7 @@ import os, sys
 print("argv=" + " ".join(sys.argv[1:]))
 print("HK_HOST=" + os.environ.get("HK_HOST", ""))
 print("HK_TOOL=" + os.environ.get("HK_TOOL", ""))
-print("HK_OUT=" + os.environ.get("HK_OUT", "-"))
+print("HK_OUT=" + os.environ.get("HK_OUT", "-"))    # nothing sets it: a tool's images go through its output
 print("cwd=" + os.getcwd())
 print("Python " + sys.version.split()[0])
 """
@@ -40,7 +40,6 @@ def tool_of(tmp_path, run, toml="", name="t"):
 def run_on(host, t, tmp_path, args=None, detail=False, **kw):
     kw.setdefault("env", {})
     kw.setdefault("lib_dirs", (LIB,))
-    kw.setdefault("out_dir", tmp_path / "out" if host.local else None)
     if not host.local:
         kw.setdefault("ssh", str(make_fake_ssh(tmp_path / "ssh")))
     return run_tool(t, host, args or {}, detail, **kw)
@@ -118,11 +117,10 @@ def test_detail_and_args_reach_the_tool(tmp_path, host):
     assert "HK_HOST=%s" % host.name in r.output and "HK_TOOL=t" in r.output
 
 
-def test_out_dir_is_hk_out_locally_and_unset_remotely(tmp_path, host):
+def test_no_tool_gets_hk_out(tmp_path, host):    # a file a tool wrote there would be served outside the API's door
     t = tool_of(tmp_path, ECHO)
     r = run_on(host, t, tmp_path)
-    expected = str(tmp_path / "out") if host.local else "-"
-    assert "HK_OUT=%s\n" % expected in r.output
+    assert "HK_OUT=-\n" in r.output
 
 
 def test_env_from_the_caller_reaches_a_local_tool(tmp_path):    # the engine adds HK_SOCKET and HK_TOKEN_FILE for local runs
@@ -478,9 +476,9 @@ def test_a_tool_reads_its_hosts_off_limits_list(tmp_path, where):
 
 
 def test_wrapper_argv_shape():
-    argv = wrapper_argv("python3", 30.0, "vps", "disk", True, None, {"day": "2026-11-01"})
-    assert argv[:2] == ["python3", "-c"] and argv[3:] == ["30.0", "vps", "disk", "1", "-", "day=2026-11-01"]
-    assert wrapper_argv("p", 5, "h", "t", False, "/o", {})[3:] == ["5", "h", "t", "0", "/o"]
+    argv = wrapper_argv("python3", 30.0, "vps", "disk", True, {"day": "2026-11-01"})
+    assert argv[:2] == ["python3", "-c"] and argv[3:] == ["30.0", "vps", "disk", "1", "day=2026-11-01"]
+    assert wrapper_argv("p", 5, "h", "t", False, {})[3:] == ["5", "h", "t", "0"]
 
 
 def test_kvm_ssh_argv():

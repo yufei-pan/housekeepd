@@ -169,12 +169,12 @@ class TooLong(ValueError):
 
 
 class NotesMarkers(ValueError):
-    """A whole save of host notes whose [redacted] markers don't match the stored notes' (set_notes)."""
+    """A whole save of host notes with a line holding a [redacted] that is no line of the stored notes (set_notes)."""
 
 
-NOTES_MARKERS = ("this save has %d [redacted] where the stored notes have %d, so housekeepd can't tell which value "
-                 "each one stands for, and saving would lose it: keep every [redacted] as it is, or type each secret "
-                 "in place of every [redacted]")
+NOTES_MARKERS = ("a line with a hidden value was changed, so housekeepd can't tell which value its [redacted] stands "
+                 "for, and saving would lose it: keep that line as it was, delete it whole, or retype its secret; or "
+                 "reload the notes")
 
 
 def _add_line(notes, line):
@@ -1670,15 +1670,15 @@ class CaseBook:
 
     def set_notes(self, host, text, now):
         """The user's own edit of a host's notes (the host is a configured name): replaced whole. The text was read
-        through the API's door, so each [redacted] in it is put back from the stored notes (scrub.restore): a save
-        never writes a marker over a value. NotesMarkers when the markers don't match, TooLong over the limit."""
+        through the API's door, so each line of it that holds a [redacted] is put back from the stored notes
+        (scrub.restore): a save never writes a marker over a value. NotesMarkers when such a line was changed, TooLong
+        over the limit."""
         with self._locked():
             stored = self.store.host_note(host)
             known = self.config.secrets()
             whole = scrub.restore(str(text), stored, known)
             if whole is None:
-                raise NotesMarkers(NOTES_MARKERS % (str(text).count(scrub.REDACTED),
-                                                    scrub.redact(stored, known).count(scrub.REDACTED)))
+                raise NotesMarkers(NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:
                 raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
             self.store.set_host_note(host, whole, now)

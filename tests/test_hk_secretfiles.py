@@ -471,3 +471,30 @@ def test_secretfiles_never_writes_a_value_anywhere(keys, capsys):
     assert_none_in("\n".join(said) + repr(files) + capsys.readouterr().err + capsys.readouterr().out)
     assert secretfiles.MIN_CHARS == scrub.PIECE_MIN    # one floor, one reason
     assert repr(config_for(keys)).count("hk-test-token") == 0
+
+
+OTHER_KEY_LINES = ["AAAAC3NzaC1lZDI1NTE5AAAAIOtherOtherOtherOtherOtherOtherOtherOtherOther1",
+                   "ZWQyNTUxOQAAACBvdGhlcm90aGVyb3RoZXJvdGhlcm90aGVyb3RoZXJvdGhlcm90aGVy2"]
+OTHER_KEY = "-----BEGIN OPENSSH " "PRIVATE KEY-----\n%s\n-----END OPENSSH " "PRIVATE KEY-----\n" % "\n".join(OTHER_KEY_LINES)
+
+
+def test_pem_armour_lines_are_headers_not_values_so_another_key_of_the_type_is_still_hidden():
+    """The reviewer's probe: the head line of a key file was a known value, replaced before any rule ran, so no
+    private-key rule could match a different key of the same type (a host key a tool printed), in any door."""
+    known = tuple(values_of(PEM))
+    assert "-----BEGIN OPENSSH " "PRIVATE KEY-----" not in known and "-----END OPENSSH " "PRIVATE KEY-----" not in known
+    assert PEM_LINES[0] in known and PEM_LINES[1] in known    # the body lines are values
+    out = scrub.redact(OTHER_KEY, known)
+    assert not any(line in out for line in OTHER_KEY_LINES)    # the other key: whole block hidden by the rule
+    assert not any(line in scrub.redact(PEM, known) for line in PEM_LINES)    # the user's own key: each body line
+
+
+def test_pem_armour_lines_are_headers_through_the_run_stream_too():
+    from hkcore import web
+    known = tuple(values_of(PEM))
+    door, out = web._LineDoor(lambda: known), []
+    for line in OTHER_KEY.splitlines(keepends=True):
+        out += door.feed(line)
+    out += door.end()
+    assert out == ["[redacted]\n"] and not any(line in "".join(out) for line in OTHER_KEY_LINES)
+    assert values_of("-----BEGIN CERTIFICATE-----\n" + PEM_LINES[0] + "\n-----END CERTIFICATE-----\n") == [PEM_LINES[0]]

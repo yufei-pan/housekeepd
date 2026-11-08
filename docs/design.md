@@ -61,9 +61,11 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
 - `/api/self` gives `tools_loaded`, every tool the engine holds (broken and off ones included: the start log's `started:
-  N tools`), and `tools_off`. The housekeepd card's headline says what each count counts: "15 of 21 tools ran in the
-  last hour (2 off) · 909 runs/h · …", or "15 tools ran in the last hour" from an older daemon with no `tools_loaded`
-  (2026-11-07: the triage model read "15 tools" against the log's 21 as a broken deploy and pushed).
+  N tools`), `tools_off`, and `tools_ran`, how many of the held tools ran in the hour (counted at the daemon, since a
+  tool since removed has runs in the hour but is not held, and "16 of 15" would read as a fault). The housekeepd card's
+  headline says what each count counts: "15 of 21 tools ran in the last hour (2 off) · 909 runs/h · …", or "15 tools ran
+  in the last hour" from an older daemon with no `tools_loaded` (2026-11-07: the triage model read "15 tools" against
+  the log's 21 as a broken deploy and pushed).
 - `/api/self` says of each tool whether it's `scheduled`. The housekeepd card's slow and heavy lines are about what runs
   by itself, so they judge only a scheduled tool (an older daemon's answer, with no such field, judges all); its failing
   line judges every tool, and fires at 3 failures in the hour that are also half its runs or more (2026-11-07: at "3"
@@ -1136,14 +1138,19 @@ the scout's, and the API's door), so a value added there needs no new call site.
   storage redaction would not close the other path, since the same text sits in the host's own logs, which a turn can
   read directly. The cost: the store (root-only, folder 0700) and its backups hold a key that leaked into a log, as
   before. `scrub.redact` returns a string shorter than `scrub.SHORTEST` as it is, before any rule runs: the shortest
-  text any rule can change, `KNOWN_MIN` or the shortest match of a pattern (its regex's minimum width, computed), which is
+  text any rule can change, a constant, `KNOWN_MIN` (6), since every pattern needs more (its shortest match is 9; a test
+  computes each rule's from the regex parser, which is private, so the daemon never imports it), which is
   exact (a test runs every rule on every short piece of the corpus) and spares the door the short strings an answer is
   mostly made of. The polled answers (`/api/status`, `/api/self`) go through a `scrub.Door`, which keeps the strings of
-  its last answer and their redaction: exact, bounded by one answer, emptied when the known set changes. Measured
+  its last answer and their redaction: exact, bounded by one answer, emptied when the known set changes, and held as one
+  tuple `(set, strings)` read once per call, so a call never pairs a set with another call's strings. Measured
   2026-11-07 on a copy of the store with 142 made-up secrets, the daemon's CPU for one status poll: 4.9 ms with no door,
   35.6 ms with the door string by string (one 2 s `hk dashboard --watch` 64 CPU s an hour, two 128, over the housekeepd
   card's 120 warn), 5.1 ms with the memo (one watch 9 CPU s an hour, two 18; 12 and 25 when every card changes once a
-  minute). The first poll after a start, or after a key file changes, costs the full 35 ms once.
+  minute). The first poll after a start, or after a key file changes, costs the full 35 ms once. A pending prompt's
+  `differs` (the door applied to its text again with today's secrets, so a key added later counts) is kept per prompt and
+  per known set, and recomputed only when either changes: a pending 200 KB Write cost 70 to 97 ms of CPU on every status
+  poll and every case view before (measured 2026-11-07 with 40 made-up secrets, five runs), 2 to 3 ms after.
 - **The local model.** It is sent only what the triage door redacts (`Triage._redacted`: every message as sent, title,
   evidence, notes and tool output). Of what it chooses, only a belt tool's arguments leave the host (audited
   2026-11-07, every core tool): the belt is the read-only card tools whose `triage` isn't false (`gpus`, `guests`,
@@ -1281,28 +1288,42 @@ because `hk` reads those as a bad token.
 **The door.** Every JSON answer leaves through `_Handler._json`, which sends `scrub.redact_tree(value,
 config.secrets())`: every string, dict keys included, redacted (two keys that redact alike stay two, `[redacted]` and
 `[redacted] 2`). That covers success answers, `_Reply` errors (which can quote a request) and the loopback listener's
-two routes. A run's stream (`_run`) is redacted line by line as it streams (`_LineDoor`), with the known set read once a
-run; scrub's one rule that spans lines, the private-key block, is held from a line with its head to the line with its
-tail and redacted as one text, so the stream's lines, joined, read like the door's redaction of the stored copy. A run
-that ends inside a block sends the held part as one `[redacted]`; runs have timeouts and a 1 MiB cap, so the hold
-ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
+two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for
+each piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders
+and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
+scrub's one rule that spans lines, the private-key block, is held from a line with its head until a line brings the tail
+and then redacted as one text, so the stream's lines, joined, read like the door's redaction of the stored copy. The
+held lines are a list and only the new line is checked (the tail, or whether it can be part of an armoured body: base64,
+a `Name: value` header or a blank line), so a hold is linear in the block. A line that can't be in the block ends the
+hold: what was held goes out as one `[redacted]` and the stream goes on, so a line that only names a head (a grep for
+it) costs one marker, not the rest of the run. A run that ends inside a block sends the held part as one `[redacted]`;
+runs have timeouts and a 1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
 the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
 keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
-text, and `/out/<run>/<image>` are charts, not text.
+text, and `/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes.
+No run has a folder of its own to write into (the runner sets no `HK_OUT`), so no tool's file is served outside the door.
 
 **Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
 --append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
-door is written back; a whole save (`POST /api/notes/<host>`, the page's Save and `--set`) puts each `[redacted]` back
-from the stored notes in order (`scrub.restore`), and a save whose markers don't match the stored notes' count is a 409
-`markers` that says how to keep the value (keep each marker, or type every secret in place of every marker); a save
-with no marker is taken as typed. Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+door is written back; a whole save (`POST /api/notes/<host>`, the page's Save and `--set`) is put back by line
+(`scrub.restore`): every line of the save that holds a `[redacted]` must be, character for character, the redacted form
+of a line of the stored notes (redacted with the secret set as it is now), and that line's raw text goes back. Lines
+that read alike are taken in order; a line moved takes its value with it, so values never swap; a line deleted whole is
+gone; lines with no marker are as typed (a free edit, a new line, a secret typed in). Anything else (a marker line
+edited, a marker moved into other text, a notes text read under an older set) is a 409 `markers`: "a line with a hidden
+value was changed: keep that line as it was, delete it whole, or retype its secret; or reload the notes", so no value is
+lost. A private-key block the rules take whole is one line to match; a key file's block is one line a body line.
+Lines that read alike (four bare markers) can't be told apart: delete one and the first three come back, whichever was
+deleted. (An earlier version restored by position and by marker count, which swapped values when lines moved and, with
+text between two markers, could put a value where the door no longer hides it.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the
 same on every client; `""` for a question or a prompt that doesn't differ), and the runner refuses its Allow at the
-source (above). A tool proposal whose files hold what the door would redact is refused at `propose` (a 400 naming the
-file and the line where the first change starts, never the value), since the review shows every file through the
-door and Approve would install the key. A fix button needs no such check: a button whose label the door changes shows
+source (above). A tool proposal whose files, file paths or name hold what the door would redact is refused at `propose`
+(a 400 naming the file and the line where the first change starts, or saying the path or the name does, never the
+value), since the review shows all of it through the door and Approve would install the key. Approve checks again
+against today's secrets (a 409, the proposal stays open), since a key may have joined `secret_paths` since the propose. A fix button needs no such check: a button whose label the door changes shows
 `[redacted]` before it is tapped, and no tool writes a key into a unit or step name. What would run is drawn
 by one function, `agent.visible`, for `shown` (a Bash or other tool's, not a plan or a question's words):
 printable ASCII and newline as they are, anything else, a tab too, as a Python escape (`\t`, `\x1b`, `\u202e`), and a

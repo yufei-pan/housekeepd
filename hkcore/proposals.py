@@ -114,17 +114,24 @@ def _line_count(text):
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
-def _check_secrets(files, known):
-    """No file holds what the door would redact (a key, a token, a value from secret_paths): the review shows every
-    file through the door, so a person approving one would see [redacted] and install the key. The whole text is
-    checked, so a private-key block counts. Refused naming the file and the line where the first change starts, never
-    the value."""
+def _secret_in(name, files, known):
+    """Why a proposal can't go, or "": the tool's name, a file's path or its text holds what the door would redact (a
+    key, a token, a value from secret_paths). The review shows all of it through the door, so a person approving would
+    see [redacted] and install the key. A text is checked whole, so a private-key block counts. Names the file and the
+    line where the first change starts, never the value."""
+    if scrub.redact(name, known) != name:
+        return "the name holds what reads as a secret (a key, a token or a value from secret_paths): pick another"
+    for n, path in enumerate(files, 1):
+        if scrub.redact(path, known) != path:
+            return ("file %d's path holds what reads as a secret (a key, a token or a value from secret_paths): "
+                    "name it otherwise" % n)
     for path, text in files.items():
         seen = scrub.redact(text, known)
         if seen != text:
             at = next((i for i, (a, b) in enumerate(zip(text, seen)) if a != b), min(len(text), len(seen)))
-            raise ValueError("%s line %d holds what reads as a secret (a key, a token or a value from secret_paths): "
-                             "have the tool read it from its file when it runs" % (path, text.count("\n", 0, at) + 1))
+            return ("%s line %d holds what reads as a secret (a key, a token or a value from secret_paths): "
+                    "have the tool read it from its file when it runs" % (path, text.count("\n", 0, at) + 1))
+    return ""
 
 
 def _check_files(files):
@@ -354,7 +361,9 @@ class Proposals:
             raise ValueError("%s is housekeepd's own name for what it finds about a whole host: propose another name"
                              % name)
         _check_files(files)
-        _check_secrets(files, self.config.secrets())
+        why = _secret_in(name, files, self.config.secrets())
+        if why:
+            raise ValueError(why)
         notes = _exec_notes(files, [p for p in executable if isinstance(p, str)])
         engine = self.engine
         with engine._lock:
@@ -545,6 +554,10 @@ class Proposals:
             live = engine.tools.get(name)
             if live is not None and live.layer == "repo":
                 raise ProposalRefused("a repo tool has the name %s now: propose a new name with --replaces" % name)
+            # a key may have joined secret_paths since the propose (or the proposal came from before this check)
+            why = _secret_in(name, {p: t for p, (_, t) in _texts(self._frozen(row["id"])).items()}, self.config.secrets())
+            if why:
+                raise ProposalRefused(why)
             marker = Path(self.config.proposals_dir) / (APPROVING + str(row["id"]))
             try:    # what says a crash from here on was an Approve: `recover` finishes it
                 marker.write_text(json.dumps({"who": who, "at": now}))

@@ -594,8 +594,9 @@ def prompt_block(p, named=False):
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
     if p.get("description"):
         out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
-    if _differs_note(p):
-        out.append(_differs_note(p))
+    note = _differs_note(p)
+    if note:
+        out.append(note)
     if p.get("mark"):
         out.append("  " + safe(p["mark"]))
     return out
@@ -650,8 +651,9 @@ def _head(status, host, width, compact=False):
             if p.get("title"):    # the case it is about: the case row below is not drawn for a case with a prompt
                 lines.append((clip("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])), width),
                               "yellow"))
-            if _differs_note(p):
-                lines.append((clip(_differs_note(p), width), "yellow"))
+            note = _differs_note(p)
+            if note:
+                lines.append((clip(note, width), "yellow"))
             if p.get("mark"):
                 lines.append((clip("  " + safe(p["mark"]), width), "yellow"))
         if len(prompts) > NEED_SHOWN:

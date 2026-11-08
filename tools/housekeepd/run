@@ -116,11 +116,14 @@ def summary(data):
     db_text = "%.0f MB" % (db / 1e6) if db < 1e9 else "%.1f GB" % (db / 1e9)
     rss = num(data.get("rss_kb"))
     rss_text = "%.0f MiB" % (rss / 1024.0)
-    # what each count counts: the tools with a run in the last hour, of all the daemon holds (an older daemon sends no
-    # `tools_loaded`), and how many of those are off, so an off tool doesn't read as one that failed to run
+    # what each count counts: the daemon's `tools_ran`, the loaded tools with a run in the last hour (counted at the
+    # source: a tool since removed has runs but is not held), of all it holds (`tools_loaded`), and how many are off, so
+    # an off tool doesn't read as one that failed to run. An older daemon sends neither: the tools in the runs.
     loaded, off = num(data.get("tools_loaded"), None), num(data.get("tools_off"))
-    ran = "%d of %d tool%s ran in the last hour" % (len(names), loaded, "" if loaded == 1 else "s") \
-        if loaded is not None else "%d tool%s ran in the last hour" % (len(names), "" if len(names) == 1 else "s")
+    ran_n = num(data.get("tools_ran"), None)
+    ran_n = len(names) if ran_n is None else ran_n
+    ran = "%d of %d tool%s ran in the last hour" % (ran_n, loaded, "" if loaded == 1 else "s") \
+        if loaded is not None else "%d tool%s ran in the last hour" % (ran_n, "" if ran_n == 1 else "s")
     if off:
         ran += " (%d off)" % off
     return "%s · %d runs/h · tools %.1f CPU s/min · RSS %s · DB %s" % (    # amber at the rss and db warns

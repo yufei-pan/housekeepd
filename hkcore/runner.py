@@ -28,7 +28,7 @@ DRAIN_S = 2            # how long the readers may take once the wrapper has exit
 RUSAGE = b"HK-RUSAGE "
 INCOMPLETE = 3         # a tool's exit when one of its sources did not answer (see hktool.INCOMPLETE)
 
-# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) out_dir|- k=v ...; stdin: the tar.
+# Python 3.9 (the oldest a watched host may have). argv: timeout host tool detail(1|0) k=v ...; stdin: the tar.
 WRAPPER = r'''
 import io, json, os, resource, shutil, signal, subprocess, sys, tarfile, tempfile, time
 
@@ -56,7 +56,7 @@ def end_group(proc, grace):
 
 
 def main(argv):
-    timeout, host, tool, detail, out = float(argv[0]), argv[1], argv[2], argv[3] == "1", argv[4]
+    timeout, host, tool, detail = float(argv[0]), argv[1], argv[2], argv[3] == "1"
     data = sys.stdin.buffer.read()
     work = tempfile.mkdtemp(prefix="hk-")
     try:
@@ -66,9 +66,7 @@ def main(argv):
             else:
                 tar.extractall(work)
         env = dict(os.environ, HK_HOST=host, HK_TOOL=tool, PYTHONPATH=work, PYTHONDONTWRITEBYTECODE="1")
-        if out != "-":
-            env["HK_OUT"] = out
-        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[5:]
+        cmd = [os.path.join(work, "run")] + (["--detail"] if detail else []) + argv[4:]
         try:
             proc = subprocess.Popen(cmd, cwd=work, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
         except OSError as e:
@@ -167,9 +165,9 @@ def _tool_tar(tool: Tool, lib_dirs, off_limits) -> bytes:
     return bundle(tool_files(tool), overlay_files(lib_dirs), off_limits)
 
 
-def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool, out_dir: str | None,
+def wrapper_argv(python: str, timeout: float, host: str, tool: str, detail: bool,
                  args: dict[str, str]) -> list[str]:
-    return [python, "-c", WRAPPER, str(timeout), host, tool, "1" if detail else "0", out_dir or "-"] + [
+    return [python, "-c", WRAPPER, str(timeout), host, tool, "1" if detail else "0"] + [
         "%s=%s" % (k, v) for k, v in args.items()]
 
 
@@ -273,7 +271,7 @@ def _feed(stdin, data):
         pass    # ssh gave up; its exit code and stderr say why
 
 
-def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dirs, out_dir: Path | None,
+def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_dirs,
              env: dict[str, str], on_output: Callable[[str], None] | None = None, ssh: str = "ssh",
              local_python: str = "/usr/bin/python3") -> RunResult:
     """Run `tool` on `host` and wait for it. Never raises for a failing tool or host: the result says what
@@ -281,13 +279,11 @@ def run_tool(tool: Tool, host: Host, args: dict[str, str], detail: bool, *, lib_
     included (so the pieces join to `output`); a single line longer than 64 KiB arrives in 64 KiB pieces.
     Output past OUTPUT_CAP is neither kept nor passed on."""
     if host.local:
-        argv = wrapper_argv(local_python, tool.timeout, host.name, tool.name, detail,
-                            str(out_dir) if out_dir is not None else None, args)
+        argv = wrapper_argv(local_python, tool.timeout, host.name, tool.name, detail, args)
         if tool.user and tool.user != "root":
             argv = ["runuser", "-u", tool.user, "--"] + argv
     else:
-        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool.timeout, host.name, tool.name, detail, None,
-                                                      args), ssh)
+        argv = ssh_argv(host, tool.user, wrapper_argv("python3", tool.timeout, host.name, tool.name, detail, args), ssh)
     limit = tool.timeout + SSH_SETUP_S
     out, err = _Output(on_output), _Stderr()
     started = time.time()

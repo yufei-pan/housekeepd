@@ -36,8 +36,10 @@ _PART_BREAKS = re.compile(r"[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])")
 # An address, a path or a placeholder, judged by its whole shape (a password that merely starts with `/` or `$` still
 # counts). A URL is an address when it has no `@`, whatever its port; `scheme://user:pass@host` is not one.
 _NOT_A_SECRET = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s@]*|~?\.{0,2}/[\w.\-/@+]*|\$\{?\w+\}?|<[^>]*>|[x*]+")
-# 3. A line that is a header, not a value: [section], [[table]], a YAML `name:` with no value, a comment.
-_HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*")
+# 3. A line that is a header, not a value: [section], [[table]], a YAML `name:` with no value, a comment, a PEM
+# armour line (`-----BEGIN OPENSSH PRIVATE KEY-----`: a label every key of its type carries, so as a known value it would
+# stop scrub's private-key rules matching any other key of that type, in every door).
+_HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*|-----(?:BEGIN|END) [A-Z0-9 ]+-----")
 _NETRC_LINE = re.compile(r"(?i)(?:default\s*|(?:machine|login|account|port|password)\s+\S+\s*)+")    # only netrc's words
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S+)")
 _PGPASS = re.compile(r"[^:\s]+:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")    # host:port:db:user:password

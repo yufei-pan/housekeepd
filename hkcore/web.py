@@ -69,10 +69,10 @@ IDLE_S = 60    # a connection that sends nothing for this long is closed: every 
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
-         "svg": "image/svg+xml", "png": "image/png", "ico": "image/x-icon", "jpg": "image/jpeg", "webp": "image/webp"}
+         "svg": "image/svg+xml", "png": "image/png", "ico": "image/x-icon", "jpg": "image/jpeg"}
 _STATIC = re.compile(r"[A-Za-z0-9_.-]+\.(js|css|svg|png|ico)")
 _OUT = re.compile(r"/out/(\d+)/([^/]+)")
-_OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(svg|png|ico|jpg|webp)")    # images only: a tool's file is never a script
+_OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(png|jpg)")    # what images.ImageFilter writes, by magic bytes: nothing else is served
 _SURROGATE = re.compile("[\ud800-\udfff]")
 _FIX = re.compile(r"/api/fix/([^/]+)")
 _CASE = re.compile(r"/api/cases/(\d+)(?:/([^/]+))?")
@@ -158,36 +158,65 @@ def _origin(url):
 
 
 _PEM_HEAD, _PEM_TAIL = re.compile(scrub.PEM_HEAD), re.compile(scrub.PEM_TAIL)
+# The body lines of an armoured private key: base64, a `Name: value` header (Proc-Type, DEK-Info) or a blank line. A
+# line that is none of these can't be in the block, so a hold that reaches one was not a key.
+_PEM_BODY = re.compile(r"[A-Za-z0-9+/=]*|[A-Za-z][A-Za-z0-9-]*:.*")
+_LINES = re.compile(r"[^\n]*\n|[^\n]+")
 
 
 class _LineDoor:
-    """A run's output redacted as it streams, line by line, so the stream reads like the door's redaction of the
-    stored copy. scrub has one rule that spans lines, the private-key block: a line with its head starts a hold, kept
-    until a line brings its tail and then redacted as one text. A run that ends inside a block sends the held part as
-    one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the hold always ends and is bounded."""
+    """A run's output redacted as it streams, so the stream reads like the door's redaction of the stored copy. scrub
+    has one rule that spans lines, the private-key block: a line with its head starts a hold, kept (a list: each new line
+    is checked alone) until a line brings its tail, and then redacted as one text. A line that can't be part of the
+    block (`_PEM_BODY`) ends the hold: what was held goes out as one [redacted] and the stream goes on, so a line that
+    only names a head (a grep for it) costs one marker, not the rest of the run. A run that ends inside a block sends
+    the held part as one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the hold always ends.
+    `known` is a function giving the current known set, asked for each piece of output: a key added to a secret file
+    mid-run counts from the next piece (Config.secrets re-reads only when a file changed)."""
 
     def __init__(self, known):
         self.known, self.held = known, []
 
-    def feed(self, line):
-        """What to send for `line`: [] while a block is held, else one text."""
-        if not self.held and not _PEM_HEAD.search(line):
-            return [scrub.redact(line, self.known)]
-        self.held.append(line)
-        text = "".join(self.held)
-        last = None
-        for last in _PEM_HEAD.finditer(text):
-            pass
-        if not _PEM_TAIL.search(text, last.end()):
-            return []
-        self.held = []
-        return [scrub.redact(text, self.known)]
+    def feed(self, text):
+        """What to send for a piece of output (whole lines): a list of texts, empty while a block is held."""
+        known = self.known()
+        if not self.held and not _PEM_HEAD.search(text):
+            return [scrub.redact(text, known)]
+        out, plain = [], []
+
+        def flush():
+            if plain:
+                out.append(scrub.redact("".join(plain), known))
+                plain.clear()
+
+        for line in _LINES.findall(text):
+            if self.held:
+                if _PEM_TAIL.search(line):
+                    self.held.append(line)
+                    held, self.held = "".join(self.held), []
+                    out.append(scrub.redact(held, known))
+                    continue
+                if _PEM_BODY.fullmatch(line.rstrip()):
+                    self.held.append(line)
+                    continue
+                out.append(self._cut())
+            last = None
+            for last in _PEM_HEAD.finditer(line):
+                pass
+            if last is None or _PEM_TAIL.search(line, last.end()):
+                plain.append(line)
+            else:
+                flush()
+                self.held = [line]
+        flush()
+        return out
+
+    def _cut(self):
+        text, self.held = "".join(self.held), []
+        return scrub.REDACTED + ("\n" if text.endswith("\n") else "")
 
     def end(self):
-        if not self.held:
-            return []
-        text, self.held = "".join(self.held), []
-        return [scrub.REDACTED + ("\n" if text.endswith("\n") else "")]
+        return [self._cut()] if self.held else []
 
 
 def _done(r, offer=None):
@@ -1262,8 +1291,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self._started = True
-        known = self.server.config.secrets()    # once a run: the stream's door (_LineDoor)
-        door = _LineDoor(known)
+        door = _LineDoor(self.server.config.secrets)
         while True:
             lines, last = [], False
             while True:
@@ -1273,7 +1301,7 @@ class _Handler(BaseHTTPRequestHandler):
                     lines += [{"out": text} for text in door.feed(value)]
                 else:
                     lines += [{"out": text} for text in door.end()]
-                    lines.append({"done": scrub.redact_tree(_done(*value), known)})
+                    lines.append({"done": scrub.redact_tree(_done(*value), self.server.config.secrets())})
                     last = True
                     break
                 try:

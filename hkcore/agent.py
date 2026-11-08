@@ -376,6 +376,7 @@ class AgentRunner:
         self.notifier, self.clock = notifier, clock
         self._lock = threading.RLock()
         self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case
+        self._differs_memo = {}    # prompt id -> (known set, text, does the door change it): see _differs
         self._asked = {}    # prompt id -> what only memory holds of an open prompt: the raw input above all
         self._interrupts = itertools.count(1)
         self._stop = None    # the daemon's stop event, from start()
@@ -1118,7 +1119,8 @@ class AgentRunner:
         # with its line, at the next start
         if asked is None or row["state"] != "open" or self._stopping():
             raise PromptGone(PROMPT_GONE)
-        if allow and row["kind"] != "question" and self._differs(row["differs"], asked["raw"]):
+        if allow and row["kind"] != "question" and (row["differs"] or scrub.redact(asked["raw"], self.config.secrets())
+                                                    != asked["raw"]):
             raise AllowRefused(ALLOW_WHY)    # at the source: an old page, the API and a typed allow read redacted text too
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
@@ -1160,10 +1162,20 @@ class AgentRunner:
             asked = self._asked.get(prompt_id)
             return asked["raw"] if asked else None
 
-    def _differs(self, stored, text):
-        """Does the door change what would run? `stored` is the row's own answer from when it opened; `text` is checked
-        again, so a key added to a secret file since counts too."""
-        return bool(stored) or scrub.redact(text, self.config.secrets()) != text
+    def _differs(self, p, text):
+        """Does the door change what would run? The row's own answer from when it opened, or `text` redacted again, so a
+        key added to a secret file since counts too. The second is a pass over the whole text on every poll of the status
+        and every view, so it is kept per prompt and recomputed only when the secret set or the text changes (a pending
+        200 KB Write cost 70 ms of CPU a poll before: tests/test_hk_agent.py pins that it is not redacted twice)."""
+        if p["differs"]:
+            return True
+        known = self.config.secrets()
+        memo = self._differs_memo.get(p["id"])
+        if memo is not None and memo[0] == known and memo[1] == text:
+            return memo[2]
+        answer = scrub.redact(text, known) != text
+        self._differs_memo[p["id"]] = (known, text, answer)
+        return answer
 
     def _seen(self, text):
         """Outside text in the form a column, a line or `hk` may hold."""
@@ -1934,15 +1946,18 @@ class AgentRunner:
         client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's detail carries the whole of it.
         `differs`: the door changes what would run, so it can't be allowed, and `allow_why` (for a command or a plan;
         "" otherwise) is the server's words for why, the same on every client."""
-        views = []
-        for p in self.store.open_prompts(case_id):
+        views, open_prompts = [], self.store.open_prompts(case_id)
+        if case_id is None:    # the status sees every open prompt: the memo keeps those and no others
+            self._differs_memo = {p["id"]: self._differs_memo[p["id"]] for p in open_prompts
+                                  if p["id"] in self._differs_memo}
+        for p in open_prompts:
             text = p["shown"]
             if p["kind"] == "tool":    # a plan and a question's words are read, not run: they get no escapes
                 shown = visible(text)
                 marked = shown != text
             else:
                 shown, marked = text, False
-            differs = self._differs(p["differs"], text)
+            differs = self._differs(p, text)
             over = cut and len(shown) > SHOWN_MAX
             case = self._case(p["case_id"])
             views.append({"id": p["id"], "case": p["case_id"], "host": case["host"],
