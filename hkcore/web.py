@@ -186,11 +186,19 @@ class _LineDoor:
     to a secret file mid-run counts from the next piece (Config.secrets re-reads only when a file changed)."""
 
     def __init__(self, known):
-        self.known, self.held = known, []
+        self.known, self.held, self.partial = known, [], ""
 
     def feed(self, text):
-        """What to send for a piece of output (whole lines): a list of texts, empty while a block is held."""
-        known = self.known()
+        """What to send for a piece of output: a list of texts, empty while a block is held. A line longer than the
+        runner's 64 KiB piece comes in pieces; its unfinished end is kept until its newline or the end of the run, so a
+        token across a piece edge is redacted whole, as in the stored copy (the run's 1 MiB cap bounds what is kept)."""
+        text = self.partial + text
+        cut = text.rfind("\n") + 1
+        text, self.partial = text[:cut], text[cut:]
+        return self._lines(text, self.known()) if text else []
+
+    def _lines(self, text, known):
+        """What to send for whole lines of output (the last may lack its newline at the end of a run)."""
         if not self.held and not _PEM_HEAD.search(text):
             return [scrub.redact(text, known)]
         out, plain = [], []
@@ -239,7 +247,9 @@ class _LineDoor:
         return scrub.REDACTED + ("\n" if text.endswith("\n") else "")
 
     def end(self):
-        return [self._cut()] if self.held else []
+        out = self._lines(self.partial, self.known()) if self.partial else []
+        self.partial = ""
+        return out + ([self._cut()] if self.held else [])
 
 
 def _done(r, offer=None):

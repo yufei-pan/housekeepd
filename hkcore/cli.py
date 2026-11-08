@@ -1440,16 +1440,20 @@ def _notes_host(client, notes, text):
 
 
 def _notes_read(name):
-    """The notes a --set was edited from: `hk notes HOST` output in file `name` (`-` stdin), whose one newline a line
-    is taken off the end. Fail 2 when the file can't be read."""
+    """The notes a --set was edited from: `hk notes HOST` output in file `name` (`-` stdin), as it is. Fail 2 when the
+    file can't be read."""
     if name == "-":
-        return _stdin_text()
+        return sys.stdin.buffer.read().decode("utf-8", "replace")
     try:
         with open(name, "rb") as f:
-            text = f.read().decode("utf-8", "replace")
+            return f.read().decode("utf-8", "replace")
     except OSError as e:
         raise Fail(2, "can't read %s: %s" % (name, e.strerror or e))
-    return text[:-1] if text.endswith("\n") else text
+
+
+def _shown(notes):
+    """A host's notes as `hk notes HOST` prints them."""
+    return "".join(term.safe(line) + "\n" for line in notes.splitlines())
 
 
 def cmd_notes(client, argv):
@@ -1482,7 +1486,7 @@ def cmd_notes(client, argv):
     host = _notes_host(client, notes, positional[0])
     current = notes.get(host) or ""
     if change is None:
-        say("".join(term.safe(line) + "\n" for line in current.splitlines()))
+        say(_shown(current))
         return 0
     text = _stdin_text() if found[change] == "-" else found[change]
     if change == "--append" and not text.strip():
@@ -1491,7 +1495,10 @@ def cmd_notes(client, argv):
         raise Fail(2, "host notes are at most %d bytes" % HOST_NOTES_MAX)
     read = current
     if change == "--set" and "--read" in found:
-        read = _notes_read(found["--read"])
+        # FILE as `hk notes HOST` prints the notes now: the view itself (the print can't be undone exactly: control
+        # characters are shown escaped); anything else goes as it is, and the server refuses it as stale
+        raw = _notes_read(found["--read"])
+        read = current if raw == _shown(current) else raw[:-1] if raw.endswith("\n") else raw
     elif change == "--set" and MARK.search(text):
         say("hk: the [redacted N] markers were matched against the notes as they are now (--read FILE checks that "
             "they haven't changed since you read them)\n", sys.stderr)

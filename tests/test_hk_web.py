@@ -2840,7 +2840,32 @@ def test_the_line_that_ends_a_hold_is_sent_as_the_stored_copy_hides_it():
     lines = [PROBE_HEAD + "\n", b1 + "\n", tok + "~abc\n", b2 + "\n", PROBE_TAIL + "\n"]
     assert tok not in scrub.redact("".join(lines))
     out = _stream(lines)
-    assert tok not in "".join(out) and b1 not in "".join(out) and "[redacted]~abc\n" in out
+    assert tok not in "".join(out) and b1 not in "".join(out)
+    assert out[:2] == ["[redacted]\n", "[redacted]\n"]    # the held part, then the line as the stored copy hides it
+
+
+def test_a_token_across_a_runner_piece_edge_is_redacted_whole(tmp_path):
+    """R31: the runner cuts a line longer than 64 KiB into pieces, and each piece went through the door alone, so a
+    token across the edge showed in the stream while the stored copy hid it. The real pump and _Output feed the door;
+    it keeps a line's unfinished end until its newline."""
+    import threading
+    from hkcore import runner, scrub, web
+    tok = "gh" "p_" + "Ab1Cd2Ef3Gh4Ij5Kl6Mn7Op8Qr9St0Uv1Wx2"    # made up, 40 characters
+    text = "x" * (runner._Output.limit - 20) + tok + " trailing words\nplain line\n"
+    path = tmp_path / "out.txt"
+    path.write_text(text)
+    pieces = []
+    sink = runner._Output(on_output=pieces.append)
+    with open(path, "rb") as stream:
+        runner._pump(stream, sink, threading.Event())
+    assert len(pieces) >= 2 and tok not in pieces[0] and tok not in pieces[1]    # the edge is inside the token
+    door, out = web._LineDoor(lambda: ()), []
+    for piece in pieces:
+        out += door.feed(piece)
+    out += door.end()
+    assert tok[4:] not in "".join(out) and "".join(out) == scrub.redact(text)
+    door = web._LineDoor(lambda: ())
+    assert door.feed("no newline at the end") == [] and door.end() == ["no newline at the end"]
 
 
 def test_two_private_keys_run_together_are_both_held():

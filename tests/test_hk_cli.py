@@ -778,6 +778,16 @@ def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
     assert code == 2 and "--read goes with --set" in err
     code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "missing")], srv)
     assert code == 2 and "can't read" in err
+    # R27: FILE as `hk notes HOST` prints the notes now is the view itself, even where the print escapes a character
+    srv.engine.notes_result["notes"]["hub"] = "bell\x07 here\n\ntwo blank [redacted 1]"
+    code, shown, _ = run_hk(["notes", "hub"], srv)
+    assert "\x07" not in shown
+    (tmp_path / "read2").write_text(shown)
+    code, out, err = run_hk(["notes", "hub", "--set", "-", "--read", str(tmp_path / "read2")], srv, input="new [redacted 1]")
+    assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted 1]"
+    srv.engine.notes_result["notes"]["hub"] = "bell\x07 here\n\ntwo blank [redacted 1]"
+    code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", "-"], srv, input=shown)    # --read - alike
+    assert code == 0 and srv.engine.notes_read == "bell\x07 here\n\ntwo blank [redacted 1]"
 
 
 def test_hk_notes_append_from_stdin(srv):

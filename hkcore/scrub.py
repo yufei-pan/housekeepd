@@ -40,7 +40,7 @@ KEYWORD = (r'''(?:(?<![A-Za-z])(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|pas
 QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in quotes, taken whole
 PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
 PEM_TAIL = r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
-PEM_BODY = r'''(?:\\[nr]|[\sA-Za-z0-9+/=:\-.,()])'''    # one character of a block's body (the stream's hold uses it too)
+PEM_BODY = r'''(?:\\+[nr]|[\sA-Za-z0-9+/=:\-.,()])'''    # one character of a block's body (the stream's hold uses it too)
 PLACEHOLDERS = {'pass', 'password', 'passwd', 'pw', 'pwd', 'secret', 'token', 'pass123'}
 
 
@@ -81,7 +81,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
     ('private-key', PEM_HEAD + PEM_BODY + '*?' + PEM_TAIL),
-    ('private-key', PEM_HEAD + r'''(?:\\[nr]|\s)+(?=[A-Za-z0-9+/]{40})(?:\\[nr]|[\sA-Za-z0-9+/=])+'''),
+    ('private-key', PEM_HEAD + r'''(?:\\+[nr]|\s)+(?=[A-Za-z0-9+/]{40})(?:\\+[nr]|[\sA-Za-z0-9+/=])+'''),
     ('password-hash', r'\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+'
                       r'\$[A-Za-z0-9+/]{8,}\$[A-Za-z0-9+/]{16,}|\$[56]\$(?:rounds=[0-9]+\$)?[./A-Za-z0-9]{1,16}\$'
                       r'[./A-Za-z0-9]{43,86}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{43}'),
@@ -254,102 +254,114 @@ class Door:
 # Text shaped like a marker, however damaged: `[redacted]`, a numbered one, one garbled inside its brackets, any case
 # and space after the `[`, closed or not (then only `[redacted` itself). The notes view sets it aside before the rules
 # run and hides it whole, numbered, its raw text itself, so marker text already in the notes round-trips; a save refuses
-# any that is left once the numbered markers are put back. Only the view: redact() scans it like any text.
-MARK = re.compile(r"(?i)\[\s*redacted(?:[^\[\]\n]*\])?")
-_NUMBERED = re.compile(r"\[redacted ([1-9][0-9]{0,8})\]")
-_PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,9})?\]")    # what redact() sets aside: a marker that holds no secret
-_PEM_RULES = [rx for rx in _TOKENS if rx.pattern.startswith(PEM_HEAD)]
-_OTHER_TOKENS = [rx for rx in _TOKENS if not rx.pattern.startswith(PEM_HEAD)]
+# any that is left once the numbered markers are put back. Only the view: redact() scans it like any text. Not
+# claude-scrub's `[REDACTED:label]` (a `:` after the word): a line a turn copied from its tool output is text as typed,
+# not a damaged marker refused in words it can't act on. A numbered marker has 1 to 4 digits: an 8,192-byte note holds
+# at most ~1,365 hidden values (6 or more characters each, KNOWN_MIN), and no known value fits in 4 digits, so a
+# digits-only password of 6 or more inside `[redacted ...]` is never taken for a marker.
+MARK = re.compile(r"(?i)\[\s*redacted(?!:)(?:[^\[\]\n]*\])?")
+_NUMBERED = re.compile(r"\[redacted ([1-9][0-9]{0,3})\]")
+_PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,4})?\]")    # what redact() sets aside: a marker that holds no secret
 
 
-def _hide(s, marks, spans):
-    """`s` with each of `spans` (sorted) replaced by [redacted]. `marks` is [(where, raw, literal)], sorted, one for every
-    [redacted] in `s`: the raw text it stands for, and whether that is marker text the input already held (MARK). The
-    result's marks give each new one the raw text it covers, the raws of the marks inside it put back. A span that
-    cuts into a mark takes the whole mark; a span that overlaps the one before is one with it. Linear in spans and marks
-    (a run's output can hold thousands)."""
-    if not spans:
-        return s, marks
-    n = len(REDACTED)
-    ends = [p + n for p, _, _ in marks]
-    wide = []
-    for x, y in spans:
-        k = bisect.bisect_right(ends, x)    # the first mark that ends after x
-        if k < len(marks) and marks[k][0] < x:
-            x = marks[k][0]
-        while k < len(marks) and marks[k][0] < y:
-            y = max(y, ends[k])
-            k += 1
-        if wide and x < wide[-1][1]:
-            wide[-1] = (wide[-1][0], max(y, wide[-1][1]))
+_PEM_OPEN = _TOKENS[[i for i, (name, p) in enumerate(TOKEN_RULES) if name == "private-key"][1]]    # the no-END rule
+# The rest of a word the no-END rule cut into (a token glued on after an escaped line break: `\nhf_...`, whose
+# `(?<![A-Za-z0-9])` no rule can meet): token characters, as _TOKEN_CHAR, and the `.~` some tokens hold.
+_WORD_REST = re.compile(r"[A-Za-z0-9+/_\-.~]*")
+
+
+def _merged(spans):
+    """`spans` sorted, those that overlap or touch made one."""
+    out = []
+    for x, y in sorted(spans):
+        if out and x <= out[-1][1]:
+            out[-1] = (out[-1][0], max(y, out[-1][1]))
         else:
-            wide.append((x, y))
-    out, kept, at, length, i = [], [], 0, 0, 0
-    for x, y in wide:
-        while i < len(marks) and marks[i][0] < x:    # the marks before this span stay, moved
-            kept.append((marks[i][0] - at + length, marks[i][1], marks[i][2]))
-            i += 1
-        out.append(s[at:x])
-        length += x - at
-        raw, cur = [], x
-        while i < len(marks) and marks[i][0] < y:    # the marks inside it: their raw text goes into its own
-            raw += [s[cur:marks[i][0]], marks[i][1]]
-            cur = marks[i][0] + n
-            i += 1
-        kept.append((length, "".join(raw) + s[cur:y], False))
-        out.append(REDACTED)
-        length += n
-        at = y
-    kept += [(p - at + length, raw, lit) for p, raw, lit in marks[i:]]
-    return "".join(out) + s[at:], kept
+            out.append((x, y))
+    return out
 
 
-def _outside(spans, marks):
-    """`spans` without those that lie inside one mark's own `[redacted]`: a known value or a piece found in the stand-in
-    text (a value `redacted`, say) is no text of the input."""
-    n = len(REDACTED)
-    starts = [p for p, _, _ in marks]
-    keep = []
-    for x, y in spans:
-        k = bisect.bisect_right(starts, x) - 1
-        if k >= 0 and starts[k] <= x and y <= starts[k] + n:
-            continue
-        keep.append((x, y))
-    return keep
+def _hits(text, known):
+    """Every rule's hits on `text`, merged (_merged). Each rule looks at `text` itself, never at another rule's result,
+    so no match can hide another's from its rule. Then again on `text` with every hit so far blanked out (NULs, the
+    same length, so the places stay): a hit can make the edge another rule needs (a known value right before a token
+    is the edge the token's `(?<![A-Za-z0-9])` asks for), as rewriting in turn did. Until a round finds nothing new,
+    so whatever order rules would run in, what any of them would find is hidden; most texts take one or two rounds."""
+    spans = _merged(_hits_once(text, known))
+    while spans:
+        blank, at = [], 0
+        for x, y in spans:
+            blank += [text[at:x], "\x00" * (y - x)]
+            at = y
+        found = _merged(spans + _hits_once("".join(blank) + text[at:], known))
+        if found == spans:
+            return spans
+        spans = found
+    return spans
+
+
+def _hits_once(text, known):
+    """One round of every rule's hits on `text`: the private-key blocks and the other token patterns (the whole match),
+    the known values, the pieces a cut left, and the value patterns (group 1, when the check agrees)."""
+    spans = []
+    for rx in _TOKENS:
+        if rx is _PEM_OPEN:    # a block with no END stops at the first character outside base64: what it cut into
+            spans += [(m.start(), _WORD_REST.match(text, m.end()).end()) for m in rx.finditer(text)]    # goes too
+        else:
+            spans += [m.span() for m in rx.finditer(text)]
+    values, cuttable = _known(tuple(known))
+    for value in values:
+        i = text.find(value)
+        while i >= 0:
+            spans.append((i, i + len(value)))
+            i = text.find(value, i + len(value))
+    spans += _piece_spans(text, cuttable)
+    for rx, check in _VALUES:
+        spans += [m.span(1) for m in rx.finditer(text) if not check or check(m.group(1))]
+    return spans
 
 
 def _hidden(text, known, literal):
     """The one pipeline behind redact() and notes_view(): `text` with each secret replaced by [redacted], and the marks
-    [(where, raw, literal)] that say what each [redacted] stands for. Text that `literal` matches is set aside first,
-    as a literal mark: redact() sets aside only exact markers (_PLAIN_MARK), which hold no secret; the notes view any
-    marker-shaped text (MARK), hidden whole, so it may hide more than redact(), never less. Then the private-key blocks, before the known values: a known value inside a key (the
-    first body line of an unencrypted OpenSSH key is the same in every key of its type) would put a marker in the
-    block and the rules would no longer see it. Then the known values (longest first), the pieces a cut left, the other
-    token patterns, and the value patterns (group 1, when the check agrees)."""
-    out, marks, at, cut = [], [], 0, 0
-    for m in literal.finditer(text):
-        out.append(text[at:m.start()])
-        cut += m.start() - at
-        marks.append((cut, m.group(0), True))
+    [(where, raw, literal)] that say what each [redacted] stands for, in order. The secrets are the union of every
+    rule's hits on `text` (_hits), hits that overlap or touch one span, so order does not matter: a known value inside a
+    key no longer breaks the key's rule, and the no-END key rule eating the start of a token on the next line no longer
+    leaves the rest for no rule to see. Text that `literal` matches is set aside as a literal mark: redact() sets aside
+    only exact markers (_PLAIN_MARK), which hold no secret; the notes view any marker-shaped text (MARK), hidden whole,
+    so it may hide more than redact(), never less. A hit inside one literal is no text of a secret (a known value
+    `redacted`); a hit that overlaps one takes it into its span. Linear in hits and literals."""
+    lits = [m.span() for m in literal.finditer(text)]
+    lit_ends = [y for _, y in lits]
+    spans = []
+    for x, y in _hits(text, known):
+        k = bisect.bisect_right(lit_ends, x)    # the first literal that ends after x
+        if k < len(lits) and lits[k][0] <= x and y <= lits[k][1]:
+            continue    # inside one literal
+        while k < len(lits) and lits[k][0] < y:    # literals it overlaps: into the span
+            x, y = min(x, lits[k][0]), max(y, lits[k][1])
+            k += 1
+        if spans and x <= spans[-1][1]:    # overlapping or touching: one span
+            px, py = spans[-1]
+            x, y = min(x, px), max(y, py)
+            spans.pop()
+        spans.append((x, y))
+    regions = [(x, y, False) for x, y in spans]
+    k = 0
+    for x, y in lits:    # literals no span took
+        while k < len(spans) and spans[k][1] <= x:
+            k += 1
+        if k == len(spans) or not (spans[k][0] <= x and y <= spans[k][1]):
+            regions.append((x, y, True))
+    regions.sort()
+    out, marks, at, length = [], [], 0, 0
+    for x, y, lit in regions:
+        out.append(text[at:x])
+        length += x - at
+        marks.append((length, text[x:y], lit))
         out.append(REDACTED)
-        cut += len(REDACTED)
-        at = m.end()
-    s = "".join(out) + text[at:]
-    for rx in _PEM_RULES:
-        s, marks = _hide(s, marks, [m.span() for m in rx.finditer(s)])
-    values, cuttable = _known(tuple(known))
-    for value in values:
-        spans, i = [], s.find(value)
-        while i >= 0:
-            spans.append((i, i + len(value)))
-            i = s.find(value, i + len(value))
-        s, marks = _hide(s, marks, _outside(spans, marks))
-    s, marks = _hide(s, marks, _outside(_piece_spans(s, cuttable), marks))
-    for rx in _OTHER_TOKENS:
-        s, marks = _hide(s, marks, [m.span() for m in rx.finditer(s)])
-    for rx, check in _VALUES:
-        s, marks = _hide(s, marks, [m.span(1) for m in rx.finditer(s) if not check or check(m.group(1))])
-    return s, marks
+        length += len(REDACTED)
+        at = y
+    return "".join(out) + text[at:], marks
 
 
 def _render(s, marks, mark):
@@ -401,10 +413,11 @@ def restore(sent, read, stored, known=()):
     text of the hidden value it names (notes_view). Stale unless `read` is the view as it reads now (the notes or the
     secret set changed since). None when a marker in `sent` isn't a number of the view, or marker text is left once the
     numbered ones are put back (a bare [redacted], an unknown number, a marker edited or damaged): nobody can tell what
-    it stands for. Shown when a value put back would show in the saved notes (a pattern-only secret moved away from its
-    label); a known value is hidden anywhere, so it moves freely. Everything else is as typed, so moves, swaps, deletes
+    it stands for. Shown when a value put back would show in the saved notes as redact() reads them (a pattern-only
+    secret moved away from its label); a known value is hidden anywhere, so it moves freely. Everything else is as typed, so moves, swaps, deletes
     and copies of markers are exact."""
     view, raws = notes_view(stored, known)
+    secret = [not lit for _, _, lit in _hidden(str(stored), known, MARK)[1]]    # a literal is no value to keep hidden
     if read != view:
         raise Stale("the notes changed since they were read")
     out, put, at, length = [], [], 0, 0
@@ -415,14 +428,15 @@ def restore(sent, read, stored, known=()):
         raw = raws[int(m.group(1)) - 1]
         out += [typed, raw]
         length += len(typed)
-        put.append((length, length + len(raw)))
+        if secret[int(m.group(1)) - 1]:
+            put.append((length, length + len(raw)))
         length += len(raw)
         at = m.end()
     if MARK.search(sent[at:]):
         return None
     whole = "".join(out) + sent[at:]
     if put:
-        hidden = _raw_spans(_hidden(whole, known, MARK)[1])
+        hidden = hidden_spans(whole, known)    # where redact() hides: the triage model and pushes read it so
         k = 0
         for x, y in put:    # both in order: each put-back value inside one hidden span
             while k < len(hidden) and hidden[k][1] <= x:

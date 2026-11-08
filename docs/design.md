@@ -1128,12 +1128,18 @@ it; the scout reviews it, through `listeners:<host>`.
 `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
 the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
-are one pipeline (`scrub._hidden`, spans that record what each `[redacted]` covers): the two private-key rules first,
-then the known values (longest first), the pieces a cut left, the other token rules and the value rules. The blocks go
-first because a known value inside a key would put a marker in the block and the rules would miss it: an unencrypted
-OpenSSH key's first body line is the same in every key of its type, so the user's own key in `secret_paths` used to
-unhide four of five body lines of any other such key. `redact()` scans every character, marker-shaped text included;
-it sets aside only an exact `[redacted]` or `[redacted N]` (digits only, no secret), so a known value can't cut into one.
+are one pipeline (`scrub._hidden`): every rule (the two private-key rules, the known values, the pieces a cut left, the
+token rules, the value rules) looks at the same text, never at another rule's result, and the hidden spans are the
+union of their hits, hits that overlap or touch one span. Order does not matter, so no rule's match can hide another's:
+taking the blocks after the known values let a known line inside a key (an unencrypted OpenSSH key's first body line is
+the same in every key of its type) break the key's rule, and taking them first let the no-END rule eat the start of a
+token on the next line (the first lines of a key, as `head -4` gives, then `ghp_...`) so no rule saw the rest. A round
+then runs again on the text with every hit so far blanked out (NULs, the same length), until nothing new is found,
+since a hit can make the edge another rule needs (a known value right before a token meets the token's
+`(?<![A-Za-z0-9])`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
+escaped break). The private-key rules take one or more backslashes before `n` or `r` (JSON inside JSON).
+`redact()` scans every character, marker-shaped text included; it sets aside only an exact `[redacted]` or
+`[redacted N]` (1 to 4 digits, no secret), so a known value can't cut into one.
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
@@ -1317,10 +1323,11 @@ No run has a folder of its own to write into (the runner sets no `HK_OUT`), so n
 **Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
 --append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
 door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s pipeline with each
-hidden value numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an occurrence, so equal values don't
+hidden value numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an occurrence (1 to 4 digits: an
+8,192-byte note holds at most ~1,365 hidden values of 6 or more characters), so equal values don't
 read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). Text already shaped
 like a marker in the stored notes (`scrub.MARK`: any case, a space after the `[`, garbled or unclosed; a literal
-someone typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
+someone typed; not claude-scrub's `[REDACTED:label]`, which a turn may copy from its tool output and is text as typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
 so it round-trips and never collides; there the view hides more than `redact()` (which scans it, so a secret inside is
 caught), never less, the one place the two differ. The door leaves the view as it is: a numbered marker is an exact
 marker, which `redact()` sets aside, and a test over every rule and every keyword form pins `redact(view) == view`. A whole
@@ -1333,10 +1340,12 @@ text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes
 markers are put back (a bare `[redacted]`, an unknown number, a marker edited or damaged: `[Redacted 1]`, `[redacted 1`)
 is a 409 `markers`: "a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload
 the notes", never dropped as typed text. A value put back must stay hidden where it lands: unless each lies inside a
-hidden span of the saved notes' view, the answer is a 409 `markers`, "that hidden value would show where it was moved:
+span `redact()` hides in the saved notes (what the triage model and pushes read; marker text the notes held is no
+value), the answer is a 409 `markers`, "that hidden value would show where it was moved:
 keep it after its label, or retype it; or reload the notes" (a pattern-only secret moved away from its label); a value
-from `secret_paths` is hidden anywhere, so it moves freely. `hk notes HOST --set TEXT --read FILE` sends FILE, the
-`hk notes HOST` output TEXT was edited from, as `read`; without `--read` it sends the notes as they are now, and says so
+from `secret_paths` is hidden anywhere, so it moves freely. `hk notes HOST --set TEXT --read FILE` sends the view as
+`read` when FILE (`-` stdin) is what `hk notes HOST` prints for the notes now, and FILE itself otherwise (so a change
+since is a 409 `stale`); without `--read` it sends the notes as they are now, and says so
 on stderr when TEXT holds a marker. The page, after a 200, replaces its text by the answer's `notes` (whose numbers are
 the new view's) when the person didn't type meanwhile, and keeps the old `read` otherwise, so the next save is stale,
 never misnumbered. A save with no `read` (a page from

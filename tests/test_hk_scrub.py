@@ -129,7 +129,7 @@ def test_the_notes_view_numbers_each_hidden_value_in_order():
     assert raws == [KEY, OTHER, KEY]
     assert scrub.MARK.sub(M, v) == redact(stored, (KEY, OTHER))    # redact()'s text, numbered
     assert scrub.notes_view("", (KEY,)) == ("", []) and scrub.notes_view("plain", ()) == ("plain", [])
-    assert scrub.notes_view(KEY + OTHER, (KEY, OTHER))[0] == "[redacted 1][redacted 2]"    # side by side
+    assert scrub.notes_view(KEY + OTHER, (KEY, OTHER))[0] == "[redacted 1]"    # side by side: hits that touch are one
 
 
 def test_restore_puts_each_value_back_by_its_number():
@@ -447,3 +447,86 @@ def test_the_view_passes_the_door_unchanged_under_every_rule():
         for f in fronts:
             line = f + "[redacted %d]" % n
             assert redact(line, (KEY,)) == line, line
+
+
+def _blocks_without_end():
+    """Key fragments with no END line (what `head -4` or a read with a limit gives): a head and 1 to 3 body lines, in
+    plain, escaped and double-escaped (JSON in JSON) form. Made up past the OpenSSH format's public prefix."""
+    heads = ["-----BEGIN " "PRIVATE KEY-----", SSH_HEAD, "-----BEGIN RSA " "PRIVATE KEY-----"]
+    out = []
+    for h in heads:
+        for body in (PEM_BODY, _ssh_key(9)):
+            for n in (1, 2, 3):
+                for nl in ("\n", "\\n", "\\\\n"):
+                    out.append(h + nl + nl.join(body[:n]) + nl)
+    return out
+
+
+def test_a_block_with_no_end_does_not_hide_a_secret_on_the_next_line_from_its_rule():
+    """R25: the first lines of a key, then a token on the next line. The no-END rule's class ran into the token's
+    letters up to `_`, and with the rules taking turns no later rule could match the rest, so it showed. Every rule now
+    looks at the same text and the hits are one union: a dozen token kinds, a known value, `password:`, `token=` and a
+    URL password after such a block are hidden."""
+    b = "Ab1" * 14
+    tokens = ["gh" "p_" + b, "gl" "pat-" + b, "hf" "_" + b, "jina" "_" + b, "gs" "k_" + b, "xa" "i-" + b, "r8" "_" + b,
+              "sk-" "ant-api03-" + b, "sk-" "proj-" + b, "np" "m_" + b[:36], "dckr" "_pat_" + b, "sk" "_live_" + b,
+              "xo" "xb-" + "1234567890ab", "AI" "za" + ("A1b" * 12)[:35], KEY]
+    four = "-----BEGIN " "PRIVATE KEY-----\n" + "\n".join(PEM_BODY[:3]) + "\n"
+    for secret in tokens:
+        for text in (four + secret, four + secret + "\nmore", four + "\n" + secret):
+            assert secret[4:] not in redact(text, (KEY,)), secret[:6]
+            assert secret[4:] not in scrub.notes_view(text, (KEY,))[0]
+    for line, value in (("password: ", "Hunter2" "pass9x"), ("token=", "Ab1" * 5), ("https://alice:", "Pw1" "x9q")):
+        text = four + line + value + ("@example.com/" if line.startswith("https") else "")
+        assert value not in redact(text), line
+    # a known value that is the URL's user no longer stops the URL-password rule seeing the password after it
+    assert "Pw1" "x9q" not in redact("https://%s:%s@example.com/" % (KEY, "Pw1" "x9q"), (KEY,))
+
+
+def test_whatever_a_sample_hides_alone_it_hides_after_a_key_fragment():
+    """The rules' order no longer matters: each rule's sample, after any key fragment with no END (plain, escaped,
+    double-escaped) and a line break, a space or an escaped break, hides at least what it hides after plain text."""
+    samples = _rule_lines() + ["password: " + "Hunter2" "pass9x", "token=" + "Ab1" * 5,
+                               "https://alice:" + "Pw1" "x9q" + "@example.com/"]
+    for frag in _blocks_without_end():
+        for sep in ("\n", " ", "\\n"):
+            for sample in samples:
+                alone = "x" + sep + sample
+                hidden = [sample[x - 1 - len(sep):y - 1 - len(sep)] for x, y in scrub.hidden_spans(alone, (KEY,))
+                          if x >= 1 + len(sep)]
+                after = frag + sep + sample
+                shown = redact(after, (KEY,))
+                for piece in hidden:
+                    assert len(piece) < 6 or piece not in shown, (sample[:12], sep)
+
+
+def test_a_double_escaped_private_key_is_hidden():
+    """R30: a key inside JSON inside JSON has `\\\\n` for its line breaks; the private-key rules take one or more
+    backslashes before n or r."""
+    for nl in ("\\n", "\\\\n", "\\\\\\\\n", "\\r\\n"):
+        text = '{"k": "' + "-----BEGIN " "PRIVATE KEY-----" + nl + nl.join(PEM_BODY) + nl + "-----END " "PRIVATE KEY-----" + '"}'
+        assert not any(line in redact(text) for line in PEM_BODY), nl
+        open_ = '{"k": "' + "-----BEGIN " "PRIVATE KEY-----" + nl + nl.join(PEM_BODY[:2])
+        assert not any(line in redact(open_) for line in PEM_BODY[:2]), nl
+
+
+def test_marker_numbers_have_at_most_four_digits_and_scrub_labels_are_text():
+    """R28: `[redacted N]` takes 1 to 4 digits, so a digits-only password of 6 or more inside `[redacted ...]` is never
+    taken for a marker; R29: claude-scrub's `[REDACTED:label]` (from a turn's tool output) is text, not a marker."""
+    pin = "48213907"    # made up: a digits-only password, known from a secret file
+    assert pin not in redact("seen [redacted %s] here" % pin, (pin,))
+    v, raws = scrub.notes_view("seen [redacted %s] here" % pin, (pin,))
+    assert pin not in v and redact(v, (pin,)) == v
+    stored = "db pass %s\nend" % KEY
+    assert save(stored, lambda s: s + "\n[redacted 12345]", (KEY,)) is None    # five digits: no marker, refused
+    label = "[REDACTED" ":key-value]"
+    assert save(stored, lambda s: s + "\ncopied " + label, (KEY,)) == stored + "\ncopied " + label    # as typed
+    assert label in view("copied " + label + " here")
+
+
+def test_a_literal_marker_text_left_unchanged_saves():
+    """R26: R19 checks a value put back against where redact() hides; marker text the notes held is no value, so an
+    unchanged save with a literal `[redacted` beside a pattern-only secret is saved (it was a 409)."""
+    stored = "pw: " + "Hunter2" "pass9x" + "\nnote [redacted\nend"
+    assert save(stored, lambda s: s) == stored
+    assert save(stored, lambda s: s + "\nmore") == stored + "\nmore"
