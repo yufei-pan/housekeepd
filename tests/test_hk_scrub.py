@@ -1033,10 +1033,11 @@ def test_remnant_max_is_the_longest_remnant_of_a_key_character():
     `\\u002b`. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
     forms writers use either (claude-scrub's S81 test)."""
     import itertools
-    chars = [chr(i) for i in range(128) if scrub._KEY_SHAPE.fullmatch(chr(i) * 16)]
-    assert set("+/_=.-") <= set(chars) and all(c.isalnum() or c in "+/_=.-" for c in chars), chars
+    # _KEY_SHAPE's characters and the two the token rules' formats add (the dot of dotted keys, Telegram's colon)
+    chars = [chr(i) for i in range(128) if scrub._KEY_SHAPE.fullmatch(chr(i) * 16)] + [".", ":"]
+    assert set("+/_=.:-") <= set(chars) and all(c.isalnum() or c in "+/_=.:-" for c in chars), chars
     assert max(len(x) for c in chars for x in scrub._remnants(c)) == scrub.REMNANT_MAX
-    for c in "+/_=.-":
+    for c in "+/_=.:-":
         o = ord(c)
         forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
         written = scrub._char_at(c)[0]
@@ -1499,7 +1500,7 @@ def test_a_vendor_keys_public_prefix_is_no_cut_piece():
     lines read as a cut key. A head piece must reach PIECE_MIN past the header (made-up keys)."""
     keys = {"anthropic": ("sk-ant-api03-", "Zq7" + _r(40)), "openai": ("sk-proj-", "Zq7" + _r(40)),
             "openrouter": ("sk-or-v1-", _r(40, "0123456789abcdef") + "Z9"), "github": ("github_pat_", "Zq7" + _r(40)),
-            "stripe": ("sk_live_", "Zq7" + _r(24))}
+            "stripe": ("sk_live_", "Zq7" + _r(24)), "anthropic refresh token": ("sk-ant-ort01-", "Zq7" + _r(40))}
     for name, (pre, body) in keys.items():
         key = (pre + body,)
         for t in (f"startswith('{pre}')", f'"{pre}"', f"{pre}...", f"`{pre}`", f"x = '{pre}' + y", f"{pre} .", f"{pre}\n",
@@ -1546,8 +1547,9 @@ def _shows_any(values, out, width):
 
 
 def test_a_dotted_vendor_key_is_cut_to_no_piece():
-    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots, which _KEY_SHAPE lacked: a cut of a stored one showed up
-    to 69 of its characters (made-up keys)."""
+    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots, which _KEY_SHAPE lacks: they have pieces through the
+    token rules (key_shaped), and without them a cut of a stored one showed up to 69 of its characters (made-up
+    keys)."""
     b64u = _ALNUM + "-_"
     keys = {"sendgrid": "SG." + _r(22, b64u) + "." + _r(43, b64u),
             "jwt": "eyJ" + _r(20, b64u) + ".eyJ" + _r(20, b64u) + "." + _r(20, b64u),
@@ -1572,12 +1574,42 @@ def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
     for name, key in keys.items():
         assert not any(scrub.mixed(run) for run in scrub._KEY_RUN.findall(key)), name    # no run holds both
         assert scrub.key_shaped(key), name
-        for n in range(scrub.PIECE_MIN + len(key) // 4, len(key)):
-            for shown in ("cut " + key[:n] + "...", "..." + key[-n:] + " end"):
-                out = redact(shown, known)
-                assert not _shows_any([key], out, scrub.PIECE_MIN + 4), (name, n, shown[:8])
+        # every cut: a head piece exists from public_len(key) + PIECE_MIN characters (the header, 0 for AIza and glpat-
+        # whose headers are under 8, is public and no piece), a tail piece from PIECE_MIN; nothing of the key past its
+        # header may show in a run of PIECE_MIN
+        hdr = scrub.public_len(key)
+        for n in range(1, len(key)):
+            for shown, ok in (("cut " + key[:n] + "...", n >= hdr + scrub.PIECE_MIN),
+                              ("..." + key[-n:] + " end", n >= scrub.PIECE_MIN)):
+                if ok:
+                    out = redact(shown, known)
+                    assert not _shows_any([key[hdr:]], out, scrub.PIECE_MIN), (name, n, shown[:8])
     human = "Correct-Horse-Battery-Staple-1"
     assert scrub._KEY_SHAPE.fullmatch(human) and not scrub.key_shaped(human)
+
+
+def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
+    """key_shaped asks the token rules first: a Telegram bot token holds a colon _KEY_SHAPE refuses, so it had no pieces
+    and a `tail -c 36` printed its 35 secret characters. And the dot stays out of _KEY_SHAPE: a hostname stored as a line
+    of a key file is no key, and a text naming its domain keeps it (claude-scrub's S110; made-up values)."""
+    tok = "7123456789:AA" + _r(33, _ALNUM + "_-")
+    assert scrub.key_shaped(tok)
+    for n in range(scrub.PIECE_MIN, len(tok)):
+        for shown in ("cut " + tok[:n] + "...", "..." + tok[-n:] + " end"):
+            assert not _shows_any([tok[11:]], redact(shown, (tok,)), 8), (n, shown[:12])
+    hosts = {"rds": "mydb.c9akciq32abc.us-east-1.rds.amazonaws.com", "cloudfront": "d1a2b3c4d5e6f7.cloudfront.net",
+             "azure": "mystorageacct2024.blob.core.windows.net",
+             "tunnel": "6ff42ae2-765d-4adf-8112-31c55c1551ef.cfargotunnel.com",
+             "ngrok": "a1b2c3d4e5f6.ngrok-free.app", "mail": "mx7k2p9q4r1s.mail.example.com",
+             "nlb": "Prod-NLB-0123456789abcdef.elb.us-west-2.amazonaws.com",
+             "windows": "SRV-DB-0123456789AB.corp.example.com"}
+    texts = {"rds": 'host: "*.rds.amazonaws.com" (any RDS)', "cloudfront": 'served from "cloudfront.net"',
+             "azure": 'see "blob.core.windows.net"', "tunnel": "CNAME to cfargotunnel.com", "ngrok": 'open "ngrok-free.app"',
+             "mail": "write to ops@mail.example.com or bob@mail.example.com", "nlb": 'see "elb.us-west-2.amazonaws.com"',
+             "windows": 'ask corp.example.com or "example.com"'}
+    for name, host in hosts.items():
+        assert not scrub.key_shaped(host), name
+        assert redact(texts[name], (host,)) == texts[name], name
 
 
 # ---- colour codes inside a value: the rules also read the text with its codes out (claude-scrub's S48) ----
@@ -1586,7 +1618,7 @@ def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
 _TERMINAL_CODES = re.compile(r"(?:\x1b\[|\^\[\[|\x9b|\\+(?:u001[bB]|e|033|x1[bB])\[)[0-?]*[ -/]*[@-~]"
                              r"|(?:\x1b|\\+(?:u001[bB]|e|033|x1[bB])|\^\[)[()][0-9A-Za-z]"
                              r"|(?:\x1b|\\+(?:u001[bB]|e|033|x1[bB])|\^\[)\][^\x07\x1b]*?"
-                             r"(?:\x07|\^G|\\+u0007|(?:\x1b|\^\[|\\+u001[bB])\\+)")
+                             r"(?:\x07|\^G|\\+(?:u0007|x07|a|007)|(?:\x1b|\^\[|\\+(?:u001[bB]|e|033|x1[bB]))\\+)")
 
 
 def _shown(values, out, width=12):
@@ -1741,12 +1773,45 @@ def test_osc_sequences_and_spelled_out_escapes_split_nothing():
         assert _streamed(text + "\n", 5, (value,)) == "x [redacted] y\n", (a, b)
         assert redact("x " + gh[:9] + a + gh[9:14] + b + gh[14:] + " y") == "x [redacted] y", (a, b)
     for plain in ("a " + E + "]0;a title and no end", "x ^[]foo and ^[]bar", "tab \\end of line \\escape", "C:\\etc\\hosts",
-                  "a regex ^[a-z]+ and \\e", 'echo "\\e" then nothing', E + "]8;;" + "u" * 3000 + E + "\\"):
+                  "a regex ^[a-z]+ and \\e", 'echo "\\e" then nothing'):
         assert redact(plain) == plain, plain
-    start = time.process_time()    # 300,000 `^[]` with no end, and 2,000 unended OSCs of 2 KB
+    # no length cap (claude-scrub's S107): a long OSC (a 5,000-character title or URL) is a code like a short one
+    long = E + "]8;;http://example.com/" + "u" * 5000
+    assert redact("x " + value[:5] + long + E + "\\" + value[5:9] + E + "]8;;" + E + "\\" + value[9:] + " y",
+                  (value,)) == "x [redacted] y"
+    start = time.process_time()    # 300,000 `^[]` with no end, and 400 unended OSCs of 10 KB: each scan ends at the next opener
     redact("^[]" * 300000)
-    redact((E + "]8;;" + "a" * 2000) * 2000)
-    assert time.process_time() - start < 10    # claude-scrub measured 0.7 s and 3.4 s of CPU
+    redact((E + "]8;;" + "a" * 10000) * 400)
+    assert time.process_time() - start < 10    # claude-scrub measured 0.6 s of CPU at load ~400
+
+
+def test_every_spelling_of_an_osc_start_and_end_splits_nothing():
+    """One table of spellings (ESC_FORMS, BEL_FORMS) serves ANSI's starts, its OSC ends and has_ansi: a form that opens
+    an OSC also ends it, with an ST or a BEL in any of its forms (claude-scrub's S104). Each start x each end, a value
+    and a token split, door and stream; and an ST holds the next code's backslashes out."""
+    esc_spellings = {"raw": ("\x1b", "\\"), "caret": ("^[", "\\"), "json": ("\\u001b", "\\\\"),
+                     "json twice": ("\\\\u001b", "\\\\\\\\"), "json upper": ("\\u001B", "\\\\"),
+                     "spelled e": ("\\e", "\\\\"), "spelled 033": ("\\033", "\\\\"), "spelled x1b": ("\\x1b", "\\\\"),
+                     "spelled x1b, escaped": ("\\\\x1b", "\\\\\\\\")}
+    bel_spellings = {"raw": "\x07", "caret": "^G", "json": "\\u0007", "json twice": "\\\\u0007", "spelled x07": "\\x07",
+                     "spelled a": "\\a", "spelled 007": "\\007"}
+    value = "Zq7" + _r(10) + "9"
+    gh = "gh" "p_" + _r(36)
+    ends = {"ST " + n: esc + bs for n, (esc, bs) in esc_spellings.items()}
+    ends.update({"BEL " + n: bel for n, bel in bel_spellings.items()})
+    for oname, (opener, _) in esc_spellings.items():
+        for ename, end in ends.items():
+            a, b = opener + "]8;;http://example.com/a" + end, opener + "]8;;" + end
+            for secret, known in ((value, (value,)), (gh, ())):
+                text = "x " + secret[:5] + a + secret[5:9] + b + secret[9:] + " y"
+                assert redact(text, known) == "x [redacted] y", (oname, ename)
+                assert _streamed(text + "\n", 5, known) == "x [redacted] y\n", (oname, ename)
+    for oname, (opener, bs) in esc_spellings.items():
+        close, openr = opener + "]8;;" + opener + bs, opener + "]8;;http://example.com/a" + opener + bs
+        spans = [m.span() for m in scrub.ANSI.finditer(close + openr)]
+        assert spans == [(0, len(close)), (len(close), len(close + openr))], (oname, spans)
+        assert redact("x " + value[:5] + close + openr + value[5:] + " y", (value,)) == "x [redacted] y", oname
+        assert scrub.has_ansi("a " + opener + "]8;;u" + opener + "\\ b"), oname
 
 
 def test_the_other_colour_shapes_are_hidden():

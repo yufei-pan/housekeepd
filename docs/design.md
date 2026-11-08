@@ -1233,13 +1233,13 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   3. *Lines.* Every line is a value whole (exact), except comments, `[header]`/`[[header]]` lines and a YAML `name:`
      header; a one-line file counts whole whatever it is. The password after `password` on a line made entirely of
      netrc's words counts, and so does the last field of a `.pgpass` line.
-  **Key-shaped** is one function, `scrub.key_shaped`: 16 or more characters of `A-Za-z0-9+/_=.-` with a run of 12 or
-  more letters and digits that has both a letter and a digit, or a value one of scrub's token rules matches whole (a
-  short `AIza`, `glpat-` or `dckr_pat_` key with `_` or `-` every few characters has no such run); the reasons for the
-  numbers are beside them in `scrub.py`, and the cut-piece rule uses it too. The dot is there for dotted formats
-  (SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`), whose cut pieces showed before; rule 1's runs have no dot, so
-  it changes only which known values have pieces (2 of the 2,615 dotted words in this repo's own text pass, both
-  made-up keys in tests).
+  **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (asked first:
+  dotted formats, SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`, and Telegram's `:` hold characters the shape
+  refuses, and a short `AIza`, `glpat-` or `dckr_pat_` key with `_` or `-` every few characters has no long run), or 16
+  or more characters of `A-Za-z0-9+/_=-` with a run of 12 or more letters and digits that has both a letter and a
+  digit; the reasons for the numbers are beside them in `scrub.py`, and the cut-piece rule uses it too. The dot stays
+  out of the shape: a hostname stored as a line of a key file would get pieces, and its domain would be hidden wherever
+  a text names it.
   *Measured* on a made-up corpus of 31 files, 39 secrets and 38 log lines (`tests/hk_secret_corpus.py`), against the
   parser it replaced (`hkcore/secretfiles.py` at 58b2bb6):
 

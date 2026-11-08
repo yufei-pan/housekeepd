@@ -3,7 +3,7 @@ answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
 3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
-prefixed-keys branch for the private-key rules, and on 2026-11-08 from its scrub-next-a branch at b06535d: TOKEN_RULES,
+prefixed-keys branch for the private-key rules, and on 2026-11-08 from its scrub-next-a branch at 42a1e3b: TOKEN_RULES,
 VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS and the terminal-code pattern ANSI, with the names, helpers and checks they
 use. They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
@@ -15,13 +15,13 @@ Changes both repos made together, so they are not differences: the END-seeking r
 JSON in JSON), `_` in a block's body (S10, R40: `grep -rn` output whose path has one), a JSON escape (`\n`, `\r`,
 `\t`) taken as the edge for every rule that refuses a letter or digit before its match (S13, R33), any run of
 backslashes before a password value's quote (S78: JSON inside JSON), a head piece counted past a vendor's public
-header (S75, S95), a dot in a key's shape and a token rule's whole match as key-shaped (S96, S97); the first two
+header (S75, S95, S111), a token rule's whole match as key-shaped, asked first (S96, S97, S110); the first two
 private-key rules' loops possessive (S62: a long block keeps no backtracking frame per character), and the third
 private-key rule, PEM_PREFIXED, for a key with a prefix, a quote mark or a colour code on every line (with PEM_RUN,
 PEM_REACH, PEM_GAP, PEM_CUT and PEM_ARMOUR_CUT, the pieces it is built from). Terminal codes (ANSI: CSI, charset
 designators, OSC, raw, JSON-escaped, spelled out or in caret form) are read two ways besides the text as it is, as in
 claude-scrub: each code one space on the lines that hold one (S19, R44), and the text with its codes out (S48, S79,
-S90, S98: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
+S90, S98, S104, S107: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
 not rewriting in turn, each code one space (claude-scrub collapses it to a private-use character), and the strip
 pass reading codes that only spaces and codes follow to the end of the text as gone (strip_codes). When
 claude-scrub's patterns change, copy them
@@ -43,14 +43,18 @@ KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wi
 # let through.
 PIECE_MIN = 8
 # These decide whether a value looks like a key (key_shaped), for the pieces below and for secretfiles' values
-# under a name that doesn't mark a secret. 16 characters of `A-Za-z0-9+/_=.-` (the dot: SendGrid `SG.`, JWTs `eyJ`,
-# Google `ya29.` and `AQ.` keys have dots; without it a cut of a stored one showed up to 69 of its characters,
-# claude-scrub's S96): under the shortest key format scrub knows (an AWS key id is 20); on the reviewer's 56 ordinary
-# names (model ids, regions, project ids, paths; tests pin the main ones) the length floor changed nothing anywhere
-# from 8 to 16, the run rule below decides. 12 for the longest run of letters and digits: it keeps a uuid4's last group
-# (12) and 97-100% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%; 0.33% of random tokens have none, so
-# no pieces), and no tested model id, region, project id or path has such a run except `postgresql16`.
-_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=.-]{16,}")
+# under a name that doesn't mark a secret: a value a token rule matches whole (the formats scrub knows, dotted ones
+# included, SendGrid `SG.`, JWTs `eyJ`, Google `ya29.` and `AQ.`, and Telegram's `:`; whatever their runs, so a short
+# AIza or glpat- key with a separator every few characters has pieces: claude-scrub's S97, S110), or 16 or more
+# characters of `A-Za-z0-9+/_=-` with a run of 12 or more letters and digits holding both. 16: under the shortest key
+# format scrub knows (an AWS key id is 20); on the reviewer's 56 ordinary names (model ids, regions, project ids, paths;
+# tests pin the main ones) the length floor changed nothing anywhere from 8 to 16, the run rule decides. 12 for the run:
+# it keeps a uuid4's last group (12) and 99.7% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%; the other
+# 0.33% have no pieces), and no tested model id, region, project id or path has such a run except `postgresql16`. The
+# dot is not in _KEY_SHAPE: a hostname stored as a line of a key file (an RDS, CloudFront or NLB endpoint, a mail host)
+# would get pieces, and its domain suffix would be hidden wherever text names it (35-39 of 1,899 files for one stored
+# host, claude-scrub's measure).
+_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=-]{16,}")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 # What a cut piece's run of token characters ends at: any character outside these.
 _TOKEN_CHAR = re.compile(r"[A-Za-z0-9+/_\-]")
@@ -133,7 +137,7 @@ def nc_app_password(v):
 # checks that each rule matches a key that starts with each of its headers. Copied from claude-scrub with the rules, and
 # compared with its dict like them: keep the name and the shape (rule name -> tuple). public_len uses it.
 PUBLIC_HEADERS = {
-    'anthropic-key': ('sk-ant-api03-', 'sk-ant-admin01-', 'sk-ant-oat01-', 'sk-ant-sid01-'),
+    'anthropic-key': ('sk-ant-api03-', 'sk-ant-admin01-', 'sk-ant-oat01-', 'sk-ant-ort01-', 'sk-ant-sid01-'),  # ort01: refresh tokens
     'openrouter-key': ('sk-or-v1-',),
     'openai-key': ('sk-proj-', 'sk-svcacct-', 'sk-admin-'),
     'github-token': ('github_pat_',),
@@ -219,12 +223,12 @@ def public_len(v):
 
 
 def key_shaped(v):
-    """The one question 'does this value look like a key': 16 or more characters of `A-Za-z0-9+/_=.-`, with a run of
-    12 or more letters and digits that holds both a letter and a digit (the numbers and their reasons are above), or a
-    value a token rule matches whole whatever its runs (a short AIza, glpat- or dckr_pat_ key with `_` or `-` every few
-    characters has no 12-character run: 1 to 3 of 16 made-up keys of those formats had no pieces, claude-scrub's S97)."""
-    return _KEY_SHAPE.fullmatch(v) is not None and (any(mixed(r) for r in _KEY_RUN.findall(v))
-                                                    or any(rx.fullmatch(v) for rx in _TOKENS))
+    """The one question 'does this value look like a key': a token rule matches it whole (asked first: it may hold
+    characters _KEY_SHAPE refuses, the `.` and `:` of dotted and Telegram keys), or 16 or more characters of
+    `A-Za-z0-9+/_=-` with a run of 12 or more letters and digits holding both a letter and a digit (the numbers and
+    their reasons are above). Hostnames and other dotted names no token rule knows are no key."""
+    return any(rx.fullmatch(v) for rx in _TOKENS) or (
+        _KEY_SHAPE.fullmatch(v) is not None and any(mixed(r) for r in _KEY_RUN.findall(v)))
 
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
@@ -414,7 +418,7 @@ def _grow_back(s, at, v, n):
 @functools.lru_cache(maxsize=None)
 def _remnants(c):
     r"""The letters and digits another program's cut can leave of the encoded forms of `c` (an ASCII character: a
-    cuttable value is, by _KEY_SHAPE): %XX, \uXXXX, \xXX and octal, each one's suffixes after its % or backslash, in
+    cuttable value is, by key_shaped): %XX, \uXXXX, \xXX and octal, each one's suffixes after its % or backslash, in
     lower case."""
     o = ord(c)
     forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
@@ -422,7 +426,7 @@ def _remnants(c):
 
 
 # The longest remnant a cut can leave of one encoded character: the letters and digits after its `%` or backslash. A
-# cuttable value is ASCII (_KEY_SHAPE), and the longest form of its characters is `\u002b` (`u002b`, 5; `%2B`, `\x2b`
+# cuttable value is ASCII (_KEY_SHAPE, and the token rules' formats), and the longest form of its characters is `\u002b` (`u002b`, 5; `%2B`, `\x2b`
 # and octal are shorter; an entity holds `&#` and `;`, which end a run of token characters). The walk back from a tail
 # candidate stops one past it, so each candidate costs REMNANT_MAX + 1 steps, not the whole run of token characters
 # before it (a key's last 12 characters 8,000 times in one 101 KB run took 56 s; the answer is the same).
@@ -683,27 +687,40 @@ def _window_hits(text, groups, char, hits):
 
 
 # ---------------------------------------------------------------- copied from claude_scrub.py -------------------
-# A terminal code, once or more, as an ESC is written: raw, as JSON writes it (`\\u001b`; JSON inside JSON escapes the
-# backslash again), spelled out in text (`\e`, `\033`, `\x1b`), or as `cat -v` prints it (`^[`). Three shapes:
+# How an ESC and a BEL are written in text, in one table: ANSI's three starts (CSI, charset, OSC), the OSC ends and
+# has_ansi all read it, so a form that starts a code also ends one and is looked for. Per ESC form: its pattern, the
+# pattern of an ST (ESC then a backslash) in that form, and the strings that show it may be in a text.
+# - raw; and as JSON writes it, `\\u001b` (JSON inside JSON doubles the backslashes: b of them before the `u`);
+# - spelled out in text, `\e`, `\033`, `\x1b` (a script's echo, a log, a Python repr);
+# - as `cat -v` prints it, `^[`.
+# An ST's backslash is the text's own backslash escaped as the ESC's were: raw and caret write it once, the others as 2b
+# backslashes after the ESC's b (`\u001b\\` in JSON, `\x1b\\` in a repr). The count is exact (a back-reference), so
+# the next code's backslashes, which follow it, stay that code's.
+ESC_FORMS = (
+    (r'\x1b', r'\x1b\\', ('\x1b',)),
+    (r'\\++u001[bB]', r'(?P<j>\\++)u001[bB](?P=j)(?P=j)', ('\\u001',)),
+    (r'\\++(?:e|033|x1[bB])', r'(?P<s>\\++)(?:e|033|x1[bB])(?P=s)(?P=s)',
+     ('\\e[', '\\e]', '\\e(', '\\e)', '\\033', '\\x1b', '\\x1B')),
+    (r'\^\[', r'\^\[\\', ('^[[', '^[(', '^[)', '^[]')),
+)
+BEL_FORMS = (r'\x07', r'\^G', r'\\++u0007', r'\\++(?:x07|a|007)')  # raw, cat -v, JSON, spelled out (\x07, \a, \007)
+_ESC = '(?:' + '|'.join(esc for esc, _, _ in ESC_FORMS) + ')'
+_OSC_END = '(?:' + '|'.join(BEL_FORMS + tuple(st for _, st, _ in ESC_FORMS)) + ')'
+# ANSI: a terminal code, once or more. Three shapes:
 # - CSI: ESC [ then ECMA-48's parameter bytes (0x30-0x3F: digits, `;`, and `:` of `38:2::255:0:0m`), intermediate
-#   bytes and a final byte; also `^[[` and 8-bit CSI (U+009B);
+#   bytes and a final byte; also 8-bit CSI (U+009B);
 # - a charset designator: ESC ( or ESC ) then one character (`tput sgr0` prints ESC ( B before its ESC [ m; `cat -v`
 #   prints that as `^[(B^[[m`);
-# - OSC: ESC ] then a string and BEL or ST (ESC \), as OSC 8 hyperlinks (`ESC]8;;URL ESC\ text ESC]8;; ESC\`) and
-#   window titles are. The string is at most 2,083 characters: terminals cap an OSC 8 URI at 2,083 bytes and drop a longer
-#   one (a convention from Internet Explorer's URL limit that Warp's and Icod.Terminal's documentation state and VTE
-#   adopted; the OSC 8 spec itself sets no limit), so a code that a terminal shows is within it. It stops at a backslash,
-#   `^` or newline: an unended OSC is no code, and a run of `^[]` costs one short scan each.
-_ESC = r'(?:\x1b|\\++(?:u001[bB]|e|033|x1[bB]))'
-_OSC_END = r'(?:\x07|\^G|\\++u0007|(?:\x1b|\^\[|\\++u001[bB])\\+)'
-ANSI = re.compile(r'(?:' + _ESC + r'\[|\^\[\[|\x9b)[0-?]*[ -/]*[@-~]|(?:' + _ESC + r'|\^\[)[()][0-9A-Za-z]'
-                  r'|(?:' + _ESC + r'|\^\[)\][^\x07\x1b\\^\n]{0,2083}?' + _OSC_END)
+# - OSC: ESC ] then a string and BEL or ST, as OSC 8 hyperlinks (`ESC]8;;URL ESC\ text ESC]8;; ESC\`) and window titles
+#   are. The string stops at a backslash, `^`, ESC, BEL or newline, so an OSC with no end is no code and each scan ends at
+#   the next opener (an unended 5 MB OSC costs 0.4 s; a run of `^[]` one short scan each): no cap on its length.
+ANSI = re.compile(r'(?:' + _ESC + r'\[|\x9b)[0-?]*[ -/]*[@-~]|' + _ESC + r'[()][0-9A-Za-z]'
+                  r'|' + _ESC + r'\][^\x07\x1b\\^\n]*?' + _OSC_END)
+ANSI_TRIGGERS = ('\x9b',) + tuple(t for _, _, triggers in ESC_FORMS for t in triggers)
 
 
 def has_ansi(text):
-    return ('\x1b' in text or '\\u001' in text or '\x9b' in text or '^[[' in text or '^[(' in text or '^[)' in text
-            or '^[]' in text or '\\e[' in text or '\\e]' in text or '\\e(' in text or '\\e)' in text
-            or '\\033' in text or '\\x1b' in text or '\\x1B' in text)
+    return any(t in text for t in ANSI_TRIGGERS)
 
 
 ANSI_RUN = re.compile('(?:' + ANSI.pattern + ')+')  # codes one after another, as one
