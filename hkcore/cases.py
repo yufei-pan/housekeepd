@@ -172,6 +172,8 @@ class NotesMarkers(ValueError):
     """A whole save of host notes with a line holding a [redacted] that is no line of the stored notes (set_notes)."""
 
 
+NOTES_AMBIGUOUS = ("several hidden lines read the same, so housekeepd can't tell which one changed, and saving could "
+                   "drop the wrong value: keep them as they were, or retype their secrets; or reload the notes")
 NOTES_MARKERS = ("a line with a hidden value was changed, so housekeepd can't tell which value its [redacted] stands "
                  "for, and saving would lose it: keep that line as it was, delete it whole, or retype its secret; or "
                  "reload the notes")
@@ -1676,7 +1678,10 @@ class CaseBook:
         with self._locked():
             stored = self.store.host_note(host)
             known = self.config.secrets()
-            whole = scrub.restore(str(text), stored, known)
+            try:
+                whole = scrub.restore(str(text), stored, known)
+            except scrub.Ambiguous:
+                raise NotesMarkers(NOTES_AMBIGUOUS)
             if whole is None:
                 raise NotesMarkers(NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:

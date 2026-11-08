@@ -2694,6 +2694,18 @@ def test_a_notes_save_puts_back_by_line_and_a_changed_marker_line_is_a_409(agent
         status, said = page_post(agent_srv, "/api/notes/hub", {"text": text})
         assert status == 409 and said["code"] == "markers", text
         assert store.host_note("hub") == "db pass %s\nend" % k1
+    # four hidden lines that read the same: one deleted is refused in its own words, nothing written
+    four = ["Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo", "Qa1wSe3dRf5tGy7h", "Ju9iKo0pLz2xCv4b"]
+    for v in four:
+        agent_srv.config.tokens["f" + v[:3]] = v
+    store.set_host_note("hub", "key:\n" + "\n".join(four) + "\nend", time.time())
+    shown4 = call(agent_srv, "GET", "/api/notes")[1]["notes"]["hub"]
+    assert shown4 == "key:\n" + "\n".join(["[redacted]"] * 4) + "\nend"
+    assert page_post(agent_srv, "/api/notes/hub", {"text": shown4 + "\nadded"}) == (200, {"ok": True})
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": shown4.replace("[redacted]\n", "", 1)})
+    assert status == 409 and said["code"] == "markers" and "can't tell which one changed" in said["error"]
+    assert store.host_note("hub") == "key:\n" + "\n".join(four) + "\nend\nadded"
+    store.set_host_note("hub", "db pass %s\nend" % k1, time.time())
     # the page read the notes under an older set (k1 has left): the same save is refused, so no value is lost
     del agent_srv.config.tokens["second"]
     agent_srv.config.tokens["vps"] = "Zx8cVb7NmLk6JhGf"

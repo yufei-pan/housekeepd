@@ -163,7 +163,7 @@ everything the triage model is sent, so it never reads a key and can't pass one 
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came. Host notes keep their keys through a save: a line you leave as it reads (a moved line takes its value with
 it) gets its value back, a line deleted whole is gone, and a save that edits a line holding a `[redacted]` is refused
-(409) with the words to keep it, delete it or retype its secret; `hk notes HOST --append` adds a line at the server. A
+(409) with the words to keep it, delete it or retype its secret (so is one that drops or reorders several hidden lines that read the same, since which was meant can't be told); `hk notes HOST --append` adds a line at the server. A
 run's live output after a line that only names a private-key header shows that one stretch as `[redacted]`, and goes
 on. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber

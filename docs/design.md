@@ -1313,8 +1313,12 @@ gone; lines with no marker are as typed (a free edit, a new line, a secret typed
 edited, a marker moved into other text, a notes text read under an older set) is a 409 `markers`: "a line with a hidden
 value was changed: keep that line as it was, delete it whole, or retype its secret; or reload the notes", so no value is
 lost. A private-key block the rules take whole is one line to match; a key file's block is one line a body line.
-Lines that read alike (four bare markers) can't be told apart: delete one and the first three come back, whichever was
-deleted. (An earlier version restored by position and by marker count, which swapped values when lines moved and, with
+Never a guess: when the stored notes have several lines that read alike but hold different values (the four bare
+markers of a key file's block), a save that keeps fewer of them, or puts them in another order against each other, is a
+409 `markers` in its own words ("several hidden lines read the same, so housekeepd can't tell which one changed ...:
+keep them as they were, or retype their secrets; or reload the notes"), since the values would go to the wrong lines
+(`scrub.Ambiguous`). A line whose redacted form is unique may be deleted or moved freely, and so may lines that read
+alike and hold one value; marker-free lines are edited freely. (An earlier version restored by position and by marker count, which swapped values when lines moved and, with
 text between two markers, could put a value where the door no longer hides it.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into

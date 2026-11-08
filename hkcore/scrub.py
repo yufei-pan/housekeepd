@@ -285,13 +285,21 @@ def _units(stored, known):
     return units
 
 
+class Ambiguous(ValueError):
+    """restore() can't tell which of several hidden lines that read alike a change is about."""
+
+
 def restore(sent, stored, known=()):
     """`sent`, a client's whole save of a text it read through the door, with each line that holds a [redacted] put back
     from `stored`, the raw text: that line must be, character for character, the redacted form of a line of `stored`
     (as redacted with `known` now), and that line's raw text goes back; lines that are the same once redacted are taken
     in order. A line with no marker is as typed: a free edit, a new line, a secret typed in. A line deleted whole is
     gone. None when a line with a marker is no line of `stored` as it reads now (it was edited, a marker moved into
-    other text, or the text was read under another secret set): nobody can tell what its marker stands for."""
+    other text, or the text was read under another secret set): nobody can tell what its marker stands for. Ambiguous
+    when `stored` has several lines that read alike but hold different values (four bare markers of a key block) and the
+    save keeps fewer of them or puts them in another order against each other: which one was deleted or moved can't be
+    told, and a guess would drop or swap the wrong value. A line whose redacted form is unique may be deleted or moved
+    freely, and so may lines that read alike and hold one value."""
     if REDACTED not in sent:
         return sent
     units = _units(stored, known)
@@ -304,6 +312,9 @@ def restore(sent, stored, known=()):
             if shown not in free:
                 firsts.setdefault(shown.split("\n", 1)[0], []).append(shown)
             free.setdefault(shown, []).append(raw)
+    like = {shown for shown, raws in free.items() if len(set(raws)) > 1}    # read alike, hold different values
+    stored_like = [shown for _, shown in units if shown in like]
+    sent_like = []
     lines, out, i = sent.split("\n"), [], 0
     while i < len(lines):
         if REDACTED not in lines[i]:
@@ -314,10 +325,14 @@ def restore(sent, stored, known=()):
             n = shown.count("\n") + 1
             if free[shown] and "\n".join(lines[i:i + n]) == shown:
                 out.append(free[shown].pop(0))
+                if shown in like:
+                    sent_like.append(shown)
                 i += n
                 break
         else:
             return None
+    if sent_like != stored_like:
+        raise Ambiguous("several hidden lines read the same")
     return "\n".join(out)
 
 

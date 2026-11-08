@@ -196,10 +196,10 @@ def test_restore_a_key_file_block_is_a_redacted_line_for_each_body_line():
     assert scrub.restore(shown.replace(M + "\n" + M, M + "\nrotate this! (2026)\n" + M, 1), stored, known) == \
         stored.replace(PEM_BODY[0] + "\n" + PEM_BODY[1], PEM_BODY[0] + "\nrotate this! (2026)\n" + PEM_BODY[1])
     assert scrub.restore(shown.replace(M, M + "\n" + M, 1), stored, known) is None    # a body line split in two
-    # lines that read alike (four bare markers) can't be told apart: delete one and the values still go back in order,
-    # so the first three come back and the fourth is the one gone, whichever line was deleted
-    assert scrub.restore(shown.replace(M + "\n", "", 1), stored, known) == \
-        stored.replace("\n" + PEM_BODY[3], "")
+    with pytest.raises(scrub.Ambiguous):    # one body line removed: four bare markers, which was it? never guessed
+        scrub.restore(shown.replace(M + "\n", "", 1), stored, known)
+    with pytest.raises(scrub.Ambiguous):
+        scrub.restore(shown.replace("\n" + M + "\n-----END", "\n-----END"), stored, known)    # the last one, too
 
 
 def test_the_door_for_polls_answers_as_redact_tree_and_keeps_only_its_last_answer():
@@ -236,3 +236,36 @@ def test_the_door_keeps_one_memo_and_two_threads_over_a_change_of_the_set_stay_e
     assert bad == []
     for k in sets:    # whatever call came last, the next one under any set is exact
         assert door.tree(answer, k) == want[k]
+
+
+def test_restore_refuses_to_guess_among_lines_that_read_alike_but_hold_different_values():
+    stored = "\n".join(["key:"] + ["data %s" % v for v in (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")] + ["end"])
+    values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
+    shown = redact(stored, values)
+    assert shown.count("data [redacted]") == 4
+    assert scrub.restore(shown, stored, values) == stored    # unchanged
+    assert scrub.restore(shown.replace("end", "edited end"), stored, values) == stored.replace("end", "edited end")
+    assert scrub.restore(shown.replace("key:", "key:\nnew line"), stored, values) == stored.replace("key:", "key:\nnew line")
+    for edit in (shown.replace("data [redacted]\n", "", 1), shown.replace("\ndata [redacted]\nend", "\nend")):
+        with pytest.raises(scrub.Ambiguous):    # one of four deleted: which?
+            scrub.restore(edit, stored, values)
+    assert scrub.restore(shown + "\ndata [redacted]", stored, values) is None    # one more than stored: no line left for it
+    # two groups that read alike inside, interleaved: their order against each other must stay
+    two = "a %s\nb %s\na %s\nb %s" % (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
+    shown2 = redact(two, values)
+    assert scrub.restore(shown2, two, values) == two
+    with pytest.raises(scrub.Ambiguous):
+        scrub.restore("b [redacted]\na [redacted]\na [redacted]\nb [redacted]", two, values)
+
+
+def test_restore_lets_a_unique_marker_line_go_or_move_and_lines_holding_one_value_be_deleted():
+    stored = "uniq %s\ntoken %s\ntoken %s\nend" % (KEY, OTHER, "Mn7bVc6XzAs5DfGh")    # one unique, two that read alike
+    values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh")
+    shown = redact(stored, values)
+    assert scrub.restore(shown.replace("uniq [redacted]\n", ""), stored, values) == stored.replace("uniq %s\n" % KEY, "")
+    moved = "end\n" + shown.replace("\nend", "")    # "uniq" moved down with the pair: the pair keeps its order
+    assert scrub.restore(moved, stored, values) == "end\n" + stored.replace("\nend", "")
+    up = "token [redacted]\ntoken [redacted]\nuniq [redacted]\nend"    # a unique line moved past the pair
+    assert scrub.restore(up, stored, values) == "token %s\ntoken %s\nuniq %s\nend" % (OTHER, "Mn7bVc6XzAs5DfGh", KEY)
+    same = "token %s\nx\ntoken %s" % (KEY, KEY)    # two lines that read alike and hold the same value: nothing to guess
+    assert scrub.restore("token [redacted]\nx", same, (KEY,)) == "token %s\nx" % KEY
