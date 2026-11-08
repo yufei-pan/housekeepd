@@ -1146,14 +1146,16 @@ covers what a rule finds on the text, or on it with the hits so far collapsed; n
 in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
 escaped break). Each ANSI CSI sequence (a colour code from `grep --color=always`, raw or JSON-escaped as `\u001b[`; any final byte, so a bare `ESC[` and the letter after it are one space too, which a value after a label behind it needs) is one space
 to the rules on the lines that hold one, positions mapped back the same way, so a token right after a colour code's `m` meets its rule's edge (the codes
-themselves stay). A window that ends before the text gets its newline and `-----` after it, so no rule takes a
-line's end for the text's (the third private-key rule's `\Z`). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
+themselves stay). A window that ends before the text gets its newline and two armour lines (`-----`) after it, so no rule takes a
+line's end for the text's (the third private-key rule's `\Z`; one armour line would be a cut END line, which that rule takes to the end of the text). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
 not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The third private-key
 rule (claude-scrub's `PEM_PREFIXED`, the same text) takes a key with a prefix, a quote mark or a colour code on every
 line (journal lines, `> `, a repr or JSON list of lines, `git diff --color`, `bat`, `grep -n`): from a head, one or
 more body runs (64 or more base64 characters holding both cases, `PEM_RUN`: hex ids, sha256 sums and overlay2 paths
-are one case), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line or the end
-of the text (a key cut short); or a head and then a base64 piece of 16 or more that ends the text (a key cut inside its
+are one case), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line, or the end
+of the text (a key cut short), or an END line cut short (`PEM_ARMOUR_CUT`: five dashes, what the name holds, at most
+four closing dashes) and the end of the text within reach after it (a newline or an echo of the cut text stays covered);
+or a head and then a base64 piece of 16 or more that ends the text (a key cut inside its
 first line, `PEM_CUT`). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
 (`[redacted`, so the notes view's short markers bring no run into reach and the door leaves the view as it is). It is
 one span, prefixes included, so it is one value in the notes view and the stream can send exactly what the door
@@ -1366,7 +1368,8 @@ head open (no tail after its last head) starts a hold, and the hold lasts while 
 last line: the first two while every line since the head is one their body holds (`scrub.PEM_BODY`, the class they and
 the hold share, so a block indented in YAML or a k8s secret is held as they take it); the third while at most
 `PEM_REACH` characters have passed since the head or the last body run within reach of the one before, or while the
-held text ends in a piece its cut branch would take were the text to end there (blank lines after it keep that so). A
+held text ends in a piece its cut branch would take were the text to end there (blank lines after it keep that so), or while
+at most `PEM_REACH` characters have passed since a cut END line (`PEM_ARMOUR_CUT`) within reach of the last body run. A
 line that brings a tail and leaves no head open after it ends the hold too (two keys run together, one's tail and the
 next one's head on a line, stay one hold). Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
 so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it; after any

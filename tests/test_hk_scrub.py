@@ -1265,3 +1265,56 @@ def test_a_prefixed_key_cut_inside_its_first_body_line_hides_the_piece():
             assert line[:n][-12:] not in shown and shown.startswith("2026-11-08T10:00:00+0000 host-01 app[1]: "), n
             assert _streamed(head + line[:n] + after, 7) == shown
     assert redact(head + line[:15]) == head + line[:15]
+
+
+def _shows8(body, out):
+    """The body lines with any 8 characters of them in `out` (a stricter count than _shows: a piece of 8 to 11 shows)."""
+    return [line for line in body if any(line[i:i + 8] in out for i in range(len(line) - 7))]
+
+
+@pytest.mark.parametrize("shape", list(PREFIXED_SHAPES) + ["plain", "indent"])
+def test_a_text_cut_inside_the_end_line_of_a_key_shows_no_body_line(shape):
+    """Cut at every position from the END line's first dash to the end of the text, with nothing after the cut, a
+    newline, or a short echo: the last body line (short, in no run) went with the END line before, but for a text that
+    ended inside the armour (PEM_GAP refuses its dashes, so `\\Z` was out of reach): 3,425 of 130,476 cuts showed it
+    in 12 real keys under the prefixed shapes. The unprefixed shapes were hidden by the first two rules and stay so."""
+    shapes = dict(PREFIXED_SHAPES, plain=lambda t: t, indent=_per_line(lambda i: "    "))
+    for kind in ("openssh", "pkcs8"):
+        for variant in ("as-is", "json"):
+            key, body = _made_key(kind)
+            shaped = PREFIXED_VARIANTS[variant](shapes[shape](key))
+            at = shaped.index("-----END")
+            for n in range(at, len(shaped) + 1):
+                for after in ("", "\n", "\necho done\n"):
+                    text = "before line\n" + shaped[:n] + after
+                    out = redact(text)
+                    assert _shows8(body, out) == [], (kind, variant, n - at, after)
+                    if n - at in (3, 5, 9, 22) and after != "\n":
+                        assert _streamed(text, 5) == out and _streamed(text, 4096) == out, (kind, variant, n - at)
+
+
+def test_a_cut_end_line_takes_the_text_after_it_within_reach_and_the_stream_holds_for_it():
+    """The cut END line is covered up to PEM_REACH of text after it, like a key with no END line: the stream holds
+    that long past it (a text of ours that grows past the reach sends what came before)."""
+    key, body = _made_key("pkcs8")
+    journal = PREFIXED_SHAPES["journal"](key)
+    cut = journal[:journal.index("-----END") + 12] + "\n"
+    line = "2026-11-08T10:01:00+0000 host-01 app[7]: request done in 12 ms, all fine\n"
+    for lines in (1, 12, 14, 15, 16, 30):    # 73 characters a line: 14 lines and the cut's newline fit in the reach, 15 do not
+        text = "before line\n" + cut + line * lines
+        out = redact(text)
+        past = 1 + len(line) * lines > scrub.PEM_REACH
+        assert _shows8(body[:-1] if past else body, out) == [], lines    # past the reach: as a key with no END line (K1)
+        assert out.endswith(line * lines) == past, lines
+        for size in (1, 7, 80, 4096):
+            assert _streamed(text, size) == out, (lines, size)
+
+
+def test_a_window_that_ends_before_the_text_is_not_a_cut_end_line_either():
+    """The extra rounds hand a rule one line with a colour code in it, followed by armour so that the line's end is not
+    the text's. A cut END line takes the text to its end, so one armour line there would hide what follows the run on
+    that line: two armour lines in a row cannot reach the end of the text."""
+    run = _runs(1, 61)[0]
+    key = "\x1b[1m" + PK_HEAD + "\x1b[0m " + run
+    text = key + " (words after the run)\n" + "later line of plain words\n" * 60
+    assert redact(text) == text.replace(key[4:] + " ", M, 1)    # the second rule stops at the bracket

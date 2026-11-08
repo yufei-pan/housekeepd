@@ -165,6 +165,7 @@ _PEM_BODY = re.compile(scrub.PEM_BODY + "*")
 # A body line of the third rule (a key with a prefix on every line), and a line that ends in a piece its cut branch
 # takes when the text ends there: the rule's own pieces.
 _PEM_RUN, _PEM_CUT = re.compile(scrub.PEM_RUN), re.compile(scrub.PEM_CUT)
+_PEM_ARMOUR = re.compile(scrub.PEM_ARMOUR_CUT)    # an END line cut short, which the rule takes up to the end of the text
 _LINES = re.compile(r"[^\n]*\n|[^\n]+")
 
 
@@ -186,7 +187,8 @@ class _LineDoor:
     - the third (a prefix, a quote mark or a colour code on every line): while at most scrub.PEM_REACH characters have
       passed since the head or the last body run (`_PEM_RUN`) within reach of the one before, or while the held text
       ends in a piece its cut branch would take were the text to end there (`_PEM_CUT`; blank lines after it keep
-      that so).
+      that so), or while at most scrub.PEM_REACH characters have passed since an END line cut short
+      (`_PEM_ARMOUR`) that came within reach of the last body run.
     A line that brings a tail and leaves no head open after it ends the hold too (two keys run together stay one). Then
     what was held goes out as scrub.redact of it, the door's own redaction: no rule can reach past it, so the stored
     copy hides it alike. Holding longer than needed only delays output. A run that ends inside a hold sends
@@ -222,9 +224,12 @@ class _LineDoor:
             last = first
             for last in _PEM_RUN.finditer(line, first.end()):
                 pass
-            self.gap = len(line) - last.end()
+            self.gap, away = len(line) - last.end(), -last.end()
         else:
-            self.gap += len(line)
+            self.gap, away = self.gap + len(line), self.gap
+        for cut_end in _PEM_ARMOUR.finditer(line, max(0, -away)):    # the rule's cut END line within reach of the run
+            if away + cut_end.start() <= scrub.PEM_REACH:    # before it: the end of the text may come PEM_REACH after
+                self.gap = len(line) - cut_end.end()
         if line.strip(" \t\r\n"):    # blank lines leave the cut branch as it was: it takes them after its piece
             end = _PEM_CUT.search(line)
             self.cut = end is not None and self.since_head + end.start() <= scrub.PEM_REACH
