@@ -138,7 +138,7 @@ PUBLIC_HEADERS = {
     'openai-key': ('sk-proj-', 'sk-svcacct-', 'sk-admin-'),
     'github-token': ('github_pat_',),
     'tailscale-key': ('tskey-auth-', 'tskey-client-', 'tskey-api-'),
-    'pypi-token': ('pypi-AgEIcHlwaS5vcmc',),  # `pypi.org` as a macaroon's location: the same in every token
+    'pypi-token': ('pypi-AgEIcHlwaS5vcmc',),  # the package index's host as a macaroon's location: the same in every token
     'docker-pat': ('dckr_pat_',),
     'stripe-key': ('sk_live_', 'sk_test_', 'rk_live_', 'rk_test_'),
 }
