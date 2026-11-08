@@ -1234,13 +1234,19 @@ does.
   `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
   whole value we already let through. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
-  So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output, a group's evidence, a
-  look's or a review's evidence) is cut by `scrub.cut` or `cap_output`, which move a cut that would split a span
-  `redact` hides (`hidden_spans`, with the live secrets) back to that span's start, or a kept tail's start forward to
-  its end. The spans are looked for within `CUT_REACH` (8192 characters) of the cut, so the cost follows the limit, not
-  the input. Measured 2026-11-08 on made-up log text, host load about 118 on 32 cores: on 64 KB, a 16 KiB `scrub.cut`
-  takes 21 ms (the plain byte cut 2.7 ms) and a 16 KiB `cap_output` 24 ms; on 1 MiB, 60 ms (41 ms of it the surrogate
-  clean the byte cut does too), against 0.78 s for one scan of the whole text.
+  So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
+  evidence, a look's or a review's evidence, a note's title, the triage's own short cuts) is cut by `scrub.cut`,
+  `cap_output` or `scrub.cut_back`. A cut that would split a span `redact` hides (`hidden_spans`, with the live
+  secrets) moves to that span's start (a head) or end (a kept tail). Then the kept part is read alone: many rules hide
+  only part of what they match and need the rest (a `password=` label or the gap after `curl`, the `@` after a URL's
+  password, a closing quote, a JSON escape or colour code at the edge), so any span the text hides that the kept part
+  alone shows moves the cut past it too, and the check runs again. The check is rule-free, so it holds for rules copied
+  in later, and it has no line-boundary shortcut (key blocks and the curl and mysql gaps cross lines).
+  `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
+  plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (8192 characters) of the cut,
+  so the cost follows the limit, not the input. Measured 2026-11-08 with the review's probe (made-up log text dense with
+  secrets, host load about 127 on 32 cores), before the check and with it: a 16 KiB cut of 64 KB 37 -> 61 ms, of 1 MiB
+  79 -> 101 ms; a 64 KiB `cap_output` 131 -> 220 ms. That runs at capture, digest and triage, never per page view.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
   read again only when a file's path, inode, mtime, ctime or size changed, so a key added later counts at once,
   without a restart.

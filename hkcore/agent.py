@@ -314,11 +314,12 @@ def prompt_push(prompt, raw, requires_user, tool_input, config):
             and PUSH_INPUT_KEYS.issuperset(tool_input)
             and shown_body(body, config.secrets()) == body):
         return {"title": "%s: %s" % (prompt["host"], _say_of("tool", "Bash", here)), "body": body, "buttons": True}
-    # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show.
+    # redacted before the cut: half a secret is one the notifier's redaction can't match. Only the first 4 KB can show,
+    # cut by scrub.cut, so a key block redacted to one marker can't bring a cut token's half into the shown words.
     secrets = config.secrets()
-    asked = _words_cut(scrub.redact(_asked_line(prompt.get("kind"), raw, tool_input)[:4096], secrets),
+    asked = _words_cut(scrub.redact(scrub.cut(_asked_line(prompt.get("kind"), raw, tool_input), 4096, secrets), secrets),
                        PUSH_DESCRIPTION_MAX)
-    said = one_line(scrub.redact((prompt["description"] or "")[:4096], secrets))[:PUSH_DESCRIPTION_MAX]
+    said = one_line(scrub.redact(scrub.cut(prompt["description"] or "", 4096, secrets), secrets))[:PUSH_DESCRIPTION_MAX]
     return {"title": "%s: Claude is waiting" % prompt["host"], "body": asked or said or prompt["tool"],
             "buttons": False}
 

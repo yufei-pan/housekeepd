@@ -1,6 +1,8 @@
 """scrub.cut and cap_output: text stored cut, before the door redacts it, never ends (or, for a kept tail, starts) in a
 piece of a span the door hides. One test per place the daemon cuts such text. Every value here is made up, and each is
 built by concatenation, so no line of this file is itself a secret."""
+import json
+
 import pytest
 
 from hkcore import scrub
@@ -10,6 +12,7 @@ from hk_testlib import make_tool
 from hkcore.toolspec import load_tools
 from test_hk_engine import HOSTS, LABELLED_RESTART, RUN, calls, fix_case, make_engine, make_tools, result, wait_for
 from test_hk_safelist import KEY, STILL, add_entry, restart_script, rule_case, settled, sight, ticks
+from test_hk_scrub import _rule_lines
 
 TOKEN = "ghp" + "_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"    # a GitHub token's shape: only a pattern knows it
 VALUE = "Zq9xWv7uTs5r"
@@ -95,6 +98,49 @@ def test_cap_output_neither_ends_its_head_nor_starts_its_tail_in_a_span(secret, 
     tail = cap_output(whole, cap).split("bytes cut ...]\n", 1)[1]
     no_piece(tail, hidden)
     assert tail == rest
+
+
+# Every rule's line in a long line of plain text, after a JSON escape, after a colour code, and in CRLF lines: many
+# rules hide only part of what they match (a label before, an `@` or a closing quote after, an edge character), so a
+# cut that keeps the hidden part without its context would show it.
+CONTEXTS = {
+    "plain": lambda s: "x" * 300 + " " + s + " and more " + "y" * 300,
+    "json-escape": lambda s: "x" * 300 + " \\n" + s + "\\n and more " + "y" * 300,
+    "colour": lambda s: "x" * 300 + " \x1b[32m" + s + "\x1b[0m and more " + "y" * 300,
+    "crlf": lambda s: "x" * 300 + "\r\n" + s + "\r\nand more " + "y" * 300,
+}
+SYMBOLS = "ab,cd" + ";ef12" + "!Q"    # a quoted value with characters the unquoted rule refuses
+EXTRA = ['pass' 'word: "' + SYMBOLS + '"', '{"pass' 'word": "' + SYMBOLS + '"}']
+
+
+def windows(secret):
+    return {secret[i:i + 8] for i in range(max(1, len(secret) - 7))}
+
+
+@pytest.mark.parametrize("context", CONTEXTS)
+def test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden(context):
+    """Head and tail, at every offset around each line: no 8-character window of a secret the whole text hides
+    survives in what the door makes of the kept part, read alone."""
+    failures = []
+    for line in _rule_lines() + EXTRA:
+        text = CONTEXTS[context](line)
+        secrets = [text[x:y] for x, y in scrub.hidden_spans(text)]
+        if not secrets:
+            continue    # the known-value line: no pattern knows it
+        i = text.index(line)
+        for at in range(max(0, i - 4), i + len(line) + 4):
+            for side, kept in (("head", text[:scrub.cut_back(text, at)]), ("tail", text[scrub.cut_forward(text, at):])):
+                shown = scrub.redact(kept)
+                if any(w in shown for secret in secrets for w in windows(secret)):
+                    failures.append((side, line[:30], at - i))
+    assert failures == []
+
+
+def test_a_head_cut_just_before_a_url_passwords_at_keeps_none_of_it():
+    url = "redis://alice:" + VALUE + "@db.example.com:6379/0"
+    text = "x" * 500 + " " + url + " and more"
+    out = scrub.cut(text, 501 + len(url) - len("@db.example.com:6379/0"))
+    assert out.endswith(" redis://alice:") and VALUE[:4] not in scrub.redact(out)
 
 
 def test_a_cut_reads_up_to_its_reach_not_the_whole_text():
@@ -187,3 +233,51 @@ def test_a_daily_looks_evidence_is_cut_outside_a_span(engine, secret, hidden):  
     out = engine.cases.evidence_for({"kind": "look", "ident": "daily", "host": "vps", "id": 0}, engine.clock.t)
     assert "bytes cut" in out
     no_piece(out.partition("[... ")[0], hidden)
+
+
+@pytest.mark.parametrize("secret, hidden", SECRETS)
+def test_a_fix_reason_is_cut_outside_a_span(secret, hidden):    # engine.fix_result, _could_not_tell
+    from hkcore.engine import FIX_REASON_MAX, _could_not_tell, fix_result
+    line = straddle(secret, FIX_REASON_MAX, into(secret, hidden)).split("\n")[0]
+    for r in (result("unit-restart", "vps", 0.0, "```status\nfail [a] " + line + "\n```\n", exit=1),
+              result("unit-restart", "vps", 0.0, "", exit=1, reason=line),
+              result("unit-restart", "vps", 0.0, "```status\nwarn [a] " + line + "\n```\n")):
+        state, reason = fix_result(r)
+        assert state in ("failed", "not confirmed") and len(reason.encode()) <= FIX_REASON_MAX
+        no_piece(reason, hidden)
+    no_piece(_could_not_tell(result("unit-restart", "vps", 0.0, "", exit=1, reason=line)), hidden)
+
+
+@pytest.mark.parametrize("secret, hidden", SECRETS)
+def test_a_fix_that_raises_keeps_its_reason_outside_a_span(engine, secret, hidden):    # engine._fix_work
+    from hkcore.engine import FIX_REASON_MAX
+    cid, code = fix_case(engine)
+    words = straddle(secret, FIX_REASON_MAX, into(secret, hidden)).split("\n")[0]
+
+    def raises(*a, **kw):    # the tool went away, its args no longer pass: run_now itself raises
+        raise RuntimeError(words)
+    engine.run_now = raises
+    engine.run_fix(code, engine.clock.t)
+    assert wait_for(lambda: bool(calls(engine)) and calls(engine)[-1][0] == "fixresult")
+    text = [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "fix"][-1]
+    no_piece(text.split(": ", 1)[1], hidden)
+
+
+@pytest.mark.parametrize("secret, hidden", SECRETS)
+def test_the_sweeps_character_cuts_keep_no_piece(engine, secret, hidden):
+    """triage._cut (the model's words, exception text), a note's title and sender, the event host as sent, and an
+    image's alt text: each is cut by characters, outside any span."""
+    from hkcore import images, triage
+    line = straddle(secret, 60, into(secret, hidden)).split("\n")[0]
+    no_piece(triage._cut(line, 61)[:-1], hidden)
+    no_piece(images._alt(straddle(secret, 200, into(secret, hidden)).split("\n")[0]), hidden)
+    from hkcore.cases import NOTE_TITLE
+    cid = engine.cases.open_note(straddle(secret, NOTE_TITLE, into(secret, hidden)).split("\n")[0], now=engine.clock.t,
+                                 host="vps", sender=line)
+    case = engine.store.case(cid)
+    no_piece(case["title"], hidden)
+    engine.on_event("vps-firewatcher", {"host": straddle(secret, 200, into(secret, hidden)).split("\n")[0],
+                                        "title": "odd host"}, engine.clock.t)
+    [event_case] = [c for c in engine.store.cases(limit=10) if c["kind"] == "capture"]
+    sent = event_case["evidence"].split("Host as sent: ", 1)[1]
+    no_piece(json.loads(sent), hidden)

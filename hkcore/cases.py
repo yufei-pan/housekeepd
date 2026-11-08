@@ -433,8 +433,11 @@ class CaseBook:
                 raise ValueError("unknown host %r" % (str(host)[:60],))
             name = h.name
         urgent = bool(urgent or security)
-        title = one_line(body.splitlines()[0])[:NOTE_TITLE]
-        sender = one_line(clean_text(str(sender or "")))[:60]
+        known = self.config.secrets()
+        title = one_line(body.splitlines()[0])
+        title = title[:scrub.cut_back(title, NOTE_TITLE, known)]    # the note is stored raw: the door redacts it
+        sender = one_line(clean_text(str(sender or "")))
+        sender = sender[:scrub.cut_back(sender, 60, known)]
         if urgent:
             fields = {"priority": P_URGENT, "deadline": now + WAIT_S, "triage": "queued" if self.triage_on else "off"}
             when = "security, urgent" if security else "urgent"

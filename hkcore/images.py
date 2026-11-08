@@ -14,6 +14,7 @@ import binascii
 import os
 import re
 
+from hkcore import scrub
 from hkcore.blocks import _CLOSE, _LINES, _OPEN
 
 DROPPED = "{{dim:image dropped: not a PNG or JPEG}}\n"
@@ -24,7 +25,8 @@ IMAGES_MAX = 8    # per run: later image blocks are dropped, so one run cannot m
 
 def _alt(text):
     """One line, without the brackets that would end the markdown image's alt text."""
-    return " ".join(text.replace("[", "(").replace("]", ")").split())[:200]
+    text = " ".join(text.replace("[", "(").replace("]", ")").split())
+    return text[:scrub.cut_back(text, 200)]    # stored in the card's output, which the door redacts: never half a span
 
 
 def decode(body):

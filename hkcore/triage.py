@@ -189,7 +189,9 @@ def quote(output, marker):
 # -- the verdict check ----------------------------------------------------------------------------------------
 
 def _cut(text, n):
-    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+    """`text` in at most `n` characters, a cut marked `…`. The cut never leaves part of a span the door hides
+    (scrub.cut_back): the model's words and exception text are outside text."""
+    return text if len(text) <= n else text[:scrub.cut_back(text, n - 1)].rstrip() + "…"
 
 
 def _lines(value, most):

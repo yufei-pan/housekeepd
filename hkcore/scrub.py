@@ -24,7 +24,7 @@ from hkcore.blocks import one_line, strip_spans
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
-# A piece of a `known` value left by a cut (cap_output, cut_bytes, a [:n]) is redacted when it is at least this long:
+# A piece of a `known` value left by a cut that isn't scrub.cut (cut_bytes, a [:n]) is redacted when at least this long:
 # the floor secretfiles.MIN_CHARS sets for a whole value read from a key file (the shortest password services accept,
 # NIST SP 800-63B-4's floor with a second factor), since a shorter piece gives away less than a whole value we already
 # let through.
@@ -468,26 +468,47 @@ def cut(text, limit, known=()):
     return s[:cut_back(s, len(data[:limit].decode(errors="ignore")), known)]
 
 
+def _covered(span, spans):
+    return any(x <= span[0] and span[1] <= y for x, y in spans)
+
+
 def cut_back(text, at, known=()):
-    """Where to end a head of `text` cut at character `at`: `at`, or the start of the hidden span `at` would split."""
-    for x, y in hidden_spans(text[:at + CUT_REACH], known):
-        if x >= at:
-            break
-        if at < y:
-            return x
-    return at
+    """Where to end a head of `text` cut at character `at`: `at`, moved back so the head, read alone, still hides every
+    span the text hides inside it. Out of a span the cut would split, to its start; then past any span the head alone
+    shows, since many rules hide only part of what they match and need the rest (the `@` after a URL's password, a
+    closing quote) to see it. The cut only moves back, so it ends; the check holds for any rule."""
+    spans = hidden_spans(text[:at + CUT_REACH], known)
+    end = at
+    while True:
+        end = next((x for x, y in spans if x < end < y), end)
+        inside = [sp for sp in spans if sp[1] <= end]
+        if not inside:
+            return end
+        mine = hidden_spans(text[:end], known)
+        shown = [sp for sp in inside if not _covered(sp, mine)]
+        if not shown:
+            return end
+        end = shown[-1][0]
 
 
 def cut_forward(text, at, known=()):
-    """Where to start a tail of `text` cut at character `at`: `at`, or the end of the hidden span `at` would split. It
-    reads to the end of the text, so the span's end is its whole end: a kept tail is the bounded part of a cut."""
+    """Where to start a tail of `text` cut at character `at`: `at`, moved forward so the tail, read alone, still hides
+    every span the text hides inside it. Out of a span the cut would split, to its end; then past any span the tail
+    alone shows (its label, the gap before it, or the escape or colour code at its edge was cut away). It reads to the
+    end of the text, so a span's end is its whole end: a kept tail is the bounded part of a cut."""
     low = max(0, at - CUT_REACH)
-    for x, y in hidden_spans(text[low:], known):
-        if x + low >= at:
-            break
-        if at < y + low:
-            return y + low
-    return at
+    spans = [(x + low, y + low) for x, y in hidden_spans(text[low:], known)]
+    start = at
+    while True:
+        start = next((y for x, y in spans if x < start < y), start)
+        inside = [sp for sp in spans if sp[0] >= start]
+        if not inside:
+            return start
+        mine = [(x + start, y + start) for x, y in hidden_spans(text[start:], known)]
+        shown = [sp for sp in inside if not _covered(sp, mine)]
+        if not shown:
+            return start
+        start = shown[0][1]
 
 
 def hidden_spans(text, known=()):

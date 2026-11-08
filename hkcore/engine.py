@@ -130,7 +130,7 @@ def _core_ident(ident):
     return ident.startswith("hk:") or ident.startswith("event:")
 
 
-FIX_REASON_MAX = 200    # characters of the reason in a fix result
+FIX_REASON_MAX = 200    # UTF-8 bytes of the reason in a fix result, cut by scrub.cut: never into a secret
 FIXING = "a fix is already running for this problem"    # a second tap while a tapped fix runs for it (409)
 BUSY = "an auto-fix is running for this problem"    # a tap on a fix while the safe list fixes its problem (409)
 CUT_OFF = "its output was cut off"
@@ -138,26 +138,32 @@ OFF_WHY_MAX = 200    # characters of the reason a tool is off
 OFF_NO_WHY = "turned off"    # the reason when nobody gave one: Tool.off is never empty while it's off
 
 
-def fix_result(r):
+def fix_result(r, known=()):
     """("worked" | "failed" | "not confirmed", reason) for a fix's run (docs/design.md, One-tap fixes):
     - worked: exit 0, not timed out, and every status line `ok` (no status lines at all also counts);
     - failed: the run did not end ok (a non-zero exit, timed out, unreachable) or any status line is `fail`;
     - not confirmed: exit 0 with a `note` or `warn` line ("still restarting"), or its output was cut off at the
       runner's cap (its final status lines may be among what was dropped).
-    The reason is the first fail line's text (one line, at most FIX_REASON_MAX characters), else, for a run that did
-    not end ok, its own reason or "exit N", else the first other non-ok line's text; "" for worked."""
+    The reason is the first fail line's text (one line, at most FIX_REASON_MAX bytes, cut by scrub.cut with the
+    `known` values), else, for a run that did not end ok, its own reason or "exit N", else the first other non-ok
+    line's text; "" for worked."""
     lines = [f for f in parse(r.output).findings if f.level != "ok"]
     fails = [f for f in lines if f.level == "fail"]
     if fails:
-        return "failed", one_line(fails[0].text)[:FIX_REASON_MAX]
+        return "failed", _reason_cut(fails[0].text, known)
     if not r.ok:
         why = r.reason or ("exit %s" % r.exit if r.exit is not None else "failed")
-        return "failed", one_line(why)[:FIX_REASON_MAX]
+        return "failed", _reason_cut(why, known)
     if r.truncated:
         return "not confirmed", CUT_OFF
     if lines:
-        return "not confirmed", one_line(lines[0].text)[:FIX_REASON_MAX]
+        return "not confirmed", _reason_cut(lines[0].text, known)
     return "worked", ""
+
+
+def _reason_cut(text, known):
+    """One line of `text`, cut to FIX_REASON_MAX bytes outside any span the door hides (scrub.cut)."""
+    return scrub.cut(one_line(text), FIX_REASON_MAX, known)
 
 
 def _ruling(state, f, row):
@@ -186,7 +192,7 @@ def _printed(parsed):
     return current
 
 
-def _could_not_tell(r):
+def _could_not_tell(r, known=()):
     """Why a run can't say whether a finding is gone, or "" when it can: one that failed, timed out or never reached
     its host, or an incomplete one (exit 3: a source that didn't answer may hold it)."""
     if r.unreachable:
@@ -196,7 +202,7 @@ def _could_not_tell(r):
     if r.incomplete:
         return "a source it reads did not answer"
     if not r.ok:
-        return one_line(r.reason or ("exit %s" % r.exit if r.exit is not None else "it failed"))[:FIX_REASON_MAX]
+        return _reason_cut(r.reason or ("exit %s" % r.exit if r.exit is not None else "it failed"), known)
     return ""
 
 
@@ -738,9 +744,9 @@ class Engine:
         the run is left as it is: the next start judges it by its finding."""
         try:
             r = self.run_now(start["tool"], start["host"], start["args"], False, None, confirm=True)
-            outcome = ("host down", r.reason or "unreachable") if r.unreachable else fix_result(r)
+            outcome = ("host down", r.reason or "unreachable") if r.unreachable else fix_result(r, self.config.secrets())
         except Exception as e:    # the tool went away, its args no longer pass, ...
-            r, outcome = None, ("could not run", one_line(e)[:FIX_REASON_MAX] or type(e).__name__)
+            r, outcome = None, ("could not run", _reason_cut(e, self.config.secrets()) or type(e).__name__)
         if self.stopping:
             return
         try:
@@ -1099,9 +1105,9 @@ class Engine:
             r = self.run_now(row["tool"], row["host"], args if isinstance(args, dict) else {}, False, None,
                              confirm=True)
             output = r.output
-            state, reason = fix_result(r)
+            state, reason = fix_result(r, self.config.secrets())
         except Exception as e:    # the tool went away, its args no longer pass, ...
-            output, state, reason = "", "failed", one_line(e)[:FIX_REASON_MAX] or type(e).__name__
+            output, state, reason = "", "failed", _reason_cut(e, self.config.secrets()) or type(e).__name__
         finally:
             if problem is not None:
                 with self._lock:
@@ -1301,7 +1307,8 @@ class Engine:
         elif fields["host"] == client or EVENT_HOST.fullmatch(fields["host"]):
             host = fields["host"]    # the client's name (a key in the root-only config), or a plain name nobody configured
         else:    # free text is never a case's host: it is printed in headers. The words stay in the evidence.
-            sent = "Host as sent: %s" % json.dumps(fields["host"][:200])
+            sent = "Host as sent: %s" % json.dumps(fields["host"][:scrub.cut_back(fields["host"], 200,
+                                                                                    self.config.secrets())])
             fields["body"] = "%s\n%s" % (fields["body"], sent) if fields["body"] else sent
             host, fields["host"] = "unknown", ""
         title = title.strip()
@@ -1399,7 +1406,7 @@ class Engine:
                 unsure = "a source it reads did not answer" if incomplete else ""
             else:
                 incomplete = r.incomplete
-                unsure = _could_not_tell(r)
+                unsure = _could_not_tell(r, self.config.secrets())
             if self.stopping:
                 unsure = "housekeepd is stopping"
             gone = False
