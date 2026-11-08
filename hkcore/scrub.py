@@ -152,23 +152,29 @@ def _plain_value(v):
     return v.isascii() and v.isalnum()
 
 
-def _char_rx(c):
-    r"""A pattern for one character of a known value as text may hold it escaped: a letter or digit as itself; any other
-    character after any run of backslashes (JSON at any depth `\"` `\\\"`, `\/`, a repr's `\'`, a shell's `\$`:
-    no depth to choose), and a non-ASCII one also as its `\uXXXX` escape (a surrogate pair for an astral one), after
-    any run of backslashes too."""
-    if c.isascii() and c.isalnum():
-        return re.escape(c)
-    forms = [re.escape(c)]
-    if not c.isascii():
-        units = c.encode("utf-16-be")
-        forms.append(r"\\*".join(r"\\u(?i:%04x)" % int.from_bytes(units[i:i + 2], "big")
-                                   for i in range(0, len(units), 2)))
-    return r"\\*(?:%s)" % "|".join(forms)
+def _token_rx(tok, root):
+    r"""A pattern for one token of a known value (a character, or a run of backslashes) as text may hold it escaped.
+    A letter or digit is itself. Any other character may sit behind any run of backslashes (JSON at any depth `\"`
+    `\\\"`, `\/`, a repr's `\'`, a shell's `\$`: no depth to choose); a control character is also JSON's `\t` `\n`
+    `\r` `\b` `\f` or `\u00XX`, and a non-ASCII one `\uXXXX` (a surrogate pair for an astral one), hex in either case.
+    A run of k backslashes in the value needs a run of k or more. Runs are possessive, and a value's first token
+    starts only where a run starts (`(?<!\\)`), so a long run of backslashes costs one scan, not one per position:
+    claude-scrub's token_regex, the same rule."""
+    lead = r"(?<!\\)" if root else ""
+    if tok[0] == "\\":
+        return lead + r"\\{%d,}+" % len(tok)
+    if tok.isascii() and tok < " ":
+        short = {"\t": "t", "\n": "n", "\r": "r", "\b": "b", "\f": "f"}.get(tok)
+        return lead + r"\\*+(?:%s|(?<=\\)(?:%s(?i:u%04x)))" % (re.escape(tok), short + "|" if short else "", ord(tok))
+    if tok.isascii():
+        return re.escape(tok) if tok.isalnum() else lead + r"\\*+" + re.escape(tok)
+    units = tok.encode("utf-16-be")
+    pair = r"\\++".join("(?i:u%02x%02x)" % (units[k], units[k + 1]) for k in range(0, len(units), 2))
+    return lead + r"\\*+(?:%s|(?<=\\)%s)" % (re.escape(tok), pair)
 
 
 def _escaped_rx(v):
-    return "".join(_char_rx(c) for c in v)
+    return "".join(_token_rx(tok, n == 0) for n, tok in enumerate(re.findall(r"\\+|[^\\]", v)))
 
 
 def _piece_spans(s, values):

@@ -684,3 +684,19 @@ def test_a_cut_piece_of_a_known_value_is_hidden_with_its_slash_escaped():
     tail = value[-20:].replace("/", "\\\\/")
     assert scrub.redact("cut " + head + "...", (value,)) == 'cut "[redacted]"...'
     assert scrub.redact("cut " + tail + " x", (value,)) == "cut [redacted] x"
+
+
+@pytest.mark.parametrize("form", ["raw", "json", "json-twice", "json-u00"])
+def test_a_known_value_holding_a_tab_is_hidden_however_it_is_escaped(form):
+    value = "Hx4" + "\t" + "mq9Zt2"    # a TSV key-file line's value, made up
+    shown = {"raw": value, "json": json.dumps(value), "json-twice": json.dumps(json.dumps(value)),
+             "json-u00": json.dumps(value).replace("\\t", "\\u0009")}[form]
+    out = scrub.redact("key " + shown + " end", (value,))
+    assert "Hx4" not in out and "mq9Zt2" not in out and out.startswith("key ") and out.endswith(" end")
+
+
+def test_a_long_run_of_backslashes_costs_one_scan():
+    import time
+    start = time.perf_counter()
+    scrub.redact("\\" * 200000, ('"ab' + "\\" + "cdefg",))
+    assert time.perf_counter() - start < 2    # linear is ~0.1 s here; a scan per position would take minutes
