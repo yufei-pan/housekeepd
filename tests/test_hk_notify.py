@@ -80,7 +80,7 @@ def test_send_ntfy_header_safe_title_and_cut_body(ntfy):
     assert "Click" not in headers and "\n" not in headers["Title"]
     title = decoded(headers["Title"])
     assert title.startswith("a b") and len(title) <= 250
-    assert len(body.encode()) <= BODY_MAX and set(body) == {"é"}
+    assert len(body.encode()) <= BODY_MAX and body.endswith("…") and set(body[:-1]) == {"é"}    # the cut says so
     send_ntfy(ntfy.url, "digest · 1 thing", "b", 3, "")
     assert decoded(ntfy.posts[1][1]["Title"]) == "digest · 1 thing"
 
@@ -929,13 +929,41 @@ def test_host_lines_are_cut_before_suggestions_and_after_the_fixed_ones():
     assert shown < 8 and "… more in hk inventory --changes 1d" in lines    # its count left with the line that said it
 
 
-def test_the_scout_and_tasks_lines_are_capped_in_bytes_not_characters():
-    extras = dict(EXTRAS, scout_line="Scout: " + "\u6f22" * 400, tasks_line="Tasks: " + "\U0001f600" * 400)
-    body = digest_text(GOOD, {}, 0, PAGE, known=(), extras=extras)[1]
-    [scout] = [l for l in body.splitlines() if l.startswith("Scout: ")]
-    [tasks] = [l for l in body.splitlines() if l.startswith("Tasks: ")]
-    assert len(scout.encode()) <= 300 and len(tasks.encode()) <= 300
-    assert scout.startswith("Scout: \u6f22") and tasks.startswith("Tasks: \U0001f600")
+def test_the_scout_and_tasks_lines_are_whole():
+    scout, tasks = "Scout: " + "\u6f22" * 400, "Tasks: " + "\U0001f600" * 400
+    body = digest_text(GOOD, {}, 0, PAGE, known=(), extras=dict(EXTRAS, scout_line=scout, tasks_line=tasks))[1]
+    assert scout in body.splitlines() and tasks in body.splitlines()
+
+
+def test_every_digest_line_is_whole_when_the_body_fits():
+    long = "w" * 400
+    status = {**GOOD, "findings": [{"tool": "t", "host": "h", "key": "k", "level": "warn", "text": long}],
+              "tools_off": [{"name": "t2", "why": "o" * 400, "since": T}]}
+    extras = dict(EXTRAS, autofix_lines=["vps: " + "x" * 400], paused_lines=["hub: " + "p" * 400],
+                  suggestion_lines=["idea: " + "s" * 400], host_lines=["hub: unit " + "u" * 400])
+    cleared = [{"level": "warn", "host": "h9", "text": "c" * 400, "first_seen": T - 7200, "closed": T - 3600}]
+    _, body = digest_text(status, {}, 0, PAGE, cleared=cleared, zone=VPS, extras=extras)
+    assert len(body.encode()) <= BODY_MAX
+    for whole in ("warn h: " + long, "vps: " + "x" * 400, "hub: " + "p" * 400, "idea: " + "s" * 400,
+                  "hub: unit " + "u" * 400, "Off: t2: %s (since 2026-11-01)" % ("o" * 400), "warn h9: " + "c" * 400):
+        assert any(line.startswith(whole) for line in body.splitlines()), whole[:20]
+
+
+def test_over_budget_every_line_is_whole_or_gone():
+    lines = over_budget(suggestion_lines=["idea %d: " % i + "s" * 590 for i in range(6)], suggestions_more=0)
+    for line in lines:
+        if line.startswith("idea "):
+            assert line.endswith("s" * 590)    # never cut mid-word
+        if line.startswith("warn h: "):
+            assert line == "warn h: " + "f" * 250
+    shown = sum(l.startswith("idea ") for l in lines)
+    assert shown < 6 and "… %d more on the page" % (6 - shown) in lines
+
+
+def test_a_body_still_over_the_limit_ends_in_a_mark(ntfy):
+    send_ntfy(ntfy.url, "digest", "line\n" * 1250, 3, "")    # 6,250 bytes of lines no digest drops
+    body = ntfy.posts[0][2]
+    assert len(body.encode()) <= BODY_MAX and body.endswith("…")
 
 
 def test_scout_line_is_scrubbed():

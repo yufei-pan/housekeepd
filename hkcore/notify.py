@@ -133,7 +133,8 @@ def send_ntfy(url, title, body, priority, click, timeout=10, actions=None):
     buttons = actions_header(actions)
     if buttons:
         headers["Actions"] = _header(buttons)
-    request = urllib.request.Request(url, data=cut_bytes(body, BODY_MAX).encode(), headers=headers, method="POST")
+    # the last bound of every push, marked: only a digest whose never-dropped lines pass BODY_MAX alone gets here
+    request = urllib.request.Request(url, data=cut_marked(body, BODY_MAX).encode(), headers=headers, method="POST")
     try:
         with urllib.request.urlopen(request, timeout=timeout) as r:
             r.read()
@@ -207,32 +208,32 @@ def digest_text(status, pushes_24h, events_24h, page_url, cleared=(), zone=None,
     zone = zone or datetime.timezone.utc
     extras = extras or {}
     rows = sorted((f for f in status["findings"] if f["level"] in rank), key=lambda f: rank[f["level"]])
-    lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known)[:300] for f in rows]
-    # The model's own lines (a look's digest lines, an answered note's why) are never cut by a count of their own: the
-    # body's BODY_MAX bound below drops whole lines and says "… N more on the page".
+    lines = [scrub_push(_oneline("%s %s: %s" % (f["level"], f["host"], f["text"])), known) for f in rows]
+    # No line is cut by a count of its own (a tool's, the model's, the scout's): the body's BODY_MAX bound below drops
+    # whole lines and says "… N more on the page".
     looks = [scrub_push(_oneline(x), known) for x in extras.get("look_lines") or ()]
     inbox = [scrub_push(_oneline(x), known) for x in extras.get("inbox_lines") or ()]
-    fixed = [scrub_push(_oneline(x), known)[:300] for x in extras.get("autofix_lines") or ()]
-    paused = [scrub_push(_oneline(x), known)[:300] for x in extras.get("paused_lines") or ()]
-    ideas = [scrub_push(_oneline(x), known)[:300] for x in extras.get("suggestion_lines") or ()]
-    fresh = [scrub_push(_oneline(x), known)[:300] for x in extras.get("host_lines") or ()]
+    fixed = [scrub_push(_oneline(x), known) for x in extras.get("autofix_lines") or ()]
+    paused = [scrub_push(_oneline(x), known) for x in extras.get("paused_lines") or ()]
+    ideas = [scrub_push(_oneline(x), known) for x in extras.get("suggestion_lines") or ()]
+    fresh = [scrub_push(_oneline(x), known) for x in extras.get("host_lines") or ()]
     ideas_more = extras.get("suggestions_more") or 0
     tail = ["Auto-fix paused:"] + paused if paused else []
     for off in status.get("tools_off") or ():
         since = datetime.datetime.fromtimestamp(off["since"], zone).strftime("%Y-%m-%d")
-        tail.append(scrub_push(_oneline("Off: %s: %s (since %s)" % (off["name"], off["why"], since)), known)[:300])
+        tail.append(scrub_push(_oneline("Off: %s: %s (since %s)" % (off["name"], off["why"], since)), known))
     if extras.get("agent_tools_line"):
-        tail.append(scrub_push(_oneline(extras["agent_tools_line"]), known)[:300])
+        tail.append(scrub_push(_oneline(extras["agent_tools_line"]), known))
     if extras.get("needs_claude"):
         tail.append("Needs Claude Code: %s" % _plural(extras["needs_claude"], "note"))
     quiet = quiet_line(extras.get("quiet") or {}, page_url, status.get("triage_name") or "the model")
     if quiet:
         tail.append(quiet)
-    tail += [cut_bytes(scrub_push(_oneline(extras[k]), known), 300) for k in ("scout_line", "tasks_line") if extras.get(k)]
+    tail += [scrub_push(_oneline(extras[k]), known) for k in ("scout_line", "tasks_line") if extras.get(k)]
     # `autofixed_findings`: the ids of `autofix_lines`, in order. A finding with a fixed line leaves "Cleared" only
     # while that line is shown.
     ids = list(extras.get("autofixed_findings") or ())
-    gone = [(c.get("id"), scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)[:200]
+    gone = [(c.get("id"), scrub_push(_oneline("%s %s: %s" % (c["level"], c["host"], c["text"])), known)
              + " (first seen %s, lasted %s)" % (datetime.datetime.fromtimestamp(c["first_seen"], zone).strftime("%a %H:%M"),
                                                 _lasted(c["closed"] - c["first_seen"]))) for c in cleared]
     footer = ["Pushed in the last 24 h: %d (%d resolved), held %d, failed %d" % (
