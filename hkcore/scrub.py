@@ -187,8 +187,10 @@ def _token_rx(tok, root):
     return _encodings(tok, lead)
 
 
-# How much longer than its value a known value's text can be: the longest form any character takes in _encodings is
-# 12 characters (a 4-byte UTF-8 character as `%F0%9F%98%80`; `&#x1F600;` and `\U0001f600` are 10).
+# How much longer than its value a known value's text can be, for one encoding layer: the longest form any character
+# takes in _encodings is 12 characters (a 4-byte UTF-8 character as `%F0%9F%98%80`; `&#x1F600;` and `\U0001f600` are
+# 10). Layers on top (JSON of JSON of an emoji's `\ud83d\ude00`) are not counted: no writer we run nests a key file's
+# value deep enough to outgrow the reach that way.
 ENCODED_MAX = 12
 
 

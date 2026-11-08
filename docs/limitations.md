@@ -368,3 +368,12 @@ don't raise these again.
   that hold one, one line at a time, so codes on every line still break the block.
 - Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix or
   colour code.
+
+### A known value's punctuation escaped and then percent-encoded shows
+- Kind: deferred.
+- What the operator sees: a known value holding `"` (or another escaped character) inside JSON that was then put in a
+  URL, so its `\"` is written `%5C%22`, shows in the page, `hk`, pushes and the triage model's input. Each layer
+  alone is hidden: `\"`, `%22`, `\\\"`.
+- Why: in the encoding table, the escape forms (`\"`, `\u0022`, `\x22` ...) accept only raw backslashes before
+  them, never an encoded one (`%5C`, `&#92;`). claude-scrub's table has the same gap.
+- Revisit when: the next change to the encoding table: let an escape's backslashes be any encoded backslash too.
