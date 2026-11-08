@@ -494,9 +494,13 @@ def cut_back(text, at, known=()):
 def cut_forward(text, at, known=()):
     """Where to start a tail of `text` cut at character `at`: `at`, moved forward so the tail, read alone, still hides
     every span the text hides inside it. Out of a span the cut would split, to its end; then past any span the tail
-    alone shows (its label, the gap before it, or the escape or colour code at its edge was cut away). It reads to the
-    end of the text, so a span's end is its whole end: a kept tail is the bounded part of a cut."""
-    low = max(0, at - CUT_REACH)
+    alone shows (its label, the gap before it, or the escape or colour code at its edge was cut away). It reads from
+    CUT_REACH before the run of non-space characters holding the cut (a value longer than the reach is seen with its
+    label) to the end of the text, so a span's end is its whole end: a kept tail is the bounded part of a cut."""
+    run = at    # the start of the run of non-space characters holding the cut: a value rule's match ends at a space,
+    while run > 0 and not text[run - 1].isspace():    # so a value longer than the reach is one run, label and all
+        run -= 1
+    low = max(0, run - CUT_REACH)
     spans = [(x + low, y + low) for x, y in hidden_spans(text[low:], known)]
     start = at
     while True:

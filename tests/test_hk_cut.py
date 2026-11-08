@@ -281,3 +281,20 @@ def test_the_sweeps_character_cuts_keep_no_piece(engine, secret, hidden):
     [event_case] = [c for c in engine.store.cases(limit=10) if c["kind"] == "capture"]
     sent = event_case["evidence"].split("Host as sent: ", 1)[1]
     no_piece(json.loads(sent), hidden)
+
+
+@pytest.mark.parametrize("form", ["plain", "json"])
+def test_a_labelled_value_longer_than_the_reach_stays_hidden_either_way(form):
+    """A value's match ends at a space, so a value longer than CUT_REACH is one run: a tail cut deep in it still reads
+    back to its label, and a head's window ending inside it still matches."""
+    value = ("Ab1x" * 2300)[:9000]
+    text = "x" * 500 + " " + "pass" + "word=" + value + " and more " + "y" * 500
+    if form == "json":
+        text = json.dumps({"message": text})
+    i = text.index(value)
+    probes = [value[j:j + 8] for j in range(0, len(value) - 8, 250)]
+    for k in [5, 100, 4000] + list(range(scrub.CUT_REACH - 50, len(value), 61)):
+        at = i + k
+        for kept in (text[scrub.cut_forward(text, at):], text[:scrub.cut_back(text, at)]):
+            shown = scrub.redact(kept)
+            assert not any(p in shown for p in probes), (k, shown[:80])

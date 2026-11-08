@@ -1244,7 +1244,9 @@ does.
   in later, and it has no line-boundary shortcut (key blocks and the curl and mysql gaps cross lines).
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
   plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (8192 characters) of the cut,
-  so the cost follows the limit, not the input. Measured 2026-11-08 with the review's probe (made-up log text dense with
+  so the cost follows the limit, not the input; a kept tail's window starts `CUT_REACH` before the run of non-space
+  characters holding its cut, since a value's match ends at a space and a value longer than the reach is one run with
+  its label (a single run with no space at all, a base64 blob, is read whole). Measured 2026-11-08 with the review's probe (made-up log text dense with
   secrets, host load about 127 on 32 cores), before the check and with it: a 16 KiB cut of 64 KB 37 -> 61 ms, of 1 MiB
   79 -> 101 ms; a 64 KiB `cap_output` 131 -> 220 ms. That runs at capture, digest and triage, never per page view.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
