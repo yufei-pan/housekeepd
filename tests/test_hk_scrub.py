@@ -1029,9 +1029,9 @@ def test_remnant_max_is_the_longest_remnant_of_a_key_character():
     forms writers use either (claude-scrub's S81 test)."""
     import itertools
     chars = [chr(i) for i in range(128) if scrub._KEY_SHAPE.fullmatch(chr(i) * 16)]
-    assert set("+/_=-") <= set(chars) and all(c.isalnum() or c in "+/_=-" for c in chars), chars
+    assert set("+/_=.-") <= set(chars) and all(c.isalnum() or c in "+/_=.-" for c in chars), chars
     assert max(len(x) for c in chars for x in scrub._remnants(c)) == scrub.REMNANT_MAX
-    for c in "+/_=-":
+    for c in "+/_=.-":
         o = ord(c)
         forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
         written = scrub._char_at(c)[0]
@@ -1532,3 +1532,44 @@ def test_the_public_header_list_is_closed_and_each_header_belongs_to_a_token_rul
             for n in range(8, len(t)):
                 out = redact("cut " + t[:n] + "...", known)
                 assert out == "cut [redacted]...", (n, out[:4])
+
+
+# ---- dotted keys and short token-rule keys have pieces (claude-scrub's S96, S97) ----
+def _shows_any(values, out, width):
+    """Whether any `width` characters of a value are in `out`."""
+    return [v for v in values if any(v[i:i + width] in out for i in range(len(v) - width + 1))]
+
+
+def test_a_dotted_vendor_key_is_cut_to_no_piece():
+    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots, which _KEY_SHAPE lacked: a cut of a stored one showed up
+    to 69 of its characters (made-up keys)."""
+    b64u = _ALNUM + "-_"
+    keys = {"sendgrid": "SG." + _r(22, b64u) + "." + _r(43, b64u),
+            "jwt": "eyJ" + _r(20, b64u) + ".eyJ" + _r(20, b64u) + "." + _r(20, b64u),
+            "ya29": "ya29." + "Zq7" + _r(40, b64u), "aq": "AQ." + "Zq7" + _r(50, b64u)}
+    known = tuple(keys.values())
+    for name, key in keys.items():
+        assert scrub.key_shaped(key), name
+        assert redact("k " + key + " z", known) == "k [redacted] z", name
+        for n in range(scrub.PIECE_MIN, len(key)):
+            for shown in ("cut " + key[:n] + "...", "..." + key[-n:] + " end", "cut " + key[:n] + "\n"):
+                out = redact(shown, known)
+                assert not _shows_any([key], out, scrub.PIECE_MIN), (name, n, shown[:8])
+
+
+def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
+    """AIza, glpat- and dckr_pat_ keys are short and may have `_` or `-` every few characters, so no 12-character run
+    of letters and digits holds both: a token rule's own match is enough. A human password with the same look (16
+    characters, separators) still has none (made-up values)."""
+    keys = {"aiza": "AIza" + "Ab3d_Ef6G_Hj8K_Mn0P_Qr2S_Tu4V_Wx6Y9", "glpat": "glpat-" + "abcde_fghij_klmno_pqrst-uvwxy",
+            "dckr": "dckr_pat_" + "abcdefg_hijklmn_opqrstu_vwxyz"}
+    known = tuple(keys.values())
+    for name, key in keys.items():
+        assert not any(scrub.mixed(run) for run in scrub._KEY_RUN.findall(key)), name    # no run holds both
+        assert scrub.key_shaped(key), name
+        for n in range(scrub.PIECE_MIN + len(key) // 4, len(key)):
+            for shown in ("cut " + key[:n] + "...", "..." + key[-n:] + " end"):
+                out = redact(shown, known)
+                assert not _shows_any([key], out, scrub.PIECE_MIN + 4), (name, n, shown[:8])
+    human = "Correct-Horse-Battery-Staple-1"
+    assert scrub._KEY_SHAPE.fullmatch(human) and not scrub.key_shaped(human)

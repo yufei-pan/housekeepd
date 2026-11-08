@@ -598,3 +598,9 @@ entries go last, in the same commit as the change:
   needed a new approximation, and each was a place where the stream and the stored copy could differ.
 - Lesson: a stream sends what it held as the door would, never an approximation: hold while any rule could reach past
   the held text, then send the door's own redaction of it. Holding longer than needed only delays output.
+
+## 2026-11-08 A key's shape holds every key format's characters
+- Changed: `scrub.key_shaped` takes a dot (16 or more characters of `A-Za-z0-9+/_=.-`), and a value one of scrub's token rules matches whole is key-shaped whatever its runs of letters and digits. The cut-piece rule and `secretfiles.values_of` use it, as before; `values_of`'s runs have no dot, so only which known values have pieces changes.
+- Why we had to change: claude-scrub's review (its S96, S97) found a stored SendGrid key, JWT or Google `ya29.`/`AQ.` key cut by another program showing up to 69 of its characters, because the dot made it no key and so it had no pieces; and 1 to 3 of 16 short `AIza`, `glpat-` and `dckr_pat_` keys with `_` or `-` every few characters had no 12-character run, so no pieces either.
+- Original design was wrong because: the shape was measured on ordinary names (the side it must leave alone) and on random tokens, but not on the token formats the rules themselves know (the side it must catch).
+- Lesson: a rule that decides "this is a key" is measured on both sides, and the side it must catch includes every format the other rules already name: they are the cheapest test cases there are.

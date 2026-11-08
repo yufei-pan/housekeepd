@@ -37,12 +37,14 @@ KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wi
 # let through.
 PIECE_MIN = 8
 # These decide whether a value looks like a key (key_shaped), for the pieces below and for secretfiles' values
-# under a name that doesn't mark a secret. 16 characters: under the shortest key format scrub knows (an AWS key id is
-# 20); on the reviewer's 56 ordinary names (model ids, regions, project ids, paths; tests pin the main ones) the length
-# floor changed nothing anywhere from 8 to 16, the run rule below decides. 12 for the longest run of letters and digits:
-# it keeps a uuid4's last group (12) and 97-100% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%), and no
-# tested model id, region, project id or path has such a run except `postgresql16`.
-_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=-]{16,}")
+# under a name that doesn't mark a secret. 16 characters of `A-Za-z0-9+/_=.-` (the dot: SendGrid `SG.`, JWTs `eyJ`,
+# Google `ya29.` and `AQ.` keys have dots; without it a cut of a stored one showed up to 69 of its characters,
+# claude-scrub's S96): under the shortest key format scrub knows (an AWS key id is 20); on the reviewer's 56 ordinary
+# names (model ids, regions, project ids, paths; tests pin the main ones) the length floor changed nothing anywhere
+# from 8 to 16, the run rule below decides. 12 for the longest run of letters and digits: it keeps a uuid4's last group
+# (12) and 97-100% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%; 0.33% of random tokens have none, so
+# no pieces), and no tested model id, region, project id or path has such a run except `postgresql16`.
+_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=.-]{16,}")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 # What a cut piece's run of token characters ends at: any character outside these.
 _TOKEN_CHAR = re.compile(r"[A-Za-z0-9+/_\-]")
@@ -211,9 +213,12 @@ def public_len(v):
 
 
 def key_shaped(v):
-    """The one question 'does this value look like a key': 16 or more characters of `A-Za-z0-9+/_=-`, with a run of 12
-    or more letters and digits that holds both a letter and a digit (the numbers and their reasons are above)."""
-    return _KEY_SHAPE.fullmatch(v) is not None and any(mixed(r) for r in _KEY_RUN.findall(v))
+    """The one question 'does this value look like a key': 16 or more characters of `A-Za-z0-9+/_=.-`, with a run of
+    12 or more letters and digits that holds both a letter and a digit (the numbers and their reasons are above), or a
+    value a token rule matches whole whatever its runs (a short AIza, glpat- or dckr_pat_ key with `_` or `-` every few
+    characters has no 12-character run: 1 to 3 of 16 made-up keys of those formats had no pieces, claude-scrub's S97)."""
+    return _KEY_SHAPE.fullmatch(v) is not None and (any(mixed(r) for r in _KEY_RUN.findall(v))
+                                                    or any(rx.fullmatch(v) for rx in _TOKENS))
 
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
