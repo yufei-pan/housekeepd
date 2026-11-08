@@ -151,8 +151,11 @@ def _known(known):
     cuttable = tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("="))
     pieces = None
     if cuttable:    # a cut leaves a head or a tail: found by its first or last PIECE_MIN characters, then grown
-        pieces = (re.compile(_trie_rx(v[:PIECE_MIN] for v in cuttable)),
-                  re.compile(_trie_rx(v[-PIECE_MIN:] for v in cuttable)), cuttable)
+        by_head, by_tail = {}, {}    # a raw match (the common case) finds its values in one lookup
+        for v in cuttable:
+            by_head.setdefault(v[:PIECE_MIN], []).append(v)
+            by_tail.setdefault(v[-PIECE_MIN:], []).append(v)
+        pieces = (re.compile(_trie_rx(by_head)), re.compile(_trie_rx(by_tail)), cuttable, by_head, by_tail)
     longest = max((sum(1 if c.isascii() and c.isalnum() else ENCODED_MAX for c in v) for v in values), default=0)
     return values, re.compile(_trie_rx(values)) if values else None, pieces, longest    # a letter or digit is itself
 
@@ -306,20 +309,18 @@ def _piece_spans(s, pieces):
     `)`, a space, an escape, the text's edge), as any writer encodes them (_token_rx). Each value's first or last
     PIECE_MIN characters are found with one pattern, then the piece grows as far as the value goes on: a whole value
     is the known rule's."""
-    heads, tails, values = pieces
+    heads, tails, values, by_head, by_tail = pieces
     spans = []
     for m in heads.finditer(s):
-        for v in values:
-            if _anchor(v[:PIECE_MIN]).fullmatch(m.group()):
-                end, n = _grow(s, m.end(), v, PIECE_MIN)
-                if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
-                    spans.append((m.start(), end))
+        for v in by_head.get(m.group()) or [v for v in values if _anchor(v[:PIECE_MIN]).fullmatch(m.group())]:
+            end, n = _grow(s, m.end(), v, PIECE_MIN)
+            if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
+                spans.append((m.start(), end))
     for m in tails.finditer(s):
-        for v in values:
-            if _anchor(v[-PIECE_MIN:]).fullmatch(m.group()):
-                start, n = _grow_back(s, m.start(), v, PIECE_MIN)
-                if n < len(v) and (start == 0 or not _TOKEN_CHAR.match(s[start - 1])):
-                    spans.append((start, m.end()))
+        for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
+            start, n = _grow_back(s, m.start(), v, PIECE_MIN)
+            if n < len(v) and (start == 0 or not _TOKEN_CHAR.match(s[start - 1])):
+                spans.append((start, m.end()))
     return spans
 
 
