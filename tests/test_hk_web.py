@@ -2826,7 +2826,7 @@ def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
     assert "".join(_stream(plain)) == scrub.redact("".join(plain))
     from hkcore import web    # one class: the rule's, and the hold's
     assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*" and \
-        any(p == scrub.PEM_HEAD + scrub.PEM_BODY + "*?" + scrub.PEM_TAIL for n, p in scrub.TOKEN_RULES)
+        any(scrub.PEM_BODY in p and p.startswith(scrub.PEM_HEAD) and p.endswith(scrub.PEM_TAIL) for n, p in scrub.TOKEN_RULES)
 
 
 def test_the_line_that_ends_a_hold_is_sent_as_the_stored_copy_hides_it():
@@ -2866,6 +2866,33 @@ def test_a_token_across_a_runner_piece_edge_is_redacted_whole(tmp_path):
     assert tok[4:] not in "".join(out) and "".join(out) == scrub.redact(text)
     door = web._LineDoor(lambda: ())
     assert door.feed("no newline at the end") == [] and door.end() == ["no newline at the end"]
+
+
+def test_a_cut_short_key_glued_to_a_second_keys_head_hides_the_second_key_in_the_stream():
+    """R34: a head with no END, 1 to 5 body lines, the last glued (no newline) to a second key's head, then 4 body
+    lines and an END. The line that ended the hold was redacted before it was checked for a new head, and the run-on
+    over the cut word ate the second `-----BEGIN`, so the second key streamed. For the 8 armour pairs (4 head pairs, 64-
+    and 69-character lines) the stream equals redact() of the whole and hides the second key."""
+    import base64
+    import random
+    from hkcore import scrub
+    heads = {"pk": ("-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"),
+             "ssh": (SSH_HEAD_W, "-----END OPENSSH " "PRIVATE KEY-----"),
+             "rsa": ("-----BEGIN RSA " "PRIVATE KEY-----", "-----END RSA " "PRIVATE KEY-----")}
+    for h1, h2 in (("ssh", "rsa"), ("ssh", "pk"), ("pk", "rsa"), ("pk", "pk")):
+        for width in (48, 52):    # bytes: 64 or 69-70 base64 characters a line
+            for seed in range(12):
+                rnd = random.Random(seed)
+                b64 = lambda: base64.b64encode(rnd.randbytes(width)).decode()    # made up
+                k1, k2 = [b64() for _ in range(rnd.randint(1, 5))], [b64() for _ in range(4)]
+                text = heads[h1][0] + "\n" + "".join(x + "\n" for x in k1[:-1]) + k1[-1] + "_" + heads[h2][0] + \
+                    "\n" + "\n".join(k2) + "\n" + heads[h2][1] + "\n"
+                out = "".join(_stream([text[i:i + 37] for i in range(0, len(text), 37)]))
+                assert not any(x[:12] in out for x in k2), (h1, h2, width, seed)
+                assert out == scrub.redact(text), (h1, h2, width, seed)
+
+
+SSH_HEAD_W = "-----BEGIN OPENSSH " "PRIVATE KEY-----"
 
 
 def test_two_private_keys_run_together_are_both_held():

@@ -562,3 +562,15 @@ def test_a_json_escape_before_a_token_counts_as_its_edge():
     assert "Hunter2" "pass9x" not in redact(netrc)
     assert "Pw1" "x9q" not in redact('{"cmd": "cd /tmp\\nmysql -u alice -p' + "Pw1" "x9q" + ' myapp"}')
     assert "pw" in redact("the \\npw is plain text") and "plain" in redact("the \\npw is plain text")    # no value
+
+
+def test_repeated_heads_with_no_end_cost_linear_time():
+    """R35: the END-seeking private-key rule stops at the next `-----BEGIN ` (claude-scrub's S9), so 256 KiB of heads
+    with no END (grep output, or planted log text) is not quadratic (6.4 s before; about 0.35 s measured here)."""
+    import time
+    text = ("-----BEGIN " "PRIVATE KEY-----\n" + PEM_BODY[0] + "\n") * (256 * 1024 // 84)
+    start = time.process_time()
+    out = redact(text)
+    assert time.process_time() - start < 3 and PEM_BODY[0] not in out
+    two = "x\n" + PEM.replace("-----END", "-----BEGIN " "PRIVATE KEY-----\n" + PEM_BODY[1] + "\n-----END") + "\ny"
+    assert not any(line in redact(two) for line in PEM_BODY)    # a head inside a block still ends hidden

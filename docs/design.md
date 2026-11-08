@@ -1139,7 +1139,9 @@ then runs again on the text with every hit so far blanked out (NULs, the same le
 planted glued tokens cost a full scan each, 800 of them 8.9 s),
 since a hit can make the edge another rule needs (a known value right before a token meets the token's
 `(?<![A-Za-z0-9])`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
-escaped break). The private-key rules take one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
+escaped break). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
+not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The private-key rules take
+one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
 that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,
 `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), as claude-scrub
 does.
@@ -1310,7 +1312,7 @@ each piece of output (`Config.secrets()` re-reads the key files only when one ch
 and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
 scrub's one rule that spans lines, the private-key block, is held from a line that leaves a head open (no tail after
 its last head) until a line brings a tail and leaves no head open after it (two keys run together, one's tail and the
-next one's head on a line, stay one hold), and then redacted as one text, so the stream's lines, joined, read like the
+next one's head on a line, stay one hold, and so does a line that opens a new head after a cut-short key), and then redacted as one text, so the stream's lines, joined, read like the
 door's redaction of the stored copy. The held lines are a list and only the new line is checked (a tail, or whether the
 rule's body can hold it: `scrub.PEM_BODY`, the one class the rule and the hold share, so a block indented in YAML or a
 k8s secret is held as the rule takes it), so a hold is linear in the block. A line with a character the body can't

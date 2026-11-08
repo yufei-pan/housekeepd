@@ -4,7 +4,8 @@ answer of the API (web.py's door, `redact_tree`).
 The rules below are copied from claude-scrub (its claude_scrub.py) at commit
 de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
 VALUE_RULES and the names, helpers and checks they use, except that the first private-key rule's body is the named
-PEM_BODY (the same text), so web.py's stream hold uses the very class the rule does. When claude-scrub's patterns
+PEM_BODY (the same text), so web.py's stream hold uses the very class the rule does, and stops at the next
+`-----BEGIN ` (claude-scrub's S9: repeated heads with no END cost linear time, not quadratic). When claude-scrub's patterns
 change, copy them again with the new commit here."""
 import bisect
 import functools
@@ -80,7 +81,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('telegram-bot-token', r'(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
-    ('private-key', PEM_HEAD + PEM_BODY + '*?' + PEM_TAIL),
+    ('private-key', PEM_HEAD + '(?:(?!-----BEGIN )' + PEM_BODY + ')*?' + PEM_TAIL),    # stops at the next head
     ('private-key', PEM_HEAD + r'''(?:\\+[nr]|\s)+(?=[A-Za-z0-9+/]{40})(?:\\+[nr]|[\sA-Za-z0-9+/=])+'''),
     ('password-hash', r'\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+'
                       r'\$[A-Za-z0-9+/]{8,}\$[A-Za-z0-9+/]{16,}|\$[56]\$(?:rounds=[0-9]+\$)?[./A-Za-z0-9]{1,16}\$'
@@ -267,7 +268,7 @@ _PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,4})?\]")    # what redact() set
 _PEM_OPEN = _TOKENS[[i for i, (name, p) in enumerate(TOKEN_RULES) if name == "private-key"][1]]    # the no-END rule
 # The rest of a word the no-END rule cut into (a token glued on after an escaped line break: `\nhf_...`, whose
 # `(?<![A-Za-z0-9])` no rule can meet): token characters, as _TOKEN_CHAR, and the `.~` some tokens hold.
-_WORD_REST = re.compile(r"[A-Za-z0-9+/_\-.~]*")
+_WORD_REST = re.compile(r"(?:(?!-----)[A-Za-z0-9+/_\-.~])*")    # never into PEM armour: the next key's head stays
 
 
 # At most this many rounds after the first. In 30,000 texts of a corpus of glued secrets (key fragments right before

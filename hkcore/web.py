@@ -177,8 +177,9 @@ class _LineDoor:
     """A run's output redacted as it streams, so the stream reads like the door's redaction of the stored copy. scrub
     has one rule that spans lines, the private-key block: a line that leaves a head open (no tail after it) starts a
     hold, kept (a list: each new line is checked alone) until a line brings a tail and leaves no head open after it (two
-    keys run together, one's tail and the next one's head on a line, stay one hold), and then redacted as one text. A
-    line the block's body can't hold (`_PEM_BODY`, the rule's own class) ends the hold: what was held goes out as one
+    keys run together, one's tail and the next one's head on a line, stay one hold; so does a line that opens a new
+    head, a cut-short key glued to the next one's), and then redacted as one text. Any other line the block's body
+    can't hold (`_PEM_BODY`, the rule's own class) ends the hold: what was held goes out as one
     [redacted] and the stream goes on, so a line that only names a head (a grep for it) costs one marker, not the rest
     of the run; lines the body could hold (base64, `Name: value` headers, plain words) stay in that marker. A run that
     ends inside a block sends the held part as one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the
@@ -209,6 +210,7 @@ class _LineDoor:
                 plain.clear()
 
         for line in _LINES.findall(text):
+            opens = _opens(line)    # on the line as it came, before any of it is hidden: a new head stays seen
             if self.held:
                 if _PEM_TAIL.search(line):
                     self.held.append(line)
@@ -216,12 +218,12 @@ class _LineDoor:
                         held, self.held = "".join(self.held), []
                         out.append(scrub.redact(held, known))
                     continue
-                if _PEM_BODY.fullmatch(line):
+                if _PEM_BODY.fullmatch(line) or opens:    # a body line, or a new head: the hold goes on
                     self.held.append(line)
                     continue
                 line = self._tail_of(line, known)
                 out.append(self._cut())
-            if _opens(line):
+            if opens:
                 flush()
                 self.held = [line]
             else:
