@@ -177,46 +177,31 @@ def _opens(line):
     return last is not None and not _PEM_TAIL.search(line, last.end())
 
 
-class _LineDoor:
-    """A run's output redacted as it streams, so the stream sends exactly what the door makes of the stored copy:
-    the joined output is scrub.redact of the joined input. scrub's only rules that span lines are the private-key
-    ones, which start at a head. So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts
-    while any of those rules could still reach past its last line:
-    - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
-      their body holds (`_PEM_BODY`, their own class);
-    - the third (a prefix, a quote mark or a colour code on every line): while at most scrub.PEM_REACH characters have
-      passed since the head or the last body run (`_PEM_RUN`) within reach of the one before, or while the held text
-      ends in a piece its cut branch would take were the text to end there (`_PEM_CUT`; blank lines after it keep
-      that so), or while at most scrub.PEM_REACH characters have passed since an END line cut short
-      (`_PEM_ARMOUR`) that came within reach of the last body run.
-    A line that brings a tail and leaves no head open after it ends the hold too (two keys run together stay one). Then
-    what was held goes out as scrub.redact of it, the door's own redaction: no rule can reach past it, so the stored
-    copy hides it alike. Holding longer than needed only delays output. A run that ends inside a hold sends
-    scrub.redact of what was held. Runs have timeouts and their output a 1 MiB cap, so the hold always ends. `known`
-    is a function giving the current known set, asked for each piece of output: a key added to a secret file mid-run
-    counts from the next piece (Config.secrets re-reads only when a file changed)."""
+class _Reach:
+    """Whether the private-key rules could still reach past the lines so far, in one view of them (_LineDoor holds two:
+    the lines as they are, and as the strip pass reads them). `on` while a head opened in this view and no line has
+    ended every rule's reach since."""
 
-    def __init__(self, known):
-        self.known, self.held, self.partial = known, [], ""
-        self.body, self.gap, self.since_head, self.cut = True, 0, 0, False
+    def __init__(self):
+        self.on, self.body, self.gap, self.since_head, self.cut = False, True, 0, 0, False
 
-    def feed(self, text):
-        """What to send for a piece of output: a list of texts, empty while a block is held. A line longer than the
-        runner's 64 KiB piece comes in pieces; its unfinished end is kept until its newline or the end of the run, so a
-        token across a piece edge is redacted whole, as in the stored copy (the run's 1 MiB cap bounds what is kept)."""
-        text = self.partial + text
-        cut = text.rfind("\n") + 1
-        text, self.partial = text[:cut], text[cut:]
-        return self._lines(text, self.known()) if text else []
-
-    def _hold(self, line):
-        """Take `line` into a hold; whether a key rule could still reach past it."""
-        self.held.append(line)
+    def step(self, line, ends=None):
+        """Take `line`; whether a key rule could still reach past it. `ends` is the same line read as the end of the
+        text (the strip pass drops codes that only spaces and codes follow to the end): the state goes on from `line`,
+        since more text came, but the answer also counts what the rules would take were the text to end there, as the
+        door's redaction of a hold that ends here reads it."""
+        if ends is not None and ends != line:
+            last = _Reach()
+            last.__dict__.update(self.__dict__)
+            return last.step(ends) | self.step(line)
         if _opens(line):    # a new head: every rule starts again from it
-            self.body, self.gap, self.since_head = True, 0, 0
+            self.on, self.body, self.gap, self.since_head = True, True, 0, 0
             self.cut = _PEM_CUT.search(line) is not None
             return True
+        if not self.on:
+            return False
         if _PEM_TAIL.search(line):    # a tail, and no head open after it
+            self.on = False
             return False
         self.body = self.body and _PEM_BODY.fullmatch(line) is not None
         first = _PEM_RUN.search(line)
@@ -236,11 +221,59 @@ class _LineDoor:
             end = _PEM_CUT.search(line)
             self.cut = end is not None and self.since_head + end.start() <= scrub.PEM_REACH
         self.since_head += len(line)
-        return self.body or self.gap <= scrub.PEM_REACH or self.cut
+        self.on = self.body or self.gap <= scrub.PEM_REACH or self.cut
+        return self.on
+
+
+class _LineDoor:
+    """A run's output redacted as it streams, so the stream sends exactly what the door makes of the stored copy:
+    the joined output is scrub.redact of the joined input. scrub's only rules that span lines are the private-key
+    ones, which start at a head. So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts
+    while any of those rules could still reach past its last line (_Reach):
+    - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
+      their body holds (`_PEM_BODY`, their own class);
+    - the third (a prefix, a quote mark or a colour code on every line): while at most scrub.PEM_REACH characters have
+      passed since the head or the last body run (`_PEM_RUN`) within reach of the one before, or while the held text
+      ends in a piece its cut branch would take were the text to end there (`_PEM_CUT`; blank lines after it keep
+      that so), or while at most scrub.PEM_REACH characters have passed since an END line cut short
+      (`_PEM_ARMOUR`) that came within reach of the last body run.
+    The door reads a text with terminal codes twice, as it is and with its codes out (scrub.strip_codes: a head, a
+    body line or a value the codes split is whole there), so the hold reads each line both ways, the second with
+    lengths in stripped characters, and lasts while either could reach past. A line that brings a tail and leaves no
+    head open after it ends a view's reach (two keys run together stay one). Then
+    what was held goes out as scrub.redact of it, the door's own redaction: no rule can reach past it, so the stored
+    copy hides it alike. Holding longer than needed only delays output. A run that ends inside a hold sends
+    scrub.redact of what was held. Runs have timeouts and their output a 1 MiB cap, so the hold always ends. `known`
+    is a function giving the current known set, asked for each piece of output: a key added to a secret file mid-run
+    counts from the next piece (Config.secrets re-reads only when a file changed)."""
+
+    def __init__(self, known):
+        self.known, self.held, self.partial = known, [], ""
+        self.raw, self.stripped = _Reach(), _Reach()
+
+    def feed(self, text):
+        """What to send for a piece of output: a list of texts, empty while a block is held. A line longer than the
+        runner's 64 KiB piece comes in pieces; its unfinished end is kept until its newline or the end of the run, so a
+        token across a piece edge is redacted whole, as in the stored copy (the run's 1 MiB cap bounds what is kept)."""
+        text = self.partial + text
+        cut = text.rfind("\n") + 1
+        text, self.partial = text[:cut], text[cut:]
+        return self._lines(text, self.known()) if text else []
+
+    def _hold(self, line):
+        """Take `line` into a hold; whether a key rule could still reach past it, in either view."""
+        self.held.append(line)
+        if not scrub.has_ansi(line):
+            return self.raw.step(line) | self.stripped.step(line)
+        return self.raw.step(line) | self.stripped.step(scrub.strip_codes(line, False)[0], scrub.strip_codes(line)[0])
+
+    def _opens(self, line):
+        return _opens(line) or (scrub.has_ansi(line) and _opens(scrub.strip_codes(line, False)[0]))
 
     def _lines(self, text, known):
         """What to send for whole lines of output (the last may lack its newline at the end of a run)."""
-        if not self.held and not _PEM_HEAD.search(text):
+        if not self.held and not _PEM_HEAD.search(text) and not (
+                scrub.has_ansi(text) and _PEM_HEAD.search(scrub.strip_codes(text, False)[0])):
             return [scrub.redact(text, known)]
         out, plain = [], []
 
@@ -254,7 +287,7 @@ class _LineDoor:
                 if not self._hold(line):    # no key rule reaches past this line: the door's redaction of the hold
                     out.append(scrub.redact("".join(self.held), known))
                     self.held = []
-            elif _opens(line):
+            elif self._opens(line):
                 flush()
                 self._hold(line)
             else:

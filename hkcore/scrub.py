@@ -3,24 +3,30 @@ answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
 3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
-prefixed-keys branch for the private-key rules: TOKEN_RULES, VALUE_RULES and the names, helpers and checks they use.
-They match it but for these, on purpose:
+prefixed-keys branch for the private-key rules, and on 2026-11-08 from its scrub-next-a branch at b06535d: TOKEN_RULES,
+VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS and the terminal-code pattern ANSI, with the names, helpers and checks they
+use. They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
   instead, _hidden), so these copies leave that alternation out. The third rule's gap crosses it in both.
 Changes both repos made together, so they are not differences: the END-seeking rule stops at the next `-----BEGIN `
 (S9 there, R35 here: repeated heads cost linear time), one or more backslashes before `n` or `r` in a block (R30:
-JSON in JSON), `_` in a block's body (S10, R40: `grep -rn` output whose path has one), and a JSON escape (`\n`, `\r`,
+JSON in JSON), `_` in a block's body (S10, R40: `grep -rn` output whose path has one), a JSON escape (`\n`, `\r`,
 `\t`) taken as the edge for every rule that refuses a letter or digit before its match (S13, R33), any run of
-backslashes before a password value's quote (S78: JSON inside JSON), and each ANSI CSI
-sequence (a colour code) seen as one space on the lines that hold one (S19, R44); the first two private-key rules'
-loops possessive (S62: a long block keeps no backtracking frame per character), and the third private-key rule,
-PEM_PREFIXED, for a key with a prefix, a quote mark or a colour code on every line (with PEM_RUN, PEM_REACH, PEM_GAP,
-PEM_CUT and PEM_ARMOUR_CUT, the pieces it is built from). A difference: claude-scrub's S24 narrowed the CSI sequence to
-`ESC[...m` and `ESC[K`; here the final byte stays broad (R47, the comment on _CSI). How the rules are applied is housekeepd's
-own: the union of every rule's hits (_hidden), not rewriting in turn. When claude-scrub's patterns change, copy them
+backslashes before a password value's quote (S78: JSON inside JSON), a head piece counted past a vendor's public
+header (S75, S95), a dot in a key's shape and a token rule's whole match as key-shaped (S96, S97); the first two
+private-key rules' loops possessive (S62: a long block keeps no backtracking frame per character), and the third
+private-key rule, PEM_PREFIXED, for a key with a prefix, a quote mark or a colour code on every line (with PEM_RUN,
+PEM_REACH, PEM_GAP, PEM_CUT and PEM_ARMOUR_CUT, the pieces it is built from). Terminal codes (ANSI: CSI, charset
+designators, OSC, raw, JSON-escaped, spelled out or in caret form) are read two ways besides the text as it is, as in
+claude-scrub: each code one space on the lines that hold one (S19, R44), and the text with its codes out (S48, S79,
+S90, S98: the strip pass). How the rules are applied is housekeepd's own: the union of every rule's hits (_hidden),
+not rewriting in turn, each code one space (claude-scrub collapses it to a private-use character), and the strip
+pass reading codes that only spaces and codes follow to the end of the text as gone (strip_codes). When
+claude-scrub's patterns change, copy them
 again and name the change here."""
+import array
 import bisect
 import functools
 import hashlib
@@ -676,23 +682,101 @@ def _window_hits(text, groups, char, hits):
     return found
 
 
-# An ANSI CSI sequence (a colour code from `grep --color=always`, FORCE_COLOR, bat), raw or as JSON escapes it. The
-# final byte stays broad, unlike claude-scrub's S24: a bare `ESC[` then eats the next character in the collapsed view
-# only, and the hits on the text as it is still find a token or known value there, while a value after a label behind a
-# bare `ESC[` is found only because the collapse makes `ESC[` and that first letter one space (R47). Each is one space
-# to the rules, so a token right after a colour code's `m` has the edge its rule asks for, and a value after
-# a coloured label is still after its label.
-_CSI = re.compile(r"(?:\x1b|\\u001[bB])\[[0-9;?]*[ -/]*[@-~]")
+# ---------------------------------------------------------------- copied from claude_scrub.py -------------------
+# A terminal code, once or more, as an ESC is written: raw, as JSON writes it (`\\u001b`; JSON inside JSON escapes the
+# backslash again), spelled out in text (`\e`, `\033`, `\x1b`), or as `cat -v` prints it (`^[`). Three shapes:
+# - CSI: ESC [ then ECMA-48's parameter bytes (0x30-0x3F: digits, `;`, and `:` of `38:2::255:0:0m`), intermediate
+#   bytes and a final byte; also `^[[` and 8-bit CSI (U+009B);
+# - a charset designator: ESC ( or ESC ) then one character (`tput sgr0` prints ESC ( B before its ESC [ m; `cat -v`
+#   prints that as `^[(B^[[m`);
+# - OSC: ESC ] then a string and BEL or ST (ESC \), as OSC 8 hyperlinks (`ESC]8;;URL ESC\ text ESC]8;; ESC\`) and
+#   window titles are. The string is at most 2,083 characters: terminals cap an OSC 8 URI at 2,083 bytes and drop a longer
+#   one (a convention from Internet Explorer's URL limit that Warp's and Icod.Terminal's documentation state and VTE
+#   adopted; the OSC 8 spec itself sets no limit), so a code that a terminal shows is within it. It stops at a backslash,
+#   `^` or newline: an unended OSC is no code, and a run of `^[]` costs one short scan each.
+_ESC = r'(?:\x1b|\\++(?:u001[bB]|e|033|x1[bB]))'
+_OSC_END = r'(?:\x07|\^G|\\++u0007|(?:\x1b|\^\[|\\++u001[bB])\\+)'
+ANSI = re.compile(r'(?:' + _ESC + r'\[|\^\[\[|\x9b)[0-?]*[ -/]*[@-~]|(?:' + _ESC + r'|\^\[)[()][0-9A-Za-z]'
+                  r'|(?:' + _ESC + r'|\^\[)\][^\x07\x1b\\^\n]{0,2083}?' + _OSC_END)
+
+
+def has_ansi(text):
+    return ('\x1b' in text or '\\u001' in text or '\x9b' in text or '^[[' in text or '^[(' in text or '^[)' in text
+            or '^[]' in text or '\\e[' in text or '\\e]' in text or '\\e(' in text or '\\e)' in text
+            or '\\033' in text or '\\x1b' in text or '\\x1B' in text)
+
+
+ANSI_RUN = re.compile('(?:' + ANSI.pattern + ')+')  # codes one after another, as one
+
+
+def _at_line_edge(text, a, b):
+    """Whether text[a:b] touches a line's start or end (a newline, raw or JSON-escaped, or the text's edge)."""
+    return (a == 0 or text[a - 1] in '\r\n' or text[a - 2:a] in ('\\n', '\\r')
+            or b == len(text) or text[b] in '\r\n' or text[b:b + 2] in ('\\n', '\\r'))
+# ---------------------------------------------------------------- end of the copy -------------------------------
+
+
+# What a run of codes at a line's start or end leaves in the stripped text: one character no rule takes into a match
+# (no rule's class holds a NUL, and a text with one is no text to secretfiles), so a key with no END line doesn't run
+# on into the coloured line after it, as the code itself stops it in the text as it is.
+_EDGE = "\x00"
+
+
+def strip_codes(text, ends=True):
+    """`text` with its terminal codes out, as the strip pass reads it, and a map from a place in that back to one in
+    `text`: (stripped, back), back(p) the place of stripped character p. A run of codes inside a line goes; one at a
+    line's start or end (_at_line_edge) stays one _EDGE. With `ends`, the text ends where it ends: a run with nothing
+    but spaces, tabs, newlines and codes after it goes too, edge or not, since no rule can run on past it, and the
+    third private-key rule's cut branch needs the end of the text right after its piece (a coloured line cut inside a
+    key's first body line: `ESC[32m+MC4CAQ...ESC[m` then a newline). Without `ends` the text is read as a line that
+    more text follows (the stream's hold, web._LineDoor). Memory: the stripped copy and two integers per run."""
+    xs, ys = array.array('q'), array.array('q')
+    for m in ANSI_RUN.finditer(text):
+        xs.append(m.start())
+        ys.append(m.end())
+    zone, k = len(text), len(xs)    # zone: where the codes and spaces that end the text start
+    while ends:
+        while zone and text[zone - 1] in ' \t\r\n':
+            zone -= 1
+        if not k or ys[k - 1] != zone:
+            break
+        k -= 1
+        zone = xs[k]
+    parts, starts, shifts, last, removed = [], array.array('q'), array.array('q'), 0, 0
+    for x, y in zip(xs, ys):
+        kept = '' if x >= zone or not _at_line_edge(text, x, y) else _EDGE
+        parts += [text[last:x], kept]
+        starts.append(x - removed + len(kept))    # the first stripped place after the run
+        removed += y - x - len(kept)
+        shifts.append(removed)    # how much was removed up to there
+        last = y
+    parts.append(text[last:])
+
+    def back(p):
+        i = bisect.bisect_right(starts, p) - 1
+        return p + (shifts[i] if i >= 0 else 0)
+    return ''.join(parts), back
 
 
 def _hits_seen(text, known):
-    """_hits on `text`, and on the lines that hold a CSI sequence as the rules should see them, each sequence one space,
-    the hits mapped back (_window_hits)."""
+    """_hits on `text`, then where it holds a terminal code (has_ansi) on the views of it the rules should see, the
+    hits mapped back: the lines that hold a code with each code one space (_window_hits), so a token right after a
+    code's `m` has the edge its rule asks for and a value after a coloured label is still after its label; and the
+    text with its codes out (strip_codes), so a value or a key the codes split is whole: grep or ugrep --color
+    highlighting a letter or digit in it, a highlighter colouring it in pieces (bat), a BEGIN line split by a code
+    (claude-scrub's strip pass, S48). Each code is one space in the first view even where a code is none (a bare `ESC[`
+    then eats the next character there, but the hits on the text as it is still find a token or known value there),
+    and only codes inside a line go in the second (a code at a line's start or end stays a boundary)."""
     spans = _hits(text, known)
-    csi = [m.span() for m in _CSI.finditer(text)]
-    if not csi:
+    if not has_ansi(text):
         return spans
-    return _merged(spans + _window_hits(text, csi, " ", lambda t: _hits(t, known)))
+    codes = [m.span() for m in ANSI.finditer(text)]
+    if not codes:
+        return spans
+    spans += _window_hits(text, codes, " ", lambda t: _hits(t, known))
+    stripped, back = strip_codes(text)
+    spans += [(back(x), back(y - 1) + 1) for x, y in _hits(stripped, known) if y > x]
+    return _merged(spans)
 
 
 def _hits_once(text, known):

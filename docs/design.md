@@ -1144,9 +1144,20 @@ cap planted glued tokens cost a full scan each, 800 of them 8.9 s), since a hit 
 to `[redacted]` did: `curl -H "Authorization: Bearer <a 370-character JWT>" -u alice:<pw>` hides the password. This
 covers what a rule finds on the text, or on it with the hits so far collapsed; not every order rules could have run
 in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
-escaped break). Each ANSI CSI sequence (a colour code from `grep --color=always`, raw or JSON-escaped as `\u001b[`; any final byte, so a bare `ESC[` and the letter after it are one space too, which a value after a label behind it needs) is one space
-to the rules on the lines that hold one, positions mapped back the same way, so a token right after a colour code's `m` meets its rule's edge (the codes
-themselves stay). A window that ends before the text gets its newline and two armour lines (`-----`) after it, so no rule takes a
+escaped break). A terminal code (`scrub.ANSI`, claude-scrub's: CSI with ECMA-48's parameters, colon form included;
+a charset designator, `ESC ( B` from `tput sgr0`; OSC, an OSC 8 hyperlink or a window title, ended by BEL or ST; each
+with its ESC raw, JSON-escaped as `\u001b`, spelled `\e`, `\033` or `\x1b`, as `cat -v`'s `^[`, or 8-bit CSI)
+is read two more ways, only when the text holds one (`scrub.has_ansi`). On the lines that hold one, each code is one
+space to the rules, positions mapped back the same way, so a token right after a code's `m` meets its rule's edge
+(a CSI's final byte is any, so a bare `ESC[` and the letter after it are one space too, which a value after a label
+behind it needs). And the strip pass (`scrub.strip_codes`, claude-scrub's S48) runs every rule on the text with its
+codes out, spans mapped back by a bisect over the runs of codes, so a value or key a code splits is whole: grep or
+ugrep `--color` highlighting a common letter or digit in a key-folder value (120 to 362 of 596 lines showed before),
+bat colouring a value in pieces, a BEGIN line split by a code. A run of codes at a line's start or end stays one NUL
+there, a boundary, so a key with no END line doesn't run on into the coloured line after it; codes that only spaces
+and codes follow to the end of the text go, so a coloured line cut inside a key's first body line ends the text for
+the cut branch. Both views stay: the first is what sees a token glued after a letter by a code (`TOKEN ESC[0m hf_`
+with no spaces), the second a value split inside. The codes themselves stay where they were outside a hidden span. A window that ends before the text gets its newline and two armour lines (`-----`) after it, so no rule takes a
 line's end for the text's (the third private-key rule's `\Z`; one armour line would be a cut END line, which that rule takes to the end of the text). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
 not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The third private-key
 rule (claude-scrub's `PEM_PREFIXED`, the same text) takes a key with a prefix, a quote mark or a colour code on every
@@ -1379,7 +1390,12 @@ the hold share, so a block indented in YAML or a k8s secret is held as they take
 held text ends in a piece its cut branch would take were the text to end there (blank lines after it keep that so), or while
 at most `PEM_REACH` characters have passed since a cut END line (`PEM_ARMOUR_CUT`) within reach of the last body run. A
 line that brings a tail and leaves no head open after it ends the hold too (two keys run together, one's tail and the
-next one's head on a line, stay one hold). Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
+next one's head on a line, stay one hold). The door reads a text with terminal codes twice (the text as it is, and the
+strip pass's copy with its codes out), so the hold reads each line both ways (`_Reach`, one per view; the second
+with lengths in stripped characters, so a head, body line or END line the codes split counts as the door's rules see
+it) and lasts while either could reach past. A hold that ends on a line also counts that line read as the end of the
+text (the strip pass drops codes that only spaces and codes follow to the end), since the held text goes out as the
+door's redaction of it alone. Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
 so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it. After a
 lone head (one with no key after it) the stream holds about 1 KB more before sending, but only while the lines that
 follow are not in the first two rules' body class: while every line is (an `ls -l` listing, compiler command lines: only

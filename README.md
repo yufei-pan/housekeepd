@@ -162,7 +162,8 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came. A private key printed with something before every line (journal timestamps, `> ` quotes, a colour code)
-is hidden too, in short journal and log formats. Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
+is hidden too, in short journal and log formats, and so is a value or key split by colour codes (`grep --color` on a
+common letter, `bat`, OSC 8 links, `cat -v`'s `^[`). Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
 notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
 its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
 refused (409) with the words to keep it, delete it or retype its secret; so is moving a value away from the label that
