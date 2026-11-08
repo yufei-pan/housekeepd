@@ -360,3 +360,29 @@ don't raise these again.
 - Why: the redaction door covers the triage model and pushes only; the API's output is the next door.
 - Revisit when: the next version: redact the API's output with the same secrets, at the source, so the CLI, the page
   and Claude Code all get one answer (approved 2026-11-07, "Redact at the API").
+
+### An alert can wait past its 180 s push behind a long triage
+- Kind: deferred.
+- What the operator sees: with every triage at `xhigh`, an alert queued behind a running review or daily look can reach
+  its 180 s wait with no verdict. A capture or hog then goes to the digest (a later push verdict still pushes within
+  30 min); an always-notify alert, rule, security case or urgent note pushes at 180 s without its why. A replay of 97
+  real alerts estimated 0 misses on an idle server and 2 to 10 with it shared.
+- Why: triage runs one case at a time, and a second worker on the same queue doesn't help (two looks at 07:30 take
+  both); the fix is a second lane for cases with a push deadline, with a per-request timeout.
+- Revisit when: the next version.
+
+### The digest cuts a tool's line at 300 characters without saying so
+- Kind: deferred.
+- What the operator sees: in the daily digest, a finding line, a fixed, paused, suggestion, new-on-host, `Off:` or
+  scout line longer than 300 characters (200 for a cleared one) ends mid-word with no mark. The model's own lines are
+  no longer cut.
+- Why: those cuts predate the rule that every number has a reason; the body's 4000-byte bound already drops whole
+  lines with "… N more on the page".
+- Revisit when: the next version: drop the per-line cuts, or give each a reason and a mark.
+
+### The housekeepd card's tool count reads as the tools that loaded
+- Kind: deferred.
+- What the operator sees: the card's headline says "15 tools", which counts the tools that ran in the last hour; the
+  start log says 21 tools loaded. The triage model read the two as a broken deploy and pushed (2026-11-07).
+- Why: the headline names a count without saying what it counts.
+- Revisit when: the next version: "15 of 21 tools ran in the last hour".
