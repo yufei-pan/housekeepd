@@ -1046,10 +1046,11 @@ class Engine:
             raise LookupError("unknown host %r" % (str(host),))
         return h.name
 
-    def set_notes(self, host, text, now):
-        """Replaces a host's notes (any case of its name). LookupError for an unknown host, cases.TooLong over the
-        limit, cases.NotesMarkers for a line with a hidden value that was changed."""
-        self.cases.set_notes(self._notes_host(host), text, now)
+    def set_notes(self, host, text, now, read=None):
+        """Replaces a host's notes (any case of its name), edited from `read` (CaseBook.set_notes), and gives the stored
+        notes. LookupError for an unknown host, cases.TooLong over the limit, cases.NotesMarkers when the save can't be
+        mapped back (the notes changed since `read`, or a line with a hidden value was changed)."""
+        return self.cases.set_notes(self._notes_host(host), text, now, read)
 
     def append_notes(self, host, text, now):
         """Adds `text` as a new line to a host's notes (any case of its name), at the store. LookupError for an unknown

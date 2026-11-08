@@ -111,79 +111,95 @@ PEM = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(PEM_BODY) + "\n-----END PRIVAT
 TOK = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
 
+def save(stored, edit, known=(), known_now=None):
+    """A whole save as the page makes one: it reads the notes through the door, the user edits that text, and the save
+    carries both; `known_now` is the secret set at the save (another than at the read: a key file changed between)."""
+    read = redact(stored, known)
+    return scrub.restore(edit(read), read, stored, known if known_now is None else known_now)
+
+
 def test_restore_puts_each_value_back_by_line():
     stored = "first %s\nsecond %s\nthird line" % (KEY, OTHER)
     shown = redact(stored, (KEY, OTHER))
     assert shown == "first [redacted]\nsecond [redacted]\nthird line"
-    assert scrub.restore(shown, stored, (KEY, OTHER)) == stored    # unchanged
+    assert scrub.restore(shown, shown, stored, (KEY, OTHER)) == stored    # unchanged
     edited = shown.replace("third line", "third line, edited") + "\nnew"
-    assert scrub.restore(edited, stored, (KEY, OTHER)) == stored.replace("third line", "third line, edited") + "\nnew"
-    assert scrub.restore("[redacted][redacted]", KEY + OTHER, (KEY, OTHER)) == KEY + OTHER    # side by side, one line
+    assert scrub.restore(edited, shown, stored, (KEY, OTHER)) == stored.replace("third line", "third line, edited") + "\nnew"
+    assert save(KEY + OTHER, lambda s: s, (KEY, OTHER)) == KEY + OTHER    # side by side, one line
 
 
 def test_restore_follows_a_line_that_moves_and_never_swaps_values():
     stored = "db pass %s\napi token %s\nend" % (KEY, OTHER)
-    moved = "api token [redacted]\ndb pass [redacted]\nend"    # the reviewer's swap: positions would exchange the values
-    assert scrub.restore(moved, stored, (KEY, OTHER)) == "api token %s\ndb pass %s\nend" % (OTHER, KEY)
-    assert scrub.restore("end\ndb pass [redacted]\napi token [redacted]", stored, (KEY, OTHER)) == \
+    moved = lambda s: "api token [redacted]\ndb pass [redacted]\nend"    # a swap: positions would exchange the values
+    assert save(stored, moved, (KEY, OTHER)) == "api token %s\ndb pass %s\nend" % (OTHER, KEY)
+    assert save(stored, lambda s: "end\ndb pass [redacted]\napi token [redacted]", (KEY, OTHER)) == \
         "end\ndb pass %s\napi token %s" % (KEY, OTHER)
 
 
-def test_restore_lines_that_read_alike_map_in_order():
+def test_restore_lines_that_read_alike_stay_where_the_diff_keeps_them():
     stored = "token: %s\ntoken: %s" % (KEY, OTHER)
-    assert scrub.restore("token: [redacted]\nmiddle\ntoken: [redacted]", stored, (KEY, OTHER)) == \
-        "token: %s\nmiddle\ntoken: %s" % (KEY, OTHER)
-    assert scrub.restore("token: [redacted]\ntoken: [redacted]\ntoken: [redacted]", stored, (KEY, OTHER)) is None    # one too many
+    assert save(stored, lambda s: s.replace("\n", "\nmiddle\n"), (KEY, OTHER)) == "token: %s\nmiddle\ntoken: %s" % (KEY, OTHER)
+    assert save(stored, lambda s: s + "\ntoken: [redacted]", (KEY, OTHER)) is None    # a copy: no line was deleted for it
 
 
 def test_restore_a_line_deleted_whole_is_gone_and_the_rest_stays():
     stored = "db pass %s\napi token %s\nend" % (KEY, OTHER)
-    assert scrub.restore("api token [redacted]\nend", stored, (KEY, OTHER)) == "api token %s\nend" % OTHER
-    assert scrub.restore("end", stored, (KEY, OTHER)) == "end"    # no marker at all: as typed
-    assert scrub.restore("", stored, (KEY, OTHER)) == ""
+    assert save(stored, lambda s: "api token [redacted]\nend", (KEY, OTHER)) == "api token %s\nend" % OTHER
+    assert save(stored, lambda s: "end", (KEY, OTHER)) == "end"    # no marker at all: as typed
+    assert save(stored, lambda s: "", (KEY, OTHER)) == ""
 
 
 def test_restore_takes_lines_without_a_marker_as_typed():
     stored = "db pass %s\nend" % KEY
-    typed = "db pass [redacted]\nnew line\nrotated: %s" % OTHER    # a new line, and a secret typed in
-    assert scrub.restore(typed, stored, (KEY,)) == "db pass %s\nnew line\nrotated: %s" % (KEY, OTHER)
-    assert scrub.restore("all typed again " + KEY, stored, (KEY,)) == "all typed again " + KEY
-    assert scrub.restore("nothing secret", "", (KEY,)) == "nothing secret"
+    typed = lambda s: "db pass [redacted]\nnew line\nrotated: %s" % OTHER    # a new line, and a secret typed in
+    assert save(stored, typed, (KEY,)) == "db pass %s\nnew line\nrotated: %s" % (KEY, OTHER)
+    assert save(stored, lambda s: "all typed again " + KEY, (KEY,)) == "all typed again " + KEY
+    assert save("", lambda s: "nothing secret", (KEY,)) == "nothing secret"
 
 
 def test_restore_refuses_a_marker_line_that_was_changed():
     stored = "db pass %s\nend" % KEY
     for edit in ("db pass [redacted] extra", "db: [redacted]", "[redacted]", "db [redacted] pass", "db pass [redacted]\n[redacted]"):
-        assert scrub.restore(edit + "\nend", stored, (KEY,)) is None, edit
+        assert save(stored, lambda s: edit + "\nend", (KEY,)) is None, edit
     stored = "keys " + KEY + OTHER + " end"    # adjacent values: text between them is an edit of the line
-    assert scrub.restore("keys [redacted] and [redacted] end", stored, (KEY, OTHER)) is None
-    assert scrub.restore("a [redacted] b", "a %s b %s" % (KEY, KEY), (KEY,)) is None    # one of a line's two values dropped
+    assert save(stored, lambda s: "keys [redacted] and [redacted] end", (KEY, OTHER)) is None
+    assert save("a %s b %s" % (KEY, KEY), lambda s: "a [redacted] b", (KEY,)) is None    # one of a line's two values dropped
+    assert save(stored, lambda s: s + "\nnew [redacted]", (KEY, OTHER)) is None    # a marker typed in: it stands for nothing
 
 
 def test_restore_a_value_moved_out_of_its_keyword_is_refused():
     stored = "db password: Hunter2pass9\nother line"    # a pattern-only secret: the door hides it by its keyword
     shown = redact(stored)
     assert shown == "db password: [redacted]\nother line"
-    assert scrub.restore(shown.replace("db password: ", "db: "), stored) is None
-    assert scrub.restore(shown, stored) == stored
+    assert scrub.restore(shown.replace("db password: ", "db: "), shown, stored) is None
+    assert scrub.restore(shown, shown, stored) == stored
 
 
-def test_restore_under_another_secret_set_is_refused_so_no_value_is_lost():
+def test_restore_under_another_secret_set_is_stale_so_no_value_is_lost():
     stored = "a %s b %s" % (KEY, OTHER)
     page_read = redact(stored, (KEY, OTHER))    # the page read the notes while both were known
     assert page_read == "a [redacted] b [redacted]"
-    assert scrub.restore(page_read, stored, (OTHER, "Mn7bVc6XzAs5DfGh")) is None    # KEY left the set: that line reads as typed
-    assert scrub.restore(page_read, stored, (KEY, OTHER)) == stored
+    with pytest.raises(scrub.Stale):    # KEY left the set: the notes read otherwise now
+        scrub.restore(page_read, page_read, stored, (OTHER, "Mn7bVc6XzAs5DfGh"))
+    assert scrub.restore(page_read, page_read, stored, (KEY, OTHER)) == stored
+    with pytest.raises(scrub.Stale):    # the reviewer's rotation: OLD left, NEW came; the save would have lost OLD
+        save("api key: %s\napi key: %s" % (KEY, OTHER), lambda s: s, (KEY,), (OTHER,))
+    with pytest.raises(scrub.Stale):    # a key added: the line that read as typed would now be a marker
+        save("a %s b %s" % (KEY, OTHER), lambda s: s, (KEY,), (KEY, OTHER))
+    with pytest.raises(scrub.Stale):    # the notes changed since the read (an append): the save would drop the new line
+        scrub.restore(page_read + "\nmore", page_read, stored + "\nappended", (KEY, OTHER))
 
 
 def test_restore_a_private_key_block_a_pattern_finds_is_one_line_unit():
     stored = "x\n" + PEM + "\n" + TOK + "\ny"
     shown = redact(stored)
     assert shown == "x\n[redacted]\n[redacted]\ny"
-    assert scrub.restore(shown, stored) == stored
-    assert scrub.restore(shown.replace(M + "\n" + M, M + "\nrotate this! (2026)\n" + M), stored) == \
+    assert save(stored, lambda s: s) == stored
+    assert save(stored, lambda s: s.replace(M + "\n" + M, M + "\nrotate this! (2026)\n" + M)) == \
         "x\n" + PEM + "\nrotate this! (2026)\n" + TOK + "\ny"    # the reviewer's split: both values intact, the line between
-    assert scrub.restore("x\n[redacted] and more\n[redacted]\ny", stored) is None
+    assert save(stored, lambda s: "x\n[redacted] and more\n[redacted]\ny") is None
+    assert save(stored, lambda s: s.replace("x\n", "")) == stored.replace("x\n", "")
+    assert save(stored, lambda s: "x\n" + M + "\ny") == "x\n" + PEM + "\ny"    # the token's line deleted whole
 
 
 def test_restore_a_key_file_block_is_a_redacted_line_for_each_body_line():
@@ -191,15 +207,20 @@ def test_restore_a_key_file_block_is_a_redacted_line_for_each_body_line():
     stored = "key:\n" + PEM + "\nend"
     shown = redact(stored, known)
     assert shown == "key:\n-----BEGIN PRIVATE KEY-----\n" + "\n".join([M] * 4) + "\n-----END PRIVATE KEY-----\nend"
-    assert scrub.restore(shown, stored, known) == stored
-    assert scrub.restore(shown + "\nmore", stored, known) == stored + "\nmore"
-    assert scrub.restore(shown.replace(M + "\n" + M, M + "\nrotate this! (2026)\n" + M, 1), stored, known) == \
+    assert save(stored, lambda s: s, known) == stored
+    assert save(stored, lambda s: s + "\nmore", known) == stored + "\nmore"
+    assert save(stored, lambda s: s.replace(M + "\n" + M, M + "\nrotate this! (2026)\n" + M, 1), known) == \
         stored.replace(PEM_BODY[0] + "\n" + PEM_BODY[1], PEM_BODY[0] + "\nrotate this! (2026)\n" + PEM_BODY[1])
-    assert scrub.restore(shown.replace(M, M + "\n" + M, 1), stored, known) is None    # a body line split in two
-    with pytest.raises(scrub.Ambiguous):    # one body line removed: four bare markers, which was it? never guessed
-        scrub.restore(shown.replace(M + "\n", "", 1), stored, known)
-    with pytest.raises(scrub.Ambiguous):
-        scrub.restore(shown.replace("\n" + M + "\n-----END", "\n-----END"), stored, known)    # the last one, too
+    assert save(stored, lambda s: s.replace(M, M + "\n" + M, 1), known) is None    # a body line split in two
+    # one body line removed (was Ambiguous): the text says only that one of four alike lines went, whichever the user
+    # took, so the diff keeps the first three in order and the last one goes; no value moves to another line
+    for edit in (lambda s: s.replace(M + "\n", "", 1), lambda s: s.replace("\n" + M + "\n-----END", "\n-----END")):
+        assert save(stored, edit, known) == stored.replace("\n" + PEM_BODY[3], "")
+    # the reviewer's case: the pasted key deleted whole, armour and body, is saved
+    assert save(stored + "\nlast", lambda s: "key:\nend\nlast", known) == "key:\nend\nlast"
+    block = PEM.split("\n")    # the block moved below "end": the diff keeps it whole, as one equal run
+    assert save(stored, lambda s: "key:\nend\n" + "\n".join([block[0]] + [M] * 4 + [block[-1]]), known) == \
+        "key:\nend\n" + PEM
 
 
 def test_the_door_for_polls_answers_as_redact_tree_and_keeps_only_its_last_answer():
@@ -238,34 +259,100 @@ def test_the_door_keeps_one_memo_and_two_threads_over_a_change_of_the_set_stay_e
         assert door.tree(answer, k) == want[k]
 
 
-def test_restore_refuses_to_guess_among_lines_that_read_alike_but_hold_different_values():
-    stored = "\n".join(["key:"] + ["data %s" % v for v in (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")] + ["end"])
+def test_restore_keeps_lines_that_read_alike_by_position_and_never_guesses_a_move():
     values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
+    stored = "\n".join(["key:"] + ["data %s" % v for v in values] + ["end"])
     shown = redact(stored, values)
     assert shown.count("data [redacted]") == 4
-    assert scrub.restore(shown, stored, values) == stored    # unchanged
-    assert scrub.restore(shown.replace("end", "edited end"), stored, values) == stored.replace("end", "edited end")
-    assert scrub.restore(shown.replace("key:", "key:\nnew line"), stored, values) == stored.replace("key:", "key:\nnew line")
-    for edit in (shown.replace("data [redacted]\n", "", 1), shown.replace("\ndata [redacted]\nend", "\nend")):
-        with pytest.raises(scrub.Ambiguous):    # one of four deleted: which?
-            scrub.restore(edit, stored, values)
-    assert scrub.restore(shown + "\ndata [redacted]", stored, values) is None    # one more than stored: no line left for it
-    # two groups that read alike inside, interleaved: their order against each other must stay
-    two = "a %s\nb %s\na %s\nb %s" % (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
-    shown2 = redact(two, values)
-    assert scrub.restore(shown2, two, values) == two
-    with pytest.raises(scrub.Ambiguous):
-        scrub.restore("b [redacted]\na [redacted]\na [redacted]\nb [redacted]", two, values)
+    assert save(stored, lambda s: s, values) == stored    # unchanged
+    assert save(stored, lambda s: s.replace("end", "edited end"), values) == stored.replace("end", "edited end")
+    assert save(stored, lambda s: s.replace("key:", "key:\nnew line"), values) == stored.replace("key:", "key:\nnew line")
+    # one of four deleted (the reviewer's honest delete, refused before): the same text whichever went, so the diff
+    # keeps the first three in order with their values, and the last one's goes
+    for edit in (lambda s: s.replace("data [redacted]\n", "", 1), lambda s: s.replace("\ndata [redacted]\nend", "\nend")):
+        assert save(stored, edit, values) == stored.replace("\ndata Hj2kLq9WeRt4YuIo", "")
+    assert save(stored, lambda s: s + "\ndata [redacted]", values) is None    # one more than read: no line left for it
+    # two that read alike moved together: which went where can't be told, so it is refused
+    assert save(stored, lambda s: "\n".join(s.split("\n")[3:5] + s.split("\n")[:3] + s.split("\n")[5:]), values) is None
 
 
-def test_restore_lets_a_unique_marker_line_go_or_move_and_lines_holding_one_value_be_deleted():
-    stored = "uniq %s\ntoken %s\ntoken %s\nend" % (KEY, OTHER, "Mn7bVc6XzAs5DfGh")    # one unique, two that read alike
+def test_restore_sections_with_alike_lines_swapped_keep_each_its_own_value():
+    """The reviewer's case: two sections whose hidden lines read the same, the sections swapped. Content matching gave
+    the first section's value to the second; the diff follows each section with its own."""
+    pw1, pw2 = "Pw1" + "aB9cD8eF", "Pw2" + "zY7xW6vU"    # made up: pattern-only secrets, hidden by their keyword
+    stored = "mysql\n  password: %s\npostgres\n  password: %s" % (pw1, pw2)
+    assert redact(stored) == "mysql\n  password: [redacted]\npostgres\n  password: [redacted]"
+    swap = lambda s: "\n".join(s.split("\n")[2:] + s.split("\n")[:2])
+    assert save(stored, swap) == "postgres\n  password: %s\nmysql\n  password: %s" % (pw2, pw1)
+    assert save(stored, lambda s: "\n".join(s.split("\n")[2:])) == "postgres\n  password: %s" % pw2    # one deleted
+    values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
+    two = "a %s\nb %s\na %s\nb %s" % values    # interleaved: a line moved past its look-alike goes the diff's way,
+    out = save(two, lambda s: "b [redacted]\na [redacted]\na [redacted]\nb [redacted]", values)
+    assert sorted(out.split("\n")) == sorted(two.split("\n"))    # and no value is lost or doubled
+
+
+def test_restore_lets_a_unique_marker_line_go_or_move():
     values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh")
-    shown = redact(stored, values)
-    assert scrub.restore(shown.replace("uniq [redacted]\n", ""), stored, values) == stored.replace("uniq %s\n" % KEY, "")
-    moved = "end\n" + shown.replace("\nend", "")    # "uniq" moved down with the pair: the pair keeps its order
-    assert scrub.restore(moved, stored, values) == "end\n" + stored.replace("\nend", "")
-    up = "token [redacted]\ntoken [redacted]\nuniq [redacted]\nend"    # a unique line moved past the pair
-    assert scrub.restore(up, stored, values) == "token %s\ntoken %s\nuniq %s\nend" % (OTHER, "Mn7bVc6XzAs5DfGh", KEY)
-    same = "token %s\nx\ntoken %s" % (KEY, KEY)    # two lines that read alike and hold the same value: nothing to guess
-    assert scrub.restore("token [redacted]\nx", same, (KEY,)) == "token %s\nx" % KEY
+    stored = "uniq %s\ntoken %s\ntoken %s\nend" % values    # one unique, two that read alike
+    assert save(stored, lambda s: s.replace("uniq [redacted]\n", ""), values) == stored.replace("uniq %s\n" % KEY, "")
+    moved = lambda s: "end\n" + s.replace("\nend", "")
+    assert save(stored, moved, values) == "end\n" + stored.replace("\nend", "")
+    up = lambda s: "token [redacted]\ntoken [redacted]\nuniq [redacted]\nend"    # a unique line moved past the pair
+    assert save(stored, up, values) == "token %s\ntoken %s\nuniq %s\nend" % (OTHER, "Mn7bVc6XzAs5DfGh", KEY)
+    same = "token %s\nx\ntoken %s" % (KEY, KEY)
+    assert save(same, lambda s: "token [redacted]\nx", (KEY,)) == "token %s\nx" % KEY
+
+
+def _rule_lines():
+    """A line for each of scrub's rules, every value made up and built from pieces (no literal is a key format)."""
+    b = "Ab1" * 14
+    return [
+        "sk-" "ant-api03-" + b, "sk-" "or-v1-" + "a1" * 20, "sk-" "proj-" + b, "gh" "p_" + b, "gl" "pat-" + b,
+        "AI" "za" + ("A1b" * 12)[:35], "AQ." + b, "ya" "29." + b, "AK" "IA" + "ABCDEFGH12345678", "xo" "xb-" + "1234567890ab",
+        "hf" "_" + b, "jina" "_" + b, "gs" "k_" + b, "xa" "i-" + b, "r8" "_" + b, "tskey-" "auth-" + "Ab1Cd2-" + b,
+        "np" "m_" + b[:36], "pypi-" "AgE" + b + b, "dckr" "_pat_" + b, "sk" "_live_" + b, "123456789:" "AA" + b[:33],
+        "SG." + b[:22] + "." + (b * 2)[:43], "ey" "J" + b[:9] + ".ey" "J" + b[:9] + "." + b[:9],
+        "$2b$12$" + (b * 2)[:53],
+        "https://alice:" + "Pw1" "x9q" + "@example.com/", "Authorization: token " + b[:18], "Bearer " + b[:18],
+        "sshpass -p " + "Pw1" "x9q", "mysql -u alice -p" + "Pw1" "x9q", "curl -u alice:" + "Pw1" "x9q" + " https://example.com",
+        "--to" "ken=" + b[:12], 'pass' 'word: "' + b[:12] + '"', "pass" "word: '" + b[:12] + "'", "tok" "en=" + b[:12],
+        "pass" "word " + b[:12], "Ab1cd-Ef2gh-Ij3kl-Mn4op-Qr5st", "known " + KEY + " value",
+    ]
+
+
+RULE_NOTES = ["intro\n  %s\nmiddle: plain\n%s again\nend" % (line, line) for line in _rule_lines()] + [
+    "a\n" + PEM + "\nb", "key: |\n" + "\n".join("    " + x for x in PEM.split("\n")) + "\nb",    # indented (YAML)
+    "a\n" + PEM.replace("-----END PRIVATE KEY-----", "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\n" +
+                        PEM_BODY[0] + "\n-----END PRIVATE KEY-----") + "\nb",    # two blocks run together
+    "a\n" + PEM.rsplit("\n", 1)[0] + "\nb",    # a head with no tail: the second rule takes the rest
+    "a\n" + PEM + "\n" + TOK + "\n" + PEM + "\nz"]
+
+
+def test_every_rule_has_a_line_in_the_restore_proof():
+    lines = _rule_lines()
+    for rx in scrub._TOKENS + [rx for rx, _ in scrub._VALUES]:
+        assert any(rx.search(line) for line in lines + RULE_NOTES), rx.pattern[:40]
+
+
+def test_the_units_read_as_the_whole_redacted_text_under_every_rule():
+    """The proof that a save can always be read back: restore() checks `read` against redact(stored), the very text the
+    door gives (test_hk_web checks the GET), and the units it diffs read, joined, as that same text. For each rule's
+    line the units are the lines, and a private-key block one unit, so the merge in _units never has to step in."""
+    for stored in RULE_NOTES:
+        whole = redact(stored, (KEY,))
+        assert whole != stored, stored    # each one hides something
+        units = scrub._units(stored, (KEY,), whole)
+        assert "\n".join(s for _, s in units) == whole and "\n".join(r for r, _ in units) == stored
+        spans = sum(r.count("\n") for r, _ in units)    # lines a unit joins: only inside private-key blocks
+        assert spans == 0 or "PRIVATE KEY" in stored, stored
+        assert save(stored, lambda s: s, (KEY,)) == stored
+        assert save(stored, lambda s: s + "\nadded", (KEY,)) == stored + "\nadded"
+        assert save(stored, lambda s: s.split("\n", 1)[1], (KEY,)) == stored.split("\n", 1)[1]    # the first line deleted
+
+
+def test_the_units_merge_when_a_rule_spans_lines_the_split_does_not_foresee(monkeypatch):
+    monkeypatch.setattr(scrub, "_pem_spans", lambda text: [])    # as if the split knew nothing of private-key blocks
+    stored = "x\n" + PEM + "\ny"
+    units = scrub._units(stored, (), redact(stored))
+    assert [s for _, s in units] == ["x", M + "\ny"]    # merged until each unit reads as its part of the whole
+    assert save(stored, lambda s: s + "\nmore") == stored + "\nmore"

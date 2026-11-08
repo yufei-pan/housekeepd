@@ -158,21 +158,32 @@ def _origin(url):
 
 
 _PEM_HEAD, _PEM_TAIL = re.compile(scrub.PEM_HEAD), re.compile(scrub.PEM_TAIL)
-# The body lines of an armoured private key: base64, a `Name: value` header (Proc-Type, DEK-Info) or a blank line. A
-# line that is none of these can't be in the block, so a hold that reaches one was not a key.
-_PEM_BODY = re.compile(r"[A-Za-z0-9+/=]*|[A-Za-z][A-Za-z0-9-]*:.*")
+# A line the private-key rule's body can hold: its own character class (scrub.PEM_BODY), so a block the rule takes
+# from the stored copy (indented in YAML, a k8s secret) is held whole here too. A line with any other
+# character can't be in the block, so a hold that reaches one was not a key.
+_PEM_BODY = re.compile(scrub.PEM_BODY + "*")
 _LINES = re.compile(r"[^\n]*\n|[^\n]+")
+
+
+def _opens(line):
+    """Whether `line` leaves a private-key block open: a head after its last tail."""
+    last = None
+    for last in _PEM_HEAD.finditer(line):
+        pass
+    return last is not None and not _PEM_TAIL.search(line, last.end())
 
 
 class _LineDoor:
     """A run's output redacted as it streams, so the stream reads like the door's redaction of the stored copy. scrub
-    has one rule that spans lines, the private-key block: a line with its head starts a hold, kept (a list: each new line
-    is checked alone) until a line brings its tail, and then redacted as one text. A line that can't be part of the
-    block (`_PEM_BODY`) ends the hold: what was held goes out as one [redacted] and the stream goes on, so a line that
-    only names a head (a grep for it) costs one marker, not the rest of the run. A run that ends inside a block sends
-    the held part as one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the hold always ends.
-    `known` is a function giving the current known set, asked for each piece of output: a key added to a secret file
-    mid-run counts from the next piece (Config.secrets re-reads only when a file changed)."""
+    has one rule that spans lines, the private-key block: a line that leaves a head open (no tail after it) starts a
+    hold, kept (a list: each new line is checked alone) until a line brings a tail and leaves no head open after it (two
+    keys run together, one's tail and the next one's head on a line, stay one hold), and then redacted as one text. A
+    line the block's body can't hold (`_PEM_BODY`, the rule's own class) ends the hold: what was held goes out as one
+    [redacted] and the stream goes on, so a line that only names a head (a grep for it) costs one marker, not the rest
+    of the run; lines the body could hold (base64, `Name: value` headers, plain words) stay in that marker. A run that
+    ends inside a block sends the held part as one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the
+    hold always ends. `known` is a function giving the current known set, asked for each piece of output: a key added
+    to a secret file mid-run counts from the next piece (Config.secrets re-reads only when a file changed)."""
 
     def __init__(self, known):
         self.known, self.held = known, []
@@ -193,21 +204,19 @@ class _LineDoor:
             if self.held:
                 if _PEM_TAIL.search(line):
                     self.held.append(line)
-                    held, self.held = "".join(self.held), []
-                    out.append(scrub.redact(held, known))
+                    if not _opens(line):
+                        held, self.held = "".join(self.held), []
+                        out.append(scrub.redact(held, known))
                     continue
-                if _PEM_BODY.fullmatch(line.rstrip()):
+                if _PEM_BODY.fullmatch(line):
                     self.held.append(line)
                     continue
                 out.append(self._cut())
-            last = None
-            for last in _PEM_HEAD.finditer(line):
-                pass
-            if last is None or _PEM_TAIL.search(line, last.end()):
-                plain.append(line)
-            else:
+            if _opens(line):
                 flush()
                 self.held = [line]
+            else:
+                plain.append(line)
         flush()
         return out
 
@@ -589,15 +598,22 @@ class _Handler(BaseHTTPRequestHandler):
             add = m.re is _NOTES_ADD
             if add and not text.strip():
                 raise _Reply(400, "text: nothing to add")
+            read = req.get("read")    # a whole save: the notes as the client read them, which the save was edited from
+            if not add and read is not None and not isinstance(read, str):
+                raise _Reply(400, "read: the notes as read, as text")
             try:
-                (srv.engine.append_notes if add else srv.engine.set_notes)(unquote(m.group(1)), text, now)
+                if add:
+                    srv.engine.append_notes(unquote(m.group(1)), text, now)
+                    answer = {"ok": True}
+                else:    # the notes as they read now (the door redacts them): the client's next `read`
+                    answer = {"ok": True, "notes": srv.engine.set_notes(unquote(m.group(1)), text, now, read)}
             except LookupError as e:
                 raise _Reply(404, str(e))
             except TooLong as e:
                 raise _Reply(413, str(e))
             except NotesMarkers as e:
-                raise _Reply(409, str(e), code="markers")
-            self._json(200, {"ok": True})
+                raise _Reply(409, str(e), code=e.code)
+            self._json(200, answer)
             return True
         if path == "/api/expected":
             self._method(method, "POST")

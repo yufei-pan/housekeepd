@@ -2030,7 +2030,9 @@ function refreshCase(cid, message) {
 
 // -- notes and expected items under a host --------------------------------------------------------------------
 
-// `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not.
+// `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and the notes it was
+// edited from ({ text, read }). A save sends `read`, the notes as this page read them, so housekeepd can put each
+// hidden value back by a diff of the two; its answer's `notes` is the next `read`.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
@@ -2046,17 +2048,18 @@ async function drawHostNotes(box, host, signal, draft) {
   const say = el("p", { class: "tap-say", role: "status" });
   const area = el("textarea", { class: "notes-text", rows: "5", "aria-label": `Notes for ${modelName()} about ${host}`,
     spellcheck: "false" });
-  area.value = typeof draft === "string" ? draft
-    : (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
+  let read = draft ? draft.read : (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
+  area.value = draft ? draft.text : read;
   const save = tapButton("Save", "tap", say, async () => {
-    const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text: area.value });
+    const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text: area.value, read });
     if (r.ok) {
+      if (r.body && typeof r.body.notes === "string") read = r.body.notes;
       save.disabled = false;
       say.textContent = "Saved.";
     }
     return r;
   });
-  const redraw = () => drawHostNotes(box, host, signal, area.value);
+  const redraw = () => drawHostNotes(box, host, signal, { text: area.value, read });
   const item = (i, label, expected, ask) => el("li", {},
     el("span", { class: "item-text" }, el("code", {}, `${i.tool} ${i.key}`), i.text ? ` ${i.text}` : ""),
     tapButton(label, "tap small", say, async () => {

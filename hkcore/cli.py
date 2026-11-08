@@ -1471,7 +1471,9 @@ def cmd_notes(client, argv):
     # an append is the server's: the notes read here went through the door, and writing them back would put
     # [redacted] over a value
     path = "/api/notes/" + quote(host, safe="") + ("/append" if change == "--append" else "")
-    answer = client.post_json(path, {"text": text})
+    # a whole save sends the notes as read here, so the server can put each hidden value back (and refuse when the
+    # notes changed since)
+    answer = client.post_json(path, {"text": text} if change == "--append" else {"text": text, "read": current})
     if "--json" in found:
         say(json.dumps(answer) + "\n")
     elif change == "--append":

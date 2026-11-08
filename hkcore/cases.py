@@ -169,14 +169,17 @@ class TooLong(ValueError):
 
 
 class NotesMarkers(ValueError):
-    """A whole save of host notes with a line holding a [redacted] that is no line of the stored notes (set_notes)."""
+    """A whole save of host notes that can't be mapped back to the stored notes (set_notes): `code` is "stale" when the
+    notes or a secret changed since the client read them, "markers" when a line with a hidden value was changed."""
+
+    def __init__(self, code, words):
+        super().__init__(words)
+        self.code = code
 
 
-NOTES_AMBIGUOUS = ("several hidden lines read the same, so housekeepd can't tell which one changed, and saving could "
-                   "drop the wrong value: keep them as they were, or retype their secrets; or reload the notes")
-NOTES_MARKERS = ("a line with a hidden value was changed, so housekeepd can't tell which value its [redacted] stands "
-                 "for, and saving would lose it: keep that line as it was, delete it whole, or retype its secret; or "
-                 "reload the notes")
+NOTES_STALE = "the notes or a secret changed since you read them: reload the notes"
+NOTES_MARKERS = ("a line with a hidden value was changed or moved where housekeepd can't follow it: put it back, "
+                 "delete it whole, or retype its secret; or reload the notes")
 
 
 def _add_line(notes, line):
@@ -1670,23 +1673,32 @@ class CaseBook:
             self.store.add_line(case_id, now, "taught", line)
             return line
 
-    def set_notes(self, host, text, now):
-        """The user's own edit of a host's notes (the host is a configured name): replaced whole. The text was read
-        through the API's door, so each line of it that holds a [redacted] is put back from the stored notes
-        (scrub.restore): a save never writes a marker over a value. NotesMarkers when such a line was changed, TooLong
-        over the limit."""
+    def set_notes(self, host, text, now, read=None):
+        """The user's own edit of a host's notes (the host is a configured name): replaced whole, and the stored notes
+        as they read now. The text was edited from `read`, the notes as the client read them through the API's door,
+        so each hidden value is put back from the stored notes by a diff of the two (scrub.restore): a save never
+        writes a marker over a value. With no `read` (a page from before it was sent), a text with no marker is stored
+        as typed. NotesMarkers ("stale") when `read` is not the notes as they read now, or there is no `read` and the
+        text holds a marker; NotesMarkers ("markers") when a line with a hidden value can't be followed; TooLong over
+        the limit."""
         with self._locked():
             stored = self.store.host_note(host)
-            known = self.config.secrets()
-            try:
-                whole = scrub.restore(str(text), stored, known)
-            except scrub.Ambiguous:
-                raise NotesMarkers(NOTES_AMBIGUOUS)
-            if whole is None:
-                raise NotesMarkers(NOTES_MARKERS)
+            text = str(text)
+            if read is None:
+                if scrub.REDACTED in text:
+                    raise NotesMarkers("stale", NOTES_STALE)
+                whole = text
+            else:
+                try:
+                    whole = scrub.restore(text, str(read), stored, self.config.secrets())
+                except scrub.Stale:
+                    raise NotesMarkers("stale", NOTES_STALE)
+                if whole is None:
+                    raise NotesMarkers("markers", NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:
                 raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
             self.store.set_host_note(host, whole, now)
+            return whole
 
     def append_notes(self, host, text, now):
         """`text` added as a new line at the end of a host's notes, here at the store, so nothing read through the

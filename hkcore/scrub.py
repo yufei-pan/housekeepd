@@ -3,8 +3,10 @@ answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py) at commit
 de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
-VALUE_RULES and the names, helpers and checks they use. When claude-scrub's patterns change, copy them again
-with the new commit here."""
+VALUE_RULES and the names, helpers and checks they use, except that the first private-key rule's body is the named
+PEM_BODY (the same text), so web.py's stream hold uses the very class the rule does. When claude-scrub's patterns
+change, copy them again with the new commit here."""
+import difflib
 import functools
 import re
 
@@ -38,6 +40,7 @@ KEYWORD = (r'''(?:(?<![A-Za-z])(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|pas
 QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in quotes, taken whole
 PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
 PEM_TAIL = r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
+PEM_BODY = r'''(?:\\[nr]|[\sA-Za-z0-9+/=:\-.,()])'''    # one character of a block's body (the stream's hold uses it too)
 PLACEHOLDERS = {'pass', 'password', 'passwd', 'pw', 'pwd', 'secret', 'token', 'pass123'}
 
 
@@ -77,7 +80,7 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('telegram-bot-token', r'(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
-    ('private-key', PEM_HEAD + r'''(?:\\[nr]|[\sA-Za-z0-9+/=:\-.,()])*?''' + PEM_TAIL),
+    ('private-key', PEM_HEAD + PEM_BODY + '*?' + PEM_TAIL),
     ('private-key', PEM_HEAD + r'''(?:\\[nr]|\s)+(?=[A-Za-z0-9+/]{40})(?:\\[nr]|[\sA-Za-z0-9+/=])+'''),
     ('password-hash', r'\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+'
                       r'\$[A-Za-z0-9+/]{8,}\$[A-Za-z0-9+/]{16,}|\$[56]\$(?:rounds=[0-9]+\$)?[./A-Za-z0-9]{1,16}\$'
@@ -259,10 +262,12 @@ def _pem_spans(text):
     return spans
 
 
-def _units(stored, known):
-    """`stored` as [(raw, shown)] in order, one unit a line, except that the lines of a private-key block that redaction
-    takes whole are one unit: `shown` is redact(raw, known), and "\n".join(shown) is redact(stored, known). None when
-    it is not (never seen; the caller then refuses the save rather than guess)."""
+def _units(stored, known, whole):
+    """`stored` as [(raw, shown)] in order: one unit a line, except that the lines of a private-key block redaction takes
+    whole are one unit. `shown` is redact(raw, known), and "\n".join(shown) is `whole`, redact(stored, known), always: a
+    unit whose shown form is not its part of `whole` (a rule this split doesn't foresee) is merged with the next one
+    until it is, so the notes can always be saved. (A test over every rule finds no such case; the merge only makes the
+    promise hold by construction.)"""
     lines = stored.split("\n")
     values, _ = _known(tuple(known))
     replaced = stored
@@ -271,68 +276,87 @@ def _units(stored, known):
     merged = {}    # first line of a block -> its last line
     for first, last in _pem_spans(replaced):
         merged[first] = max(last, merged.get(first, first))
-    units, i = [], 0
+    raws, i = [], 0
     while i < len(lines):
         j, k = i, i
         while k <= j:    # a block that starts inside this one carries it on
             j = max(j, merged.get(k, k))
             k += 1
-        raw = "\n".join(lines[i:j + 1])
-        units.append((raw, redact(raw, known)))
+        raws.append("\n".join(lines[i:j + 1]))
         i = j + 1
-    if "\n".join(shown for _, shown in units) != redact(stored, known):
-        return None
+    units = [(raw, redact(raw, known)) for raw in raws]
+    k, at = 0, 0    # the first unit not yet checked, and where its shown form must start in `whole`
+    while k < len(units):
+        shown = units[k][1]
+        end = at + len(shown)
+        if whole.startswith(shown, at) and (end == len(whole) if k == len(units) - 1 else whole.startswith("\n", end)):
+            k, at = k + 1, end + 1
+            continue
+        if k == len(units) - 1:    # the last one: merge it into the one before, and check that one again
+            k -= 1
+            at -= len(units[k][1]) + 1
+        raw = units[k][0] + "\n" + units[k + 1][0]
+        units[k:k + 2] = [(raw, redact(raw, known))]
     return units
 
 
-class Ambiguous(ValueError):
-    """restore() can't tell which of several hidden lines that read alike a change is about."""
+class Stale(ValueError):
+    """restore(): the client read the notes as another text than they read as now."""
 
 
-def restore(sent, stored, known=()):
-    """`sent`, a client's whole save of a text it read through the door, with each line that holds a [redacted] put back
-    from `stored`, the raw text: that line must be, character for character, the redacted form of a line of `stored`
-    (as redacted with `known` now), and that line's raw text goes back; lines that are the same once redacted are taken
-    in order. A line with no marker is as typed: a free edit, a new line, a secret typed in. A line deleted whole is
-    gone. None when a line with a marker is no line of `stored` as it reads now (it was edited, a marker moved into
-    other text, or the text was read under another secret set): nobody can tell what its marker stands for. Ambiguous
-    when `stored` has several lines that read alike but hold different values (four bare markers of a key block) and the
-    save keeps fewer of them or puts them in another order against each other: which one was deleted or moved can't be
-    told, and a guess would drop or swap the wrong value. A line whose redacted form is unique may be deleted or moved
-    freely, and so may lines that read alike and hold one value."""
+def restore(sent, read, stored, known=()):
+    """`sent`, a client's whole save of notes it read through the door as `read`, with each hidden value put back from
+    `stored`, the raw text. Stale unless `read` is redact(stored, known), the very text the door gives now: the notes
+    or the secret set changed since the client read them. Otherwise `read` and `sent` are diffed by unit (a line, or a
+    private-key block redaction takes whole): a unit kept equal takes its stored raw text, by position; a unit deleted
+    is gone; a unit inserted with no [redacted] is as typed (a free edit, a new line, a secret typed in). A unit
+    inserted with a marker is a moved one: it takes the raw text of the one deleted unit that reads the same, when
+    exactly one deleted unit and exactly one inserted unit read so. None otherwise: nobody can tell what its marker
+    stands for."""
+    whole = redact(stored, known)
+    if read != whole:
+        raise Stale("the notes changed since they were read")
     if REDACTED not in sent:
         return sent
-    units = _units(stored, known)
-    if units is None:
-        return None
-    free = {}    # a shown text with a marker -> its raw texts, in order
-    firsts = {}    # the first line of such a text -> the texts that start with it
-    for raw, shown in units:
-        if REDACTED in shown:
-            if shown not in free:
-                firsts.setdefault(shown.split("\n", 1)[0], []).append(shown)
-            free.setdefault(shown, []).append(raw)
-    like = {shown for shown, raws in free.items() if len(set(raws)) > 1}    # read alike, hold different values
-    stored_like = [shown for _, shown in units if shown in like]
-    sent_like = []
-    lines, out, i = sent.split("\n"), [], 0
-    while i < len(lines):
-        if REDACTED not in lines[i]:
-            out.append(lines[i])
-            i += 1
-            continue
-        for shown in firsts.get(lines[i], ()):    # a block taken whole may read as several lines
-            n = shown.count("\n") + 1
-            if free[shown] and "\n".join(lines[i:i + n]) == shown:
-                out.append(free[shown].pop(0))
-                if shown in like:
-                    sent_like.append(shown)
+    units = _units(stored, known, whole)
+    shown = [s for _, s in units]
+    firsts = {}    # the first line of a shown unit with a marker that spans lines -> those units
+    for s in set(shown):
+        if REDACTED in s and "\n" in s:
+            firsts.setdefault(s.split("\n", 1)[0], []).append(s)
+    lines, typed, i = sent.split("\n"), [], 0
+    while i < len(lines):    # `sent` cut the same way: a unit that spans lines is taken whole where it reads so
+        for s in firsts.get(lines[i], ()):
+            n = s.count("\n") + 1
+            if "\n".join(lines[i:i + n]) == s:
+                typed.append(s)
                 i += n
                 break
         else:
-            return None
-    if sent_like != stored_like:
-        raise Ambiguous("several hidden lines read the same")
+            typed.append(lines[i])
+            i += 1
+    ops = difflib.SequenceMatcher(None, shown, typed, autojunk=False).get_opcodes()
+    gone, came = {}, {}    # a shown text -> the raw texts of its deleted units; -> how many units of it were inserted
+    for op, a1, a2, b1, b2 in ops:
+        if op in ("delete", "replace"):
+            for a in range(a1, a2):
+                gone.setdefault(shown[a], []).append(units[a][0])
+        if op in ("insert", "replace"):
+            for b in range(b1, b2):
+                came[typed[b]] = came.get(typed[b], 0) + 1
+    out = []
+    for op, a1, a2, b1, b2 in ops:
+        if op == "equal":
+            out += [raw for raw, _ in units[a1:a2]]
+            continue
+        for b in range(b1, b2):
+            t = typed[b]
+            if REDACTED not in t:
+                out.append(t)
+            elif len(gone.get(t, ())) == 1 and came[t] == 1:
+                out.append(gone[t][0])
+            else:
+                return None
     return "\n".join(out)
 
 

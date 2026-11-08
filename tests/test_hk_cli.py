@@ -764,6 +764,7 @@ def test_hk_notes_append_from_stdin(srv):
     assert srv.engine.notes_result["notes"]["hub"] == "noise: \"x\" (2026-11-02)\ncheck y"
     code, out, _ = run_hk(["note", "HUB", "--set", "fresh start"], srv)    # the singular, any case
     assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start"
+    assert srv.engine.notes_read == "noise: \"x\" (2026-11-02)\ncheck y"    # a whole save sends the notes as read (R12)
     code, out, _ = run_hk(["notes", "--append=then this", "hub"], srv)    # the option before the host
     assert code == 0 and srv.engine.notes_result["notes"]["hub"] == "fresh start\nthen this"
     code, out, _ = run_hk(["notes", "hub"], srv)

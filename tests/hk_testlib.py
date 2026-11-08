@@ -323,15 +323,17 @@ class FakeEngine:
         self._call("notes")
         return self.notes_result
 
-    def set_notes(self, host, text, now):
+    def set_notes(self, host, text, now, read=None):
         from hkcore.cases import HOST_NOTES_MAX, TooLong
         self._call("set_notes", host, text)
+        self.notes_read = read
         name = next((h for h in self.notes_result["notes"] if h.lower() == str(host).lower()), None)
         if name is None:
             raise LookupError("unknown host %r" % host)
         if len(text.encode()) > HOST_NOTES_MAX:
             raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
         self.notes_result["notes"][name] = text
+        return text
 
     def append_notes(self, host, text, now):
         from hkcore.cases import HOST_NOTES_MAX, TooLong, _add_line

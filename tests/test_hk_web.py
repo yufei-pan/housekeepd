@@ -1148,7 +1148,8 @@ def test_expected_via_api_closes_the_case_without_resolved(tool_srv):
 
 
 def test_notes_round_trip_and_size_limit(tool_srv):
-    assert post(tool_srv, "/api/notes/VPS", {"text": "the 04:00 restarts are updates"}) == (200, {"ok": True})
+    assert post(tool_srv, "/api/notes/VPS", {"text": "the 04:00 restarts are updates"}) == \
+        (200, {"ok": True, "notes": "the 04:00 restarts are updates"})
     notes = get(tool_srv, "/api/notes")[1]["notes"]
     assert notes["vps"] == "the 04:00 restarts are updates" and notes["hub"] == ""
     status, body = post(tool_srv, "/api/notes/vps", {"text": "é" * 4097})
@@ -2657,60 +2658,99 @@ def test_no_answer_carries_a_known_secret_wherever_it_was_stored(agent_srv):
     assert store.case(cid)["evidence"] == "evidence " + s    # the store keeps it raw
 
 
+def notes_of(srv, host="hub"):
+    return call(srv, "GET", "/api/notes")[1]["notes"][host]
+
+
 def test_host_notes_keep_their_secrets_through_a_save_and_an_append(agent_srv):
     s, store = KNOWN_SECRET, agent_srv.store
     store.set_host_note("hub", "db pass %s\nkeep it" % s, time.time())
-    shown = call(agent_srv, "GET", "/api/notes")[1]["notes"]["hub"]
+    shown = notes_of(agent_srv)
     assert shown == "db pass [redacted]\nkeep it"
-    assert page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nedited on the page"}) == (200, {"ok": True})
+    answer = page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nedited on the page", "read": shown})
+    assert answer == (200, {"ok": True, "notes": "db pass [redacted]\nkeep it\nedited on the page"})    # the next read
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page" % s    # the value is back in place
     assert call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "hk notes --append"}) == (200, {"ok": True})
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page\nhk notes --append" % s
-    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted] and more"})
+    shown = notes_of(agent_srv)
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted] and more", "read": shown})
     assert status == 409 and said["code"] == "markers" and "or reload the notes" in said["error"]
     assert "retype its secret" in said["error"] and "delete it whole" in said["error"]
     assert s in store.host_note("hub")    # refused: nothing written
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "all retyped: " + s}) == (200, {"ok": True})
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "all retyped: " + s, "read": shown})[0] == 200
     assert store.host_note("hub") == "all retyped: " + s
     assert call(agent_srv, "POST", "/api/notes/hub/append", {"text": "  "})[0] == 400
     assert call(agent_srv, "POST", "/api/notes/nowhere/append", {"text": "x"})[0] == 404
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": 5})[0] == 400
 
 
-def test_a_notes_save_puts_back_by_line_and_a_changed_marker_line_is_a_409(agent_srv):
+def test_a_notes_save_is_a_diff_against_what_the_client_read(agent_srv):
     k1, k2 = KNOWN_SECRET, "Ab3dEf6hIj9kLm2nOp5q"    # made up, key-shaped
     agent_srv.config.tokens["second"] = k2
     store = agent_srv.store
+
+    def save(text, read=None):
+        return page_post(agent_srv, "/api/notes/hub", {"text": text, "read": notes_of(agent_srv) if read is None else read})
+
     store.set_host_note("hub", "db pass %s\napi token %s\nend" % (k1, k2), time.time())
-    shown = call(agent_srv, "GET", "/api/notes")[1]["notes"]["hub"]
-    assert shown == "db pass [redacted]\napi token [redacted]\nend"
+    assert notes_of(agent_srv) == "db pass [redacted]\napi token [redacted]\nend"
     # the lines move: each value goes with its own line, never swapped (the second review's case)
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "api token [redacted]\ndb pass [redacted]\nend"}) == (200, {"ok": True})
+    assert save("api token [redacted]\ndb pass [redacted]\nend")[0] == 200
     assert store.host_note("hub") == "api token %s\ndb pass %s\nend" % (k2, k1)
     # a line deleted whole is gone, the other keeps its value
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted]\nend"}) == (200, {"ok": True})
+    assert save("db pass [redacted]\nend")[0] == 200
     assert store.host_note("hub") == "db pass %s\nend" % k1
     # an edit inside a line with a marker, a marker moved into other text: refused, nothing written
     for text in ("db: [redacted]\nend", "db pass [redacted] and more\nend"):
-        status, said = page_post(agent_srv, "/api/notes/hub", {"text": text})
+        status, said = save(text)
         assert status == 409 and said["code"] == "markers", text
         assert store.host_note("hub") == "db pass %s\nend" % k1
-    # four hidden lines that read the same: one deleted is refused in its own words, nothing written
+    # four hidden lines that read the same: one deleted is saved now (the text can't say which one went, so the diff
+    # takes one), and the other three keep their values in order
     four = ["Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo", "Qa1wSe3dRf5tGy7h", "Ju9iKo0pLz2xCv4b"]
     for v in four:
         agent_srv.config.tokens["f" + v[:3]] = v
     store.set_host_note("hub", "key:\n" + "\n".join(four) + "\nend", time.time())
-    shown4 = call(agent_srv, "GET", "/api/notes")[1]["notes"]["hub"]
+    shown4 = notes_of(agent_srv)
     assert shown4 == "key:\n" + "\n".join(["[redacted]"] * 4) + "\nend"
-    assert page_post(agent_srv, "/api/notes/hub", {"text": shown4 + "\nadded"}) == (200, {"ok": True})
-    status, said = page_post(agent_srv, "/api/notes/hub", {"text": shown4.replace("[redacted]\n", "", 1)})
-    assert status == 409 and said["code"] == "markers" and "can't tell which one changed" in said["error"]
-    assert store.host_note("hub") == "key:\n" + "\n".join(four) + "\nend\nadded"
+    assert save(shown4 + "\nadded")[0] == 200
+    assert save(notes_of(agent_srv).replace("[redacted]\n", "", 1))[0] == 200
+    kept = store.host_note("hub").split("\n")
+    assert kept[0] == "key:" and kept[-2:] == ["end", "added"] and len(kept) == 6
+    assert [v for v in four if v in kept[1:4]] == kept[1:4]    # three of the four, in their order
     store.set_host_note("hub", "db pass %s\nend" % k1, time.time())
-    # the page read the notes under an older set (k1 has left): the same save is refused, so no value is lost
-    del agent_srv.config.tokens["second"]
-    agent_srv.config.tokens["vps"] = "Zx8cVb7NmLk6JhGf"
-    assert page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted]\nend"})[0] == 409
+    read = notes_of(agent_srv)
+    # the page read the notes under an older set (k1 has left since): refused, so no value is lost
+    del agent_srv.config.tokens["vps"]
+    status, said = save("db pass [redacted]\nend", read)
+    assert status == 409 and said["code"] == "stale" and said["error"].endswith("reload the notes")
     assert store.host_note("hub") == "db pass %s\nend" % k1
+    agent_srv.config.tokens["vps"] = k1
+    # an append made between the page's read and its save: refused, so the save can't drop the appended line
+    assert call(agent_srv, "POST", "/api/notes/hub/append", {"text": "appended by hk"})[0] == 200
+    status, said = save(read + "\nfrom the page", read)
+    assert status == 409 and said["code"] == "stale"
+    assert store.host_note("hub") == "db pass %s\nend\nappended by hk" % k1
+    # a save with no read (a page from before it was sent): as typed with no marker, refused with one
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted]\nend"})
+    assert status == 409 and said["code"] == "stale" and store.host_note("hub").startswith("db pass " + k1)
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "all new"})[0] == 200
+    assert store.host_note("hub") == "all new"
+
+
+def test_the_notes_read_check_is_the_gets_own_text_under_every_rule(agent_srv):
+    """The proof that a save from the page can always be read back: the GET's notes, the door's redaction of the whole
+    text, are the very text restore() checks `read` against, for a line of every scrub rule (test_hk_scrub's
+    RULE_NOTES), and a save edited from it is put back whole."""
+    from hkcore import scrub
+    from test_hk_scrub import KEY, RULE_NOTES
+    agent_srv.config.tokens["rules"] = KEY
+    for stored in RULE_NOTES:
+        agent_srv.store.set_host_note("hub", stored, time.time())
+        shown = notes_of(agent_srv)
+        assert shown == scrub.redact(stored, agent_srv.config.secrets()) != stored, stored
+        assert page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nmore", "read": shown})[0] == 200, stored
+        assert agent_srv.store.host_note("hub") == stored + "\nmore"
 
 
 STREAM_KEY = "Pq4Ws8Ed2Rf6Tg0YhUj3"    # made up, key-shaped: a value the door knows
@@ -2750,19 +2790,64 @@ def test_a_private_key_block_with_no_tail_at_the_end_of_a_run_is_sent_as_one_mar
 def test_a_line_that_only_names_a_private_key_head_costs_one_marker_not_the_rest_of_the_run(srv):
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
-    got = run_lines(srv, ["ok\n", "grep -- '" + head.strip() + "' file\n", "more output here\n", head, "still output\n",
-                          "last line\n"])
+    # each held line ends at a line the private-key rule's body can't hold ("[", "_", a quote): plain words it could
+    got = run_lines(srv, ["ok\n", "grep -- '" + head.strip() + "' file\n", "Nov 07 myapp[12]: started\n", head,
+                          "still_output\n", "last line\n"])
     outs = [x["out"] for x in got if "out" in x]
-    assert outs == ["ok\n", "[redacted]\n", "more output here\n", "[redacted]\n", "still output\n", "last line\n"]
+    assert outs == ["ok\n", "[redacted]\n", "Nov 07 myapp[12]: started\n", "[redacted]\n", "still_output\n",
+                    "last line\n"]
 
 
 def test_a_block_ends_its_hold_at_a_line_that_cannot_be_in_it_and_a_real_block_after_it_is_still_caught(srv):
     import hk_secret_corpus as corpus
     lines = corpus.PEM.splitlines(True)
-    got = run_lines(srv, [lines[0], lines[1], "Proc-Type: 4,ENCRYPTED\n", "\n", "free text, not a key\n"] + lines)
+    got = run_lines(srv, [lines[0], lines[1], "Proc-Type: 4,ENCRYPTED\n", "\n", "free text [not a key]\n"] + lines)
     outs = [x["out"] for x in got if "out" in x]
-    assert outs[0] == "[redacted]\n" and outs[1] == "free text, not a key\n" and outs[2] == "[redacted]\n"
+    assert outs[0] == "[redacted]\n" and outs[1] == "free text [not a key]\n" and outs[2] == "[redacted]\n"
     assert corpus.PEM_BODY[0] not in json.dumps(got) and "Proc-Type" not in json.dumps(got)    # the headers were in the block
+
+
+def _stream(lines, known=()):
+    from hkcore import web
+    door, out = web._LineDoor(lambda: known), []
+    for line in lines:
+        out += door.feed(line)
+    return out + door.end()
+
+
+PROBE_BODY = ["MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA" + str(i) * 16 for i in range(4)]    # made up
+PROBE_HEAD, PROBE_TAIL = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
+
+
+def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
+    """The re-review's case 3 (R13): a block indented in YAML (a k8s secret). The hold uses the rule's own
+    body class (scrub.PEM_BODY), so the stream hides it and reads as redact() of the whole output."""
+    from hkcore import scrub
+    block = [PROBE_HEAD + "\n"] + [b + "\n" for b in PROBE_BODY] + [PROBE_TAIL + "\n"]
+    lines = ["key: |\n"] + ["    " + x for x in block] + ["next: value\n"]
+    out = _stream(lines)
+    assert not any(b in "".join(out) for b in PROBE_BODY)
+    assert "".join(out) == scrub.redact("".join(lines)) == "key: |\n    [redacted]\nnext: value\n"
+    plain = ["a\n"] + block + ["b_c\n"]
+    assert "".join(_stream(plain)) == scrub.redact("".join(plain))
+    from hkcore import web    # one class: the rule's, and the hold's
+    assert web._PEM_BODY.pattern == scrub.PEM_BODY + "*" and \
+        any(p == scrub.PEM_HEAD + scrub.PEM_BODY + "*?" + scrub.PEM_TAIL for n, p in scrub.TOKEN_RULES)
+
+
+def test_two_private_keys_run_together_are_both_held():
+    """The re-review's case 4 (R14): the first key's tail and the second key's head on one line. A head after the last
+    tail keeps the hold, so the second key is hidden and the stream reads as redact() of the whole."""
+    from hkcore import scrub
+    lines = [PROBE_HEAD + "\n", PROBE_BODY[0] + "\n", PROBE_TAIL + PROBE_HEAD + "\n"] + \
+        [b + "\n" for b in PROBE_BODY[1:]] + [PROBE_TAIL + "\n", "after_it\n"]
+    out = _stream(lines)
+    assert not any(b in "".join(out) for b in PROBE_BODY)
+    assert "".join(out) == scrub.redact("".join(lines))
+    one = ["x " + PROBE_HEAD + "\n", PROBE_BODY[0] + "\n", PROBE_TAIL + " then " + PROBE_HEAD + " y\n",
+           PROBE_BODY[1] + "\n", PROBE_TAIL + "\n"]    # the same with words between
+    assert not any(b in "".join(_stream(one)) for b in PROBE_BODY[:2])
+    assert "".join(_stream(one)) == scrub.redact("".join(one))
 
 
 def test_the_hold_is_linear_in_the_lines_of_a_block(srv):

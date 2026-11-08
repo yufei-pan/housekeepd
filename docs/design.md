@@ -1291,12 +1291,15 @@ config.secrets())`: every string, dict keys included, redacted (two keys that re
 two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for
 each piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders
 and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
-scrub's one rule that spans lines, the private-key block, is held from a line with its head until a line brings the tail
-and then redacted as one text, so the stream's lines, joined, read like the door's redaction of the stored copy. The
-held lines are a list and only the new line is checked (the tail, or whether it can be part of an armoured body: base64,
-a `Name: value` header or a blank line), so a hold is linear in the block. A line that can't be in the block ends the
-hold: what was held goes out as one `[redacted]` and the stream goes on, so a line that only names a head (a grep for
-it) costs one marker, not the rest of the run. A run that ends inside a block sends the held part as one `[redacted]`;
+scrub's one rule that spans lines, the private-key block, is held from a line that leaves a head open (no tail after
+its last head) until a line brings a tail and leaves no head open after it (two keys run together, one's tail and the
+next one's head on a line, stay one hold), and then redacted as one text, so the stream's lines, joined, read like the
+door's redaction of the stored copy. The held lines are a list and only the new line is checked (a tail, or whether the
+rule's body can hold it: `scrub.PEM_BODY`, the one class the rule and the hold share, so a block indented in YAML or a
+k8s secret is held as the rule takes it), so a hold is linear in the block. A line with a character the body can't
+hold ends the hold: what was held goes out as one `[redacted]` and the stream goes on, so a line that only names a head
+(a grep for it) costs one marker, not the rest of the run; plain words after it are in the body's class, so they stay
+in that marker until such a line comes. A run that ends inside a block sends the held part as one `[redacted]`;
 runs have timeouts and a 1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
 the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
 keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
@@ -1305,21 +1308,27 @@ No run has a folder of its own to write into (the runner sets no `HK_OUT`), so n
 
 **Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
 --append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
-door is written back; a whole save (`POST /api/notes/<host>`, the page's Save and `--set`) is put back by line
-(`scrub.restore`): every line of the save that holds a `[redacted]` must be, character for character, the redacted form
-of a line of the stored notes (redacted with the secret set as it is now), and that line's raw text goes back. Lines
-that read alike are taken in order; a line moved takes its value with it, so values never swap; a line deleted whole is
-gone; lines with no marker are as typed (a free edit, a new line, a secret typed in). Anything else (a marker line
-edited, a marker moved into other text, a notes text read under an older set) is a 409 `markers`: "a line with a hidden
-value was changed: keep that line as it was, delete it whole, or retype its secret; or reload the notes", so no value is
-lost. A private-key block the rules take whole is one line to match; a key file's block is one line a body line.
-Never a guess: when the stored notes have several lines that read alike but hold different values (the four bare
-markers of a key file's block), a save that keeps fewer of them, or puts them in another order against each other, is a
-409 `markers` in its own words ("several hidden lines read the same, so housekeepd can't tell which one changed ...:
-keep them as they were, or retype their secrets; or reload the notes"), since the values would go to the wrong lines
-(`scrub.Ambiguous`). A line whose redacted form is unique may be deleted or moved freely, and so may lines that read
-alike and hold one value; marker-free lines are edited freely. (An earlier version restored by position and by marker count, which swapped values when lines moved and, with
-text between two markers, could put a value where the door no longer hides it.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+door is written back. A whole save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the notes
+as the client was shown them, next to `text`, and is put back by a diff of the two (`scrub.restore`), since only the
+client knows what it saw. `read` must be the stored notes as the door redacts them now (the GET's own text, the
+door's redaction of the whole notes, with the current secret set); otherwise the answer is a 409 `stale`, "the notes or
+a secret changed since you read them: reload the notes", which also ends the lost update (an append between the read
+and the save) and a page read under an older secret set. Then `read` and `text` are diffed by unit (a line, or a
+private-key block the rules take whole) with `difflib.SequenceMatcher(autojunk=False)`: a unit kept equal takes its
+stored raw text by position, which is exact; a unit deleted is gone; a unit inserted with no marker is as typed (a free
+edit, a new line, a secret typed in). A unit inserted with a marker is a moved one: it takes the raw text of the one
+deleted unit that reads the same, when exactly one deleted unit and exactly one inserted unit read so. Anything else is
+a 409 `markers`: "a line with a hidden value was changed or moved where housekeepd can't follow it: put it back, delete
+it whole, or retype its secret; or reload the notes". So values never swap (a moved line takes its own), sections
+whose hidden lines read alike keep each its own when swapped, and a pasted key deleted whole is saved. Of several lines
+that read alike, one deleted leaves the others in order with their values; which of them went the text can't say, so
+the diff takes one. The units always read, joined, as the whole redacted text: a unit whose redacted form is not its
+part of the whole is merged with the next one (a test over every scrub rule finds none), so notes can always be saved.
+A save with no `read` (a page from before it was sent) is stored as typed when `text` holds no marker, and is a 409
+`stale` otherwise. The 200 answer carries `notes`, the saved notes as the door shows them, the page's next `read`.
+(Earlier versions matched lines by content against the stored notes; three reviews each found a hole, a silent swap of
+alike lines, a stale set losing a value, an honest delete refused, because the server had to guess what the client
+saw.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the
