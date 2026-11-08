@@ -199,7 +199,8 @@ def test_restore_a_private_key_block_a_pattern_finds_is_one_line_unit():
         "x\n" + PEM + "\nrotate this! (2026)\n" + TOK + "\ny"    # the reviewer's split: both values intact, the line between
     assert save(stored, lambda s: "x\n[redacted] and more\n[redacted]\ny") is None
     assert save(stored, lambda s: s.replace("x\n", "")) == stored.replace("x\n", "")
-    assert save(stored, lambda s: "x\n" + M + "\ny") == "x\n" + PEM + "\ny"    # the token's line deleted whole
+    with pytest.raises(scrub.Unsure):    # one of the two adjacent markers deleted: the key's or the token's? (R15)
+        save(stored, lambda s: "x\n" + M + "\ny")
 
 
 def test_restore_a_key_file_block_is_a_redacted_line_for_each_body_line():
@@ -212,10 +213,11 @@ def test_restore_a_key_file_block_is_a_redacted_line_for_each_body_line():
     assert save(stored, lambda s: s.replace(M + "\n" + M, M + "\nrotate this! (2026)\n" + M, 1), known) == \
         stored.replace(PEM_BODY[0] + "\n" + PEM_BODY[1], PEM_BODY[0] + "\nrotate this! (2026)\n" + PEM_BODY[1])
     assert save(stored, lambda s: s.replace(M, M + "\n" + M, 1), known) is None    # a body line split in two
-    # one body line removed (was Ambiguous): the text says only that one of four alike lines went, whichever the user
-    # took, so the diff keeps the first three in order and the last one goes; no value moves to another line
+    # one body line removed: the text says only that one of four alike lines went, and the two ends of the diff put
+    # back different lines, so it is refused rather than drop the wrong one (R15)
     for edit in (lambda s: s.replace(M + "\n", "", 1), lambda s: s.replace("\n" + M + "\n-----END", "\n-----END")):
-        assert save(stored, edit, known) == stored.replace("\n" + PEM_BODY[3], "")
+        with pytest.raises(scrub.Unsure):
+            save(stored, edit, known)
     # the reviewer's case: the pasted key deleted whole, armour and body, is saved
     assert save(stored + "\nlast", lambda s: "key:\nend\nlast", known) == "key:\nend\nlast"
     block = PEM.split("\n")    # the block moved below "end": the diff keeps it whole, as one equal run
@@ -267,10 +269,10 @@ def test_restore_keeps_lines_that_read_alike_by_position_and_never_guesses_a_mov
     assert save(stored, lambda s: s, values) == stored    # unchanged
     assert save(stored, lambda s: s.replace("end", "edited end"), values) == stored.replace("end", "edited end")
     assert save(stored, lambda s: s.replace("key:", "key:\nnew line"), values) == stored.replace("key:", "key:\nnew line")
-    # one of four deleted (the reviewer's honest delete, refused before): the same text whichever went, so the diff
-    # keeps the first three in order with their values, and the last one's goes
+    # one of four deleted: the same text whichever went, and they hold different values, so it is refused (R15)
     for edit in (lambda s: s.replace("data [redacted]\n", "", 1), lambda s: s.replace("\ndata [redacted]\nend", "\nend")):
-        assert save(stored, edit, values) == stored.replace("\ndata Hj2kLq9WeRt4YuIo", "")
+        with pytest.raises(scrub.Unsure):
+            save(stored, edit, values)
     assert save(stored, lambda s: s + "\ndata [redacted]", values) is None    # one more than read: no line left for it
     # two that read alike moved together: which went where can't be told, so it is refused
     assert save(stored, lambda s: "\n".join(s.split("\n")[3:5] + s.split("\n")[:3] + s.split("\n")[5:]), values) is None
@@ -286,9 +288,28 @@ def test_restore_sections_with_alike_lines_swapped_keep_each_its_own_value():
     assert save(stored, swap) == "postgres\n  password: %s\nmysql\n  password: %s" % (pw2, pw1)
     assert save(stored, lambda s: "\n".join(s.split("\n")[2:])) == "postgres\n  password: %s" % pw2    # one deleted
     values = (KEY, OTHER, "Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo")
-    two = "a %s\nb %s\na %s\nb %s" % values    # interleaved: a line moved past its look-alike goes the diff's way,
-    out = save(two, lambda s: "b [redacted]\na [redacted]\na [redacted]\nb [redacted]", values)
-    assert sorted(out.split("\n")) == sorted(two.split("\n"))    # and no value is lost or doubled
+    two = "a %s\nb %s\na %s\nb %s" % values    # interleaved, a line moved past its look-alike: two readings, refused
+    with pytest.raises(scrub.Unsure):
+        save(two, lambda s: "b [redacted]\na [redacted]\na [redacted]\nb [redacted]", values)
+
+
+def test_restore_a_delete_among_alike_lines_with_different_values_is_refused_and_with_one_value_saved():
+    """R15, the rotation case: the notes hold `api token: [redacted]` twice, the old token above the new one. Deleting
+    the old (top) one reads exactly like deleting the new one; the forward diff alone kept the top raw line, so the new
+    token was lost, silently. The diff from the other end disagrees, so it is a 409; where the alike lines hold one
+    value both readings agree and the save goes through."""
+    stored = "api token: %s\napi token: %s\nend" % (KEY, OTHER)    # KEY the old one, OTHER the new
+    shown = redact(stored, (KEY, OTHER))
+    assert shown == "api token: [redacted]\napi token: [redacted]\nend"
+    for edit in (lambda s: s.replace("api token: [redacted]\n", "", 1),    # the top one deleted
+                 lambda s: s.replace("\napi token: [redacted]\nend", "\nend")):    # the bottom one deleted
+        assert edit(shown) == "api token: [redacted]\nend"
+        with pytest.raises(scrub.Unsure):
+            save(stored, edit, (KEY, OTHER))
+    same = "api token: %s\napi token: %s\nend" % (KEY, KEY)    # the raw lines are equal: either reading is the same
+    assert save(same, lambda s: s.replace("api token: [redacted]\n", "", 1), (KEY,)) == "api token: %s\nend" % KEY
+    assert save(same, lambda s: s.replace("\napi token: [redacted]\nend", "\nend"), (KEY,)) == "api token: %s\nend" % KEY
+    assert save(stored, lambda s: s.replace("end", "end, edited"), (KEY, OTHER)) == stored.replace("end", "end, edited")
 
 
 def test_restore_lets_a_unique_marker_line_go_or_move():

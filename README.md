@@ -163,7 +163,7 @@ everything the triage model is sent, so it never reads a key and can't pass one 
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came. Host notes keep their keys through a save: the save sends the notes as you read them, so a line you leave
 as it reads (a moved line takes its value with it) gets its value back and a line deleted whole is gone; a save that
-edits a line holding a `[redacted]`, or moves one where it can't be told from a look-alike, is refused (409) with the
+edits a line holding a `[redacted]`, or moves or deletes one where it can't be told from a look-alike, is refused (409) with the
 words to put it back, delete it or retype its secret, and so is one made after the notes or a secret changed ("reload
 the notes"). `hk notes HOST --append` adds a line at the server. A run's live output after a line that only names a
 private-key header shows that stretch, up to the next line a key's body can't hold, as one `[redacted]`, and goes

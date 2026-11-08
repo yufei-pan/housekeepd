@@ -2705,8 +2705,8 @@ def test_a_notes_save_is_a_diff_against_what_the_client_read(agent_srv):
         status, said = save(text)
         assert status == 409 and said["code"] == "markers", text
         assert store.host_note("hub") == "db pass %s\nend" % k1
-    # four hidden lines that read the same: one deleted is saved now (the text can't say which one went, so the diff
-    # takes one), and the other three keep their values in order
+    # four hidden lines that read the same: one deleted can't be placed (which value went?), so it is refused in its
+    # own words and nothing is written (R15); the same edit over alike lines that hold one value is saved
     four = ["Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo", "Qa1wSe3dRf5tGy7h", "Ju9iKo0pLz2xCv4b"]
     for v in four:
         agent_srv.config.tokens["f" + v[:3]] = v
@@ -2714,10 +2714,17 @@ def test_a_notes_save_is_a_diff_against_what_the_client_read(agent_srv):
     shown4 = notes_of(agent_srv)
     assert shown4 == "key:\n" + "\n".join(["[redacted]"] * 4) + "\nend"
     assert save(shown4 + "\nadded")[0] == 200
+    status, said = save(notes_of(agent_srv).replace("[redacted]\n", "", 1))
+    assert status == 409 and said["code"] == "markers" and "can't tell which one you changed" in said["error"]
+    assert store.host_note("hub") == "key:\n" + "\n".join(four) + "\nend\nadded"
+    store.set_host_note("hub", "key:\n" + "\n".join([four[0]] * 3) + "\nend", time.time())
     assert save(notes_of(agent_srv).replace("[redacted]\n", "", 1))[0] == 200
-    kept = store.host_note("hub").split("\n")
-    assert kept[0] == "key:" and kept[-2:] == ["end", "added"] and len(kept) == 6
-    assert [v for v in four if v in kept[1:4]] == kept[1:4]    # three of the four, in their order
+    assert store.host_note("hub") == "key:\n" + "\n".join([four[0]] * 2) + "\nend"
+    # the rotation case: the old token above the new one, the old one deleted; it reads like deleting the new one
+    store.set_host_note("hub", "api token: %s\napi token: %s\nend" % (four[1], four[2]), time.time())
+    status, said = save("api token: [redacted]\nend")
+    assert status == 409 and said["code"] == "markers"
+    assert store.host_note("hub") == "api token: %s\napi token: %s\nend" % (four[1], four[2])
     store.set_host_note("hub", "db pass %s\nend" % k1, time.time())
     read = notes_of(agent_srv)
     # the page read the notes under an older set (k1 has left since): refused, so no value is lost

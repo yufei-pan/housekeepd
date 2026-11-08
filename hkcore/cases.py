@@ -177,6 +177,8 @@ class NotesMarkers(ValueError):
         self.code = code
 
 
+NOTES_ALIKE = ("several hidden lines read the same, so housekeepd can't tell which one you changed: change them all, "
+               "or retype their secrets; or reload the notes")
 NOTES_STALE = "the notes or a secret changed since you read them: reload the notes"
 NOTES_MARKERS = ("a line with a hidden value was changed or moved where housekeepd can't follow it: put it back, "
                  "delete it whole, or retype its secret; or reload the notes")
@@ -1679,8 +1681,8 @@ class CaseBook:
         so each hidden value is put back from the stored notes by a diff of the two (scrub.restore): a save never
         writes a marker over a value. With no `read` (a page from before it was sent), a text with no marker is stored
         as typed. NotesMarkers ("stale") when `read` is not the notes as they read now, or there is no `read` and the
-        text holds a marker; NotesMarkers ("markers") when a line with a hidden value can't be followed; TooLong over
-        the limit."""
+        text holds a marker; NotesMarkers ("markers") when a line with a hidden value can't be followed, or a change
+        among hidden lines that read alike has two readings; TooLong over the limit."""
         with self._locked():
             stored = self.store.host_note(host)
             text = str(text)
@@ -1693,6 +1695,8 @@ class CaseBook:
                     whole = scrub.restore(text, str(read), stored, self.config.secrets())
                 except scrub.Stale:
                     raise NotesMarkers("stale", NOTES_STALE)
+                except scrub.Unsure:
+                    raise NotesMarkers("markers", NOTES_ALIKE)
                 if whole is None:
                     raise NotesMarkers("markers", NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:

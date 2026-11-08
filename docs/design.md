@@ -1320,9 +1320,11 @@ edit, a new line, a secret typed in). A unit inserted with a marker is a moved o
 deleted unit that reads the same, when exactly one deleted unit and exactly one inserted unit read so. Anything else is
 a 409 `markers`: "a line with a hidden value was changed or moved where housekeepd can't follow it: put it back, delete
 it whole, or retype its secret; or reload the notes". So values never swap (a moved line takes its own), sections
-whose hidden lines read alike keep each its own when swapped, and a pasted key deleted whole is saved. Of several lines
-that read alike, one deleted leaves the others in order with their values; which of them went the text can't say, so
-the diff takes one. The units always read, joined, as the whole redacted text: a unit whose redacted form is not its
+whose hidden lines read alike keep each its own when swapped, and a pasted key deleted whole is saved. A change among
+alike lines that hold different values, which the text can't place (one of two `api token: [redacted]` lines deleted),
+is a 409 `markers` ("several hidden lines read the same, so housekeepd can't tell which one you changed: change them
+all, or retype their secrets; or reload the notes") whenever the diff run from the other end, or a gap moved along the
+run of alike units, would put a different value back; alike lines that hold one value save. The units always read, joined, as the whole redacted text: a unit whose redacted form is not its
 part of the whole is merged with the next one (a test over every scrub rule finds none), so notes can always be saved.
 A save with no `read` (a page from before it was sent) is stored as typed when `text` holds no marker, and is a 409
 `stale` otherwise. The 200 answer carries `notes`, the saved notes as the door shows them, the page's next `read`.

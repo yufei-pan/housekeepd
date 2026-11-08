@@ -304,6 +304,11 @@ class Stale(ValueError):
     """restore(): the client read the notes as another text than they read as now."""
 
 
+class Unsure(ValueError):
+    """restore(): the save has two readings that put different values back (a delete or an edit among hidden lines
+    that read alike), so which one the user changed can't be told."""
+
+
 def restore(sent, read, stored, known=()):
     """`sent`, a client's whole save of notes it read through the door as `read`, with each hidden value put back from
     `stored`, the raw text. Stale unless `read` is redact(stored, known), the very text the door gives now: the notes
@@ -312,7 +317,10 @@ def restore(sent, read, stored, known=()):
     is gone; a unit inserted with no [redacted] is as typed (a free edit, a new line, a secret typed in). A unit
     inserted with a marker is a moved one: it takes the raw text of the one deleted unit that reads the same, when
     exactly one deleted unit and exactly one inserted unit read so. None otherwise: nobody can tell what its marker
-    stands for."""
+    stands for. Unsure when another reading of the same save puts different raw text back: the diff run from the other
+    end (where blocks tie, the matcher takes the first), or a gap moved along a run of alike units (_slides). Where
+    units read alike, which one a change is about is then a guess, so a delete among alike lines that hold different
+    values never drops the wrong one silently."""
     whole = redact(stored, known)
     if read != whole:
         raise Stale("the notes changed since they were read")
@@ -335,29 +343,72 @@ def restore(sent, read, stored, known=()):
         else:
             typed.append(lines[i])
             i += 1
-    ops = difflib.SequenceMatcher(None, shown, typed, autojunk=False).get_opcodes()
-    gone, came = {}, {}    # a shown text -> the raw texts of its deleted units; -> how many units of it were inserted
-    for op, a1, a2, b1, b2 in ops:
-        if op in ("delete", "replace"):
-            for a in range(a1, a2):
-                gone.setdefault(shown[a], []).append(units[a][0])
-        if op in ("insert", "replace"):
-            for b in range(b1, b2):
-                came[typed[b]] = came.get(typed[b], 0) + 1
-    out = []
-    for op, a1, a2, b1, b2 in ops:
-        if op == "equal":
-            out += [raw for raw, _ in units[a1:a2]]
-            continue
-        for b in range(b1, b2):
-            t = typed[b]
-            if REDACTED not in t:
-                out.append(t)
-            elif len(gone.get(t, ())) == 1 and came[t] == 1:
-                out.append(gone[t][0])
-            else:
-                return None
+    out = _put_back(units, typed, _pairs(shown, typed))
+    if out is None:
+        return None
+    n, k = len(shown), len(typed)    # the diff from the other end: where blocks tie, the matcher takes the first
+    others = [[(n - 1 - a, k - 1 - b) for a, b in reversed(_pairs(shown[::-1], typed[::-1]))]]
+    others += _slides(shown, typed, _pairs(shown, typed))    # and a gap moved along a run of alike units
+    if any(_put_back(units, typed, other) != out for other in others):
+        raise Unsure("several hidden lines read the same")
     return "\n".join(out)
+
+
+def _pairs(shown, typed):
+    """The (read unit, saved unit) pairs a diff keeps equal."""
+    return [(m.a + k, m.b + k) for m in difflib.SequenceMatcher(None, shown, typed, autojunk=False).get_matching_blocks()
+            for k in range(m.size)]
+
+
+def _put_back(units, typed, pairs):
+    """The raw units of a save, from `pairs`, the (read unit, saved unit) pairs kept equal (restore's rules): None when
+    a marked unit can't be followed."""
+    kept_a, kept_b = {a: b for a, b in pairs}, {b for _, b in pairs}
+    gone, came = {}, {}    # a shown text -> the raw texts of its deleted units; -> how many units of it were inserted
+    for a, (raw, shown) in enumerate(units):
+        if a not in kept_a:
+            gone.setdefault(shown, []).append(raw)
+    for b, t in enumerate(typed):
+        if b not in kept_b:
+            came[t] = came.get(t, 0) + 1
+    raw_of = {b: units[a][0] for a, b in pairs}
+    out = []
+    for b, t in enumerate(typed):
+        if b in raw_of:
+            out.append(raw_of[b])
+        elif REDACTED not in t:
+            out.append(t)
+        elif len(gone.get(t, ())) == 1 and came[t] == 1:
+            out.append(gone[t][0])
+        else:
+            return None
+    return out
+
+
+def _slides(shown, typed, pairs):
+    """The other readings of the same save where only a run of alike units tells them apart: on either side, the units
+    of a gap (deleted ones, or inserted ones) that all read like the kept unit next to them could as well be that unit,
+    and it one of them (a delete among `api token: [redacted]` lines: the old token's line, or the new one's?). Each
+    such shift, one kept unit at a time and as far as the run goes, is one more reading."""
+    ends = [(-1, -1)] + list(pairs) + [(len(shown), len(typed))]
+    for side, seq in ((0, shown), (1, typed)):
+        for g in range(1, len(ends)):
+            m, i = list(ends), g    # the kept unit before the gap takes the run's far end
+            while i > 1:
+                at, to = m[i - 1][side], m[i][side]
+                if to - at < 2 or any(x != seq[at] for x in seq[at + 1:to]):
+                    break
+                m[i - 1] = (to - 1, m[i - 1][1]) if side == 0 else (m[i - 1][0], to - 1)
+                i -= 1
+                yield m[1:-1]
+            m, i = list(ends), g    # the kept unit after the gap takes the run's near end
+            while i < len(m) - 1:
+                at, to = m[i - 1][side], m[i][side]
+                if to - at < 2 or any(x != seq[to] for x in seq[at + 1:to]):
+                    break
+                m[i] = (at + 1, m[i][1]) if side == 0 else (m[i][0], at + 1)
+                i += 1
+                yield m[1:-1]
 
 
 def _plain(line):
