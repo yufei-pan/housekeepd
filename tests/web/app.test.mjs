@@ -582,6 +582,39 @@ test("notes save posts the text", async () => {
     code: "code-4" });
 });
 
+test("a second save is edited from the answer's notes, so every value stays on its own line", async () => {
+  // R18: the view numbers hidden values; after a save that moved a line, the old numbers are stale, so the page takes
+  // the answer's notes as its text and its next read
+  const v1 = "a [redacted 1]\nb [redacted 2]\nc [redacted 3]";
+  gets["/api/notes"] = { notes: { hub: v1 }, expected: { hub: [] }, known: { hub: [] } };
+  const card = { id: "host@hub", tool: "host", title: "hub", order: 100, color: "green",
+    sections: [{ host: "hub", run_id: 1, markdown: "ok", updated: T, grey: null, color: "green" }] };
+  statuses.push({ ...status(T, []), run_code: "code-5", cards: [card] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children[0];
+  runs.push({ lines: [{ out: "host detail\n" }, DONE] });
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+  const box = byClass(panelBody(), "hostnotes")[0];
+  const area = box.descendants().find((e) => e.tagName === "TEXTAREA");
+  assert.equal(area.value, v1);
+  const moved = "c [redacted 3]\na [redacted 1]\nb [redacted 2]";    // line c moved to the top
+  const v2 = "c [redacted 1]\na [redacted 2]\nb [redacted 3]";    // the saved notes as the server shows them now
+  area.value = moved;
+  sent.length = 0;
+  answers.push({ status: 200, body: { ok: true, notes: v2 } });
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent[0][1], { text: moved, read: v1, code: "code-5" });
+  assert.equal(area.value, v2);    // the text now carries the new numbers
+  area.value += "\nd: a new line";
+  named(box, "Save").click();
+  await settle();
+  assert.deepEqual(sent[1][1], { text: v2 + "\nd: a new line", read: v2, code: "code-5" });
+});
+
 test("quiet findings are dim", async () => {
   const hog = { tool: "host", host: "gpu1", key: "hog:cpu:sd-cli", level: "note",
     text: "sd-cli at 100% CPU for 30 min (kept quiet by owl)", since: T - 2000, kind: "hog", case: 50, quiet: true };

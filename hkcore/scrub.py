@@ -6,6 +6,7 @@ de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Cop
 VALUE_RULES and the names, helpers and checks they use, except that the first private-key rule's body is the named
 PEM_BODY (the same text), so web.py's stream hold uses the very class the rule does. When claude-scrub's patterns
 change, copy them again with the new commit here."""
+import bisect
 import functools
 import re
 
@@ -177,25 +178,17 @@ def _pieces(s, values):
 
 
 def redact(text, known=()):
-    """`text` with every secret replaced by [redacted]: the `known` values first (longest first), then any piece of one
-    a cut left (_pieces), then claude-scrub's token patterns (the whole match), then its value patterns (group 1, when
-    its check agrees)."""
+    """`text` with every secret replaced by [redacted] (_hidden: the private-key blocks, then the `known` values longest
+    first, then any piece of one a cut left, then claude-scrub's token patterns, then its value patterns); text that
+    every rule scans all of it, marker-shaped text too, so nothing inside brackets escapes; only an exact marker
+    (`[redacted]`, `[redacted 12]`: nothing but digits, so it holds no secret) is set aside, so a known value such as
+    `redacted` can't cut into one and the door leaves the notes view as it is. The notes view is the same pipeline,
+    numbered (notes_view)."""
     s = str(text)
     if len(s) < SHORTEST:
         return s
-    values, cuttable = _known(tuple(known))
-    for value in values:
-        s = s.replace(value, REDACTED)
-    s = _pieces(s, cuttable)
-    for rx in _TOKENS:
-        s = rx.sub(REDACTED, s)
-    for rx, check in _VALUES:
-        def rep(m):
-            if check and not check(m.group(1)):
-                return m.group(0)
-            return m.group(0)[:m.start(1) - m.start()] + REDACTED + m.group(0)[m.end(1) - m.start():]
-        s = rx.sub(rep, s)
-    return s
+    s, marks = _hidden(s, known, _PLAIN_MARK)
+    return _render(s, marks, lambda k, raw, literal: raw if literal else REDACTED)
 
 
 def redact_tree(value, known=()):
@@ -258,25 +251,35 @@ class Door:
         return out
 
 
-# Text shaped like a marker: `[redacted]`, a numbered one, or one garbled inside its brackets. A notes view numbers each
-# one it finds in the stored notes like a hidden value whose raw text is itself, and a save refuses one that isn't a
-# number of the view. No `[` inside, so a literal "[redacted " before a marker doesn't swallow it.
-MARK = re.compile(r"\[redacted[^\[\]\n]*\]")
+# Text shaped like a marker, however damaged: `[redacted]`, a numbered one, one garbled inside its brackets, any case
+# and space after the `[`, closed or not (then only `[redacted` itself). The notes view sets it aside before the rules
+# run and hides it whole, numbered, its raw text itself, so marker text already in the notes round-trips; a save refuses
+# any that is left once the numbered markers are put back. Only the view: redact() scans it like any text.
+MARK = re.compile(r"(?i)\[\s*redacted(?:[^\[\]\n]*\])?")
 _NUMBERED = re.compile(r"\[redacted ([1-9][0-9]{0,8})\]")
+_PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,9})?\]")    # what redact() sets aside: a marker that holds no secret
+_PEM_RULES = [rx for rx in _TOKENS if rx.pattern.startswith(PEM_HEAD)]
+_OTHER_TOKENS = [rx for rx in _TOKENS if not rx.pattern.startswith(PEM_HEAD)]
 
 
 def _hide(s, marks, spans):
-    """`s` with each of `spans` (sorted, apart) replaced by [redacted]. `marks` is [(where, raw)] for every [redacted] in
-    `s`; the result's marks give each new one the raw text it covers (the raws of the marks inside it put back). A span
-    that cuts into a mark takes the whole mark."""
+    """`s` with each of `spans` (sorted) replaced by [redacted]. `marks` is [(where, raw, literal)], sorted, one for every
+    [redacted] in `s`: the raw text it stands for, and whether that is marker text the input already held (MARK). The
+    result's marks give each new one the raw text it covers, the raws of the marks inside it put back. A span that
+    cuts into a mark takes the whole mark; a span that overlaps the one before is one with it. Linear in spans and marks
+    (a run's output can hold thousands)."""
     if not spans:
         return s, marks
     n = len(REDACTED)
+    ends = [p + n for p, _, _ in marks]
     wide = []
     for x, y in spans:
-        for p, _ in marks:
-            if p < y and p + n > x:
-                x, y = min(x, p), max(y, p + n)
+        k = bisect.bisect_right(ends, x)    # the first mark that ends after x
+        if k < len(marks) and marks[k][0] < x:
+            x = marks[k][0]
+        while k < len(marks) and marks[k][0] < y:
+            y = max(y, ends[k])
+            k += 1
         if wide and x < wide[-1][1]:
             wide[-1] = (wide[-1][0], max(y, wide[-1][1]))
         else:
@@ -284,7 +287,7 @@ def _hide(s, marks, spans):
     out, kept, at, length, i = [], [], 0, 0, 0
     for x, y in wide:
         while i < len(marks) and marks[i][0] < x:    # the marks before this span stay, moved
-            kept.append((marks[i][0] - at + length, marks[i][1]))
+            kept.append((marks[i][0] - at + length, marks[i][1], marks[i][2]))
             i += 1
         out.append(s[at:x])
         length += x - at
@@ -293,71 +296,142 @@ def _hide(s, marks, spans):
             raw += [s[cur:marks[i][0]], marks[i][1]]
             cur = marks[i][0] + n
             i += 1
-        kept.append((length, "".join(raw) + s[cur:y]))
+        kept.append((length, "".join(raw) + s[cur:y], False))
         out.append(REDACTED)
         length += n
         at = y
-    kept += [(p - at + length, raw) for p, raw in marks[i:]]
+    kept += [(p - at + length, raw, lit) for p, raw, lit in marks[i:]]
     return "".join(out) + s[at:], kept
 
 
-def notes_view(stored, known=()):
-    """Host notes as a client is shown them, and the raw text behind each hidden value: (view, raws). The view is
-    redact(stored, known) with each [redacted] numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an
-    occurrence (equal values don't read as equal), so a save can say which value each marker stands for. Text already
-    shaped like a marker (MARK) is numbered too, its raw text itself, so it round-trips and never collides. Built from
-    the same steps as redact(), recording what each [redacted] covers: the text is redact()'s, numbered (a span that
-    cuts into a marker would take it whole, which no rule does on any test line). The door leaves the view as it is
-    (redact(view) == view, a test over every rule): a numbered marker starts with `[`, which no rule's value may."""
-    s, marks, at, cut = [], [], 0, 0
-    for m in MARK.finditer(stored):
-        s.append(stored[at:m.start()])
+def _outside(spans, marks):
+    """`spans` without those that lie inside one mark's own `[redacted]`: a known value or a piece found in the stand-in
+    text (a value `redacted`, say) is no text of the input."""
+    n = len(REDACTED)
+    starts = [p for p, _, _ in marks]
+    keep = []
+    for x, y in spans:
+        k = bisect.bisect_right(starts, x) - 1
+        if k >= 0 and starts[k] <= x and y <= starts[k] + n:
+            continue
+        keep.append((x, y))
+    return keep
+
+
+def _hidden(text, known, literal):
+    """The one pipeline behind redact() and notes_view(): `text` with each secret replaced by [redacted], and the marks
+    [(where, raw, literal)] that say what each [redacted] stands for. Text that `literal` matches is set aside first,
+    as a literal mark: redact() sets aside only exact markers (_PLAIN_MARK), which hold no secret; the notes view any
+    marker-shaped text (MARK), hidden whole, so it may hide more than redact(), never less. Then the private-key blocks, before the known values: a known value inside a key (the
+    first body line of an unencrypted OpenSSH key is the same in every key of its type) would put a marker in the
+    block and the rules would no longer see it. Then the known values (longest first), the pieces a cut left, the other
+    token patterns, and the value patterns (group 1, when the check agrees)."""
+    out, marks, at, cut = [], [], 0, 0
+    for m in literal.finditer(text):
+        out.append(text[at:m.start()])
         cut += m.start() - at
-        marks.append((cut, m.group(0)))
-        s.append(REDACTED)
+        marks.append((cut, m.group(0), True))
+        out.append(REDACTED)
         cut += len(REDACTED)
         at = m.end()
-    s = "".join(s) + stored[at:]
+    s = "".join(out) + text[at:]
+    for rx in _PEM_RULES:
+        s, marks = _hide(s, marks, [m.span() for m in rx.finditer(s)])
     values, cuttable = _known(tuple(known))
     for value in values:
         spans, i = [], s.find(value)
         while i >= 0:
             spans.append((i, i + len(value)))
             i = s.find(value, i + len(value))
-        s, marks = _hide(s, marks, spans)
-    s, marks = _hide(s, marks, _piece_spans(s, cuttable))
-    for rx in _TOKENS:
+        s, marks = _hide(s, marks, _outside(spans, marks))
+    s, marks = _hide(s, marks, _outside(_piece_spans(s, cuttable), marks))
+    for rx in _OTHER_TOKENS:
         s, marks = _hide(s, marks, [m.span() for m in rx.finditer(s)])
     for rx, check in _VALUES:
         s, marks = _hide(s, marks, [m.span(1) for m in rx.finditer(s) if not check or check(m.group(1))])
+    return s, marks
+
+
+def _render(s, marks, mark):
+    """`s` with its k-th [redacted] (from 1) replaced by mark(k, raw, literal)."""
     out, at = [], 0
-    for k, (p, _) in enumerate(marks):
-        out += [s[at:p], "[redacted %d]" % (k + 1)]
+    for k, (p, raw, literal) in enumerate(marks):
+        out += [s[at:p], mark(k + 1, raw, literal)]
         at = p + len(REDACTED)
-    return "".join(out) + s[at:], [raw for _, raw in marks]
+    return "".join(out) + s[at:]
+
+
+def hidden_spans(text, known=()):
+    """Where redact() hides something in `text`: the (start, end) of each span it replaces by [redacted], in order."""
+    marks = _hidden(str(text), known, _PLAIN_MARK)[1]
+    return [span for span, (_, _, literal) in zip(_raw_spans(marks), marks) if not literal]
+
+
+def _raw_spans(marks):
+    """Where each mark's raw text lies in the input: (start, end), in order."""
+    spans, shift = [], 0
+    for p, raw, _ in marks:
+        spans.append((p + shift, p + shift + len(raw)))
+        shift += len(raw) - len(REDACTED)
+    return spans
+
+
+def notes_view(stored, known=()):
+    """Host notes as a client is shown them, and the raw text behind each hidden value: (view, raws). The view is
+    redact(stored, known), the same pipeline (_hidden), with each [redacted] numbered, `[redacted 1]`, `[redacted 2]`,
+    ... in order, one number an occurrence (equal values don't read as equal), so a save can say which value each
+    marker stands for; marker text the notes already held is numbered too, its raw text itself, so it round-trips and
+    never collides. The door leaves the view as it is (redact(view) == view, a test over every rule): its markers are
+    exact markers, which redact() sets aside. Marker-shaped text the notes held is hidden whole, so the view may hide
+    more than redact() there, never less."""
+    s, marks = _hidden(str(stored), known, MARK)
+    return _render(s, marks, lambda k, raw, literal: "[redacted %d]" % k), [raw for _, raw, _ in marks]
 
 
 class Stale(ValueError):
     """restore(): the client read the notes as another text than they read as now."""
 
 
+class Shown(ValueError):
+    """restore(): a value put back would no longer be hidden where the save put it (moved away from its label)."""
+
+
 def restore(sent, read, stored, known=()):
     """`sent`, a client's whole save of host notes it was shown as `read`, with each numbered marker put back as the raw
     text of the hidden value it names (notes_view). Stale unless `read` is the view as it reads now (the notes or the
-    secret set changed since). None when a marker-shaped text in `sent` isn't a number of the view (a bare [redacted],
-    an unknown number, a marker edited): nobody can tell what it stands for. Everything else is as typed, so moves,
-    swaps, deletes and copies of markers are exact."""
+    secret set changed since). None when a marker in `sent` isn't a number of the view, or marker text is left once the
+    numbered ones are put back (a bare [redacted], an unknown number, a marker edited or damaged): nobody can tell what
+    it stands for. Shown when a value put back would show in the saved notes (a pattern-only secret moved away from its
+    label); a known value is hidden anywhere, so it moves freely. Everything else is as typed, so moves, swaps, deletes
+    and copies of markers are exact."""
     view, raws = notes_view(stored, known)
     if read != view:
         raise Stale("the notes changed since they were read")
-    out, at = [], 0
-    for m in MARK.finditer(sent):
-        n = _NUMBERED.fullmatch(m.group(0))
-        if n is None or int(n.group(1)) > len(raws):
+    out, put, at, length = [], [], 0, 0
+    for m in _NUMBERED.finditer(sent):
+        typed = sent[at:m.start()]
+        if MARK.search(typed) or int(m.group(1)) > len(raws):
             return None
-        out += [sent[at:m.start()], raws[int(n.group(1)) - 1]]
+        raw = raws[int(m.group(1)) - 1]
+        out += [typed, raw]
+        length += len(typed)
+        put.append((length, length + len(raw)))
+        length += len(raw)
         at = m.end()
-    return "".join(out) + sent[at:]
+    if MARK.search(sent[at:]):
+        return None
+    whole = "".join(out) + sent[at:]
+    if put:
+        hidden = _raw_spans(_hidden(whole, known, MARK)[1])
+        k = 0
+        for x, y in put:    # both in order: each put-back value inside one hidden span
+            while k < len(hidden) and hidden[k][1] <= x:
+                k += 1
+            if x == y:
+                continue
+            if k == len(hidden) or not (hidden[k][0] <= x and y <= hidden[k][1]):
+                raise Shown("a hidden value would show")
+    return whole
 
 
 def _plain(line):

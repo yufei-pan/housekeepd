@@ -177,6 +177,8 @@ class NotesMarkers(ValueError):
         self.code = code
 
 
+NOTES_SHOWN = ("that hidden value would show where it was moved: keep it after its label, or retype it; or reload the "
+               "notes")
 NOTES_STALE = "the notes or a secret changed since you read them: reload the notes"
 NOTES_MARKERS = ("a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload the "
                  "notes")
@@ -1680,7 +1682,7 @@ class CaseBook:
         (scrub.restore), so a save never writes a marker over a value. With no `read` (a page from before it was sent),
         a text with no marker is stored as typed. NotesMarkers ("stale") when `read` is not the view as it reads now,
         or there is no `read` and the text holds a marker; NotesMarkers ("markers") when a marker isn't a number of the
-        view; TooLong over the limit."""
+        view or is damaged, or a value put back would show where it was moved; TooLong over the limit."""
         with self._locked():
             stored = self.store.host_note(host)
             text = str(text)
@@ -1694,6 +1696,8 @@ class CaseBook:
                     whole = scrub.restore(text, str(read), stored, known)
                 except scrub.Stale:
                     raise NotesMarkers("stale", NOTES_STALE)
+                except scrub.Shown:
+                    raise NotesMarkers("markers", NOTES_SHOWN)
                 if whole is None:
                     raise NotesMarkers("markers", NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:

@@ -757,6 +757,29 @@ def test_hk_case_says_why_there_is_no_why_and_lists_its_taps(srv, book):
     assert ("Taps: hk case %d resolve | noise | should-push | dismiss" % cid) in out
 
 
+def test_hk_notes_set_sends_the_read_it_was_edited_from(srv, tmp_path):
+    """R22: --read FILE sends the `hk notes HOST` output the text was edited from, so a change since is refused; with
+    no --read a text with markers says on stderr what its numbers were matched against."""
+    srv.engine.notes_result = {"notes": {"hub": "db pass [redacted 1]\nend"}, "expected": {}}
+    code, shown, _ = run_hk(["notes", "hub"], srv)
+    assert code == 0 and shown == "db pass [redacted 1]\nend\n"
+    (tmp_path / "read").write_text(shown)
+    code, out, err = run_hk(["notes", "hub", "--set", "end\ndb pass [redacted 1]", "--read", str(tmp_path / "read")], srv)
+    assert (code, err) == (0, "") and srv.engine.notes_read == "db pass [redacted 1]\nend"
+    (tmp_path / "old").write_text("an older read\n")
+    run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "old")], srv)
+    assert srv.engine.notes_read == "an older read"    # sent as it was read: the server refuses a stale one
+    code, out, err = run_hk(["notes", "hub", "--set", "a [redacted 1]"], srv)
+    assert code == 0 and "matched against the notes as they are now" in err
+    assert srv.engine.notes_read == "x"    # the notes as they are now (the fake stored the last --set)
+    code, out, err = run_hk(["notes", "hub", "--set", "plain"], srv)
+    assert code == 0 and err == ""
+    code, out, err = run_hk(["notes", "hub", "--read", str(tmp_path / "read")], srv)
+    assert code == 2 and "--read goes with --set" in err
+    code, out, err = run_hk(["notes", "hub", "--set", "x", "--read", str(tmp_path / "missing")], srv)
+    assert code == 2 and "can't read" in err
+
+
 def test_hk_notes_append_from_stdin(srv):
     srv.engine.notes_result = {"notes": {"hub": "noise: \"x\" (2026-11-02)", "gpu1": ""}, "expected": {}}
     code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="check y\n")

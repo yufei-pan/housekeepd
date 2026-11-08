@@ -2829,6 +2829,20 @@ def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
         any(p == scrub.PEM_HEAD + scrub.PEM_BODY + "*?" + scrub.PEM_TAIL for n, p in scrub.TOKEN_RULES)
 
 
+def test_the_line_that_ends_a_hold_is_sent_as_the_stored_copy_hides_it():
+    """The second review's case (R13 follow-up): a head, a base64 line, then a line whose base64-looking start runs on
+    into a character outside the body (`~`). That line ends the hold, but the second private-key rule (a head with no
+    tail) takes its start in the stored copy; the stream sends it hidden the same way."""
+    from hkcore import scrub
+    tok = "Tk00777Qw8Er2Ty6"    # made up
+    b1 = "MqXy3Lp8Zt2Wv5Hk9Rd4Fn7Gs1Bj6Cm0Ea8Qw3Ri5Ty2Uo7Ip4Ls9Dk1Hz6Xn"    # made up base64
+    b2 = "NrYz4Mq9Au3Ww6Il2Sd5Gf8Hj1Kc7Lb0Pe9Vt4Oi6Rx3Nm8Yq5Zs2Bh0Cw7Ko1"
+    lines = [PROBE_HEAD + "\n", b1 + "\n", tok + "~abc\n", b2 + "\n", PROBE_TAIL + "\n"]
+    assert tok not in scrub.redact("".join(lines))
+    out = _stream(lines)
+    assert tok not in "".join(out) and b1 not in "".join(out) and "[redacted]~abc\n" in out
+
+
 def test_two_private_keys_run_together_are_both_held():
     """The re-review's case 4 (R14): the first key's tail and the second key's head on one line. A head after the last
     tail keeps the hold, so the second key is hidden and the stream reads as redact() of the whole."""

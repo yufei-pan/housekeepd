@@ -2031,8 +2031,11 @@ function refreshCase(cid, message) {
 // -- notes and expected items under a host --------------------------------------------------------------------
 
 // `draft`: the textarea's text to keep across a redraw (after Expected or Undo), saved or not, and the notes it was
-// edited from ({ text, read }). A save sends `read`, the notes as this page read them, so housekeepd can put each
-// hidden value back by a diff of the two; its answer's `notes` is the next `read`.
+// edited from ({ text, read }). The notes show each hidden value numbered (`[redacted 1]`); a save sends `read`, the
+// notes as this page was shown them, so housekeepd can put each value back by its number and refuse a save made after
+// the notes changed. A save's answer `notes` is the saved notes as shown now: it replaces the text (whose numbers are
+// the old view's) and becomes the next `read`, unless the person typed meanwhile; then the old `read` stays, and the
+// next save is refused as stale, so no value goes to the wrong marker.
 async function drawHostNotes(box, host, signal, draft) {
   let data;
   try {
@@ -2051,9 +2054,13 @@ async function drawHostNotes(box, host, signal, draft) {
   let read = draft ? draft.read : (data.notes && typeof data.notes[host] === "string") ? data.notes[host] : "";
   area.value = draft ? draft.text : read;
   const save = tapButton("Save", "tap", say, async () => {
-    const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text: area.value, read });
+    const text = area.value;
+    const r = await postJSON(`/api/notes/${encodeURIComponent(host)}`, { text, read });
     if (r.ok) {
-      if (r.body && typeof r.body.notes === "string") read = r.body.notes;
+      if (r.body && typeof r.body.notes === "string" && area.value === text) {
+        area.value = r.body.notes;
+        read = r.body.notes;
+      }
       save.disabled = false;
       say.textContent = "Saved.";
     }

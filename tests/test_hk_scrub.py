@@ -194,30 +194,55 @@ def test_restore_takes_text_without_a_marker_as_typed():
 def test_restore_refuses_a_marker_that_names_no_value():
     stored = "db pass %s\nend" % KEY
     for edit in ("db pass [redacted]", "db pass [redacted 2]", "db pass [redacted 0]", "db pass [redacted 01]",
-                 "db pass [redacted 1x]", "db pass [redacted one]"):    # bare, unknown, edited
+                 "db pass [redacted 1x]", "db pass [redacted one]",    # bare, unknown, edited
+                 "db pass [redacted 1", "db pass [Redacted 1]", "db pass [ redacted 1]", "db pass [REDACTED]",
+                 "db pass [redacted 1]] [redacted"):    # damaged (R20): refused, never dropped as typed text
         assert save(stored, lambda s: edit + "\nend", (KEY,)) is None, edit
-    assert save(stored, lambda s: "db pass [redacted 1\nend", (KEY,)) == "db pass [redacted 1\nend"    # no marker left
 
 
 def test_restore_a_marker_shaped_text_in_the_stored_notes_round_trips():
     """Marker text someone typed or appended into the raw notes is numbered like a hidden value whose raw text is
     itself: it reads as a number, goes back as itself, and never takes another value's number."""
-    stored = "see [redacted] and [redacted 2] or [redacted note]\nkey %s\n[redacted [redacted 1] end" % KEY
+    stored = ("see [redacted] and [redacted 2] or [redacted note]\nkey %s\n[redacted [redacted 1] end\n"
+              "[ Redacted x] and [REDACTED" % KEY)    # damaged ones too, by the same loose pattern a save refuses (R20)
     v, raws = scrub.notes_view(stored, (KEY,))
-    assert v == "see [redacted 1] and [redacted 2] or [redacted 3]\nkey [redacted 4]\n[redacted [redacted 5] end"
-    assert raws == ["[redacted]", "[redacted 2]", "[redacted note]", KEY, "[redacted 1]"]
+    assert v == ("see [redacted 1] and [redacted 2] or [redacted 3]\nkey [redacted 4]\n[redacted 5] [redacted 6] end\n"
+                 "[redacted 7] and [redacted 8]")
+    assert raws == ["[redacted]", "[redacted 2]", "[redacted note]", KEY, "[redacted", "[redacted 1]", "[ Redacted x]",
+                    "[REDACTED"]
+    assert redact(stored, (KEY,)) == stored.replace(KEY, M)    # redact() leaves marker text as it was
     assert save(stored, lambda s: s, (KEY,)) == stored
     assert save(stored, lambda s: s.split("\n", 1)[1], (KEY,)) == stored.split("\n", 1)[1]
     assert save(stored, lambda s: s.replace("[redacted 4]", "[redacted 2]"), (KEY,)) == \
         stored.replace("key " + KEY, "key [redacted 2]")    # the literal's number: the literal, as stored
 
 
-def test_restore_a_value_moved_out_of_its_keyword_goes_with_its_number():
+def test_redact_hides_a_secret_inside_marker_shaped_text_and_the_view_hides_such_text_whole():
+    """redact() scans every character: marker-shaped text is no hiding place for a secret on any door (the API, pushes,
+    the triage model, the stream). Only the notes view sets such text aside, hidden whole and numbered, so it may hide
+    more than redact() there, never less, and the door leaves that view as it is."""
+    tok = "gh" "p_" + "Ab1" * 12
+    for front, back in (("[redacted ", "]"), ("[Redacted ", ""), ("[ redacted ", "]"), ("x [redacted ", "] y")):
+        for secret in (KEY, tok):
+            text = front + secret + back
+            shown = redact(text, (KEY,))
+            assert secret not in shown and M in shown, text
+            v, raws = scrub.notes_view(text, (KEY,))
+            assert secret not in v and redact(v, (KEY,)) == v and secret in "".join(raws), text
+            assert save(text, lambda s: s, (KEY,)) == text and save(text, lambda s: s + "\nmore", (KEY,)) == text + "\nmore"
+    assert redact("[redacted] and [redacted 12]", ("redacted",)) == "[redacted] and [redacted 12]"    # exact markers kept
+
+
+def test_restore_a_value_moved_away_from_its_label_is_refused_so_it_never_shows():
     stored = "db password: Hunter2pass9\nother line"    # a pattern-only secret: the door hides it by its keyword
     shown = view(stored)
     assert shown == "db password: [redacted 1]\nother line"
-    assert scrub.restore(shown.replace("db password: ", "db: "), shown, stored) == \
-        stored.replace("db password: ", "db: ")    # a pattern-only secret moved out of its keyword: its number names it
+    with pytest.raises(scrub.Shown):    # a pattern-only secret moved away from its label would show (R19)
+        scrub.restore(shown.replace("db password: ", "db: "), shown, stored)
+    with pytest.raises(scrub.Shown):
+        scrub.restore(shown + "\nsee [redacted 1]", shown, stored)    # a copy with no label
+    assert scrub.restore(shown.replace("other line", "db pass" "word: [redacted 1]"), shown, stored) == \
+        stored.replace("other line", stored.split("\n")[0])    # a copy after its label stays hidden: saved
     assert scrub.restore(shown, shown, stored) == stored
 
 
@@ -249,20 +274,90 @@ def test_restore_a_private_key_block_a_pattern_finds_is_one_hidden_value():
     assert save(stored, lambda s: "x\n[redacted 2]\ny") == "x\n" + TOK + "\ny"    # the key's line deleted
 
 
-def test_restore_a_key_file_block_is_a_hidden_value_for_each_body_line():
-    known = tuple(PEM_BODY)    # the user's own key: every body line is a known value, the armour lines are not
+def test_restore_a_key_file_block_is_one_hidden_value():
+    """The user's own key, its body lines known values: the private-key rule takes the block whole first (R17), so it
+    is one hidden value (each body line was one before), and a known value moves freely (R19)."""
+    known = tuple(PEM_BODY)
     stored = "key:\n" + PEM + "\nend"
     v = view(stored, known)
-    assert v == "key:\n-----BEGIN PRIVATE KEY-----\n" + "\n".join("[redacted %d]" % n for n in range(1, 5)) + \
-        "\n-----END PRIVATE KEY-----\nend"
+    assert v == "key:\n[redacted 1]\nend" and scrub.notes_view(stored, known)[1] == [PEM]
     assert save(stored, lambda s: s, known) == stored
     assert save(stored, lambda s: s + "\nmore", known) == stored + "\nmore"
-    for n in range(4):    # one body line deleted (R15 refused it): exactly that one goes
-        assert save(stored, lambda s: s.replace("[redacted %d]\n" % (n + 1), ""), known) == \
-            stored.replace(PEM_BODY[n] + "\n", "")
     assert save(stored + "\nlast", lambda s: "key:\nend\nlast", known) == "key:\nend\nlast"    # the pasted key deleted whole
-    block = v.split("\n")[1:7]    # the block moved below "end"
-    assert save(stored, lambda s: "key:\nend\n" + "\n".join(block), known) == "key:\nend\n" + PEM
+    assert save(stored, lambda s: "key:\nend\n[redacted 1]", known) == "key:\nend\n" + PEM    # moved below "end"
+    alone = "body: " + PEM_BODY[2] + " (moved)"    # a known value moved anywhere stays hidden
+    assert save(alone, lambda s: "elsewhere [redacted 1]", known) == "elsewhere " + PEM_BODY[2]
+
+
+# An unencrypted OpenSSH key's first body line is the same in every key of its type: the format's public prefix. Every
+# line after it here is made up (no real key anywhere).
+SSH_FIRST = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+SSH_HEAD, SSH_TAIL = "-----BEGIN OPENSSH " "PRIVATE KEY-----", "-----END OPENSSH " "PRIVATE KEY-----"
+
+
+def _ssh_key(seed):
+    import random
+    rnd = random.Random(seed)
+    chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return [SSH_FIRST] + ["".join(rnd.choice(chars) for _ in range(70)) for _ in range(4)]
+
+
+def test_a_known_line_shared_by_every_key_of_a_type_does_not_unhide_another_key():
+    """R17: the user's own key in secret_paths makes its generic first line a known value. Taken before the private-key
+    rules, it put a marker inside every other key of that type, and both rules missed: four of five body lines showed.
+    The blocks are taken first now, in redact(), the stream and the notes view."""
+    from hkcore import secretfiles, web
+    mine, other = _ssh_key(1), _ssh_key(2)
+    block = lambda body, nl="\n": SSH_HEAD + nl + nl.join(body) + nl + SSH_TAIL
+    known = tuple(secretfiles.values_of(block(mine) + "\n"))
+    assert SSH_FIRST in known
+    for text in ("x\n" + block(other) + "\ny", "x\n" + block(mine) + "\ny", "x " + block(mine, "\\n") + " y",
+                 "x " + block(other, "\\n") + " y", "  k: |\n" + "\n".join("    " + l for l in block(other).split("\n"))):
+        shown = redact(text, known)
+        assert not any(line in shown for line in mine[1:] + other[1:]), text
+        v = scrub.notes_view(text, known)[0]
+        assert not any(line in v for line in mine[1:] + other[1:]) and redact(v, known) == v
+        door, out = web._LineDoor(lambda: known), []
+        for line in text.splitlines(True):
+            out += door.feed(line)
+        streamed = "".join(out + door.end())
+        assert not any(line in streamed for line in mine[1:] + other[1:]) and streamed == shown, text
+
+
+def test_redact_and_the_notes_view_are_one_pipeline_over_a_random_corpus():
+    """The reviewer's fuzz as a test (a fixed seed): over random notes from the corpus (logs, key files, secrets, marker
+    text, PEM blocks, cut pieces), the view with its numbers rendered back (marker text the notes held as itself, a
+    hidden value as [redacted]) is redact() exactly; the door leaves the view as it is; the view saved as it is
+    round-trips; and any reshuffle of its lines (moves, copies, deletes) saves each value with its marker."""
+    import random
+    import re
+    import hk_secret_corpus as corpus
+    from hkcore import secretfiles
+    known = tuple(dict.fromkeys(v for t in corpus.FILES.values() if isinstance(t, str) for v in secretfiles.values_of(t)))
+    pieces = list(corpus.LOGS) + [t for t in corpus.FILES.values() if isinstance(t, str)] + list(corpus.SECRETS.values())
+    pieces += ["[redacted]", "[redacted 3]", "[redacted x]", "[Redacted", "plain words", corpus.PEM, "\n".join(_ssh_key(3)),
+               SSH_HEAD + "\n" + "\n".join(_ssh_key(4)) + "\n" + SSH_TAIL, "curl -u u:ab" + known[0],
+               "https://u:x" + known[0] + "y@example.com", "key " + known[0][:10], "token: " + KEY]
+    known += (SSH_FIRST, KEY)
+    numbered = re.compile(r"\[redacted (\d+)\]")
+    rnd = random.Random(7)
+    for _ in range(1500):
+        stored = "\n".join(rnd.choice(pieces) for _ in range(rnd.randrange(1, 6)))
+        s, marks = scrub._hidden(stored, known, scrub.MARK)    # the view's marks: which are marker text
+        v, raws = scrub.notes_view(stored, known)
+        lit = [literal for _, _, literal in marks]
+        assert numbered.sub(lambda m: raws[int(m.group(1)) - 1] if lit[int(m.group(1)) - 1] else M, v) == \
+            redact(stored, known)
+        assert redact(v, known) == v
+        assert scrub.restore(v, v, stored, known) == stored
+        lines = v.split("\n")
+        order = [rnd.randrange(len(lines)) for _ in range(rnd.randrange(len(lines) + 2))]
+        sent = "\n".join(lines[i] for i in order)
+        expect = "\n".join(numbered.sub(lambda m: raws[int(m.group(1)) - 1], lines[i]) for i in order)
+        try:
+            assert scrub.restore(sent, v, stored, known) == expect
+        except scrub.Shown:    # a pattern-only value cut off from its label by the reshuffle (R19): it would show
+            assert any(raw in redact(expect, known) for raw, l in zip(raws, lit) if not l and raw not in known)
 
 
 def test_the_door_for_polls_answers_as_redact_tree_and_keeps_only_its_last_answer():

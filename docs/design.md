@@ -1127,7 +1127,13 @@ it; the scout reviews it, through `listeners:<host>`.
 `Config.secrets()` is the one known set: the triage key, every event token, and every value in the files under
 `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
-the scout's, and the API's door), so a value added there needs no new call site.
+the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
+are one pipeline (`scrub._hidden`, spans that record what each `[redacted]` covers): the two private-key rules first,
+then the known values (longest first), the pieces a cut left, the other token rules and the value rules. The blocks go
+first because a known value inside a key would put a marker in the block and the rules would miss it: an unencrypted
+OpenSSH key's first body line is the same in every key of its type, so the user's own key in `secret_paths` used to
+unhide four of five body lines of any other such key. `redact()` scans every character, marker-shaped text included;
+it sets aside only an exact `[redacted]` or `[redacted N]` (digits only, no secret), so a known value can't cut into one.
 
 - **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
   and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
@@ -1299,7 +1305,9 @@ rule's body can hold it: `scrub.PEM_BODY`, the one class the rule and the hold s
 k8s secret is held as the rule takes it), so a hold is linear in the block. A line with a character the body can't
 hold ends the hold: what was held goes out as one `[redacted]` and the stream goes on, so a line that only names a head
 (a grep for it) costs one marker, not the rest of the run; plain words after it are in the body's class, so they stay
-in that marker until such a line comes. A run that ends inside a block sends the held part as one `[redacted]`;
+in that marker until such a line comes. The line that ends a hold goes out as the stored copy's redaction shows it
+in context (the spans over the held lines and it, clipped to it): the second private-key rule (a head with no tail)
+runs through the base64 into that line, up to its first character outside the rule's class. A run that ends inside a block sends the held part as one `[redacted]`;
 runs have timeouts and a 1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
 the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
 keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
@@ -1308,20 +1316,30 @@ No run has a folder of its own to write into (the runner sets no `HK_OUT`), so n
 
 **Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
 --append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
-door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s text with each
+door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s pipeline with each
 hidden value numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an occurrence, so equal values don't
 read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). Text already shaped
-like a marker in the stored notes (`scrub.MARK`, a literal someone typed) is numbered like a hidden value whose raw text
-is itself, so it round-trips and never collides. The door leaves the view as it is: a numbered marker starts with `[`,
-which no rule takes as a value, and a test over every rule and every keyword form pins `redact(view) == view`. A whole
+like a marker in the stored notes (`scrub.MARK`: any case, a space after the `[`, garbled or unclosed; a literal
+someone typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
+so it round-trips and never collides; there the view hides more than `redact()` (which scans it, so a secret inside is
+caught), never less, the one place the two differ. The door leaves the view as it is: a numbered marker is an exact
+marker, which `redact()` sets aside, and a test over every rule and every keyword form pins `redact(view) == view`. A whole
 save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the view the client was shown, next to
 `text`. `read` must be the view as it reads now (the current secret set); otherwise the answer is a 409 `stale`, "the
 notes or a secret changed since you read them: reload the notes", which keeps the numbers valid and ends the lost
 update (an append between the read and the save). Then each `[redacted N]` in `text` goes back as hidden value N's raw
 text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes and copies of markers are exact
-(a copied marker copies its value within the notes, the person's own act). A marker-shaped text that names no value of
-the view (a bare `[redacted]`, an unknown number, a marker edited) is a 409 `markers`: "a hidden-value marker was
-changed: keep it as it was, delete it, or retype its secret; or reload the notes". A save with no `read` (a page from
+(a copied marker copies its value within the notes, the person's own act). Marker-shaped text left once the numbered
+markers are put back (a bare `[redacted]`, an unknown number, a marker edited or damaged: `[Redacted 1]`, `[redacted 1`)
+is a 409 `markers`: "a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload
+the notes", never dropped as typed text. A value put back must stay hidden where it lands: unless each lies inside a
+hidden span of the saved notes' view, the answer is a 409 `markers`, "that hidden value would show where it was moved:
+keep it after its label, or retype it; or reload the notes" (a pattern-only secret moved away from its label); a value
+from `secret_paths` is hidden anywhere, so it moves freely. `hk notes HOST --set TEXT --read FILE` sends FILE, the
+`hk notes HOST` output TEXT was edited from, as `read`; without `--read` it sends the notes as they are now, and says so
+on stderr when TEXT holds a marker. The page, after a 200, replaces its text by the answer's `notes` (whose numbers are
+the new view's) when the person didn't type meanwhile, and keeps the old `read` otherwise, so the next save is stale,
+never misnumbered. A save with no `read` (a page from
 before it was sent) is stored as typed when `text` holds no marker, and is a 409 `stale` otherwise. The 200 answer
 carries `notes`, the view of the saved notes, the page's next `read`. (Earlier versions put values back by matching
 lines by content, then by a diff of `read` against `text`; each guessed which of several alike `[redacted]` lines a

@@ -37,6 +37,7 @@ from pathlib import Path
 from urllib.parse import quote, urlencode
 
 from hkcore import term
+from hkcore.scrub import MARK
 from hkcore.cases import HOST_NOTES_MAX, NOTE_MAX, RESOLVE_WORDS, TEXT_MAX, teach_verb
 from hkcore.config import parse_bool
 from hkcore.inventory import KINDS
@@ -77,7 +78,7 @@ TOOL_USAGE = ("Usage: hk tool propose <folder> [--replaces TOOL]... [--json]   |
               "       hk tool rm|remove|delete <name> [--json]   |   hk tool disable|off <name> [--json] [reason...]   |   "
               "hk tool enable|on <name> [--json]")
 INVENTORY_USAGE = "Usage: hk inventory [HOST] [WORDS...] [--host H] [--kind K] [--changes 7d] [--limit N] [--json]"
-NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT | --append TEXT] [--json]   (TEXT - reads stdin)"
+NOTES_USAGE = "Usage: hk notes [HOST] [--set TEXT [--read FILE] | --append TEXT] [--json]   (TEXT - reads stdin)"
 HELP = """Usage: hk [command] [options]
 
 Commands:
@@ -127,7 +128,7 @@ Commands:
   tell        leave a note for housekeepd's agent, now or for the daily look (hk tell -h says it all):
                 hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
   notes       the hosts' notes for the triage model; set or add to one host's (also: note):
-                hk notes [HOST] [--set TEXT | --append TEXT]      (TEXT - reads stdin)
+                hk notes [HOST] [--set TEXT [--read FILE] | --append TEXT]   (TEXT - reads stdin)
   safe        the safe list: the fixes housekeepd runs by itself, then the open offers (also: safe-list):
                 hk safe [list|ls] [--json]
                 hk safe pause|resume|remove ENTRY   (also: unpause; rm, delete)
@@ -989,6 +990,9 @@ NOTES_HELP = """%s
 The notes the triage model reads for each host (the page edits them too; "Noise" and "Should have pushed" taps add
 lines). With no HOST, every host's notes. With HOST, that host's notes as they are.
 --set TEXT replaces that host's notes; --append TEXT adds TEXT as a new line. TEXT `-` reads stdin.
+Hidden values show numbered, `[redacted 1]`; --set puts each one back by its number. --read FILE names the
+`hk notes HOST` output TEXT was edited from: if the notes or a secret changed since, the save is refused (reload
+and edit again). Without --read, the numbers are matched against the notes as they are now.
 A host's notes are at most 8192 bytes. --json prints housekeepd's answer (notes and Expected items).
 Exit: 0 done, 2 unknown host, over the limit or a wrong option, 3 housekeepd not answering."""
 
@@ -1435,13 +1439,30 @@ def _notes_host(client, notes, text):
     return name
 
 
+def _notes_read(name):
+    """The notes a --set was edited from: `hk notes HOST` output in file `name` (`-` stdin), whose one newline a line
+    is taken off the end. Fail 2 when the file can't be read."""
+    if name == "-":
+        return _stdin_text()
+    try:
+        with open(name, "rb") as f:
+            text = f.read().decode("utf-8", "replace")
+    except OSError as e:
+        raise Fail(2, "can't read %s: %s" % (name, e.strerror or e))
+    return text[:-1] if text.endswith("\n") else text
+
+
 def cmd_notes(client, argv):
-    found, positional = split_options(argv, NOTES_USAGE, flags=("--json",), valued=("--set", "--append"))
+    found, positional = split_options(argv, NOTES_USAGE, flags=("--json",), valued=("--set", "--append", "--read"))
     if found.get("--help"):
         say(NOTES_HELP % NOTES_USAGE + "\n")
         return 0
     if "--set" in found and "--append" in found:
         raise UsageError("--set or --append, not both", NOTES_USAGE)
+    if "--read" in found and "--set" not in found:
+        raise UsageError("--read goes with --set", NOTES_USAGE)
+    if found.get("--read") == "-" and found.get("--set") == "-":
+        raise UsageError("--set - and --read - can't both read stdin", NOTES_USAGE)
     if len(positional) > 1:
         raise UsageError("unexpected argument: %s (quote the text)" % positional[1], NOTES_USAGE)
     change = "--set" if "--set" in found else "--append" if "--append" in found else None
@@ -1468,12 +1489,18 @@ def cmd_notes(client, argv):
         raise UsageError("--append needs text", NOTES_USAGE)
     if len(text.encode()) > HOST_NOTES_MAX:    # the server's limit and wording, checked before sending
         raise Fail(2, "host notes are at most %d bytes" % HOST_NOTES_MAX)
+    read = current
+    if change == "--set" and "--read" in found:
+        read = _notes_read(found["--read"])
+    elif change == "--set" and MARK.search(text):
+        say("hk: the [redacted N] markers were matched against the notes as they are now (--read FILE checks that "
+            "they haven't changed since you read them)\n", sys.stderr)
     # an append is the server's: the notes read here went through the door, and writing them back would put
     # [redacted] over a value
     path = "/api/notes/" + quote(host, safe="") + ("/append" if change == "--append" else "")
     # a whole save sends the notes as read here, so the server can put each hidden value back (and refuse when the
     # notes changed since)
-    answer = client.post_json(path, {"text": text} if change == "--append" else {"text": text, "read": current})
+    answer = client.post_json(path, {"text": text} if change == "--append" else {"text": text, "read": read})
     if "--json" in found:
         say(json.dumps(answer) + "\n")
     elif change == "--append":

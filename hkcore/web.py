@@ -211,6 +211,7 @@ class _LineDoor:
                 if _PEM_BODY.fullmatch(line):
                     self.held.append(line)
                     continue
+                line = self._tail_of(line, known)
                 out.append(self._cut())
             if _opens(line):
                 flush()
@@ -219,6 +220,19 @@ class _LineDoor:
                 plain.append(line)
         flush()
         return out
+
+    def _tail_of(self, line, known):
+        """The line that ended a hold, with what the stored copy's redaction hides of it in context: the second
+        private-key rule (a head with no tail) runs through the base64 into this line, up to its first character
+        outside the rule's class. The spans over the held lines and this one, clipped to it, become [redacted]."""
+        at = sum(len(x) for x in self.held)
+        out, cur = [], 0
+        for x, y in scrub.hidden_spans("".join(self.held) + line, known):
+            x, y = max(x - at, cur), min(y - at, len(line))
+            if x < y:
+                out += [line[cur:x], scrub.REDACTED]
+                cur = y
+        return "".join(out) + line[cur:] if out else line
 
     def _cut(self):
         text, self.held = "".join(self.held), []
