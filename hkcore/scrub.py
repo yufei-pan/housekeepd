@@ -79,7 +79,18 @@ PEM_GAP = r'(?:(?!-----(?!-)|\[redacted)[\s\S]){0,%d}?' % PEM_REACH
 # for the spaces and newline a print or echo of the cut text adds. Below 16 a piece holds no private bits in PKCS#8
 # (its shortest header fills 21 characters) and at most about 34 of 256 in a SEC1 EC key (its header fills 9.3), so
 # 222 or more stay unknown in every key type; a lower floor hides more after a lone head near the end of a cut text.
-PEM_CUT = r'(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16,}[ \t\r\n]*\Z'
+# The piece holds both cases, as PEM_RUN's lines do: a hash, a commit id or an ordinary word ending a text after a lone
+# head (a note naming one) is not a cut key. Measured on 4,200 generated keys (200 of each type and size: OpenSSH
+# ed25519, ecdsa 256/384/521, rsa 2048/3072/4096; PKCS#8 rsa 2048/3072/4096, ec 256/384, ed25519, ed448, encrypted
+# rsa; traditional PEM rsa 2048/3072/4096, ec 256/384, encrypted rsa): the first 16 characters hold both cases in
+# every key but 73 of the 200 traditional 3072-bit RSA keys. In those the first 16 are the DER header with no
+# lowercase letter (`MIIG5AIBAAKCAYEA`) and no private bit (the modulus is public and comes first), and the piece
+# is the whole run, so it is hidden as soon as a lowercase letter comes: a piece of 25 characters at most stays
+# (checked at every cut from 16 on, in all 4,200). In every other type both cases are in before a private bit
+# (OpenSSH at the third character, SEC1 EC at the third of nine header characters); an encrypted key's ciphertext
+# lacks a case in 16 characters 1 time in 2,200 and means nothing without its passphrase.
+PEM_CUT = (r'(?<![A-Za-z0-9+/=])(?=[A-Za-z0-9+/=]*?[a-z])(?=[A-Za-z0-9+/=]*?[A-Z])'
+           r'[A-Za-z0-9+/=]{16,}[ \t\r\n]*\Z')
 # A key cut inside its END line: the armour's five dashes, then what the name holds (capitals, digits, spaces) and at
 # most four dashes of the five that close it. PEM_GAP refuses the armour, so without this a text that ends inside the
 # END line never reaches `\Z` and the key's short last line shows (cut at every point after the fifth dash).

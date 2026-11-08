@@ -1243,7 +1243,7 @@ def test_a_window_that_ends_before_the_text_is_not_its_end():
     """The extra rounds rescan the lines that hold a colour code or a hit with each one collapsed. Such a window ends at
     its line's end, which is not the text's: a head and a base64 piece ending the line are no key cut short (the
     third rule's cut branch, `\\Z`) when more text follows, coloured or not, as in the text read whole."""
-    piece = "abcdef0123456789abcdef"
+    piece = "AbCdef0123456789abcdef"    # both cases, as a cut key's piece holds
     for before, after in (("\x1b[1m", "\x1b[0m"), ("", "")):
         text = "x " + before + PK_HEAD + after + " " + piece + "\nnext line\n"
         assert redact(text) == text, repr(before)
@@ -1318,3 +1318,51 @@ def test_a_window_that_ends_before_the_text_is_not_a_cut_end_line_either():
     key = "\x1b[1m" + PK_HEAD + "\x1b[0m " + run
     text = key + " (words after the run)\n" + "later line of plain words\n" * 60
     assert redact(text) == text.replace(key[4:] + " ", M, 1)    # the second rule stops at the bracket
+
+
+# The first 16 characters of every key type's first body line (the DER or openssh-key-v1 header), from 200 keys of each
+# type generated with ssh-keygen and openssl on 2026-11-08 (one header each for a fixed one; the variants of a length byte
+# for the RSA ones). They are structure, no secret. SEC1 EC keys end theirs in the first scalar characters (made up here).
+KEY_HEADERS = {
+    "openssh (every type)": "b3BlbnNzaC1rZXkt",
+    "pkcs8 ec p256": "MIGHAgEAMBMGByqG", "pkcs8 ec p384": "MIG2AgEAMBAGByqG",
+    "pkcs8 ed25519": "MC4CAQAwBQYDK2Vw", "pkcs8 ed448": "MEcCAQAwBQYDK2Vx",
+    "pkcs8 rsa 2048": "MIIEvQIBADANBgkq", "pkcs8 rsa 2048 b": "MIIEvgIBADANBgkq",
+    "pkcs8 rsa 3072": "MIIG/QIBADANBgkq", "pkcs8 rsa 3072 b": "MIIG/gIBADANBgkq",
+    "pkcs8 rsa 4096": "MIIJQgIBADANBgkq", "pkcs8 rsa 4096 b": "MIIJQwIBADANBgkq",
+    "pkcs8 encrypted rsa": "MIIFNTBfBgkqhkiG",
+    "pkcs1 rsa 2048": "MIIEowIBAAKCAQEA", "pkcs1 rsa 2048 b": "MIIEpAIBAAKCAQEA",
+    "pkcs1 rsa 3072": "MIIG4wIBAAKCAYEA", "pkcs1 rsa 3072 b": "MIIG4gIBAAKCAYEA",
+    "pkcs1 rsa 4096": "MIIJKAIBAAKCAgEA", "pkcs1 rsa 4096 b": "MIIJKQIBAAKCAgEA",
+    "sec1 ec p256": "MHcCAQEEI" + "Ab3dEfG",    # 7 characters of the scalar
+    "sec1 ec p384": "MIGkAgEBBDB" + "Ab3dE",
+}
+# The one exception: a traditional 3072-bit RSA key with a length byte that leaves the header with no lowercase letter
+# (73 of 200 keys). It is the DER header and the public modulus's start, no private bit.
+HEADER_WITHOUT_LOWERCASE = ("MIIG5AIBAAKCAYEA", "MIIG4QIBAAKCAYEA")
+
+
+def test_a_cut_piece_holds_both_cases_and_every_key_types_first_16_characters_do():
+    head = "2026-11-08T10:00:00+0000 host-01 app[1]: " + PK_HEAD + "\n2026-11-08T10:00:00+0000 host-01 app[1]: "
+    for name, header in KEY_HEADERS.items():
+        assert len(header) == 16 and re.search("[a-z]", header) and re.search("[A-Z]", header), name
+        for after in ("", "\n"):
+            shown = redact(head + header + after)
+            assert header[-12:] not in shown and shown.startswith("2026-11-08T10:00:00+0000 host-01 app[1]: "), name
+            assert _streamed(head + header + after, 7) == shown, name
+    for header in HEADER_WITHOUT_LOWERCASE:    # no private bit in it: it stays, with the head, until a lowercase letter comes
+        assert redact(head + header) == head + header
+        assert PK_HEAD not in redact(head + header + "b")
+
+
+def test_a_note_that_names_a_head_and_ends_in_a_hash_or_a_word_keeps_its_text_and_saves():
+    """Host notes naming a head, then ending in a commit hash (one case) or a lowercase word, hold no key: the view shows
+    them as typed and a save with a line added goes through. They lost everything after the head before, and the save was
+    refused as `Shown`."""
+    for last in ("last deploy: 3e79b19fb11d9bf272d063182ef39cdb7162cc20", "image id 3E79B19FB11D9BF272D063182EF39CDB",
+                 "the word internationalization", "sha256:" + "0123456789abcdef" * 4):
+        notes = ("db-02\nbackup key: a file starting " + PK_HEAD + " in the backup folder\n"
+                 "rotate it in March. ask Sam before a reboot.\n" + last)
+        assert redact(notes) == notes and view(notes) == notes, last
+        assert save(notes, lambda s: s + "\nnew line") == notes + "\nnew line", last
+        assert _streamed(notes, 9) == notes, last

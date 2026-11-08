@@ -1155,8 +1155,8 @@ more body runs (64 or more base64 characters holding both cases, `PEM_RUN`: hex 
 are one case), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line, or the end
 of the text (a key cut short), or an END line cut short (`PEM_ARMOUR_CUT`: five dashes, what the name holds, at most
 four closing dashes) and the end of the text within reach after it (a newline or an echo of the cut text stays covered);
-or a head and then a base64 piece of 16 or more that ends the text (a key cut inside its
-first line, `PEM_CUT`). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
+or a head and then a base64 piece of 16 or more holding both cases that ends the text (a key cut inside its
+first line, `PEM_CUT`: a hash, a commit id or a word ending a note that names a head is no cut key). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
 (`[redacted`, so the notes view's short markers bring no run into reach and the door leaves the view as it is). It is
 one span, prefixes included, so it is one value in the notes view and the stream can send exactly what the door
 would. Its loop is possessive, as the first two rules' now are (a long block keeps no backtracking frame per line or
