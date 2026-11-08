@@ -441,6 +441,55 @@ def _render(s, marks, mark):
     return "".join(out) + s[at:]
 
 
+def clean_text(text):
+    """`text` as str with lone surrogates (which cannot be encoded) turned into U+FFFD."""
+    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
+
+
+# How far past a cut cut() reads to find the hidden spans the cut would split, in characters: a cut text's spans are
+# looked for in the text up to this far beyond the cut (or before it, for the start of a kept tail), so the cost
+# follows the cut, not the input (a tool's output can be 1 MiB: a whole scan took 0.6 to 0.8 s there, measured 2026-11-08, under a lock). It
+# is over the largest private key block in common use (an RSA 8192 key's PEM, about 6.4 KB), so a key that straddles
+# the cut is seen with its head; every other rule's match that straddles it is found in far less (the longest bounded
+# match is a quoted `key-value` of at most 200 characters, and an unbounded one still matches when the window ends
+# inside it).
+CUT_REACH = 8192
+
+
+def cut(text, limit, known=()):
+    """`text` cut to at most `limit` UTF-8 bytes, never mid-character (a lone surrogate becomes U+FFFD, which the store
+    can hold) and never inside a span redact() would hide with these `known` values: a cut that would split one moves
+    back to that span's start. A cut half of a token only a pattern knows no longer matches its rule, so text cut
+    before the door must be cut here, or the half shows."""
+    s = clean_text(text)
+    data = s.encode()
+    if len(data) <= limit:
+        return s
+    return s[:cut_back(s, len(data[:limit].decode(errors="ignore")), known)]
+
+
+def cut_back(text, at, known=()):
+    """Where to end a head of `text` cut at character `at`: `at`, or the start of the hidden span `at` would split."""
+    for x, y in hidden_spans(text[:at + CUT_REACH], known):
+        if x >= at:
+            break
+        if at < y:
+            return x
+    return at
+
+
+def cut_forward(text, at, known=()):
+    """Where to start a tail of `text` cut at character `at`: `at`, or the end of the hidden span `at` would split. It
+    reads to the end of the text, so the span's end is its whole end: a kept tail is the bounded part of a cut."""
+    low = max(0, at - CUT_REACH)
+    for x, y in hidden_spans(text[low:], known):
+        if x + low >= at:
+            break
+        if at < y + low:
+            return y + low
+    return at
+
+
 def hidden_spans(text, known=()):
     """Where redact() hides something in `text`: the (start, end) of each span it replaces by [redacted], in order."""
     marks = _hidden(str(text), known, _PLAIN_MARK)[1]

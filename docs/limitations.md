@@ -369,15 +369,6 @@ don't raise these again.
 - Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix or
   colour code.
 
-### A token cut where text is stored can stop matching
-- Kind: deferred.
-- What the operator sees: text cut when it is stored (a capture's excerpt, a fix's or resolve's output, a look's
-  evidence) can split a token that only a pattern knows (not one from `secret_paths`), so its cut half no longer
-  matches its rule and shows. Known values are safe: their cut pieces are redacted.
-- Why: those call sites cut by bytes before the door, and the door sees only the cut text.
-- Revisit when: the next version: one scrub cut helper that moves a cut back to the start of a hidden span it would
-  split, used at those call sites.
-
 ### A notes draft pasted back after a reload can put values on the wrong lines
 - Kind: deferred.
 - What the operator sees: a save refused as stale, the draft copied out, the page reloaded, the draft pasted back and

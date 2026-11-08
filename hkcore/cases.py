@@ -21,7 +21,7 @@ import urllib.parse
 from hkcore import scrub
 from hkcore.blocks import one_line, strip_spans
 from hkcore.config import find_host
-from hkcore.notify import ACTIONS_MAX, BODY_MAX, PRIORITY, clean_text, cut_bytes, cut_marked
+from hkcore.notify import ACTIONS_MAX, BODY_MAX, PRIORITY, clean_text, cut_marked
 from hkcore.store import IDEA_PREFIX, MODEL
 from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
@@ -400,7 +400,7 @@ class CaseBook:
                 self.store.set_finding_case(finding_id, cid)
             self.store.add_line(cid, now, "opened", "capture: %s%s" % (title, " (always notify)" if always_notify
                                                                         else ""),
-                                detail=cut_bytes(excerpt, EXCERPT_MAX) if excerpt else None)
+                                detail=scrub.cut(excerpt, EXCERPT_MAX, self.config.secrets()) if excerpt else None)
             return cid
 
     # -- the inbox and the daily look ------------------------------------------------------------------------
@@ -799,7 +799,7 @@ class CaseBook:
         lines = ["Known items on %s (its first baseline; nobody has reviewed them):" % host]
         lines += ["- %s %s: %s" % (i["tool"], i["key"], one_line(i["text"] or "")) for i in items]
         lines += ["", 'For each item, "item" is its key, copied exactly, without the tool name before it.']
-        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX)
+        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX, self.config.secrets())
 
     def digest_parts(self, since, now):
         """What the digest adds (Notifier.maybe_digest's `extras`), for what happened since the last digest:
@@ -932,7 +932,7 @@ class CaseBook:
         case, which always pushes after the wait. The run's output, when there is one, goes on the case. Returns
         the case's id."""
         with self._locked():
-            detail = cut_bytes(output, EXCERPT_MAX) if output else None
+            detail = scrub.cut(output, EXCERPT_MAX, self.config.secrets()) if output else None
             mine = self.store.case(finding["case_id"]) if finding.get("case_id") is not None else None
             cases = [mine] + [self.store.case(f["case_id"]) for f in self.store.open_findings()
                               if (f["host"], f["ident"]) == (finding["host"], finding["ident"])
@@ -1519,7 +1519,8 @@ class CaseBook:
             listed = set(_json_of(case["listed"], []))
             joined = [t for k, t in lines if told and k in fresh and k not in listed] if case["listed"] else []
             self.store.update_case(case_id, title=finding["text"],
-                                   evidence=cut_bytes("\n".join([head, *(t for _, t in lines)]), EXCERPT_MAX),
+                                   evidence=scrub.cut("\n".join([head, *(t for _, t in lines)]), EXCERPT_MAX,
+                                                      self.config.secrets()),
                                    listed=json.dumps(sorted(listed | {k for k, _ in lines if told or k not in fresh})))
             if not joined:
                 return
@@ -1948,7 +1949,7 @@ class CaseBook:
                                               " (triage: %s)" % one_line(str(why[0])) if why else ""))
         if not recent:
             lines.append("(none)")
-        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX)
+        return cap_output("\n".join(lines), LOOK_EVIDENCE_MAX, self.config.secrets())
 
     def add_tool_line(self, case_id, now, text, output, run_id):
         self.store.add_line(case_id, now, "tool", text, detail=output, run_id=run_id)

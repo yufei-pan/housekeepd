@@ -1233,6 +1233,14 @@ does.
   inside: a whole `NAME=value` line is a value too, and must not make the variable name a piece) where the text's run of token characters ends: before `...`,
   `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
   whole value we already let through. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+- **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
+  So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output, a group's evidence, a
+  look's or a review's evidence) is cut by `scrub.cut` or `cap_output`, which move a cut that would split a span
+  `redact` hides (`hidden_spans`, with the live secrets) back to that span's start, or a kept tail's start forward to
+  its end. The spans are looked for within `CUT_REACH` (8192 characters) of the cut, so the cost follows the limit, not
+  the input. Measured 2026-11-08 on made-up log text, host load about 118 on 32 cores: on 64 KB, a 16 KiB `scrub.cut`
+  takes 21 ms (the plain byte cut 2.7 ms) and a 16 KiB `cap_output` 24 ms; on 1 MiB, 60 ms (41 ms of it the surrogate
+  clean the byte cut does too), against 0.78 s for one scan of the whole text.
 - **Changes.** Each `secrets()` call walks the paths and stats each file (about 0.15 ms for 30 files); the contents are
   read again only when a file's path, inode, mtime, ctime or size changed, so a key added later counts at once,
   without a restart.

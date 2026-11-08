@@ -30,7 +30,7 @@ from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, F
 from hkcore.config import find_host
 from hkcore.images import ImageFilter
 from hkcore.inventory import InventoryFilter
-from hkcore.notify import DAILY_CAP, PRIORITY, cut_bytes
+from hkcore.notify import DAILY_CAP, PRIORITY
 from hkcore.proposals import Proposals
 from hkcore.runner import INCOMPLETE, RunResult, run_tool
 from hkcore.safelist import SafeList
@@ -1109,7 +1109,8 @@ class Engine:
         now = self.clock()
         text = "%s worked" % label if state == "worked" else "%s %s: %s" % (label, state, reason)
         try:
-            self.store.add_line(cid, now, "fix", text, detail=cut_bytes(output, EXCERPT_MAX) if output else None)
+            detail = scrub.cut(output, EXCERPT_MAX, self.config.secrets()) if output else None
+            self.store.add_line(cid, now, "fix", text, detail=detail)
             case = self.store.case(cid) or {}
             offer = None
             if state == "worked":    # only a fix that worked earns a safe-list offer (not "not confirmed")
@@ -1310,7 +1311,7 @@ class Engine:
                 title = rest
                 break
         source = fields["source"] or "firewatcher"
-        excerpt = cut_bytes(fields["excerpt"], EXCERPT_MAX)
+        excerpt = scrub.cut(fields["excerpt"], EXCERPT_MAX, self.config.secrets())
         stored = {k: v for k, v in payload.items() if k != "excerpt"}    # the excerpt is kept on the case
         with self._lock:
             eid = self.store.add_event(now, client, source, host, title, fields["body"], always, stored)

@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 from hkcore import scrub
+from hkcore.scrub import clean_text
 from hkcore.blocks import one_line, strip_spans
 
 # Every number here has its reason beside it (RULES.md rule 11). Measured: the store of the largest watched fleet,
@@ -62,11 +63,6 @@ def scrub_push(text, known=()):
     character cannot split a secret past the patterns and a cut never leaves a token too short for them to see.
     `known` are the config's own secrets (Config.secrets()), taken out whatever their form."""
     return scrub.redact(text, known)
-
-
-def clean_text(text):
-    """`text` as str with lone surrogates (which cannot be encoded) turned into U+FFFD."""
-    return "".join("\ufffd" if "\ud800" <= c <= "\udfff" else c for c in str(text))
 
 
 def shown_body(text, known=()):

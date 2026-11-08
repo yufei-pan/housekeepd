@@ -22,10 +22,9 @@ import json
 import secrets
 import time
 
-from hkcore import toolspec
+from hkcore import scrub, toolspec
 from hkcore.blocks import buttons_for, one_line, parse
 from hkcore.cases import EXCERPT_MAX
-from hkcore.notify import cut_bytes
 
 OFFER_TTL_S = 86400    # an offer lasts this long, whatever becomes of its case
 #   a day, like a fix code (the maintainer's pick, 2026-11-07: a push read the next morning still works); no offer
@@ -587,4 +586,4 @@ class SafeList:
         case = self.store.case(case_id) if case_id is not None else None
         if case is not None and case["closed"] is None:
             self.store.add_line(case_id, now, "auto-fix", text,
-                                detail=cut_bytes(output, EXCERPT_MAX) if output else None)
+                                detail=scrub.cut(output, EXCERPT_MAX, self.config.secrets()) if output else None)

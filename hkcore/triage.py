@@ -155,13 +155,15 @@ def _clean(value):
     return clean_text(value) if isinstance(value, str) else value
 
 
-def cap_output(text, cap=TOOL_OUTPUT_CAP):
+def cap_output(text, cap=TOOL_OUTPUT_CAP, known=()):
     """`text` when it fits in `cap` UTF-8 bytes; else its first quarter and last three quarters of the cap, joined by
     `[... N bytes cut ...]`. Each part is cut at a line boundary when that keeps at least half of it, else mid-line
-    (never mid-character), so one very long line still shows its head and tail."""
-    data = str(text).encode()
+    (never mid-character), so one very long line still shows its head and tail. Neither cut splits a span the door
+    hides (scrub.cut_back, scrub.cut_forward, with these `known` values): text not yet redacted can be capped too."""
+    text = str(text)
+    data = text.encode()
     if len(data) <= cap:
-        return str(text)
+        return text
     head_n = cap // 4
     tail_n = cap - head_n
     head, tail = data[:head_n], data[len(data) - tail_n:]
@@ -171,12 +173,13 @@ def cap_output(text, cap=TOOL_OUTPUT_CAP):
     start = tail.find(b"\n") + 1
     if start and tail_n - start >= tail_n // 2:
         tail = tail[start:]
-    head, tail = head.decode(errors="ignore").encode(), tail.decode(errors="ignore").encode()
-    cut = len(data) - len(head) - len(tail)
-    head_text = head.decode()
+    end = scrub.cut_back(text, len(head.decode(errors="ignore")), known)
+    start = scrub.cut_forward(text, len(text) - len(tail.decode(errors="ignore")), known)
+    head_text, tail_text = text[:end], text[start:]
+    cut = len(data) - len(head_text.encode()) - len(tail_text.encode())
     if not head_text.endswith("\n"):
         head_text += "\n"
-    return "%s[... %d bytes cut ...]\n%s" % (head_text, cut, tail.decode())
+    return "%s[... %d bytes cut ...]\n%s" % (head_text, cut, tail_text)
 
 
 def quote(output, marker):
