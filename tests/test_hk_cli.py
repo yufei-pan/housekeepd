@@ -815,15 +815,17 @@ def test_hk_notes_set_prints_the_servers_words_for_a_marker_from_another_copy(sr
 
 def test_hk_notes_set_leaves_the_size_of_a_text_with_markers_to_the_server(srv):
     """The limit is on the notes with each marker its value again: a text with markers can be longer than what it
-    saves, so the server decides (its 413); a text with no marker is refused by hk before sending, as before."""
+    saves, so hk checks only the text with its markers taken out (an exact lower bound) and the server decides the
+    rest (its 413); a text with no marker, or one whose rest alone is over, is refused by hk with the notes' words."""
     srv.engine.notes_result = {"notes": {"hub": "db pass [redacted 1 bcdfg]\nend"}, "expected": {}}
-    big = "db pass [redacted 1 bcdfg]\n" + "x" * 8192
+    big = "db pass [redacted 1 bcdfg]\n" + "x" * 8180    # 8,207 bytes; 8,189 with the marker taken out
     code, out, err = run_hk(["notes", "hub", "--set", big], srv)
     assert ("set_notes", "hub", big) in srv.engine.calls    # posted: the fake's own limit then refuses it
     assert code == 2 and "at most 8192 bytes" in err
-    plain = "y" * 8193
-    code, out, err = run_hk(["notes", "hub", "--set", plain], srv)
-    assert code == 2 and "at most 8192 bytes" in err and ("set_notes", "hub", plain) not in srv.engine.calls
+    for text in ("y" * 8193, "db pass [redacted 1 bcdfg]\n" + "x" * 70000):    # over the limit whatever the markers
+        code, out, err = run_hk(["notes", "hub", "--set", "-"], srv, input=text)
+        assert code == 2 and "host notes are at most 8192 bytes" in err, err
+        assert ("set_notes", "hub", text) not in srv.engine.calls
 
 
 def test_hk_notes_append_from_stdin(srv):

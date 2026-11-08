@@ -1492,9 +1492,11 @@ def cmd_notes(client, argv):
     text = _stdin_text() if found[change] == "-" else found[change]
     if change == "--append" and not text.strip():
         raise UsageError("--append needs text", NOTES_USAGE)
-    # the server's limit and wording, checked before sending; a --set with markers is left to the server, since the
-    # limit is on the text with each marker its value again (a named marker is 6 characters longer than most values)
-    if (change == "--append" or not MARK.search(text)) and len(text.encode()) > HOST_NOTES_MAX:
+    # the server's limit and wording, checked before sending. A --set's limit is on the notes with each marker its value
+    # again, and a marker can be longer than the value it stands for (18 to 21 characters against a value of 6 or
+    # more), so the text can be over the limit when the notes it saves are not. The text with its markers taken out is
+    # an exact lower bound (each marker becomes a value, or the save is refused); the server's 413 decides the rest.
+    if len((text if change == "--append" else MARK.sub("", text)).encode()) > HOST_NOTES_MAX:
         raise Fail(2, "host notes are at most %d bytes" % HOST_NOTES_MAX)
     read = current
     if change == "--set" and "--read" in found:

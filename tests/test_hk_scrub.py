@@ -176,20 +176,25 @@ def test_the_notes_view_names_every_marker_by_its_view():
     assert view("no hidden value here", (KEY,)) == "no hidden value here"
 
 
-def test_a_view_tag_names_what_the_view_shows_and_nothing_else():
+def test_a_view_tag_names_the_view_and_its_write_and_no_value():
     import os
     import subprocess
     import sys
     known = (KEY, OTHER)
-    a, b = view("db pass %s\nend" % KEY, known), view("db pass %s\nend" % OTHER, known)
+    nv = lambda text, k=known, u=1762600000.25: scrub.notes_view(text, k, u)[0]
+    a, b = nv("db pass %s\nend" % KEY), nv("db pass %s\nend" % OTHER)
     assert a == b and tag_of(a) == tag_of(b)    # a hidden value is not in the tag
-    assert tag_of(view("db pass %s\nend." % KEY, known)) != tag_of(a)    # one visible character: another tag
+    assert tag_of(nv("db pass %s\nend." % KEY)) != tag_of(a)    # one visible character: another tag
+    assert tag_of(nv("db pass %s\nend" % KEY, u=1762600000.5)) != tag_of(a)    # another write: another tag
     both = "a %s b %s" % (KEY, OTHER)
-    assert tag_of(view(both, known)) != tag_of(view(both, (OTHER,)))    # KEY left the set and the view changed
+    assert tag_of(nv(both)) != tag_of(nv(both, (OTHER,)))    # KEY left the set and the view changed
+    assert tag_of(a) == scrub.view_tag(untag(a), 1762600000.25)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    code = "import sys; sys.path.insert(0, sys.argv[1]); from hkcore import scrub; print(scrub.view_tag(sys.argv[2]))"
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from hkcore import scrub; "
+            "print(scrub.view_tag(sys.argv[2], float(sys.argv[3])))")
     env = dict(os.environ, PYTHONHASHSEED="random")
-    out = subprocess.run([sys.executable, "-c", code, root, untag(a)], env=env, capture_output=True, text=True, check=True)
+    out = subprocess.run([sys.executable, "-c", code, root, untag(a), repr(1762600000.25)], env=env,
+                         capture_output=True, text=True, check=True)
     assert out.stdout.strip() == tag_of(a)    # no process state: the same after a restart
 
 
@@ -223,13 +228,37 @@ def test_restore_refuses_a_copy_pasted_back_after_the_views_own_save():
         scrub.restore(copy, v2, saved, known)
 
 
-def test_restore_takes_another_hosts_markers_only_when_its_notes_read_alike():
+def test_restore_refuses_another_hosts_markers_even_when_its_notes_read_alike():
     known = (KEY, OTHER)
     hub, vps = "db pass %s\nend" % KEY, "db pass %s\nother\nend" % OTHER
     with pytest.raises(scrub.OtherView):
         scrub.restore(view(hub, known), view(vps, known), vps, known)
-    vps = "db pass %s\nend" % OTHER    # reads exactly as hub does
-    assert scrub.restore(view(hub, known) + "\nmore", view(vps, known), vps, known) == vps + "\nmore"    # its own value
+    vps = "db pass %s\nend" % OTHER    # reads exactly as hub does, written at another time
+    with pytest.raises(scrub.OtherView):
+        scrub.restore(scrub.notes_view(hub, known, 100.0)[0] + "\nmore", scrub.notes_view(vps, known, 200.0)[0], vps,
+                      known, 200.0)
+
+
+def test_restore_refuses_an_older_copy_after_a_save_that_only_reordered_values():
+    """The review's F1 (R16's rotation notes): a save that swaps two alike lines leaves the view's text as it was, while
+    each number now stands for the other value. The tag names the write too, so an older copy can't delete the wrong
+    one: with its own `read` it is stale, sent against the view as it reads now it is another view."""
+    known = (KEY, OTHER)
+    old, new = KEY, OTHER
+    s1, u1 = "api token: %s\napi token: %s\nend" % (old, new), 100.0
+    v1 = scrub.notes_view(s1, known, u1)[0]
+    a, b, end = v1.split("\n")
+    s2, u2 = scrub.restore("\n".join([b, a, end]), v1, s1, known, u1), 101.0    # device A: new token first
+    assert s2 == "api token: %s\napi token: %s\nend" % (new, old)
+    v2 = scrub.notes_view(s2, known, u2)[0]
+    assert untag(v2) == untag(v1) and v2 != v1    # the same text shown, another write: another tag
+    b_delete = "\n".join([a, end])    # device B, still on v1, deletes its first line: the old token
+    with pytest.raises(scrub.Stale):
+        scrub.restore(b_delete, v1, s2, known, u2)
+    with pytest.raises(scrub.OtherView):    # `hk notes --set` from an older print, without --read
+        scrub.restore(b_delete, v2, s2, known, u2)
+    assert scrub.restore("\n".join(v2.split("\n")[1:]), v2, s2, known, u2) == "api token: %s\nend" % old
+    assert scrub.notes_view(s2, known, u2) == scrub.notes_view(s2, known, u2)    # the same write reads alike
 
 
 def test_an_untagged_marker_keeps_its_meaning_by_read():

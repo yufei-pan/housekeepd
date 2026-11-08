@@ -1039,13 +1039,17 @@ class Engine:
 
     def notes(self):
         """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}. Each host's
-        text is its notes view (scrub.notes_view): every hidden value a numbered marker named by its view
-        (`[redacted 1 7lwg7]`), which a whole save names."""
+        text is its notes view (scrub.notes_view, named by the view and the notes' stored write): every hidden value a
+        numbered marker named by its view (`[redacted 1 7lwg7]`), which a whole save names."""
         have = self.store.all_host_notes()
         with self._lock:
             known = self.known_items()
         secrets = self.config.secrets()
-        return {"notes": {h.name: scrub.notes_view(have.get(h.name, ""), secrets)[0] for h in self.hosts},
+        views = {}
+        for h in self.hosts:
+            text, updated = have.get(h.name, ("", None))
+            views[h.name] = scrub.notes_view(text, secrets, updated)[0]
+        return {"notes": views,
                 "expected": self.expected_items(), "known": known}
 
     def _notes_host(self, host):

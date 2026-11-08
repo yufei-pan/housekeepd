@@ -2827,6 +2827,44 @@ def test_a_notes_copy_pasted_back_after_a_reload_is_a_409_other_view(agent_srv):
     assert store.host_note("hub") == "new key %s\ndb pass %s\napi token %s\nend, edited" % (k3, k1, k2)    # each in place
 
 
+def test_an_older_copy_after_a_save_that_only_swapped_alike_lines_is_refused(agent_srv):
+    """The review's F1, through the API: device A swaps two alike lines (the new token first), which leaves the view's
+    text as it was; device B, still on the older view, deletes its first line (meaning the old token). It is a 409, so
+    the new token is never deleted in its place."""
+    old, new = "Ab3dEf6hIj9kLm2nOp5q", "Zq8wX7cV6bN5mL4kJ3hG"    # made up, key-shaped
+    agent_srv.config.tokens.update(second=old, third=new)
+    store = agent_srv.store
+    store.set_host_note("hub", "api token: %s\napi token: %s\nend" % (old, new), time.time())
+    v1 = notes_of(agent_srv)
+    a, b, end = v1.split("\n")
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "\n".join([b, a, end]), "read": v1})[0] == 200
+    swapped = "api token: %s\napi token: %s\nend" % (new, old)
+    assert store.host_note("hub") == swapped
+    v2 = notes_of(agent_srv)
+    assert untag(v2) == untag(v1) and v2 != v1    # the same text, another write
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "\n".join([a, end]), "read": v1})
+    assert status == 409 and said["code"] == "stale"
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "\n".join([a, end]), "read": v2})
+    assert status == 409 and said["code"] == "other_view"
+    assert store.host_note("hub") == swapped
+
+
+def test_a_save_typed_over_during_the_pages_own_save_is_stale_even_when_it_only_reordered(agent_srv):
+    """The page keeps its old `read` when the person typed while its save was on the way; the next save is stale, also
+    when the first save only swapped values and so left the view's text as it was."""
+    old, new = "Ab3dEf6hIj9kLm2nOp5q", "Zq8wX7cV6bN5mL4kJ3hG"    # made up, key-shaped
+    agent_srv.config.tokens.update(second=old, third=new)
+    store = agent_srv.store
+    store.set_host_note("hub", "api token: %s\napi token: %s\nend" % (old, new), time.time())
+    v1 = notes_of(agent_srv)
+    a, b, end = v1.split("\n")
+    swap = "\n".join([b, a, end])
+    assert page_post(agent_srv, "/api/notes/hub", {"text": swap, "read": v1})[0] == 200
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": swap + "\ntyped meanwhile", "read": v1})
+    assert status == 409 and said["code"] == "stale"
+    assert store.host_note("hub") == "api token: %s\napi token: %s\nend" % (new, old)    # the swap stays
+
+
 def test_markers_from_another_hosts_notes_are_a_409_other_view(agent_srv):
     k2 = "Ab3dEf6hIj9kLm2nOp5q"    # made up, key-shaped
     agent_srv.config.tokens["second"] = k2
@@ -2868,7 +2906,8 @@ def test_the_notes_view_is_the_gets_own_text_under_every_rule(agent_srv):
     for stored in RULE_NOTES:
         agent_srv.store.set_host_note("hub", stored, time.time())
         shown = notes_of(agent_srv)
-        assert shown == scrub.notes_view(stored, agent_srv.config.secrets())[0] != stored, stored
+        updated = agent_srv.store.host_note_row("hub")[1]
+        assert shown == scrub.notes_view(stored, agent_srv.config.secrets(), updated)[0] != stored, stored
         assert page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nmore", "read": shown})[0] == 200, stored
         assert agent_srv.store.host_note("hub") == stored + "\nmore"
 

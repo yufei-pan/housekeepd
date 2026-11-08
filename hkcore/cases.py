@@ -1698,7 +1698,7 @@ class CaseBook:
         when a marker isn't a number of the view or is damaged; ("shown") when a value put back would show where it was
         moved; TooLong over the limit."""
         with self._locked():
-            stored = self.store.host_note(host)
+            stored, updated = self.store.host_note_row(host)
             text = str(text)
             known = self.config.secrets()
             if read is None:
@@ -1707,7 +1707,7 @@ class CaseBook:
                 whole = text
             else:
                 try:
-                    whole = scrub.restore(text, str(read), stored, known)
+                    whole = scrub.restore(text, str(read), stored, known, updated)
                 except scrub.Stale:
                     raise NotesMarkers("stale", NOTES_STALE)
                 except scrub.OtherView:
@@ -1718,8 +1718,8 @@ class CaseBook:
                     raise NotesMarkers("markers", NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:
                 raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
-            self.store.set_host_note(host, whole, now)
-            return scrub.notes_view(whole, known)[0]
+            stamp = self.store.set_host_note(host, whole, now)
+            return scrub.notes_view(whole, known, stamp)[0]
 
     def append_notes(self, host, text, now):
         """`text` added as a new line at the end of a host's notes, here at the store, so nothing read through the

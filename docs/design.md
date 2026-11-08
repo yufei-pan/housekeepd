@@ -1359,15 +1359,20 @@ door is written back. The notes GET shows each host's notes view (`scrub.notes_v
 hidden value numbered and named by its view, `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an
 occurrence (1 to 4 digits: an 8,192-byte note holds at most ~1,365 hidden values of 6 or more characters), so equal
 values don't read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). The
-name, the view's tag (`scrub.view_tag`), is the same on every marker of one view: SHA-256 of the view with its markers
-unnamed (`[redacted N]`), its first 8 bytes written as 5 symbols of `0123456789bcdfghjklmnpqrstvwxz` (digits and the
+name, the view's tag (`scrub.view_tag`), is the same on every marker of one view: SHA-256 of the notes' stored
+`updated` and the view with its markers unnamed (`[redacted N]`), its first 8 bytes (64 bits against the 24.5 a tag
+keeps, so every tag is equally likely) written as 5 symbols of `0123456789bcdfghjklmnpqrstvwxz` (digits and the
 consonants but `y`, so no tag spells a word). 5 because it is under the 6 characters of the shortest text any rule
 hides (`KNOWN_MIN`), so a tag alone is never a hit and the door leaves every view as it is, for any tag; 30^5 is 24.3
 million tags, so a save holding another view's markers slips through 1 in 24.3 million times, and does harm only when
-the numbers moved. The tag is a pure function of what the view shows: no key, no stored state, the same after a
-restart, and it says nothing a reader wasn't shown (two notes that differ only in a hidden value read alike and share
-a tag). The host is not in it: two hosts whose notes read exactly alike share a tag, and a paste of one into the other
-puts back the receiving host's own values at the same places. Text already shaped
+the numbers moved. The view alone can't name itself: a save that only reorders hidden values (two alike `api token:`
+lines swapped) leaves the view byte for byte as it was while each number now stands for the other value, so an older
+copy would delete the wrong one with a 200. `updated` names the write the view shows, and every write changes it
+(`Store.set_host_note`: a write at or before the last one's time, a stepped-back or fake clock, is stamped the next
+float after it, so it only grows and needs no new column). So any write, a reorder included, makes every older copy
+a 409, and markers from another host's notes are `other_view` even when the two read alike. The tag needs no key and
+no new state, is the same after a restart, and says nothing secret: the view a reader was shown and when the notes
+were written (two notes that differ only in a hidden value, written at one time, share a tag). Text already shaped
 like a marker in the stored notes (`scrub.MARK`: any case, a space after the `[`, garbled or unclosed; a literal
 someone typed; not claude-scrub's `[REDACTED:label]`, which a turn may copy from its tool output and is text as typed) is set aside before the rules and numbered like a hidden value whose raw text is itself, hidden whole,
 so it round-trips and never collides; there the view hides more than `redact()` (which scans it, so a secret inside is

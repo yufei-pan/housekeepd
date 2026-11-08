@@ -553,21 +553,28 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-08 A marker names its view
 - Changed: the notes view names every numbered marker by the view it belongs to, `[redacted 3 7lwg7]`: five
-  characters (digits and consonants) of a SHA-256 of the view's text with its markers unnamed, the same on every
-  marker of one view. A whole save refuses a marker whose name is not the view's as it reads now, after the `read`
-  check, with a 409 `other_view` ("a hidden-value marker is from another copy of the notes (an older one, or another
-  host's): reload the notes and make your change there, or retype its secret"). `[redacted N]` with no name keeps its
-  meaning, value N of the view `read` names, and a `read` with no names still counts as the view. `redact()` sets
-  aside only the `[redacted N` of a named marker and scans the name like any text. `hk notes --set` warns on stderr
-  only for markers with no name, and leaves the size of a text with markers to the server. A value put back that
-  would show where it was moved now has its own 409 code, `shown` (it shared `markers` with a changed marker).
+  characters (digits and consonants) of a SHA-256 of the notes' stored `updated` and the view's text with its markers
+  unnamed, the same on every marker of one view. Every write of a host's notes changes `updated` (a write at or before
+  the last one's time is stamped the next float after it). A whole save refuses a marker whose name is not the view's
+  as it reads now, after the `read` check, with a 409 `other_view` ("a hidden-value marker is from another copy of the
+  notes (an older one, or another host's): reload the notes and make your change there, or retype its secret").
+  `[redacted N]` with no name keeps its meaning, value N of the view `read` names, and a `read` with no names still
+  counts as the view. `redact()` sets aside only the `[redacted N` of a named marker and scans the name like any text.
+  `hk notes --set` warns on stderr only for markers with no name, and checks the size of a text with markers only with
+  the markers taken out. A value put back that would show where it was moved now has its own 409 code, `shown` (it
+  shared `markers` with a changed marker).
 - Why we had to change: a save refused as stale was copied out, the page reloaded and the copy pasted back. The reload
   made `read` the new view, so the save passed, and where a value had been added or removed above, each old number
   took the new view's value: a value landed on another line (deferred since 2026-11-07). A copy pasted back after the
-  page's own save, and `hk notes HOST --set` from an older print without `--read`, did the same.
+  page's own save, and `hk notes HOST --set` from an older print without `--read`, did the same. The first build named
+  the view by a hash of its text alone, and its review found that a save which only reorders hidden values (two alike
+  `api token:` lines swapped) leaves that text, so `read` and the name, byte for byte as they were: an older copy then
+  deleted the wrong token with a 200.
 - Original design was wrong because: the numbers referred to one view, but only `read`, the client's own record of
   what it was shown, said which. A reload or a save replaces that record, while the text holding the numbers lives on
-  in a clipboard or a file.
+  in a clipboard or a file. And what a view shows doesn't say what its numbers stand for: the same text can sit over
+  values in another order.
 - Lesson: a reference into a view (a number, a position) names the view in its own text, so a copy that outlives the
-  client's record of what it read is refused, never read against a newer view. Name the view by a hash of what it
-  shows: it needs no stored state, survives a restart, and says nothing the reader wasn't shown.
+  client's record of what it read is refused, never read against a newer view. Name the view by what it shows and by
+  the stored version it shows (here the write time every write changes): what a number stands for can change while
+  what the view shows doesn't. It needs no new state or key, survives a restart, and says nothing secret.

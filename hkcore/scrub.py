@@ -358,7 +358,8 @@ MARK = re.compile(r"(?i)\[\s*redacted(?!:)(?:[^\[\]\n]*\])?")
 TAG_ALPHABET = "0123456789bcdfghjklmnpqrstvwxz"
 # 5 symbols: under KNOWN_MIN (6), the shortest text any rule hides (pieces need PIECE_MIN, 8; every pattern 9 or more),
 # so a tag alone is never a hit and the door leaves every view as it is, for any tag. 30^5 = 24.3 million tags: a save
-# holding another view's markers slips through 1 in 24.3 million times, and only does harm when the numbers moved.
+# holding another view's markers (every write gives a new tag: view_tag) slips through 1 in 24.3 million times, and
+# only does harm when the numbers moved.
 TAG_LEN = 5
 # A numbered marker, its view's tag optional: `[redacted N]` with no tag means value N of the view `read` names.
 _NUMBERED = re.compile(r"\[redacted ([1-9][0-9]{0,3})(?: ([%s]{%d}))?\]" % (TAG_ALPHABET, TAG_LEN))
@@ -368,13 +369,19 @@ UNTAGGED = re.compile(r"\[redacted [1-9][0-9]{0,3}\]")    # a numbered marker wi
 _PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,4})?\]|\[redacted [0-9]{1,4}(?= [%s]{%d}\])" % (TAG_ALPHABET, TAG_LEN))
 
 
-def view_tag(untagged):
-    """The tag that names a notes view: SHA-256 of the view with its markers unnamed (`untagged`, UTF-8 with lone
-    surrogates passed, since stored notes can hold one), its first 8 bytes as a big-endian number, written as TAG_LEN
-    symbols of TAG_ALPHABET. A pure function of what the view shows: no key, no process state, so the same after a
-    restart, and it says nothing a reader of the view wasn't shown. Part of the format: changing it makes every copy
+def view_tag(untagged, updated=None):
+    """The tag that names a notes view: SHA-256 of the notes' stored `updated` (the write the view shows: repr of the
+    float, empty for notes never written) and the view with its markers unnamed (`untagged`, UTF-8 with lone surrogates
+    passed, since stored notes can hold one), its first 8 bytes as a big-endian number, written as TAG_LEN symbols of
+    TAG_ALPHABET. The view alone is not enough: a save that only reorders hidden values (two alike lines swapped) leaves
+    the view byte for byte as it was while each number now stands for another value, and every write changes
+    `updated` (Store.set_host_note). No key and no process state, so the same after a restart; it says nothing secret
+    (the view a reader was shown, and when the notes were written). Part of the format: changing it makes every copy
     held then a 409 `other_view` once."""
-    n = int.from_bytes(hashlib.sha256(str(untagged).encode("utf-8", "surrogatepass")).digest()[:8], "big")
+    head = "" if updated is None else repr(float(updated))    # a float's repr has no newline: the two parts can't blur
+    data = (head + "\n" + str(untagged)).encode("utf-8", "surrogatepass")
+    # 8 bytes: 64 bits against the 24.5 a tag keeps, so every tag is equally likely (bias under 2^-39)
+    n = int.from_bytes(hashlib.sha256(data).digest()[:8], "big")
     out = []
     for _ in range(TAG_LEN):
         n, r = divmod(n, len(TAG_ALPHABET))
@@ -649,27 +656,28 @@ def _raw_spans(marks):
     return spans
 
 
-def notes_view(stored, known=()):
+def notes_view(stored, known=(), updated=None):
     """Host notes as a client is shown them, and the raw text behind each hidden value: (view, raws). The view is
     redact(stored, known), the same pipeline (_hidden), with each [redacted] numbered and named by its view,
     `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an occurrence (equal values don't read as
     equal), so a save can say which value each marker stands for and which view the numbers come from (the tag,
-    view_tag of the view with its markers unnamed, the same on every marker of one view); marker text the notes already
+    view_tag of the view with its markers unnamed and of `updated`, the notes' stored write time, the same on every
+    marker of one view); marker text the notes already
     held is numbered too, its raw text itself, so it round-trips and never collides. The door leaves the view as it is
     (redact(view) == view, a test over every rule): redact() sets aside each marker's `[redacted N`, and a tag is
     shorter than any text a rule hides. Marker-shaped text the notes held is hidden whole, so the view may hide more
     than redact() there, never less."""
-    view, _, raws, _, _ = _view(stored, known)
+    view, _, raws, _, _ = _view(stored, known, updated)
     return view, raws
 
 
-def _view(stored, known):
+def _view(stored, known, updated):
     """(view, untagged, raws, literal, tag): notes_view's view, the same view with its markers unnamed (`[redacted N]`,
     what views were before tags, and what the tag is the hash of), the raw text behind each number, whether each is
     marker text the notes held (no value), and the view's tag."""
     s, marks = _hidden(str(stored), known, MARK)
     untagged = _render(s, marks, lambda k, raw, literal: "[redacted %d]" % k)
-    tag = view_tag(untagged)
+    tag = view_tag(untagged, updated)
     view = _render(s, marks, lambda k, raw, literal: "[redacted %d %s]" % (k, tag))
     return view, untagged, [raw for _, raw, _ in marks], [literal for _, _, literal in marks], tag
 
@@ -686,19 +694,19 @@ class OtherView(ValueError):
     """restore(): a marker names another view than the notes as they read now (an older copy, or another host's)."""
 
 
-def restore(sent, read, stored, known=()):
+def restore(sent, read, stored, known=(), updated=None):
     """`sent`, a client's whole save of host notes it was shown as `read`, with each numbered marker put back as the raw
-    text of the hidden value it names (notes_view). Stale unless `read` is the view as it reads now, named or with its
-    markers unnamed (a page or print from before tags), so the notes or the secret set changed since. OtherView when a
-    marker's tag is not the view's as it reads now: its numbers are another view's (a copy pasted back after a reload
-    or a save, an older print, another host's notes), and `read`, the client's own record, can't tell. A marker with no
+    text of the hidden value it names (notes_view). `updated` is the stored notes' write time (Store.host_note_row),
+    which the view's tag names. Stale unless `read` is the view as it reads now, named or with its markers unnamed (a
+    page or print from before tags): the notes, their write or the secret set changed since. OtherView when a marker's
+    tag is not the view's as it reads now: its numbers are another view's (a copy pasted back after a reload or a
+    save, an older print, another host's notes), and `read`, the client's own record, can't tell. A marker with no
     tag, `[redacted N]`, means value N of the view `read` names. None when a marker in `sent` isn't a number of the
-    view, or marker text is left once the
-    numbered ones are put back (a bare [redacted], an unknown number, a marker edited or damaged): nobody can tell what
-    it stands for. Shown when a value put back would show in the saved notes as redact() reads them (a pattern-only
-    secret moved away from its label); a known value is hidden anywhere, so it moves freely. Everything else is as typed, so moves, swaps, deletes
-    and copies of markers are exact."""
-    view, untagged, raws, literal, tag = _view(stored, known)
+    view, or marker text is left once the numbered ones are put back (a bare [redacted], an unknown number, a marker
+    edited or damaged): nobody can tell what it stands for. Shown when a value put back would show in the saved notes
+    as redact() reads them (a pattern-only secret moved away from its label); a known value is hidden anywhere, so it
+    moves freely. Everything else is as typed, so moves, swaps, deletes and copies of markers are exact."""
+    view, untagged, raws, literal, tag = _view(stored, known, updated)
     secret = [not lit for lit in literal]    # marker text the notes held is no value to keep hidden
     if read != view and read != untagged:
         raise Stale("the notes changed since they were read")
