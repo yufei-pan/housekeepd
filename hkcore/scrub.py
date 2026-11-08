@@ -144,7 +144,31 @@ def _known(known):
     pieces (padding at the end is fine): a whole `NAME=value` line from an env file is known whole, and its head must
     not make the variable name a piece."""
     values = tuple(sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True))
-    return values, tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("="))
+    return (tuple((v, None if _plain_value(v) else re.compile(_escaped_rx(v))) for v in values),
+            tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("=")))
+
+
+def _plain_value(v):
+    return v.isascii() and v.isalnum()
+
+
+def _char_rx(c):
+    r"""A pattern for one character of a known value as text may hold it escaped: a letter or digit as itself; any other
+    character after any run of backslashes (JSON at any depth `\"` `\\\"`, `\/`, a repr's `\'`, a shell's `\$`:
+    no depth to choose), and a non-ASCII one also as its `\uXXXX` escape (a surrogate pair for an astral one), after
+    any run of backslashes too."""
+    if c.isascii() and c.isalnum():
+        return re.escape(c)
+    forms = [re.escape(c)]
+    if not c.isascii():
+        units = c.encode("utf-16-be")
+        forms.append(r"\\*".join(r"\\u(?i:%04x)" % int.from_bytes(units[i:i + 2], "big")
+                                   for i in range(0, len(units), 2)))
+    return r"\\*(?:%s)" % "|".join(forms)
+
+
+def _escaped_rx(v):
+    return "".join(_char_rx(c) for c in v)
 
 
 def _piece_spans(s, values):
@@ -153,6 +177,9 @@ def _piece_spans(s, values):
     the text). Whole values are gone already. Sorted, and spans that overlap are one (it widens the one before)."""
     spans = []
     for v in values:
+        if not _plain_value(v):    # `+/_-` in it: each may follow a run of backslashes (`\/` in JSON)
+            spans += _escaped_piece_spans(s, v)
+            continue
         head, tail = v[:PIECE_MIN], v[-PIECE_MIN:]
         i = s.find(head)
         while i >= 0:
@@ -177,6 +204,60 @@ def _piece_spans(s, values):
         else:
             merged.append((x, y))
     return merged
+
+
+def _step(s, p, c):
+    """Where character `c` of a value, read at `s[p]` (after any run of backslashes when it isn't a letter or digit),
+    ends; -1 when it isn't there."""
+    if not (c.isascii() and c.isalnum()):
+        while p < len(s) and s[p] == "\\":
+            p += 1
+    return p + 1 if p < len(s) and s[p] == c else -1
+
+
+def _step_back(s, e, c):
+    """Where character `c` of a value, ending at `s[e]`, starts (with the run of backslashes before it when it isn't a
+    letter or digit); -1 when it isn't there."""
+    if e <= 0 or s[e - 1] != c:
+        return -1
+    e -= 1
+    if not (c.isascii() and c.isalnum()):
+        while e > 0 and s[e - 1] == "\\":
+            e -= 1
+    return e
+
+
+@functools.lru_cache(maxsize=None)    # one pair per known value: the live set changes only when a secret file does
+def _piece_rx(v):
+    return re.compile(_escaped_rx(v[:PIECE_MIN])), re.compile(_escaped_rx(v[-PIECE_MIN:]))
+
+
+def _escaped_piece_spans(s, v):
+    """_piece_spans for one value with punctuation, as text may hold it escaped (_char_rx): the same cut pieces."""
+    spans, (head, tail) = [], _piece_rx(v)
+    m = head.search(s)
+    while m:
+        end, n = m.end(), PIECE_MIN
+        while n < len(v):
+            nxt = _step(s, end, v[n])
+            if nxt < 0:
+                break
+            end, n = nxt, n + 1
+        if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
+            spans.append((m.start(), end))
+        m = head.search(s, m.start() + 1)
+    m = tail.search(s)
+    while m:
+        start, n = m.start(), PIECE_MIN
+        while n < len(v):
+            prev = _step_back(s, start, v[-n - 1])
+            if prev < 0:
+                break
+            start, n = prev, n + 1
+        if n < len(v) and (start == 0 or not _TOKEN_CHAR.match(s[start - 1])):
+            spans.append((start, m.end()))
+        m = tail.search(s, m.start() + 1)
+    return spans
 
 
 def redact(text, known=()):
@@ -378,7 +459,10 @@ def _hits_once(text, known):
         else:
             spans += [m.span() for m in rx.finditer(text)]
     values, cuttable = _known(tuple(known))
-    for value in values:
+    for value, rx in values:
+        if rx is not None:    # punctuation or a non-ASCII character: as text may hold it escaped, raw included
+            spans += [m.span() for m in rx.finditer(text)]
+            continue
         i = text.find(value)
         while i >= 0:
             spans.append((i, i + len(value)))

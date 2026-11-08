@@ -1,4 +1,6 @@
 """hkcore.scrub: claude-scrub's patterns, copied; push text redacted and cut."""
+import json
+
 import pytest
 
 from hkcore import notify, scrub
@@ -646,3 +648,39 @@ def test_a_big_text_with_one_hit_costs_little_memory_in_the_extra_rounds():
     finally:
         tracemalloc.stop()
     assert "Ab1" * 5 not in out and peak < 32 << 20
+
+
+# -- a known value as text may hold it escaped (N13) ---------------------------------------------------------------
+
+ESCAPED = 'Tq7"mz' + "\\" + "k4/w'" + "p$9é" + "Lr2x"    # made up: every character JSON, a repr or a shell escapes
+
+
+@pytest.mark.parametrize("form", ["raw", "json", "json-twice", "json-utf8", "repr", "shell"])
+def test_a_known_value_with_punctuation_is_hidden_however_it_is_escaped(form):
+    shown = {"raw": ESCAPED, "json": json.dumps(ESCAPED), "json-twice": json.dumps(json.dumps(ESCAPED)),
+             "json-utf8": json.dumps(ESCAPED, ensure_ascii=False), "repr": repr(ESCAPED),
+             "shell": "".join("\\" + c if c in "\"$'\\" else c for c in ESCAPED)}[form]
+    out = scrub.redact("login with " + shown + " ok", (ESCAPED,))
+    assert "[redacted]" in out and "Tq7" not in out and "Lr2x" not in out and "k4" not in out
+    assert out.startswith("login with ") and out.endswith(" ok")
+
+
+def test_an_astral_character_matches_its_surrogate_pair_escape():
+    value = "Ab3" + "\U0001F600" + "zq8Wx"
+    assert scrub.redact("x " + json.dumps(value) + " y", (value,)) == 'x "[redacted]" y'
+
+
+def test_a_known_value_without_punctuation_is_matched_as_before():
+    plain = "Gx5" + "Hk2Qm9Rt"
+    (got, _), = [(_k, None) for _k in scrub._known((plain,))[0]]
+    assert got == (plain, None)    # no pattern: the plain find, as before
+    assert scrub.redact("a " + plain + " b", (plain,)) == "a [redacted] b"
+    assert scrub.redact("a \\" + plain + " b", (plain,)) == "a \\[redacted] b"
+
+
+def test_a_cut_piece_of_a_known_value_is_hidden_with_its_slash_escaped():
+    value = "Ab1Cd2Ef3Gh4Ij5/" + "Kl6+Mn7Op8Qr9St0"
+    head = json.dumps(value[:20]).replace("/", "\\/")
+    tail = value[-20:].replace("/", "\\\\/")
+    assert scrub.redact("cut " + head + "...", (value,)) == 'cut "[redacted]"...'
+    assert scrub.redact("cut " + tail + " x", (value,)) == "cut [redacted] x"
