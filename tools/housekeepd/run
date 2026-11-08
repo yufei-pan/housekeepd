@@ -116,8 +116,15 @@ def summary(data):
     db_text = "%.0f MB" % (db / 1e6) if db < 1e9 else "%.1f GB" % (db / 1e9)
     rss = num(data.get("rss_kb"))
     rss_text = "%.0f MiB" % (rss / 1024.0)
-    return "%d tools · %d runs/h · tools %.1f CPU s/min · RSS %s · DB %s" % (    # amber at the rss and db warns
-        len(names), runs, cpu_min, color("warn", rss_text) if rss >= RSS_WARN_KB else rss_text,
+    # what each count counts: the tools with a run in the last hour, of all the daemon holds (an older daemon sends no
+    # `tools_loaded`), and how many of those are off, so an off tool doesn't read as one that failed to run
+    loaded, off = num(data.get("tools_loaded"), None), num(data.get("tools_off"))
+    ran = "%d of %d tool%s ran in the last hour" % (len(names), loaded, "" if loaded == 1 else "s") \
+        if loaded is not None else "%d tool%s ran in the last hour" % (len(names), "" if len(names) == 1 else "s")
+    if off:
+        ran += " (%d off)" % off
+    return "%s · %d runs/h · tools %.1f CPU s/min · RSS %s · DB %s" % (    # amber at the rss and db warns
+        ran, runs, cpu_min, color("warn", rss_text) if rss >= RSS_WARN_KB else rss_text,
         color("warn", db_text) if db >= DB_WARN_BYTES else db_text)
 
 

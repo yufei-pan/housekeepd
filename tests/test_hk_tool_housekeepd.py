@@ -109,7 +109,11 @@ def test_push_health_findings():
 
 def test_summary_line():
     data = self_with([tool("host", "router", runs_1h=190, cpu_s_1h=30), tool("host", "vps", runs_1h=190, cpu_s_1h=36), tool("power", runs_1h=60, cpu_s_1h=0)])
-    assert hd.summary(data) == "2 tools · 440 runs/h · tools 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"
+    assert hd.summary(data) == "2 tools ran in the last hour · 440 runs/h · tools 1.1 CPU s/min · RSS 79 MiB · DB 312 MB"
+    assert hd.summary({**data, "tools_loaded": 21, "tools_off": 0}).startswith("2 of 21 tools ran in the last hour · 440 runs/h")
+    assert hd.summary({**data, "tools_loaded": 21, "tools_off": 2}).startswith(
+        "2 of 21 tools ran in the last hour (2 off) · 440 runs/h")    # an off tool doesn't read as one that failed
+    assert hd.summary(self_with([tool("host")])).startswith("1 tool ran in the last hour · ")
     text = hd.summary(self_with(db_bytes=2_500_000_000))
     assert text.endswith("DB 2.5 GB")
     hot = hd.summary(self_with(db_bytes=6 * 1024 ** 3, rss_kb=600 * 1024))
@@ -190,7 +194,7 @@ def test_housekeepd_tool_against_a_real_api(base):
         assert r.returncode == 0, r.stderr
         parsed = blocks.parse(r.stdout)
         assert sorted((f.level, f.key) for f in parsed.findings) == [("note", "ntfy-off"), ("warn", "tool:failing@hub")]
-        assert "1 tools · 60 runs/h" in r.stdout and "| failing | hub |" in r.stdout
+        assert "1 tool ran in the last hour · 60 runs/h" in r.stdout and "| failing | hub |" in r.stdout
         assert any(c[0] == "self_stats" for c in engine.calls)
         # a wrong token or a missing socket greys the card: exit 1, a reason on stderr, nothing on stdout
         (base / "wrong.token").write_text("wrong")
@@ -228,8 +232,8 @@ def test_a_real_engine_run_of_the_tool_cannot_deadlock(base):
             assert r.ok, (r.reason, r.stderr_tail, r.output)
             assert time.monotonic() - started < 10
             outputs.append(r.output)
-        assert outputs[0].startswith("0 tools · 0 runs/h")
-        assert outputs[1].startswith("1 tools · 1 runs/h")    # the first run is in the second one's numbers
+        assert outputs[0].startswith("0 of 1 tool ran in the last hour · 0 runs/h")    # 1: the engine's own tool count
+        assert outputs[1].startswith("1 of 1 tool ran in the last hour · 1 runs/h")    # the first run is in the second one's numbers
         parsed = blocks.parse(outputs[1])
         assert parsed.metrics["runs_1h"] == 1
         assert [(f.level, f.key) for f in parsed.findings] == []    # an ntfy url is set
@@ -251,7 +255,7 @@ def test_housekeepd_on_python_39(base):
         env = dict(os.environ, HK_SOCKET=str(config.socket), HK_TOKEN_FILE=str(config.cli_token), HK_HOST="hub", PYTHONPATH=str(HK / "tools" / "_lib"))
         r = subprocess.run([py, str(HK / "tools" / "housekeepd" / "run")], capture_output=True, text=True, env=env, timeout=30)
         assert r.returncode == 0, r.stderr
-        assert "1 tools · 60 runs/h" in r.stdout
+        assert "1 tool ran in the last hour · 60 runs/h" in r.stdout
     finally:
         stop()
 
