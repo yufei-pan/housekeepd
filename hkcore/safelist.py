@@ -50,11 +50,12 @@ PAUSED = ". Auto-fix paused."
 HOST_DOWN_TWICE = "the host stopped answering during the fix, twice"
 
 
-def rule_words(host, card_label, finding_text, label):
-    """The one line that says exactly what an entry does."""
+def rule_words(host, card_label, finding_text, label, known=()):
+    """The one line that says exactly what an entry does. The finding's text is outside text: cut outside any span the
+    door hides with the `known` values."""
     text = one_line(finding_text or "")
     if len(text) > FINDING_TEXT_MAX:
-        text = text[:FINDING_TEXT_MAX - 1] + "…"
+        text = text[:scrub.cut_back(text, FINDING_TEXT_MAX - 1, known)] + "…"
     return "From now on, on %s: when the %s card finds `%s`, %s, at most once a day." % (host, card_label, text, label)
 
 
@@ -128,7 +129,7 @@ class SafeList:
                     return self._offer_json(row, True)
             finding = self.store.open_finding(ftool, host, fkey)    # its text now, not at the case's opening
             text = finding["text"] if finding is not None else fix.get("finding_text") or ""
-            label = fix.get("label") or toolspec.fix_label(tool, tool.name, args)
+            label = fix.get("label") or toolspec.fix_label(tool, tool.name, args, known=self.config.secrets())
             code = secrets.token_urlsafe(16)
             self.store.add_fix_code(code, fix.get("case_id"), tool.name, host, args, label, now, now + OFFER_TTL_S,
                                     kind="offer", source="card", finding_tool=ftool, finding_key=fkey,
@@ -139,7 +140,7 @@ class SafeList:
     def _offer_json(self, row, with_code):
         resume = row["entry_id"] is not None
         out = {"id": row["id"], "host": row["host"],
-               "words": rule_words(row["host"], row["card"], row["finding_text"], row["label"]),
+               "words": rule_words(row["host"], row["card"], row["finding_text"], row["label"], self.config.secrets()),
                "label": row["label"], "button": RESUME_BUTTON if resume else OFFER_BUTTON, "resume": resume,
                "entry": row["entry_id"], "case": row["case_id"], "run": row["run_id"], "expires": row["expires"]}
         if with_code:
@@ -231,7 +232,7 @@ class SafeList:
         return {"id": row["id"], "host": row["host"], "tool": row["tool"], "card": row["card"], "key": row["key"],
                 "fix_tool": row["fix_tool"], "fix_args": row["fix_args"], "label": row["label"],
                 "finding_text": row["finding_text"],
-                "words": rule_words(row["host"], row["card"], row["finding_text"], row["label"]),
+                "words": rule_words(row["host"], row["card"], row["finding_text"], row["label"], self.config.secrets()),
                 "state": row["state"], "paused_at": row["paused_at"], "pause_reason": row["pause_reason"],
                 "approved": {"via": row["approved_via"], "device": row["approved_device"], "at": row["approved_at"]},
                 "resumed": None if row["resumed_at"] is None else {"via": row["resumed_via"],

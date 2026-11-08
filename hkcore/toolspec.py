@@ -549,12 +549,16 @@ LABEL_VALUE_MAX = 80
 _LABEL_PART = re.compile(r"\{\{|\}\}|\{(\w+)\}")
 
 
-def _label_value(value, cut=True):
+def _label_value(value, cut=True, known=()):
+    from hkcore import scrub    # here, not at the top: scrub imports blocks, which imports this module
     v = " ".join(str(value).split())
-    return v if not cut or len(v) <= LABEL_VALUE_MAX else v[:LABEL_VALUE_MAX - 1] + "\u2026"
+    # a value is a tool's output (a status line's text): its cut never keeps part of a span the door hides
+    if not cut or len(v) <= LABEL_VALUE_MAX:
+        return v
+    return v[:scrub.cut_back(v, LABEL_VALUE_MAX - 1, known)] + "\u2026"
 
 
-def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True) -> str:
+def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True, known=()) -> str:
     """The words for running `tool_name` with `args`: the tool's `label` filled in (each value one-lined and, unless
     `cut` is False, cut to 80 characters; a confirm passes False so it shows the whole argument; a missing or blank
     argument gives the param's default, else "", as resolve_args reads it), or "Run: <tool> <values>" when there is
@@ -571,7 +575,7 @@ def fix_label(tool: Tool | None, tool_name: str, args: dict, cut: bool = True) -
         if value is None:
             p = tool.params.get(name)
             value = p.default if p and p.default is not None else ""
-        return _label_value(value, cut)
+        return _label_value(value, cut, known)
     return _LABEL_PART.sub(fill, tool.label)
 
 

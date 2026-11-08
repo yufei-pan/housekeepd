@@ -298,3 +298,42 @@ def test_a_labelled_value_longer_than_the_reach_stays_hidden_either_way(form):
         for kept in (text[scrub.cut_forward(text, at):], text[:scrub.cut_back(text, at)]):
             shown = scrub.redact(kept)
             assert not any(p in shown for p in probes), (k, shown[:80])
+
+
+# A key file's values, as secretfiles reads them: a key-shaped one (it has pieces) and two human passwords, which have
+# none, so only a cut that knows them keeps them whole or out (N16).
+KEY_FILE_VALUES = [pytest.param("Ab3dE" + "f6Gh8" + "Jk0LmN2pQr", id="key-shaped"),
+                   pytest.param("Summer" + "2024!x" + "Qz", id="human-symbol"),
+                   pytest.param("correct" + "horse" + "battery", id="human-words")]
+
+
+def at(limit, secret, into=9):
+    """One line whose character `limit` falls `into` characters inside `secret`."""
+    return "w" * (limit - into - 1) + " " + secret + " the rest of the line"
+
+
+def hides(text, value):
+    shown = scrub.redact(text, (value,))
+    assert value[:6] not in shown and value[-6:] not in shown, shown[-40:]
+
+
+@pytest.mark.parametrize("value", KEY_FILE_VALUES)
+def test_every_cut_of_outside_text_knows_the_key_files_values(engine, value):
+    from hkcore import images, triage
+    from hkcore.cases import NOTE_TITLE, TITLE_IN_NOTE, quoted_title
+    from hkcore.engine import FIX_REASON_MAX, fix_result
+    from hkcore.safelist import FINDING_TEXT_MAX, rule_words
+    from hkcore.toolspec import LABEL_VALUE_MAX, _label_value
+    known = (value,)
+    hides(quoted_title(at(TITLE_IN_NOTE - 1, value), known), value)
+    hides(rule_words("vps", "host", at(FINDING_TEXT_MAX - 1, value), "Restart it", known), value)
+    hides(_label_value(at(LABEL_VALUE_MAX - 1, value), True, known), value)
+    hides(images._alt(at(200, value), known), value)
+    hides(triage._cut(at(160, value), 161, known)[:-1], value)
+    hides(scrub.cut(at(1000, value), 1000, known), value)
+    hides(cap_output(at(1024, value) + "z" * 9000, 4096, known).partition("[... ")[0], value)
+    hides(fix_result(result("unit-restart", "vps", 0.0, "", exit=1, reason=at(FIX_REASON_MAX, value)), known)[1],
+          value)
+    engine.config.secrets = lambda: known    # the config's live set, as the daemon reads it
+    cid = engine.cases.open_note(at(NOTE_TITLE, value), now=engine.clock.t, host="vps")
+    hides(engine.store.case(cid)["title"], value)

@@ -555,7 +555,7 @@ class Engine:
         run_id = self.store.start_run(tool.name, host.name, scheduled, self.clock(), case_id=case)
         out_dir = Path(self.config.out_dir) / str(run_id)
         started = self.clock()
-        images, inv = ImageFilter(out_dir, run_id), InventoryFilter()
+        images, inv = ImageFilter(out_dir, run_id, self.config.secrets()), InventoryFilter()
         fed, passed, lock = [], [], threading.Lock()
         listener, done = [on_output], []
 
@@ -1214,7 +1214,8 @@ class Engine:
                 return {"host": row["host"], "finding_tool": row["tool"], "finding_key": row["ident"],
                         "finding_text": row["text"], "card": self._card_title(row["tool"], row["host"]),
                         "fix_tool": tool.name, "fix_host": run_host.name, "args": a["args"],
-                        "label": toolspec.fix_label(tool, tool.name, a["args"]), "source": "card",
+                        "label": toolspec.fix_label(tool, tool.name, a["args"], known=self.config.secrets()),
+                        "source": "card",
                         "case_id": row["case_id"]}
         return None
 

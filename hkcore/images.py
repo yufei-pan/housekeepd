@@ -23,10 +23,11 @@ _WS = re.compile(rb"\s+")
 IMAGES_MAX = 8    # per run: later image blocks are dropped, so one run cannot make thousands of files
 
 
-def _alt(text):
-    """One line, without the brackets that would end the markdown image's alt text."""
+def _alt(text, known=()):
+    """One line, without the brackets that would end the markdown image's alt text. It is stored in the card's output,
+    which the door redacts: cut outside any span the door hides with the `known` values."""
     text = " ".join(text.replace("[", "(").replace("]", ")").split())
-    return text[:scrub.cut_back(text, 200)]    # stored in the card's output, which the door redacts: never half a span
+    return text[:scrub.cut_back(text, 200, known)]
 
 
 def decode(body):
@@ -47,8 +48,8 @@ class ImageFilter:
     serialises the calls (Engine._run holds its lock around each). The folder is made when the first image is
     written, so a run without images, or one whose folder cannot be made, costs only its images."""
 
-    def __init__(self, out_dir, run_id):
-        self.out_dir, self.run_id = out_dir, run_id
+    def __init__(self, out_dir, run_id, known=()):
+        self.out_dir, self.run_id, self.known = out_dir, run_id, known
         self._tail = ""    # an incomplete last line
         self._fence = None    # the open fence's marker
         self._image = None    # (name, alt, body lines) while an image fence is open
@@ -128,5 +129,5 @@ class ImageFilter:
                     pass
                 return DROPPED
             self._written += 1
-            return "![%s](%s)\n" % (_alt(alt), fname)
+            return "![%s](%s)\n" % (_alt(alt, self.known), fname)
         return DROPPED

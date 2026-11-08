@@ -188,10 +188,11 @@ def quote(output, marker):
 
 # -- the verdict check ----------------------------------------------------------------------------------------
 
-def _cut(text, n):
-    """`text` in at most `n` characters, a cut marked `…`. The cut never leaves part of a span the door hides
-    (scrub.cut_back): the model's words and exception text are outside text."""
-    return text if len(text) <= n else text[:scrub.cut_back(text, n - 1)].rstrip() + "…"
+def _cut(text, n, known=()):
+    """`text` in at most `n` characters, a cut marked `…`. The cut never leaves part of a span the door hides with the
+    `known` values (scrub.cut_back): the model's words and exception text are outside text, and a known value that
+    isn't key-shaped (a human password) has no pieces for the door to find."""
+    return text if len(text) <= n else text[:scrub.cut_back(text, n - 1, known)].rstrip() + "…"
 
 
 def _lines(value, most):
@@ -274,7 +275,7 @@ def _unit_seen(unit, texts):
 NO_FIX_KINDS = ("look", "review", "security")
 
 
-def _check_fix(fix, case, tools, hosts, today, seen=""):
+def _check_fix(fix, case, tools, hosts, today, seen="", known=()):
     """(fix, None) when the fix passes, else (None, why it was dropped). A `host`, at the top or among a tool's
     args that has no such parameter, may name the case's own host (the model adds it unasked); any other host drops
     the fix. A fix with a `unit` is dropped unless that unit's name, with or without `.service`, appears in the case's
@@ -283,12 +284,13 @@ def _check_fix(fix, case, tools, hosts, today, seen=""):
     host = case.get("host")
     if not isinstance(fix, dict) or not isinstance(fix.get("tool"), str):
         return None, "fix dropped: not {\"tool\", \"args\"}"
-    label = _cut(_line(fix["tool"]), 40) or "?"
+    label = _cut(_line(fix["tool"]), 40, known) or "?"
     raw = fix.get("args")
     named = [k for k in raw if str(k).strip().lower() == "host"] if isinstance(raw, dict) else []
     for want in [fix.get("host")] + [raw[k] for k in named]:
         if want is not None and not _is_case_host(want, host, hosts):
-            return None, "fix dropped: %s is for %s, not this case's host %s" % (label, _cut(_line(want), 40), host)
+            return None, "fix dropped: %s is for %s, not this case's host %s" % (label, _cut(_line(want), 40, known),
+                                                                                    host)
     tool = find_tool(tools, fix["tool"])
     if tool is None:
         return None, "fix dropped: %s is not an installed tool" % label
@@ -306,14 +308,16 @@ def _check_fix(fix, case, tools, hosts, today, seen=""):
     try:
         resolved = resolve_args(tool, args, today)
     except ArgError as e:
-        return None, "fix dropped: %s: %s" % (tool.name, _cut(_line(e), 160))
+        return None, "fix dropped: %s: %s" % (tool.name, _cut(_line(e), 160, known))
     if "unit" in resolved and not _unit_ok(resolved["unit"]):
-        return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name, _cut(_line(resolved["unit"]), 60))
+        return None, "fix dropped: %s: unit %s is not a unit name" % (tool.name,
+                                                                         _cut(_line(resolved["unit"]), 60, known))
     if tool.name == "unit-restart" and stops_host(resolved.get("unit", "")):
-        return None, "fix dropped: unit-restart %s would stop or isolate %s" % (_cut(_line(resolved["unit"]), 60), host)
+        return None, "fix dropped: unit-restart %s would stop or isolate %s" % (
+            _cut(_line(resolved["unit"]), 60, known), host)
     if "unit" in resolved and not _unit_seen(resolved["unit"], (case.get("title"), case.get("evidence"), seen)):
         return None, "fix dropped: %s: unit %s is not named in the case or in what the tools returned" % (
-            tool.name, _cut(_line(resolved["unit"]), 60))
+            tool.name, _cut(_line(resolved["unit"]), 60, known))
     return {"tool": tool.name, "host": host, "args": resolved}, None
 
 
@@ -369,7 +373,7 @@ def review_keys(items):
     return out
 
 
-def _suggestions(given, keys):
+def _suggestions(given, keys, known=()):
     """(the suggestions kept, a note or None). Each is {"item", "suggestion"}, both one line and never cut. With `keys`,
     an item is written as its key, and one that names nothing in the review is dropped, its count in the note: a
     made-up key has no Expected tap and nothing to look up. There is no cap: the model is asked only for entries that
@@ -393,11 +397,11 @@ def _suggestions(given, keys):
     note = None
     if wrong:
         note = "suggestions: %d dropped, not an item of this review: %s" % (
-            len(wrong), ", ".join(_cut(w, 60) for w in wrong[:3]) + (", …" if len(wrong) > 3 else ""))
+            len(wrong), ", ".join(_cut(w, 60, known) for w in wrong[:3]) + (", …" if len(wrong) > 3 else ""))
     return kept, note
 
 
-def check_verdict(obj, case, tools, hosts, today, seen="", keys=None):
+def check_verdict(obj, case, tools, hosts, today, seen="", keys=None, known=()):
     """(Verdict, note) from the model's answer, or (None, why there is none). Each field is kept only for the case
     kinds it belongs to and only in its right shape; `note` says why a fix was dropped, or which suggestions a review
     dropped (the model is never asked again).
@@ -424,14 +428,14 @@ def check_verdict(obj, case, tools, hosts, today, seen="", keys=None):
         for item in _list(v, "attention"):
             if not isinstance(item, dict) or not isinstance(item.get("title"), str):
                 continue
-            title = _cut(_line(item["title"]), ATTENTION_TITLE)
+            title = _cut(_line(item["title"]), ATTENTION_TITLE, known)
             if title and len(verdict.attention) < ATTENTION_MAX:
                 verdict.attention.append({"title": title, "why": _lines(item.get("why"), WHY_LINES),
                                           "security": item.get("security") is True})
     if kind == "review":
-        verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys)
+        verdict.suggestions, note = _suggestions(_list(v, "suggestions"), keys, known)
     if v.get("fix") is not None and kind not in NO_FIX_KINDS:
-        verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen)
+        verdict.fix, note = _check_fix(v.get("fix"), case, tools, hosts, today, seen, known)
     return verdict, note
 
 
@@ -639,7 +643,8 @@ class Triage:
         tool = find_tool(tools, request["tool"])
         host = request["host"] or case["host"]
         if tool is None or tool.name not in belt_names:
-            text = "error: %s is not a tool you may run; use one from the list" % _cut(_line(request["tool"]), 60)
+            text = "error: %s is not a tool you may run; use one from the list" % _cut(_line(request["tool"]), 60,
+                                                                                        self._known())
             return text, text, None
         # the model's arguments leave this host (a journal's `grep` goes on an ssh command line to the host it reads):
         # redacted like everything the model is sent, though it only ever read redacted text
@@ -661,7 +666,8 @@ class Triage:
         except Exception as e:
             self._log("triage of case %d" % cid, e)
             try:
-                self.cases.triage_failed(cid, "housekeepd error: %s" % _cut(_line(e), 160), self.clock())
+                self.cases.triage_failed(cid, "housekeepd error: %s" % _cut(_line(e), 160, self._known()),
+                                         self.clock())
             except Exception as e2:
                 self._log("recording the failed triage of case %d" % cid, e2)
 
@@ -712,18 +718,20 @@ class Triage:
                 text, output, run_id = self._run_tool(request, case, names)
                 outputs.append(text)
                 host = request["host"] or case["host"]
-                self.cases.add_tool_line(cid, self.clock(), "%s on %s" % (_cut(_line(request["tool"]), 60),
-                                                                         _cut(_line(host), 40)),
+                known = self._known()
+                self.cases.add_tool_line(cid, self.clock(), "%s on %s" % (_cut(_line(request["tool"]), 60, known),
+                                                                         _cut(_line(host), 40, known)),
                                          cap_output(output), run_id)
-                prompt = "Output of %s on %s (quoted):\n%s" % (_cut(_line(request["tool"]), 60),
-                                                                _cut(_line(host), 40),
+                prompt = "Output of %s on %s (quoted):\n%s" % (_cut(_line(request["tool"]), 60, known),
+                                                                _cut(_line(host), 40, known),
                                                                 quote(cap_output(text), marker))
                 if calls >= MAX_CALLS:
                     prompt += "\n\n" + LAST_CALL
                 messages = messages + [{"role": "assistant", "content": reply}, {"role": "user", "content": prompt}]
                 continue
             verdict, note = check_verdict(obj, self.cases.store.case(cid) or case, tools, self.engine.hosts,
-                                          self._today(), "\n".join([self._evidence(case), *outputs]), keys)
+                                          self._today(), "\n".join([self._evidence(case), *outputs]), keys,
+                                          self._known())
             if verdict is None:
                 return self._fail(cid, "bad answer (%s)" % note)
             self.cases.verdict(cid, verdict, note, self.clock())

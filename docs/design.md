@@ -1235,8 +1235,10 @@ does.
   whole value we already let through. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
   So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
-  evidence, a look's or a review's evidence, a note's title, the triage's own short cuts) is cut by `scrub.cut`,
-  `cap_output` or `scrub.cut_back`. A cut that would split a span `redact` hides (`hidden_spans`, with the live
+  evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix
+  label's value, an image's alt text, the triage's own short cuts) is cut by `scrub.cut`, `cap_output` or
+  `scrub.cut_back`, always with the config's known values: the piece rule covers only key-shaped values, and a key
+  file can hold a human password, which has no pieces. A cut that would split a span `redact` hides (`hidden_spans`, with the live
   secrets) moves to that span's start (a head) or end (a kept tail). Then the kept part is read alone: many rules hide
   only part of what they match and need the rest (a `password=` label or the gap after `curl`, the `@` after a URL's
   password, a closing quote, a JSON escape or colour code at the edge), so any span the text hides that the kept part

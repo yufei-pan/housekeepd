@@ -157,11 +157,14 @@ def resolve_verb(verb):
     return "resolve" if re.sub(r"[\s_-]+", "-", str(verb).strip().lower()) in RESOLVE_WORDS else None
 
 
-def quoted_title(title):
+def quoted_title(title, known=()):
     """A case title as it goes into the user's trusted notes: plain one-line text (no spans, no control characters),
-    no double quotes (so it cannot close its quotes), at most TITLE_IN_NOTE characters."""
+    no double quotes (so it cannot close its quotes), at most TITLE_IN_NOTE characters, cut outside any span the door
+    hides with the `known` values (a title is outside text)."""
     text = strip_spans(one_line(title)).replace('"', "'")
-    return text if len(text) <= TITLE_IN_NOTE else text[:TITLE_IN_NOTE - 1].rstrip() + "…"
+    if len(text) <= TITLE_IN_NOTE:
+        return text
+    return text[:scrub.cut_back(text, TITLE_IN_NOTE - 1, known)].rstrip() + "…"
 
 
 class TooLong(ValueError):
@@ -1119,7 +1122,7 @@ class CaseBook:
             return None
         tool, host, args, source = fix
         args = {str(k): v if isinstance(v, (str, int, float, bool)) or v is None else str(v) for k, v in args.items()}
-        label = fix_label(self.tools.get(tool), tool, args)
+        label = fix_label(self.tools.get(tool), tool, args, known=self.config.secrets())
         finding = {}
         if source == "card" and case.get("source") == "finding":
             finding_tool, _, finding_key = (case.get("ident") or "").partition("/")
@@ -1670,7 +1673,7 @@ class CaseBook:
                 raise ValueError("noise and should-push are only for cases triage decides (captures, hogs and "
                                  "urgent notes), not this %s case" % case["kind"])
             day = datetime.datetime.fromtimestamp(now, self.zone).date().isoformat()
-            line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or ""), day)
+            line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or "", self.config.secrets()), day)
             text = _add_line(self.store.host_note(case["host"]), line)
             if len(text.encode()) > HOST_NOTES_MAX:
                 raise ValueError("the notes for %s are at their limit of %d bytes: shorten them on the page first"
