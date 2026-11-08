@@ -968,3 +968,11 @@ def test_a_cut_piece_of_a_known_value_is_hidden_in_any_encoding(enc):
     shown = ENCODERS[enc]
     assert scrub.redact("cut " + shown(value[:20]) + "...", (value,)) == "cut [redacted]..."
     assert scrub.redact("cut " + shown(value[-20:]) + " x", (value,)) == "cut [redacted] x"
+
+
+def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
+    live = ("Pq7" + "\"Rs8Tu9Vw0",)
+    scrub.redact("a " + live[0] + " b", live)
+    built = scrub._known(live)
+    scrub.redact("nothing known here", ())
+    assert scrub._known(live) is built    # the same compiled patterns: no build again

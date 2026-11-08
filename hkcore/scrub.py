@@ -137,7 +137,10 @@ _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
 SHORTEST = KNOWN_MIN
 
 
-@functools.lru_cache(maxsize=1)    # only the live set is ever asked for: Config.secrets() gives one tuple until a file changes
+# Two sets: the daemon asks only for the live one (Config.secrets(), one equal tuple until a secret file changes) and
+# for none (a redact with no known values); with one, each switch between them built the live set's patterns again:
+# 13.5 ms per switch at 500 values (a third punctuated), 0.6 ms with two (measured 2026-11-08).
+@functools.lru_cache(maxsize=2)
 def _known(known):
     """`known` (a tuple) as (the values, longest first; one pattern for all of them; the cut-piece patterns, or None;
     the longest value's length), cached: Config.secrets() builds a new tuple each call, but an equal one until a
