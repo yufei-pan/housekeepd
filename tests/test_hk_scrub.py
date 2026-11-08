@@ -998,3 +998,22 @@ def test_a_cut_piece_is_found_when_another_keys_anchor_overlaps_it():
     for kept in ("z9Kw4mR7bT2nP8sLxYc then retry", "Kw4mR7bT2nP8sLxYc then retry", "mR7bT2nP8sLxYc then retry"):
         shown = scrub.redact(kept, (one, two))
         assert "nP8sLx" not in shown and shown.endswith(" then retry"), shown
+
+
+def test_remnant_max_is_the_longest_remnant_of_any_character():
+    """The walk back from a tail candidate stops at REMNANT_MAX + 1: right only while no remnant is longer. The
+    longest forms are a 4-byte UTF-8 character's (an astral one); the others are shorter."""
+    assert max(len(r) for c in ("+", "/", "\x7f", "\xe9", "€", "\U0001F600", "\U0010FFFF")
+               for r in scrub._remnants(c)) == scrub.REMNANT_MAX
+
+
+def test_many_tail_candidates_in_one_token_run_cost_linear_time():
+    """A key's last 12 characters 4,000 times inside one run of token characters, each after a letter that stops the
+    grow-back (made up; the r4 review's shape). Each candidate walked back over the whole run before: 12 s here, and
+    56 s at 8,000. Bounded, it is about 0.05 s, so 2 s CPU leaves room for a loaded host and fails a quadratic walk."""
+    import time
+    key = "Ab3dEf6Gh8Jk" + "Lm0Np2Qr4St6" + "Uv8Wx0Yz2Bc4"
+    text = "x " + ("Q" + key[-12:]) * 4000 + " y"
+    start = time.process_time()
+    scrub.redact(text, (key,))
+    assert time.process_time() - start < 2

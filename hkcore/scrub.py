@@ -318,11 +318,17 @@ def _remnants(c):
     return frozenset(f[i:] for f in forms for i in range(len(f)))
 
 
+# The longest remnant _remnants gives: a 4-byte UTF-8 character's \xXX or octal bytes, 12 letters and digits. A walk
+# back from a tail candidate stops one past it, so each candidate costs at most 13 steps, not the whole run of token
+# characters before it (a key's last 12 characters 8,000 times in one 101 KB run took 56 s; the answer is the same).
+REMNANT_MAX = 12
+
+
 def _after_remnant(s, start, c):
     r"""`start`, or where the run of token characters before it starts when that run is what a cut left of character
     `c` encoded (`2B` of `%2B`, `u002B` of `\u002B`): a tail cut inside the character before it is still a tail."""
-    run = start
-    while run > 0 and _TOKEN_CHAR.match(s[run - 1]):
+    run, floor = start, max(0, start - REMNANT_MAX - 1)    # a run longer than any remnant is none: no need to walk it
+    while run > floor and _TOKEN_CHAR.match(s[run - 1]):
         run -= 1
     return run if run < start and s[run:start].lower() in _remnants(c) else start
 
