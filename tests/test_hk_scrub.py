@@ -989,3 +989,12 @@ def test_a_tail_after_another_programs_cut_inside_an_encoded_character_is_hidden
     for k in range(lead + 1, j + 1):    # someone else's cut inside the encoded `+`, then the rest of the value
         shown = scrub.redact("log " + written[k:] + " end", (value,))
         assert "Lm0Np2Qr" not in shown and "Uv8Wx0" not in shown, (k, shown)
+
+
+def test_a_cut_piece_is_found_when_another_keys_anchor_overlaps_it():
+    """Two key-shaped known values that share a run: one's last 8 characters sit inside the other's, so a search
+    that skipped overlapping anchors missed the second (made-up values, the r3 probe's shape)."""
+    one, two = "Qz9Kw4mR7bT2nP8sLxYc", "Qz9+Kw4/mR7bT2nP8sLx"
+    for kept in ("z9Kw4mR7bT2nP8sLxYc then retry", "Kw4mR7bT2nP8sLxYc then retry", "mR7bT2nP8sLxYc then retry"):
+        shown = scrub.redact(kept, (one, two))
+        assert "nP8sLx" not in shown and shown.endswith(" then retry"), shown

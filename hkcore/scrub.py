@@ -325,6 +325,15 @@ def _after_remnant(s, start, c):
     return run if run < start and s[run:start].lower() in _remnants(c) else start
 
 
+def _overlapping(rx, s):
+    """Every match of `rx` in `s`, overlapping ones too: one value's first or last PIECE_MIN characters can sit inside
+    another's (two keys that share a run), and finditer would skip the second."""
+    m = rx.search(s)
+    while m:
+        yield m
+        m = rx.search(s, m.start() + 1)
+
+
 def _piece_spans(s, pieces):
     """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters where the run of token
     characters in `s` ends after them, or its last where that run starts before them (a cut leaves one at `...`,
@@ -333,12 +342,12 @@ def _piece_spans(s, pieces):
     is the known rule's."""
     heads, tails, values, by_head, by_tail = pieces
     spans = []
-    for m in heads.finditer(s):
+    for m in _overlapping(heads, s):
         for v in by_head.get(m.group()) or [v for v in values if _anchor(v[:PIECE_MIN]).fullmatch(m.group())]:
             end, n = _grow(s, m.end(), v, PIECE_MIN)
             if n < len(v) and (end == len(s) or not _TOKEN_CHAR.match(s[end])):
                 spans.append((m.start(), end))
-    for m in tails.finditer(s):
+    for m in _overlapping(tails, s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
             start, n = _grow_back(s, m.start(), v, PIECE_MIN)
             if n < len(v):
