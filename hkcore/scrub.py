@@ -35,7 +35,7 @@ SCHEME = r'[a-z][a-z0-9+.\-]{0,31}://'
 VC = r'''[^\s"'\\`,;()\[\]{}<>|&\x00]'''                  # a value char: stops at quotes, escapes and code punctuation
 VAL = rf'''(?!{SCHEME})(?![$<*%./~=:]){VC}{{8,}}+(?!\()'''  # possessive, so a name before "(" (a call) is no value
 SEP = r'''(?:\\?["'])?[ \t]*(?:=>|:=|[:=])[ \t]*(?:\\?["'])?'''
-KEYWORD = (r'''(?:(?<![A-Za-z])(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|passphrase|secret|token|api[_\-]?key|'''
+KEYWORD = (r'''(?:(?:(?<![A-Za-z])|(?<=\\[nrt]))(?<!--- )(?i:pass|pwd|pw)|(?i:password|passwd|passphrase|secret|token|api[_\-]?key|'''
            r'''apikey|access[_\-]?key|secret[_\-]?key|private[_\-]?key|auth[_\-]?key|authkey|credential|cookie))s?''')
 QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in quotes, taken whole
 PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
@@ -59,24 +59,24 @@ def nc_app_password(v):
 TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('anthropic-key', r'sk-ant-[A-Za-z0-9]{2,8}-[A-Za-z0-9_\-]{20,}'),
     ('openrouter-key', r'sk-or-v1-[A-Za-z0-9]{32,}'),
-    ('openai-key', r'sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}|(?<![A-Za-z0-9_\-])sk-[A-Za-z0-9]{32,}'),
+    ('openai-key', r'sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{20,}|(?:(?<![A-Za-z0-9_\-])|(?<=\\[nrt]))sk-[A-Za-z0-9]{32,}'),
     ('github-token', r'gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}'),
     ('gitlab-token', r'glpat-[A-Za-z0-9_\-]{20,}'),
     ('google-api-key', r'AIza[0-9A-Za-z_\-]{35}'),
-    ('google-aq-key', r'(?<![A-Za-z0-9])AQ\.[A-Za-z0-9_\-]{40,}'),
-    ('google-oauth', r'ya29\.[0-9A-Za-z_\-]{20,}|(?<![A-Za-z0-9])1//0[0-9A-Za-z_\-]{40,}'),
+    ('google-aq-key', r'(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))AQ\.[A-Za-z0-9_\-]{40,}'),
+    ('google-oauth', r'ya29\.[0-9A-Za-z_\-]{20,}|(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))1//0[0-9A-Za-z_\-]{40,}'),
     ('aws-key-id', r'(?<![A-Z0-9])(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Z0-9])'),
     ('slack-token', r'xox[abposr]-[0-9A-Za-z\-]{10,}'),
-    ('huggingface-token', r'(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}'),
+    ('huggingface-token', r'(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))hf_[A-Za-z0-9]{30,}'),
     ('jina-key', r'jina_[A-Za-z0-9_\-]{30,}'),
     ('groq-key', r'gsk_[A-Za-z0-9]{40,}'),
-    ('xai-key', r'(?<![A-Za-z0-9])xai-[A-Za-z0-9]{40,}'),
-    ('replicate-token', r'(?<![A-Za-z0-9])r8_[A-Za-z0-9]{30,}'),
+    ('xai-key', r'(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))xai-[A-Za-z0-9]{40,}'),
+    ('replicate-token', r'(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))r8_[A-Za-z0-9]{30,}'),
     ('tailscale-key', r'tskey-[a-z]+-[A-Za-z0-9]{6,}-[A-Za-z0-9]{10,}'),
     ('npm-token', r'npm_[A-Za-z0-9]{36}'),
     ('pypi-token', r'pypi-AgE[A-Za-z0-9_\-]{50,}'),
     ('docker-pat', r'dckr_pat_[A-Za-z0-9_\-]{20,}'),
-    ('stripe-key', r'(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{20,}'),
+    ('stripe-key', r'(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))[sr]k_(?:live|test)_[A-Za-z0-9]{20,}'),
     ('telegram-bot-token', r'(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
@@ -93,7 +93,7 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('bearer-token', r'''(?i:bearer|basic)[ \t]+([A-Za-z0-9_\-.~+/]{16,}=*)''', mixed),
     ('sshpass', r'''sshpass[ \t]+-p[ \t]*(?:\\?["'])?([^\s"'\\`…]{4,})''', not_placeholder),
     # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it.
-    ('short-flag', r'''(?<![\w.\-])(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t][^\n|;&]{0,200}?[ \t]-p(?=[^\s-])|'''
+    ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t][^\n|;&]{0,200}?[ \t]-p(?=[^\s-])|'''
                    r'''(?:docker|podman)[ \t]+login[ \t][^\n|;&]{0,200}?(?<=[ \t])-p[ \t]+|'''
                    r'''redis-cli[ \t][^\n|;&]{0,200}?(?<=[ \t])-a[ \t]+)(?:\\?["'])?([^\s"'\\`…]{4,})''',
      not_placeholder),
@@ -104,8 +104,8 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('key-value', QUOTED_KEY + r'''"((?![$<{*%\[])[^\s"\\]{8,200})"''', mixed),
     ('key-value', QUOTED_KEY + r"""'((?![$<{*%\[])[^\s'\\]{8,200})'""", mixed),
     ('key-value', KEYWORD + SEP + '(' + VAL + ')', mixed),
-    ('password-word', r'''(?<![A-Za-z])(?i:password)[ \t]+(?:\\?["'])?(''' + VAL + ')', mixed),  # .netrc, SQL
-    ('nextcloud-app-password', r'(?<![A-Za-z0-9\-])([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})(?![A-Za-z0-9\-])',
+    ('password-word', r'''(?:(?<![A-Za-z])|(?<=\\[nrt]))(?i:password)[ \t]+(?:\\?["'])?(''' + VAL + ')', mixed),  # .netrc, SQL
+    ('nextcloud-app-password', r'(?:(?<![A-Za-z0-9\-])|(?<=\\[nrt]))([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})(?![A-Za-z0-9\-])',
      nc_app_password),
 ]
 # ---------------------------------------------------------------- end of the copy -------------------------------
@@ -270,6 +270,13 @@ _PEM_OPEN = _TOKENS[[i for i, (name, p) in enumerate(TOKEN_RULES) if name == "pr
 _WORD_REST = re.compile(r"[A-Za-z0-9+/_\-.~]*")
 
 
+# At most this many rounds after the first. In 30,000 texts of a corpus of glued secrets (key fragments right before
+# every rule's sample, and the reviewer's) no redact needed more than 2 extra rounds that found something (597 needed
+# 1, 4 needed 2), and the real-shaped corpus files and log lines needed none. Without a cap, planted log text (glued
+# tokens, each needing the one before blanked) costs a full scan per token: 800 tokens, 37 KB, 801 rounds, 8.9 s.
+EXTRA_ROUNDS = 3
+
+
 def _merged(spans):
     """`spans` sorted, those that overlap or touch made one."""
     out = []
@@ -286,9 +293,12 @@ def _hits(text, known):
     so no match can hide another's from its rule. Then again on `text` with every hit so far blanked out (NULs, the
     same length, so the places stay): a hit can make the edge another rule needs (a known value right before a token
     is the edge the token's `(?<![A-Za-z0-9])` asks for), as rewriting in turn did. Until a round finds nothing new,
-    so whatever order rules would run in, what any of them would find is hidden; most texts take one or two rounds."""
+    at most EXTRA_ROUNDS more, so whatever order rules would run in, what any of them would find is hidden; most texts
+    take one or two rounds."""
     spans = _merged(_hits_once(text, known))
-    while spans:
+    for _ in range(EXTRA_ROUNDS):
+        if not spans:
+            break
         blank, at = [], 0
         for x, y in spans:
             blank += [text[at:x], "\x00" * (y - x)]

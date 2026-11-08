@@ -1134,10 +1134,15 @@ union of their hits, hits that overlap or touch one span. Order does not matter,
 taking the blocks after the known values let a known line inside a key (an unencrypted OpenSSH key's first body line is
 the same in every key of its type) break the key's rule, and taking them first let the no-END rule eat the start of a
 token on the next line (the first lines of a key, as `head -4` gives, then `ghp_...`) so no rule saw the rest. A round
-then runs again on the text with every hit so far blanked out (NULs, the same length), until nothing new is found,
+then runs again on the text with every hit so far blanked out (NULs, the same length), until nothing new is found
+(at most 3 more rounds, `scrub.EXTRA_ROUNDS`: in 30,000 glued test texts none needed more than 2, and without a cap
+planted glued tokens cost a full scan each, 800 of them 8.9 s),
 since a hit can make the edge another rule needs (a known value right before a token meets the token's
 `(?<![A-Za-z0-9])`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
-escaped break). The private-key rules take one or more backslashes before `n` or `r` (JSON inside JSON).
+escaped break). The private-key rules take one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
+that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,
+`pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), as claude-scrub
+does.
 `redact()` scans every character, marker-shaped text included; it sets aside only an exact `[redacted]` or
 `[redacted N]` (1 to 4 digits, no secret), so a known value can't cut into one.
 

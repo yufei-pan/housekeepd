@@ -530,3 +530,35 @@ def test_a_literal_marker_text_left_unchanged_saves():
     stored = "pw: " + "Hunter2" "pass9x" + "\nnote [redacted\nend"
     assert save(stored, lambda s: s) == stored
     assert save(stored, lambda s: s + "\nmore") == stored + "\nmore"
+
+
+def test_the_extra_hit_rounds_are_capped_so_planted_text_costs_linear_time(monkeypatch):
+    """R32: a chain of glued telegram-shaped tokens, each ending in a digit, needs the one before blanked for its
+    `(?<![0-9])`: one more round a token. Capped at EXTRA_ROUNDS (the measured reason is beside it), 800 of them (37
+    KB) take a handful of rounds, not 801 (8.9 s uncapped)."""
+    import time
+    calls = []
+    real = scrub._hits_once
+    monkeypatch.setattr(scrub, "_hits_once", lambda t, k: calls.append(1) or real(t, k))
+    tok = "1234567890:AA" + "b" * 32 + "7"    # made up
+    text = "x " + tok * 800 + " end"
+    start = time.process_time()
+    out = redact(text)
+    assert len(calls) <= 1 + scrub.EXTRA_ROUNDS and time.process_time() - start < 1
+    assert out.startswith("x [redacted]")
+
+
+def test_a_json_escape_before_a_token_counts_as_its_edge():
+    """R33: a rule that refuses a letter or digit before its match also takes a JSON escape there (`\\n`, `\\r`,
+    `\\t`), as text a tool prints as JSON has: each token kind, a netrc password, a Nextcloud app password and a
+    `mysql -p` command right after `\\n`."""
+    b = "Ab1" * 14
+    for secret in ("hf" "_" + b, "xa" "i-" + b, "r8" "_" + b, "AQ." + b, "sk" "_live_" + b, "sk" "_test_" + b,
+                   "rk" "_live_" + b, "sk-" + "A1b2" * 9, "1//0" + b, "Ab1cd-Ef2gh-Ij3kl-Mn4op-Qr5st"):
+        for esc in ("\\n", "\\r", "\\t"):
+            text = '{"log": "first line' + esc + secret + ' rest"}'
+            assert secret[3:] not in redact(text), (secret[:5], esc)
+    netrc = '{"file": "machine example.com\\nlogin alice\\npassword ' + "Hunter2" "pass9x" + '\\n"}'
+    assert "Hunter2" "pass9x" not in redact(netrc)
+    assert "Pw1" "x9q" not in redact('{"cmd": "cd /tmp\\nmysql -u alice -p' + "Pw1" "x9q" + ' myapp"}')
+    assert "pw" in redact("the \\npw is plain text") and "plain" in redact("the \\npw is plain text")    # no value
