@@ -358,8 +358,12 @@ don't raise these again.
 
 ### Three private-key rules where one could do
 - Kind: deferred.
-- What the operator sees: nothing different; it is a part that can go. Two of the rules take a plain block (with and
-  without its END line) and the third a block with a prefix or a colour code on every line; on a plain block the
+- What the operator sees: a live run's output after a line that names a head (a note, a grep hit) is held until no
+  key rule can reach past it: about 1 KB more, but while every line after it holds only letters, digits, spaces and
+  `+/=:-.,()_` (an `ls -l` listing, compiler command lines) it is held until a line with another character comes or
+  the run ends, then sent as the stored copy reads (nothing is hidden by the hold, only late). Folding the first two
+  rules into the third caps this hold at about 1 KB. It is also a part that can go: two of the rules take a plain
+  block (with and without its END line) and the third a block with a prefix or a colour code on every line; on a plain block the
   first and third give the same span. One more: the no-END rule's body takes digits and spaces, so after a key cut
   short it also hides the first digits of the next line (a timestamp's year, up to its `-`).
 - Why: the third rule needs body lines of 64 or more characters, and the tests' made-up blocks are 56 wide; and the

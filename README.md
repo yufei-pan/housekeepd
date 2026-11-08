@@ -169,9 +169,10 @@ refused (409) with the words to keep it, delete it or retype its secret; so is m
 hides it (it would show), a marker from another copy of the notes (an older one pasted back after a reload, or another
 host's), and a save made after the notes or a secret changed ("reload the notes"). With `hk notes
 HOST --set TEXT`, add `--read FILE` (the `hk notes HOST` output you edited) so a change in between is refused too; a marker from an older print is
-refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A run's live output is held after a private-key header
-until no key rule can reach past it (about 1 KB more after a header with no key), then sent as the stored copy
-reads. A value under 8 characters in
+refused with or without it. A marker typed with no name, `[redacted 2]`, means value 2 of the notes as you read them. `hk notes HOST --append` adds a line at the server. A run's live output is held after a line that names a private-key header
+until no key rule can reach past it: about 1 KB more after a header with no key, but to the end of the run while
+every line after it is made only of letters, digits, spaces and `+/=:-.,()_` (an `ls -l` listing, compiler command lines); a line
+with any other character ends that hold. It is then sent as the stored copy reads. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 

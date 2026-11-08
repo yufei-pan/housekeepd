@@ -1372,8 +1372,11 @@ held text ends in a piece its cut branch would take were the text to end there (
 at most `PEM_REACH` characters have passed since a cut END line (`PEM_ARMOUR_CUT`) within reach of the last body run. A
 line that brings a tail and leaves no head open after it ends the hold too (two keys run together, one's tail and the
 next one's head on a line, stay one hold). Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
-so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it; after any
-head the stream holds up to about 1 KB more before sending. The held lines are a list and only the new line is checked,
+so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it. After a
+lone head (one with no key after it) the stream holds about 1 KB more before sending, but only while the lines that
+follow are not in the first two rules' body class: while every line is (an `ls -l` listing, compiler command lines: only
+letters, digits, spaces and `+/=:-.,()_`) it holds until a line with another character comes or the run ends, because a
+tail arriving later would make the first rule take the whole listing. The held lines are a list and only the new line is checked,
 so a hold is linear in the block (one door pass over it when it is sent: 0.86 s CPU for a 1.2 MB block, 0.75 s for a
 1.1 MB prefixed one). A run that ends inside a hold sends `scrub.redact` of what was held; runs have timeouts and a
 1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,

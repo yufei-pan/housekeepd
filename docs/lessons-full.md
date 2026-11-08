@@ -586,8 +586,9 @@ entries go last, in the same commit as the change:
   `PEM_REACH` characters have passed since the head or its last body line, or while the held text ends in a piece
   its cut branch would take were the text to end there. So a line that only names a head now shows as the door shows
   it (it was one `[redacted]`); a block with no END at the end of a run ends without its newline, as the door's copy
-  does; a header value such as `4,ENCRYPTED` shows as it does in the stored copy; and after any head the stream holds
-  up to about 1 KB more before sending. `_tail_of` and `_cut` are gone.
+  does; a header value such as `4,ENCRYPTED` shows as it does in the stored copy; and after a lone head the stream holds
+  about 1 KB more before sending, and while every line after it is in the first two rules' body class (`ls -l`
+  listings, compiler command lines) until a line with another character comes or the run ends. `_tail_of` and `_cut` are gone.
 - Why we had to change: the third private-key rule. The old hold ended at the first line the plain body class can't
   hold, and a journal line holds `[`: with the rule and the old hold, the stream showed 18,368 lines in 832 of 3,080
   test texts, and 11,999 of 12,000 lines of a 1.1 MB prefixed block. Holding for the new reach and sending one marker
