@@ -578,3 +578,22 @@ entries go last, in the same commit as the change:
   client's record of what it read is refused, never read against a newer view. Name the view by what it shows and by
   the stored version it shows (here the write time every write changes): what a number stands for can change while
   what the view shows doesn't. It needs no new state or key, survives a restart, and says nothing secret.
+
+## 2026-11-08 A stream sends what it held as the door would
+- Changed: a run's stream (`web._LineDoor`) now sends what it held after a private-key head as `scrub.redact` of it,
+  the door's own redaction, and holds while any key rule could still reach past the held text: the first two rules
+  while every line is one their body holds, the third (a prefix or a colour code on every line) while at most
+  `PEM_REACH` characters have passed since the head or its last body line, or while the held text ends in a piece
+  its cut branch would take were the text to end there. So a line that only names a head now shows as the door shows
+  it (it was one `[redacted]`); a block with no END at the end of a run ends without its newline, as the door's copy
+  does; a header value such as `4,ENCRYPTED` shows as it does in the stored copy; and after any head the stream holds
+  up to about 1 KB more before sending. `_tail_of` and `_cut` are gone.
+- Why we had to change: the third private-key rule. The old hold ended at the first line the plain body class can't
+  hold, and a journal line holds `[`: with the rule and the old hold, the stream showed 18,368 lines in 832 of 3,080
+  test texts, and 11,999 of 12,000 lines of a 1.1 MB prefixed block. Holding for the new reach and sending one marker
+  would have hidden up to 1 KB after every lone head.
+- Original design was wrong because: the hold approximated the door, one marker for what it held and its own
+  clipping of the line that ended it, which was right only while the hold followed one rule's class. Each new rule
+  needed a new approximation, and each was a place where the stream and the stored copy could differ.
+- Lesson: a stream sends what it held as the door would, never an approximation: hold while any rule could reach past
+  the held text, then send the door's own redaction of it. Holding longer than needed only delays output.

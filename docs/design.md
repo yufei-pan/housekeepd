@@ -1129,7 +1129,7 @@ it; the scout reviews it, through `listeners:<host>`.
 `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
 conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
 the scout's, and the API's door), so a value added there needs no new call site. `scrub.redact` and the notes view
-are one pipeline (`scrub._hidden`): every rule (the two private-key rules, the known values, the pieces a cut left, the
+are one pipeline (`scrub._hidden`): every rule (the three private-key rules, the known values, the pieces a cut left, the
 token rules, the value rules) looks at the same text, never at another rule's result, and the hidden spans are the
 union of their hits, hits that overlap or touch one span. Order does not matter, so no rule's match can hide another's:
 taking the blocks after the known values let a known line inside a key (an unencrypted OpenSSH key's first body line is
@@ -1146,8 +1146,19 @@ covers what a rule finds on the text, or on it with the hits so far collapsed; n
 in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
 escaped break). Each ANSI CSI sequence (a colour code from `grep --color=always`, raw or JSON-escaped as `\u001b[`; any final byte, so a bare `ESC[` and the letter after it are one space too, which a value after a label behind it needs) is one space
 to the rules on the lines that hold one, positions mapped back the same way, so a token right after a colour code's `m` meets its rule's edge (the codes
-themselves stay). A private key with a colour code on every line is not joined up into one block (deferred: docs/limitations.md). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
-not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The private-key rules take
+themselves stay). A window that ends before the text gets its newline and `-----` after it, so no rule takes a
+line's end for the text's (the third private-key rule's `\Z`). The END-seeking private-key rule stops at the next `-----BEGIN ` (repeated heads with no END cost linear time,
+not quadratic), and a no-END block's run-on over a cut word stops at PEM armour (`-----`). The third private-key
+rule (claude-scrub's `PEM_PREFIXED`, the same text) takes a key with a prefix, a quote mark or a colour code on every
+line (journal lines, `> `, a repr or JSON list of lines, `git diff --color`, `bat`, `grep -n`): from a head, one or
+more body runs (64 or more base64 characters holding both cases, `PEM_RUN`: hex ids, sha256 sums and overlay2 paths
+are one case), each within `PEM_REACH` (1024) characters of the one before, then within reach the END line or the end
+of the text (a key cut short); or a head and then a base64 piece of 16 or more that ends the text (a key cut inside its
+first line, `PEM_CUT`). Everything between is gap except armour (`-----` and no sixth dash) and our own marker
+(`[redacted`, so the notes view's short markers bring no run into reach and the door leaves the view as it is). It is
+one span, prefixes included, so it is one value in the notes view and the stream can send exactly what the door
+would. Its loop is possessive, as the first two rules' now are (a long block keeps no backtracking frame per line or
+character). The private-key rules take
 one or more backslashes before `n` or `r` (JSON inside JSON), and every rule
 that refuses a letter or digit before its match (`hf_`, `xai-`, `r8_`, `AQ.`, `sk_live`, the Nextcloud app password,
 `pass`/`password` words, the `mysql -p` command) also takes a JSON escape there (`\n`, `\r`, `\t`), as claude-scrub
@@ -1255,7 +1266,9 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   alone shows moves the cut past it too, and the check runs again. The check is rule-free, so it holds for rules copied
   in later, and it has no line-boundary shortcut (key blocks and the curl and mysql gaps cross lines).
   `test_a_cut_at_any_offset_of_any_rule_keeps_what_it_keeps_hidden` pins it for every rule, at every offset, both ways,
-  plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (8192 characters) of the cut,
+  plain, JSON-escaped, colour-coded and CRLF. The spans are looked for within `CUT_REACH` (16384 characters: over an RSA-8192 key printed in journal lines, 11.2
+  KB, about 12.9 KB at the longest host name; at 8192 a tail kept from 90% into such a key showed 10 body lines, and
+  16384 costs 5 to 11 ms more a cut) of the cut,
   or the longest known value's longest text when that is more (each ASCII letter or digit 1, it is
   always itself; every other character 12, the longest form one takes in `_encodings`), so an unlabelled known value longer than the reach is whole in it; the cost follows the limit, not
   the input; a kept tail's window starts `CUT_REACH` before the run of non-space
@@ -1347,18 +1360,20 @@ config.secrets())`: every string, dict keys included, redacted (two keys that re
 two routes. A run's stream (`_run`) is redacted as it streams (`_LineDoor`), with the current known set asked for
 each piece of output (`Config.secrets()` re-reads the key files only when one changed, but each call walks the folders
 and stats every file: 0.38 ms for 300 files), so a key that joins a secret file mid-run counts from the next piece;
-scrub's one rule that spans lines, the private-key block, is held from a line that leaves a head open (no tail after
-its last head) until a line brings a tail and leaves no head open after it (two keys run together, one's tail and the
-next one's head on a line, stay one hold, and so does a line that opens a new head after a cut-short key), and then redacted as one text, so the stream's lines, joined, read like the
-door's redaction of the stored copy. The held lines are a list and only the new line is checked (a tail, or whether the
-rule's body can hold it: `scrub.PEM_BODY`, the one class the rule and the hold share, so a block indented in YAML or a
-k8s secret is held as the rule takes it), so a hold is linear in the block. A line with a character the body can't
-hold ends the hold: what was held goes out as one `[redacted]` and the stream goes on, so a line that only names a head
-(a grep for it) costs one marker, not the rest of the run; plain words after it are in the body's class, so they stay
-in that marker until such a line comes. The line that ends a hold goes out as the stored copy's redaction shows it
-in context (the spans over the held lines and it, clipped to it): the second private-key rule (a head with no tail)
-runs through the base64 into that line, up to its first character outside the rule's class. A run that ends inside a block sends the held part as one `[redacted]`;
-runs have timeouts and a 1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
+the stream sends exactly what the door makes of the stored copy (its pieces, joined, are `scrub.redact` of the whole
+output). scrub's only rules that span lines are the private-key rules, which start at a head, so a line that leaves a
+head open (no tail after its last head) starts a hold, and the hold lasts while any of them could still reach past its
+last line: the first two while every line since the head is one their body holds (`scrub.PEM_BODY`, the class they and
+the hold share, so a block indented in YAML or a k8s secret is held as they take it); the third while at most
+`PEM_REACH` characters have passed since the head or the last body run within reach of the one before, or while the
+held text ends in a piece its cut branch would take were the text to end there (blank lines after it keep that so). A
+line that brings a tail and leaves no head open after it ends the hold too (two keys run together, one's tail and the
+next one's head on a line, stay one hold). Then what was held goes out as `scrub.redact` of it: no rule reaches past it,
+so the stored copy hides it alike. A hold that lasts longer than needed only delays output, never changes it; after any
+head the stream holds up to about 1 KB more before sending. The held lines are a list and only the new line is checked,
+so a hold is linear in the block (one door pass over it when it is sent: 0.86 s CPU for a 1.2 MB block, 0.75 s for a
+1.1 MB prefixed one). A run that ends inside a hold sends `scrub.redact` of what was held; runs have timeouts and a
+1 MiB cap, so the hold ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
 the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
 keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
 text, and `/out/<run>/<image>` serves only PNG and JPEG, the two kinds `images.ImageFilter` writes by their magic bytes.

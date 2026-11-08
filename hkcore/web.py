@@ -158,10 +158,13 @@ def _origin(url):
 
 
 _PEM_HEAD, _PEM_TAIL = re.compile(scrub.PEM_HEAD), re.compile(scrub.PEM_TAIL)
-# A line the private-key rule's body can hold: its own character class (scrub.PEM_BODY), so a block the rule takes
-# from the stored copy (indented in YAML, a k8s secret) is held whole here too. A line with any other
-# character can't be in the block, so a hold that reaches one was not a key.
+# A line the first two private-key rules' body can hold: their own character class (scrub.PEM_BODY), so a block they
+# take from the stored copy (indented in YAML, a k8s secret) is held whole here too. A line with any other character
+# stops them.
 _PEM_BODY = re.compile(scrub.PEM_BODY + "*")
+# A body line of the third rule (a key with a prefix on every line), and a line that ends in a piece its cut branch
+# takes when the text ends there: the rule's own pieces.
+_PEM_RUN, _PEM_CUT = re.compile(scrub.PEM_RUN), re.compile(scrub.PEM_CUT)
 _LINES = re.compile(r"[^\n]*\n|[^\n]+")
 
 
@@ -174,20 +177,26 @@ def _opens(line):
 
 
 class _LineDoor:
-    """A run's output redacted as it streams, so the stream reads like the door's redaction of the stored copy. scrub
-    has one rule that spans lines, the private-key block: a line that leaves a head open (no tail after it) starts a
-    hold, kept (a list: each new line is checked alone) until a line brings a tail and leaves no head open after it (two
-    keys run together, one's tail and the next one's head on a line, stay one hold; so does a line that opens a new
-    head, a cut-short key glued to the next one's), and then redacted as one text. Any other line the block's body
-    can't hold (`_PEM_BODY`, the rule's own class) ends the hold: what was held goes out as one
-    [redacted] and the stream goes on, so a line that only names a head (a grep for it) costs one marker, not the rest
-    of the run; lines the body could hold (base64, `Name: value` headers, plain words) stay in that marker. A run that
-    ends inside a block sends the held part as one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the
-    hold always ends. `known` is a function giving the current known set, asked for each piece of output: a key added
-    to a secret file mid-run counts from the next piece (Config.secrets re-reads only when a file changed)."""
+    """A run's output redacted as it streams, so the stream sends exactly what the door makes of the stored copy:
+    the joined output is scrub.redact of the joined input. scrub's only rules that span lines are the private-key
+    ones, which start at a head. So a line that leaves a head open (no tail after it) starts a hold, and the hold lasts
+    while any of those rules could still reach past its last line:
+    - the first two (a block of base64 lines, with or without its END line): while every line since the head is one
+      their body holds (`_PEM_BODY`, their own class);
+    - the third (a prefix, a quote mark or a colour code on every line): while at most scrub.PEM_REACH characters have
+      passed since the head or the last body run (`_PEM_RUN`) within reach of the one before, or while the held text
+      ends in a piece its cut branch would take were the text to end there (`_PEM_CUT`; blank lines after it keep
+      that so).
+    A line that brings a tail and leaves no head open after it ends the hold too (two keys run together stay one). Then
+    what was held goes out as scrub.redact of it, the door's own redaction: no rule can reach past it, so the stored
+    copy hides it alike. Holding longer than needed only delays output. A run that ends inside a hold sends
+    scrub.redact of what was held. Runs have timeouts and their output a 1 MiB cap, so the hold always ends. `known`
+    is a function giving the current known set, asked for each piece of output: a key added to a secret file mid-run
+    counts from the next piece (Config.secrets re-reads only when a file changed)."""
 
     def __init__(self, known):
         self.known, self.held, self.partial = known, [], ""
+        self.body, self.gap, self.since_head, self.cut = True, 0, 0, False
 
     def feed(self, text):
         """What to send for a piece of output: a list of texts, empty while a block is held. A line longer than the
@@ -197,6 +206,30 @@ class _LineDoor:
         cut = text.rfind("\n") + 1
         text, self.partial = text[:cut], text[cut:]
         return self._lines(text, self.known()) if text else []
+
+    def _hold(self, line):
+        """Take `line` into a hold; whether a key rule could still reach past it."""
+        self.held.append(line)
+        if _opens(line):    # a new head: every rule starts again from it
+            self.body, self.gap, self.since_head = True, 0, 0
+            self.cut = _PEM_CUT.search(line) is not None
+            return True
+        if _PEM_TAIL.search(line):    # a tail, and no head open after it
+            return False
+        self.body = self.body and _PEM_BODY.fullmatch(line) is not None
+        first = _PEM_RUN.search(line)
+        if first and self.gap + first.start() <= scrub.PEM_REACH:    # the next body run of the chain
+            last = first
+            for last in _PEM_RUN.finditer(line, first.end()):
+                pass
+            self.gap = len(line) - last.end()
+        else:
+            self.gap += len(line)
+        if line.strip(" \t\r\n"):    # blank lines leave the cut branch as it was: it takes them after its piece
+            end = _PEM_CUT.search(line)
+            self.cut = end is not None and self.since_head + end.start() <= scrub.PEM_REACH
+        self.since_head += len(line)
+        return self.body or self.gap <= scrub.PEM_REACH or self.cut
 
     def _lines(self, text, known):
         """What to send for whole lines of output (the last may lack its newline at the end of a run)."""
@@ -210,48 +243,26 @@ class _LineDoor:
                 plain.clear()
 
         for line in _LINES.findall(text):
-            opens = _opens(line)    # on the line as it came, before any of it is hidden: a new head stays seen
             if self.held:
-                if _PEM_TAIL.search(line):
-                    self.held.append(line)
-                    if not _opens(line):
-                        held, self.held = "".join(self.held), []
-                        out.append(scrub.redact(held, known))
-                    continue
-                if _PEM_BODY.fullmatch(line) or opens:    # a body line, or a new head: the hold goes on
-                    self.held.append(line)
-                    continue
-                line = self._tail_of(line, known)
-                out.append(self._cut())
-            if opens:
+                if not self._hold(line):    # no key rule reaches past this line: the door's redaction of the hold
+                    out.append(scrub.redact("".join(self.held), known))
+                    self.held = []
+            elif _opens(line):
                 flush()
-                self.held = [line]
+                self._hold(line)
             else:
                 plain.append(line)
         flush()
         return out
 
-    def _tail_of(self, line, known):
-        """The line that ended a hold, with what the stored copy's redaction hides of it in context: the second
-        private-key rule (a head with no tail) runs through the base64 into this line, up to its first character
-        outside the rule's class. The spans over the held lines and this one, clipped to it, become [redacted]."""
-        at = sum(len(x) for x in self.held)
-        out, cur = [], 0
-        for x, y in scrub.hidden_spans("".join(self.held) + line, known):
-            x, y = max(x - at, cur), min(y - at, len(line))
-            if x < y:
-                out += [line[cur:x], scrub.REDACTED]
-                cur = y
-        return "".join(out) + line[cur:] if out else line
-
-    def _cut(self):
-        text, self.held = "".join(self.held), []
-        return scrub.REDACTED + ("\n" if text.endswith("\n") else "")
-
     def end(self):
-        out = self._lines(self.partial, self.known()) if self.partial else []
+        known = self.known()
+        out = self._lines(self.partial, known) if self.partial else []
         self.partial = ""
-        return out + ([self._cut()] if self.held else [])
+        if self.held:
+            out.append(scrub.redact("".join(self.held), known))
+            self.held = []
+        return out
 
 
 def _done(r, offer=None):

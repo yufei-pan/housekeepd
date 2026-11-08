@@ -287,7 +287,7 @@ def test_the_sweeps_character_cuts_keep_no_piece(engine, secret, hidden):
 def test_a_labelled_value_longer_than_the_reach_stays_hidden_either_way(form):
     """A value's match ends at a space, so a value longer than CUT_REACH is one run: a tail cut deep in it still reads
     back to its label, and a head's window ending inside it still matches."""
-    value = ("Ab1x" * 2300)[:9000]
+    value = ("Ab1x" * scrub.CUT_REACH)[:scrub.CUT_REACH + 800]
     text = "x" * 500 + " " + "pass" + "word=" + value + " and more " + "y" * 500
     if form == "json":
         text = json.dumps({"message": text})
@@ -341,10 +341,10 @@ def test_every_cut_of_outside_text_knows_the_key_files_values(engine, value):
 
 @pytest.mark.parametrize("form", ["plain", "json"])
 def test_an_unlabelled_known_value_longer_than_the_reach_stays_hidden_either_way(form):
-    """A key file's 9 KB passphrase line: no label, no pieces (it has spaces), longer than CUT_REACH. The window
+    """A key file's 17 KB passphrase line: no label, no pieces (it has spaces), longer than CUT_REACH. The window
     reaches as far as the longest known value can, so the value is whole in it wherever the cut falls."""
     words = ["Tr4" + "mpo", "lin9", "Qu" + "ar7z", "vex2" + "Ul"]
-    value = " ".join(words[i % 4] for i in range(1800))[:9000]
+    value = " ".join(words[i % 4] for i in range(4000))[:scrub.CUT_REACH + 800]
     text = "x" * 500 + " " + value + " and more " + "y" * 500
     if form == "json":
         text = json.dumps({"message": text})
@@ -360,5 +360,24 @@ def test_the_reach_counts_a_letter_or_digit_once_and_any_other_character_as_its_
     letters = ("Ab3d" * 5000)[:20000]    # a base64-like key-file line: always itself in the text
     assert scrub._reach((letters,)) == 20000
     mixed = "Ab3" + "/" * 2 + "Cd4" + "é"
-    assert scrub._reach((mixed + "x" * 9000,)) == 9006 + 3 * scrub.ENCODED_MAX
+    assert scrub._reach((mixed + "x" * 20000,)) == 20006 + 3 * scrub.ENCODED_MAX
     assert scrub._reach(("short" + "Ab1",)) == scrub.CUT_REACH
+
+
+def test_a_cut_inside_a_prefixed_key_keeps_none_of_it():
+    """A 100-line key in journal lines (about 11.2 KB, an RSA-8192 key's size in that shape), 20 KB of log on each
+    side, cut at 10 to 90% into the key: the kept head or tail, read alone, shows no body line. The tail's window
+    reaches CUT_REACH back for the key's head: at 8192 a tail kept from 90% in showed its lines."""
+    from test_hk_scrub import _runs
+    prefix = lambda i: "2026-11-08T10:%02d:%02d+0000 host-01 sshd-keygen[1234]: " % (i // 60 % 60, i % 60)
+    body = _runs(100, 71)
+    key = "".join(prefix(i) + x + "\n" for i, x in enumerate(["-----BEGIN " "PRIVATE KEY-----"] + body +
+                                                              ["-----END " "PRIVATE KEY-----"]))
+    log = "".join(prefix(i) + "request %d done in 12 ms\n" % i for i in range(500))
+    assert len(key) // 1000 == 11 and len(log) // 1000 >= 20    # about 11.2 KB of key, 20 KB of log each side
+    text = log + key + log
+    for pct in (10, 30, 50, 70, 90):
+        at = len(log) + len(key) * pct // 100
+        for kept in (text[:scrub.cut_back(text, at)], text[scrub.cut_forward(text, at):]):
+            shown = scrub.redact(kept)
+            assert not any(b[:12] in shown or b[-12:] in shown for b in body), pct

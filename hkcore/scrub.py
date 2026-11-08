@@ -1,20 +1,25 @@
 r"""Secret patterns out of text that leaves this machine or housekeepd: every push, the triage model's why, and every
 answer of the API (web.py's door, `redact_tree`).
 
-The rules below are copied from claude-scrub (its claude_scrub.py) at commit
-3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), copied on 2026-11-08: TOKEN_RULES,
-VALUE_RULES and the names, helpers and checks they use. They match it but for these, on purpose:
+The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
+3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
+prefixed-keys branch for the private-key rules: TOKEN_RULES, VALUE_RULES and the names, helpers and checks they use.
+They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
-- the two private-key rules take no `[REDACTED:label]` inside a block: that is claude-scrub's own marker, which its
-  hook writes over a value it hid; housekeepd's own markers are set aside instead (_hidden).
+- claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
+  can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
+  instead, _hidden), so these copies leave that alternation out. The third rule's gap crosses it in both.
 Changes both repos made together, so they are not differences: the END-seeking rule stops at the next `-----BEGIN `
 (S9 there, R35 here: repeated heads cost linear time), one or more backslashes before `n` or `r` in a block (R30:
 JSON in JSON), `_` in a block's body (S10, R40: `grep -rn` output whose path has one), and a JSON escape (`\n`, `\r`,
 `\t`) taken as the edge for every rule that refuses a letter or digit before its match (S13, R33), and each ANSI CSI
-sequence (a colour code) seen as one space on the lines that hold one (S19, R44). A difference: claude-scrub's S24
-narrowed that sequence to `ESC[...m` and `ESC[K`; here the final byte stays broad (R47, the comment on _CSI). How the rules are
-applied is housekeepd's own: the union of every rule's hits (_hidden), not rewriting in turn. When claude-scrub's
-patterns change, copy them again with the new commit here."""
+sequence (a colour code) seen as one space on the lines that hold one (S19, R44); the first two private-key rules'
+loops possessive (S62: a long block keeps no backtracking frame per character), and the third private-key rule,
+PEM_PREFIXED, for a key with a prefix, a quote mark or a colour code on every line (with PEM_RUN, PEM_REACH, PEM_GAP
+and PEM_CUT, the pieces it is built from). A difference: claude-scrub's S24 narrowed the CSI sequence to `ESC[...m`
+and `ESC[K`; here the final byte stays broad (R47, the comment on _CSI). How the rules are applied is housekeepd's
+own: the union of every rule's hits (_hidden), not rewriting in turn. When claude-scrub's patterns change, copy them
+again and name the change here."""
 import bisect
 import functools
 import hashlib
@@ -52,6 +57,35 @@ QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in
 PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
 PEM_TAIL = r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
 PEM_BODY = r'''(?:\\+[nr]|[\sA-Za-z0-9+/=:\-.,()_])'''    # one character of a block's body (the stream's hold uses it too)
+# A key's full body line: a run of 64 or more base64 characters holding both cases, not the tail of a longer run.
+# 64: RFC 7468 wraps PEM at 64 (OpenSSH writes 70), so it is the widest floor that still sees every key's full lines.
+# Both cases: hex ids, sha256 sums and overlay2 paths are one case; a random 64-character base64 line lacks a case
+# with odds of about 6e-15 (and would then just be gap).
+PEM_RUN = r'(?<![A-Za-z0-9+/])(?=[A-Za-z0-9+/]*?[a-z])(?=[A-Za-z0-9+/]*?[A-Z])[A-Za-z0-9+/]{64,}'
+# The furthest apart two body lines can be, and the furthest the END line can be from the last one. It covers the
+# short journal and log formats: the widest gap measured in them is 743 characters (a head to its first line in an
+# encrypted traditional PEM, its two headers and blank line, under delta's line numbers and 24-bit colour,
+# JSON-escaped twice), and journal prefixes measured on a busy host reach 64 (300,000 lines). 1024 leaves a third over that. A
+# longer reach hides more ordinary text: a lone head took text with it in 4 of 25 log chunks at 1024, 10 at 2048 and
+# 14 at 8192, and at 8192 a key with no END line hid the rest of its text in 138 of 150 samples.
+PEM_REACH = 1024
+# What can sit between them: anything except PEM armour and our own marker (the notes view swaps a hidden value for
+# `[redacted N]`, which must not bring a body line into reach: redact(view) would then differ from the view).
+# claude-scrub's `[REDACTED:` stays crossable there. Armour is five dashes and no sixth: a key deleted in a diff reads
+# `------END`, whose first dash is gap. _window_hits' guard ('\n-----' after a window that ends before the text)
+# relies on five dashes then nothing stopping it.
+PEM_GAP = r'(?:(?!-----(?!-)|\[redacted)[\s\S]){0,%d}?' % PEM_REACH
+# A key cut inside its first body line: a base64 piece of 16 or more characters that ends the text, or ends it but
+# for the spaces and newline a print or echo of the cut text adds. Below 16 a piece holds no private bits in PKCS#8
+# (its shortest header fills 21 characters) and at most about 34 of 256 in a SEC1 EC key (its header fills 9.3), so
+# 222 or more stay unknown in every key type; a lower floor hides more after a lone head near the end of a cut text.
+PEM_CUT = r'(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16,}[ \t\r\n]*\Z'
+# A key with a prefix, a quote mark or a colour code on every line: from the head, one or more body runs, each within
+# PEM_REACH of the one before, then within reach the END line or the end of the text (a key cut short); or a head and
+# then, at the end of the text, a key cut inside its first line. It stops before armour (the next head starts its own
+# match) and when no body run comes within reach. Possessive, so a long chain keeps no backtracking frame per line.
+PEM_PREFIXED = (PEM_HEAD + '(?:(?:' + PEM_GAP + PEM_RUN + ')++(?:' + PEM_GAP + '(?:' + PEM_TAIL + r'|\Z))?|'
+                + PEM_GAP + PEM_CUT + ')')
 PLACEHOLDERS = {'pass', 'password', 'passwd', 'pw', 'pwd', 'secret', 'token', 'pass123'}
 
 
@@ -91,8 +125,16 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('telegram-bot-token', r'(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
-    ('private-key', PEM_HEAD + '(?:(?!-----BEGIN )' + PEM_BODY + ')*?' + PEM_TAIL),    # stops at the next head
-    ('private-key', PEM_HEAD + r'''(?:\\+[nr]|\s)+(?=[A-Za-z0-9+/]{40})(?:\\+[nr]|[\sA-Za-z0-9+/=])+'''),
+    # The first rule stops at the next BEGIN line (cut-short blocks would make it quadratic) and takes `_`, as in
+    # the path of grep -rn output; the second takes a block with no END line. Their loops are possessive, so a long
+    # block keeps no backtracking frame per character (153 MB per MiB of base64 before, measured). Each character has one
+    # parse (a backslash run or a class character), so they match what the lazy and greedy loops did:
+    # the first stops where the END line begins, as the lazy loop did.
+    ('private-key', PEM_HEAD + '(?:(?!-----BEGIN |' + PEM_TAIL + ')' + PEM_BODY + ')*+' + PEM_TAIL),
+    ('private-key', PEM_HEAD + r'''(?:\\+[nr]|\s)++(?=[A-Za-z0-9+/]{40})(?:\\+[nr]|[\sA-Za-z0-9+/=])++'''),
+    # The third takes a key with a prefix, a quote mark or a colour code on every line (a journal, `> `, a repr,
+    # git diff, bat, grep -n), as PEM_PREFIXED says.
+    ('private-key', PEM_PREFIXED),
     ('password-hash', r'\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}|\$argon2(?:id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+'
                       r'\$[A-Za-z0-9+/]{8,}\$[A-Za-z0-9+/]{16,}|\$[56]\$(?:rounds=[0-9]+\$)?[./A-Za-z0-9]{1,16}\$'
                       r'[./A-Za-z0-9]{43,86}|\$y\$[./A-Za-z0-9]+\$[./A-Za-z0-9]+\$[./A-Za-z0-9]{43}'),
@@ -537,9 +579,11 @@ def _window_hits(text, groups, char, hits):
     """hits() on the lines of `text` that hold one of `groups` (sorted, apart), each group collapsed to `char`, the
     spans mapped back to `text`: a span that starts or ends on a collapsed character covers its group whole. Only
     those lines, and every other line reads as it did: an edge before a token, a bounded gap and a value after its
-    label all lie on one line. The private-key block rules run across lines, so a block with a group on every line
-    is not joined up (deferred in docs/limitations.md: a colour code on every line of a key). The map is a bisect over the groups, so the cost is the lines
-    rescanned, not a list as long as the text (a 1 MiB run with one hit rescans one line)."""
+    label all lie on one line. A window that ends before the text gets its newline and armour after it, so no rule
+    takes the window's end for the text's (the third private-key rule's `\\Z`, a key cut short): PEM_GAP stops at five
+    dashes with nothing after them, and no other rule's match crosses a newline into `-----`. The map is a bisect over
+    the groups, so the cost is the lines rescanned, not a list as long as the text (a 1 MiB run with one hit rescans
+    one line)."""
     windows = []    # [start, end) of the lines that hold a group, merged
     for x, y in groups:
         ws, we = text.rfind("\n", 0, x) + 1, text.find("\n", y)
@@ -560,6 +604,8 @@ def _window_hits(text, groups, char, hits):
             length += 1
             at, g = y, g + 1
         parts.append(text[at:we])
+        if we < len(text):
+            parts.append("\n-----")    # the text goes on: not its end to the rules (a span over the newline maps back)
 
         def back(p, end, ws=ws, marks=marks, spans=spans):    # the place in `text` of the window's character p
             i = bisect.bisect_right(marks, p) - 1
@@ -670,11 +716,13 @@ def clean_text(text):
 # How far past a cut cut() reads to find the hidden spans the cut would split, in characters: a cut text's spans are
 # looked for in the text up to this far beyond the cut (or before it, for the start of a kept tail), so the cost
 # follows the cut, not the input (a tool's output can be 1 MiB: a whole scan took 0.6 to 0.8 s there, measured 2026-11-08, under a lock). It
-# is over the largest private key block in common use (an RSA 8192 key's PEM, about 6.4 KB), so a key that straddles
-# the cut is seen with its head; every other rule's match that straddles it is found in far less (the longest bounded
-# match is a quoted `key-value` of at most 200 characters, and an unbounded one still matches when the window ends
-# inside it).
-CUT_REACH = 8192
+# is over the largest private key block in common use printed with a prefix on every line (an RSA 8192 key: 6.4 KB as
+# plain PEM, 11.2 KB in journal short-iso lines, about 12.9 KB at the longest host name), so a key that straddles the
+# cut is seen with its head (at 8192 a tail kept from 90% into such a key showed 10 body lines; each cut costs 5 to
+# 11 ms more, measured 2026-11-08); every other rule's match that straddles it is found in far less (the longest
+# bounded match is a quoted `key-value` of at most 200 characters, and an unbounded one still matches when the window
+# ends inside it). Colour-heavy JSON-escaped shapes of that key reach 24 KB; housekeepd cuts none of those.
+CUT_REACH = 16384
 
 
 def cut(text, limit, known=()):

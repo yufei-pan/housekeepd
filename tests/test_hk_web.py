@@ -2938,33 +2938,42 @@ def test_a_runs_stream_goes_through_the_door_line_by_line(srv):
     assert got[-1]["done"]["reason"] == "exit 1: [redacted]"
 
 
-def test_a_private_key_block_with_no_tail_at_the_end_of_a_run_is_sent_as_one_marker(srv):
+def test_a_private_key_block_with_no_tail_at_the_end_of_a_run_is_sent_as_the_door_hides_it(srv):
+    """The no-END rule takes the block's last newline too, so the door's copy, and the stream, end without one."""
+    from hkcore import scrub
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
-    got = run_lines(srv, ["ok\n", head, corpus.PEM_BODY[0] + "\n", corpus.PEM_BODY[1] + "\n"])
-    assert [x["out"] for x in got if "out" in x] == ["ok\n", "[redacted]\n"]
+    lines = ["ok\n", head, corpus.PEM_BODY[0] + "\n", corpus.PEM_BODY[1] + "\n"]
+    got = run_lines(srv, lines)
+    outs = [x["out"] for x in got if "out" in x]
+    assert outs == ["ok\n", "[redacted]"] and "".join(outs) == scrub.redact("".join(lines), srv.config.secrets())
     assert corpus.PEM_BODY[0] not in json.dumps(got)
 
 
-def test_a_line_that_only_names_a_private_key_head_costs_one_marker_not_the_rest_of_the_run(srv):
+def test_a_line_that_only_names_a_private_key_head_is_sent_as_the_door_shows_it(srv):
+    """A head with no key after it (a grep for it, a log line naming it) is no secret: the door shows it, and so does
+    the stream, once no key rule can reach past what it held."""
+    from hkcore import scrub
     import hk_secret_corpus as corpus
     head = corpus.PEM.splitlines(True)[0]
-    # each held line ends at a line the private-key rule's body can't hold ("[", "!", a quote; `_` it can since R40):
-    # plain words it could
-    got = run_lines(srv, ["ok\n", "grep -- '" + head.strip() + "' file\n", "Nov 07 myapp[12]: started\n", head,
-                          "still output!\n", "last line\n"])
-    outs = [x["out"] for x in got if "out" in x]
-    assert outs == ["ok\n", "[redacted]\n", "Nov 07 myapp[12]: started\n", "[redacted]\n", "still output!\n",
-                    "last line\n"]
+    lines = ["ok\n", "grep -- '" + head.strip() + "' file\n", "Nov 07 myapp[12]: started\n", head, "still output!\n",
+             "last line\n"]
+    got = run_lines(srv, lines)
+    outs = "".join(x["out"] for x in got if "out" in x)
+    assert outs == "".join(lines) == scrub.redact("".join(lines), srv.config.secrets())
 
 
-def test_a_block_ends_its_hold_at_a_line_that_cannot_be_in_it_and_a_real_block_after_it_is_still_caught(srv):
+def test_a_block_a_line_ends_is_sent_as_the_door_hides_it_and_a_real_block_after_it_is_still_caught(srv):
+    """The no-END rule stops at `:`, so the header's value shows in the door's copy, and in the stream alike."""
+    from hkcore import scrub
     import hk_secret_corpus as corpus
     lines = corpus.PEM.splitlines(True)
-    got = run_lines(srv, [lines[0], lines[1], "Proc-Type: 4,ENCRYPTED\n", "\n", "free text [not a key]\n"] + lines)
-    outs = [x["out"] for x in got if "out" in x]
-    assert outs[0] == "[redacted]\n" and outs[1] == "free text [not a key]\n" and outs[2] == "[redacted]\n"
-    assert corpus.PEM_BODY[0] not in json.dumps(got) and "Proc-Type" not in json.dumps(got)    # the headers were in the block
+    sent = [lines[0], lines[1], "Proc-Type: 4,ENCRYPTED\n", "\n", "free text [not a key]\n"] + lines
+    got = run_lines(srv, sent)
+    outs = "".join(x["out"] for x in got if "out" in x)
+    assert outs == scrub.redact("".join(sent), srv.config.secrets())
+    assert outs.startswith("[redacted]: 4,ENCRYPTED\n\nfree text [not a key]\n[redacted]")
+    assert corpus.PEM_BODY[0] not in json.dumps(got)
 
 
 def _stream(lines, known=()):
@@ -2995,7 +3004,7 @@ def test_an_indented_private_key_block_is_held_like_the_rule_takes_it():
         any(scrub.PEM_BODY in p and p.startswith(scrub.PEM_HEAD) and p.endswith(scrub.PEM_TAIL) for n, p in scrub.TOKEN_RULES)
 
 
-def test_the_line_that_ends_a_hold_is_sent_as_the_stored_copy_hides_it():
+def test_the_line_that_ends_a_hold_is_sent_as_the_door_hides_it():
     """The second review's case (R13 follow-up): a head, a base64 line, then a line whose base64-looking start runs on
     into a character outside the body (`~`). That line ends the hold, but the second private-key rule (a head with no
     tail) takes its start in the stored copy; the stream sends it hidden the same way."""
@@ -3007,7 +3016,7 @@ def test_the_line_that_ends_a_hold_is_sent_as_the_stored_copy_hides_it():
     assert tok not in scrub.redact("".join(lines))
     out = _stream(lines)
     assert tok not in "".join(out) and b1 not in "".join(out)
-    assert out[:2] == ["[redacted]\n", "[redacted]\n"]    # the held part, then the line as the stored copy hides it
+    assert "".join(out) == scrub.redact("".join(lines))
 
 
 def test_a_token_across_a_runner_piece_edge_is_redacted_whole(tmp_path):
@@ -3089,15 +3098,17 @@ def test_two_private_keys_run_together_are_both_held():
 
 
 def test_the_hold_is_linear_in_the_lines_of_a_block(srv):
-    from hkcore import web
+    from hkcore import scrub, web
     door = web._LineDoor(lambda: ())
     lines = ["MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n"] * 25_000    # 1.2 MB held after a head with no tail
-    start = time.monotonic()
+    start = time.process_time()
     out = door.feed("-----BEGIN PRIVATE KEY-----\n")
     for line in lines:
         out += door.feed(line)
     out += door.end()
-    assert out == ["[redacted]\n"] and time.monotonic() - start < 2    # 6.7 s with a re-scan of the whole text a line
+    # 0.86 s CPU measured (one door pass over the hold at its end); 6.7 s with a re-scan of the whole text a line
+    assert time.process_time() - start < 3
+    assert out == [scrub.redact("-----BEGIN PRIVATE KEY-----\n" + "".join(lines))]
 
 
 def test_the_stream_reads_the_current_secret_set_for_each_piece_of_output(srv, monkeypatch):
@@ -3120,3 +3131,70 @@ def test_a_known_key_across_a_line_piece_edge_is_caught_on_both_sides(srv):
     got = run_lines(srv, [line[:edge], line[edge:]])
     body = json.dumps(got)
     assert STREAM_KEY[:10] not in body and STREAM_KEY[10:] not in body
+
+
+def _journal(lines, unit="sshd-keygen[1234]"):
+    return ["2026-11-08T10:00:%02d+0000 host-01 %s: %s\n" % (i % 60, unit, x) for i, x in enumerate(lines)]
+
+
+def test_the_stream_holds_a_prefixed_key_and_reads_like_the_door():
+    """A key in journal lines (a prefix on every line, which the first two key rules can't take): the stream holds it
+    and sends what the door makes of the whole output, fed a line at a time or in 7-character pieces."""
+    from hkcore import scrub
+    from test_hk_scrub import _made_key
+    for kind in ("openssh", "pkcs8"):
+        for end in (True, False):
+            key, body = _made_key(kind, end, seed=9)
+            lines = ["boot done\n"] + _journal(key.split("\n")[:-1]) + ["2026-11-08T10:01:00+0000 host-01 cron[9]: ok\n"]
+            text = "".join(lines)
+            for pieces in (lines, [text[i:i + 7] for i in range(0, len(text), 7)]):
+                out = "".join(_stream(pieces))
+                assert not any(b[i:i + 12] in out for b in body for i in range(len(b) - 11)), (kind, end)
+                assert out == scrub.redact(text), (kind, end)
+
+
+def test_a_hold_is_sent_once_no_key_rule_can_reach_past_it():
+    """A lone head line, then journal lines with no body run: once more than PEM_REACH characters have passed and the
+    lines are no block's body (`[`), no key rule can reach further, so the stream sends what it held, before the run
+    ends, as the door reads it: the head shows."""
+    from hkcore import scrub, web
+    door = web._LineDoor(lambda: ())
+    head = "2026-11-08T10:00:00+0000 host-01 app[3]: found " "-----BEGIN " "PRIVATE KEY-----\n"
+    assert door.feed(head) == []
+    log = _journal(["request %d done in 12 ms, all fine" % i for i in range(30)], unit="app[3]")
+    sent, fed = [], [head]
+    for line in log:
+        fed.append(line)
+        sent += door.feed(line)
+        if sent:
+            break
+    assert sent and len("".join(fed)) - len(head) > scrub.PEM_REACH and len(fed) < len(log) + 1
+    assert "".join(sent) == scrub.redact("".join(fed)) == "".join(fed)
+
+
+def test_the_stream_keeps_holding_while_its_hold_ends_in_a_piece_the_cut_branch_would_take():
+    """The third rule's cut branch takes a head and a base64 piece of 16 or more that end the text (a key cut inside
+    its first line). A hold ending in such a piece is no end of the text, so it is held on, over blank lines too,
+    until a line ends it otherwise: the stream reads as the door's copy, which shows the piece."""
+    from hkcore import scrub
+    head = "-----BEGIN " "PRIVATE KEY-----\n"
+    piece = "0123456789abcdef" * 70    # one case: no body run, so it is gap to the run chain
+    for blanks in ("", "\n", " \n\n"):
+        lines = [head, "x[ " + piece + "\n"] + ([blanks] if blanks else []) + ["more [text]\n", "end\n"]
+        text = "".join(lines)
+        assert piece in scrub.redact(text)
+        assert "".join(_stream(lines)) == scrub.redact(text), repr(blanks)
+
+
+def test_a_long_prefixed_block_is_held_in_linear_time():
+    from hkcore import scrub, web
+    from test_hk_scrub import _runs
+    run = _runs(1, 61)[0]
+    lines = _journal(["-----BEGIN " "PRIVATE KEY-----"] + [run] * 12000)    # no tail: held to the end of the run
+    door, out = web._LineDoor(lambda: ()), []
+    start = time.process_time()
+    for line in lines:
+        out += door.feed(line)
+    out += door.end()
+    assert time.process_time() - start < 3    # 0.75 s CPU measured; a re-scan of the hold per line would take minutes
+    assert run[:12] not in "".join(out) and "".join(out) == scrub.redact("".join(lines))

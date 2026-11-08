@@ -356,18 +356,17 @@ don't raise these again.
   both); the fix is a second lane for cases with a push deadline, with a per-request timeout.
 - Revisit when: the next version.
 
-### A private key printed with a prefix on every line shows, unless its file is in `secret_paths`
+### Three private-key rules where one could do
 - Kind: deferred.
-- What the operator sees: a private key that is not in `secret_paths`, printed with something before every line (the
-  journal's `short-iso` lines with their `unit[pid]:`, `> ` quoting, a Python repr of a list of lines) or with a
-  colour code on every line (`git diff --color`, `bat`), shows in the page, `hk`, pushes and the triage model's
-  input. A key whose file is in `secret_paths` is hidden in every shape, since its values are known.
-- Why: the private-key rules take a block whose lines are body characters only. What breaks the block is the `[` `]`
-  of `unit[pid]:`, a quote's `>` and a repr's `'` (not the timestamp: `T`, `-`, `:`, `+` and digits are body
-  characters), and no other rule takes base64 lines alone. A colour code is one space to the rules only on the lines
-  that hold one, one line at a time, so codes on every line still break the block.
-- Revisit when: the next version: a rule for key body lines after a head across a repeated per-line prefix or
-  colour code.
+- What the operator sees: nothing different; it is a part that can go. Two of the rules take a plain block (with and
+  without its END line) and the third a block with a prefix or a colour code on every line; on a plain block the
+  first and third give the same span. One more: the no-END rule's body takes digits and spaces, so after a key cut
+  short it also hides the first digits of the next line (a timestamp's year, up to its `-`).
+- Why: the third rule needs body lines of 64 or more characters, and the tests' made-up blocks are 56 wide; and the
+  no-END rule also takes a block whose only line is a 40 to 63 character piece, which the third rule leaves to its
+  cut branch only at the end of the text.
+- Revisit when: the next version: rewrite the tests' 56-wide bodies as 64 or 70, find the 40 to 63 character case
+  another home (or show the third rule covers it), then fold the first two into the third, in claude-scrub too.
 
 ### A known value's punctuation escaped and then percent-encoded shows
 - Kind: deferred.
