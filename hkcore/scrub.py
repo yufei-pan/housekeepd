@@ -644,6 +644,12 @@ def cut(text, limit, known=()):
     return s[:cut_back(s, len(data[:limit].decode(errors="ignore")), known)]
 
 
+def _reach(known):
+    """How far around a cut its spans are looked for: CUT_REACH, or as far as the longest known value can reach in
+    any encoding, so an unlabelled value longer than CUT_REACH (a passphrase line of 9 KB) is whole in the window."""
+    return max(CUT_REACH, ENCODED_MAX * _known(tuple(known))[3])
+
+
 def _covered(span, spans):
     return any(x <= span[0] and span[1] <= y for x, y in spans)
 
@@ -653,7 +659,7 @@ def cut_back(text, at, known=()):
     span the text hides inside it. Out of a span the cut would split, to its start; then past any span the head alone
     shows, since many rules hide only part of what they match and need the rest (the `@` after a URL's password, a
     closing quote) to see it. The cut only moves back, so it ends; the check holds for any rule."""
-    spans = hidden_spans(text[:at + CUT_REACH], known)
+    spans = hidden_spans(text[:at + _reach(known)], known)
     end = at
     while True:
         end = next((x for x, y in spans if x < end < y), end)
@@ -676,7 +682,7 @@ def cut_forward(text, at, known=()):
     run = at    # the start of the run of non-space characters holding the cut: a value rule's match ends at a space,
     while run > 0 and not text[run - 1].isspace():    # so a value longer than the reach is one run, label and all
         run -= 1
-    low = max(0, run - CUT_REACH)
+    low = max(0, run - _reach(known))
     spans = [(x + low, y + low) for x, y in hidden_spans(text[low:], known)]
     start = at
     while True:

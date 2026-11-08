@@ -337,3 +337,20 @@ def test_every_cut_of_outside_text_knows_the_key_files_values(engine, value):
     engine.config.secrets = lambda: known    # the config's live set, as the daemon reads it
     cid = engine.cases.open_note(at(NOTE_TITLE, value), now=engine.clock.t, host="vps")
     hides(engine.store.case(cid)["title"], value)
+
+
+@pytest.mark.parametrize("form", ["plain", "json"])
+def test_an_unlabelled_known_value_longer_than_the_reach_stays_hidden_either_way(form):
+    """A key file's 9 KB passphrase line: no label, no pieces (it has spaces), longer than CUT_REACH. The window
+    reaches as far as the longest known value can, so the value is whole in it wherever the cut falls."""
+    words = ["Tr4" + "mpo", "lin9", "Qu" + "ar7z", "vex2" + "Ul"]
+    value = " ".join(words[i % 4] for i in range(1800))[:9000]
+    text = "x" * 500 + " " + value + " and more " + "y" * 500
+    if form == "json":
+        text = json.dumps({"message": text})
+    i = text.index(value[:20])
+    probes = [value[j:j + 12] for j in range(0, len(value) - 12, 997)]
+    for k in [50, 4000, scrub.CUT_REACH + 300, len(value) - 50]:
+        for kept in (text[scrub.cut_forward(text, i + k, (value,)):], text[:scrub.cut_back(text, i + k, (value,))]):
+            shown = scrub.redact(kept, (value,))
+            assert not any(p in shown for p in probes), (k, shown[:60])
