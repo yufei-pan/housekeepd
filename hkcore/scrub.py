@@ -355,10 +355,17 @@ def _grow(s, at, v, n):
     return at, n
 
 
+# How far back _grow_back looks for the encoded character before a piece: its form behind the backslashes of JSON
+# layers. PHP-style `\/` at four layers is 15 backslashes and the slash (a layer doubles them and adds one): 16
+# characters; `\u002b` behind 8 is 13. Four layers is the deepest any tool prints (a fifth is not found); 24 is half as
+# much again. One layer alone is at most 6 for the characters a cuttable value holds (`\u002b`, `&#x2b;`).
+BACK_WINDOW = 24
+
+
 def _grow_back(s, at, v, n):
     """Where the piece of `v` whose last n characters start at `at` starts, and its length."""
     while n < len(v):
-        m = _char_at(v[-n - 1])[1].search(s, max(0, at - ENCODED_MAX * 2), at)
+        m = _char_at(v[-n - 1])[1].search(s, max(0, at - BACK_WINDOW), at)
         if not m:
             break
         at, n = m.start(), n + 1
@@ -367,21 +374,21 @@ def _grow_back(s, at, v, n):
 
 @functools.lru_cache(maxsize=None)
 def _remnants(c):
-    r"""The letters and digits another program's cut can leave of character `c`'s encoded forms (%XX per UTF-8 byte,
-    \uXXXX, \xXX, octal): each one's proper suffixes after its `%` or backslash, in lower case."""
-    utf8 = c.encode("utf-8", "surrogatepass")
-    utf16 = c.encode("utf-16-be", "surrogatepass")
-    forms = ["".join("%02x" % b for b in utf8), "".join("u" + utf16[i:i + 2].hex() for i in range(0, len(utf16), 2)),
-             "".join("x%02x" % b for b in utf8), "".join("%03o" % b for b in utf8)]
-    if ord(c) < 256:
-        forms += ["x%02x" % ord(c), "%03o" % ord(c)]
+    r"""The letters and digits another program's cut can leave of the encoded forms of `c` (an ASCII character: a
+    cuttable value is, by _KEY_SHAPE): %XX, \uXXXX, \xXX and octal, each one's suffixes after its % or backslash, in
+    lower case."""
+    o = ord(c)
+    forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
     return frozenset(f[i:] for f in forms for i in range(len(f)))
 
 
-# The longest remnant _remnants gives: a 4-byte UTF-8 character's \xXX or octal bytes, 12 letters and digits. A walk
-# back from a tail candidate stops one past it, so each candidate costs at most 13 steps, not the whole run of token
-# characters before it (a key's last 12 characters 8,000 times in one 101 KB run took 56 s; the answer is the same).
-REMNANT_MAX = 12
+# The longest remnant a cut can leave of one encoded character: the letters and digits after its `%` or backslash. A
+# cuttable value is ASCII (_KEY_SHAPE), and the longest form of its characters is `\u002b` (`u002b`, 5; `%2B`, `\x2b`
+# and octal are shorter; an entity holds `&#` and `;`, which end a run of token characters). The walk back from a tail
+# candidate stops one past it, so each candidate costs REMNANT_MAX + 1 steps, not the whole run of token characters
+# before it (a key's last 12 characters 8,000 times in one 101 KB run took 56 s; the answer is the same).
+# test_remnant_max_is_the_longest_remnant_of_a_key_character computes it from the encodings.
+REMNANT_MAX = 5
 
 
 def _after_remnant(s, start, c):

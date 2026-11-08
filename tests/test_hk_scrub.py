@@ -1022,11 +1022,43 @@ def test_a_cut_piece_is_found_when_another_keys_anchor_overlaps_it():
         assert "nP8sLx" not in shown and shown.endswith(" then retry"), shown
 
 
-def test_remnant_max_is_the_longest_remnant_of_any_character():
-    """The walk back from a tail candidate stops at REMNANT_MAX + 1: right only while no remnant is longer. The
-    longest forms are a 4-byte UTF-8 character's (an astral one); the others are shorter."""
-    assert max(len(r) for c in ("+", "/", "\x7f", "\xe9", "€", "\U0001F600", "\U0010FFFF")
-               for r in scrub._remnants(c)) == scrub.REMNANT_MAX
+def test_remnant_max_is_the_longest_remnant_of_a_key_character():
+    """The walk back from a tail candidate stops one past REMNANT_MAX: right only while no remnant is longer. A
+    cuttable value is ASCII (_KEY_SHAPE), so its characters are the ASCII ones that shape holds; the longest form is
+    `\\u002b`. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
+    forms writers use either (claude-scrub's S81 test)."""
+    import itertools
+    chars = [chr(i) for i in range(128) if scrub._KEY_SHAPE.fullmatch(chr(i) * 16)]
+    assert set("+/_=-") <= set(chars) and all(c.isalnum() or c in "+/_=-" for c in chars), chars
+    assert max(len(x) for c in chars for x in scrub._remnants(c)) == scrub.REMNANT_MAX
+    for c in "+/_=-":
+        o = ord(c)
+        forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
+        written = scrub._char_at(c)[0]
+        assert all(written.fullmatch(i + f) for i, f in zip("%\\\\\\", forms)), c    # the forms are real ones
+        alphabet = sorted(set("".join(forms)) | set("".join(forms).upper()))
+        n = scrub.REMNANT_MAX + 1
+        assert not [t for t in itertools.product(alphabet, repeat=n)
+                    if written.fullmatch("%" + "".join(t)) or written.fullmatch("\\" + "".join(t))], c
+        longer = ["U%08x" % o, "u{%x}" % o, "x{%x}" % o, "u%04x%04x" % (o, o), "u%08x" % o, "0%o" % o, "00%o" % o,
+                  "x%04x" % o, "u00%02x" % o]
+        for f in longer:
+            for intro in ("%", "\\"):
+                if written.fullmatch(intro + f) or written.fullmatch(intro + f.upper()):
+                    assert len(f) <= scrub.REMNANT_MAX, (c, intro + f)
+
+
+def test_a_tail_is_found_across_a_character_written_through_four_json_layers():
+    """PHP-style `\\/`: each layer doubles the backslashes and adds one, so four layers are 15 and the slash.
+    _grow_back looks BACK_WINDOW back for the encoded character before the piece (made up)."""
+    value = "Ab3dEf6Gh8Jk" + "/" + "Lm0Np2Qr4St6" + "Uv8Wx0Yz2Bc4"
+    for layers in range(0, 5):
+        written = value
+        for _ in range(layers):
+            written = written.replace("\\", "\\\\").replace("/", "\\/")
+        cut = written[written.index("Jk") + 2 - 10:]    # the text starts 10 characters before the encoded slash
+        assert redact("log " + cut + " end", (value,)) == "log [redacted] end", (layers, cut)
+    assert scrub.BACK_WINDOW >= 16    # four layers
 
 
 def test_many_tail_candidates_in_one_token_run_cost_linear_time():
