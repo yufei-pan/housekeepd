@@ -192,14 +192,15 @@ class Fake:
                 self.mode = "plan" if self.sticky_plan else "auto"
             for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
                 signal.signal(signum, self.on_signal)
-            self.log(argv=self.argv, env={k: os.environ[k] for k in LOG_ENV if k in os.environ}, cwd=os.getcwd(),
-                     mode=self.mode)
             # one live process to a session: the kernel drops this lock on any death, so SIGKILL can't make it over-count
             self.session_lock = os.open(os.path.join(self.dir, "lock-" + re.sub(r"\W", "_", self.sid)), os.O_CREAT | os.O_RDWR, 0o644)
             try:
                 fcntl.flock(self.session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 self.log(overlap=self.sid)
+            # the spawn's line last: a reader that sees it sees all the spawn logged (its overlap, if any)
+            self.log(argv=self.argv, env={k: os.environ[k] for k in LOG_ENV if k in os.environ}, cwd=os.getcwd(),
+                     mode=self.mode)
 
     def check_startup(self):
         """The refusals the real CLI makes before it reads a message (messages from 2.1.318)."""

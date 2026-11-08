@@ -5151,9 +5151,14 @@ def test_a_long_outage_pushes_once_and_spends_one_note_an_hour(tmp_path, fake, c
     runner = make_runner(tmp_path, fake.path, clock, max_running=3)
     runner.cases.agent = runner
     try:
-        play(fake, *[[{"exit": 3}] for _ in range(4)], GOOD, GOOD)
+        # The first three fail only once all three have started: a failure the runner sees before the third starts
+        # rightly holds it (each pick-up checks the hold), and a loaded host can take that long between two spawns.
+        gate = tmp_path / "gate"
+        play(fake, *[[{"wait_file": str(gate)}, {"exit": 3}] for _ in range(3)], [{"exit": 3}], GOOD, GOOD)
         notes = [stuck_note(runner, clock) for _ in range(6)]
         runner.tick(clock.t)    # before anything is known: three slots take three notes at once
+        wait_until(lambda: len(fake.spawns()) == 3)
+        gate.write_text("")
         for cid in notes[:3]:
             settle(runner, clock, cid)
         assert len(fake.spawns()) == 3

@@ -528,8 +528,12 @@ def restarts(e):
 
 
 def settled(e):
-    """Waits until no auto-run is still running (its thread called run_done)."""
-    assert wait_for(lambda: all(r["result"] != "running" for r in e.store.safe_runs()))
+    """Waits until no auto-run is still running (its thread called run_done). Read under the engine's lock, which
+    run_done holds: its writes (the result, then the pause) are seen together, never the result without the pause."""
+    def done():
+        with e._lock:
+            return all(r["result"] != "running" for r in e.store.safe_runs())
+    assert wait_for(done)
 
 
 def runs(e):

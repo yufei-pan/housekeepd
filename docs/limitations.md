@@ -323,14 +323,6 @@ don't raise these again.
 - Revisit when: a message is seen to mislead a session.
 - Approved: 2026-11-06, "I want to explicitly allow this".
 
-### `test_a_long_outage_pushes_once_and_spends_one_note_an_hour` fails now and then under load
-- Kind: deferred.
-- What the operator sees: nothing in the daemon. In the test run, on a loaded host, the test fails now and then at its
-  `settle` (3 of 120 runs on this branch, 2 of 120 on the code before it, side by side), and passes when run again alone.
-- Why: a test timing, not a daemon fault. Not verified: the first note's process may fail before `_pick_up` reaches the
-  third note, so `_failing` is already true and the third never starts.
-- Revisit when: the next change to the outage tests, or a gate fails on it twice in a row.
-
 ### A mount that turns read-only vanishes from the host card without a word
 - Kind: deferred.
 - What the operator sees: a writable mount that turns read-only (a full btrfs forcing itself read-only, ext4 with
