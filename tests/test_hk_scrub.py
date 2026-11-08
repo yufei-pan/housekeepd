@@ -976,3 +976,16 @@ def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
     built = scrub._known(live)
     scrub.redact("nothing known here", ())
     assert scrub._known(live) is built    # the same compiled patterns: no build again
+
+
+@pytest.mark.parametrize("form", ["percent", "dotnet-u", "bytes-x"])
+def test_a_tail_after_another_programs_cut_inside_an_encoded_character_is_hidden(form):
+    value = "Ab3dEf6Gh8Jk" + "+" + "Lm0Np2Qr4St6" + "/" + "Uv8Wx0Yz2Bc4"    # key-shaped, made up
+    written = {"percent": _urlparse.quote(value, safe=""),
+               "dotnet-u": value.replace("+", "\\u002B").replace("/", "\\u002F"),
+               "bytes-x": value.replace("+", "\\x2b").replace("/", "\\x2f")}[form]
+    j = written.index("Lm0")
+    lead = written.rfind("%" if form == "percent" else "\\", 0, j)
+    for k in range(lead + 1, j + 1):    # someone else's cut inside the encoded `+`, then the rest of the value
+        shown = scrub.redact("log " + written[k:] + " end", (value,))
+        assert "Lm0Np2Qr" not in shown and "Uv8Wx0" not in shown, (k, shown)

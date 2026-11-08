@@ -1241,7 +1241,8 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   `%XX` per UTF-8 byte (`+` for a space), an HTML entity, and a quote doubled (`''`, `'\''`, `'"'"'`, `""`). Letter
   and digit roots stay literal and the others sit behind one lookahead, so the scan stays close to a literal one.
   A cut piece is found by its value's first or last 8 characters in the same table, then grown one encoded character
-  at a time. A value's tries compile once per known set.
+  at a time. A tail whose text before it is what another program's cut left of the value's previous character
+  encoded (`2B` of `%2B`, `u002B` of `\u002B`) is still a tail, and the remnant goes with it. A value's tries compile once per known set.
 - **Cuts where text is stored.** A token only a pattern knows has no pieces: its cut half no longer matches its rule.
   So text that is cut before the door (a capture's excerpt, a fix's or an auto-fix's output and its reason, a group's
   evidence, a look's or a review's evidence, a note's title, a teach line's quoted title, a rule's words, a fix

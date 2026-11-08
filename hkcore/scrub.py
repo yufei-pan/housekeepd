@@ -303,6 +303,28 @@ def _grow_back(s, at, v, n):
     return at, n
 
 
+@functools.lru_cache(maxsize=None)
+def _remnants(c):
+    r"""The letters and digits another program's cut can leave of character `c`'s encoded forms (%XX per UTF-8 byte,
+    \uXXXX, \xXX, octal): each one's proper suffixes after its `%` or backslash, in lower case."""
+    utf8 = c.encode("utf-8", "surrogatepass")
+    utf16 = c.encode("utf-16-be", "surrogatepass")
+    forms = ["".join("%02x" % b for b in utf8), "".join("u" + utf16[i:i + 2].hex() for i in range(0, len(utf16), 2)),
+             "".join("x%02x" % b for b in utf8), "".join("%03o" % b for b in utf8)]
+    if ord(c) < 256:
+        forms += ["x%02x" % ord(c), "%03o" % ord(c)]
+    return frozenset(f[i:] for f in forms for i in range(len(f)))
+
+
+def _after_remnant(s, start, c):
+    r"""`start`, or where the run of token characters before it starts when that run is what a cut left of character
+    `c` encoded (`2B` of `%2B`, `u002B` of `\u002B`): a tail cut inside the character before it is still a tail."""
+    run = start
+    while run > 0 and _TOKEN_CHAR.match(s[run - 1]):
+        run -= 1
+    return run if run < start and s[run:start].lower() in _remnants(c) else start
+
+
 def _piece_spans(s, pieces):
     """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters where the run of token
     characters in `s` ends after them, or its last where that run starts before them (a cut leaves one at `...`,
@@ -319,8 +341,10 @@ def _piece_spans(s, pieces):
     for m in tails.finditer(s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
             start, n = _grow_back(s, m.start(), v, PIECE_MIN)
-            if n < len(v) and (start == 0 or not _TOKEN_CHAR.match(s[start - 1])):
-                spans.append((start, m.end()))
+            if n < len(v):
+                start = _after_remnant(s, start, v[-n - 1])
+                if start == 0 or not _TOKEN_CHAR.match(s[start - 1]):
+                    spans.append((start, m.end()))
     return spans
 
 
