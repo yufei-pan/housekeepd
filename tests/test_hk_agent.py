@@ -5181,6 +5181,33 @@ def test_a_long_outage_pushes_once_and_spends_one_note_an_hour(tmp_path, fake, c
         runner.store.close()
 
 
+def test_a_hold_raised_between_the_pick_ups_check_and_its_admit_stops_the_admit(tmp_path, fake, clock):
+    """A turn that fails after _pick_up checked the hold, before look admits the next note: look checks again, under the
+    lock the failure writes under, so the second note waits."""
+    runner = make_runner(tmp_path, fake.path, clock, max_running=3)
+    runner.cases.agent = runner
+    gate = tmp_path / "gate"
+    try:
+        play(fake, [{"wait_file": str(gate)}, {"exit": 3}], GOOD)
+        first, second = stuck_note(runner, clock), stuck_note(runner, clock)
+        real, looks = runner.look, []
+
+        def racing(case_id, now, **kw):
+            looks.append(case_id)
+            if len(looks) == 2:    # the first turn fails right after _pick_up's check for the second note
+                runner.store.meta_set(agent_module.FAILING_KEY, repr(now))
+            return real(case_id, now, **kw)
+
+        runner.look = racing
+        runner.tick(clock.t)
+        assert looks == [first, second]    # _pick_up's own check passed for both
+        assert state(runner, second) == "" and list(runner._procs) == [first]
+    finally:
+        gate.write_text("")
+        runner.close()
+        runner.store.close()
+
+
 def test_an_idle_daemon_reads_no_rule_files(runner, monkeypatch):
     calls = []
     monkeypatch.setattr(runner, "off_reason", lambda: calls.append(1) or "")

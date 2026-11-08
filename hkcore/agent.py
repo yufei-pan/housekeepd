@@ -646,7 +646,8 @@ class AgentRunner:
             if case_id in self._procs or case["agent_state"] == "limited":
                 return False
             if pickup:
-                if case["closed"] is not None or case["agent_state"] or not self._slot_for_a_note():
+                if case["closed"] is not None or case["agent_state"] or not self._slot_for_a_note() \
+                        or self._failing(now):    # under the lock _note_failure writes the hold under: none slips by
                     return False
                 if case["urgent"] or case["security"]:
                     self.store.update_case(case_id, agent_push_result=2)
