@@ -170,18 +170,16 @@ class TooLong(ValueError):
 
 class NotesMarkers(ValueError):
     """A whole save of host notes that can't be mapped back to the stored notes (set_notes): `code` is "stale" when the
-    notes or a secret changed since the client read them, "markers" when a line with a hidden value was changed."""
+    notes or a secret changed since the client read them, "markers" when a hidden-value marker was changed."""
 
     def __init__(self, code, words):
         super().__init__(words)
         self.code = code
 
 
-NOTES_ALIKE = ("several hidden lines read the same, so housekeepd can't tell which one you changed: change them all, "
-               "or retype their secrets; or reload the notes")
 NOTES_STALE = "the notes or a secret changed since you read them: reload the notes"
-NOTES_MARKERS = ("a line with a hidden value was changed or moved where housekeepd can't follow it: put it back, "
-                 "delete it whole, or retype its secret; or reload the notes")
+NOTES_MARKERS = ("a hidden-value marker was changed: keep it as it was, delete it, or retype its secret; or reload the "
+                 "notes")
 
 
 def _add_line(notes, line):
@@ -1676,33 +1674,32 @@ class CaseBook:
             return line
 
     def set_notes(self, host, text, now, read=None):
-        """The user's own edit of a host's notes (the host is a configured name): replaced whole, and the stored notes
-        as they read now. The text was edited from `read`, the notes as the client read them through the API's door,
-        so each hidden value is put back from the stored notes by a diff of the two (scrub.restore): a save never
-        writes a marker over a value. With no `read` (a page from before it was sent), a text with no marker is stored
-        as typed. NotesMarkers ("stale") when `read` is not the notes as they read now, or there is no `read` and the
-        text holds a marker; NotesMarkers ("markers") when a line with a hidden value can't be followed, or a change
-        among hidden lines that read alike has two readings; TooLong over the limit."""
+        """The user's own edit of a host's notes (the host is a configured name), replaced whole; gives the notes as
+        they are now shown (scrub.notes_view), the client's next `read`. The text was edited from `read`, the view the
+        client was shown, whose markers are numbered: each `[redacted N]` goes back as hidden value N's raw text
+        (scrub.restore), so a save never writes a marker over a value. With no `read` (a page from before it was sent),
+        a text with no marker is stored as typed. NotesMarkers ("stale") when `read` is not the view as it reads now,
+        or there is no `read` and the text holds a marker; NotesMarkers ("markers") when a marker isn't a number of the
+        view; TooLong over the limit."""
         with self._locked():
             stored = self.store.host_note(host)
             text = str(text)
+            known = self.config.secrets()
             if read is None:
-                if scrub.REDACTED in text:
+                if scrub.MARK.search(text):
                     raise NotesMarkers("stale", NOTES_STALE)
                 whole = text
             else:
                 try:
-                    whole = scrub.restore(text, str(read), stored, self.config.secrets())
+                    whole = scrub.restore(text, str(read), stored, known)
                 except scrub.Stale:
                     raise NotesMarkers("stale", NOTES_STALE)
-                except scrub.Unsure:
-                    raise NotesMarkers("markers", NOTES_ALIKE)
                 if whole is None:
                     raise NotesMarkers("markers", NOTES_MARKERS)
             if len(whole.encode()) > HOST_NOTES_MAX:
                 raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
             self.store.set_host_note(host, whole, now)
-            return whole
+            return scrub.notes_view(whole, known)[0]
 
     def append_notes(self, host, text, now):
         """`text` added as a new line at the end of a host's notes, here at the store, so nothing read through the

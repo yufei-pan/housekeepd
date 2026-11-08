@@ -22,7 +22,7 @@ import time
 import traceback
 import urllib.parse
 
-from hkcore import toolspec
+from hkcore import scrub, toolspec
 from hkcore.agent import AgentOff, AgentRunner
 from hkcore.blocks import LEVEL_ORDER, buttons_for, drop_status_lines, group_face, one_line, parse, verdict_text
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
@@ -1032,12 +1032,14 @@ class Engine:
                              lambda i: i["first_seen"])
 
     def notes(self):
-        """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}."""
+        """{"notes": {host: text} for every host, "expected": expected_items(), "known": known_items()}. Each host's
+        text is its notes view (scrub.notes_view): every hidden value a numbered marker, which a whole save names."""
         have = self.store.all_host_notes()
         with self._lock:
             known = self.known_items()
-        return {"notes": {h.name: have.get(h.name, "") for h in self.hosts}, "expected": self.expected_items(),
-                "known": known}
+        secrets = self.config.secrets()
+        return {"notes": {h.name: scrub.notes_view(have.get(h.name, ""), secrets)[0] for h in self.hosts},
+                "expected": self.expected_items(), "known": known}
 
     def _notes_host(self, host):
         """The configured host's name (any case of it). LookupError for an unknown host."""
@@ -1047,9 +1049,9 @@ class Engine:
         return h.name
 
     def set_notes(self, host, text, now, read=None):
-        """Replaces a host's notes (any case of its name), edited from `read` (CaseBook.set_notes), and gives the stored
-        notes. LookupError for an unknown host, cases.TooLong over the limit, cases.NotesMarkers when the save can't be
-        mapped back (the notes changed since `read`, or a line with a hidden value was changed)."""
+        """Replaces a host's notes (any case of its name), edited from `read` (CaseBook.set_notes), and gives their view
+        as it reads now. LookupError for an unknown host, cases.TooLong over the limit, cases.NotesMarkers when the save can't be
+        mapped back (the notes changed since `read`, or a hidden-value marker was changed)."""
         return self.cases.set_notes(self._notes_host(host), text, now, read)
 
     def append_notes(self, host, text, now):

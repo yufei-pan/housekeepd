@@ -1308,29 +1308,25 @@ No run has a folder of its own to write into (the runner sets no `HK_OUT`), so n
 
 **Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
 --append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
-door is written back. A whole save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the notes
-as the client was shown them, next to `text`, and is put back by a diff of the two (`scrub.restore`), since only the
-client knows what it saw. `read` must be the stored notes as the door redacts them now (the GET's own text, the
-door's redaction of the whole notes, with the current secret set); otherwise the answer is a 409 `stale`, "the notes or
-a secret changed since you read them: reload the notes", which also ends the lost update (an append between the read
-and the save) and a page read under an older secret set. Then `read` and `text` are diffed by unit (a line, or a
-private-key block the rules take whole) with `difflib.SequenceMatcher(autojunk=False)`: a unit kept equal takes its
-stored raw text by position, which is exact; a unit deleted is gone; a unit inserted with no marker is as typed (a free
-edit, a new line, a secret typed in). A unit inserted with a marker is a moved one: it takes the raw text of the one
-deleted unit that reads the same, when exactly one deleted unit and exactly one inserted unit read so. Anything else is
-a 409 `markers`: "a line with a hidden value was changed or moved where housekeepd can't follow it: put it back, delete
-it whole, or retype its secret; or reload the notes". So values never swap (a moved line takes its own), sections
-whose hidden lines read alike keep each its own when swapped, and a pasted key deleted whole is saved. A change among
-alike lines that hold different values, which the text can't place (one of two `api token: [redacted]` lines deleted),
-is a 409 `markers` ("several hidden lines read the same, so housekeepd can't tell which one you changed: change them
-all, or retype their secrets; or reload the notes") whenever the diff run from the other end, or a gap moved along the
-run of alike units, would put a different value back; alike lines that hold one value save. The units always read, joined, as the whole redacted text: a unit whose redacted form is not its
-part of the whole is merged with the next one (a test over every scrub rule finds none), so notes can always be saved.
-A save with no `read` (a page from before it was sent) is stored as typed when `text` holds no marker, and is a 409
-`stale` otherwise. The 200 answer carries `notes`, the saved notes as the door shows them, the page's next `read`.
-(Earlier versions matched lines by content against the stored notes; three reviews each found a hole, a silent swap of
-alike lines, a stale set losing a value, an honest delete refused, because the server had to guess what the client
-saw.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+door is written back. The notes GET shows each host's notes view (`scrub.notes_view`): `redact()`'s text with each
+hidden value numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an occurrence, so equal values don't
+read as equal and different ones never read alike (every other answer keeps the plain `[redacted]`). Text already shaped
+like a marker in the stored notes (`scrub.MARK`, a literal someone typed) is numbered like a hidden value whose raw text
+is itself, so it round-trips and never collides. The door leaves the view as it is: a numbered marker starts with `[`,
+which no rule takes as a value, and a test over every rule and every keyword form pins `redact(view) == view`. A whole
+save (`POST /api/notes/<host>`, the page's Save and `--set`) carries `read`, the view the client was shown, next to
+`text`. `read` must be the view as it reads now (the current secret set); otherwise the answer is a 409 `stale`, "the
+notes or a secret changed since you read them: reload the notes", which keeps the numbers valid and ends the lost
+update (an append between the read and the save). Then each `[redacted N]` in `text` goes back as hidden value N's raw
+text (`scrub.restore`) and everything else is as typed, so moves, swaps, deletes and copies of markers are exact
+(a copied marker copies its value within the notes, the person's own act). A marker-shaped text that names no value of
+the view (a bare `[redacted]`, an unknown number, a marker edited) is a 409 `markers`: "a hidden-value marker was
+changed: keep it as it was, delete it, or retype its secret; or reload the notes". A save with no `read` (a page from
+before it was sent) is stored as typed when `text` holds no marker, and is a 409 `stale` otherwise. The 200 answer
+carries `notes`, the view of the saved notes, the page's next `read`. (Earlier versions put values back by matching
+lines by content, then by a diff of `read` against `text`; each guessed which of several alike `[redacted]` lines a
+change was about, and a brute-force check showed no diff can tell: two different values shown as the same text can
+never be told apart later. Numbering removes the guess.) Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
 
 **What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
 `shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the

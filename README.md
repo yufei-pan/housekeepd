@@ -161,11 +161,11 @@ Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns cop
 takes out the exact contents of the files under `secret_paths` (your key folder, say), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. Host notes keep their keys through a save: the save sends the notes as you read them, so a line you leave
-as it reads (a moved line takes its value with it) gets its value back and a line deleted whole is gone; a save that
-edits a line holding a `[redacted]`, or moves or deletes one where it can't be told from a look-alike, is refused (409) with the
-words to put it back, delete it or retype its secret, and so is one made after the notes or a secret changed ("reload
-the notes"). `hk notes HOST --append` adds a line at the server. A run's live output after a line that only names a
+as it came. Host notes keep their keys through a save: the notes show each hidden value numbered (`[redacted 1]`,
+`[redacted 2]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
+its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited one) is refused (409)
+with the words to keep it, delete it or retype its secret, and so is a save made after the notes or a secret changed
+("reload the notes"). `hk notes HOST --append` adds a line at the server. A run's live output after a line that only names a
 private-key header shows that stretch, up to the next line a key's body can't hold, as one `[redacted]`, and goes
 on. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber

@@ -605,7 +605,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if add:
                     srv.engine.append_notes(unquote(m.group(1)), text, now)
                     answer = {"ok": True}
-                else:    # the notes as they read now (the door redacts them): the client's next `read`
+                else:    # the notes view as it reads now (numbered markers): the client's next `read`
                     answer = {"ok": True, "notes": srv.engine.set_notes(unquote(m.group(1)), text, now, read)}
             except LookupError as e:
                 raise _Reply(404, str(e))

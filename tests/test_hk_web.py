@@ -2650,8 +2650,9 @@ def test_no_answer_carries_a_known_secret_wherever_it_was_stored(agent_srv):
             assert s.encode() not in body, path
             shown[path] = (status, body)
     assert shown["/api/inventory?kind=" + s][0] == 400 and b"[redacted]" in shown["/api/inventory?kind=" + s][1]
-    for path in ("/api/cases", "/api/cases/%d" % cid, "/api/inventory?kind=package", "/api/notes"):
+    for path in ("/api/cases", "/api/cases/%d" % cid, "/api/inventory?kind=package"):
         assert b"[redacted]" in shown[path][1], path    # it was there, and the door took it out
+    assert b"notes [redacted 1]" in shown["/api/notes"][1]    # the notes view numbers it
     detail = json.loads(shown["/api/cases/%d" % cid][1])
     assert detail["title"] == "case [redacted]" and detail["evidence"] == "evidence [redacted]"
     assert {ln.get("detail") for ln in detail["lines"]} >= {"check out [redacted]", "fix out [redacted]"}
@@ -2666,16 +2667,16 @@ def test_host_notes_keep_their_secrets_through_a_save_and_an_append(agent_srv):
     s, store = KNOWN_SECRET, agent_srv.store
     store.set_host_note("hub", "db pass %s\nkeep it" % s, time.time())
     shown = notes_of(agent_srv)
-    assert shown == "db pass [redacted]\nkeep it"
+    assert shown == "db pass [redacted 1]\nkeep it"    # the notes view: each hidden value numbered
     answer = page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nedited on the page", "read": shown})
-    assert answer == (200, {"ok": True, "notes": "db pass [redacted]\nkeep it\nedited on the page"})    # the next read
+    assert answer == (200, {"ok": True, "notes": "db pass [redacted 1]\nkeep it\nedited on the page"})    # the next read
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page" % s    # the value is back in place
     assert call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "hk notes --append"}) == (200, {"ok": True})
     assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page\nhk notes --append" % s
     shown = notes_of(agent_srv)
-    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted] and more", "read": shown})
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted 2] and more", "read": shown})
     assert status == 409 and said["code"] == "markers" and "or reload the notes" in said["error"]
-    assert "retype its secret" in said["error"] and "delete it whole" in said["error"]
+    assert "retype its secret" in said["error"] and "marker was changed" in said["error"]
     assert s in store.host_note("hub")    # refused: nothing written
     assert page_post(agent_srv, "/api/notes/hub", {"text": "all retyped: " + s, "read": shown})[0] == 200
     assert store.host_note("hub") == "all retyped: " + s
@@ -2684,7 +2685,7 @@ def test_host_notes_keep_their_secrets_through_a_save_and_an_append(agent_srv):
     assert page_post(agent_srv, "/api/notes/hub", {"text": "x", "read": 5})[0] == 400
 
 
-def test_a_notes_save_is_a_diff_against_what_the_client_read(agent_srv):
+def test_a_notes_save_puts_each_numbered_marker_back_and_a_stale_read_is_a_409(agent_srv):
     k1, k2 = KNOWN_SECRET, "Ab3dEf6hIj9kLm2nOp5q"    # made up, key-shaped
     agent_srv.config.tokens["second"] = k2
     store = agent_srv.store
@@ -2693,43 +2694,25 @@ def test_a_notes_save_is_a_diff_against_what_the_client_read(agent_srv):
         return page_post(agent_srv, "/api/notes/hub", {"text": text, "read": notes_of(agent_srv) if read is None else read})
 
     store.set_host_note("hub", "db pass %s\napi token %s\nend" % (k1, k2), time.time())
-    assert notes_of(agent_srv) == "db pass [redacted]\napi token [redacted]\nend"
-    # the lines move: each value goes with its own line, never swapped (the second review's case)
-    assert save("api token [redacted]\ndb pass [redacted]\nend")[0] == 200
+    assert notes_of(agent_srv) == "db pass [redacted 1]\napi token [redacted 2]\nend"
+    assert save("api token [redacted 2]\ndb pass [redacted 1]\nend")[0] == 200    # a swap: each value with its number
     assert store.host_note("hub") == "api token %s\ndb pass %s\nend" % (k2, k1)
-    # a line deleted whole is gone, the other keeps its value
-    assert save("db pass [redacted]\nend")[0] == 200
+    assert save("db pass [redacted 2]\nend")[0] == 200    # a line deleted whole is gone, the other keeps its value
     assert store.host_note("hub") == "db pass %s\nend" % k1
-    # an edit inside a line with a marker, a marker moved into other text: refused, nothing written
-    for text in ("db: [redacted]\nend", "db pass [redacted] and more\nend"):
+    for text in ("db: [redacted]\nend", "db pass [redacted 7]\nend", "db pass [redacted x]\nend"):    # names no value
         status, said = save(text)
         assert status == 409 and said["code"] == "markers", text
         assert store.host_note("hub") == "db pass %s\nend" % k1
-    # four hidden lines that read the same: one deleted can't be placed (which value went?), so it is refused in its
-    # own words and nothing is written (R15); the same edit over alike lines that hold one value is saved
-    four = ["Mn7bVc6XzAs5DfGh", "Hj2kLq9WeRt4YuIo", "Qa1wSe3dRf5tGy7h", "Ju9iKo0pLz2xCv4b"]
-    for v in four:
-        agent_srv.config.tokens["f" + v[:3]] = v
-    store.set_host_note("hub", "key:\n" + "\n".join(four) + "\nend", time.time())
-    shown4 = notes_of(agent_srv)
-    assert shown4 == "key:\n" + "\n".join(["[redacted]"] * 4) + "\nend"
-    assert save(shown4 + "\nadded")[0] == 200
-    status, said = save(notes_of(agent_srv).replace("[redacted]\n", "", 1))
-    assert status == 409 and said["code"] == "markers" and "can't tell which one you changed" in said["error"]
-    assert store.host_note("hub") == "key:\n" + "\n".join(four) + "\nend\nadded"
-    store.set_host_note("hub", "key:\n" + "\n".join([four[0]] * 3) + "\nend", time.time())
-    assert save(notes_of(agent_srv).replace("[redacted]\n", "", 1))[0] == 200
-    assert store.host_note("hub") == "key:\n" + "\n".join([four[0]] * 2) + "\nend"
-    # the rotation case: the old token above the new one, the old one deleted; it reads like deleting the new one
-    store.set_host_note("hub", "api token: %s\napi token: %s\nend" % (four[1], four[2]), time.time())
-    status, said = save("api token: [redacted]\nend")
-    assert status == 409 and said["code"] == "markers"
-    assert store.host_note("hub") == "api token: %s\napi token: %s\nend" % (four[1], four[2])
+    # the rotation case: the old token above the new one, either deleted, the other keeps its own value
+    store.set_host_note("hub", "api token: %s\napi token: %s\nend" % (k1, k2), time.time())
+    assert save("api token: [redacted 2]\nend")[0] == 200 and store.host_note("hub") == "api token: %s\nend" % k2
+    store.set_host_note("hub", "api token: %s\napi token: %s\nend" % (k1, k2), time.time())
+    assert save("api token: [redacted 1]\nend")[0] == 200 and store.host_note("hub") == "api token: %s\nend" % k1
     store.set_host_note("hub", "db pass %s\nend" % k1, time.time())
     read = notes_of(agent_srv)
     # the page read the notes under an older set (k1 has left since): refused, so no value is lost
     del agent_srv.config.tokens["vps"]
-    status, said = save("db pass [redacted]\nend", read)
+    status, said = save("db pass [redacted 1]\nend", read)
     assert status == 409 and said["code"] == "stale" and said["error"].endswith("reload the notes")
     assert store.host_note("hub") == "db pass %s\nend" % k1
     agent_srv.config.tokens["vps"] = k1
@@ -2739,23 +2722,27 @@ def test_a_notes_save_is_a_diff_against_what_the_client_read(agent_srv):
     assert status == 409 and said["code"] == "stale"
     assert store.host_note("hub") == "db pass %s\nend\nappended by hk" % k1
     # a save with no read (a page from before it was sent): as typed with no marker, refused with one
-    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted]\nend"})
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted 1]\nend"})
     assert status == 409 and said["code"] == "stale" and store.host_note("hub").startswith("db pass " + k1)
     assert page_post(agent_srv, "/api/notes/hub", {"text": "all new"})[0] == 200
     assert store.host_note("hub") == "all new"
+    # marker text typed into the raw notes round-trips
+    store.set_host_note("hub", "literal [redacted] text", time.time())
+    assert notes_of(agent_srv) == "literal [redacted 1] text"
+    assert save(notes_of(agent_srv) + "\nmore")[0] == 200 and store.host_note("hub") == "literal [redacted] text\nmore"
 
 
-def test_the_notes_read_check_is_the_gets_own_text_under_every_rule(agent_srv):
-    """The proof that a save from the page can always be read back: the GET's notes, the door's redaction of the whole
-    text, are the very text restore() checks `read` against, for a line of every scrub rule (test_hk_scrub's
-    RULE_NOTES), and a save edited from it is put back whole."""
+def test_the_notes_view_is_the_gets_own_text_under_every_rule(agent_srv):
+    """The view the GET gives (the door's redaction of it, which leaves it as it is) is the very text restore() checks
+    `read` against, for a line of every scrub rule (test_hk_scrub's RULE_NOTES), and a save edited from it is put back
+    whole."""
     from hkcore import scrub
     from test_hk_scrub import KEY, RULE_NOTES
     agent_srv.config.tokens["rules"] = KEY
     for stored in RULE_NOTES:
         agent_srv.store.set_host_note("hub", stored, time.time())
         shown = notes_of(agent_srv)
-        assert shown == scrub.redact(stored, agent_srv.config.secrets()) != stored, stored
+        assert shown == scrub.notes_view(stored, agent_srv.config.secrets())[0] != stored, stored
         assert page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nmore", "read": shown})[0] == 200, stored
         assert agent_srv.store.host_note("hub") == stored + "\nmore"
 

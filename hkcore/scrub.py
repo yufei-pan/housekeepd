@@ -6,7 +6,6 @@ de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Cop
 VALUE_RULES and the names, helpers and checks they use, except that the first private-key rule's body is the named
 PEM_BODY (the same text), so web.py's stream hold uses the very class the rule does. When claude-scrub's patterns
 change, copy them again with the new commit here."""
-import difflib
 import functools
 import re
 
@@ -136,10 +135,10 @@ def _known(known):
     return values, tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("="))
 
 
-def _pieces(s, values):
+def _piece_spans(s, values):
     """Spans of `s` that are a cut piece of a value: its first PIECE_MIN or more characters, or its last, where the run
     of token characters in `s` ends (so before any character that isn't one: `...`, `)`, a space, an escape, the end of
-    the text). Whole values are gone already."""
+    the text). Whole values are gone already. Sorted, and spans that overlap are one (it widens the one before)."""
     spans = []
     for v in values:
         head, tail = v[:PIECE_MIN], v[-PIECE_MIN:]
@@ -159,14 +158,22 @@ def _pieces(s, values):
             if n < len(v) and (end - n == 0 or not _TOKEN_CHAR.match(s[end - n - 1])):
                 spans.append((end - n, end))
             j = s.find(tail, j + 1)
-    if not spans:
-        return s
+    merged = []
+    for x, y in sorted(spans):
+        if merged and x < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(y, merged[-1][1]))
+        else:
+            merged.append((x, y))
+    return merged
+
+
+def _pieces(s, values):
+    """`s` with every cut piece of a value (_piece_spans) replaced by [redacted]."""
     out, at = [], 0
-    for a, b in sorted(spans):
-        if a >= at:    # an overlapping span widens the redaction before it
-            out += [s[at:a], REDACTED]
-        at = max(at, b)
-    return "".join(out) + s[at:]
+    for x, y in _piece_spans(s, values):
+        out += [s[at:x], REDACTED]
+        at = y
+    return "".join(out) + s[at:] if out else s
 
 
 def redact(text, known=()):
@@ -251,164 +258,106 @@ class Door:
         return out
 
 
-def _pem_spans(text):
-    """The (first line, last line) of every private-key block the two private-key rules take whole from `text`: the one
-    redaction that spans lines."""
-    spans = []
+# Text shaped like a marker: `[redacted]`, a numbered one, or one garbled inside its brackets. A notes view numbers each
+# one it finds in the stored notes like a hidden value whose raw text is itself, and a save refuses one that isn't a
+# number of the view. No `[` inside, so a literal "[redacted " before a marker doesn't swallow it.
+MARK = re.compile(r"\[redacted[^\[\]\n]*\]")
+_NUMBERED = re.compile(r"\[redacted ([1-9][0-9]{0,8})\]")
+
+
+def _hide(s, marks, spans):
+    """`s` with each of `spans` (sorted, apart) replaced by [redacted]. `marks` is [(where, raw)] for every [redacted] in
+    `s`; the result's marks give each new one the raw text it covers (the raws of the marks inside it put back). A span
+    that cuts into a mark takes the whole mark."""
+    if not spans:
+        return s, marks
+    n = len(REDACTED)
+    wide = []
+    for x, y in spans:
+        for p, _ in marks:
+            if p < y and p + n > x:
+                x, y = min(x, p), max(y, p + n)
+        if wide and x < wide[-1][1]:
+            wide[-1] = (wide[-1][0], max(y, wide[-1][1]))
+        else:
+            wide.append((x, y))
+    out, kept, at, length, i = [], [], 0, 0, 0
+    for x, y in wide:
+        while i < len(marks) and marks[i][0] < x:    # the marks before this span stay, moved
+            kept.append((marks[i][0] - at + length, marks[i][1]))
+            i += 1
+        out.append(s[at:x])
+        length += x - at
+        raw, cur = [], x
+        while i < len(marks) and marks[i][0] < y:    # the marks inside it: their raw text goes into its own
+            raw += [s[cur:marks[i][0]], marks[i][1]]
+            cur = marks[i][0] + n
+            i += 1
+        kept.append((length, "".join(raw) + s[cur:y]))
+        out.append(REDACTED)
+        length += n
+        at = y
+    kept += [(p - at + length, raw) for p, raw in marks[i:]]
+    return "".join(out) + s[at:], kept
+
+
+def notes_view(stored, known=()):
+    """Host notes as a client is shown them, and the raw text behind each hidden value: (view, raws). The view is
+    redact(stored, known) with each [redacted] numbered, `[redacted 1]`, `[redacted 2]`, ... in order, one number an
+    occurrence (equal values don't read as equal), so a save can say which value each marker stands for. Text already
+    shaped like a marker (MARK) is numbered too, its raw text itself, so it round-trips and never collides. Built from
+    the same steps as redact(), recording what each [redacted] covers: the text is redact()'s, numbered (a span that
+    cuts into a marker would take it whole, which no rule does on any test line). The door leaves the view as it is
+    (redact(view) == view, a test over every rule): a numbered marker starts with `[`, which no rule's value may."""
+    s, marks, at, cut = [], [], 0, 0
+    for m in MARK.finditer(stored):
+        s.append(stored[at:m.start()])
+        cut += m.start() - at
+        marks.append((cut, m.group(0)))
+        s.append(REDACTED)
+        cut += len(REDACTED)
+        at = m.end()
+    s = "".join(s) + stored[at:]
+    values, cuttable = _known(tuple(known))
+    for value in values:
+        spans, i = [], s.find(value)
+        while i >= 0:
+            spans.append((i, i + len(value)))
+            i = s.find(value, i + len(value))
+        s, marks = _hide(s, marks, spans)
+    s, marks = _hide(s, marks, _piece_spans(s, cuttable))
     for rx in _TOKENS:
-        if rx.pattern.startswith(PEM_HEAD):
-            for m in rx.finditer(text):
-                spans.append((text.count("\n", 0, m.start()), text.count("\n", 0, m.end())))
-    return spans
-
-
-def _units(stored, known, whole):
-    """`stored` as [(raw, shown)] in order: one unit a line, except that the lines of a private-key block redaction takes
-    whole are one unit. `shown` is redact(raw, known), and "\n".join(shown) is `whole`, redact(stored, known), always: a
-    unit whose shown form is not its part of `whole` (a rule this split doesn't foresee) is merged with the next one
-    until it is, so the notes can always be saved. (A test over every rule finds no such case; the merge only makes the
-    promise hold by construction.)"""
-    lines = stored.split("\n")
-    values, _ = _known(tuple(known))
-    replaced = stored
-    for value in values:    # the rules see known values already replaced, as redact() does
-        replaced = replaced.replace(value, REDACTED)
-    merged = {}    # first line of a block -> its last line
-    for first, last in _pem_spans(replaced):
-        merged[first] = max(last, merged.get(first, first))
-    raws, i = [], 0
-    while i < len(lines):
-        j, k = i, i
-        while k <= j:    # a block that starts inside this one carries it on
-            j = max(j, merged.get(k, k))
-            k += 1
-        raws.append("\n".join(lines[i:j + 1]))
-        i = j + 1
-    units = [(raw, redact(raw, known)) for raw in raws]
-    k, at = 0, 0    # the first unit not yet checked, and where its shown form must start in `whole`
-    while k < len(units):
-        shown = units[k][1]
-        end = at + len(shown)
-        if whole.startswith(shown, at) and (end == len(whole) if k == len(units) - 1 else whole.startswith("\n", end)):
-            k, at = k + 1, end + 1
-            continue
-        if k == len(units) - 1:    # the last one: merge it into the one before, and check that one again
-            k -= 1
-            at -= len(units[k][1]) + 1
-        raw = units[k][0] + "\n" + units[k + 1][0]
-        units[k:k + 2] = [(raw, redact(raw, known))]
-    return units
+        s, marks = _hide(s, marks, [m.span() for m in rx.finditer(s)])
+    for rx, check in _VALUES:
+        s, marks = _hide(s, marks, [m.span(1) for m in rx.finditer(s) if not check or check(m.group(1))])
+    out, at = [], 0
+    for k, (p, _) in enumerate(marks):
+        out += [s[at:p], "[redacted %d]" % (k + 1)]
+        at = p + len(REDACTED)
+    return "".join(out) + s[at:], [raw for _, raw in marks]
 
 
 class Stale(ValueError):
     """restore(): the client read the notes as another text than they read as now."""
 
 
-class Unsure(ValueError):
-    """restore(): the save has two readings that put different values back (a delete or an edit among hidden lines
-    that read alike), so which one the user changed can't be told."""
-
-
 def restore(sent, read, stored, known=()):
-    """`sent`, a client's whole save of notes it read through the door as `read`, with each hidden value put back from
-    `stored`, the raw text. Stale unless `read` is redact(stored, known), the very text the door gives now: the notes
-    or the secret set changed since the client read them. Otherwise `read` and `sent` are diffed by unit (a line, or a
-    private-key block redaction takes whole): a unit kept equal takes its stored raw text, by position; a unit deleted
-    is gone; a unit inserted with no [redacted] is as typed (a free edit, a new line, a secret typed in). A unit
-    inserted with a marker is a moved one: it takes the raw text of the one deleted unit that reads the same, when
-    exactly one deleted unit and exactly one inserted unit read so. None otherwise: nobody can tell what its marker
-    stands for. Unsure when another reading of the same save puts different raw text back: the diff run from the other
-    end (where blocks tie, the matcher takes the first), or a gap moved along a run of alike units (_slides). Where
-    units read alike, which one a change is about is then a guess, so a delete among alike lines that hold different
-    values never drops the wrong one silently."""
-    whole = redact(stored, known)
-    if read != whole:
+    """`sent`, a client's whole save of host notes it was shown as `read`, with each numbered marker put back as the raw
+    text of the hidden value it names (notes_view). Stale unless `read` is the view as it reads now (the notes or the
+    secret set changed since). None when a marker-shaped text in `sent` isn't a number of the view (a bare [redacted],
+    an unknown number, a marker edited): nobody can tell what it stands for. Everything else is as typed, so moves,
+    swaps, deletes and copies of markers are exact."""
+    view, raws = notes_view(stored, known)
+    if read != view:
         raise Stale("the notes changed since they were read")
-    if REDACTED not in sent:
-        return sent
-    units = _units(stored, known, whole)
-    shown = [s for _, s in units]
-    firsts = {}    # the first line of a shown unit with a marker that spans lines -> those units
-    for s in set(shown):
-        if REDACTED in s and "\n" in s:
-            firsts.setdefault(s.split("\n", 1)[0], []).append(s)
-    lines, typed, i = sent.split("\n"), [], 0
-    while i < len(lines):    # `sent` cut the same way: a unit that spans lines is taken whole where it reads so
-        for s in firsts.get(lines[i], ()):
-            n = s.count("\n") + 1
-            if "\n".join(lines[i:i + n]) == s:
-                typed.append(s)
-                i += n
-                break
-        else:
-            typed.append(lines[i])
-            i += 1
-    out = _put_back(units, typed, _pairs(shown, typed))
-    if out is None:
-        return None
-    n, k = len(shown), len(typed)    # the diff from the other end: where blocks tie, the matcher takes the first
-    others = [[(n - 1 - a, k - 1 - b) for a, b in reversed(_pairs(shown[::-1], typed[::-1]))]]
-    others += _slides(shown, typed, _pairs(shown, typed))    # and a gap moved along a run of alike units
-    if any(_put_back(units, typed, other) != out for other in others):
-        raise Unsure("several hidden lines read the same")
-    return "\n".join(out)
-
-
-def _pairs(shown, typed):
-    """The (read unit, saved unit) pairs a diff keeps equal."""
-    return [(m.a + k, m.b + k) for m in difflib.SequenceMatcher(None, shown, typed, autojunk=False).get_matching_blocks()
-            for k in range(m.size)]
-
-
-def _put_back(units, typed, pairs):
-    """The raw units of a save, from `pairs`, the (read unit, saved unit) pairs kept equal (restore's rules): None when
-    a marked unit can't be followed."""
-    kept_a, kept_b = {a: b for a, b in pairs}, {b for _, b in pairs}
-    gone, came = {}, {}    # a shown text -> the raw texts of its deleted units; -> how many units of it were inserted
-    for a, (raw, shown) in enumerate(units):
-        if a not in kept_a:
-            gone.setdefault(shown, []).append(raw)
-    for b, t in enumerate(typed):
-        if b not in kept_b:
-            came[t] = came.get(t, 0) + 1
-    raw_of = {b: units[a][0] for a, b in pairs}
-    out = []
-    for b, t in enumerate(typed):
-        if b in raw_of:
-            out.append(raw_of[b])
-        elif REDACTED not in t:
-            out.append(t)
-        elif len(gone.get(t, ())) == 1 and came[t] == 1:
-            out.append(gone[t][0])
-        else:
+    out, at = [], 0
+    for m in MARK.finditer(sent):
+        n = _NUMBERED.fullmatch(m.group(0))
+        if n is None or int(n.group(1)) > len(raws):
             return None
-    return out
-
-
-def _slides(shown, typed, pairs):
-    """The other readings of the same save where only a run of alike units tells them apart: on either side, the units
-    of a gap (deleted ones, or inserted ones) that all read like the kept unit next to them could as well be that unit,
-    and it one of them (a delete among `api token: [redacted]` lines: the old token's line, or the new one's?). Each
-    such shift, one kept unit at a time and as far as the run goes, is one more reading."""
-    ends = [(-1, -1)] + list(pairs) + [(len(shown), len(typed))]
-    for side, seq in ((0, shown), (1, typed)):
-        for g in range(1, len(ends)):
-            m, i = list(ends), g    # the kept unit before the gap takes the run's far end
-            while i > 1:
-                at, to = m[i - 1][side], m[i][side]
-                if to - at < 2 or any(x != seq[at] for x in seq[at + 1:to]):
-                    break
-                m[i - 1] = (to - 1, m[i - 1][1]) if side == 0 else (m[i - 1][0], to - 1)
-                i -= 1
-                yield m[1:-1]
-            m, i = list(ends), g    # the kept unit after the gap takes the run's near end
-            while i < len(m) - 1:
-                at, to = m[i - 1][side], m[i][side]
-                if to - at < 2 or any(x != seq[to] for x in seq[at + 1:to]):
-                    break
-                m[i] = (at + 1, m[i][1]) if side == 0 else (m[i][0], at + 1)
-                i += 1
-                yield m[1:-1]
+        out += [sent[at:m.start()], raws[int(n.group(1)) - 1]]
+        at = m.end()
+    return "".join(out) + sent[at:]
 
 
 def _plain(line):

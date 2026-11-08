@@ -550,7 +550,7 @@ test("notes save posts the text", async () => {
   assert.equal(area.value, "sshd restarts at 04:00 are the update");
   area.value = "restic runs at 03:00";
   sent.length = 0;
-  answers.push({ status: 200, body: { ok: true, notes: "restic runs at 03:00 [redacted]" } });
+  answers.push({ status: 200, body: { ok: true, notes: "restic runs at 03:00 [redacted 1]" } });
   named(box, "Save").click();
   await settle();
   // the save carries the notes as read, so housekeepd can put each hidden value back (R12)
@@ -559,7 +559,7 @@ test("notes save posts the text", async () => {
   sent.length = 0;
   named(box, "Save").click();
   await settle();
-  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted]");    // the answer's notes are the next read
+  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted 1]");    // the answer's notes are the next read
 
   sent.length = 0;
   area.value = "half-typed, not saved";
@@ -573,7 +573,7 @@ test("notes save posts the text", async () => {
   sent.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Save").click();
   await settle();
-  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted]");    // ...with the notes it was edited from
+  assert.equal(sent[0][1].read, "restic runs at 03:00 [redacted 1]");    // ...with the notes it was edited from
   confirms.length = 0;
   named(byClass(panelBody(), "hostnotes")[0], "Expected").click();
   await settle();
