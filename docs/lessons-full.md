@@ -573,7 +573,7 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: the numbers referred to one view, but only `read`, the client's own record of
   what it was shown, said which. A reload or a save replaces that record, while the text holding the numbers lives on
   in a clipboard or a file. And what a view shows doesn't say what its numbers stand for: the same text can sit over
-  values in another order.
+  other values, or the same in another order.
 - Lesson: a reference into a view (a number, a position) names the view in its own text, so a copy that outlives the
   client's record of what it read is refused, never read against a newer view. Name the view by what it shows and by
   the stored version it shows (here the write time every write changes): what a number stands for can change while

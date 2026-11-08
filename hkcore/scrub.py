@@ -424,7 +424,7 @@ UNTAGGED = re.compile(r"\[redacted [1-9][0-9]{0,3}\]")    # a numbered marker wi
 _PLAIN_MARK = re.compile(r"\[redacted(?: [0-9]{1,4})?\]|\[redacted [0-9]{1,4}(?= [%s]{%d}\])" % (TAG_ALPHABET, TAG_LEN))
 
 
-def view_tag(untagged, updated=None):
+def view_tag(untagged, updated):
     """The tag that names a notes view: SHA-256 of the notes' stored `updated` (the write the view shows: repr of the
     float, empty for notes never written) and the view with its markers unnamed (`untagged`, UTF-8 with lone surrogates
     passed, since stored notes can hold one), its first 8 bytes as a big-endian number, written as TAG_LEN symbols of
@@ -432,7 +432,9 @@ def view_tag(untagged, updated=None):
     the view byte for byte as it was while each number now stands for another value, and every write changes
     `updated` (Store.set_host_note). No key and no process state, so the same after a restart; it says nothing secret
     (the view a reader was shown, and when the notes were written). Part of the format: changing it makes every copy
-    held then a 409 `other_view` once."""
+    held then a 409 `other_view` once. `updated` is required here, in notes_view and in restore (None for notes never
+    written): a caller that left it out would name a view by its text alone, and an older copy of a reorder would
+    pass again."""
     head = "" if updated is None else repr(float(updated))    # a float's repr has no newline: the two parts can't blur
     data = (head + "\n" + str(untagged)).encode("utf-8", "surrogatepass")
     # 8 bytes: 64 bits against the 24.5 a tag keeps, so every tag is equally likely (bias under 2^-39)
@@ -712,7 +714,7 @@ def _raw_spans(marks):
     return spans
 
 
-def notes_view(stored, known=(), updated=None):
+def notes_view(stored, known, updated):
     """Host notes as a client is shown them, and the raw text behind each hidden value: (view, raws). The view is
     redact(stored, known), the same pipeline (_hidden), with each [redacted] numbered and named by its view,
     `[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ... in order, one number an occurrence (equal values don't read as
@@ -750,7 +752,7 @@ class OtherView(ValueError):
     """restore(): a marker names another view than the notes as they read now (an older copy, or another host's)."""
 
 
-def restore(sent, read, stored, known=(), updated=None):
+def restore(sent, read, stored, known, updated):
     """`sent`, a client's whole save of host notes it was shown as `read`, with each numbered marker put back as the raw
     text of the hidden value it names (notes_view). `updated` is the stored notes' write time (Store.host_note_row),
     which the view's tag names. Stale unless `read` is the view as it reads now, named or with its markers unnamed (a
