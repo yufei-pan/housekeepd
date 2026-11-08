@@ -20,7 +20,7 @@ import pytest
 from hk_testlib import (HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, make_fake_claude, make_tool, unix_request,
                         wait_until)
 from hkcore import web
-from hkcore.agent import PROMPT_GONE, SHOWN_MAX
+from hkcore.agent import ALLOW_WHY, PROMPT_GONE, SHOWN_MAX
 from hkcore.agentrules import NO_WORDS
 from hkcore.cases import TEXT_MAX
 from hkcore.config import AgentConfig, Config, load_hosts
@@ -1500,6 +1500,8 @@ def agent_srv():
     engine.agent.CLOSE_GRACE_S = 0
     try:
         ns, stop = serve(engine, base)
+        config.tokens.update(ns.config.tokens)
+        ns.config.tokens = config.tokens    # one set of secrets for the engine and the door, as in the daemon
         ns.store, ns.fake = store, fake
         ns.play = lambda *runs: make_fake_claude(fake.dir, list(runs))
         try:
@@ -1776,25 +1778,38 @@ def test_stop_ends_the_turn_and_an_unknown_case_is_404(agent_srv):
     assert call(agent_srv, "GET", "/api/ask/%d/stop" % cid)[0] == 405
 
 
-def test_raw_goes_only_to_the_page_and_only_in_a_cases_detail(agent_srv):
+def test_a_prompt_the_door_changes_has_no_raw_and_no_allow_from_any_client(agent_srv):
     command = "curl -H 'x-token: %s' http://app.example/" % KNOWN_SECRET
     cid, prompt = ask_and_wait_prompt(agent_srv, [{"ask": {"tool": "Bash", "input": {"command": command}}}, GOOD_END])
+    for headers in (PHONE, user(agent_srv)):
+        for path in ("/api/status", "/api/cases/%d" % cid, "/api/cases/%d?after=0" % cid):
+            body = unix_request(agent_srv.sock, "GET", path, headers=headers)[2]
+            seen = json.loads(body)["agent"]["prompts"][0]
+            assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body, path
+            assert seen["allow_why"] == ALLOW_WHY and "[redacted]" in seen["shown"], path
+    code = agent_srv.store.prompt(prompt["id"])["code"]
+    for answer in (lambda: page_post(agent_srv, "/api/prompts/%d" % prompt["id"], {"allow": True}),
+                   lambda: call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {"allow": True}),    # hk prompt N allow
+                   lambda: call(agent_srv, "POST", "/api/prompt/%s/allow" % code, {}, NTFY_LIKE)):    # a copied button
+        status, said = answer()
+        assert (status, said["error"]) == (400, ALLOW_WHY)
+    assert agent_srv.store.prompt(prompt["id"])["state"] == "open" and control_responses(agent_srv) == []
+    assert page_post(agent_srv, "/api/prompts/%d" % prompt["id"], {"allow": False}) == (200, {"ok": True})
+    assert wait_until(lambda: control_responses(agent_srv))[0]["behavior"] == "deny"    # deny always works
+    turn_ends(agent_srv, cid)
 
-    def from_status(headers):
-        raw = unix_request(agent_srv.sock, "GET", "/api/status", headers=headers)[2]
-        return raw, json.loads(raw)["agent"]["prompts"][0]
 
-    def from_detail(headers):
-        raw = unix_request(agent_srv.sock, "GET", "/api/cases/%d" % cid, headers=headers)[2]
-        return raw, json.loads(raw)["agent"]["prompts"][0]
-
-    _, seen = from_detail(PHONE)
-    assert seen["raw"] == command and seen["differs"] is True and KNOWN_SECRET not in seen["shown"]
-    body, seen = from_detail(user(agent_srv))
-    assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body
-    for headers in (PHONE, user(agent_srv)):    # the poll every client makes carries no command of its own
-        body, seen = from_status(headers)
-        assert "raw" not in seen and seen["differs"] is True and KNOWN_SECRET.encode() not in body
+def test_a_key_added_after_a_prompt_opened_withholds_its_allow(agent_srv):
+    command = "echo Rk7mQ2xLp9Vn4WbZ"    # made up: clean when the prompt opens
+    cid, prompt = ask_and_wait_prompt(agent_srv, [{"ask": {"tool": "Bash", "input": {"command": command}}}, GOOD_END])
+    seen = call(agent_srv, "GET", "/api/cases/%d" % cid)[1]["agent"]["prompts"][0]
+    assert seen["differs"] is False and seen["allow_why"] == ""
+    agent_srv.config.tokens["late"] = "Rk7mQ2xLp9Vn4WbZ"    # now a known secret
+    seen = call(agent_srv, "GET", "/api/cases/%d" % cid)[1]["agent"]["prompts"][0]
+    assert seen["differs"] is True and seen["allow_why"] == ALLOW_WHY and seen["shown"] == "echo [redacted]"
+    assert call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {"allow": True})[0] == 400
+    assert call(agent_srv, "POST", "/api/prompts/%d" % prompt["id"], {"allow": False}) == (200, {"ok": True})
+    turn_ends(agent_srv, cid)
 
 
 def test_a_case_polled_with_after_carries_its_prompts_cut_and_a_whole_detail_carries_all(agent_srv):
@@ -1806,7 +1821,7 @@ def test_a_case_polled_with_after_carries_its_prompts_cut_and_a_whole_detail_car
             assert body["cut"] is True and len(body["shown"]) == SHOWN_MAX and "raw" not in body, path
     for path in ("/api/cases/%d" % cid, "/api/cases/%d?after=" % cid):    # a blank `after` is none
         seen = call(agent_srv, "GET", path, headers=PHONE)[1]["agent"]["prompts"][0]
-        assert seen["cut"] is False and seen["shown"] == command and seen["raw"] == command, path
+        assert seen["cut"] is False and seen["shown"] == command and "raw" not in seen, path
 
 
 def test_a_case_polled_with_after_carries_no_evidence_and_a_whole_detail_does(agent_srv):
@@ -2600,3 +2615,98 @@ def test_api_scout_codes(agent_srv):
     assert (status, answer["code"]) == (503, "agent_off") and "[agent] command" in answer["error"]
     assert call(agent_srv, "GET", "/api/status")[1]["scout"]["enabled"] is False
     agent_srv.engine.agent.config.agent.command = command
+
+
+# -- the door: every answer redacted (docs/design.md, Secrets) -------------------------------------------------
+
+def test_no_answer_carries_a_known_secret_wherever_it_was_stored(agent_srv):
+    """A made-up secret (an event token, so in config.secrets()) planted raw in every place the store keeps text: no
+    JSON answer carries it, for the page or for hk, and each place shows [redacted] where it was."""
+    s, store, now = KNOWN_SECRET, agent_srv.store, time.time()
+    fid = store.upsert_finding("host", "hub", "unit:x", key="unit:x", level="warn", text="x failed: token %s" % s,
+                               now=now, seen_streak=2, missing_streak=0, expires=None)
+    eid = store.add_event(now, "vps", "journal", "hub", "boom " + s, "line " + s, 1, json.dumps({"excerpt": "ex " + s}))
+    cid = store.add_case(kind="capture", host="hub", source="event", ident=str(eid), title="case " + s,
+                         evidence="evidence " + s, opened=now)
+    store.add_line(cid, now, "check", "Resolve check", detail="check out " + s)
+    store.add_line(cid, now, "fixresult", "fix ran", detail="fix out " + s)
+    store.set_latest("host", "hub", None, "card out " + s, now, None, None)
+    store.inventory_apply("hub", [("package", "apt", "pkg-" + s, "1.0", "flag " + s)], True, now)
+    store.set_host_note("hub", "notes " + s, now)
+    del fid
+    routes = ["/api/status", "/api/self", "/api/cases", "/api/cases?open=1", "/api/cases/%d" % cid,
+              "/api/cases/%d?after=0" % cid, "/api/inventory", "/api/inventory?kind=package", "/api/notes", "/api/safe",
+              "/api/tools", "/api/inventory?kind=" + s]
+    shown = {}
+    for headers in (PHONE, user(agent_srv)):
+        for path in routes:
+            status, _, body = unix_request(agent_srv.sock, "GET", path, headers=headers)
+            assert s.encode() not in body, path
+            shown[path] = (status, body)
+    assert shown["/api/inventory?kind=" + s][0] == 400 and b"[redacted]" in shown["/api/inventory?kind=" + s][1]
+    for path in ("/api/cases", "/api/cases/%d" % cid, "/api/inventory?kind=package", "/api/notes"):
+        assert b"[redacted]" in shown[path][1], path    # it was there, and the door took it out
+    detail = json.loads(shown["/api/cases/%d" % cid][1])
+    assert detail["title"] == "case [redacted]" and detail["evidence"] == "evidence [redacted]"
+    assert {ln.get("detail") for ln in detail["lines"]} >= {"check out [redacted]", "fix out [redacted]"}
+    assert store.case(cid)["evidence"] == "evidence " + s    # the store keeps it raw
+
+
+def test_host_notes_keep_their_secrets_through_a_save_and_an_append(agent_srv):
+    s, store = KNOWN_SECRET, agent_srv.store
+    store.set_host_note("hub", "db pass %s\nkeep it" % s, time.time())
+    shown = call(agent_srv, "GET", "/api/notes")[1]["notes"]["hub"]
+    assert shown == "db pass [redacted]\nkeep it"
+    assert page_post(agent_srv, "/api/notes/hub", {"text": shown + "\nedited on the page"}) == (200, {"ok": True})
+    assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page" % s    # the value is back in place
+    assert call(agent_srv, "POST", "/api/notes/HUB/append", {"text": "hk notes --append"}) == (200, {"ok": True})
+    assert store.host_note("hub") == "db pass %s\nkeep it\nedited on the page\nhk notes --append" % s
+    status, said = page_post(agent_srv, "/api/notes/hub", {"text": "db pass [redacted] and [redacted]"})
+    assert status == 409 and said["code"] == "markers" and "type each secret" in said["error"]
+    assert s in store.host_note("hub")    # refused: nothing written
+    assert page_post(agent_srv, "/api/notes/hub", {"text": "all retyped: " + s}) == (200, {"ok": True})
+    assert store.host_note("hub") == "all retyped: " + s
+    assert call(agent_srv, "POST", "/api/notes/hub/append", {"text": "  "})[0] == 400
+    assert call(agent_srv, "POST", "/api/notes/nowhere/append", {"text": "x"})[0] == 404
+
+
+STREAM_KEY = "Pq4Ws8Ed2Rf6Tg0YhUj3"    # made up, key-shaped: a value the door knows
+
+
+def run_lines(srv, lines, reason=None):
+    srv.config.tokens["stream"] = STREAM_KEY
+    srv.engine.runs["leaky"] = FakeRun(lines=lines, exit=0, reason=reason)
+    code, _, body = unix_request(srv.sock, "POST", "/api/run", body={"tool": "leaky"}, headers=user(srv))
+    assert code == 200
+    return [json.loads(x) for x in body.splitlines()]
+
+
+def test_a_runs_stream_goes_through_the_door_line_by_line(srv):
+    from hkcore import scrub
+    import hk_secret_corpus as corpus
+    pem = corpus.PEM.splitlines(True)    # a private-key block over 8 lines
+    token = "gh" "p_" + "Ab1" * 12
+    lines = ["plain\n", "key %s here\n" % STREAM_KEY, "auth " + token + "\n", "before\n"] + pem + ["after\n"]
+    got = run_lines(srv, lines, reason="exit 1: " + STREAM_KEY)
+    body = json.dumps(got)
+    assert STREAM_KEY not in body and token not in body and corpus.PEM_BODY[0] not in body
+    outs = [x["out"] for x in got if "out" in x]
+    assert outs[:4] == ["plain\n", "key [redacted] here\n", "auth [redacted]\n", "before\n"]
+    assert "".join(outs) == scrub.redact("".join(lines), srv.config.secrets())    # reads like the stored copy, redacted
+    assert got[-1]["done"]["reason"] == "exit 1: [redacted]"
+
+
+def test_a_private_key_head_with_no_tail_is_held_to_the_end_and_sent_as_one_marker(srv):
+    import hk_secret_corpus as corpus
+    head = corpus.PEM.splitlines(True)[0]
+    got = run_lines(srv, ["ok\n", head, corpus.PEM_BODY[0] + "\n", "trailing text\n"])
+    assert [x["out"] for x in got if "out" in x] == ["ok\n", "[redacted]\n"]
+    assert corpus.PEM_BODY[0] not in json.dumps(got)
+
+
+def test_a_known_key_across_a_line_piece_edge_is_caught_on_both_sides(srv):
+    edge = 64 * 1024    # the runner's piece size for a line longer than that
+    line = "x" * (edge - 10) + STREAM_KEY + "y" * 6000 + "\n"
+    got = run_lines(srv, [line[:edge], line[edge:]])
+    body = json.dumps(got)
+    assert STREAM_KEY[:10] not in body and STREAM_KEY[10:] not in body

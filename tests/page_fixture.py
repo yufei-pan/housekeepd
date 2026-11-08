@@ -25,7 +25,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hk_testlib import HK, HOSTS_TOML, make_fake_claude, make_tool, wait_until
-from hkcore import web
+from hkcore import scrub, web
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import Store
@@ -125,6 +125,7 @@ class _Server(socketserver.ThreadingTCPServer):
     def __init__(self, address, engine, config, clock):
         self.engine, self.config, self.clock = engine, config, clock
         self.run_code = secrets.token_urlsafe(18)
+        self.doors = {path: scrub.Door() for path in web.POLLED}    # as the real socket server
         super().__init__(address, _Page)
 
 

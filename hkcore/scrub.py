@@ -1,4 +1,5 @@
-"""Secret patterns out of text that leaves this machine: every push, and the triage model's why.
+"""Secret patterns out of text that leaves this machine or housekeepd: every push, the triage model's why, and every
+answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py) at commit
 de97cf4b602149ac63260e4805e87820c0924708 (2026-11-01), copied on 2026-11-03. Copied verbatim: TOKEN_RULES,
@@ -6,6 +7,11 @@ VALUE_RULES and the names, helpers and checks they use. When claude-scrub's patt
 with the new commit here."""
 import functools
 import re
+
+try:
+    from re import _parser as _sre    # Python 3.11 and later
+except ImportError:    # pragma: no cover - older Pythons
+    import sre_parse as _sre
 
 from hkcore.blocks import one_line, strip_spans
 
@@ -115,6 +121,12 @@ def key_shaped(v):
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
 _VALUES = [(re.compile(p), check) for _, p, check in VALUE_RULES]
+# The shortest text any rule can change: a known value of KNOWN_MIN, or the shortest match of a pattern (its regex's
+# minimum width; `url-password`'s `a://:abc@` is 9). A string shorter than this comes back from redact() as it is, which
+# is exact and spares the door every rule on the short strings an answer is mostly made of (1,790 of the status's
+# 2,781 on 2026-11-07).
+SHORTEST = min([KNOWN_MIN] + [_sre.parse(p).getwidth()[0] for _, p in TOKEN_RULES]
+               + [_sre.parse(p).getwidth()[0] for _, p, _check in VALUE_RULES])
 
 
 @functools.lru_cache(maxsize=1)    # only the live set is ever asked for: Config.secrets() gives one tuple until a file changes
@@ -165,6 +177,8 @@ def redact(text, known=()):
     a cut left (_pieces), then claude-scrub's token patterns (the whole match), then its value patterns (group 1, when
     its check agrees)."""
     s = str(text)
+    if len(s) < SHORTEST:
+        return s
     values, cuttable = _known(tuple(known))
     for value in values:
         s = s.replace(value, REDACTED)
@@ -178,6 +192,115 @@ def redact(text, known=()):
             return m.group(0)[:m.start(1) - m.start()] + REDACTED + m.group(0)[m.end(1) - m.start():]
         s = rx.sub(rep, s)
     return s
+
+
+def redact_tree(value, known=()):
+    """`value` as json.loads could give it (dicts, lists, strings, numbers, bools, None) with every string redacted,
+    dict keys included; anything else as it is. Two keys that redact alike stay two entries: the second is `[redacted]
+    2`, the next `[redacted] 3`, so no answer loses one."""
+    known = tuple(known)
+    return _tree(value, lambda s: redact(s, known))
+
+
+def _tree(value, one):
+    if isinstance(value, str):
+        return one(value)
+    if isinstance(value, (list, tuple)):
+        return [_tree(v, one) for v in value]
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if isinstance(k, str):
+                k = new = one(k)
+                n = 1
+                while new in out:
+                    n += 1
+                    new = "%s %d" % (k, n)
+                k = new
+            out[k] = _tree(v, one)
+        return out
+    return value
+
+
+class Door:
+    """redact_tree for an answer that is polled (the status every 2 s under `hk dashboard --watch`), with a memo of the
+    strings of its last answer: a poll's answer is mostly the strings of the one before, and a string redacts alike
+    under the same known set. Exact, and bounded by one answer: each call keeps only the strings it saw, and a new known
+    set starts it empty. Measured 2026-11-07 on a copy of the store (142 made-up secrets): a status poll took 35.6 ms
+    of the daemon's CPU with redact_tree, 5.1 ms with this (4.9 with no door), so two 2 s watches cost 18 CPU s an hour,
+    not 128 against the housekeepd card's 120 warn."""
+
+    def __init__(self):
+        self._known, self._last = None, {}
+
+    def tree(self, value, known=()):
+        known = tuple(known)
+        last = self._last if known == self._known else {}
+        seen = {}
+
+        def one(s):
+            if len(s) < SHORTEST:
+                return s
+            r = last.get(s)
+            if r is None:
+                r = redact(s, known)
+            seen[s] = r
+            return r
+
+        out = _tree(value, one)
+        self._known, self._last = known, seen    # two answers at once: either one's strings will do for the next
+        return out
+
+
+def restore(sent, stored, known=()):
+    """`sent`, a client's whole save of a text it read through the door, with each [redacted] put back from `stored`,
+    the raw text the door redacted for it, in order: the i-th marker in `sent` gets what the i-th marker in
+    redact(stored) stands for. None when `sent` holds a marker and the counts differ, since then nobody can tell which
+    value a marker stands for. `sent` with no marker at all is taken as it is: the person typed every value they keep."""
+    marker = REDACTED
+    count = sent.count(marker)
+    if count == 0:
+        return sent
+    parts = redact(stored, known).split(marker)
+    if len(parts) - 1 != count:
+        return None
+    hidden = _hidden(stored, parts)
+    if hidden is None:    # redaction that isn't spans of `stored` made into markers: never seen, but no guess
+        return None
+    pieces = sent.split(marker)
+    return "".join(p + (hidden[i] if i < len(hidden) else "") for i, p in enumerate(pieces))
+
+
+def _hidden(stored, parts):
+    """What each marker of redact(stored) == marker.join(parts) stands for: the texts x1..xk, none empty, with stored ==
+    parts[0] + x1 + parts[1] + ... + xk + parts[k]; None if there are none. Each xi is the shortest that still lets the
+    rest match (a backward pass finds the latest start each part may have)."""
+    n, k = len(stored), len(parts) - 1
+    if not stored.startswith(parts[0]) or not stored.endswith(parts[k]) or len(parts[0]) + len(parts[k]) > n:
+        return None
+    latest = [0] * (k + 1)    # latest[i]: the last start of parts[i] from which parts[i:] can still match
+    latest[k] = n - len(parts[k])
+    for i in range(k - 1, 0, -1):
+        limit = latest[i + 1] - 1 - len(parts[i])    # its end must leave a non-empty x before parts[i + 1]
+        if limit < 0:
+            return None
+        start = stored.rfind(parts[i], 0, limit + len(parts[i])) if parts[i] else limit
+        if start < 0:
+            return None
+        latest[i] = start
+    hidden, at = [], len(parts[0])
+    for i in range(1, k + 1):
+        if i == k:
+            start = latest[k]
+        else:
+            start = stored.find(parts[i], at + 1) if parts[i] else at + 1
+            if start < 0 or start > latest[i]:
+                return None
+        if start <= at:
+            return None
+        hidden.append(stored[at:start])
+        at = start + len(parts[i])
+    return hidden if at == n else None
 
 
 def _plain(line):

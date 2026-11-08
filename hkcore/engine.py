@@ -1049,6 +1049,14 @@ class Engine:
             raise LookupError("unknown host %r" % (str(host)[:60],))
         self.cases.set_notes(h.name, text, now)
 
+    def append_notes(self, host, text, now):
+        """Adds `text` as a new line to a host's notes (any case of its name), at the store. LookupError for an unknown
+        host, cases.TooLong over the limit."""
+        h = find_host(self.hosts, host)
+        if h is None:
+            raise LookupError("unknown host %r" % (str(host)[:60],))
+        self.cases.append_notes(h.name, text, now)
+
     # -- one-tap fixes -------------------------------------------------------------------------------------
 
     def run_fix(self, code, now):

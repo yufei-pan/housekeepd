@@ -636,8 +636,11 @@ class Triage:
         if tool is None or tool.name not in belt_names:
             text = "error: %s is not a tool you may run; use one from the list" % _cut(_line(request["tool"]), 60)
             return text, text, None
+        # the model's arguments leave this host (a journal's `grep` goes on an ssh command line to the host it reads):
+        # redacted like everything the model is sent, though it only ever read redacted text
+        args = scrub.redact_tree(request["args"], self._known())
         try:
-            r = self.engine.run_now(tool.name, host, request["args"], True, None, confirm=False)
+            r = self.engine.run_now(tool.name, host, args, True, None, confirm=False)
         except (LookupError, ArgError, PermissionError) as e:
             text = "error: %s" % _line(e)
             return text, text, None

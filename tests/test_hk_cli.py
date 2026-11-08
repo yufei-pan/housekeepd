@@ -21,7 +21,7 @@ import pytest
 
 from hk_testlib import HK, HOSTS_TOML, FakeEngine, FakeRun, make_fake_claude, make_tool, wait_until
 from hkcore import cli, web
-from hkcore.agent import AgentOff, ScoutBusy
+from hkcore.agent import ALLOW_WHY, AgentOff, ScoutBusy
 from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import MODEL, Store
@@ -780,7 +780,11 @@ def test_hk_notes_append_from_stdin(srv):
     assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
     code, out, err = run_hk(["notes", "hub", "--append", "-"], srv, input="y" * (2 << 20))    # 2 MiB on stdin
     assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
-    assert not any(c[0] == "set_notes" and len(c[2]) > 8192 for c in srv.engine.calls)    # refused before sending
+    assert not any(c[0] in ("set_notes", "append_notes") and len(c[2]) > 8192 for c in srv.engine.calls)    # refused before sending
+    assert [c[2] for c in srv.engine.calls if c[0] == "append_notes"] == ["check y", "then this"]    # only the new line goes
+    srv.engine.notes_result["notes"]["hub"] = "x" * 8190
+    code, out, err = run_hk(["notes", "hub", "--append", "abc"], srv)    # the whole is over: the server says so
+    assert (code, out, err) == (2, "", "hk: host notes are at most 8192 bytes\n")
 
 
 def test_hk_scout_help_says_what_exit_1_is(srv):
@@ -1633,24 +1637,24 @@ def test_redacted_only_and_says_when_it_differs(cli_agent):
     cli_agent.play([{"text": "using %s" % SECRET_TOKEN}, {"ask": {"tool": "Bash", "input": {"command": command}}},
                     {"tool": "Bash", "input": {"command": command}, "output": SECRET_TOKEN}, GOOD_END])
     proc = hk_popen(["ask", "try %s" % SECRET_TOKEN], cli_agent)
-    seen = "".join(read_until(proc, "what you read isn't all of it"))
+    seen = "".join(read_until(proc, ALLOW_WHY))
     row = wait_until(lambda: cli_agent.store.open_prompts())[0]
-    assert "(what you read isn't all of it: open the case on the page)" in seen
     cid = row["case_id"]
     outs = [seen, run_hk(["ask", "--case", str(cid), "--no-wait", "--json"], cli_agent)[1],
             run_hk(["prompts", "--json"], cli_agent)[1], run_hk(["prompts"], cli_agent)[1],
             run_hk(["status"], cli_agent)[1], run_hk(["status", "--json"], cli_agent)[1], run_hk([], cli_agent)[1]]
-    assert "what you read isn't all of it" in outs[3] and "what you read isn't all of it" in outs[4]
-    for text in (seen, outs[3], outs[4]):    # nobody allows what they can't read: the way to deny, and where to read it
-        assert "(hk prompt %d deny [reason]; to allow it, read it on the page)" % row["id"] in text
+    for text in (seen, outs[3], outs[4]):    # nobody allows what they can't read: the way to deny, and the server's why
+        assert "(hk prompt %d deny [reason])" % row["id"] in text and ALLOW_WHY in text
         assert "allow, or" not in text
-    assert run_hk(["prompt", str(row["id"]), "allow"], cli_agent)[0] == 0
+    code, out, err = run_hk(["prompt", str(row["id"]), "allow"], cli_agent)    # typed: refused at the source too
+    assert (code, out) == (2, "") and ALLOW_WHY in err
+    assert run_hk(["prompt", str(row["id"]), "deny"], cli_agent)[0] == 0
     out, err = proc.communicate(timeout=30)
     outs += [out, err, run_hk(["case", str(cid), "--detail", "--json"], cli_agent)[1]]
     assert proc.returncode == 0
     for text in outs:
         assert SECRET_TOKEN not in text
-    assert '"raw"' not in outs[1] and '"raw"' not in outs[2]
+    assert '"raw"' not in outs[1] and '"raw"' not in outs[2] and '"allow_why"' in outs[2]
 
 
 def test_prompt_allow_deny_answer(cli_agent):

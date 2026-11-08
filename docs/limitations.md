@@ -87,9 +87,11 @@ don't raise these again.
   judgment and the classifier in the way, and a
   probe saw the classifier pass `curl … | sh`. A plain `ssh host systemctl restart x` takes no tap. `hk` commands that
   change something and the site's ask list still tap.
-- Turns run as root and can read the host's keys, by the user's choice. No deny rule keeps a secret out: what stands
-  between a key and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
-  be an attack) and the redaction hook on tool results.
+- Turns run as root, by the user's choice. Turns load the user's own Claude Code settings (probed 2026-11-06), so the
+  user's rules against reading their key folder (a Read deny and the classifier's key-folder rule, added 2026-11-07)
+  hold in housekeepd's turns too. Other secret files, and routes those rules don't name, stay open: what stands between
+  such a secret and what a steered turn sends is the model, its instructions (text outsiders can write is data and may
+  be an attack), the redaction hook on tool results, and housekeepd's own door on everything `hk` prints.
 - Why: it is what the user's terminal sessions do, and the strict mode was no check at all: 116 of 117 prompts in half an
   hour were allowed, a deploy among them, because nobody reads them all. A wall around keys was weighed: running every
   turn as a dedicated unprivileged user is a real kernel boundary, but turns would lose root work (ssh, restarts,
@@ -352,15 +354,6 @@ don't raise these again.
 - Revisit when: a real secret file needs a section or parent to mark its values.
 - Approved: 2026-11-07, the maintainer picked "Known limitation (Recommended)".
 
-### housekeepd's API serves stored text unredacted
-- Kind: deferred.
-- What the operator sees: `hk case`, `hk run` and the page show finding titles, evidence, capture excerpts and tool
-  output as stored. A key that already sits in a log line is shown whole, and a Claude Code turn that reads it sends
-  it to its model provider, which the classifier's file rules can't see.
-- Why: the redaction door covers the triage model and pushes only; the API's output is the next door.
-- Revisit when: the next version: redact the API's output with the same secrets, at the source, so the CLI, the page
-  and Claude Code all get one answer (approved 2026-11-07, "Redact at the API").
-
 ### An alert can wait past its 180 s push behind a long triage
 - Kind: deferred.
 - What the operator sees: with every triage at `xhigh`, an alert queued behind a running review or daily look can reach
@@ -370,19 +363,3 @@ don't raise these again.
 - Why: triage runs one case at a time, and a second worker on the same queue doesn't help (two looks at 07:30 take
   both); the fix is a second lane for cases with a push deadline, with a per-request timeout.
 - Revisit when: the next version.
-
-### The digest cuts a tool's line at 300 characters without saying so
-- Kind: deferred.
-- What the operator sees: in the daily digest, a finding line, a fixed, paused, suggestion, new-on-host, `Off:` or
-  scout line longer than 300 characters (200 for a cleared one) ends mid-word with no mark. The model's own lines are
-  no longer cut.
-- Why: those cuts predate the rule that every number has a reason; the body's 4000-byte bound already drops whole
-  lines with "… N more on the page".
-- Revisit when: the next version: drop the per-line cuts, or give each a reason and a mark.
-
-### The housekeepd card's tool count reads as the tools that loaded
-- Kind: deferred.
-- What the operator sees: the card's headline says "15 tools", which counts the tools that ran in the last hour; the
-  start log says 21 tools loaded. The triage model read the two as a broken deploy and pushed (2026-11-07).
-- Why: the headline names a count without saying what it counts.
-- Revisit when: the next version: "15 of 21 tools ran in the last hour".

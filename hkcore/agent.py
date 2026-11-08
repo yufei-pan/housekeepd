@@ -99,6 +99,16 @@ class ScoutBusy(Exception):
     """A scout is on already: one runs at a time. The text names its case."""
 
 
+# A prompt the door changes: what a person reads isn't what would run (docs/lessons.md, 2026-11-05). Its view says so,
+# and AgentRunner.answer refuses its Allow from every client.
+ALLOW_WHY = ("It holds what reads as a secret, which housekeepd shows to no one, so it can't be allowed. Deny it and ask "
+             "Claude to read the secret from its file in the command, so the command shows whole.")
+
+
+class AllowRefused(ValueError):
+    """An Allow on a prompt whose command the door changes (ALLOW_WHY)."""
+
+
 class PromptGone(Exception):
     """The prompt isn't waiting any more: answered, withdrawn, or its process is gone (the 410)."""
 
@@ -1108,6 +1118,8 @@ class AgentRunner:
         # with its line, at the next start
         if asked is None or row["state"] != "open" or self._stopping():
             raise PromptGone(PROMPT_GONE)
+        if allow and row["kind"] != "question" and self._differs(row["differs"], asked["raw"]):
+            raise AllowRefused(ALLOW_WHY)    # at the source: an old page, the API and a typed allow read redacted text too
         if not allow:
             typed = str(message) if message is not None and str(message).strip() else ""
             outcome = "denied (%s): %s" % (who, typed) if typed else "denied (%s)" % who
@@ -1147,6 +1159,11 @@ class AgentRunner:
         with self._lock:
             asked = self._asked.get(prompt_id)
             return asked["raw"] if asked else None
+
+    def _differs(self, stored, text):
+        """Does the door change what would run? `stored` is the row's own answer from when it opened; `text` is checked
+        again, so a key added to a secret file since counts too."""
+        return bool(stored) or scrub.redact(text, self.config.secrets()) != text
 
     def _seen(self, text):
         """Outside text in the form a column, a line or `hk` may hold."""
@@ -1911,30 +1928,31 @@ class AgentRunner:
 
     # -- what the page and hk read -------------------------------------------------------------------------------
 
-    def _prompts(self, case_id=None, raw=False, cut=False):
+    def _prompts(self, case_id=None, cut=False):
         """What every client shows of the open prompts. What would run goes through `visible`, so a character the eye
-        can't read as it runs shows as an escape, and `mark` says so (or is empty). `raw`, for the page alone, adds the
-        whole of it; `cut`, for the status that every client polls, cuts `shown` to SHOWN_MAX characters and says so
-        (`cut`): a case's detail carries the whole of it."""
+        can't read as it runs shows as an escape, and `mark` says so (or is empty). `cut`, for the status that every
+        client polls, cuts `shown` to SHOWN_MAX characters and says so (`cut`): a case's detail carries the whole of it.
+        `differs`: the door changes what would run, so it can't be allowed, and `allow_why` (for a command or a plan;
+        "" otherwise) is the server's words for why, the same on every client."""
         views = []
         for p in self.store.open_prompts(case_id):
-            texts = [p["shown"], self.raw_of(p["id"]) if raw else None]
+            text = p["shown"]
             if p["kind"] == "tool":    # a plan and a question's words are read, not run: they get no escapes
-                drawn = [t if t is None else visible(t) for t in texts]
-                marked = any(t is not None and t != d for t, d in zip(texts, drawn))
+                shown = visible(text)
+                marked = shown != text
             else:
-                drawn, marked = texts, False
-            shown = drawn[0]
+                shown, marked = text, False
+            differs = self._differs(p["differs"], text)
             over = cut and len(shown) > SHOWN_MAX
             case = self._case(p["case_id"])
-            view = {"id": p["id"], "case": p["case_id"], "host": case["host"],
-                    "title": one_line(case["title"] or "")[:LABEL_MAX], "kind": p["kind"],
-                    "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
-                    "shown": shown[:SHOWN_MAX] if over else shown, "cut": over,
-                    "differs": bool(p["differs"]), "description": p["description"], "subagent": p["subagent"],
-                    "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],
-                    "mark": ESCAPED_MARK if marked else ""}
-            views.append({**view, "raw": drawn[1]} if raw else view)
+            views.append({"id": p["id"], "case": p["case_id"], "host": case["host"],
+                          "title": self._seen(one_line(case["title"] or ""))[:LABEL_MAX], "kind": p["kind"],
+                          "tool": p["tool"], "say": _say_of(p["kind"], p["tool"], self._here),
+                          "shown": shown[:SHOWN_MAX] if over else shown, "cut": over, "differs": differs,
+                          "allow_why": ALLOW_WHY if differs and p["kind"] != "question" else "",
+                          "description": p["description"], "subagent": p["subagent"],
+                          "questions": json.loads(p["questions"]) if p["questions"] else [], "opened": p["opened"],
+                          "mark": ESCAPED_MARK if marked else ""})
         return views
 
     def _live(self, case_id):
@@ -1962,16 +1980,16 @@ class AgentRunner:
             turn = proc is not None and proc.result is None and proc.stop_at is None
         return turn and case.get("agent_state") == "running" and not self.store.open_prompts(case["id"])
 
-    def view(self, case, with_code=False, cut=False):
+    def view(self, case, cut=False):
         """The `agent` part of a case's detail. `resume_cmd` is built here and nowhere else. `cut` is a detail polled with
-        `after`: its prompts are cut like the status's and carry no `raw`; whoever reads one fetches the detail whole."""
+        `after`: its prompts are cut like the status's; whoever reads one fetches the detail whole."""
         why = self.off_reason()
         session = case.get("agent_session") or ""
         limit, limit_text = self._limit_part(case)
         resume = "cd %s && claude --resume %s" % (shlex.quote(str(self.config.agent_cwd)), session) if session else ""
         live = self._live(case["id"])
         return {"enabled": not why, "why": why, "state": case.get("agent_state") or "", "session": session,
-                "resume_cmd": resume, "prompts": self._prompts(case["id"], with_code and not cut, cut),
+                "resume_cmd": resume, "prompts": self._prompts(case["id"], cut),
                 "live": live, "working": WORKING if live is None and self._working(case) else "",
                 "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}

@@ -544,8 +544,8 @@ def _prompt_form(p):
     """How to answer it. A question's labels fill its questions in order; only `shown` says what would run."""
     if p.get("kind") == "question":
         return "(hk prompt %s answer <label>… or --other TEXT)" % p.get("id")
-    if p.get("differs"):    # `shown` is the redacted form and allow sends the raw one: nobody allows what they can't read
-        return "(hk prompt %s deny [reason]; to allow it, read it on the page)" % p.get("id")
+    if p.get("differs"):    # what would run isn't what anyone reads: the server refuses its Allow (`allow_why` says why)
+        return "(hk prompt %s deny [reason])" % p.get("id")
     return "(hk prompt %s allow, or deny [reason])" % p.get("id")
 
 
@@ -567,8 +567,9 @@ def _question_lines(p):
     return out
 
 
-def _differs_note():
-    return "  (what you read isn't all of it: open the case on the page)"
+def _differs_note(p):
+    """The server's words for why a prompt can't be allowed, or None."""
+    return "  " + safe(p["allow_why"]) if p.get("allow_why") else None
 
 
 def prompt_block(p, named=False):
@@ -593,8 +594,8 @@ def prompt_block(p, named=False):
         out.append("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])))
     if p.get("description"):
         out += ["  " + safe(line) for line in str(p["description"]).splitlines()]
-    if p.get("differs"):
-        out.append(_differs_note())
+    if _differs_note(p):
+        out.append(_differs_note(p))
     if p.get("mark"):
         out.append("  " + safe(p["mark"]))
     return out
@@ -649,8 +650,8 @@ def _head(status, host, width, compact=False):
             if p.get("title"):    # the case it is about: the case row below is not drawn for a case with a prompt
                 lines.append((clip("  " + safe("case %s on %s: %s" % (p.get("case"), p.get("host"), p["title"])), width),
                               "yellow"))
-            if p.get("differs"):
-                lines.append((clip(_differs_note(), width), "yellow"))
+            if _differs_note(p):
+                lines.append((clip(_differs_note(p), width), "yellow"))
             if p.get("mark"):
                 lines.append((clip("  " + safe(p["mark"]), width), "yellow"))
         if len(prompts) > NEED_SHOWN:

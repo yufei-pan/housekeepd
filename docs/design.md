@@ -60,6 +60,10 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
 - A bad value in any of the three (`triage`, `needs_confirm`, `events`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
+- `/api/self` gives `tools_loaded`, every tool the engine holds (broken and off ones included: the start log's `started:
+  N tools`), and `tools_off`. The housekeepd card's headline says what each count counts: "15 of 21 tools ran in the
+  last hour (2 off) · 909 runs/h · …", or "15 tools ran in the last hour" from an older daemon with no `tools_loaded`
+  (2026-11-07: the triage model read "15 tools" against the log's 21 as a broken deploy and pushed).
 - `/api/self` says of each tool whether it's `scheduled`. The housekeepd card's slow and heavy lines are about what runs
   by itself, so they judge only a scheduled tool (an older daemon's answer, with no such field, judges all); its failing
   line judges every tool, and fires at 3 failures in the hour that are also half its runs or more (2026-11-07: at "3"
@@ -297,7 +301,9 @@ files and 256 KB, files of printable ASCII and newline only (anything else is re
 and a tool that needs other text writes an escape: this closes a tab, which prints as four spaces and which Python
 reads to column 8, a carriage return, a bidi mark, an invisible or look-alike letter in one rule), no line ending
 in a space (a shell's backslash and space reads differently from a backslash), no line over 500 characters, no run of
-over 20 blank lines (padding that pushes code out of sight), a coding cookie (PEP 263: line one or two) that is utf-8
+over 20 blank lines (padding that pushes code out of sight), no text the API's door would redact (a key, a token or a
+value from `secret_paths`: the review shows every file through the door, so Approve would install what nobody read;
+refused naming the file and the line where the first change starts, never the value), a coding cookie (PEP 263: line one or two) that is utf-8
 or ascii (`# coding: utf-7` makes a plain-ASCII comment read as code), relative paths of printable ASCII (no space),
 at most 15 folders deep, with no `..`, dot names, backslashes or empty parts, that `replaces` names installed repo
 tools, and that a `run` and a `tool.toml` load through `load_folder`. A bad proposal is a 400 with the reason and
@@ -794,8 +800,12 @@ leave a cron or read routines. `SendMessage` and `ListAgents` are on `AGENT_TOOL
   stop caused). A background task flagged `ambient` (a watcher the CLI starts itself) never keeps stdin open.
 - *A prompt.* A `can_use_tool` is a row in `agent_prompts` with the redacted command, plan or input (`shown`, and
   `differs` when that isn't what would run), a one-time code, and the case `waiting` until none is open. The raw input is
-  in the runner's memory only: `raw_of`, the page's `raw`, and what an Allow sends back as `updatedInput`, whatever was
-  shown. An Allow on a question needs an answer to each one, or it is refused with the words that say what is missing
+  in the runner's memory only: `raw_of`, the push, and what an Allow sends back as `updatedInput`. No client gets it:
+  every view's `differs` is the row's answer or the door's (`scrub.redact` of `shown` with today's secrets, so a key
+  added later counts), and `answer(allow=True)` on a command or a plan that differs is refused at the source with
+  `AllowRefused(ALLOW_WHY)`, from the page, an old cached page, the API, a typed `hk prompt N allow` and a copied push
+  button alike: whoever allows it read only the redacted text (docs/lessons.md, 2026-11-05). Deny always works. An Allow
+  on a question needs an answer to each one, or it is refused with the words that say what is missing
   and the prompt stays open. An answer is labels from the question's options (exactly one for a single choice, at
   least one for a multiple choice) or free text, as the tool's own "Other" takes: `answers` is `{question: "label"}`,
   `{question: ["label", …]}` or `{question: {"text": "…"}}`, with a text that isn't empty after trimming, and the CLI
@@ -1105,15 +1115,45 @@ it; the scout reviews it, through `listeners:<host>`.
   `max_waiting` set and reached it starts `it has stopped filing: n are waiting`, whether or not there was a look. On a local
   Monday, `Tasks: n waiting`. A CVE has no line of its own here: it shows as an open finding. Over the size limit,
   cleared lines go first, then the look's, the fixed ones, the host lines, the suggestions, the inbox's, then the open
-  findings; a paused line is never cut, and the `Scout:` and `Tasks:` lines are cut to 300 bytes. A host line's cut says no
-  number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own.
+  findings; a paused line, the `Off:` lines and the `Scout:` and `Tasks:` lines are never dropped. No line is cut by a
+  count of its own: each is whole or gone, with the count of what went. A host line's cut says no
+  number (`… more in hk inventory --changes 1d`), since the list may end in a count of its own. `send_ntfy` makes the
+  last cut of every push with `cut_marked` at `BODY_MAX`, so a digest whose never-dropped lines pass it alone ends in `…`.
 
 ### Secrets
 
 `Config.secrets()` is the one known set: the triage key, every event token, and every value in the files under
 `secret_paths`. Every redaction point takes it as `scrub.redact`'s `known` (pushes and the digest, stored case and
-conversation lines, the triage model's door, the first message of a Claude Code session and the scout's), so a value
-added there needs no new call site.
+conversation lines, the triage model's door and its tool arguments, the first message of a Claude Code session and
+the scout's, and the API's door), so a value added there needs no new call site.
+
+- **The door.** Every answer of the API is redacted where it leaves (`web._Handler._json` and the run stream: The page
+  and the API), so the page, `hk`, `hk --json` and a Claude Code turn that runs `hk` all read `[redacted]` where a key
+  sat in a log. The store keeps text raw, for four reasons: the known set changes (a file added to `secret_paths` or a
+  rotated key counts at once, also for text stored before it was known); one door, not every writer (dozens of writers
+  reach the store, and a rule each writer keeps is one each new writer can lose); over-redaction can be undone (the
+  exact line of a key file is redacted wherever it appears: take the line out of the file and the text is back); and
+  storage redaction would not close the other path, since the same text sits in the host's own logs, which a turn can
+  read directly. The cost: the store (root-only, folder 0700) and its backups hold a key that leaked into a log, as
+  before. `scrub.redact` returns a string shorter than `scrub.SHORTEST` as it is, before any rule runs: the shortest
+  text any rule can change, `KNOWN_MIN` or the shortest match of a pattern (its regex's minimum width, computed), which is
+  exact (a test runs every rule on every short piece of the corpus) and spares the door the short strings an answer is
+  mostly made of. The polled answers (`/api/status`, `/api/self`) go through a `scrub.Door`, which keeps the strings of
+  its last answer and their redaction: exact, bounded by one answer, emptied when the known set changes. Measured
+  2026-11-07 on a copy of the store with 142 made-up secrets, the daemon's CPU for one status poll: 4.9 ms with no door,
+  35.6 ms with the door string by string (one 2 s `hk dashboard --watch` 64 CPU s an hour, two 128, over the housekeepd
+  card's 120 warn), 5.1 ms with the memo (one watch 9 CPU s an hour, two 18; 12 and 25 when every card changes once a
+  minute). The first poll after a start, or after a key file changes, costs the full 35 ms once.
+- **The local model.** It is sent only what the triage door redacts (`Triage._redacted`: every message as sent, title,
+  evidence, notes and tool output). Of what it chooses, only a belt tool's arguments leave the host (audited
+  2026-11-07, every core tool): the belt is the read-only card tools whose `triage` isn't false (`gpus`, `guests`,
+  `host`, `housekeepd`, `security`, `updates`) plus `journal` and `unit-status`. Their arguments (`journal`'s `unit`,
+  `since`, `grep`, `lines`; `unit-status`'s `unit`; the host, a configured one) go on an ssh command line to a watched
+  host, never to the internet. `gpus` asks only the model server on the host's own loopback, with no argument. `cve`,
+  the one core tool that goes online (OSV), is off the belt (`triage = false`) and takes no model argument; `inventory`
+  is off it too. A fix the model proposes runs only on a person's tap, on the case's own host. The model's run arguments
+  still go through `scrub.redact_tree` before the run (`Triage._run_tool`), so even a value the model wrote out can't
+  leave; a test pins it. A site tool added to the belt is the site's to audit the same way.
 
 - **Reading.** `secretfiles.SecretFiles` reads every regular file under each path, as root. A symlink to a file or a
   folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met
@@ -1238,9 +1278,33 @@ what can't be read, 404 unknown, 410 used, expired or no longer waiting, 413 ove
 the reason when the agent is off. Never 401 or 403 beyond the run code and the device checks that every route has,
 because `hk` reads those as a bad token.
 
-Raw commands go to page callers alone, and only in a case's detail: `GET /api/cases/<id>` adds `raw` to each prompt for
-them, and a CLI-token caller gets the redacted `shown`, since `hk --json` lands in transcripts. What would run is drawn
-by one function, `agent.visible`, for `shown` and `raw` alike (a Bash or other tool's, not a plan or a question's words):
+**The door.** Every JSON answer leaves through `_Handler._json`, which sends `scrub.redact_tree(value,
+config.secrets())`: every string, dict keys included, redacted (two keys that redact alike stay two, `[redacted]` and
+`[redacted] 2`). That covers success answers, `_Reply` errors (which can quote a request) and the loopback listener's
+two routes. A run's stream (`_run`) is redacted line by line as it streams (`_LineDoor`), with the known set read once a
+run; scrub's one rule that spans lines, the private-key block, is held from a line with its head to the line with its
+tail and redacted as one text, so the stream's lines, joined, read like the door's redaction of the stored copy. A run
+that ends inside a block sends the held part as one `[redacted]`; runs have timeouts and a 1 MiB cap, so the hold
+ends. The `done` line goes through `redact_tree`. Nothing else reaches a reader: `hk` and its `--json`, the dashboard,
+the page and the housekeepd card read only the API, so the page, `hk` and a Claude Code turn get one answer. The store
+keeps its text raw (see Secrets, The door). `send_error` (http.server's own, for a bad request line) quotes no stored
+text, and `/out/<run>/<image>` are charts, not text.
+
+**Round trips through the door.** A client sends back three kinds of text it read. Host notes: `hk notes HOST
+--append` posts only the new line to `POST /api/notes/<host>/append`, added at the store, so nothing read through the
+door is written back; a whole save (`POST /api/notes/<host>`, the page's Save and `--set`) puts each `[redacted]` back
+from the stored notes in order (`scrub.restore`), and a save whose markers don't match the stored notes' count is a 409
+`markers` that says how to keep the value (keep each marker, or type every secret in place of every marker); a save
+with no marker is taken as typed. Expected's item key and a run's `for.key` are tool-chosen and hold no secret.
+
+**What a person approves is what runs.** No client gets a prompt's raw command any more: the door would redact it into
+`shown`. A prompt the door changes carries `differs` and `allow_why`, the server's sentence (`agent.ALLOW_WHY`, the
+same on every client; `""` for a question or a prompt that doesn't differ), and the runner refuses its Allow at the
+source (above). A tool proposal whose files hold what the door would redact is refused at `propose` (a 400 naming the
+file and the line where the first change starts, never the value), since the review shows every file through the
+door and Approve would install the key. A fix button needs no such check: a button whose label the door changes shows
+`[redacted]` before it is tapped, and no tool writes a key into a unit or step name. What would run is drawn
+by one function, `agent.visible`, for `shown` (a Bash or other tool's, not a plan or a question's words):
 printable ASCII and newline as they are, anything else, a tab too, as a Python escape (`\t`, `\x1b`, `\u202e`), and a
 space that ends a line as `\x20` (after a backslash it escapes the newline's way out, so `echo \ ` and a next line
 read as one command and run as two), so a bidi mark, an invisible character, a look-alike letter or a trailing space
@@ -1252,13 +1316,13 @@ tool's input is `key: value` lines, a value of several lines indented under its 
 real line breaks (an Edit's old and new text, a Write's content). `say` names where a Bash command runs: `Claude wants
 to run on <here>`, and `Claude wants to use Edit on <here>` for another tool: the host the daemon is on, never the
 case's host. `/api/status` is polled
-by every client, so its prompts carry `shown` cut to 400 characters with `cut` true, and no `raw`; a cut prompt is a
+by every client, so its prompts carry `shown` cut to 400 characters with `cut` true; a cut prompt is a
 link to the case, never an Allow. There is no `plan` field: a plan prompt's `shown` is the plan. `need_you` adds one for each
 closed case with an open prompt (an open one is counted by `needs_you`), whatever number of prompts it has.
 `?after=<line id>` on a case returns only newer lines and no `evidence`, and its prompts are cut like the status's
-(`shown` at 400 characters, `cut`, no `raw`), since a poll is not where a command is read: whoever shows a prompt on
-the page fetches the case without `after`, once per new prompt id, cut or not, for the whole of it (`hk` never gets
-`raw`, so it needs the fetch only for a cut one). A blank `after` means none, and anything but a line id is a
+(`shown` at 400 characters, `cut`), since a poll is not where a command is read: whoever shows a prompt on
+the page fetches the case without `after`, once per new prompt id, cut or not, for the whole of it (`hk` needs the fetch
+only for a cut one). A blank `after` means none, and anything but a line id is a
 400. `QUIET` matches on the
 path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.
 
@@ -1274,10 +1338,11 @@ anything else is stored under the host `unknown` with the sent text in the case'
 free text. The client's own name, a key in the config's `[tokens]`, is trusted, and is the default host.
 
 **Prompts on the page.** `promptEl(p, where)` draws the server's `say` and never rebuilds it. On a case page `p` is the
-whole one from the detail, and a `<pre>` set as text holds `raw` (the command, or a non-Bash tool's whole input), never
-cut, with the server's `mark` when it holds escapes and `differs`' mark; `description` goes under it, labelled as
-Claude's. Needs you draws the status's copy, which has no `raw`: what it shows is what runs only when it is neither
-`cut` nor `differs`, so only then is there an Allow, and a cut or differing prompt, a question and a plan are a link to the case, and so is every other row (Open the case). There each row
+whole one from the detail, and a `<pre>` set as text holds `shown` (the command, or a non-Bash tool's whole input), never
+cut, with the server's `mark` when it holds escapes and its `allow_why` when it differs, in which case it has Deny and
+its reason box and no Allow; `description` goes under it, labelled as Claude's. Needs you draws the status's copy:
+what it shows is what runs only when it is neither `cut` nor `differs`, so only then is there an Allow, and a cut or
+differing prompt (`Deny it on the case page`), a question and a plan are a link to the case, and so is every other row (Open the case). There each row
 leads with the case's host and title (`title`, the server's), so the reader knows which conversation Allow is for, and a
 waiting case with prompts has no case row of its own beside them. Its
 rows are kept by prompt id, so a reason being typed survives the poll, and one just answered stays for one more poll to
@@ -1464,8 +1529,9 @@ prompt line); `say`, `title` and `limit_text` are the
 server's words. A prompt is never wrapped, because `wrap()` folds a run of spaces and this is what would run. No way to allow a
 prompt shows unless all of it, as it would run, does: the status's `shown` is cut at 400 characters (`cut`), so that line
 ends by naming `hk ask --case N`, and the dashboard does the same for one the width clips; and a prompt whose `shown`
-differs from the raw command (`differs`: the redactor changed it, so `hk` may show `true [redacted]` where Allow would run
-something else) offers only `deny [reason]` and says to read it on the page. Typing `hk prompt <id> allow` still works.
+differs from the raw command (`differs`: the door changed it, so `hk` shows `true [redacted]` where Allow would run
+something else) offers only `deny [reason]`, with the server's `allow_why` under it; a typed `hk prompt <id> allow` is
+refused by the server with the same words.
 The reason belongs to deny, so only deny's form invites one. `hk prompt <id> answer` reads the question from the status
 and refuses any other kind of prompt, because the server would drop the answers and run the command. A label goes to the
 first question that offers it and can still take it, so two yes-or-no questions can be answered by label.

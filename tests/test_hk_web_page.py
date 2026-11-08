@@ -331,11 +331,12 @@ def test_page_fixture_starts_and_serves_its_cases():
         assert sorted(p["kind"] for p in prompts) == ["plan", "question", "tool", "tool", "tool", "tool", "tool", "tool"]
         assert all("raw" not in p for p in prompts)
         assert [p["differs"] for p in prompts if p["kind"] == "tool"].count(True) == 1
+        assert [bool(p["allow_why"]) for p in prompts if p["kind"] == "tool"].count(True) == 1    # the server's why
         long = [p for p in prompts if p["cut"] and p["kind"] == "tool"]
         assert len(long) == 1 and len(long[0]["shown"]) < 2000
         code, body = _fixture_call(port, "GET", "/api/cases/%d" % long[0]["case"])
         whole = json.loads(body)["agent"]["prompts"][0]
-        assert code == 200 and len(whole["raw"]) == 2000 and " " not in whole["raw"]
+        assert code == 200 and len(whole["shown"]) == 2000 and " " not in whole["shown"] and "raw" not in whole
 
         kinds = {c["kind"] for c in status["open_cases"]}
         assert {"ask", "tool"} <= kinds and any(c["kind"] not in ("ask", "tool") for c in status["open_cases"])
@@ -374,7 +375,7 @@ def test_page_fixture_starts_and_serves_its_cases():
 
         edit = next(p for p in prompts if p["tool"] == "Edit")
         whole = json.loads(_fixture_call(port, "GET", "/api/cases/%d" % edit["case"])[1])["agent"]["prompts"][0]
-        assert "old_string:\n    workers = 4\n    log_level = info\nnew_string:\n    workers = 8" in whole["raw"]
+        assert "old_string:\n    workers = 4\n    log_level = info\nnew_string:\n    workers = 8" in whole["shown"]
         assert any(p["tool"] == "Write" for p in prompts)
         assert {"opened", "closed", "pushed"} <= {ln["kind"] for d in details.values() for ln in d["lines"]}
 

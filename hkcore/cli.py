@@ -1464,15 +1464,18 @@ def cmd_notes(client, argv):
         say("".join(term.safe(line) + "\n" for line in current.splitlines()))
         return 0
     text = _stdin_text() if found[change] == "-" else found[change]
-    if change == "--append":
-        if not text.strip():
-            raise UsageError("--append needs text", NOTES_USAGE)
-        text = current + ("\n" if current and not current.endswith("\n") else "") + text
+    if change == "--append" and not text.strip():
+        raise UsageError("--append needs text", NOTES_USAGE)
     if len(text.encode()) > HOST_NOTES_MAX:    # the server's limit and wording, checked before sending
         raise Fail(2, "host notes are at most %d bytes" % HOST_NOTES_MAX)
-    answer = client.post_json("/api/notes/" + quote(host, safe=""), {"text": text})
+    # an append is the server's: the notes read here went through the door, and writing them back would put
+    # [redacted] over a value
+    path = "/api/notes/" + quote(host, safe="") + ("/append" if change == "--append" else "")
+    answer = client.post_json(path, {"text": text})
     if "--json" in found:
         say(json.dumps(answer) + "\n")
+    elif change == "--append":
+        say(term.safe("%s: line added to the notes" % host) + "\n")
     else:
         say(term.safe("%s: notes saved (%d bytes)" % (host, len(text.encode()))) + "\n")
     return 0

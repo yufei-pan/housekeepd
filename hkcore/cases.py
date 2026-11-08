@@ -168,6 +168,20 @@ class TooLong(ValueError):
     """Host notes over HOST_NOTES_MAX, or an inbox note over NOTE_MAX."""
 
 
+class NotesMarkers(ValueError):
+    """A whole save of host notes whose [redacted] markers don't match the stored notes' (set_notes)."""
+
+
+NOTES_MARKERS = ("this save has %d [redacted] where the stored notes have %d, so housekeepd can't tell which value "
+                 "each one stands for, and saving would lose it: keep every [redacted] as it is, or type each secret "
+                 "in place of every [redacted]")
+
+
+def _add_line(notes, line):
+    """`line` as a new line at the end of `notes`."""
+    return notes + ("\n" if notes and not notes.endswith("\n") else "") + line
+
+
 class SuggestRefused(ValueError):
     """Why a suggestion wasn't filed, or a tap on one was refused: the words are for the model or the person, who act on
     them; `status` and `code` for the route."""
@@ -1646,8 +1660,7 @@ class CaseBook:
                                  "urgent notes), not this %s case" % case["kind"])
             day = datetime.datetime.fromtimestamp(now, self.zone).date().isoformat()
             line = '%s: "%s" (%s)' % (TEACH_LINE[which], quoted_title(case["title"] or ""), day)
-            notes = self.store.host_note(case["host"])
-            text = notes + ("\n" if notes and not notes.endswith("\n") else "") + line
+            text = _add_line(self.store.host_note(case["host"]), line)
             if len(text.encode()) > HOST_NOTES_MAX:
                 raise ValueError("the notes for %s are at their limit of %d bytes: shorten them on the page first"
                                  % (case["host"], HOST_NOTES_MAX))
@@ -1656,10 +1669,28 @@ class CaseBook:
             return line
 
     def set_notes(self, host, text, now):
-        """The user's own edit of a host's notes (the host is a configured name): replaced whole."""
-        if len(str(text).encode()) > HOST_NOTES_MAX:
-            raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
-        self.store.set_host_note(host, str(text), now)
+        """The user's own edit of a host's notes (the host is a configured name): replaced whole. The text was read
+        through the API's door, so each [redacted] in it is put back from the stored notes (scrub.restore): a save
+        never writes a marker over a value. NotesMarkers when the markers don't match, TooLong over the limit."""
+        with self._locked():
+            stored = self.store.host_note(host)
+            known = self.config.secrets()
+            whole = scrub.restore(str(text), stored, known)
+            if whole is None:
+                raise NotesMarkers(NOTES_MARKERS % (str(text).count(scrub.REDACTED),
+                                                    scrub.redact(stored, known).count(scrub.REDACTED)))
+            if len(whole.encode()) > HOST_NOTES_MAX:
+                raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
+            self.store.set_host_note(host, whole, now)
+
+    def append_notes(self, host, text, now):
+        """`text` added as a new line at the end of a host's notes, here at the store, so nothing read through the
+        door is written back (`hk notes HOST --append`). TooLong over the limit."""
+        with self._locked():
+            whole = _add_line(self.store.host_note(host), str(text))
+            if len(whole.encode()) > HOST_NOTES_MAX:
+                raise TooLong("host notes are at most %d bytes" % HOST_NOTES_MAX)
+            self.store.set_host_note(host, whole, now)
 
     # -- what the page and hk read ------------------------------------------------------------------------
 
@@ -1711,7 +1742,7 @@ class CaseBook:
         (`agent`: AgentRunner.view, or None with no runner) and a tool case's review (`proposal`: Proposals.review,
         left out of a poll, which is not where it is read). `no_verdict` says why
         there is no why yet (None when there is one, or for a kind triage never sees). `after` (a line id): `lines`
-        are only those added since, the prompts are cut like the status's (no `raw`), and there is no `evidence`: a poll
+        are only those added since, the prompts are cut like the status's, and there is no `evidence`: a poll
         is not where a command or the evidence is read (it is up to 64 KB, every 1.5 s). LookupError for no such case."""
         case = self._case(case_id)
         code = self.store.case_fix_code(case_id, now)
@@ -1740,7 +1771,7 @@ class CaseBook:
                 "resolve_check": self.resolve_check(case), "resolve_why": self.resolve_why(case),
                 "offer": offer, "safe": safe,
                 "autofix_running": self.held(case, now, running=True),
-                "agent": self.agent.view(case, with_code, cut=after is not None) if self.agent is not None else None,
+                "agent": self.agent.view(case, cut=after is not None) if self.agent is not None else None,
                 **({} if after is not None else
                    {"proposal": self.proposals.review(case) if self.proposals is not None else None})}
 

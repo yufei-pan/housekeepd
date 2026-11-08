@@ -587,9 +587,9 @@ def test_a_note_level_case_is_blue_as_on_the_page():
 # -- prompts ----------------------------------------------------------------------------------------------------------
 
 def prompt_view(id=7, case=3, host="hub", kind="tool", tool="Bash", say="Claude wants to run", shown="uptime", cut=False,
-                differs=False, description="", questions=(), mark="", title=""):
+                differs=False, description="", questions=(), mark="", title="", allow_why=""):
     return {"id": id, "case": case, "host": host, "title": title, "kind": kind, "tool": tool, "say": say, "shown": shown, "cut": cut,
-            "differs": differs, "description": description, "subagent": "", "questions": list(questions), "opened": NOW,
+            "differs": differs, "allow_why": allow_why, "description": description, "subagent": "", "questions": list(questions), "opened": NOW,
             "mark": mark}
 
 
@@ -600,6 +600,9 @@ def with_prompts(*prompts, limit_text=""):
 
 COLOR_QUESTION = {"question": "Which color?", "multiSelect": False,
                   "options": [{"label": "Red", "description": "warm"}, {"label": "Blue", "description": ""}]}
+
+
+WHY = "It holds what reads as a secret, so it can't be allowed."    # a server's `allow_why`, made up
 
 
 def prompt_lines(status):
@@ -634,10 +637,10 @@ def test_prompt_lines_words():
     assert prompt_lines({}) == [] and prompt_lines({"agent": None}) == []
     assert prompt_lines(with_prompts(prompt_view(say="Claude wants to use Read", tool="Read", shown='{"file_path": "/x"}'))) == [
         'prompt 7: Claude wants to use Read `{"file_path": "/x"}` (hk prompt 7 allow, or deny [reason])']
-    assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True))) == [
-        "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason]; to allow it, read it on the page)",
+    assert prompt_lines(with_prompts(prompt_view(description="how long is it up", differs=True, allow_why=WHY))) == [
+        "prompt 7: Claude wants to run `uptime` (hk prompt 7 deny [reason])",
         "  how long is it up",
-        "  (what you read isn't all of it: open the case on the page)"]
+        "  " + WHY]
     assert prompt_lines(with_prompts(prompt_view(), limit_text="out of limit, carries on at 14:00")) == [
         "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])", "out of limit, carries on at 14:00"]
 
@@ -652,11 +655,12 @@ def test_a_prompt_with_escapes_says_so_and_keeps_its_allow_form():
 
 
 def test_a_prompt_whose_shown_form_differs_names_no_allow_form():
-    st = with_prompts(prompt_view(shown="true [redacted]", differs=True))
+    st = with_prompts(prompt_view(shown="true [redacted]", differs=True, allow_why=WHY))
     for out in (render_status(st, 200, False), render_dashboard(st, 200, False)):
-        line = next(l for l in out.splitlines() if l.startswith("prompt 7:"))
-        assert "allow" in line and "allow, or" not in line and "to allow it, read it on the page" in line
-    assert "deny [reason]" in line
+        lines = out.splitlines()
+        at = next(i for i, l in enumerate(lines) if l.startswith("prompt 7:"))
+        assert "allow" not in lines[at] and lines[at].endswith("(hk prompt 7 deny [reason])")
+        assert lines[at + 1] == "  " + WHY    # the server's words, not the client's
 
 
 def test_the_form_teaches_a_reason_on_deny_only():
@@ -689,7 +693,7 @@ def test_a_prompt_is_drawn_with_its_spaces_and_no_control_characters():
 
 
 def test_dashboard_lists_prompts_compact():
-    st = with_prompts(prompt_view(), prompt_view(id=8, shown="y" * 400, cut=True, differs=True),
+    st = with_prompts(prompt_view(), prompt_view(id=8, shown="y" * 400, cut=True, differs=True, allow_why="Not here."),
                       prompt_view(id=9, kind="question", say="Claude asks", shown="{}", questions=[COLOR_QUESTION]),
                       limit_text="near the limit")
     lines = render_dashboard(st, 100, False).splitlines()
@@ -697,7 +701,7 @@ def test_dashboard_lists_prompts_compact():
     assert lines[1] == "prompt 7: Claude wants to run `uptime` (hk prompt 7 allow, or deny [reason])"
     assert lines[2].startswith("prompt 8: Claude wants to run `yyy") and lines[2].endswith("… (hk ask --case 3)")
     assert vwidth(lines[2]) == 100 and "allow" not in lines[2]
-    assert lines[3] == "  (what you read isn't all of it: open the case on the page)"
+    assert lines[3] == "  Not here."
     assert lines[4] == "prompt 9: Claude asks `Which color?` (hk prompt 9 answer <label>… or --other TEXT)"
     assert lines[5] == "near the limit"
     assert all(vwidth(l) <= 30 for l in render_dashboard(st, 30, False).splitlines())

@@ -1330,10 +1330,11 @@ function questionsForm(p, send, changed, warn) {
 // a prompt that is new, or has moved, takes no tap for this long: a double tap can't reach the next one
 const INERT_MS = 600;
 
-// One open prompt. `where` is "case", where `p` is the whole one (`raw` is what would run), or "need", where `p` is the
-// status's cut copy with no `raw`: there what the eye reads is what runs only when it is neither cut nor differs, so
-// only then does it get Allow; otherwise, and for a question or a plan, it is a link to the case page. What is drawn is
-// the server's text and its `mark`, as sent: a character the eye can't read as it runs is already an escape in it.
+// One open prompt. `where` is "case", where `p` is the whole one, or "need", where `p` is the status's cut copy: there
+// what the eye reads is what runs only when it is not cut, so only then does it get Allow; otherwise, and for a
+// question or a plan, it is a link to the case page. A prompt that `differs` (the server's door changed what would run)
+// never gets Allow: it says the server's `allow_why` and offers Deny. What is drawn is the server's text and its
+// `mark`, as sent: a character the eye can't read as it runs is already an escape in it.
 // The tap on Allow is the approval, so it has no confirm. Everything here is text; only a plan goes through the
 // text-only renderer. `box.arm()` makes its taps inert for INERT_MS.
 function promptEl(p, where) {
@@ -1349,24 +1350,22 @@ function promptEl(p, where) {
   if (p.kind === "plan") {
     if (onCase) {
       const plan = el("div", { class: "md prompt-plan" });
-      plan.innerHTML = renderMarkdown(String(p.raw ?? p.shown ?? ""), { textOnly: true });
+      plan.innerHTML = renderMarkdown(String(p.shown ?? ""), { textOnly: true });
       box.append(plan);
     }
   } else if (p.kind !== "question") {
-    const code = `${p.raw ?? p.shown ?? ""}${p.cut ? "…" : ""}`;
+    const code = `${p.shown ?? ""}${p.cut ? "…" : ""}`;
     // several lines get their numbers, as in the review: a wrap and a newline must not draw alike
     box.append(code.includes("\n") ? codeEl(code) : el("pre", { class: "tool-out" }, code));
   } else if (!onCase) {
     for (const q of p.questions) box.append(el("p", { class: "q-text" }, String(q.question ?? "")));
   }
   if (p.mark) box.append(el("p", { class: "prompt-mark" }, String(p.mark)));
-  if (p.differs) {
-    box.append(el("p", { class: "prompt-differs" }, "Part of this looks like a secret, so a push would hide it"));
-  }
+  if (p.allow_why) box.append(el("p", { class: "prompt-differs" }, String(p.allow_why)));
   if (p.description) box.append(el("p", { class: "prompt-desc dim" }, `Claude's description: ${p.description}`));
   if (!onCase) {    // every row leads to its case, a plain one too, so there is always a way to why
     const words = p.kind === "question" ? "Answer on the case page" : p.kind === "plan" ? "Read the plan on the case page"
-      : toCase ? "Read the whole command on the case page" : "Open the case";
+      : p.allow_why ? "Deny it on the case page" : toCase ? "Read the whole command on the case page" : "Open the case";
     box.append(el("p", {}, el("a", { href: `#case/${p.case}`, class: "caselink" }, words)));
   }
   box.arm = () => {};
@@ -1440,7 +1439,7 @@ function promptEl(p, where) {
     answer({ allow: false, ...(message ? { message } : {}) }, "Denied.");
   };
   parts.append(reason, el("div", { class: "actions" },
-    p.kind === "question" ? null : tap("Allow", "prompt-allow", () => answer({ allow: true }, "Allowed.")),
+    p.kind === "question" || p.allow_why ? null : tap("Allow", "prompt-allow", () => answer({ allow: true }, "Allowed.")),
     tap(p.kind === "question" ? "Don't answer" : "Deny", "prompt-deny", deny)));
   box.append(parts, say);
   draw();

@@ -1372,7 +1372,7 @@ test("a new prompt is shown whole from one fetch and kept until it is gone", asy
   const raw = "x".repeat(1000);
   const cut = { id: 41, kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "x".repeat(400), cut: true };
   const short = { id: 42, kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "ls", cut: false };
-  const whole41 = { ...cut, shown: raw, raw, cut: false };
+  const whole41 = { ...cut, shown: raw, cut: false };
   const before = caseGets["/api/cases/220"];
   gets["/api/cases/220"] = answer(c, { state: "waiting", prompts: [whole41] });
   pollAnswers.push(answer(c, { state: "waiting", prompts: [cut] }));
@@ -1385,7 +1385,7 @@ test("a new prompt is shown whole from one fetch and kept until it is gone", asy
   await fire();
   assert.equal(caseGets["/api/cases/220"], before + 1);    // once per prompt id
   assert.equal(region.children[0], row);    // and the same element, so what is typed in it stays
-  gets["/api/cases/220"] = answer(c, { state: "waiting", prompts: [whole41, { ...short, raw: "ls" }] });
+  gets["/api/cases/220"] = answer(c, { state: "waiting", prompts: [whole41, { ...short }] });
   pollAnswers.push(answer(c, { state: "waiting", prompts: [cut, short] }));    // not cut: fetched all the same
   await fire();
   assert.equal(caseGets["/api/cases/220"], before + 2);
@@ -1663,10 +1663,11 @@ test("a case opens at the bottom when a turn is going, and at the top when nothi
 // -- prompts, Needs you, the review, the tool rows' switches ---------------------------------------------------------
 
 const CSS = readFileSync(new URL("../../web/style.css", import.meta.url), "utf8");
-const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h", raw: "df -h",
-  cut: false, differs: false, description: "", subagent: "", questions: [], opened: T - 5 };
-const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}", raw: "{}" };
-const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan", raw: "plan" };
+const BASH = { id: 500, case: 300, host: "hub", kind: "tool", tool: "Bash", say: "Claude wants to run", shown: "df -h",
+  cut: false, differs: false, allow_why: "", description: "", subagent: "", questions: [], opened: T - 5 };
+const QUESTION = { ...BASH, kind: "question", tool: "AskUserQuestion", say: "Claude asks", shown: "{}" };
+const PLAN = { ...BASH, kind: "plan", tool: "ExitPlanMode", say: "Claude proposes a plan", shown: "plan" };
+const WHY = "It holds what reads as a secret, so it can't be allowed.";    // a server's allow_why, made up
 const q = (question, labels, multiSelect = false) => ({ question, header: "Pick", multiSelect,
   options: labels.map((label) => ({ label, description: `about ${label}` })) });
 const ONE = q("Which disk?", ["sda", "sdb"]);
@@ -1702,24 +1703,26 @@ function leave() {
 const nextStatus = (agent = {}) => statuses.push({ ...status(T, []), run_code: "code-9",
   agent: { ...VIEW, running: [], ...agent } });
 
-test("a prompt shows the whole raw command, with the mark when it differs", async () => {
-  const raw = `curl --token=hunter2 ${"x".repeat(5000)}`;
-  const { box } = await showPrompts(300, { ...BASH, id: 501, shown: "curl --token=[redacted]", raw, differs: true });
+test("a prompt shows what the server sent, and one the door changed has the server's why and only Deny", async () => {
+  const { box } = await showPrompts(300, { ...BASH, id: 501, shown: `curl --token=[redacted] ${"x".repeat(5000)}`,
+    raw: "an old server's raw, never drawn", differs: true, allow_why: WHY });
   assert.match(box.textContent, /Claude wants to run/);
   const pre = box.descendants().find((e) => e.tagName === "PRE");
-  assert.equal(pre.textContent, raw);    // the whole of it, and what would run, not the redacted form
-  assert.equal(byClass(box, "prompt-differs")[0].textContent, "Part of this looks like a secret, so a push would hide it");
-  assert.ok(named(box, "Allow"));    // on the case page the eye reads what runs, so it can be allowed
+  assert.equal(pre.textContent, `curl --token=[redacted] ${"x".repeat(5000)}`);    // the whole of it, as the door sent it
+  assert.ok(!box.textContent.includes("never drawn"));
+  assert.equal(byClass(box, "prompt-differs")[0].textContent, WHY);    // the server's words, not the page's
+  assert.ok(!named(box, "Allow") && named(box, "Deny"));    // what it shows isn't what would run
   leave();
 
   const same = await showPrompts(301, { ...BASH, id: 502 });
   assert.equal(byClass(same.box, "prompt-differs").length, 0);
+  assert.ok(named(same.box, "Allow"));
   leave();
 
-  const edit = { ...BASH, id: 503, tool: "Edit", say: "Claude wants to use Edit", shown: '{"file_path":"/x"}', raw: '{"file_path":"/x","new_string":"y"}' };
+  const edit = { ...BASH, id: 503, tool: "Edit", say: "Claude wants to use Edit", shown: '{"file_path":"/x","new_string":"y"}' };
   const other = await showPrompts(302, edit);    // not Bash: the tool's name and the whole input
   assert.match(other.box.textContent, /Claude wants to use Edit/);
-  assert.equal(other.box.descendants().find((e) => e.tagName === "PRE").textContent, edit.raw);
+  assert.equal(other.box.descendants().find((e) => e.tagName === "PRE").textContent, edit.shown);
   leave();
 });
 
@@ -1956,8 +1959,8 @@ test("needs you lists prompts, even on a closed case", async () => {
   statuses.length = 0;
   nextStatus({ prompts: [
     { ...BASH, id: 530, case: 340 },    // its case isn't in open_cases: a closed one
-    { ...BASH, id: 531, case: 341, raw: undefined, shown: "y".repeat(400), cut: true },
-    { ...BASH, id: 532, case: 342, raw: undefined, shown: "curl --token=[redacted]", differs: true },
+    { ...BASH, id: 531, case: 341, shown: "y".repeat(400), cut: true },
+    { ...BASH, id: 532, case: 342, shown: "curl --token=[redacted]", differs: true, allow_why: WHY },
     { ...QUESTION, id: 533, case: 343, questions: [ONE] },
     { ...PLAN, id: 534, case: 344, shown: `plan\n${PLANTED}` },
   ] });

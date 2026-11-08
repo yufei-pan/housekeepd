@@ -159,7 +159,9 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
 takes out the exact contents of the files under `secret_paths` (your key folder, say), and the same redaction runs on
-everything the triage model is sent, so it never reads a key and can't pass one on. A value under 8 characters in
+everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
+redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
+as it came. A value under 8 characters in
 those files is left alone. A path that doesn't exist (yet) doesn't stop the start: the housekeepd card goes amber
 and names it, and nothing in it is redacted until it is back.
 
@@ -355,8 +357,9 @@ on anything but an open suggestion are a 400 in words (codes `not_a_suggestion`,
 kept), and Accept with the agent off is a 503 (`agent_off`). `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
-`GET /api/cases/<id>` shows the open prompts whole, with the command that would really run only to a page caller; `hk`
-gets the redacted form. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a
+`GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets. A command the redaction
+changed carries `differs` and the server's reason, `allow_why`, and can only be denied: its Allow is refused (400) from
+every client, since nobody can read what it would run. Anything outside printable ASCII in a command (a tab, a bidi mark, a look-alike letter) and a
 space that ends a line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with
 a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut
 to 400 characters (`cut`).
@@ -490,7 +493,7 @@ once, with how to answer it from another shell. Its exit is 0 when the turn ende
 or is out of limit, which says when it carries on. Ctrl-C leaves the turn running (exit 130). `hk` only ever reads the
 redacted form of a prompt, says when that isn't all of it, and shows a long command cut in `hk status` with no way to
 allow it there: `hk ask --case N` shows it whole. A command whose redacted form differs from what would run offers only
-deny; read it on the page to allow it. Options go before the words (`hk ask why does rsync -a fail`). While a command
+deny, with the server's reason; ask Claude to read the secret from its file in the command instead. Options go before the words (`hk ask why does rsync -a fail`). While a command
 runs, one `running:` line names it. `hk status` and the dashboard list what waits under the verdict.
 
 Claude Code's own `hk` has `HK_AGENT` set, and there `hk` refuses `ask`, `prompt`, `prompts`, `tool approve` and
@@ -689,8 +692,9 @@ Each is explained in `docs/limitations.md`.
 - Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
-- `hk case`, `hk run` and the page show stored text unredacted, keys that sat in a log line included.
-- Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in, and it can read any key on the host.
+- Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
+  own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
+  secret files, and routes your rules don't name, stay open to it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the

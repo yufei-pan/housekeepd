@@ -1186,3 +1186,24 @@ def test_a_tool_back_with_the_item_gone_keeps_dismiss_past_30_days(engine):
     engine.clock.t += 31 * 86400
     engine.store.thin(engine.clock.t)
     assert "dismiss" in engine.cases.taps(engine.store.case(case["id"]))
+
+
+SECRET = "Mn5Bv7Cx9Zl1Kj3Hg6Fd"    # made up, key-shaped
+
+
+def test_a_file_holding_a_secret_is_refused_naming_its_file_and_line(engine):
+    engine.config.tokens["madeup"] = SECRET
+    lines = ["#!/usr/bin/env python3"] + ["# line %d" % n for n in range(2, 7)] + ["KEY = %r" % SECRET, "print(KEY)", ""]
+    with pytest.raises(ValueError) as e:
+        propose(engine, files={**FILES, "run": "\n".join(lines)})
+    assert str(e.value).startswith("run line 7 holds what reads as a secret") and SECRET not in str(e.value)
+    assert engine.store.proposals() == [] and copies(engine) == []
+
+
+def test_a_private_key_block_in_a_file_is_refused_and_code_naming_a_password_passes(engine):
+    import hk_secret_corpus as corpus
+    with pytest.raises(ValueError, match=r"lib/help.txt line 2 holds what reads as a secret"):
+        propose(engine, files={**FILES, "lib/help.txt": "a key:\n" + corpus.PEM})
+    assert engine.store.proposals() == []
+    run = RUN + "\ntoken = read_token(path)\npassword = os.environ['APP_PASSWORD']\n"
+    assert propose(engine, files={**FILES, "run": run})["proposal"]

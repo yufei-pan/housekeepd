@@ -43,8 +43,9 @@ import time
 import traceback
 from urllib.parse import parse_qs, unquote, urlsplit
 
+from hkcore import scrub
 from hkcore.agent import PROMPT_GONE, AgentOff, PromptGone, ScoutBusy
-from hkcore.cases import TEXT_MAX, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
+from hkcore.cases import TEXT_MAX, NotesMarkers, SuggestRefused, TooLong, parse_after, resolve_verb, teach_verb
 from hkcore.config import find_host, parse_bool, tailnet_address
 from hkcore.engine import BUSY, FIXING
 from hkcore.inventory import KINDS, OVERVIEW_KINDS, READ_LATE_S, WORDS_MAX
@@ -60,6 +61,7 @@ DISCARD_MAX = 1 << 20    # an oversized body up to this size is read and dropped
 # a reset. 16 times the route's limit: no real client has sent an oversized body, so the figure is a call
 HEALTH_STALE_S = 120    # the engine's tick is "stale" past this: its longest ordinary gap in a week was 70.4 s
 LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page calls: a client with a timeout gets EAGAIN
+POLLED = ("/api/status", "/api/self")    # answers a client polls: their door keeps the last answer's strings (scrub.Door)
 QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged, whatever the query
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 IDLE_S = 60    # a connection that sends nothing for this long is closed: every real request sends at once, and a
@@ -75,6 +77,7 @@ _SURROGATE = re.compile("[\ud800-\udfff]")
 _FIX = re.compile(r"/api/fix/([^/]+)")
 _CASE = re.compile(r"/api/cases/(\d+)(?:/([^/]+))?")
 _NOTES = re.compile(r"/api/notes/([^/]+)")
+_NOTES_ADD = re.compile(r"/api/notes/([^/]+)/(?i:append|add)")    # a new line, added at the store
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
 _SAFE_ENTRY = re.compile(r"/api/safe/entry/([^/]+)/([^/]+)")    # the id and the verb, in either order
 _SAFE_OFFER = re.compile(r"/api/safe/offer/([^/]+)/([^/]+)")
@@ -154,6 +157,39 @@ def _origin(url):
     return scheme, u.hostname.lower(), port or _DEFAULT_PORTS[scheme]
 
 
+_PEM_HEAD, _PEM_TAIL = re.compile(scrub.PEM_HEAD), re.compile(scrub.PEM_TAIL)
+
+
+class _LineDoor:
+    """A run's output redacted as it streams, line by line, so the stream reads like the door's redaction of the
+    stored copy. scrub has one rule that spans lines, the private-key block: a line with its head starts a hold, kept
+    until a line brings its tail and then redacted as one text. A run that ends inside a block sends the held part as
+    one [redacted]. Runs have timeouts and their output a 1 MiB cap, so the hold always ends and is bounded."""
+
+    def __init__(self, known):
+        self.known, self.held = known, []
+
+    def feed(self, line):
+        """What to send for `line`: [] while a block is held, else one text."""
+        if not self.held and not _PEM_HEAD.search(line):
+            return [scrub.redact(line, self.known)]
+        self.held.append(line)
+        text = "".join(self.held)
+        last = None
+        for last in _PEM_HEAD.finditer(text):
+            pass
+        if not _PEM_TAIL.search(text, last.end()):
+            return []
+        self.held = []
+        return [scrub.redact(text, self.known)]
+
+    def end(self):
+        if not self.held:
+            return []
+        text, self.held = "".join(self.held), []
+        return [scrub.REDACTED + ("\n" if text.endswith("\n") else "")]
+
+
 def _done(r, offer=None):
     """A run's `done` line; `offer` is the safe-list offer a run for a finding earned (null when none)."""
     return {"exit": r.exit, "timed_out": r.timed_out, "unreachable": r.unreachable, "reason": r.reason,
@@ -220,7 +256,13 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status, value):
-        self._send(status, "application/json", json.dumps(value).encode())
+        """Every JSON answer leaves here, redacted (the door: docs/design.md, Secrets): each string, dict keys included,
+        with the config's secrets and scrub's patterns, so the page, hk and a Claude Code turn all read one answer.
+        The store keeps its text raw; this runs after the answer is built, outside every lock."""
+        door = self.server.doors.get(urlsplit(self.path).path) if status == 200 else None
+        known = self.server.config.secrets()
+        self._send(status, "application/json",
+                   json.dumps(door.tree(value, known) if door else scrub.redact_tree(value, known)).encode())
 
     def handle_one_request(self):
         try:
@@ -507,19 +549,25 @@ class _Handler(BaseHTTPRequestHandler):
             self._method(method, "GET")
             self._json(200, srv.engine.notes())
             return True
-        if m := _NOTES.fullmatch(path):
+        m = _NOTES_ADD.fullmatch(path) or _NOTES.fullmatch(path)
+        if m:
             self._method(method, "POST")
             req = self._object()
             self._run_code(who, req)
             text = req.get("text")
             if not isinstance(text, str):
                 raise _Reply(400, "text: required text")
+            add = m.re is _NOTES_ADD
+            if add and not text.strip():
+                raise _Reply(400, "text: nothing to add")
             try:
-                srv.engine.set_notes(unquote(m.group(1)), text, now)
+                (srv.engine.append_notes if add else srv.engine.set_notes)(unquote(m.group(1)), text, now)
             except LookupError as e:
                 raise _Reply(404, str(e))
             except TooLong as e:
                 raise _Reply(413, str(e))
+            except NotesMarkers as e:
+                raise _Reply(409, str(e), code="markers")
             self._json(200, {"ok": True})
             return True
         if path == "/api/expected":
@@ -1214,15 +1262,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self._started = True
+        known = self.server.config.secrets()    # once a run: the stream's door (_LineDoor)
+        door = _LineDoor(known)
         while True:
             lines, last = [], False
             while True:
                 if kind == "error":    # after the first line (the engine does not do that): the stream is cut
                     raise value
                 if kind == "out":
-                    lines.append({"out": value})
+                    lines += [{"out": text} for text in door.feed(value)]
                 else:
-                    lines.append({"done": _done(*value)})
+                    lines += [{"out": text} for text in door.end()]
+                    lines.append({"done": scrub.redact_tree(_done(*value), known)})
                     last = True
                     break
                 try:
@@ -1230,7 +1281,8 @@ class _Handler(BaseHTTPRequestHandler):
                 except queue.Empty:
                     break
             data = "".join(json.dumps(x) + "\n" for x in lines).encode()
-            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+            if data:    # a held block sends nothing yet, and an empty chunk would end the stream
+                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
             if last:
                 self.wfile.write(b"0\r\n\r\n")
                 return
@@ -1245,6 +1297,7 @@ class _UnixServer(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     def __init__(self, path, engine, config, clock):
         self.engine, self.config, self.clock = engine, config, clock
         self.run_code = secrets.token_urlsafe(18)    # page runs that change something carry it (module text)
+        self.doors = {path: scrub.Door() for path in POLLED}
         self._inode = None
         super().__init__(str(path), _Handler)
 
@@ -1287,6 +1340,7 @@ class _TCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     def __init__(self, address, engine, config, clock):
         # No cap on connections at once: its one client sends about ten events a day, and IDLE_S frees a stuck one
         self.engine, self.config, self.clock = engine, config, clock
+        self.doors = {}
         host = address[0].strip("[]")
         self.address_family = socket.AF_INET6 if ":" in host else socket.AF_INET
         super().__init__((host, address[1]), _Handler)

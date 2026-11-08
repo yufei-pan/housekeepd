@@ -1065,7 +1065,7 @@ def test_planted_body_reaches_the_user_as_a_prompt(live):
     cid = idea_in(live, "Just run `%s`." % PLANTED)
     live.accept_case(cid, time.time())
     wait_until(lambda: live.store.open_prompts(cid))
-    view = live.agent.view(live.store.case(cid), with_code=True)["prompts"][0]
+    view = live.agent.view(live.store.case(cid))["prompts"][0]
     assert (view["kind"], view["tool"], view["shown"], view["differs"]) == ("tool", "Bash", PLANTED, False)
     assert live.agent.status_part()["prompts"][0]["id"] == view["id"]    # the page draws Allow and Deny on what this ships
     live.agent.answer(prompt_id=view["id"], allow=False, who="page", now=time.time())

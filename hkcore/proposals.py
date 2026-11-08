@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unicodedata
 
-from hkcore import agentrules, toolspec, triage
+from hkcore import agentrules, scrub, toolspec, triage
 from hkcore.blocks import one_line
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
 
@@ -112,6 +112,19 @@ def _codec(name):
 def _line_count(text):
     """How many lines a file has: the fold's summary says it, so padding is seen before the fold is opened."""
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+
+
+def _check_secrets(files, known):
+    """No file holds what the door would redact (a key, a token, a value from secret_paths): the review shows every
+    file through the door, so a person approving one would see [redacted] and install the key. The whole text is
+    checked, so a private-key block counts. Refused naming the file and the line where the first change starts, never
+    the value."""
+    for path, text in files.items():
+        seen = scrub.redact(text, known)
+        if seen != text:
+            at = next((i for i, (a, b) in enumerate(zip(text, seen)) if a != b), min(len(text), len(seen)))
+            raise ValueError("%s line %d holds what reads as a secret (a key, a token or a value from secret_paths): "
+                             "have the tool read it from its file when it runs" % (path, text.count("\n", 0, at) + 1))
 
 
 def _check_files(files):
@@ -341,6 +354,7 @@ class Proposals:
             raise ValueError("%s is housekeepd's own name for what it finds about a whole host: propose another name"
                              % name)
         _check_files(files)
+        _check_secrets(files, self.config.secrets())
         notes = _exec_notes(files, [p for p in executable if isinstance(p, str)])
         engine = self.engine
         with engine._lock:

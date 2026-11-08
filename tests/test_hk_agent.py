@@ -1152,17 +1152,31 @@ def test_a_lone_surrogate_is_storable_and_differs(runner, fake, clock):
     assert p["shown"] == "echo � end" and p["differs"] == 1 and runner.raw_of(p["id"]) == command
 
 
-def test_view_of_a_prompt_and_the_raw_goes_only_where_asked(runner, fake, clock):
+def test_view_of_a_prompt_the_door_changes_has_no_raw_and_the_servers_why(runner, fake, clock):
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": TOKEN_COMMAND}, "description": "ship"}}])
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
     want = {"id": p["id"], "case": cid, "host": row(runner, cid)["host"], "title": row(runner, cid)["title"],
             "kind": "tool", "tool": "Bash",
             "say": "Claude wants to run on hub", "shown": "deploy --token=[redacted] now", "differs": True,
-            "description": "ship", "subagent": "", "questions": [], "cut": False, "opened": p["opened"], "mark": ""}
+            "allow_why": agent_module.ALLOW_WHY, "description": "ship", "subagent": "", "questions": [], "cut": False,
+            "opened": p["opened"], "mark": ""}
     assert runner.view(row(runner, cid))["prompts"] == [want]
     assert runner.status_part()["prompts"] == [want]
-    assert runner.view(row(runner, cid), with_code=True)["prompts"] == [{**want, "raw": TOKEN_COMMAND}]
+    with pytest.raises(agent_module.AllowRefused, match="can't be allowed"):    # at the source, for every client
+        runner.answer(prompt_id=p["id"], allow=True, who="hk", now=clock.t)
+    assert runner.store.prompt(p["id"])["state"] == "open" and responses(fake) == []
+    runner.answer(prompt_id=p["id"], allow=False, who="hk", now=clock.t)
+    assert wait_until(lambda: responses(fake))[0]["response"]["behavior"] == "deny"
+
+
+def test_a_prompts_case_title_is_redacted_before_its_cut(runner, fake, clock):
+    play(fake, [{"ask": BASH}])
+    cid = runner.ask(None, "go", clock.t)
+    asked(runner, cid)
+    runner.store.update_case(cid, title="x" * (agent_module.LABEL_MAX - 30) + "--token=" + TOKEN)
+    title = runner.status_part()["prompts"][0]["title"]
+    assert TOKEN[:8] not in title and title.startswith("x" * (agent_module.LABEL_MAX - 30) + "--token=[redacted]")
 
 
 SHOWN_AS = [("a bidi override", "echo safe \u202e\u2066; rm -rf /srv/data \u2069", "echo safe \\u202e\\u2066; rm -rf /srv/data \\u2069"),
@@ -1181,11 +1195,9 @@ def test_what_runs_is_drawn_with_escapes_and_a_mark_everywhere(runner, fake, clo
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
     assert p["differs"] == 0 and runner.raw_of(p["id"]) == command    # the row and the memory keep what was sent
-    for got in (runner.status_part()["prompts"][0], runner.view(row(runner, cid))["prompts"][0],
-                runner.view(row(runner, cid), with_code=True)["prompts"][0]):
+    for got in (runner.status_part()["prompts"][0], runner.view(row(runner, cid))["prompts"][0]):
         assert got["shown"] == drawn and got["mark"] == agent_module.ESCAPED_MARK and got["differs"] is False
-    assert runner.view(row(runner, cid), with_code=True)["prompts"][0]["raw"] == drawn
-    assert "raw" not in runner.view(row(runner, cid))["prompts"][0]
+        assert "raw" not in got and got["allow_why"] == ""
     runner.answer(prompt_id=p["id"], allow=True, who="page", now=clock.t)
     assert texts(runner, cid, "asked") == ["Claude asked to run `%s`: allowed (page)" % drawn]    # the story draws it so too
 
@@ -1195,16 +1207,16 @@ def test_a_plain_command_gets_no_escapes_and_no_mark(runner, fake, clock):
     play(fake, [{"ask": {"tool": "Bash", "input": {"command": command}}}])
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
-    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
-    assert got["shown"] == got["raw"] == command and got["mark"] == ""
+    got = runner.view(row(runner, cid))["prompts"][0]
+    assert got["shown"] == command and got["mark"] == ""
 
 
 def test_a_plan_is_read_not_run_so_it_gets_no_escapes(runner, fake, clock):
     play(fake, [{"plan": "# plan\n\n\tindented\ncaf\u00e9"}])
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
-    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
-    assert got["shown"] == got["raw"] == "# plan\n\n\tindented\ncaf\u00e9" and got["mark"] == ""
+    got = runner.view(row(runner, cid))["prompts"][0]
+    assert got["shown"] == "# plan\n\n\tindented\ncaf\u00e9" and got["mark"] == ""
 
 
 def test_a_bash_input_with_another_key_is_read_whole(runner, fake, clock):
@@ -1212,8 +1224,8 @@ def test_a_bash_input_with_another_key_is_read_whole(runner, fake, clock):
     play(fake, [{"ask": {"tool": "Bash", "input": tool_input}}])
     cid = runner.ask(None, "go", clock.t)
     asked(runner, cid)
-    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
-    assert json.loads(got["shown"]) == json.loads(got["raw"]) == tool_input
+    got = runner.view(row(runner, cid))["prompts"][0]
+    assert json.loads(got["shown"]) == json.loads(runner.raw_of(got["id"])) == tool_input
     plain = {"command": "ls", "description": "d", "timeout": 5, "run_in_background": False}
     assert agent_module._raw_of("tool", "Bash", plain) == "ls"
 
@@ -1225,10 +1237,8 @@ def test_the_status_cuts_a_long_prompt_and_says_so_and_the_detail_carries_the_wh
     p = asked(runner, cid)
     short = runner.status_part()["prompts"][0]
     assert short["shown"] == p["shown"][:400] and short["cut"] is True and "raw" not in short and "plan" not in short
-    whole = runner.view(row(runner, cid), with_code=True)["prompts"][0]
-    assert whole["shown"] == p["shown"] == plan and whole["cut"] is False and whole["raw"] == plan
-    assert runner.view(row(runner, cid))["prompts"][0]["shown"] == plan
-    assert "raw" not in runner.view(row(runner, cid))["prompts"][0]
+    whole = runner.view(row(runner, cid))["prompts"][0]
+    assert whole["shown"] == p["shown"] == plan and whole["cut"] is False and "raw" not in whole
     assert len(json.dumps(runner.status_part())) < 2000    # what every poll fetches stays small
     runner.store.update_prompt(p["id"], shown="x" * 400)
     assert runner.status_part()["prompts"][0]["cut"] is False
@@ -1253,8 +1263,8 @@ def test_an_edit_reads_as_old_and_new_text_with_real_line_breaks(runner, fake, c
     play(fake, [{"ask": {"tool": "Edit", "input": tool_input}, "output": "edited"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
-    got = runner.view(row(runner, cid), with_code=True)["prompts"][0]
-    assert got["raw"] == ("file_path: /etc/app/app.conf\nold_string:\n    workers = 4\n    log_level = info\n"
+    got = runner.view(row(runner, cid))["prompts"][0]
+    assert got["shown"] == ("file_path: /etc/app/app.conf\nold_string:\n    workers = 4\n    log_level = info\n"
                           "new_string:\n    workers = 8\n    \\tlog_level = debug\nreplace_all: false")    # a tab is an escape
     assert got["mark"] == agent_module.ESCAPED_MARK
     assert agent_module._raw_of("tool", "Edit", {}) == "{}"
@@ -1291,7 +1301,7 @@ def test_an_edit_or_a_write_says_where_it_happens_too(runner, fake, clock):
 
 
 def test_allow_sends_the_raw_input(runner, fake, clock):
-    tool_input = {"command": TOKEN_COMMAND, "description": "ship"}
+    tool_input = {"command": "deploy now", "description": "ship --token=%s" % TOKEN}    # only the command must show whole
     play(fake, [{"ask": {"tool": "Bash", "input": tool_input}, "output": "shipped"}, {"text": "ok"}] + GOOD)
     cid = runner.ask(None, "go", clock.t)
     p = asked(runner, cid)
@@ -1302,7 +1312,7 @@ def test_allow_sends_the_raw_input(runner, fake, clock):
     done = runner.store.prompt(p["id"])
     assert done["state"] == "allowed" and done["who"] == "page" and done["answered"]
     assert runner.raw_of(p["id"]) is None
-    assert texts(runner, cid, "asked") == ["Claude asked to run `deploy --token=[redacted] now`: allowed (page)"]
+    assert texts(runner, cid, "asked") == ["Claude asked to run `deploy now`: allowed (page)"]
     assert [ln["detail"] for ln in tool_lines(runner, cid)] == ["shipped"]
 
 
@@ -3877,7 +3887,11 @@ def test_push_has_buttons_only_when_shown_equals_raw(command, runner, fake, cloc
     push = last_push(runner)
     assert push["title"] == "hub: Claude is waiting" and push["body"] == "make it"
     assert push["actions"] is None and push["click"] == PAGE + "#case/%d" % cid
-    assert runner._prompts(cid, raw=True)[0]["raw"] == agent_module.visible(command)    # what runs, as the page draws it
+    from hkcore import scrub
+    seen = scrub.redact(command, runner.config.secrets())
+    view = runner._prompts(cid)[0]
+    assert view["shown"] == agent_module.visible(seen)    # what runs, as every client draws it, redacted
+    assert bool(view["allow_why"]) == (seen != command)    # and a secret in it withholds Allow everywhere
 
 
 def test_plain_command_gets_allow_and_deny_with_the_command_in_the_body(runner, fake, clock):
