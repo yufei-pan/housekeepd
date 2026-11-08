@@ -143,7 +143,7 @@ SHORTEST = KNOWN_MIN
 @functools.lru_cache(maxsize=2)
 def _known(known):
     """`known` (a tuple) as (the values, longest first; one pattern for all of them; the cut-piece patterns, or None;
-    the longest value's length), cached: Config.secrets() builds a new tuple each call, but an equal one until a
+    how long the longest value's text can be in any encoding: _reach), cached: Config.secrets() builds a new tuple each call, but an equal one until a
     secret file changes, and the cache matches by value, so each set's patterns compile once. Only values that look
     like a key have pieces, and none with `=` inside (padding at the end is fine): a whole `NAME=value` line from an
     env file is known whole, and its head must not make the variable name a piece."""
@@ -153,7 +153,8 @@ def _known(known):
     if cuttable:    # a cut leaves a head or a tail: found by its first or last PIECE_MIN characters, then grown
         pieces = (re.compile(_trie_rx(v[:PIECE_MIN] for v in cuttable)),
                   re.compile(_trie_rx(v[-PIECE_MIN:] for v in cuttable)), cuttable)
-    return values, re.compile(_trie_rx(values)) if values else None, pieces, len(values[0]) if values else 0
+    longest = max((sum(1 if c.isascii() and c.isalnum() else ENCODED_MAX for c in v) for v in values), default=0)
+    return values, re.compile(_trie_rx(values)) if values else None, pieces, longest    # a letter or digit is itself
 
 
 # claude-scrub's known-value matcher (its claude_scrub.py `token_regex`, `encodings` and `trie_regex`, the
@@ -648,8 +649,10 @@ def cut(text, limit, known=()):
 
 def _reach(known):
     """How far around a cut its spans are looked for: CUT_REACH, or as far as the longest known value can reach in
-    any encoding, so an unlabelled value longer than CUT_REACH (a passphrase line of 9 KB) is whole in the window."""
-    return max(CUT_REACH, ENCODED_MAX * _known(tuple(known))[3])
+    any encoding (each ASCII letter or digit 1, it is always itself; every other character ENCODED_MAX), so an
+    unlabelled value longer than CUT_REACH (a passphrase line of 9 KB) is whole in the window, and a long base64 line
+    costs no more than its own length."""
+    return max(CUT_REACH, _known(tuple(known))[3])
 
 
 def _covered(span, spans):

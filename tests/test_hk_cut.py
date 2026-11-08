@@ -354,3 +354,11 @@ def test_an_unlabelled_known_value_longer_than_the_reach_stays_hidden_either_way
         for kept in (text[scrub.cut_forward(text, i + k, (value,)):], text[:scrub.cut_back(text, i + k, (value,))]):
             shown = scrub.redact(kept, (value,))
             assert not any(p in shown for p in probes), (k, shown[:60])
+
+
+def test_the_reach_counts_a_letter_or_digit_once_and_any_other_character_as_its_longest_form():
+    letters = ("Ab3d" * 5000)[:20000]    # a base64-like key-file line: always itself in the text
+    assert scrub._reach((letters,)) == 20000
+    mixed = "Ab3" + "/" * 2 + "Cd4" + "é"
+    assert scrub._reach((mixed + "x" * 9000,)) == 9006 + 3 * scrub.ENCODED_MAX
+    assert scrub._reach(("short" + "Ab1",)) == scrub.CUT_REACH
