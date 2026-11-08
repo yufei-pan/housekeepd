@@ -51,7 +51,7 @@ PIECE_MIN = 8
 # tests pin the main ones) the length floor changed nothing anywhere from 8 to 16, the run rule decides. 12 for the run:
 # it keeps a uuid4's last group (12) and 99.7% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%; the other
 # 0.33% have no pieces), and no tested model id, region, project id or path has such a run except `postgresql16`. The
-# dot is not in _KEY_SHAPE: a hostname stored as a line of a key file (an RDS, CloudFront or NLB endpoint, a mail host)
+# dot is not in _KEY_SHAPE: a hostname stored as a line of a key file (a database, CDN or load balancer endpoint, a mail host)
 # would get pieces, and its domain suffix would be hidden wherever text names it (35-39 of 1,899 files for one stored
 # host, claude-scrub's measure).
 _KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=-]{16,}")

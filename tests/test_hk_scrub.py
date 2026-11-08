@@ -1597,16 +1597,17 @@ def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
     for n in range(scrub.PIECE_MIN, len(tok)):
         for shown in ("cut " + tok[:n] + "...", "..." + tok[-n:] + " end"):
             assert not _shows_any([tok[11:]], redact(shown, (tok,)), 8), (n, shown[:12])
-    hosts = {"rds": "mydb.c9akciq32abc.us-east-1.rds.amazonaws.com", "cloudfront": "d1a2b3c4d5e6f7.cloudfront.net",
-             "azure": "mystorageacct2024.blob.core.windows.net",
-             "tunnel": "6ff42ae2-765d-4adf-8112-31c55c1551ef.cfargotunnel.com",
-             "ngrok": "a1b2c3d4e5f6.ngrok-free.app", "mail": "mx7k2p9q4r1s.mail.example.com",
-             "nlb": "Prod-NLB-0123456789abcdef.elb.us-west-2.amazonaws.com",
+    # hosted endpoints' shapes, under example names (the leak gate allows those)
+    hosts = {"rds": "mydb.c9akciq32abc.us-east-1.rds.example.com", "cdn": "d1a2b3c4d5e6f7.cdn.example.net",
+             "storage": "mystorageacct2024.blob.core.example.net",
+             "tunnel": "6ff42ae2-765d-4adf-8112-31c55c1551ef.tunnel.example.com",
+             "ngrok": "a1b2c3d4e5f6.free.example.app", "mail": "mx7k2p9q4r1s.mail.example.com",
+             "nlb": "Prod-NLB-0123456789abcdef.elb.us-west-2.example.com",
              "windows": "SRV-DB-0123456789AB.corp.example.com"}
-    texts = {"rds": 'host: "*.rds.amazonaws.com" (any RDS)', "cloudfront": 'served from "cloudfront.net"',
-             "azure": 'see "blob.core.windows.net"', "tunnel": "CNAME to cfargotunnel.com", "ngrok": 'open "ngrok-free.app"',
-             "mail": "write to ops@mail.example.com or bob@mail.example.com", "nlb": 'see "elb.us-west-2.amazonaws.com"',
-             "windows": 'ask corp.example.com or "example.com"'}
+    texts = {"rds": 'host: "*.rds.example.com" (any database)', "cdn": 'served from "cdn.example.net"',
+             "storage": 'see "blob.core.example.net"', "tunnel": "CNAME to tunnel.example.com",
+             "ngrok": 'open "free.example.app"', "mail": "write to ops@mail.example.com or bob@mail.example.com",
+             "nlb": 'see "elb.us-west-2.example.com"', "windows": 'ask corp.example.com or "example.com"'}
     for name, host in hosts.items():
         assert not scrub.key_shaped(host), name
         assert redact(texts[name], (host,)) == texts[name], name
