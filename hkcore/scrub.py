@@ -3,7 +3,7 @@ answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
 3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
-prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-b branch at 1ee678f: TOKEN_RULES,
+prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-b branch at 190818c: TOKEN_RULES,
 VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
 heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. They match it but
 for these, on purpose:
