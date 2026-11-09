@@ -46,7 +46,9 @@ def test_sync_without_tree_is_the_folder_alone(tmp_path, monkeypatch):
     assert events == [("fsync", str(tmp_path))]
 
 
-def test_the_cli_token_is_on_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch):
+def test_the_cli_token_replaces_the_old_one_whole_and_is_not_synced(tmp_path, monkeypatch):
+    """/run is tmpfs and the token is written fresh at every start, so no restart relies on it: no fsync (N43). It
+    still replaces the old token by a rename, so a running hk never reads an empty file."""
     loader = importlib.machinery.SourceFileLoader("housekeepd_bin", str(HK / "bin" / "housekeepd"))
     spec = importlib.util.spec_from_loader("housekeepd_bin", loader)
     daemon = importlib.util.module_from_spec(spec)
@@ -56,7 +58,7 @@ def test_the_cli_token_is_on_disk_before_it_replaces_the_old_one(tmp_path, monke
     events = record_syncs(monkeypatch)
     daemon.write_token(path)
     tmp = str(tmp_path / "run" / "cli.token.new")
-    assert events == [("fsync", tmp), ("rename", tmp, str(path)), ("fsync", str(tmp_path / "run"))]
+    assert events == [("rename", tmp, str(path))]
     assert oct(path.stat().st_mode & 0o777) == "0o600" and len(path.read_text()) == 43
 
 
