@@ -419,6 +419,19 @@ class Config:
         return [{"path": p, "reason": r} for p, r in reader.problems]
 
 
+# A key or token is one line; one holding a line feed is no usable header value either. Refused at load, so no known
+# value holds a line feed (web._LineDoor sends at line feeds, N37/N49).
+_LINE_FEED = "holds a line feed (a key or token is one line)"
+
+
+def _one_line(v):
+    if isinstance(v, (dict, list)):
+        raise ValueError("expected text")
+    if "\n" in str(v).strip():    # the value never goes in the message
+        raise ValueError(_LINE_FEED)
+    return str(v)
+
+
 def load_config(path=None):
     """Read housekeepd.toml; a missing file (or None) gives all defaults. A bad value raises one
     ValueError naming the file and the key."""
@@ -455,7 +468,8 @@ def load_config(path=None):
     # fail as unreachable
     for attr in ("url", "key", "model"):
         for key in ("gufo_" + attr, "triage_" + attr):
-            get(key, text, lambda v, name="triage_" + attr: setattr(c, name, v.strip() or getattr(c, name)))
+            get(key, _one_line if attr == "key" else text,
+                lambda v, name="triage_" + attr: setattr(c, name, v.strip() or getattr(c, name)))
     get("triage_name", text, lambda v: setattr(c, "triage_name", v.strip() or Config.triage_name))
     get("fix_buttons", _fix_buttons, lambda v: setattr(c, "fix_buttons", v))
     get("page_devices", _devices, lambda v: setattr(c, "page_devices", v))
@@ -469,6 +483,9 @@ def load_config(path=None):
     if not isinstance(tokens, dict):
         raise ValueError("%s: tokens: expected a table of client = token" % path)
     c.tokens = {str(k): str(v) for k, v in tokens.items()}
+    for k, v in c.tokens.items():
+        if "\n" in v:    # the value never goes in the message
+            raise ValueError("%s: tokens.%s: %s" % (path, k, _LINE_FEED))
     paths = data.get("paths", {})
     if not isinstance(paths, dict):
         raise ValueError("%s: paths: expected a table" % path)

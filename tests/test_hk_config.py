@@ -286,6 +286,19 @@ def test_triage_keys_strip(tmp_path):
     assert c.triage_name == "owl" and c.triage_on
 
 
+def test_a_key_or_token_holding_a_line_feed_is_refused_naming_the_key_not_the_value(tmp_path):
+    """web._LineDoor sends at line feeds, so no known value may hold one (N37); a triage key or event token across
+    lines (a TOML multi-line string) is refused at load (N49), with the key named and the value never shown."""
+    for body, name in (('triage_key = """k-first-line\nk-second-line"""\n', "triage_key"),
+                       ('gufo_key = "k-first-line\\nk-second-line"\n', "gufo_key"),
+                       ('[tokens]\nphone = """t-first-line\nt-second-line"""\n', "tokens.phone")):
+        with pytest.raises(ValueError) as e:
+            load_config(write(tmp_path, "hk.toml", body))
+        assert name + ": holds a line feed" in str(e.value) and "first-line" not in str(e.value), body
+    c = load_config(write(tmp_path, "hk.toml", 'triage_key = "k-1\\r"\n[tokens]\nphone = "t-1234"\n'))
+    assert (c.triage_key, c.tokens) == ("k-1", {"phone": "t-1234"})    # a trailing CR is still stripped
+
+
 def test_gufo_aliases_turn_triage_on(tmp_path):
     c = load_config(write(tmp_path, "hk.toml", 'gufo_url = "http://m:1/v1"\ngufo_key = "k"\ngufo_model = "x"\n'))
     assert (c.triage_url, c.triage_key, c.triage_model, c.triage_on) == ("http://m:1/v1", "k", "x", True)
