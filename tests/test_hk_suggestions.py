@@ -971,6 +971,10 @@ def two_stops(live, tmp_path):
     live.agent.ask(cid, "and the other host", time.time())
     live.accept_case(cid, time.time())
     wait_until(lambda: len(said(live, 0)) >= 2)
+    # the CLI has a transcript once it takes a message, not when one is read off its stdin (the log `said` reads): the
+    # restart waits for it, or a loaded host restarts before it and the --resume rightly finds no session (N40)
+    session = live.store.case(cid)["agent_session"]
+    wait_until(lambda: session in json.loads((live.fake.dir / "sessions.json").read_text()))
     restarted(live, before_init=True)
     wait_until(lambda: len(said(live, 1)) == 1)
     restarted(live)

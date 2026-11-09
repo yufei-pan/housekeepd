@@ -246,25 +246,61 @@ def test_watch_redraws_and_hides_the_cursor_on_a_tty(srv):
 
 
 def test_watch_survives_a_daemon_blip_once_it_has_drawn(srv, tmp_path):
+    """Each step waits for the frame it needs, not for the clock: a fixed sleep let the token go before a loaded host
+    drew the first frame, and a first frame that can't be drawn is exit 3. The token comes back by a rename, as the
+    daemon writes it (N40). The deadline only stops a hung hk."""
+    import queue
+    import threading
     cmd = [sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.1"]
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=base_env({"COLUMNS": "100"}), text=True)
     token = Path(srv.token_file)
+    frames, buf = queue.Queue(), []
+
+    def read():    # each frame as it is drawn: a frame ends where the next one's clear-screen starts
+        text = ""
+        for chunk in iter(lambda: p.stdout.read(1), ""):
+            text += chunk
+            *done, text = text.split("\x1b[H\x1b[2J")
+            for f in done:
+                if f:
+                    frames.put(f)
+        if text:
+            frames.put(text)
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def kind(f):    # a blip: hk finds no token, or the server's read of it comes after the unlink and refuses the one
+        # hk sent (a restart's fresh token does that too)
+        blip = f.startswith(("hk: housekeepd is not answering", "hk: housekeepd refused the token"))
+        return "blip" if blip else "ok" if "2 things need you" in f else "?"
+
+    def until(want, deadline=60):
+        end = time.monotonic() + deadline
+        while time.monotonic() < end:
+            try:
+                f = frames.get(timeout=0.5)
+            except queue.Empty:
+                assert p.poll() is None, "hk ended while waiting for a %s frame" % want
+                continue
+            buf.append(kind(f) if kind(f) != "?" else "?" + f[:200])
+            if buf[-1] == want:
+                return
+        raise AssertionError("no %s frame in %d s: %s" % (want, deadline, buf))
     try:
-        time.sleep(0.8)
+        until("ok")    # drew
         token.unlink()    # the daemon "goes away": hk cannot authenticate
-        time.sleep(0.8)
-        assert p.poll() is None                        # still running, still trying
-        token.write_text(TOKEN)
-        time.sleep(0.8)
+        until("blip")
+        assert p.poll() is None    # still running, still trying
+        tmp = token.with_name(token.name + ".new")    # as the daemon writes it: whole, by a rename; a write in place let hk
+        tmp.write_text(TOKEN)    # read it empty, which is "does not hold a token", no blip
+        os.replace(tmp, token)
+        until("ok")    # drew again
         assert p.poll() is None
     finally:
         p.terminate()
-        out, err = p.communicate(timeout=10)
-    frames = out.split("\x1b[H\x1b[2J")[1:]
-    kinds = ["blip" if f.startswith("hk: housekeepd is not answering") else "ok" if "2 things need you" in f else "?"
-             for f in frames]
-    assert p.returncode == 0 and "?" not in kinds
-    assert kinds[0] == "ok" and kinds[-1] == "ok" and "blip" in kinds    # drew, lost it, drew again
+        p.wait(timeout=10)
+        reader.join(timeout=10)
+    assert p.returncode == 0 and not [k for k in buf if k.startswith("?")] and buf[0] == "ok", buf
     # first frame cannot be drawn: exit 3 at once
     code, _, err = run_hk(["--watch"], sock=str(tmp_path / "none.sock"), token_file=str(tmp_path / "t"), timeout=10)
     assert code == 3 and err.startswith("hk: housekeepd is not answering on ")
