@@ -562,3 +562,27 @@ def test_no_value_of_any_reader_holds_a_line_feed():
         assert values, name
         assert not [v for v in values if "\n" in v], name
 
+
+def test_a_multi_line_dotenv_keys_quoted_armour_is_no_value():
+    """python-dotenv and node's dotenv take a key across lines in quotes: the BEGIN line then holds the name and the
+    opening quote, the END line the closing one. Kept as values, those lines hid their own text wherever code or a doc
+    quotes the armour (`PEM_HEAD = "-----BEGIN PRIVATE KEY-----"`, `grep -l`) on every door (N44). Every body line is
+    still a value (made-up files)."""
+    import random
+    rng = random.Random(44)
+    b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    body = ["aB" + "".join(rng.choice(b64) for _ in range(62)) for _ in range(4)]
+    for head, tail in (("-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"),
+                       ("-----BEGIN " "EC PRIVATE KEY-----", "-----END " "EC PRIVATE KEY-----"),
+                       ("-----BEGIN " "OPENSSH PRIVATE KEY-----", "-----END " "OPENSSH PRIVATE KEY-----")):
+        key = head + "\n" + "\n".join(body) + "\n" + tail
+        files = {"double-quoted": 'PRIVATE_KEY="%s"\nDEBUG=0\n' % key, "single-quoted": "PRIVATE_KEY='%s'\n" % key,
+                 "export": 'export APPLE_KEY="%s"\n' % key, "spaced": 'SIGNING_KEY = "%s"\n' % key,
+                 "yaml": 'tls:\n  key: "%s"\n' % key.replace("\n", "\n    ")}
+        for name, text in files.items():
+            values = values_of(text)
+            assert not [v for v in values if "-----" in v], (head, name)
+            assert all(line in values for line in body), (head, name)
+            for t in ('PEM_HEAD = "%s"' % head, 'grep -l "%s" -r .' % head, "ends with " + tail + '"'):
+                assert scrub.redact(t, tuple(values)) == t, (head, name, t)
+

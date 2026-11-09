@@ -36,10 +36,16 @@ _PART_BREAKS = re.compile(r"[_\-.\s]+|(?<=[a-z0-9])(?=[A-Z])")
 # An address, a path or a placeholder, judged by its whole shape (a password that merely starts with `/` or `$` still
 # counts). A URL is an address when it has no `@`, whatever its port; `scheme://user:pass@host` is not one.
 _NOT_A_SECRET = re.compile(r"[a-z][a-z0-9+.\-]*://[^\s@]*|~?\.{0,2}/[\w.\-/@+]*|\$\{?\w+\}?|<[^>]*>|[x*]+")
-# 3. A line that is a header, not a value: [section], [[table]], a YAML `name:` with no value, a comment, a PEM
-# armour line (`-----BEGIN OPENSSH PRIVATE KEY-----`: a label every key of its type carries, so as a known value it would
-# stop scrub's private-key rules matching any other key of that type, in every door).
-_HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*|-----(?:BEGIN|END) [A-Z0-9 ]+-----")
+# 3. A line that is a header, not a value: [section], [[table]], a YAML `name:` with no value, a comment, or a PEM
+# armour line (_ARMOUR_LINE).
+_HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*")
+# A PEM armour line (`-----BEGIN OPENSSH PRIVATE KEY-----`) is no value: a label every key of its type carries, so as a
+# known value it would stop scrub's private-key rules matching any other key of that type, in every door, and hide its
+# own text in code and docs. Also as a multi-line value writes it: a name and the opening quote on the BEGIN line
+# (`PRIVATE_KEY="-----BEGIN PRIVATE KEY-----`, `export K='-----BEGIN ...`, YAML `key: "-----BEGIN ...`) and the
+# closing quote on the END line (N44; claude-scrub's ARMOUR_LINE, with the separators _NAME_VALUE takes). Neither the
+# line reader nor the name-value reader keeps one.
+_ARMOUR_LINE = re.compile(r"""(?:(?:export\s+)?[A-Za-z_][\w.\-]*\s*(?:=>|:=|=|:)\s*)?["']?-----(?:BEGIN|END) [A-Z0-9 ]+-----["']?""")
 _NETRC_LINE = re.compile(r"(?i)(?:default\s*|(?:machine|login|account|port|password)\s+\S+\s*)+")    # only netrc's words
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S+)")
 _PGPASS = re.compile(r"[^:\s]+:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")    # host:port:db:user:password
@@ -61,6 +67,7 @@ def _named_value(name, v):
     address, a path or a placeholder, and a digits-only value only under a password-family name (`token_expiry:
     1793520000` is a time)."""
     return (len(v) >= MIN_CHARS and not _NOT_A_SECRET.fullmatch(v) and v.lower() not in scrub.PLACEHOLDERS
+            and not _ARMOUR_LINE.fullmatch(v)
             and (_password_name(name) or (_NAMED.search(name) is not None and not v.isdigit())))
 
 
@@ -80,7 +87,7 @@ def values_of(text):
         if _NETRC_LINE.fullmatch(line):
             found += _NETRC_PASSWORD.findall(line)
         found += _PGPASS.findall(line)
-        if len(lines) == 1 or not _HEADER.fullmatch(line):
+        if len(lines) == 1 or not (_HEADER.fullmatch(line) or _ARMOUR_LINE.fullmatch(line)):
             found.append(line)
     return list(dict.fromkeys(v for v in found if len(v) >= MIN_CHARS))
 
