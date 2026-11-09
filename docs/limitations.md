@@ -387,7 +387,10 @@ don't raise these again.
     the cut piece. Under a prefix that is a journal line; plain text shows a 30-character piece too. A piece that ends
     the text is hidden (16 characters or more), but a piece followed by a newline and text is not. A SEC1 P-256 key's
     piece shows up to 53 characters, of which the private scalar is most; a PKCS#8 Ed25519 key shows 41 of its 43 seed
-    characters. The cut the runner makes moves back in front of the key, so this is another program's cut or raw text.
+    characters. A cut inside a later body line shows a piece too, rarely: of made-up keys of every type cut inside a
+    body line, with 0 to 2 lines after the cut, a piece of 16 or more characters shows in 148 of 485 cuts in the first
+    body line and in 4 of 2,335 in a later one (the second re-review's F6; the 4 are not explained yet). The cut the
+    runner makes moves back in front of the key, so this is another program's cut or raw text.
   - (b) A prefixed key whose lines are all cut narrower than 64 characters (a tool that wraps or truncates lines at 56
     or 63) shows in full: 36 of 36 lines of four key types at 56 and 63 characters; at 64 it is hidden.
   - (c) Host notes that name a private-key head and, within 1 KB, end in a base64 digest or a PascalCase word of 16

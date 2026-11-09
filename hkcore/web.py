@@ -266,15 +266,14 @@ class _LineDoor:
         text, self.partial = text[:cut], text[cut:]
         return self._lines(text, self.known()) if text else []
 
-    def _hold(self, line):
-        """Take `line` into a hold; whether a key rule could still reach past it, in either view."""
+    def _hold(self, line, mid):
+        """Take `line` into a hold; whether a key rule could still reach past it, in either view. `mid` is the line
+        with its codes out as a line more text follows (scrub.strip_codes without ends), or `line` itself when it has
+        none: _lines strips each line once for this and the head check."""
         self.held.append(line)
-        if not scrub.has_ansi(line):
+        if mid is line:
             return self.raw.step(line) | self.stripped.step(line)
-        return self.raw.step(line) | self.stripped.step(scrub.strip_codes(line, False)[0], scrub.strip_codes(line)[0])
-
-    def _opens(self, line):
-        return _opens(line) or (scrub.has_ansi(line) and _opens(scrub.strip_codes(line, False)[0]))
+        return self.raw.step(line) | self.stripped.step(mid, scrub.strip_codes(line)[0])
 
     def _lines(self, text, known):
         """What to send for whole lines of output (the last may lack its newline at the end of a run)."""
@@ -289,13 +288,14 @@ class _LineDoor:
                 plain.clear()
 
         for line in _LINES.findall(text):
+            mid = scrub.strip_codes(line, False)[0] if scrub.has_ansi(line) else line    # stripped once per line
             if self.held:
-                if not self._hold(line):    # no key rule reaches past this line: the door's redaction of the hold
+                if not self._hold(line, mid):    # no key rule reaches past this line: the door's redaction of the hold
                     out.append(scrub.redact("".join(self.held), known))
                     self.held = []
-            elif self._opens(line):
+            elif _opens(line) or (mid is not line and _opens(mid)):
                 flush()
-                self._hold(line)
+                self._hold(line, mid)
             else:
                 plain.append(line)
         flush()
