@@ -524,3 +524,41 @@ def test_a_new_problem_logged_through_the_stderr_door_does_not_deadlock(keys, mo
     door.write("after: %s\n" % TOKEN)    # the door still writes, and redacts with the set
     door.writelines(["one %s " % KV_SECRET, "two\n"])
     assert out.getvalue().endswith("after: [redacted]\none [redacted] two\n")
+
+
+def test_no_value_of_any_reader_holds_a_line_feed():
+    """web._LineDoor sends at line feeds, so it equals the door only while no known value holds one (N37). Every reader
+    of values_of (shape runs, name-value pairs in every quoting, lines, netrc, pgpass) on files that hold a key or a
+    token across lines, in the formats that write one so: none of their values holds a line feed (made-up values)."""
+    import random
+    rng = random.Random(37)
+    b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    body = ["aB" + "".join(rng.choice(b64) for _ in range(62)) for _ in range(5)] + ["aB" + "".join(rng.choice(b64) for _ in range(22)) + "=="]
+    key = "-----BEGIN " "PRIVATE KEY-----\n" + "\n".join(body) + "\n-----END " "PRIVATE KEY-----\n"
+    tok = "Zx9" * 10 + "Qq7"
+    pw = "Pw-" + "8k2Lm9xQ4r"
+    files = {
+        "json, pretty": json.dumps({"type": "service_account", "private_key": key, "client_email": "a@b.example"}, indent=2),
+        "json, compact": json.dumps({"private_key": key}),
+        "json, array of lines": json.dumps({"key_lines": key.splitlines()}),
+        "dotenv, escaped": 'PRIVATE_KEY="%s"\n' % key.replace("\n", "\\n"),
+        "dotenv, multi-line double-quoted": 'PRIVATE_KEY="%s"\nOTHER=1\n' % key,
+        "dotenv, multi-line single-quoted": "PRIVATE_KEY='%s'\n" % key,
+        "yaml, literal block": "tls:\n  key: |\n" + "".join("    " + x + "\n" for x in key.splitlines()),
+        "yaml, quoted multi-line": 'key: "%s"\n' % key.replace("\n", "\n  "),
+        "toml, multi-line basic": 'key = """\n%s"""\ntoken = "%s"\n' % (key, tok),
+        "toml, multi-line literal": "key = '''\n%s'''\n" % key,
+        "ini, continuation": "[a]\nsecret = %s\n  line2abcdefgh\n" % pw,
+        "crlf": "TOKEN=%s\r\nPASSWORD=%s\r\n" % (tok, pw),
+        "cr only": "TOKEN=%s\rPASSWORD=%s\r" % (tok, pw),
+        "vt, ff, nel": "TOKEN=%s\x0bPASSWORD=%s\x0c x y\x85z\n" % (tok, pw),
+        "quoted cr": 'TOKEN="ab\rcdefghij%s"\n' % tok,
+        "netrc": "machine x.example\n login a\n password %s\n" % pw,
+        "pgpass": "db.example:5432:db:user:%s\n" % pw,
+        "bare key": key,
+    }
+    for name, text in files.items():
+        values = values_of(text)
+        assert values, name
+        assert not [v for v in values if "\n" in v], name
+

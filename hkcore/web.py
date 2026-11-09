@@ -245,7 +245,12 @@ class _LineDoor:
     copy hides it alike. Holding longer than needed only delays output. A run that ends inside a hold sends
     scrub.redact of what was held. Runs have timeouts and their output a 1 MiB cap, so the hold always ends. `known`
     is a function giving the current known set, asked for each piece of output: a key added to a secret file mid-run
-    counts from the next piece (Config.secrets re-reads only when a file changed)."""
+    counts from the next piece (Config.secrets re-reads only when a file changed).
+    Its invariant: no known value holds a line feed. It sends at line feeds, and only the private-key rules are held
+    across them, so a known value across a line feed, or a cut piece of one, would go out a line at a time where the
+    door hides it. secretfiles.values_of never yields one (each line of a key file is a value of its own;
+    test_no_value_of_any_reader_holds_a_line_feed pins it over every reader), and the triage key and event tokens are
+    single tokens. A value can hold a `\r` (a CR-only file, a quoted CR): the stream doesn't send at one."""
 
     def __init__(self, known):
         self.known, self.held, self.partial = known, [], ""
