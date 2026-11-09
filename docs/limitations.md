@@ -399,8 +399,10 @@ don't raise these again.
     key with no END line followed by a public key and over 1 KB showed its short last line.
   - (e) The first two private-key rules, which the third also covers: see the entry above; folding them into the third
     caps the live stream's hold after a lone head at about 1 KB.
-  - (f) A key printed with a prefix on every line and no END line, then more than 1 KB of other text, shows its short
-    last line (under 64 characters, or `=`-padded): the end of the key's last value, every other line hidden.
+  - (f) A key printed with a prefix on every line and no END line, or with its END line cut short, then more than 1 KB
+    of other text, shows its short last line (under 64 characters, or `=`-padded): the end of the key's last value,
+    every other line hidden. The same holds with no prefix when `grep --color` highlights a letter in the key: the
+    codes at a line's edge stop the plain-block rule on the text with its codes out.
   - (g) `journalctl -o json`, `-o json-pretty`, `-o verbose` and `-o export` (and json-seq, json-sse) put about 1.1 KB
     of fields between a key's lines, past the rules' 1 KB reach, so a key not in `secret_paths` shows in those forms
     (in part or whole); housekeepd's journal tool uses `short-iso`.
@@ -486,3 +488,27 @@ don't raise these again.
   up.
 - Revisit when: a real over-hide shows.
 - Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".
+
+### A stored host under a long private suffix hides text naming its start
+- Kind: known limitation.
+- What the operator sees: a host stored in a `secret_paths` file whose last label is 19 or more letters (a private
+  suffix such as `.internalcorporatenet`) and that holds a 12-character run of letters and digits holding both
+  (`build7a3f9c2e1b4d.hq.internalcorporatenet`) has cut pieces, so a text naming its first 8 or more characters with no
+  token character after them (`see build7a3f9c2e1b4d.hq for the logs`) reads `see [redacted] for the logs`. Hosts under
+  a public suffix (every one is 18 letters or fewer) are not affected.
+- Why: a name's end is a dot and 1 to 18 letters, 18 being the longest letters-only top-level domain, so that dotted
+  tokens whose last part is longer letters (Discord's 27, Mapbox's and a JWE's 22) keep their cut protection; a longer
+  bound would give that up for a suffix no public name has.
+- Revisit when: a real over-hide shows.
+- Approved: 2026-11-09, the maintainer picked "Accept (Recommended)".
+
+### Progress output written with carriage returns alone is held until the run ends
+- Kind: deferred.
+- What the operator sees: a live run whose output rewrites one line with carriage returns and no line feed (a progress
+  bar, `curl`'s meter, `pv`) shows nothing on the page or in `hk run` until the run ends or a line feed comes; then it
+  shows as the stored copy reads. Nothing is hidden or shown wrongly, only late.
+- Why: the stream sends at line feeds (web.py's `_LineDoor`), and a carriage return is no line end to it.
+- Revisit when: the next version: release at a carriage return as at a line feed. Then `_LineDoor`'s invariant (no known
+  value holds a line feed) must cover `\r` too, with its test, or `values_of` must split at `\r`: values can hold one
+  (a CR-only key file, a quoted CR).
+

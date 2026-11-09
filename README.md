@@ -711,6 +711,13 @@ Each is explained in `docs/limitations.md`.
   hides text naming its start or end too; hosts and host/path values don't.
 - A cut of a random `secret_paths` token with no run of 12 letters and digits holding both (about one 24-character
   base64url token in ten) shows its piece; the whole token is always hidden.
+- A stored host under a private suffix of 19 or more letters, with a hash-like run, hides text naming its start too.
+- Leaks the next version fixes (deferred, in `docs/limitations.md`): a known value encoded whole as base64 or hex
+  (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows; a known value with `"`
+  JSON-escaped and then percent-encoded (`%5C%22`) shows; and a private key not in `secret_paths` can show in part when
+  it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64
+  characters (its last line, a cut first line's piece, or the whole key).
+- A run that draws a progress bar with carriage returns alone shows it only when the run ends.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
