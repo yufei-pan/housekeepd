@@ -6,7 +6,7 @@ import stat
 
 import pytest
 
-from hk_testlib import make_fake_claude, make_tool, wait_until
+from hk_testlib import make_fake_claude, make_tool, record_syncs, tree_paths, wait_until
 from hkcore import toolspec
 from hkcore.agentrules import tool_verdict_message
 from hkcore.config import AgentConfig
@@ -1237,3 +1237,59 @@ def test_a_secret_in_a_files_path_or_the_tools_name_is_refused_at_propose_and_at
     engine.config.tokens["later"] = "zq8wxy7vut6srp5o"
     with pytest.raises(ProposalRefused, match=r"file \d+'s path holds what reads as a secret"):
         engine.proposals.approve(made2["proposal"], "page", NOW + 2)
+
+
+# -- durable writes: XFS gives write-temp-then-rename no order, so the data is fsynced first (hkcore.durable)
+
+def _fsynced_before(events, at):
+    return {e[1] for e in events[:at] if e[0] == "fsync"}
+
+
+def test_a_freeze_syncs_every_file_and_folder_before_the_rename_and_the_parent_after(engine, monkeypatch):
+    events = record_syncs(monkeypatch)
+    made = propose(engine)
+    root = os.path.realpath(engine.config.proposals_dir)
+    at = next(i for i, e in enumerate(events) if e[0] == "rename")
+    assert events[at][2] == os.path.join(root, str(made["proposal"]))
+    written = tree_paths(frozen(engine, made))    # run, tool.toml, lib/help.txt, lib, and the folder itself
+    assert len(written) == 5
+    assert {p.replace(events[at][2], events[at][1]) for p in written} <= _fsynced_before(events, at)
+    assert events[at + 1:] == [("fsync", root)]
+
+
+def test_an_approve_has_its_marker_on_disk_before_the_install_starts(engine, monkeypatch):
+    made = propose(engine)
+    events = record_syncs(monkeypatch)
+    engine.proposals.approve(made["proposal"], "page", NOW + 1)
+    proposals = os.path.realpath(engine.config.proposals_dir)
+    tools = os.path.realpath(engine.config.agent_tools_dir)
+    marker = os.path.join(proposals, ".approving-%d" % made["proposal"])
+    assert events[:2] == [("fsync", marker), ("fsync", proposals)]
+    at = next(i for i, e in enumerate(events) if e[0] == "rename")
+    assert events[at] == ("rename", os.path.join(tools, ".new-mine"), os.path.join(tools, "mine"))
+    installed_files = tree_paths(installed(engine))
+    assert len(installed_files) == 5
+    assert {p.replace(os.path.join(tools, "mine"), os.path.join(tools, ".new-mine")) for p in installed_files} \
+        <= _fsynced_before(events, at)
+    assert events[at + 1:] == [("fsync", tools)]
+
+
+def test_replacing_an_installed_tool_syncs_the_folder_after_each_rename(engine, monkeypatch):
+    approved(engine)
+    made = propose(engine, files={**FILES, "extra": "x\n"})
+    events = record_syncs(monkeypatch)
+    engine.proposals.approve(made["proposal"], "page", NOW + 1)
+    tools = os.path.realpath(engine.config.agent_tools_dir)
+    names = [(e[0], os.path.basename(e[1]), os.path.basename(e[2]) if e[0] == "rename" else None) for e in events
+             if e[0] == "rename" or e[1] == tools]
+    assert names == [("rename", "mine", ".old-mine"), ("fsync", "agent-tools", None),
+                     ("rename", ".new-mine", "mine"), ("fsync", "agent-tools", None)]
+
+
+def test_a_recovered_swap_syncs_the_folder_after_the_rename_back(engine, monkeypatch):
+    _crash_between_renames(engine)
+    events = record_syncs(monkeypatch)
+    engine.proposals.recover()
+    tools = os.path.realpath(engine.config.agent_tools_dir)
+    assert events[:2] == [("rename", os.path.join(tools, ".old-mine"), os.path.join(tools, "mine")),
+                          ("fsync", tools)]

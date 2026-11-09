@@ -171,7 +171,14 @@ def save_state(path, state):
         fd, tmp = tempfile.mkstemp(prefix=".state.", dir=folder)
         with os.fdopen(fd, "w") as f:
             json.dump(state, f)
+            f.flush()
+            os.fsync(f.fileno())    # a hard reset must not leave the renamed file empty (XFS): data, rename, folder
         os.replace(tmp, path)
+        dir_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     except OSError as e:
         log("cannot write state %s: %s" % (path, e))
         if tmp:

@@ -13,7 +13,7 @@ import sys
 import tempfile
 import unicodedata
 
-from hkcore import agentrules, scrub, toolspec, triage
+from hkcore import agentrules, durable, scrub, toolspec, triage
 from hkcore.blocks import one_line
 from hkcore.toolspec import HOSTS_TOOL, PROPOSAL_BYTES_MAX
 
@@ -390,7 +390,7 @@ class Proposals:
                                                       replaces=json.dumps(replaced), created=now, who=who, reason="",
                                                       notes=json.dumps(notes))
                 _remove(self._frozen(proposal_id))    # a restored database can reuse an id
-                os.rename(tmp, self._frozen(proposal_id))
+                durable.rename(tmp, self._frozen(proposal_id))
             except OSError as e:
                 if proposal_id is not None:    # its row was written before the copy: nothing can come of it
                     self.store.update_proposal(proposal_id, state="replaced", decided=now)
@@ -561,6 +561,8 @@ class Proposals:
             marker = Path(self.config.proposals_dir) / (APPROVING + str(row["id"]))
             try:    # what says a crash from here on was an Approve: `recover` finishes it
                 marker.write_text(json.dumps({"who": who, "at": now}))
+                durable.sync(marker)    # on disk before the install starts: it is what `recover` reads after a crash
+                durable.sync(marker.parent, tree=False)
                 self._install(row)
             except ProposalRefused:
                 _remove(marker)
@@ -610,12 +612,12 @@ class Proposals:
                 raise ProposalRefused(EDITED)
             had = os.path.lexists(live)
             if had:
-                os.rename(live, old)
+                durable.rename(live, old, flush=False)    # the old version is on disk already
             try:
-                os.rename(fresh, live)
+                durable.rename(fresh, live)
             except OSError:
                 if had:
-                    os.rename(old, live)
+                    durable.rename(old, live, flush=False)
                 raise
         except OSError as e:
             raise ProposalRefused("can't install %s: %s" % (name, one_line(e)))
@@ -706,7 +708,7 @@ class Proposals:
             names = sorted(p.name for p in root.iterdir()) if root.is_dir() else []
             for name in names:
                 if name.startswith(".old-") and not os.path.lexists(root / name[len(".old-"):]):
-                    os.rename(root / name, root / name[len(".old-"):])
+                    durable.rename(root / name, root / name[len(".old-"):], flush=False)
                     back = True
                 elif name.startswith((".old-", ".new-")):
                     _remove(root / name)

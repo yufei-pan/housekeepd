@@ -521,3 +521,19 @@ def test_titles_use_the_configured_name(env):
     env.health.mode = "stuck"
     env.run_n(3)
     assert env.titles() == ["web1: housekeepd is stuck (its checks stopped; web1 is up)"]
+
+
+def test_the_state_is_on_disk_before_the_rename_and_its_folder_after(tmp_path, monkeypatch):
+    import importlib.machinery
+    import importlib.util
+    from hk_testlib import record_syncs
+    loader = importlib.machinery.SourceFileLoader("hk_watchdog_script", str(SCRIPT))
+    script = importlib.util.module_from_spec(importlib.util.spec_from_loader("hk_watchdog_script", loader))
+    loader.exec_module(script)
+    events = record_syncs(monkeypatch)
+    path = tmp_path / "state" / "state.json"
+    script.save_state(str(path), dict(FRESH))
+    assert json.loads(path.read_text()) == FRESH
+    assert [e[0] for e in events] == ["fsync", "rename", "fsync"]
+    assert events[0][1].startswith(str(tmp_path / "state" / ".state."))
+    assert events[1][1:] == (events[0][1], str(path)) and events[2] == ("fsync", str(tmp_path / "state"))

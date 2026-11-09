@@ -18,7 +18,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))    # hkcore beside bin/, installed or in the repo
 
-from hkcore import agentrules, scrub, triage, web    # noqa: E402
+from hkcore import agentrules, durable, scrub, triage, web    # noqa: E402
 from hkcore.cases import CaseBook    # noqa: E402
 from hkcore.config import load_config, load_hosts    # noqa: E402
 from hkcore.engine import Engine, tree_bytes    # noqa: E402
@@ -50,7 +50,7 @@ def write_token(path):
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     with os.fdopen(fd, "w") as f:
         f.write(secrets.token_urlsafe(32))
-    os.replace(tmp, path)
+    durable.rename(tmp, path)    # replaces, after the token is on disk
 
 
 def clean_out(out_dir, store, now, max_bytes=OUT_MAX_BYTES):

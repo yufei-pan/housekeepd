@@ -99,6 +99,40 @@ def make_fake_ssh(dir):
     return ssh
 
 
+def record_syncs(monkeypatch):
+    """The order of every os.fsync, os.rename and os.replace from here on, as [("fsync", real path) | ("rename", src, dst)].
+    A crash can't be staged in a test, so what a durable write promises is its order: data fsynced, then the
+    rename, then the folder that holds the new name."""
+    events = []
+    real_fsync, real_rename, real_replace = os.fsync, os.rename, os.replace
+
+    def fsync(fd):
+        events.append(("fsync", os.path.realpath("/proc/self/fd/%d" % fd)))
+        return real_fsync(fd)
+
+    def rename(src, dst, **k):
+        events.append(("rename", os.path.realpath(src), os.path.join(os.path.realpath(os.path.dirname(dst)),
+                                                                     os.path.basename(dst))))
+        return real_rename(src, dst, **k)
+
+    def replace(src, dst, **k):    # os.replace is the same rename, over an existing name
+        events.append(("rename", os.path.realpath(src), os.path.join(os.path.realpath(os.path.dirname(dst)),
+                                                                     os.path.basename(dst))))
+        return real_replace(src, dst, **k)
+    monkeypatch.setattr(os, "fsync", fsync)
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "replace", replace)
+    return events
+
+
+def tree_paths(folder):
+    """The folder, and every file and folder under it, as real paths: what a durable rename must have fsynced."""
+    out = [os.path.realpath(folder)]
+    for base, dirs, names in os.walk(folder):
+        out += [os.path.join(os.path.realpath(base), n) for n in dirs + names]
+    return out
+
+
 def wait_until(fn, timeout=30.0, every=0.02):
     """Call fn until it returns something true, and return that; AssertionError with its last value at the timeout, which
     only says when a failing test gives up: a loaded host takes over 10 s on a 9 MiB line."""
