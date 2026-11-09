@@ -497,7 +497,9 @@ marked seeded and not reviewed.
     hk prompt <id> answer [<label>...] [--other TEXT]...   answer a question, by its labels or in free text
     hk -h                    the rest
 
-`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. `hk` talks to
+`hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. The dashboard is
+fitted to the terminal's width; with `--watch` or `-n` it fits the height too, so the verdict and what needs you stay at
+the top: the tallest boxes are cut first, each ending `… N more lines: hwstat without -n`. `hk` talks to
 the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
 
 `hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt

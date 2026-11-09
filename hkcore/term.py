@@ -755,11 +755,31 @@ def pack(heights, columns):
     return out
 
 
-def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None):
+BOX_MIN = 4    # a clipped box keeps its title border, one body line, the "more" line and its bottom border: its
+                # headline (a card's first line) stays readable
+MORE_HINT = "hwstat without -n"    # where the whole frame is seen: one-shot output is never fitted to the height
+
+
+def _fit_cap(heights, columns, room):
+    """The tallest a box may be so that the packed columns fit `room` lines: the tallest boxes are cut first, down to
+    BOX_MIN. None when nothing needs cutting."""
+    for cap in range(max(heights), BOX_MIN - 1, -1):
+        tops = [0] * columns
+        for h, c in zip(heights, pack([min(h, cap) for h in heights], columns)):
+            tops[c] += min(h, cap)
+        if max(tops) <= room:
+            return None if cap == max(heights) else cap
+    return BOX_MIN
+
+
+def render_dashboard(status, width, color, *, host=None, hide=frozenset(), history=None, rows=None):
     """The terminal view of the home page: the verdict, the findings (one line each), then the cards as boxes packed
     into columns (two from 100 columns, three from 150, four from 300, one below). `host` (any spelling find_host
     takes) keeps only that host's findings and sections; `hide` drops cards by id or tool name. LookupError for a host
-    the status does not know."""
+    the status does not know. `rows` (the watch view) fits the frame to that many terminal rows: at most rows - 1
+    lines, as a frame of `rows` lines scrolls the screen by one through the newline after its last line. The head
+    is never cut; the tallest boxes are cut first, each ending with a line saying how many lines it hides; a frame
+    still too tall (a tiny terminal) loses its bottom, its last line saying how many lines are cut."""
     width = max(MIN_WIDTH, width)
     name = None
     if host is not None:
@@ -780,15 +800,30 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         body, age = _card_body(card, sections, box_w - 4, now, history)
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
-        boxes.append(_box(card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body,
-                          box_w, color))
+        boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
     out = [paint(t, s, color) for t, s in _head(status, name, width, compact=True)]
     if boxes:
         out.append("")
+    limit = None if rows is None else max(1, rows - 1)
+    cap = None
+    if limit is not None and boxes:
+        cap = _fit_cap([len(b[4]) + 2 for b in boxes], columns, limit - len(out))
+    drawn = []
+    for title, dot, edge, age, body in boxes:
+        if cap is not None and len(body) + 2 > cap:
+            keep = cap - 3    # the top border, the "more" line and the bottom border take the other three
+            more = "… %d more lines: %s" % (len(body) - keep, MORE_HINT)
+            body = body[:keep] + [(more, "dim")]
+        drawn.append(_box(title, dot, edge, age, body, box_w, color))
+    boxes = drawn
     stacks = [[] for _ in range(columns)]
     for box, c in zip(boxes, pack([len(b) for b in boxes], columns)):
         stacks[c].extend(box)
     for i in range(max((len(st) for st in stacks), default=0)):
         cells = [st[i] if i < len(st) else " " * box_w for st in stacks]
         out.append(" ".join(cells).rstrip())
+    if limit is not None and len(out) > limit:
+        keep = limit - 1
+        out = out[:keep] + [paint(clip("… %d more lines: %s, or a taller window" % (len(out) - keep, MORE_HINT), width),
+                                  "dim", color)]
     return "\n".join(out) + "\n"

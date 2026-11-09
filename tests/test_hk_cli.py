@@ -3117,3 +3117,44 @@ def test_hk_scout_takes_no_words(srv):
     assert code == 2 and "Usage: hk scout" in err
     code, out, _ = run_hk(["scout", "-h"], srv)
     assert code == 0 and "Usage: hk scout" in out
+
+
+def test_watch_reads_the_rows_each_frame_and_one_shot_passes_none(monkeypatch):
+    """The watch view fits each frame to the rows the terminal has then (a resized window refits); one-shot output
+    is the whole view, for the scrollback."""
+    from test_hk_term import tall_status
+    seen, sizes = [], iter([(120, 30), (120, 30), (120, 50), (120, 50)])    # columns then rows read per frame
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda fallback=None: os.terminal_size(next(sizes)))
+    real = cli.term.render_dashboard
+
+    def render(*a, **kw):
+        seen.append(kw.get("rows"))
+        return real(*a, **kw)
+    monkeypatch.setattr(cli.term, "render_dashboard", render)
+    monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(cli, "_leave_on_ctrl_c", lambda *a, **k: None)
+    client = SimpleNamespace(get_json=lambda path: tall_status())
+    frames = []
+
+    class Done(Exception):
+        pass
+
+    def say(text, file=None):
+        if text.startswith("\x1b[H\x1b[2J"):
+            frames.append(text[len("\x1b[H\x1b[2J"):])
+            if len(frames) == 2:
+                raise Done
+    monkeypatch.setattr(cli, "say", say)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    opts = cli.parse_dashboard(["-n", "1", "--no-color"], prog="hwstat")
+    with pytest.raises(Done):
+        cli.cmd_dashboard(client, opts, "hwstat")
+    assert seen == [30, 50]
+    assert [len(f.splitlines()) for f in frames] == [29, 49] and "more lines: hwstat without -n" in frames[0]
+
+    seen.clear()
+    out = []
+    monkeypatch.setattr(cli, "say", lambda text, file=None: out.append(text))
+    sizes = iter([(120, 30)] * 4)
+    assert cli.cmd_dashboard(client, cli.parse_dashboard(["--no-color"], prog="hwstat"), "hwstat") == 0
+    assert seen == [None] and len(out[0].splitlines()) > 30 and "more lines" not in out[0]

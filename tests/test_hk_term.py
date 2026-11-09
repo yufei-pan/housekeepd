@@ -772,3 +772,100 @@ def test_dashboard_points_at_the_suggestions():
     assert "hk show" not in render_dashboard(st, 100, False, host=None, hide=set())
     st["verdict"]["suggestions"] = 3
     assert "hk show" not in render_status(st, 100, False)    # the dashboard only
+
+
+def tall_status():
+    """host_status with a CVE-like card of about 90 body lines, as the CVE watch's card is (headline, path lists,
+    known-exploited lines per host)."""
+    st = host_status()
+    md = "\n".join("- %s: openssl 3.0.%d needs CVE-2026-%04d" % (h, i, i) for h in ("hub", "gpu1", "vm1")
+                   for i in range(30))
+    st["cards"].insert(0, {"id": "cve", "tool": "cve", "title": "CVE watch", "order": 5, "color": "amber",
+                        "sections": [{"host": "hub", "run_id": 1, "markdown": md, "updated": NOW - 120, "grey": None,
+                                      "color": "amber"}]})
+    return st
+
+
+def _whole_boxes(lines, width):
+    """Every column of the boxes part is whole boxes, one under another: each ╭ row meets its ╰ row. A frame cut at
+    the bottom (its last line says so) may leave each column's last box open."""
+    cut = bool(lines) and "or a taller window" in lines[-1]
+    lines = lines[:-1] if cut else lines
+    from hkcore.term import columns_for
+    columns = columns_for(width)
+    box_w = (width - (columns - 1)) // columns
+    if not any("╭" in l for l in lines):
+        return
+    for col in _columns(lines, box_w, columns):
+        filled = [l for l in col if l.strip()]
+        assert col[:len(filled)] == filled
+        tops = [i for i, l in enumerate(filled) if l.startswith("╭")]
+        ends = [i for i, l in enumerate(filled) if l.startswith("╰")]
+        if cut and len(tops) == len(ends) + 1:
+            ends.append(len(filled))
+        assert len(tops) == len(ends) and (not tops or tops[0] == 0)
+        assert all(t < e for t, e in zip(tops, ends)) and all(e + 1 == t for e, t in zip(ends, tops[1:]))
+        assert all(l.startswith("│") for t, e in zip(tops, ends) for l in filled[t + 1:e])
+
+
+@pytest.mark.parametrize("rows", [24, 40, 60])
+@pytest.mark.parametrize("width", [80, 120, 200])
+@pytest.mark.parametrize("color", [False, True])
+def test_watch_frame_fits_the_height_and_keeps_the_top(rows, width, color):
+    st = tall_status()
+    full = render_dashboard(st, width, color).splitlines()
+    fitted = render_dashboard(st, width, color, rows=rows).splitlines()
+    assert len(full) > rows and len(fitted) <= rows - 1
+    plain_full, plain = [ANSI.sub("", l) for l in full], [ANSI.sub("", l) for l in fitted]
+    head = plain_full.index("") + 1
+    assert fitted[:head] == full[:head]    # the verdict and what needs you, untouched
+    _whole_boxes(plain, width)
+    assert all(vwidth(l) <= width for l in plain)
+    cve = next(i for i, l in enumerate(plain) if "CVE watch" in l)
+    col = next(c for c in range(4) if "CVE watch" in plain[cve][c * ((width + 1) // max(1, plain[cve].count("╭"))):]
+               or True)
+    # the CVE card's "more" line names the hidden count: 90 body lines, the shown ones above it
+    shown = 0
+    for l in plain[cve + 1:]:
+        cell = l[l.index("│"):] if "│" in l else l
+        if "more lines: hwstat without -n" in cell:
+            hidden = int(re.search(r"… (\d+) more lines: hwstat without -n", cell).group(1))
+            break
+        shown += 1
+    else:
+        raise AssertionError("no more line under the CVE card")
+    assert shown + hidden == 90 and shown >= 1
+
+
+def test_a_frame_that_fits_is_unchanged():
+    st = host_status()
+    for width in (80, 120, 200):
+        for color in (False, True):
+            full = render_dashboard(st, width, color)
+            assert render_dashboard(st, width, color, rows=None) == full
+            assert render_dashboard(st, width, color, rows=len(full.splitlines()) + 1) == full    # exactly fits
+            assert render_dashboard(st, width, color, rows=500) == full
+    full = render_dashboard(st, 80, False)
+    assert render_dashboard(st, 80, False, rows=len(full.splitlines())) != full    # one row short: something gives
+
+
+def test_clipping_cuts_the_tallest_box_first():
+    st = tall_status()
+    full = render_dashboard(st, 80, False)
+    over = len(full.splitlines()) - 39    # rows 40: room for 39 lines
+    out = render_dashboard(st, 80, False, rows=40)
+    assert len(out.splitlines()) == 39
+    assert out.count("more lines") == 1 and "… %d more lines" % (over + 1) in out    # only the CVE card, by over + 1:
+    # its "more" line takes one of the rows it gave up
+
+
+def test_a_tiny_terminal_cuts_the_frame_bottom():
+    st = tall_status()
+    for color in (False, True):
+        full = render_dashboard(st, 80, color).splitlines()
+        out = render_dashboard(st, 80, color, rows=8).splitlines()
+        assert len(out) == 7 and out[:6] == full[:6]
+        last = ANSI.sub("", out[-1])
+        n = int(re.match(r"… (\d+) more lines: hwstat without -n, or a taller window$", last).group(1))
+        assert n > 0 and vwidth(last) <= 80
+    assert len(render_dashboard(st, 80, False, rows=1).splitlines()) == 1    # still says what it cut

@@ -317,6 +317,9 @@ DASH_HELP = """%s
 The verdict, what needs you, then a box per thing housekeepd watches, fitted to the terminal
 (COLUMNS, or the tty, default 80; two columns from 100, three from 150, four from 300). Findings
 are one line each: the first 8 of what needs you, then "+N more (hk status)".
+With --watch or -n the view also fits the terminal's height (LINES, or the tty, default 24), so
+the top always shows: the tallest boxes are cut first, each ending "… N more lines: hwstat
+without -n". Without them the whole view is printed.
 
 Options:
   --watch                 Redraw every 2 s (or -n).
@@ -489,6 +492,11 @@ def term_width():
     return max(term.MIN_WIDTH, shutil.get_terminal_size(fallback=(80, 24)).columns)
 
 
+def term_rows():
+    """The terminal's rows: LINES (watch(1) sets it for its child), then the tty, else 24."""
+    return shutil.get_terminal_size(fallback=(80, 24)).lines
+
+
 def history_values(client):
     """The `history` callback of term: the averages of a chart's metric (None when the daemon has none)."""
     def fetch(metric, spec):
@@ -511,13 +519,13 @@ def say(text, file=None):
 
 # -- commands ---------------------------------------------------------------------------------------
 
-def frame(client, opts):
+def frame(client, opts, rows=None):
     status = client.get_json("/api/status")
     if opts.host is not None and term.resolve_host(status, opts.host) is None:
         known = ", ".join(h["name"] for h in status.get("hosts") or [])
         raise Fail(2, "unknown host: %s (known: %s)" % (opts.host, known))
     return term.render_dashboard(status, term_width(), want_color(opts.color), host=opts.host, hide=opts.hide,
-                                 history=history_values(client))
+                                 history=history_values(client), rows=rows)
 
 
 def cmd_dashboard(client, opts, usage_name):
@@ -537,7 +545,7 @@ def cmd_dashboard(client, opts, usage_name):
         while True:
             started = time.monotonic()
             try:
-                text = frame(client, opts)
+                text = frame(client, opts, term_rows())    # read each frame: a resized window refits
                 drawn = True
             except Fail as e:
                 if not drawn or e.code == 2:
