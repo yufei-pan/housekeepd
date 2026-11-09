@@ -70,6 +70,15 @@ def test_two_keys_that_redact_alike_both_stay():
     assert out == {"[redacted]": 1, "[redacted] 2": 2, "[redacted] 3": 3}
 
 
+def test_a_chain_of_known_values_each_a_prefix_of_the_next_builds():
+    """600 known values, each a prefix of the next ('a' * i + 'Z1q'): the trie nests one group per value. The recursive
+    builder raised RecursionError at 496, and re's parser needs 2 frames per level, so the module raises the recursion
+    limit as claude-scrub does (N36; made up)."""
+    chain = tuple("a" * i + "Z1q" for i in range(1, 601))
+    assert redact("x " + chain[2] + " y", chain) == "x [redacted] y"
+    assert redact("plain text", chain) == "plain text"
+
+
 def test_shortest_is_known_min_because_no_rule_matches_less():
     """SHORTEST is a constant, so the daemon needs no private `re` internals at import; this computes every rule's
     shortest match from the regex parser (private, so only here, and skipped where it is missing)."""

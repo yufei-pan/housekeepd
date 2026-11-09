@@ -32,9 +32,16 @@ import bisect
 import functools
 import hashlib
 import re
+import sys
 import threading
 
 from hkcore.blocks import one_line, strip_spans
+
+# re's parser takes 2 frames per level of a prefix chain in the known values' trie (500 values, each a prefix of the
+# next, need about 1,010: the default 1,000 fails). 20000, as claude-scrub sets it: about 20x the tests' deepest case
+# (600 values), sized by that and not by real data, where nothing nests near it. Only raised, never lowered, so a caller
+# that set more keeps it.
+sys.setrecursionlimit(max(sys.getrecursionlimit(), 20000))
 
 REDACTED = "[redacted]"
 KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wipe ordinary words
@@ -398,25 +405,33 @@ def _encodings(tok, lead):
 
 
 def _trie_rx(words):
+    """One pattern for all words: a trie, each token as _token_rx has it. Built without recursion, by a stack of pieces
+    still to write, so a value of any length (a 64 KB line) or a chain of values each a prefix of the next builds, and
+    each piece is written once (no string is copied into its parent's). claude-scrub's trie_regex."""
     trie = {}
     for w in words:
         node = trie
         for tok in re.findall(r"\\+|[^\\]", w):
             node = node.setdefault(tok, {})
         node[""] = True
+    if not trie:
+        return r"(?!x)x"
 
     def plain(t):
         return t.isascii() and t.isalnum()
 
-    def build(node, root):
-        chain = []    # a run of nodes with one child and no value ending there is a plain sequence: no recursion, so
-        while not root and "" not in node and len(node) == 1:    # a value of any length builds (a 9 KB passphrase)
-            (t, node), = node.items()
-            chain.append(_token_rx(t, False))
-        if chain:
-            return "".join(chain) + build(node, False)
+    def joined(alts):    # the pieces of the alternatives, `|` between them
+        out = []
+        for i, alt in enumerate(alts):
+            out += (["|"] if i else []) + alt
+        return out
+
+    def pieces(node, root):
+        """A node's pattern as pieces: strings, and (child, False) for a child's pattern still to write."""
         toks = sorted(k for k in node if k)
-        alts = [_token_rx(t, root) + build(node[t], False) for t in toks]
+        if not toks:
+            return []
+        alts = [[_token_rx(t, root), (node[t], False)] for t in toks]
         if root and any(not plain(t) for t in toks):
             # A root whose pattern starts with a lookbehind or a group is tried at every position, which costs ten
             # times the scan of a literal root. So the letter and digit roots stay literal alternatives, and each
@@ -428,15 +443,20 @@ def _trie_rx(words):
 
             def look(cs):
                 return "(?=[" + "".join(re.escape(c) for c in sorted(cs)) + "])"
-            other = [look(first(t)) + a for t, a in zip(toks, alts) if not plain(t)]
+            other = [[look(first(t))] + a for t, a in zip(toks, alts) if not plain(t)]
             allfirst = set().union(*(first(t) for t in toks if not plain(t)))
-            alts = [a for t, a in zip(toks, alts) if plain(t)]
-            alts.append(look(allfirst) + "(?:" + "|".join(other) + ")")
-        if not alts:
-            return ""
-        s = alts[0] if len(alts) == 1 else "(?:" + "|".join(alts) + ")"
-        return "(?:" + s + ")?" if "" in node else s
-    return build(trie, True) if trie else r"(?!x)x"
+            alts = [a for t, a in zip(toks, alts) if plain(t)] + [[look(allfirst), "(?:"] + joined(other) + [")"]]
+        body = alts[0] if len(alts) == 1 else ["(?:"] + joined(alts) + [")"]
+        return ["(?:"] + body + [")?"] if "" in node else body
+
+    out, todo = [], [(trie, True)]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, str):
+            out.append(item)
+        else:
+            todo += reversed(pieces(*item))
+    return "".join(out)
 
 
 @functools.lru_cache(maxsize=None)    # one per character of a known value: a set changes only with a secret file
