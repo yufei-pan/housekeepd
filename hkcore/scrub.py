@@ -3,9 +3,10 @@ answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
 3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
-prefixed-keys branch for the private-key rules, and on 2026-11-08 from its scrub-next-a branch at 42a1e3b: TOKEN_RULES,
-VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS and the terminal-code pattern ANSI, with the names, helpers and checks they
-use. They match it but for these, on purpose:
+prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-a branch at 47b4286: TOKEN_RULES,
+VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
+heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. They match it but
+for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
