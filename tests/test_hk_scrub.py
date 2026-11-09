@@ -2165,3 +2165,25 @@ def test_a_key_cut_or_left_open_before_a_public_key_line_shows_nothing():
             out = redact(text)
             assert _shown(body, out, 8) == [], (kind, name)
             assert _streamed(text, 7) == out, (kind, name)
+
+
+def test_redacting_many_distinct_texts_grows_no_cache_past_the_known_values():
+    """A daemon redacts and reads secret files for months: a cache keyed by text runs grew without bound (N50,
+    _pem_value's). After 3,000 distinct texts and secret files, every per-value cache holds the known values only."""
+    import random
+    import string
+    from hkcore import secretfiles
+    rng = random.Random(50)
+    alnum = string.ascii_letters + string.digits
+
+    def r(n):
+        return "".join(rng.choice(alnum) for _ in range(n))
+    known = tuple("Zq7" + r(30) for _ in range(5))
+    scrub.public_len.cache_clear()
+    scrub.public_tail.cache_clear()
+    assert not hasattr(scrub._pem_value, "cache_info")
+    for _ in range(3000):
+        scrub.redact("run %s then %s... and %s" % (r(40), known[0][:20], r(64)), known)
+        secretfiles.values_of("TOKEN=%s\nKEY=%s\n" % (r(40), r(64)))
+    assert scrub.public_len.cache_info().currsize <= len(known)
+    assert scrub.public_tail.cache_info().currsize <= len(known)

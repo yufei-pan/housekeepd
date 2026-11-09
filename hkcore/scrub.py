@@ -271,11 +271,13 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
 _PEM_BREAKS = r"(?:\\+[rn]|\s)*"
 
 
-@functools.lru_cache(maxsize=None)    # one per known value
 def _pem_value(v):
     """Whether v holds a private key: a private-key rule matches in it. A key alone, or one stored on one line with
     another PEM block (`openssl ecparam -genkey`'s EC PARAMETERS before it, a certificate before or after it):
-    everything outside the key's body is public (public_len, public_tail)."""
+    everything outside the key's body is public (public_len, public_tail). Not cached (claude-scrub's is): key_shaped
+    asks it of every key-shaped run of every secret file, so a cache grew with what the files ever held, in a daemon
+    that runs for months (N50), and a run is read once a file change anyway (0.06 s for 40,000 runs, measured
+    2026-11-09); public_len and public_tail, which ask it of known values only, are cached."""
     return any(re.search(p, v) for n, p in TOKEN_RULES if n == "private-key")
 
 
