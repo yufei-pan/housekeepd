@@ -1590,6 +1590,11 @@ def test_a_dotted_vendor_key_is_cut_to_no_piece():
     assert redact("key=" + keys["fcm"] + " x") == "key=[redacted] x"
     assert redact('"' + keys["fcm"] + '"') == '"[redacted]"'
     assert redact("from the portal: " + keys["azure secret"] + " x") == "from the portal: [redacted] x"
+    # the azure rule's left boundary and its cap (claude-scrub's S142): a token character right before it is no start,
+    # and glued onto more token characters only its 40 (Entra's length: 3, a digit, Q~, 34) go
+    sec = keys["azure secret"]
+    assert len(sec) == 40 and redact("see x" + sec + " x") == "see x" + sec + " x"
+    assert redact("from: " + sec + "Tail99 x") == "from: [redacted]Tail99 x"
 
 
 def test_a_name_value_line_has_no_pieces_and_a_token_with_an_equals_sign_has():
@@ -1776,6 +1781,26 @@ def test_a_one_line_value_with_a_key_beside_another_pem_block_has_pieces():
             assert not _shows_any(body, redact("cut " + v[:k] + "...", known), n_min), (kind, "head", k)
         for k in range(trail + n_min, len(v), 7):
             assert not _shows_any(body, redact("..." + v[-k:] + " end", known), n_min), (kind, "tail", k)
+
+
+def test_a_tail_cut_of_a_second_stored_key_is_hidden():
+    """A stored value holding two private keys (two blocks of one key file, as a one-line `.env` value) counted
+    everything from the FIRST END line as public, so a tail cut of the second key (`tail -c 126`: its END line, a break
+    and 100 body characters) showed its body. The public tail starts at the last END line (claude-scrub's W50). Door
+    and stream for the one-line form; the door also with real newlines (made up)."""
+    def pem(brk):
+        body = [_both_cases(64) for _ in range(12)]    # 64-wide lines (RFC 7468), 12 of them: a key's size
+        return PK_HEAD + brk + brk.join(body) + brk + PK_TAIL, body
+    for brk in ("\\n", "\n"):
+        ka, _ = pem(brk)
+        kb, body_b = pem(brk)
+        two = ka + brk + kb
+        assert scrub.public_tail(two) == len(brk) + len(PK_TAIL), repr(brk)
+        text = "tail: " + two[-(len(PK_TAIL) + len(brk) + 100):] + " end"
+        out = redact(text, (two,))
+        assert body_b[-1][-30:] not in out and body_b[-2][-30:] not in out, (repr(brk), out)
+        if "\n" not in two:
+            assert _streamed(text + "\n", 7, (two,)) == redact(text + "\n", (two,))
 
 
 def test_a_tail_piece_after_an_escaped_line_break_or_tab_is_hidden():

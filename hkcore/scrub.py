@@ -3,7 +3,7 @@ answer of the API (web.py's door, `redact_tree`).
 
 The rules below are copied from claude-scrub (its claude_scrub.py): first at commit
 3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
-prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-a branch at acf2005: TOKEN_RULES,
+prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-b branch at 1ee678f: TOKEN_RULES,
 VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
 heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. They match it but
 for these, on purpose:
@@ -293,11 +293,14 @@ def public_len(v):
 
 @functools.lru_cache(maxsize=None)    # one per known value
 def public_tail(v):
-    """How many of v's last characters are public: from a private key's END line, with the breaks before it, to the
-    end of v (a certificate stored after the key too); 0 for any other value. A tail piece must hold PIECE_MIN
-    characters before it."""
+    """How many of v's last characters are public: from a private key's last END line, with the breaks before it, to
+    the end of v (a certificate stored after the key too); 0 for any other value. A tail piece must hold PIECE_MIN
+    characters before it. The last END, not the first (claude-scrub's W50): a value holding two keys keeps the second
+    key's body private, so a tail cut of it is hidden."""
     head = re.search(PEM_HEAD, v) if _pem_value(v) else None
-    m = head and re.compile(_PEM_BREAKS + PEM_TAIL).search(v, head.end())
+    m = None
+    for m in re.compile(_PEM_BREAKS + PEM_TAIL).finditer(v, head.end()) if head else ():
+        pass
     return len(v) - m.start() if m else 0
 
 
