@@ -2046,7 +2046,9 @@ def test_ctrl_c_while_connecting_to_a_daemon_that_never_accepts_ends_at_once(tmp
     assert (p.returncode, out, err) == (130, "", "")
 
 
-def test_ctrl_c_in_a_refreshing_dashboard_ends_it_with_the_cursor_back(srv):
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+def test_a_refreshing_dashboard_ends_with_the_terminal_as_it_was(srv, sig):
+    """Ctrl-C (os._exit from the handler) and SIGTERM (sys.exit, the finally) both put the cursor and autowrap back."""
     master, slave = pty.openpty()
     p = subprocess.Popen([sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file,
                           "-n", "0.1"], stdin=slave, stdout=slave, stderr=slave, env=base_env({"COLUMNS": "100"}),
@@ -2054,9 +2056,9 @@ def test_ctrl_c_in_a_refreshing_dashboard_ends_it_with_the_cursor_back(srv):
     os.close(slave)
     data = b""
     try:
-        while b"2 things need you" not in data:    # drawn at least once, cursor hidden
+        while b"2 things need you" not in data:    # drawn at least once, cursor hidden, autowrap off
             data += os.read(master, 65536)
-        p.send_signal(signal.SIGINT)
+        p.send_signal(sig)
         assert p.wait(timeout=10) == 0
         while True:
             try:
@@ -2070,7 +2072,8 @@ def test_ctrl_c_in_a_refreshing_dashboard_ends_it_with_the_cursor_back(srv):
         p.kill()
         p.wait()
         os.close(master)
-    assert data.startswith(b"\x1b[?25l") and data.endswith(b"\x1b[?25h") and b"Traceback" not in data
+    assert data.startswith(b"\x1b[?25l\x1b[?7l") and data.endswith(b"\x1b[?7h\x1b[?25h") and b"Traceback" not in data
+    assert data.count(b"\x1b[?7l") == 1 and data.count(b"\x1b[?7h") == 1    # off once, on once
 
 
 class ScriptedClient:
@@ -3150,7 +3153,7 @@ def test_watch_reads_the_rows_each_frame_and_one_shot_passes_none(monkeypatch):
     with pytest.raises(Done):
         cli.cmd_dashboard(client, opts, "hwstat")
     assert seen == [30, 50]
-    assert [len(f.splitlines()) for f in frames] == [29, 49] and "more lines: hwstat without -n" in frames[0]
+    assert [len(f.splitlines()) for f in frames] == [29, 49] and "more lines: run without -n" in frames[0]
 
     seen.clear()
     out = []
@@ -3158,3 +3161,37 @@ def test_watch_reads_the_rows_each_frame_and_one_shot_passes_none(monkeypatch):
     sizes = iter([(120, 30)] * 4)
     assert cli.cmd_dashboard(client, cli.parse_dashboard(["--no-color"], prog="hwstat"), "hwstat") == 0
     assert seen == [None] and len(out[0].splitlines()) > 30 and "more lines" not in out[0]
+
+
+def test_watch_turns_autowrap_off_with_the_cursor_and_puts_both_back(monkeypatch):
+    """A line a terminal draws wider than computed would wrap onto a row of its own and push the verdict off the top;
+    with autowrap off it is cut at the edge. Every way out restores it, and a pipe gets no codes at all."""
+    from test_hk_term import tall_status
+    client = SimpleNamespace(get_json=lambda path: tall_status())
+    monkeypatch.setattr(cli.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(cli.shutil, "get_terminal_size", lambda fallback=None: os.terminal_size((120, 30)))
+    ctrl_c = []
+    monkeypatch.setattr(cli, "_leave_on_ctrl_c", lambda *a, **k: ctrl_c.append(a))
+
+    class Stop(BaseException):
+        """What ends the loop: SIGTERM's SystemExit, a Fail out of the first frame, anything."""
+
+    def run(tty, stop):
+        said = []
+        monkeypatch.setattr(cli, "say", lambda text, file=None: said.append(text))
+        monkeypatch.setattr(cli.sys, "stdout", SimpleNamespace(isatty=lambda: tty))
+
+        def sleep(s):
+            raise stop
+        monkeypatch.setattr(cli.time, "sleep", sleep)
+        with pytest.raises(type(stop)):
+            cli.cmd_dashboard(client, cli.parse_dashboard(["-n", "1", "--no-color"], prog="hwstat"), "hwstat")
+        return said
+
+    for stop in (Stop(), SystemExit(0), KeyboardInterrupt()):
+        said = run(True, stop)
+        assert said[0] == "\x1b[?25l\x1b[?7l" and said[-1] == "\x1b[?7h\x1b[?25h", stop    # off first, on last
+        assert said[1].startswith("\x1b[H\x1b[2J")
+    assert ctrl_c[-1] == (0, b"\x1b[?7h\x1b[?25h")    # what Ctrl-C writes before it ends the process
+    said = run(False, Stop())
+    assert not any("\x1b[?" in t for t in said) and ctrl_c[-1] == (0, b"")    # not a terminal: no codes

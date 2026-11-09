@@ -317,12 +317,15 @@ DASH_HELP = """%s
 The verdict, what needs you, then a box per thing housekeepd watches, fitted to the terminal
 (COLUMNS, or the tty, default 80; two columns from 100, three from 150, four from 300). Findings
 are one line each: the first 8 of what needs you, then "+N more (hk status)"; the same note on
-several cases is one line naming them all.
+several cases is one entry naming them all, wrapped onto more lines when it is long.
 With --watch or -n the view also fits the terminal's height (LINES, or the tty, default 24), so
-the top always shows. When it doesn't fit, the head takes at most half the rows (the notes become
-a count, then the cases list is cut; the verdict and what needs you never are), and the tallest
-boxes are cut first, each ending "… N more lines: hwstat without -n". Without them the whole
-view is printed.
+the top shows. When it doesn't fit, the head gives way to the cards, but is not shortened below
+half the rows: the "→" button lines go first, then the notes become a count, then the cases list is
+cut to "+N more cases". The verdict, the findings, the prompts and the suggestions line are never
+cut that way, so the head can be longer. The tallest boxes are cut first, each keeping its header
+lines and one more, and ending "… N more lines: run without -n". A terminal too short for the
+verdict and the findings shows their top and a last line saying how many lines are cut. Without
+--watch or -n the whole view is printed.
 
 Options:
   --watch                 Redraw every 2 s (or -n).
@@ -496,7 +499,7 @@ def term_width():
 
 
 def term_rows():
-    """The terminal's rows: LINES (watch(1) sets it for its child), then the tty, else 24."""
+    """The terminal's rows: LINES, then the tty, else 24 (shutil's order)."""
     return shutil.get_terminal_size(fallback=(80, 24)).lines
 
 
@@ -531,6 +534,13 @@ def frame(client, opts, rows=None):
                                  history=history_values(client), rows=rows)
 
 
+# A refreshing view hides the cursor and turns autowrap off. A line the terminal draws wider than computed (the width of
+# an emoji with VS16 differs between terminals) is then cut at the edge, not wrapped onto a row of its own: a wrapped
+# line would push the frame's first line, the verdict, off the top. Both are put back, on Ctrl-C too.
+WATCH_ON = "\x1b[?25l\x1b[?7l"
+WATCH_OFF = "\x1b[?7h\x1b[?25h"
+
+
 def cmd_dashboard(client, opts, usage_name):
     if opts.help:
         say(DASH_HELP % dash_usage(usage_name) + "\n")
@@ -540,9 +550,9 @@ def cmd_dashboard(client, opts, usage_name):
         return 0
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     tty = sys.stdout.isatty()
-    _leave_on_ctrl_c(0, b"\x1b[?25h" if tty else b"")    # Ctrl-C is how a refreshing view ends: no error, the cursor back
+    _leave_on_ctrl_c(0, WATCH_OFF.encode() if tty else b"")    # Ctrl-C is how a refreshing view ends: no error, tty as it was
     if tty:
-        say("\x1b[?25l")    # no cursor while redrawing
+        say(WATCH_ON)
     drawn = False
     try:
         while True:
@@ -558,7 +568,7 @@ def cmd_dashboard(client, opts, usage_name):
             time.sleep(max(0.0, opts.interval - (time.monotonic() - started)))
     finally:
         if tty:
-            say("\x1b[?25h")
+            say(WATCH_OFF)
 
 
 def cmd_status(client, argv):

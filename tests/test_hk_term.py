@@ -808,6 +808,22 @@ def _whole_boxes(lines, width):
         assert all(l.startswith("│") for t, e in zip(tops, ends) for l in filled[t + 1:e])
 
 
+def _box_of(lines, width, title):
+    """The lines of the box titled `title`, read from its own column of a frame: its top border, its body and its
+    bottom border (a frame cut at the bottom may leave it without that)."""
+    from hkcore.term import columns_for
+    columns = columns_for(width)
+    box_w = (width - (columns - 1)) // columns
+    if lines and "or a taller window" in lines[-1]:
+        lines = lines[:-1]
+    for col in _columns(lines, box_w, columns):
+        start = next((i for i, l in enumerate(col) if l.startswith("╭") and title in l), None)
+        if start is not None:
+            end = next((i for i in range(start, len(col)) if col[i].startswith("╰")), len(col) - 1)
+            return col[start:end + 1]
+    raise AssertionError("no box titled %r" % title)
+
+
 @pytest.mark.parametrize("rows", [24, 40, 60])
 @pytest.mark.parametrize("width", [80, 120, 200])
 @pytest.mark.parametrize("color", [False, True])
@@ -821,20 +837,12 @@ def test_watch_frame_fits_the_height_and_keeps_the_top(rows, width, color):
     assert fitted[:head] == full[:head]    # the verdict and what needs you, untouched
     _whole_boxes(plain, width)
     assert all(vwidth(l) <= width for l in plain)
-    cve = next(i for i, l in enumerate(plain) if "CVE watch" in l)
-    col = next(c for c in range(4) if "CVE watch" in plain[cve][c * ((width + 1) // max(1, plain[cve].count("╭"))):]
-               or True)
-    # the CVE card's "more" line names the hidden count: 90 body lines, the shown ones above it
-    shown = 0
-    for l in plain[cve + 1:]:
-        cell = l[l.index("│"):] if "│" in l else l
-        if "more lines: hwstat without -n" in cell:
-            hidden = int(re.search(r"… (\d+) more lines: hwstat without -n", cell).group(1))
-            break
-        shown += 1
-    else:
-        raise AssertionError("no more line under the CVE card")
-    assert shown + hidden == 90 and shown >= 1
+    box = _box_of(plain, width, "CVE watch")    # the card's own column: another card's "more" line can't be read
+    more = [l for l in box if "more lines: run without -n" in l]
+    assert len(more) == 1 and box[-1].startswith("╰")
+    hidden = int(re.search(r"… (\d+) more lines", more[0]).group(1))
+    shown = len(box) - 3    # but for the two borders and the "more" line
+    assert shown + hidden == 90 and shown >= 1    # the card's 90 body lines, the shown ones and the hidden count
 
 
 def test_a_frame_that_fits_is_unchanged():
@@ -862,13 +870,24 @@ def test_clipping_cuts_the_tallest_box_first():
 def test_a_tiny_terminal_cuts_the_frame_bottom():
     st = tall_status()
     for color in (False, True):
-        full = render_dashboard(st, 80, color).splitlines()
         out = render_dashboard(st, 80, color, rows=8).splitlines()
-        assert len(out) == 7 and out[:4] == full[:4]    # the verdict and what needs you; the note is a count now
+        assert len(out) == 7
+        # the verdict and the findings stay (their button is gone); the one note is not folded to a count
+        assert [ANSI.sub("", l) for l in out[:4]] == ["2 things need you · 1 note", "● hub: smbd.service failed",
+                                                      "● gpu1: daily update failed", "● hub: reboot pending"]
         last = ANSI.sub("", out[-1])
-        n = int(re.match(r"… (\d+) more lines: hwstat without -n, or a taller window$", last).group(1))
+        n = int(re.match(r"… (\d+) more lines: run without -n, or a taller window$", last).group(1))
         assert n > 0 and vwidth(last) <= 80
     assert len(render_dashboard(st, 80, False, rows=1).splitlines()) == 1    # still says what it cut
+
+
+def test_the_cut_line_has_no_blank_line_above_it():
+    st = tall_status()
+    out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=7).splitlines()]
+    assert out[-2] == "● hub: reboot pending" and "or a taller window" in out[-1]    # the head is 4 lines, then a blank
+    for rows in range(2, 40):
+        out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=rows).splitlines()]
+        assert len(out) < 2 or out[-2] != "" or "or a taller window" not in out[-1], rows
 
 
 def _note(host, text, case=None, key=None):
@@ -895,6 +914,24 @@ def test_the_same_note_on_several_cases_folds_into_one():
     assert lines[0] == "15 notes"    # the count is of notes, not lines
 
 
+def test_a_folded_note_wraps_so_no_case_number_is_lost():
+    st = host_status()
+    quiet = "*Call Trace* (kept quiet by the local model)"
+    notes = [_note("hub", quiet, c) for c in (277, 264, 265, 267, 268, 269, 270, 271, 272, 273, 293)]
+    notes.append(_note("hub", "reboot pending"))
+    st.update(findings=notes, verdict={"text": "12 notes", "need_you": 0, "notes": 12})
+    for rows in (None, 30):    # one-shot and watch alike
+        lines = render_dashboard(st, 80, False, rows=rows).splitlines()
+        head = lines[:lines.index("")]
+        assert "…" not in "".join(head) and all(vwidth(l) <= 80 for l in head)
+        assert head[1].startswith("● hub: " + quiet + " [cases 264-265,")    # the line that would clip at "27…"
+        assert head[2].startswith("  ") and head[2].strip().endswith("293]")    # the rest, indented under the text
+        assert " ".join(l.strip() for l in head[1:3]) == "● hub: %s [cases 264-265, 267-273, 277, 293]" % quiet
+        assert head[3] == "● hub: reboot pending"    # the next note starts a line of its own
+    assert len(render_dashboard(st, 200, False).splitlines()[1:2]) == 1    # wide enough: one line, as before
+    assert render_dashboard(st, 200, False).splitlines()[1].endswith("[cases 264-265, 267-273, 277, 293] · hub: reboot pending")
+
+
 def busy_status():
     """The head's shape on a busy day: 51 things need you, 26 notes (11 the same Call Trace on different cases),
     6 suggestions and 35 open cases that need you, over the tall CVE card."""
@@ -914,21 +951,28 @@ def busy_status():
 
 @pytest.mark.parametrize("rows", [24, 40, 60])
 @pytest.mark.parametrize("width", [80, 120, 200])
-def test_a_busy_head_takes_at_most_half_the_rows(rows, width):
+def test_a_busy_head_gives_way_to_the_cards_down_to_half_the_rows(rows, width):
+    """The cards are taller than the frame, so the head's room is half the rows. In order, the notes become a count,
+    then the cases are cut to "+N more cases". The verdict, the 8 findings with "+43 more" and the suggestions line
+    are never cut: 11 lines, 13 with the notes' count line and the cases' "+N more" line, which is where the head ends
+    if half the rows is less (rows 24)."""
     st = busy_status()
     full = render_dashboard(st, width, False).splitlines()
+    whole = full[:full.index("")]
     out = render_dashboard(st, width, False, rows=rows).splitlines()
     assert len(out) <= rows - 1
     head = out[:out.index("")]
-    # the verdict and what needs you (8 lines and "+N more") are never cut
-    assert head[:10] == full[:10] and head[9] == "+43 more (hk status)"
-    # at most half the rows, or the floor: the verdict and what needs you, the notes' count line, the suggestions
-    # line and the cases' "+N more" line
-    assert len(head) <= max((rows - 1) // 2, 13)
+    half = (rows - 1) // 2
+    assert head[:10] == whole[:10] and head[9] == "+43 more (hk status)"
     assert "6 suggestions: hk show --suggestions" in head
-    assert head[-1].startswith("+") and head[-1].endswith("more cases (hk cases --open)")
-    if len(head) < len(full[:full.index("")]):
-        assert "26 notes: hk status" in head or len(head) == (rows - 1) // 2    # folded first
+    assert len(head) <= max(half, 13)
+    if len(whole) <= half:
+        assert head == whole    # it fits as it is: nothing given up
+    else:
+        shown = sum(l.startswith("case 4") for l in head)
+        more = int(re.match(r"\+(\d+) more cases \(hk cases --open\)$", head[-1]).group(1))
+        assert shown + more == 35    # every case is shown or counted
+        assert "26 notes: hk status" in head or more == 27    # a case is cut only once the notes are a count
     assert any("╭" in l for l in out[len(head):])    # cards below it
 
 
@@ -944,3 +988,114 @@ def test_a_busy_head_shrinks_notes_first_then_cases():
     assert head[10:12] == ["26 notes: hk status", "6 suggestions: hk show --suggestions"]
     assert len(head) == 19 and head[12] == "case 400 hub: something on hub 0"
     assert head[-1] == "+29 more cases (hk cases --open)"    # 6 shown, the rest counted
+
+
+def _need_with_buttons(n=8, per=2):
+    """n warn findings with `per` buttons each (the daemon's findings carry them in `actions`), over the tall card."""
+    st = tall_status()
+    st.update(findings=[{"tool": "host", "host": "hub", "key": "n%d" % i, "level": "warn", "since": NOW,
+                         "text": "unit svc%d failed" % i,
+                         "actions": [{"label": "Fix %d-%d" % (i, j), "tool": "unit-restart", "host": "hub",
+                                      "args": {"unit": "svc%d_%d" % (i, j)}} for j in range(per)]} for i in range(n)],
+              verdict={"text": "%d things need you" % n, "need_you": n, "notes": 0})
+    return st
+
+
+@pytest.mark.parametrize("rows", [24, 26, 30, 40])
+def test_the_buttons_go_before_a_finding_or_a_card(rows):
+    st = _need_with_buttons()
+    assert sum("→" in l for l in render_dashboard(st, 120, False).splitlines()) == 16    # one-shot: all of them
+    out = render_dashboard(st, 120, False, rows=rows).splitlines()
+    assert len(out) <= rows - 1
+    assert [l for l in out if l.startswith("● ")] == ["● hub: unit svc%d failed" % i for i in range(8)]    # all 8
+    assert not any("→" in l for l in out)
+    assert "CVE watch" in "\n".join(out)    # and the cards the buttons took the room of
+
+
+def test_the_buttons_stay_while_the_head_fits_half_the_rows():
+    st = _need_with_buttons()    # a head of 25 lines: the verdict, 8 findings, their 16 buttons
+    for rows, buttons in ((60, 16), (51, 16), (50, 0)):    # half the frame's lines: 25 at 51 rows, so it fits; 24 at 50
+        out = render_dashboard(st, 120, False, rows=rows).splitlines()
+        assert sum("→" in l for l in out) == buttons and len(out) <= rows - 1
+
+
+def _prompts_status(n):
+    """n waiting prompts, each of three lines in the head: the prompt, the case it is about, why it can't be allowed."""
+    st = tall_status()
+    st["agent"] = {"enabled": True, "prompts": [
+        {"id": 900 + i, "case": 300 + i, "host": "hub", "kind": "tool", "tool": "Bash", "say": "Claude wants to run",
+         "shown": "rm -rf /tmp/x%d" % i, "cut": False, "title": "clean up %d" % i, "differs": True,
+         "allow_why": "It holds what reads as a secret, so it can't be allowed."} for i in range(n)]}
+    st["verdict"] = {"text": "%d things need you" % n, "need_you": n, "notes": 0}
+    return st
+
+
+@pytest.mark.parametrize("rows", [24, 25, 26])
+def test_prompts_are_not_cut_by_the_fit_only_by_a_terminal_too_short(rows):
+    st = _prompts_status(7)    # the verdict and 21 lines of prompts: 22, with the findings under them
+    full = [ANSI.sub("", l) for l in render_dashboard(st, 120, False).splitlines()]
+    out = [ANSI.sub("", l) for l in render_dashboard(st, 120, False, rows=rows).splitlines()]
+    assert len(out) == rows - 1
+    assert out[:22] == full[:22] and sum(l.startswith("prompt ") for l in out) == 7    # every prompt, whole
+    assert not any("→" in l for l in out)    # the buttons went first
+    assert re.fullmatch(r"… \d+ more lines: run without -n, or a taller window", out[-1])    # and it says what is cut
+
+
+def test_the_head_keeps_what_the_cards_leave():
+    """Two small cards under a head of 20 lines at 30 rows, 2 lines too many: the head gives up only 2 of them, not
+    down to half the rows with empty rows left under the cards."""
+    st = host_status()
+    need = [{"tool": "security", "host": "hub", "key": "w%d" % i, "level": "warn", "since": NOW,
+             "text": "service %d listens on 0.0.0.0 port %d/tcp" % (i, 1000 + i), "actions": []} for i in range(10)]
+    notes = [_note("hub", "reboot pending (kernel %d)" % i) for i in range(6)]
+    cases = [{"id": 400 + i, "host": "hub", "title": "something on hub %d" % i, "needs_you": True, "level": "warn"}
+             for i in range(8)]
+    sec = lambda host, n: {"host": host, "run_id": 1, "markdown": "\n".join("line %d" % i for i in range(n)),
+                           "updated": NOW - 120, "grey": None, "color": "green"}
+    st.update(findings=need + notes, open_cases=cases, verdict={"text": "18 things need you · 6 notes", "need_you": 18},
+              cards=[{"id": "a", "tool": "a", "title": "A", "order": 1, "color": "green", "sections": [sec("hub", 8)]},
+                     {"id": "b", "tool": "b", "title": "B", "order": 2, "color": "green", "sections": [sec("hub", 4)]}])
+    assert len(render_dashboard(st, 120, False).splitlines()) == 31
+    out = render_dashboard(st, 120, False, rows=30).splitlines()
+    assert len(out) == 29    # every row is used (the head was cut to half, 14 lines, before: 25 lines, 4 empty rows)
+    assert "more lines" not in "\n".join(out)    # both cards whole
+    assert out.count("case 405 hub: something on hub 5") == 1 and "+2 more cases (hk cases --open)" in out
+
+
+def test_notes_that_fit_one_line_are_never_folded_to_a_count():
+    st = tall_status()    # one short note
+    out = render_dashboard(st, 80, False, rows=8).splitlines()    # a head over its room of 3
+    assert "● hub: reboot pending" in out and not any("note: hk status" in l for l in out)
+    st["findings"] += [_note("hub", "kernel 7.2.1 -> 7.2.2 pending"), _note("gpu1", "disk 90% full")]
+    out = render_dashboard(st, 80, False, rows=14).splitlines()    # three notes still pack into one line
+    assert "● hub: reboot pending · hub: kernel 7.2.1 -> 7.2.2 pending · gpu1: disk 90% full" in out
+    st["findings"] += [_note("hub", "a longer note that does not fit the line %d" % i) for i in range(3)]
+    out = render_dashboard(st, 80, False, rows=14).splitlines()    # now they take more than one line: a count
+    assert "6 notes: hk status" in out
+
+
+def _card(title, markdown_by_host):
+    return {"id": title, "tool": title, "title": title, "order": 1, "color": "green",
+            "sections": [{"host": h, "run_id": 1, "markdown": md, "updated": NOW - 120, "grey": None, "color": "green"}
+                         for h, md in markdown_by_host]}
+
+
+def test_a_cut_box_keeps_its_header_lines_and_a_line_more():
+    """A card's first line is often a label (a `host · age` line of a card with several hosts) or a table header, which
+    alone say nothing: a box cut to its floor keeps them and one line of what they head."""
+    st = host_status()
+    body = "\n".join("- item %d" % i for i in range(40))
+    table = "| Backup | Job | Last |\n|---|---|---|\n" + "\n".join("| r%d | j%d | %d min |" % (i, i, i) for i in range(40))
+    st["cards"] = ([_card("Labelled", [("hub", "Asked 9 of 10; 3 known exploited\n" + body), ("gpu1", body)]),
+                    _card("Tabled", [("hub", table)])]
+                   + [_card("Filler %d" % i, [("hub", body)]) for i in range(8)])
+    # one column (width 80): the 10 boxes need 40 lines at their least, the room is 24
+    out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=30).splitlines()]
+    whole = [ANSI.sub("", l) for l in render_dashboard(st, 80, False).splitlines()]
+    labelled, tabled = _box_of(out, 80, "Labelled"), _box_of(out, 80, "Tabled")
+    assert [l[2:-2].rstrip() for l in labelled[1:3]] == ["hub · 2m ago", "Asked 9 of 10; 3 known exploited"]
+    assert [l[2:-2].split() for l in tabled[1:3]] == [["Backup", "Job", "Last"], ["r0", "j0", "0", "min"]]
+    for box, name in ((labelled, "Labelled"), (tabled, "Tabled")):
+        assert len(box) == 5 and box[-1].startswith("╰")    # the borders, two lines, the "more" line
+        hidden = int(re.match(r"│ … (\d+) more lines: run without -n", box[3]).group(1))
+        assert hidden + 2 == len(_box_of(whole, 80, name)) - 2    # the whole box's body: 2 shown and the count
