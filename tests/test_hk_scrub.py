@@ -571,7 +571,7 @@ def _rule_lines():
         "AI" "za" + ("A1b" * 12)[:35], "AQ." + b, "ya" "29." + b, "AK" "IA" + "ABCDEFGH12345678", "xo" "xb-" + "1234567890ab",
         "hf" "_" + b, "jina" "_" + b, "gs" "k_" + b, "xa" "i-" + b, "r8" "_" + b, "tskey-" "auth-" + "Ab1Cd2-" + b,
         "np" "m_" + b[:36], "pypi-" "AgE" + b + b, "dckr" "_pat_" + b, "sk" "_live_" + b, "123456789:" "AA" + b[:33],
-        "AA" "AA" + "Ab1Cd2E" + ":APA" "91b" + (b * 4)[:134],
+        "AA" "AA" + "Ab1Cd2E" + ":APA" "91b" + (b * 4)[:134], "Ab1" "7Q~" + b[:31],
         "SG." + b[:22] + "." + (b * 2)[:43], "ey" "J" + b[:9] + ".ey" "J" + b[:9] + "." + b[:9],
         "$2b$12$" + (b * 2)[:53],
         "https://alice:" + "Pw1" "x9q" + "@example.com/", "Authorization: token " + b[:18], "Bearer " + b[:18],
@@ -1031,8 +1031,8 @@ def test_a_cut_piece_is_found_when_another_keys_anchor_overlaps_it():
 def test_remnant_max_is_the_longest_remnant_of_a_key_character():
     """The walk back from a tail candidate stops one past REMNANT_MAX: right only while no remnant is longer. A
     cuttable value is ASCII (_KEY_SHAPE and the token rules' formats), and every ASCII character's longest form is
-    `\\u00XX` (5): the token rules add `.` (dotted keys), `:` (Telegram, FCM), `$` and `,` (password hashes) to
-    _KEY_SHAPE's; its characters and two of those are checked here, the rest have the same forms. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
+    `\\u00XX` (5): the token rules add `:` (Telegram, FCM), `$` and `,` (password hashes) to _KEY_SHAPE's; its
+    characters and two of those are checked here, the rest have the same forms. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
     forms writers use either (claude-scrub's S81 test)."""
     import itertools
     # _KEY_SHAPE's characters and the two the token rules' formats add (the dot of dotted keys, Telegram's colon)
@@ -1549,13 +1549,25 @@ def _shows_any(values, out, width):
 
 
 def test_a_dotted_vendor_key_is_cut_to_no_piece():
-    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots, which _KEY_SHAPE lacks, and an FCM server key a colon:
-    they have pieces through the token rules (key_shaped), and without them a cut of a stored one showed up to 69 of
-    its characters (claude-scrub's S96, S125; made-up keys)."""
+    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots: they have pieces through the token rules (key_shaped),
+    and without them a cut of a stored one showed up to 69 of its characters. Dotted formats no token rule knows have
+    them through _KEY_SHAPE's dot: without it a cut of a stored Discord, Vault, Doppler, kubeadm or Mapbox token showed
+    its body (816 of 816 Discord cuts, claude-scrub's S118). A last part of letters only longer than _NAME_END's 18 (the
+    longest letters-only top-level domain) is no name's end (S129). An Azure Entra client secret holds `~` and may end
+    in a dot and letters, an FCM server key `:`: their token rules give them pieces (S125, S130)."""
     b64u = _ALNUM + "-_"
+    hexd = "0123456789abcdef"
     keys = {"sendgrid": "SG." + _r(22, b64u) + "." + _r(43, b64u),
             "jwt": "eyJ" + _r(20, b64u) + ".eyJ" + _r(20, b64u) + "." + _r(20, b64u),
             "ya29": "ya29." + "Zq7" + _r(40, b64u), "aq": "AQ." + "Zq7" + _r(50, b64u),
+            "discord": "MTA" + _r(21) + "." + _r(6) + "." + _r(26, b64u) + "7", "vault": "hvs." + _r(89, b64u) + "7",
+            "vault legacy": "s." + _r(23) + "7", "doppler": "dp.st" ".dev." + _r(39) + "7",
+            "kubeadm": _r(6, "abcdefghijklmnopqrstuvwxyz0123456789") + "." + _r(15, hexd) + "7",
+            "mapbox": "sk.eyJ" + _r(40, b64u) + "." + _r(21, b64u) + "7",
+            "cloudflare origin ca": "v1.0-" + _r(24, hexd) + "-" + _r(145, hexd) + "7",
+            "discord, letters last": "MTA" + _r(21) + "." + _r(6) + "." + _r(27, _string.ascii_letters),
+            "mapbox, letters last": "sk.eyJ" + _r(40, b64u) + "." + _r(22, _string.ascii_letters),
+            "azure secret": _r(3) + "8Q~" + _r(30, _ALNUM + "_~-") + ".Abc",
             "fcm": "AA" "AA" + _r(7, b64u) + ":APA" "91b" + _r(134, b64u)}
     known = tuple(keys.values())
     for name, key in keys.items():
@@ -1568,6 +1580,7 @@ def test_a_dotted_vendor_key_is_cut_to_no_piece():
     # an FCM server key nobody stored is the token rule's
     assert redact("key=" + keys["fcm"] + " x") == "key=[redacted] x"
     assert redact('"' + keys["fcm"] + '"') == '"[redacted]"'
+    assert redact("from the portal: " + keys["azure secret"] + " x") == "from the portal: [redacted] x"
 
 
 def test_a_name_value_line_has_no_pieces_and_a_token_with_an_equals_sign_has():
@@ -1612,12 +1625,13 @@ def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
 
 def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
     """key_shaped asks the token rules first: a Telegram bot token holds a colon _KEY_SHAPE refuses, so it had no pieces
-    and a `tail -c 36` printed its 35 secret characters; its `<digits>:` is the bot's public id, so no piece (S119). And
-    the dot stays out of _KEY_SHAPE: a hostname or a dotted file name stored as a line of a key file is no key, and a
-    text naming its domain keeps it (claude-scrub's S110; made-up values)."""
+    and a `tail -c 36` printed its 35 secret characters. And a hostname or a file name stored as a line of a key file is
+    no key: it holds a name's end (_NAME_END: a dot and 1 to 18 letters, then the end, a trailing dot or a `/`), and a
+    text naming its domain keeps it (a stored host hid its domain in 35 to 39 of 1,899 files when any dotted value
+    counted, and a host before a path in 24 of 2,422; claude-scrub's S110, S118, S129; made-up values)."""
     tok = "7123456789:AA" + _r(33, _ALNUM + "_-")
     assert scrub.key_shaped(tok)
-    # its `<digits>:` is the bot's public id (every chat sees it): its header, so the id alone is no piece
+    # its `<digits>:` is the bot's public id (every chat sees it): its header, so the id alone is no piece (S119)
     assert scrub.public_len(tok) == 11, scrub.public_len(tok)
     for t in ('getMe: {"ok":true,"result":{"id":7123456789,"is_bot":true}}', "from.id 7123456789 in every update",
               "bot 7123456789: started"):
@@ -1633,12 +1647,13 @@ def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
              "ngrok": "a1b2c3d4e5f6.free.example.app", "mail": "mx7k2p9q4r1s.mail.example.com",
              "nlb": "Prod-NLB-0123456789abcdef.elb.us-west-2.example.com",
              "windows": "SRV-DB-0123456789AB.corp.example.com",
-             # a k8s service, a provider's internal name, a vault, an app host, an onion, a backup archive, a public key
-             # file (claude-scrub's S118 list)
+             # and names that end in a dot and letters (_NAME_END, claude-scrub's S118): a k8s service, a provider's
+             # internal name, a vault, an app host, an onion, a backup archive, a public key file
              "k8s": "my-svc2024abcdef.my-namespace.svc.cluster.local", "internal": "ip-10-0-12-34.us-west-2.compute.internal",
              "keyvault": "kv-prod2024abcdef.vault.example.net", "apphost": "my-project-123456abc.app.example.com",
              "paas": "shielded-mesa-12345abc.paas.example.com", "onion": "abcdefgh2345ijklmnop67qrstuv.onion",
-             "archive": "backup-2024-11-08T0300abc.tar.gz", "pubkey": "id_ed25519_github2024abc.pub"}
+             "archive": "backup-2024-11-08T0300abc.tar.gz", "pubkey": "id_ed25519_github2024abc.pub",
+             "host, path": "git.example.com/myorg/service-2024abcdef12", "fqdn": "mydb.c9akciq32abc.us-east-1.rds.example.com."}
     texts = {"rds": 'host: "*.rds.example.com" (any database)', "cdn": 'served from "cdn.example.net"',
              "storage": 'see "blob.core.example.net"', "tunnel": "CNAME to tunnel.example.com",
              "ngrok": 'open "free.example.app"', "mail": "write to ops@mail.example.com or bob@mail.example.com",
@@ -1646,10 +1661,80 @@ def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
              "k8s": "curl my-namespace.svc.cluster.local", "internal": 'any "us-west-2.compute.internal" host',
              "keyvault": 'see "vault.example.net"', "apphost": 'on "app.example.com"', "paas": 'deployed to "paas.example.com"',
              "onion": 'reach it as ".onion"', "archive": 'restore "backup-2024-11-08"',
-             "pubkey": 'copy id_ed25519_github2024 and "github2024abc.pub"'}
+             "pubkey": 'copy id_ed25519_github2024 and "github2024abc.pub"',
+             "host, path": 'clone it from git.example.com or "git.example.com/myorg"',
+             "fqdn": "connect to mydb.c9akciq32abc.us-east-1.rds.example.com (port 5432)"}
     for name, host in hosts.items():
         assert not scrub.key_shaped(host), name
         assert redact(texts[name], (host,)) == texts[name], name
+
+
+def test_a_stored_one_line_pem_has_pieces_past_its_public_armour():
+    """An `.env` file stores a key as one line, `\\n`-joined (Firebase, GCP service accounts, Apple .p8). A cut of it is
+    no private-key rule's: their body runs need a non-base64 character before the body, and here the `n` of `\\n` is
+    one. So it has pieces (4 of 15 head cuts and 9 of 12 tail cuts showed body when it had none), and its armour is
+    public (public_len, public_tail): the armour alone was hidden wherever a text names a key, scrub's own PEM_HEAD too
+    (claude-scrub's S116, S127; made up). Door and stream; the stream only for the one-line forms, the ones
+    secretfiles makes (each line of a key file is a value of its own, so no known value holds a real newline)."""
+    forms = {    # how a key is stored on one line, or whole
+        "literal \\n, trailing": lambda h, b, t: h + "\\n" + "\\n".join(b) + "\\n" + t + "\\n",
+        "literal \\n, no trailing": lambda h, b, t: h + "\\n" + "\\n".join(b) + "\\n" + t,
+        "literal \\r\\n": lambda h, b, t: h + "\\r\\n" + "\\r\\n".join(b) + "\\r\\n" + t + "\\r\\n",
+        "real newlines": lambda h, b, t: h + "\n" + "\n".join(b) + "\n" + t + "\n"}
+    n_min = scrub.PIECE_MIN
+    for head, tail in ((PK_HEAD, PK_TAIL), ("-----BEGIN " "EC PRIVATE KEY-----", "-----END " "EC PRIVATE KEY-----")):
+        for padded in (False, True):    # a last line with `=` padding: the `=` filter once kept such a value from pieces
+            body = ["aB" + _r(62), "aB" + _r(54) + ("==" if padded else "")]
+            for form, make in forms.items():
+                v = make(head, body, tail)
+                what = (head, padded, form)
+                known = (v,)
+                assert scrub.key_shaped(v), what
+                lead, trail = scrub.public_len(v), scrub.public_tail(v)
+                for t in ("a file starting " + head + " in the backup folder", 'grep -l "' + head + '" -r .',
+                          "PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'",
+                          "ends with " + tail + " and a newline", "the file ends " + tail + "\\n", head + "\\n"):
+                    assert redact(t, known) == t, (what, t)
+                assert v[:lead].startswith(head) and v[lead:].startswith(body[0]), what    # the armour and its break
+                assert v[-trail:].lstrip("\\rn\r\n").startswith(tail) and v[:-trail].endswith(body[-1]), what
+                # every cut from PIECE_MIN past the public armour, to the value's end less one (the whole value is the
+                # known rule's): nothing of the body shows in a run of PIECE_MIN. The cut is set off by dots, which the
+                # value lacks: a space would read as the value's own (`PRIVATE KEY`) and carry the piece into the word.
+                for k in range(lead + n_min, len(v), 5):
+                    text = "cut " + v[:k] + "..."
+                    out = redact(text, known)
+                    assert not _shows_any(body, out, n_min), (what, "head", k)
+                    if "\n" not in v:
+                        assert _streamed(text + "\n", 7, known) == redact(text + "\n", known), (what, "head", k)
+                for k in range(trail + n_min, len(v), 5):
+                    text = "..." + v[-k:] + " end"
+                    out = redact(text, known)
+                    assert not _shows_any(body, out, n_min), (what, "tail", k)
+                    if "\n" not in v:
+                        assert _streamed(text + "\n", 7, known) == redact(text + "\n", known), (what, "tail", k)
+                assert redact('APPLE_KEY="' + v + '"', known) == 'APPLE_KEY="[redacted]"', what
+
+
+def test_a_password_hashs_parameter_head_is_no_piece_and_its_salt_is():
+    """A stored argon2, bcrypt, sha-crypt or yescrypt hash has pieces (its token rule matches it whole), and its head is
+    the same in every hash a system writes: a doc quoting `$argon2id$v=19$m=65536,t=3,p=4$` or `$6$rounds=656000$` lost
+    it. The head is public (public_len), so a head piece needs PIECE_MIN characters of the salt past it (claude-scrub's
+    S126, S131; made up)."""
+    b64 = _ALNUM + "+/"
+    hashes = {"argon2id": ("$argon2id$v=19$m=65536,t=3,p=4$", _r(22, b64) + "$" + _r(43, b64)),    # a 16-byte salt, 32-byte hash
+              "bcrypt": ("$2b$12$", _r(53, _ALNUM + "./")),    # bcrypt's 22 salt and 31 hash characters
+              # sha512-crypt with explicit rounds (mkpasswd -R, Ansible's password_hash): a 16-character salt, 86 of hash
+              "sha-crypt": ("$6$rounds=656000$", _r(16, _ALNUM + "./") + "$" + _r(86, _ALNUM + "./")),
+              "yescrypt": ("$y$j9T$", _r(22, _ALNUM + "./") + "$" + _r(43, _ALNUM + "./"))}    # what mkpasswd writes
+    for name, (head, rest) in hashes.items():
+        h = head + rest
+        assert scrub.key_shaped(h) and scrub.public_len(h) == len(head), name
+        for t in ("the format is " + head + " then salt and hash", 'grep -c "' + head + '" /etc/shadow', head):
+            assert redact(t, (h,)) == t, (name, t)
+        n = len(head) + scrub.PIECE_MIN    # the shortest head cut that is a piece: PIECE_MIN past the public head
+        assert redact("cut " + h[:n] + " end", (h,)) == "cut [redacted] end", name
+        assert redact("cut " + h[:n + 10] + " end", (h,)) == "cut [redacted] end", name
+        assert redact("k " + h + " z", (h,)) == "k [redacted] z", name
 
 
 # ---- colour codes inside a value: the rules also read the text with its codes out (claude-scrub's S48) ----

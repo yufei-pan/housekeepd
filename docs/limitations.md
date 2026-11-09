@@ -472,3 +472,17 @@ don't raise these again.
   hides (the best, an 8-character run of any two classes, went from 9 to 69 files with false hides).
 - Revisit when: a cut key piece ever shows in practice.
 - Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".
+
+### A stored dotted or tilde label with a hash-like run hides text naming its start
+- Kind: known limitation.
+- What the operator sees: a value in a `secret_paths` file that is no secret but looks like a dotted key, with a dot
+  or a tilde and a 12-character run of letters and digits holding both (a build label such as
+  `myapp-release.2024.g3a9f8c2d1e7b`), has cut pieces, so a text naming its first or last 8 or more characters with no
+  token character after them (`deploy myapp-release.2024 to staging`) reads `deploy [redacted] to staging`. Hosts,
+  hosts before a path and letters-only file names are not affected: they hold a name's end, a dot and 1 to 18 letters
+  at the end, before a trailing dot or before a `/`.
+- Why: the dot and the tilde are key characters so that dotted keys no token rule knows (Discord, Vault, Doppler,
+  kubeadm, Mapbox) keep their cut protection; telling a label from such a key by its shape would give some of them
+  up.
+- Revisit when: a real over-hide shows.
+- Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".

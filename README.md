@@ -707,6 +707,8 @@ Each is explained in `docs/limitations.md`.
 - A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
   text too.
 - A slice from the middle of a `secret_paths` value (`cut -c3-30` of a key file) shows; a cut head or tail is hidden.
+- A `secret_paths` value that is no secret but has a dot or `~` and a hash-like run (`myapp-release.2024.g3a9f8c2d1e7b`)
+  hides text naming its start or end too; hosts and host/path values don't.
 - A cut of a random `secret_paths` token with no run of 12 letters and digits holding both (about one 24-character
   base64url token in ten) shows its piece; the whole token is always hidden.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case

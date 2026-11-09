@@ -44,19 +44,28 @@ KNOWN_MIN = 6        # a `known` value shorter than this is skipped: it would wi
 PIECE_MIN = 8
 # These decide whether a value looks like a key (key_shaped), for the pieces below and for secretfiles' values
 # under a name that doesn't mark a secret: a value a token rule matches whole (the formats scrub knows, dotted ones
-# included, SendGrid `SG.`, JWTs `eyJ`, Google `ya29.` and `AQ.`, and Telegram's `:`; whatever their runs, so a short
-# AIza or glpat- key with a separator every few characters has pieces: claude-scrub's S97, S110), or 16 or more
-# characters of `A-Za-z0-9+/_=~-` with a run of 12 or more letters and digits holding both. 16: under the shortest key
-# format scrub knows (an AWS key id is 20); on the reviewer's 56 ordinary names (model ids, regions, project ids, paths;
-# tests pin the main ones) the length floor changed nothing anywhere from 8 to 16, the run rule decides. 12 for the run:
-# it keeps a uuid4's last group (12) and most random tokens (a `-`, `_`, `+` or `/` breaks a run: of random base64url
-# tokens 18% have no pieces at 20 characters, 10% at 24, 3% at 32, 1% at 40, 0.05% at 64; of base62 3% at 20, those
-# with no digit; of hex none; claude-scrub's S124 measure), and no tested model id, region, project id or path has such
-# a run except `postgresql16`. The tilde is a key character: Azure Entra client secrets hold `~` (claude-scrub's S125).
-# The dot is not in _KEY_SHAPE: a hostname stored as a line of a key file (a database, CDN or load balancer endpoint, a
-# mail host) would get pieces, and its domain suffix would be hidden wherever text names it (35-39 of 1,899 files for
-# one stored host, claude-scrub's measure).
-_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=~-]{16,}")
+# included, SendGrid `SG.`, JWTs `eyJ`, Google `ya29.` and `AQ.`, Telegram's and FCM's `:`, Azure's `~`, and a private
+# key stored on one line; whatever their runs, so a short AIza or glpat- key with a separator every few characters has
+# pieces: claude-scrub's S97, S110, S127), or 16 or more characters of `A-Za-z0-9+/_=.~-` with a run of 12 or more
+# letters and digits holding both. 16: under the shortest key format scrub knows (an AWS key id is 20); on the
+# reviewer's 56 ordinary names (model ids, regions, project ids, paths; tests pin the main ones) the length floor
+# changed nothing anywhere from 8 to 16, the run rule decides. 12 for the run: it keeps a uuid4's last group (12) and
+# most random tokens (a `-`, `_`, `+` or `/` breaks a run: of random base64url tokens 18% have no pieces at 20
+# characters, 10% at 24, 3% at 32, 1% at 40, 0.05% at 64; of base62 3% at 20, those with no digit; of hex none;
+# claude-scrub's S124 measure), and no tested model id, region, project id or path has such a run except
+# `postgresql16`. The dot is a key character (Discord bot tokens, HashiCorp Vault `hvs.` and `s.`, Doppler `dp.st.`,
+# kubeadm, Mapbox `sk.`, Cloudflare `v1.0-` tokens hold dots and no token rule knows them: without it a cut of a stored
+# one showed its body), unless the value holds a name's end (_NAME_END): a dot and 1 to 18 letters, then the end, a
+# trailing dot (an FQDN as `dig` writes it) or a `/` (a host and then a path, `github.com/org/repo...`). Every hostname
+# and letters-only file extension has one (`.com`, `.internal`, `.onion`, `.gz`, `.pub`), and a stored host with pieces
+# hid its domain wherever text named it (35-39 of 1,899 files; before a path, 24 of 2,422). 18: the longest
+# letters-only top-level domain in the IANA root zone (`travelersinsurance`, `northwesternmutual`), so a token whose
+# last part is letters only and longer (Discord's 27, Mapbox's and a JWE's 22) keeps its pieces. Of 20,000 made-up
+# tokens each, those with no pieces: Discord 0.16%, Mapbox 0.10%, a JWE none, Vault `s.` 1.5% and kubeadm 0.5% (all for
+# want of a 12-character run; claude-scrub's S118, S129). The tilde is a key character too (Azure Entra client secrets
+# hold it; their token rule gives every one pieces, S125, S130).
+_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=.~-]{16,}")
+_NAME_END = re.compile(r"\.[A-Za-z]{1,18}(?:/|\.?\Z)")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 # What a cut piece's run of token characters ends at: any character outside these.
 _TOKEN_CHAR = re.compile(r"[A-Za-z0-9+/_\-]")
@@ -173,6 +182,9 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('telegram-bot-token', r'(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}'),
     # Firebase's legacy FCM server key: `AAAA`, 7 characters, `:APA91b`, then 134 (152 in all).
     ('fcm-server-key', r'(?:(?<![A-Za-z0-9+/_\-])|(?<=\\[nrt]))AAAA[A-Za-z0-9_\-]{7}:APA91b[A-Za-z0-9_\-]{134,}'),
+    # An Azure Entra (AD) client secret: 3 characters, a digit, `Q~`, then 31 to 34 (gitleaks' azure-ad-client-secret).
+    # It holds dots and tildes, so without a rule 15% of stored ones had no pieces (no 12-run, or a name's end).
+    ('azure-client-secret', r'(?:(?<![A-Za-z0-9_~.\-])|(?<=\\[nrt]))[A-Za-z0-9_~.]{3}[0-9]Q~[A-Za-z0-9_~.\-]{31,34}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
     # The first rule stops at the next BEGIN line (cut-short blocks would make it quadratic) and takes `_`, as in
@@ -222,20 +234,54 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
 # 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public, so its cut is
 # hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's `<digits>:` is the bot's id,
 # which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too (claude-scrub's S119, S133).
+# A password hash's parameter head is public too: the algorithm, version and costs, the same in every hash a system
+# writes (`$argon2id$v=19$m=65536,t=3,p=4$`, bcrypt's `$2b$12$`, sha-crypt's `$6$rounds=656000$`, yescrypt's `$y$j9T$`),
+# so a doc quoting the parameters is no cut piece and a stored hash's pieces start at its salt. One head per form the
+# password-hash rule matches (claude-scrub's S126, S131).
+_HASH_HEAD = re.compile(r"\$argon2(?:id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$|\$2[aby]?\$[0-9]{2}\$"
+                        r"|\$[56]\$(?:rounds=[0-9]+\$)?|\$y\$[./A-Za-z0-9]+\$")
+# A private key's armour is public too, the same in every key of its kind: for a value a private-key rule matches whole
+# (a key stored as one `.env` line, `\n`-joined, or with its real newlines), the BEGIN line with the line break after it
+# is its head, and the END line with the breaks around it its tail (public_tail), so a head or tail piece must reach
+# PIECE_MIN characters into the body, and a text naming the armour alone (`grep -l "-----BEGIN PRIVATE KEY-----"`,
+# scrub's own PEM_HEAD) keeps it. Breaks: a newline, `\r\n` or a space, or one written as `\n` or `\r\n` behind any
+# backslashes (claude-scrub's S127).
+_PEM_BREAKS = r"(?:\\+[rn]|\s)*"
+
+
+def _pem_value(v):
+    return any(re.fullmatch(p, v) for n, p in TOKEN_RULES if n == "private-key")
+
+
 @functools.lru_cache(maxsize=None)    # one per known value
 def public_len(v):
     if re.fullmatch(dict(TOKEN_RULES)["telegram-bot-token"], v):
         return v.index(":") + 1
+    head = _HASH_HEAD.match(v) if re.fullmatch(dict(TOKEN_RULES)["password-hash"], v) else None
+    if head:
+        return head.end()
+    if _pem_value(v):
+        return re.match(PEM_HEAD + _PEM_BREAKS, v).end()
     return next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
+
+
+@functools.lru_cache(maxsize=None)    # one per known value
+def public_tail(v):
+    """How many of v's last characters are public: a private key's END line with the breaks around it (see
+    _PEM_BREAKS); 0 for any other value. A tail piece must hold PIECE_MIN characters before it."""
+    m = re.search(_PEM_BREAKS + PEM_TAIL + _PEM_BREAKS + r"\Z", v) if _pem_value(v) else None
+    return len(v) - m.start() if m else 0
 
 
 def key_shaped(v):
     """The one question 'does this value look like a key': a token rule matches it whole (asked first: it may hold
-    characters _KEY_SHAPE refuses, the `.` and `:` of dotted, Telegram and FCM keys), or it is of key shape, is no
-    NAME=value line (_named), and has a run of 12 or more letters and digits holding both a letter and a digit (the
-    numbers and their reasons are above). Hostnames and other dotted names no token rule knows are no key."""
+    characters _KEY_SHAPE refuses, the `:` of Telegram and FCM keys, the line breaks of a one-line private key), or it
+    is of key shape, holds no name's end (a hostname, a file name, a host and a path), is no NAME=value line (_named),
+    and has a run of 12 or more letters and digits holding both a letter and a digit (the numbers and their reasons
+    are above)."""
     return any(rx.fullmatch(v) for rx in _TOKENS) or (
-        _KEY_SHAPE.fullmatch(v) is not None and not _named(v) and any(mixed(r) for r in _KEY_RUN.findall(v)))
+        _KEY_SHAPE.fullmatch(v) is not None and not _NAME_END.search(v) and not _named(v)
+        and any(mixed(r) for r in _KEY_RUN.findall(v)))
 
 
 def _named(v):
@@ -485,7 +531,7 @@ def _piece_spans(s, pieces):
     for m in _overlapping(tails, s):
         for v in by_tail.get(m.group()) or [v for v in values if _anchor(v[-PIECE_MIN:]).fullmatch(m.group())]:
             start, n = _grow_back(s, m.start(), v, PIECE_MIN)
-            if n < len(v):
+            if public_tail(v) + PIECE_MIN <= n < len(v):
                 start = _after_remnant(s, start, v[-n - 1])
                 if start == 0 or not _TOKEN_CHAR.match(s[start - 1]):
                     spans.append((start, m.end()))
