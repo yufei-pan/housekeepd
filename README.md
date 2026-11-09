@@ -706,13 +706,16 @@ Each is explained in `docs/limitations.md`.
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
 - A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
   text too.
-- A slice from the middle of a `secret_paths` value (`cut -c3-30` of a key file) shows; a cut head or tail is hidden.
+- A slice from the middle of a `secret_paths` value (`cut -c3-30` of a key file) shows; a cut head or tail is hidden
+  unless more output is glued straight onto it.
 - A `secret_paths` value that is no secret but has a dot or `~` and a hash-like run (`myapp-release.2024.g3a9f8c2d1e7b`)
   hides text naming its start or end too; hosts and host/path values don't.
 - A cut of a random `secret_paths` token with no run of 12 letters and digits holding both (about one 24-character
   base64url token in ten) shows its piece; the whole token is always hidden.
 - A stored host under a private suffix of 19 or more letters, with a hash-like run, hides text naming its start too.
-- Leaks the next version fixes (deferred, in `docs/limitations.md`): a known value encoded whole as base64 or hex
+- Leaks the next version fixes (deferred, in `docs/limitations.md`): a `secret_paths` value cut by `head -c` or
+  `tail -c` with more output glued straight on (`head -c 20 f; echo ---`) shows the cut piece; a known value encoded
+  whole as base64 or hex
   (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows; a known value with `"`
   JSON-escaped and then percent-encoded (`%5C%22`) shows; and a private key not in `secret_paths` can show in part when
   it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64

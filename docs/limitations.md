@@ -380,8 +380,9 @@ don't raise these again.
 
 ### Private keys under prefixes and cuts
 - Kind: deferred.
-- What the operator sees, in five shapes of a key that is not a plain block (keys in the secret files are hidden by
-  their known values in all of them, except where a value is glued to other text):
+- What the operator sees, in ten shapes (a)-(j): nine of a key that is not a plain block (keys in the secret files are
+  hidden by their known values in all of them, except where a value is glued to other text, (j)), and a byte cut of a
+  `secret_paths` value with more output glued on:
   - (a) A key cut inside its first body line (another program's byte cut, a killed run) and followed by more text shows
     the cut piece. Under a prefix that is a journal line; plain text shows a 30-character piece too. A piece that ends
     the text is hidden (16 characters or more), but a piece followed by a newline and text is not. A SEC1 P-256 key's
@@ -411,14 +412,22 @@ don't raise these again.
     header).
   - (i) A key shown without its BEGIN line (a `tail`, a pasted middle, a plain `diff` of two keys) is caught only line
     by line where a line is key-shaped; anchoring on its END line is the planned fix.
+  - (j) Glued byte cuts (claude-scrub's S84). A key-shaped `secret_paths` value cut by `head -c N` or `tail -c N`,
+    with more output glued straight on, shows the cut piece on every door (the page, `hk`, pushes, the triage model's
+    input): with a made-up 40-character token in a file, `head -c 20 f; echo ---`, `head -c 20 f && echo ok` and
+    `head -c 20 f; echo _end` show its first 20 characters, and `echo -n x; tail -c 20 f` its last 20; plain
+    `head -c 20 f; echo` is hidden. `head -c 60` of a key file followed by `; echo ---` shows the first body line's
+    piece. A cut piece counts only where the run of token characters ends (or starts) with it, and glued output
+    continues the run.
 - Why: the third rule decides by the end of the text and by what a body line looks like (both cases, 64 or more
-  characters), and a text cut anywhere has neither. Each fix moves a false hide or a leak elsewhere: a start rule for a
-  first line (`b3Bl` for OpenSSH, `M` for DER, `l` or `x` for GnuPG; encrypted traditional PEM's first line is
-  ciphertext with any start, so a `DEK-Info:` header would have to allow any) needs measuring against the leak corpus,
-  and a lower width floor hides more text after a lone head.
+  characters), and a text cut anywhere has neither; a glued cut has no edge where the piece ends. Each fix moves a false
+  hide or a leak elsewhere: a start rule for a first line (`b3Bl` for OpenSSH, `M` for DER, `l` or `x` for GnuPG;
+  encrypted traditional PEM's first line is ciphertext with any start, so a `DEK-Info:` header would have to allow any)
+  needs measuring against the leak corpus, and a lower width floor hides more text after a lone head.
 - Revisit when: the next version's design pass over the private-key rules, done in claude-scrub too: one rule with a
-  line-start shape per key format, the width floor, the reach for the journal's JSON forms, an END-line anchor, and the
-  first two rules folded in. What the pass doesn't fix comes back as a known-limitation question with its figures.
+  line-start shape per key format, the width floor, the reach for the journal's JSON forms, an END-line anchor, the
+  first two rules folded in, and the glued cut (j). What the pass doesn't fix comes back as a known-limitation
+  question with its figures.
 
 ### A known value's punctuation escaped and then percent-encoded shows
 - Kind: deferred.
