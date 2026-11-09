@@ -1662,7 +1662,9 @@ def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
              "keyvault": "kv-prod2024abcdef.vault.example.net", "apphost": "my-project-123456abc.app.example.com",
              "paas": "shielded-mesa-12345abc.paas.example.com", "onion": "abcdefgh2345ijklmnop67qrstuv.onion",
              "archive": "backup-2024-11-08T0300abc.tar.gz", "pubkey": "id_ed25519_github2024abc.pub",
-             "host, path": "git.example.com/myorg/service-2024abcdef12", "fqdn": "mydb.c9akciq32abc.us-east-1.rds.example.com."}
+             "host, path": "git.example.com/myorg/service-2024abcdef12", "fqdn": "mydb.c9akciq32abc.us-east-1.rds.example.com.",
+             # an internationalised suffix ends a name too (S141)
+             "idn": "shop2024abcdef12.xn--" "p1ai", "idn, path": "api2024abcdef12.example.xn--" "fiqs8s/v1/items"}
     texts = {"rds": 'host: "*.rds.example.com" (any database)', "cdn": 'served from "cdn.example.net"',
              "storage": 'see "blob.core.example.net"', "tunnel": "CNAME to tunnel.example.com",
              "ngrok": 'open "free.example.app"', "mail": "write to ops@mail.example.com or bob@mail.example.com",
@@ -1672,7 +1674,8 @@ def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
              "onion": 'reach it as ".onion"', "archive": 'restore "backup-2024-11-08"',
              "pubkey": 'copy id_ed25519_github2024 and "github2024abc.pub"',
              "host, path": 'clone it from git.example.com or "git.example.com/myorg"',
-             "fqdn": "connect to mydb.c9akciq32abc.us-east-1.rds.example.com (port 5432)"}
+             "fqdn": "connect to mydb.c9akciq32abc.us-east-1.rds.example.com (port 5432)",
+             "idn": "open shop2024abcdef12 in a browser", "idn, path": "call api2024abcdef12.example.xn--" "fiqs8s (v1)"}
     for name, host in hosts.items():
         assert not scrub.key_shaped(host), name
         assert redact(texts[name], (host,)) == texts[name], name
@@ -1722,6 +1725,75 @@ def test_a_stored_one_line_pem_has_pieces_past_its_public_armour():
                     if "\n" not in v:
                         assert _streamed(text + "\n", 7, known) == redact(text + "\n", known), (what, "tail", k)
                 assert redact('APPLE_KEY="' + v + '"', known) == 'APPLE_KEY="[redacted]"', what
+
+
+def _both_cases(n):
+    return "aB" + _r(n - 2, _ALNUM + "+/")
+
+
+def test_a_piece_grows_over_a_run_of_backslashes_in_the_stored_value():
+    """A key stored with `\\\\n` between its lines (a .env written from a JSON-escaped string, Terraform's jsonencode),
+    or any run of backslashes: the piece grew one character at a time, and the value's first backslash took the text's
+    whole run (a run is one token, as _trie_rx reads a value), so it stopped at the first break and cuts showed
+    (claude-scrub's S137). Runs of 2 and 3 backslashes; door and stream (made up)."""
+    n_min = scrub.PIECE_MIN
+    for run in ("\\\\", "\\\\\\"):
+        body = [_both_cases(64), _both_cases(64), _both_cases(40)]
+        v = PK_HEAD + run + "n" + (run + "n").join(body) + run + "n" + PK_TAIL + run + "n"
+        lead, trail = scrub.public_len(v), scrub.public_tail(v)
+        assert v[lead:].startswith(body[0]) and v[:-trail].endswith(body[-1]), len(run)
+        for k in range(lead + n_min, len(v), 5):
+            text = "cut " + v[:k] + "..."
+            assert not _shows_any(body, redact(text, (v,)), n_min), (len(run), "head", k)
+            assert _streamed(text + "\n", 7, (v,)) == redact(text + "\n", (v,)), (len(run), "head", k)
+        for k in range(trail + n_min, len(v), 5):
+            text = "..." + v[-k:] + " end"
+            assert not _shows_any(body, redact(text, (v,)), n_min), (len(run), "tail", k)
+            assert _streamed(text + "\n", 7, (v,)) == redact(text + "\n", (v,)), (len(run), "tail", k)
+
+
+def test_a_one_line_value_with_a_key_beside_another_pem_block_has_pieces():
+    """`openssl ecparam -genkey` writes EC PARAMETERS before the key; an mTLS variable holds a certificate and its key,
+    in either order. Stored on one line no private-key rule matched it whole, so it had no pieces, and every tail cut
+    into the key's body showed. Everything outside the key's body is public: the parameters and the certificate are
+    (claude-scrub's S136; made up)."""
+    ecp = "-----BEGIN EC PARAMETERS-----\\nBggqhkjOPQMBBw==\\n-----END EC PARAMETERS-----"
+    cert = "-----BEGIN CERTIFICATE-----\\n" + "\\n".join(_both_cases(64) for _ in range(3)) + "\\n-----END CERTIFICATE-----"
+    n_min = scrub.PIECE_MIN
+    for kind, before, after in (("ec params + key", ecp + "\\n", ""), ("cert + key", cert + "\\n", ""),
+                                ("key + cert", "", "\\n" + cert)):
+        head, tail = (("-----BEGIN " "EC PRIVATE KEY-----", "-----END " "EC PRIVATE KEY-----") if "ec" in kind
+                      else (PK_HEAD, PK_TAIL))
+        body = [_both_cases(64), _both_cases(56)]
+        v = before + head + "\\n" + "\\n".join(body) + "\\n" + tail + after + "\\n"
+        known = (v,)
+        assert scrub.key_shaped(v), kind
+        lead, trail = scrub.public_len(v), scrub.public_tail(v)
+        for t in (before or cert, "see " + head + " here", "ends with " + tail + " and more"):
+            assert redact(t, known) == t, (kind, t[:40])
+        assert v[lead:].startswith(body[0]) and v[:-trail].endswith(body[-1]), kind    # all but the body is public
+        for k in range(lead + n_min, len(v), 7):    # set off by dots, which the value lacks
+            assert not _shows_any(body, redact("cut " + v[:k] + "...", known), n_min), (kind, "head", k)
+        for k in range(trail + n_min, len(v), 7):
+            assert not _shows_any(body, redact("..." + v[-k:] + " end", known), n_min), (kind, "tail", k)
+
+
+def test_a_tail_piece_after_an_escaped_line_break_or_tab_is_hidden():
+    """A cut that starts a line inside a JSON string or a repr (a CLI's --json, jq, a .jsonl log): the character before
+    the piece is the `n` of `\\n`, a token character, so the piece's run seemed to go on and it showed (3,020 of 3,053
+    tail cuts of made-up stored tokens; claude-scrub's S135). A real newline was always a boundary. Door and stream."""
+    keys = {"gh": "gh" "p_" + _r(36), "b64": "Zq7" + _r(37, _ALNUM + "+/")}
+    known = tuple(keys.values())
+    for name, key in keys.items():
+        for k in range(scrub.PIECE_MIN, len(key), 3):
+            cut = key[-k:]
+            for before in ("==> f <==\\n", "a\\tb\\t", "line\\r\\n", "==> f <==\n"):
+                text = '{"out": "' + before + cut + '"}'
+                out = redact(text, known)
+                assert not _shows_any([key], out, scrub.PIECE_MIN) and out.startswith('{"out": "' + before[:-2]), (name, k, before)
+                assert _streamed(text + "\n", 7, known) == redact(text + "\n", known), (name, k, before)
+            out = redact(json.dumps({"out": "==> f <==\n" + cut}), known)
+            assert not _shows_any([key], out, scrub.PIECE_MIN), (name, k, "json.dumps")
 
 
 def test_a_password_hashs_parameter_head_is_no_piece_and_its_salt_is():

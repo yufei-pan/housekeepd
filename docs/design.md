@@ -1240,7 +1240,7 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   stored on one line hold characters the shape refuses or may lack its run, and a short `AIza`, `glpat-` or
   `dckr_pat_` key with `_` or `-` every few characters has no long run), or 16 or more characters of
   `A-Za-z0-9+/_=.~-` with a run of 12 or more letters and digits that has both a letter and a digit, holding no name's
-  end (a dot and 1 to 18 letters, then the end, a trailing dot or a `/`: a hostname, a host and a path, a letters-only
+  end (a dot and 1 to 18 letters or an `xn--` label, then the end, a trailing dot or a `/`: a hostname, a host and a path, a letters-only
   file extension; stored as a line of a key file it would get pieces, and its domain would be hidden wherever a text
   names it), and no `NAME=value` line (an `=` inside, with no such run before it); the reasons for the numbers are
   beside them in `scrub.py`, and the cut-piece rule uses it too.
@@ -1265,14 +1265,17 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 - **Cut pieces.** A cut (`cap_output`, `cut_bytes`, a `[:n]`) can leave part of a value that no longer matches it whole.
   `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`: a
   whole `NAME=value` line is a value too, and has none, so the variable name is no piece) where the text's run of token characters ends: before `...`,
-  `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
+  `)`, `,`, `|`, an escape, `…`, a newline or the end; a tail piece also where a JSON-escaped break or tab (`\n`,
+  `\r`, `\t`) comes before it. A piece grows one token at a time, a character or a run of backslashes. The same floor, since a shorter piece gives away less than a
   whole value we already let through. A head piece counts its 8 past a vendor's public header (`scrub.PUBLIC_HEADERS`,
   claude-scrub's closed list of the token formats' fixed headers of 8 or more: `sk-ant-api03-`, `sk-proj-`,
   `github_pat_`, `sk_live_`...): every key of the format starts with it, so `'sk-or-v1-['` in a rule's own line is no
   cut key. Three headers are not fixed and count too: a Telegram bot token's `<digits>:` (the bot's public id), a
   stored password hash's parameter head (`$argon2id$v=19$m=65536,t=3,p=4$`, `$2b$12$`, `$6$rounds=656000$`,
-  `$y$j9T$`), and a stored private key's BEGIN line and its break; that key's END line with the breaks around it is a
-  public tail (`scrub.public_tail`), so a tail piece needs 8 characters of the body before it too. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  `$y$j9T$`, read from the password-hash rule's named groups), and everything of a stored value before a private key's
+  body (its BEGIN line and break, and a PEM block before it, as `openssl ecparam -genkey` or an mTLS bundle writes);
+  everything after the body, from its END line, is a public tail (`scrub.public_tail`), so a tail piece needs 8
+  characters of the body before it too. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches however a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape
