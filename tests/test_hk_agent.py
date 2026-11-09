@@ -116,13 +116,22 @@ def settle(runner, clock, cid, want="idle"):
     """Run the clock and the tick until the case reaches `want`: past each grace, as the daemon's tick would. The clock
     moves only while what comes next waits on it (no process: a queued or limited case; a grace running; a stop under
     way). While the CLI is mid-turn or leaving after its stdin closed, it waits in real time: a clock run ahead of a
-    loaded host's CLI took a typed turn past TYPED_PUSH_S, and a CLI still exiting past STOP_TERM_S (N40)."""
+    loaded host's CLI took a typed turn past TYPED_PUSH_S, and a CLI still exiting past STOP_TERM_S (N40). And it ends
+    only once each process it saw end has finished ending: the row's state is written before the push that goes with
+    it (an out-of-limit push came after `limited` was visible), so it waits for the process's reader, which runs it."""
+    seen = []
+
     def done():
         proc = runner._procs.get(cid)
+        if proc is not None and proc not in seen:
+            seen.append(proc)
         if proc is None or proc.close_at is not None or proc.stop_at is not None:
             clock.t += runner.CLOSE_GRACE_S + 0.5
         runner.tick(clock.t)
-        return state(runner, cid) == want
+        if state(runner, cid) != want:
+            return False
+        live = runner._procs.get(cid)
+        return all(p is live or p.reader is None or not p.reader.is_alive() for p in seen)
     wait_until(done)
 
 
