@@ -503,6 +503,30 @@ def test_pem_armour_lines_are_headers_through_the_run_stream_too():
     assert values_of("-----BEGIN CERTIFICATE-----\n" + PEM_LINES[0] + "\n-----END CERTIFICATE-----\n") == [PEM_LINES[0]]
 
 
+def test_a_tab_separated_key_files_armour_is_no_value_alone():
+    """claude-scrub's W62: its line reader keeps a TSV line's last field, so `name<TAB>-----BEGIN PRIVATE KEY-----`
+    stored the armour alone. housekeepd's keeps the line whole (N48): the armour is never a value by itself, so another
+    key of the type, in the same TSV form or as plain PEM, is still hidden by the rule, and a doc quoting the armour
+    keeps it. The body lines are values (made-up file)."""
+    import random
+    rng = random.Random(48)
+    b64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    head, tail = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
+
+    def tsv(lines, sep):
+        return "".join("deploy" + sep + line + "\n" for line in [head] + lines + [tail])
+    body = ["aB" + "".join(rng.choice(b64) for _ in range(62)) for _ in range(3)]
+    other = ["Qq" + "".join(rng.choice(b64) for _ in range(62)) for _ in range(3)]
+    for sep in ("\t", "\t\t", " \t"):
+        values = tuple(values_of(tsv(body, sep)))
+        assert head not in values and tail not in values, repr(sep)
+        assert all(any(line in v for v in values) for line in body), repr(sep)
+        for text in (tsv(other, sep), head + "\n" + "\n".join(other) + "\n" + tail + "\n"):
+            assert not any(line in scrub.redact(text, values) for line in other), repr(sep)
+        for text in ('PEM_HEAD = "%s"' % head, "grep -l '%s' -r ." % head):
+            assert scrub.redact(text, values) == text, repr(sep)
+
+
 def test_a_new_problem_logged_through_the_stderr_door_does_not_deadlock(keys, monkeypatch):
     # the re-review's reproduction: the door asks Config.secrets for the set; a newly added binary file makes values()
     # log a new problem, and that log is a stderr write that comes back to the door, which asks for the set again
