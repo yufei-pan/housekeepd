@@ -864,8 +864,83 @@ def test_a_tiny_terminal_cuts_the_frame_bottom():
     for color in (False, True):
         full = render_dashboard(st, 80, color).splitlines()
         out = render_dashboard(st, 80, color, rows=8).splitlines()
-        assert len(out) == 7 and out[:6] == full[:6]
+        assert len(out) == 7 and out[:4] == full[:4]    # the verdict and what needs you; the note is a count now
         last = ANSI.sub("", out[-1])
         n = int(re.match(r"… (\d+) more lines: hwstat without -n, or a taller window$", last).group(1))
         assert n > 0 and vwidth(last) <= 80
     assert len(render_dashboard(st, 80, False, rows=1).splitlines()) == 1    # still says what it cut
+
+
+def _note(host, text, case=None, key=None):
+    f = {"tool": "journal", "host": host, "key": key or "%s-%s-%s" % (host, text, case), "level": "note", "since": NOW,
+         "text": text, "actions": []}
+    if case is not None:
+        f["case"] = case
+    return f
+
+
+def test_the_same_note_on_several_cases_folds_into_one():
+    st = host_status()
+    quiet, pushed = "*Call Trace* (kept quiet by the local model)", "*Call Trace* (pushed)"
+    notes = ([_note("hub", quiet, c) for c in (277, 264, 265, 267, 268, 269, 270, 271, 272, 273, 293)]
+             + [_note("hub", pushed, 259), _note("gpu1", quiet, 266), _note("hub", "reboot pending"),
+                _note("hub", "reboot pending", key="other")])
+    st.update(findings=notes, verdict={"text": "15 notes", "need_you": 0, "notes": 15})
+    lines = render_dashboard(st, 200, False).splitlines()
+    text = "\n".join(lines)
+    assert "hub: %s [cases 264-265, 267-273, 277, 293]" % quiet in text    # sorted, consecutive runs as ranges
+    assert "hub: %s [case 259]" % pushed in text    # another state is another note
+    assert "gpu1: %s [case 266]" % quiet in text    # another host too
+    assert text.count("hub: reboot pending") == 2    # a note with no case is never folded
+    assert lines[0] == "15 notes"    # the count is of notes, not lines
+
+
+def busy_status():
+    """The head's shape on a busy day: 51 things need you, 26 notes (11 the same Call Trace on different cases),
+    6 suggestions and 35 open cases that need you, over the tall CVE card."""
+    st = tall_status()
+    need = [{"tool": "security", "host": "hub", "key": "w%d" % i, "level": "warn", "since": NOW,
+             "text": "service %d listens on 0.0.0.0 port %d/tcp, not on the expected list" % (i, 1000 + i),
+             "actions": []} for i in range(51)]
+    notes = ([_note("hub", "*Call Trace* (kept quiet by the local model)", 300 + i) for i in range(11)]
+             + [_note("h%d" % i, "reboot pending (kernel 7.2.%d -> 7.2.%d)" % (i, i + 1)) for i in range(15)])
+    cases = [{"id": 400 + i, "host": "hub", "title": "something on hub %d" % i, "needs_you": True, "level": "warn"}
+             for i in range(35)]
+    st.update(findings=need + notes, open_cases=cases,
+              verdict={"text": "86 things need you · 26 notes · 6 suggestions", "need_you": 86, "notes": 26,
+                       "suggestions": 6})
+    return st
+
+
+@pytest.mark.parametrize("rows", [24, 40, 60])
+@pytest.mark.parametrize("width", [80, 120, 200])
+def test_a_busy_head_takes_at_most_half_the_rows(rows, width):
+    st = busy_status()
+    full = render_dashboard(st, width, False).splitlines()
+    out = render_dashboard(st, width, False, rows=rows).splitlines()
+    assert len(out) <= rows - 1
+    head = out[:out.index("")]
+    # the verdict and what needs you (8 lines and "+N more") are never cut
+    assert head[:10] == full[:10] and head[9] == "+43 more (hk status)"
+    # at most half the rows, or the floor: the verdict and what needs you, the notes' count line, the suggestions
+    # line and the cases' "+N more" line
+    assert len(head) <= max((rows - 1) // 2, 13)
+    assert "6 suggestions: hk show --suggestions" in head
+    assert head[-1].startswith("+") and head[-1].endswith("more cases (hk cases --open)")
+    if len(head) < len(full[:full.index("")]):
+        assert "26 notes: hk status" in head or len(head) == (rows - 1) // 2    # folded first
+    assert any("╭" in l for l in out[len(head):])    # cards below it
+
+
+def test_a_busy_head_shrinks_notes_first_then_cases():
+    st = busy_status()
+    full = render_dashboard(st, 200, False).splitlines()
+    whole = full[:full.index("")]
+    assert "+27 more cases (hk cases --open)" in whole and "26 notes: hk status" not in whole    # one-shot: whole
+    roomy = render_dashboard(st, 200, False, rows=60).splitlines()
+    assert roomy[:roomy.index("")] == whole    # 29 rows of room: it fits as it is
+    tight = render_dashboard(st, 200, False, rows=40).splitlines()    # 19 rows of room
+    head = tight[:tight.index("")]
+    assert head[10:12] == ["26 notes: hk status", "6 suggestions: hk show --suggestions"]
+    assert len(head) == 19 and head[12] == "case 400 hub: something on hub 0"
+    assert head[-1] == "+29 more cases (hk cases --open)"    # 6 shown, the rest counted

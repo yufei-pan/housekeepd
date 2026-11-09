@@ -316,10 +316,13 @@ DASH_HELP = """%s
 
 The verdict, what needs you, then a box per thing housekeepd watches, fitted to the terminal
 (COLUMNS, or the tty, default 80; two columns from 100, three from 150, four from 300). Findings
-are one line each: the first 8 of what needs you, then "+N more (hk status)".
+are one line each: the first 8 of what needs you, then "+N more (hk status)"; the same note on
+several cases is one line naming them all.
 With --watch or -n the view also fits the terminal's height (LINES, or the tty, default 24), so
-the top always shows: the tallest boxes are cut first, each ending "… N more lines: hwstat
-without -n". Without them the whole view is printed.
+the top always shows. When it doesn't fit, the head takes at most half the rows (the notes become
+a count, then the cases list is cut; the verdict and what needs you never are), and the tallest
+boxes are cut first, each ending "… N more lines: hwstat without -n". Without them the whole
+view is printed.
 
 Options:
   --watch                 Redraw every 2 s (or -n).

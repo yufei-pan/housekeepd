@@ -517,13 +517,45 @@ def _case_line(c):
     return "case %s %s: %s" % (c.get("id"), c.get("host") or "?", c.get("title") or "")
 
 
+def _case_ranges(ids):
+    """` [case 7]`, or ` [cases 264-265, 267-273, 277]`: the numbers sorted, runs of consecutive ones as ranges."""
+    ids = sorted(set(ids))
+    if len(ids) == 1:
+        return " [case %d]" % ids[0]
+    runs = []
+    for i in ids:
+        if runs and i == runs[-1][1] + 1:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return " [cases %s]" % ", ".join("%d" % a if a == b else "%d-%d" % (a, b) for a, b in runs)
+
+
+def _folded_notes(notes):
+    """The notes as display items, those with a case that are the same but for it (same host, same text, which holds
+    their state: "kept quiet by the local model" or "pushed") folded into one naming every case, at the first one's
+    place."""
+    items, at = [], {}
+    for f in notes:
+        label = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
+        if not _case_tag(f):
+            items.append([label, None])
+            continue
+        key = (f.get("host"), f["text"])
+        if key in at:
+            at[key][1].append(f["case"])
+        else:
+            at[key] = [label, [f["case"]]]
+            items.append(at[key])
+    return [label + (_case_ranges(ids) if ids else "") for label, ids in items]
+
+
 def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them; one too long for a line is
     clipped), each line led by a blue dot and dim, as (text, style)."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
-    for f in notes:
-        item = safe((f["host"] + ": " if f.get("host") else "") + f["text"]) + _case_tag(f)
+    for item in _folded_notes(notes):
         joined = cur + " · " + item if cur else item
         if cur and vwidth(joined) + 2 > width:
             lines.append(cur)
@@ -623,10 +655,13 @@ def _compact_prompt(p, width):
     return clip(clip(text, max(1, width - len(short))) + short, width)
 
 
-def _head(status, host, width, compact=False):
+def _head(status, host, width, compact=False, room=None):
     """The verdict line, the need-you findings with their actions, then the notes, as (plain, style) lines. In full
     (hk status) every finding is wrapped whole, a blank line between the groups. `compact` (the dashboard): one line
-    per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines."""
+    per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines (the same note on
+    several cases folded into one). `room` (compact only, the watch view short of rows): when the head has more lines,
+    the notes become one count line, then the cases list is cut, ending with its "+N more" line; the verdict, what
+    needs you and the suggestions line are never cut, so the head can still have more."""
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -665,14 +700,28 @@ def _head(status, host, width, compact=False):
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width, "clip")
         if len(need) > NEED_SHOWN:
             _emit(lines, "+%d more (hk status)" % (len(need) - NEED_SHOWN), "dim", width, "clip")
-        lines.extend(_note_lines(notes, width))
+        note_lines = _note_lines(notes, width)
+        ideas_line = []
         ideas = (status.get("verdict") or {}).get("suggestions") if host is None else 0
         if ideas:
-            _emit(lines, "%d suggestion%s: hk show --suggestions" % (ideas, "" if ideas == 1 else "s"), "dim", width, "clip")
-        for c in listed[:NEED_SHOWN]:
+            _emit(ideas_line, "%d suggestion%s: hk show --suggestions" % (ideas, "" if ideas == 1 else "s"), "dim",
+                  width, "clip")
+        shown = min(len(listed), NEED_SHOWN)
+        case_count = shown + (len(listed) > shown)
+        if room is not None and len(lines) + len(note_lines) + len(ideas_line) + case_count > room and notes:
+            note_lines = []
+            _emit(note_lines, "%d note%s: hk status" % (len(notes), "" if len(notes) == 1 else "s"), "dim", width,
+                  "clip")
+        if room is not None and listed:
+            left = room - len(lines) - len(note_lines) - len(ideas_line)
+            while shown and shown + (len(listed) > shown) > left:
+                shown -= 1    # the "+N more" line takes the place of the cases cut
+        lines.extend(note_lines)
+        lines.extend(ideas_line)
+        for c in listed[:shown]:
             _emit(lines, _case_line(c), _case_style(c), width, "clip")
-        if len(listed) > NEED_SHOWN:
-            _emit(lines, "+%d more cases (hk cases --open)" % (len(listed) - NEED_SHOWN), "dim", width, "clip")
+        if len(listed) > shown:
+            _emit(lines, "+%d more cases (hk cases --open)" % (len(listed) - shown), "dim", width, "clip")
         return lines
     words = [line for p in prompts for line in prompt_block(p, named=True)]
     limit = _limit_lines(status)
@@ -801,10 +850,19 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         color_name = card.get("color")
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
         boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
-    out = [paint(t, s, color) for t, s in _head(status, name, width, compact=True)]
+    head = _head(status, name, width, compact=True)
+    limit = None if rows is None else max(1, rows - 1)
+    if limit is not None and boxes:
+        tops = [0] * columns
+        for b, c in zip(boxes, pack([len(b[4]) + 2 for b in boxes], columns)):
+            tops[c] += len(b[4]) + 2
+        if len(head) + 1 + max(tops) > limit:
+            # the frame doesn't fit: the head gets at most half the rows, as the cards are the live part a watch view
+            # exists for, while the verdict and what needs you still show
+            head = _head(status, name, width, compact=True, room=limit // 2)
+    out = [paint(t, s, color) for t, s in head]
     if boxes:
         out.append("")
-    limit = None if rows is None else max(1, rows - 1)
     cap = None
     if limit is not None and boxes:
         cap = _fit_cap([len(b[4]) + 2 for b in boxes], columns, limit - len(out))
