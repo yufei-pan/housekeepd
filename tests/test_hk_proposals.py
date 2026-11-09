@@ -1293,3 +1293,34 @@ def test_a_recovered_swap_syncs_the_folder_after_the_rename_back(engine, monkeyp
     tools = os.path.realpath(engine.config.agent_tools_dir)
     assert events[:2] == [("rename", os.path.join(tools, ".old-mine"), os.path.join(tools, "mine")),
                           ("fsync", tools)]
+
+
+def test_an_approve_whose_folder_fsync_fails_after_the_swap_installs_and_records_it(engine, monkeypatch):
+    """N42 (the final review's probe): replacing an installed tool, the agent tools folder's fsync fails with EIO after
+    the second rename (a disk going bad). The new version was already live, so the approve must go on and record it:
+    it answered EEXIST (.old-mine -> mine), left the new version live under the old row's digest (TAMPERED) and the
+    proposal open."""
+    import errno
+    from hkcore import toolspec
+    approved(engine)
+    made = propose(engine, files={**FILES, "extra": "x\n"})
+    tools = os.path.realpath(engine.config.agent_tools_dir)
+    real_fsync, real_rename, renames = os.fsync, os.rename, []
+
+    def rename(src, dst, **k):
+        renames.append((src, dst))
+        return real_rename(src, dst, **k)
+
+    def fsync(fd):
+        if os.path.realpath("/proc/self/fd/%d" % fd) == tools and len(renames) >= 2:
+            raise OSError(errno.EIO, "Input/output error")
+        return real_fsync(fd)
+    monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr(os, "fsync", fsync)
+    engine.proposals.approve(made["proposal"], "page", NOW + 2)
+    monkeypatch.setattr(os, "fsync", real_fsync)
+    assert sorted(os.listdir(tools)) == ["mine"]
+    assert engine.store.proposal(made["proposal"])["state"] != "open"
+    assert toolspec.digest_matches(os.path.join(tools, "mine"), engine.store.agent_tool("mine")["digest"])
+    assert os.path.exists(os.path.join(tools, "mine", "extra"))
+

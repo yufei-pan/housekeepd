@@ -2,6 +2,7 @@
 is not enough: after a crash the renamed file or folder can come back empty, because the rename reached the disk
 before the data did. The data is fsynced first, then the rename, then the folder that holds the new name."""
 import os
+import sys
 
 
 def sync(path, tree=True):
@@ -18,13 +19,22 @@ def sync(path, tree=True):
 
 def rename(src, dst, flush=True):
     """os.rename, durably: `src` (a file or a whole folder) is fsynced first, unless `flush` is False because it
-    is already on disk (a folder moved aside), then the folders holding the old and the new name are fsynced."""
+    is already on disk (a folder moved aside), then the folders holding the old and the new name are fsynced.
+    An exception means the rename didn't happen. Once os.rename has returned it did, so a folder fsync that fails
+    after it is a stderr line, not an exception: a caller that read one as "not renamed" would undo a rename that took
+    effect (an approve answered EEXIST with the new version live). A failing disk shows in every other write."""
     if flush:
         sync(src)
     os.rename(src, dst)
-    sync(os.path.dirname(os.path.abspath(dst)), tree=False)
-    if os.path.dirname(os.path.abspath(src)) != os.path.dirname(os.path.abspath(dst)):
-        sync(os.path.dirname(os.path.abspath(src)), tree=False)
+    folders = [os.path.dirname(os.path.abspath(dst))]
+    if os.path.dirname(os.path.abspath(src)) != folders[0]:
+        folders.append(os.path.dirname(os.path.abspath(src)))
+    for folder in folders:
+        try:
+            sync(folder, tree=False)
+        except OSError as e:
+            sys.stderr.write("housekeepd: renamed %s to %s, but fsync of %s failed: %s\n"
+                             % (src, dst, folder, e.strerror or e))
 
 
 def _sync_one(path):

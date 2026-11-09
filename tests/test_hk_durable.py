@@ -58,3 +58,33 @@ def test_the_cli_token_is_on_disk_before_it_replaces_the_old_one(tmp_path, monke
     tmp = str(tmp_path / "run" / "cli.token.new")
     assert events == [("fsync", tmp), ("rename", tmp, str(path)), ("fsync", str(tmp_path / "run"))]
     assert oct(path.stat().st_mode & 0o777) == "0o600" and len(path.read_text()) == 43
+
+
+def test_a_folder_fsync_that_fails_after_the_rename_is_a_line_not_an_exception(tmp_path, monkeypatch, capsys):
+    """Once os.rename has returned, the rename took effect: a caller that read an exception as "not renamed" would undo
+    it (N42). A folder fsync that fails after it is logged, and rename returns."""
+    import errno
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f.new").write_text("x")
+    (tmp_path / "b").mkdir()
+    real = os.fsync
+
+    def fsync(fd):
+        if os.path.isdir("/proc/self/fd/%d" % fd):
+            raise OSError(errno.EIO, "Input/output error")
+        return real(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    durable.rename(tmp_path / "a" / "f.new", tmp_path / "b" / "f")
+    assert (tmp_path / "b" / "f").read_text() == "x" and not (tmp_path / "a" / "f.new").exists()
+    err = capsys.readouterr().err.splitlines()
+    assert len(err) == 2 and all("Input/output error" in line for line in err), err    # both folders, each once
+    (tmp_path / "c.new").write_text("y")
+    monkeypatch.setattr(os, "fsync", lambda fd: (_ for _ in ()).throw(OSError(errno.EIO, "Input/output error")))
+    try:    # before the rename, a failure is still the exception: nothing was renamed
+        durable.rename(tmp_path / "c.new", tmp_path / "c")
+    except OSError:
+        pass
+    else:
+        raise AssertionError("a failed fsync of the source must stop the rename")
+    assert (tmp_path / "c.new").exists() and not (tmp_path / "c").exists()
+
