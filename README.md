@@ -704,6 +704,13 @@ Each is explained in `docs/limitations.md`.
 - Every turn in `auto`, the scout's included, has only the model's judgment and the classifier against planted text.
 - In a `secret_paths` file, a password marked only by its section or parent name, or one that doesn't look like a key
   under a plain name, is redacted only as its whole line: keep it under a password, token or secret name.
+- A `secret_paths` value that looks like a key and starts or ends with a word (`Password...`) hides that word in other
+  text too.
+- A slice from the middle of a `secret_paths` value (`cut -c3-30` of a key file) shows; a cut head or tail is hidden.
+- A cut of a random `secret_paths` token with no run of 12 letters and digits holding both (about one 24-character
+  base64url token in ten) shows its piece; the whole token is always hidden.
+- An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
+  page shows the why once it lands.
 - Every agent turn, the scout's included, runs as root. Its rules narrow what it does, but they don't wall it in. Your
   own Claude Code settings apply to its turns too, so a rule that blocks reads of your key folder holds there; other
   secret files, and routes your rules don't name, stay open to it.

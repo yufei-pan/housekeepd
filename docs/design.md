@@ -1146,7 +1146,9 @@ covers what a rule finds on the text, or on it with the hits so far collapsed; n
 in (a hit that eats the word another rule anchors on, with no separator between, as a secret glued onto `mysql`); and a no-END block's hit runs on over the rest of the word it cut into (a token glued on after an
 escaped break). A terminal code (`scrub.ANSI`, claude-scrub's: CSI with ECMA-48's parameters, colon form included;
 a charset designator, `ESC ( B` from `tput sgr0`; OSC, an OSC 8 hyperlink or a window title, ended by BEL or ST; each
-with its ESC raw, JSON-escaped as `\u001b`, spelled `\e`, `\033` or `\x1b`, as `cat -v`'s `^[`, or 8-bit CSI)
+with its ESC raw, JSON-escaped as `\u001b`, spelled `\e`, `\033` or `\x1b`, strace's `\33`, bash's `\E`, Rust's and
+Swift's `\u{1b}`, as `cat -v`'s `^[`, or 8-bit CSI; a backslash-led ESC starts only where its run of backslashes
+starts, so the pass is linear in the text)
 is read two more ways, only when the text holds one (`scrub.has_ansi`). On the lines that hold one, each code is one
 space to the rules, positions mapped back the same way, so a token right after a code's `m` meets its rule's edge
 (a CSI's final byte is any, so a bare `ESC[` and the letter after it are one space too, which a value after a label
@@ -1236,10 +1238,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (asked first:
   dotted formats, SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`, and Telegram's `:` hold characters the shape
   refuses, and a short `AIza`, `glpat-` or `dckr_pat_` key with `_` or `-` every few characters has no long run), or 16
-  or more characters of `A-Za-z0-9+/_=-` with a run of 12 or more letters and digits that has both a letter and a
-  digit; the reasons for the numbers are beside them in `scrub.py`, and the cut-piece rule uses it too. The dot stays
-  out of the shape: a hostname stored as a line of a key file would get pieces, and its domain would be hidden wherever
-  a text names it.
+  or more characters of `A-Za-z0-9+/_=~-` with a run of 12 or more letters and digits that has both a letter and a
+  digit, and no `NAME=value` line (an `=` inside, with no such run before it); the reasons for the numbers are beside
+  them in `scrub.py`, and the cut-piece rule uses it too. The dot stays out of the shape: a hostname stored as a line
+  of a key file would get pieces, and its domain would be hidden wherever a text names it.
   *Measured* on a made-up corpus of 31 files, 39 secrets and 38 log lines (`tests/hk_secret_corpus.py`), against the
   parser it replaced (`hkcore/secretfiles.py` at 58b2bb6):
 
@@ -1259,13 +1261,13 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   the floor NIST SP 800-63B-4 (2025, Password Verifiers section) sets for a password used only with a second factor (15 for one alone);
   what is shorter in a key file is a label (`default`, `true`, a user name) that redacting would wipe from every log. The triage key and tokens keep scrub's own `KNOWN_MIN` of 6.
 - **Cut pieces.** A cut (`cap_output`, `cut_bytes`, a `[:n]`) can leave part of a value that no longer matches it whole.
-  `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`, with no `=`
-  inside: a whole `NAME=value` line is a value too, and must not make the variable name a piece) where the text's run of token characters ends: before `...`,
+  `scrub.redact` also takes out the first or last 8 or more characters of a key-shaped known value (`scrub.key_shaped`: a
+  whole `NAME=value` line is a value too, and has none, so the variable name is no piece) where the text's run of token characters ends: before `...`,
   `)`, `,`, `|`, an escape, `…`, a newline or the end. The same floor, since a shorter piece gives away less than a
   whole value we already let through. A head piece counts its 8 past a vendor's public header (`scrub.PUBLIC_HEADERS`,
   claude-scrub's closed list of the token formats' fixed headers of 8 or more: `sk-ant-api03-`, `sk-proj-`,
   `github_pat_`, `sk_live_`...): every key of the format starts with it, so `'sk-or-v1-['` in a rule's own line is no
-  cut key. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  cut key. One header is not fixed and counts too: a Telegram bot token's `<digits>:`, the bot's public id. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches however a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape

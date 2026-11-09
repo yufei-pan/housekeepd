@@ -46,15 +46,17 @@ PIECE_MIN = 8
 # under a name that doesn't mark a secret: a value a token rule matches whole (the formats scrub knows, dotted ones
 # included, SendGrid `SG.`, JWTs `eyJ`, Google `ya29.` and `AQ.`, and Telegram's `:`; whatever their runs, so a short
 # AIza or glpat- key with a separator every few characters has pieces: claude-scrub's S97, S110), or 16 or more
-# characters of `A-Za-z0-9+/_=-` with a run of 12 or more letters and digits holding both. 16: under the shortest key
+# characters of `A-Za-z0-9+/_=~-` with a run of 12 or more letters and digits holding both. 16: under the shortest key
 # format scrub knows (an AWS key id is 20); on the reviewer's 56 ordinary names (model ids, regions, project ids, paths;
 # tests pin the main ones) the length floor changed nothing anywhere from 8 to 16, the run rule decides. 12 for the run:
-# it keeps a uuid4's last group (12) and 99.7% of random tokens (base62-20 97%, hex-32 100%, urlsafe-43 99%; the other
-# 0.33% have no pieces), and no tested model id, region, project id or path has such a run except `postgresql16`. The
-# dot is not in _KEY_SHAPE: a hostname stored as a line of a key file (a database, CDN or load balancer endpoint, a mail host)
-# would get pieces, and its domain suffix would be hidden wherever text names it (35-39 of 1,899 files for one stored
-# host, claude-scrub's measure).
-_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=-]{16,}")
+# it keeps a uuid4's last group (12) and most random tokens (a `-`, `_`, `+` or `/` breaks a run: of random base64url
+# tokens 18% have no pieces at 20 characters, 10% at 24, 3% at 32, 1% at 40, 0.05% at 64; of base62 3% at 20, those
+# with no digit; of hex none; claude-scrub's S124 measure), and no tested model id, region, project id or path has such
+# a run except `postgresql16`. The tilde is a key character: Azure Entra client secrets hold `~` (claude-scrub's S125).
+# The dot is not in _KEY_SHAPE: a hostname stored as a line of a key file (a database, CDN or load balancer endpoint, a
+# mail host) would get pieces, and its domain suffix would be hidden wherever text names it (35-39 of 1,899 files for
+# one stored host, claude-scrub's measure).
+_KEY_SHAPE = re.compile(r"[A-Za-z0-9+/_=~-]{16,}")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{12,}")
 # What a cut piece's run of token characters ends at: any character outside these.
 _TOKEN_CHAR = re.compile(r"[A-Za-z0-9+/_\-]")
@@ -169,6 +171,8 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     ('docker-pat', r'dckr_pat_[A-Za-z0-9_\-]{20,}'),
     ('stripe-key', r'(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))[sr]k_(?:live|test)_[A-Za-z0-9]{20,}'),
     ('telegram-bot-token', r'(?<![0-9])[0-9]{8,10}:AA[A-Za-z0-9_\-]{33}'),
+    # Firebase's legacy FCM server key: `AAAA`, 7 characters, `:APA91b`, then 134 (152 in all).
+    ('fcm-server-key', r'(?:(?<![A-Za-z0-9+/_\-])|(?<=\\[nrt]))AAAA[A-Za-z0-9_\-]{7}:APA91b[A-Za-z0-9_\-]{134,}'),
     ('sendgrid-key', r'SG\.[A-Za-z0-9_\-]{22}\.[A-Za-z0-9_\-]{43}'),
     ('jwt', r'eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}'),
     # The first rule stops at the next BEGIN line (cut-short blocks would make it quadratic) and takes `_`, as in
@@ -216,19 +220,32 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
 # A list and not a pattern: a pattern over lower-case words took the first characters of random base64url tokens (an
 # 8-character cut showed 8 characters of 1.7% of them) and all of a token over [a-z0-9_-] (a cut showed up to 39 of
 # 40), and Slack's team and user ids (claude-scrub's S95); a header that is not listed is not public, so its cut is
-# hidden from 8 characters, the safe side.
+# hidden from 8 characters, the safe side. One header is not fixed: a Telegram bot token's `<digits>:` is the bot's id,
+# which every chat sees (`from.id`, getMe's `"id":7123456789`), so it is public too (claude-scrub's S119, S133).
 @functools.lru_cache(maxsize=None)    # one per known value
 def public_len(v):
+    if re.fullmatch(dict(TOKEN_RULES)["telegram-bot-token"], v):
+        return v.index(":") + 1
     return next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
 
 
 def key_shaped(v):
     """The one question 'does this value look like a key': a token rule matches it whole (asked first: it may hold
-    characters _KEY_SHAPE refuses, the `.` and `:` of dotted and Telegram keys), or 16 or more characters of
-    `A-Za-z0-9+/_=-` with a run of 12 or more letters and digits holding both a letter and a digit (the numbers and
-    their reasons are above). Hostnames and other dotted names no token rule knows are no key."""
+    characters _KEY_SHAPE refuses, the `.` and `:` of dotted, Telegram and FCM keys), or it is of key shape, is no
+    NAME=value line (_named), and has a run of 12 or more letters and digits holding both a letter and a digit (the
+    numbers and their reasons are above). Hostnames and other dotted names no token rule knows are no key."""
     return any(rx.fullmatch(v) for rx in _TOKENS) or (
-        _KEY_SHAPE.fullmatch(v) is not None and any(mixed(r) for r in _KEY_RUN.findall(v)))
+        _KEY_SHAPE.fullmatch(v) is not None and not _named(v) and any(mixed(r) for r in _KEY_RUN.findall(v)))
+
+
+def _named(v):
+    """Whether a value is a NAME=value line, as an env file's line is known whole: `=` inside (padding at the end is
+    none), and the part before the first is a name, with no run of letters and digits holding both (`DB_PASSWORD`,
+    `api-key`). Its head piece would be the name, hidden wherever text names it. A token with `=` inside has such a run
+    before it (Atlassian's `ATATT3...=<8 hex>`: all 7 of 7 head cuts of a stored one showed when any `=` counted,
+    claude-scrub's S121)."""
+    body = v.rstrip("=")
+    return "=" in body and not any(mixed(r) for r in _KEY_RUN.findall(body[:body.index("=")]))
 
 
 _TOKENS = [re.compile(p) for _, p in TOKEN_RULES]
@@ -248,10 +265,10 @@ def _known(known):
     """`known` (a tuple) as (the values, longest first; one pattern for all of them; the cut-piece patterns, or None;
     how long the longest value's text can be in any encoding: _reach), cached: Config.secrets() builds a new tuple each call, but an equal one until a
     secret file changes, and the cache matches by value, so each set's patterns compile once. Only values that look
-    like a key have pieces, and none with `=` inside (padding at the end is fine): a whole `NAME=value` line from an
-    env file is known whole, and its head must not make the variable name a piece."""
+    like a key have pieces (key_shaped: a whole `NAME=value` line from an env file is known whole, and has none, so its
+    head does not make the variable name a piece)."""
     values = tuple(sorted({str(k) for k in known if k and len(str(k)) >= KNOWN_MIN}, key=len, reverse=True))
-    cuttable = tuple(v for v in values if key_shaped(v) and "=" not in v.rstrip("="))
+    cuttable = tuple(v for v in values if key_shaped(v))
     pieces = None
     if cuttable:    # a cut leaves a head or a tail: found by its first or last PIECE_MIN characters, then grown
         by_head, by_tail = {}, {}    # a raw match (the common case) finds its values in one lookup
@@ -690,20 +707,30 @@ def _window_hits(text, groups, char, hits):
 # How an ESC and a BEL are written in text, in one table: ANSI's three starts (CSI, charset, OSC), the OSC ends and
 # has_ansi all read it, so a form that starts a code also ends one and is looked for. Per ESC form: its pattern, the
 # pattern of an ST (ESC then a backslash) in that form, and the strings that show it may be in a text.
-# - raw; and as JSON writes it, `\\u001b` (JSON inside JSON doubles the backslashes: b of them before the `u`);
-# - spelled out in text, `\e`, `\033`, `\x1b` (a script's echo, a log, a Python repr);
+# - raw;
+# - behind a run of backslashes: as JSON writes it, `\\u001b` (JSON inside JSON doubles the backslashes: b of them
+#   before the `u`), or spelled out in text: `\e`, `\033`, `\x1b` (a script's echo, a log, a Python repr), `\33`
+#   (strace), `\E` (bash's `set -x`, `printf %q`, `declare -p`), `\u{1b}` (Rust's and Swift's debug strings);
 # - as `cat -v` prints it, `^[`.
-# An ST's backslash is the text's own backslash escaped as the ESC's were: raw and caret write it once, the others as 2b
-# backslashes after the ESC's b (`\u001b\\` in JSON, `\x1b\\` in a repr). The count is exact (a back-reference), so
-# the next code's backslashes, which follow it, stay that code's.
+# An ST's backslash is the text's own backslash escaped as the ESC's were: raw writes it once, the backslash-led forms as
+# 2b backslashes after the ESC's b (`\u001b\\` in JSON, `\x1b\\` in a repr; the count is exact, a back-reference).
+# A caret ST takes any run: `cat -v` writes `^[\`, and JSON then doubles its backslash (`^[\\` in a transcript or `jq`
+# output) but not its `^[`; a run after it can't be the next code's, which starts with `^` or an ESC.
+# A backslash-led ESC starts only where its run of backslashes starts (the lookbehind): otherwise every backslash of a
+# run starts a scan of its own, and a run of K before an unended OSC body or a run with no code after it cost K times
+# the scan (1,000 backslashes and 1 MB of body took 46 s of CPU, claude-scrub's S114 measure). So an ST
+# followed at once by another backslash-led code leaves its own 2b backslashes to that code, whose run starts there
+# (the lookahead branch): the two codes still meet.
+_BS_ESC = r'(?:u001[bB]|e|E|033|33|x1[bB]|u\{1[bB]\})'  # what follows the backslashes of a JSON or spelled-out ESC
 ESC_FORMS = (
     (r'\x1b', r'\x1b\\', ('\x1b',)),
-    (r'\\++u001[bB]', r'(?P<j>\\++)u001[bB](?P=j)(?P=j)', ('\\u001',)),
-    (r'\\++(?:e|033|x1[bB])', r'(?P<s>\\++)(?:e|033|x1[bB])(?P=s)(?P=s)',
-     ('\\e[', '\\e]', '\\e(', '\\e)', '\\033', '\\x1b', '\\x1B')),
-    (r'\^\[', r'\^\[\\', ('^[[', '^[(', '^[)', '^[]')),
+    (r'(?<!\\)\\++' + _BS_ESC,
+     r'(?P<b>\\++)' + _BS_ESC + r'(?:(?=(?P=b)(?P=b)\\++' + _BS_ESC + r'[\[\]()])|(?P=b)(?P=b))',
+     ('\\u001', '\\e[', '\\e]', '\\e(', '\\e)', '\\E[', '\\E]', '\\E(', '\\E)', '\\033', '\\33[', '\\33]', '\\33(', '\\33)',
+      '\\x1b', '\\x1B', '\\u{1b}', '\\u{1B}')),
+    (r'\^\[', r'\^\[\\++', ('^[[', '^[(', '^[)', '^[]')),
 )
-BEL_FORMS = (r'\x07', r'\^G', r'\\++u0007', r'\\++(?:x07|a|007)')  # raw, cat -v, JSON, spelled out (\x07, \a, \007)
+BEL_FORMS = (r'\x07', r'\^G', r'\\++(?:u0007|x07|a|007|7|u\{7\})')  # raw, cat -v, JSON, spelled (\x07 \a \007, strace \7, Rust \u{7})
 _ESC = '(?:' + '|'.join(esc for esc, _, _ in ESC_FORMS) + ')'
 _OSC_END = '(?:' + '|'.join(BEL_FORMS + tuple(st for _, st, _ in ESC_FORMS)) + ')'
 # ANSI: a terminal code, once or more. Three shapes:
@@ -713,7 +740,8 @@ _OSC_END = '(?:' + '|'.join(BEL_FORMS + tuple(st for _, st, _ in ESC_FORMS)) + '
 #   prints that as `^[(B^[[m`);
 # - OSC: ESC ] then a string and BEL or ST, as OSC 8 hyperlinks (`ESC]8;;URL ESC\ text ESC]8;; ESC\`) and window titles
 #   are. The string stops at a backslash, `^`, ESC, BEL or newline, so an OSC with no end is no code and each scan ends at
-#   the next opener (an unended 5 MB OSC costs 0.4 s; a run of `^[]` one short scan each): no cap on its length.
+#   the next opener; with each backslash-led opener starting once per run (above), the whole pass is linear in the text:
+#   no cap on an OSC's length.
 ANSI = re.compile(r'(?:' + _ESC + r'\[|\x9b)[0-?]*[ -/]*[@-~]|' + _ESC + r'[()][0-9A-Za-z]'
                   r'|' + _ESC + r'\][^\x07\x1b\\^\n]*?' + _OSC_END)
 ANSI_TRIGGERS = ('\x9b',) + tuple(t for _, _, triggers in ESC_FORMS for t in triggers)

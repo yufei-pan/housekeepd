@@ -571,6 +571,7 @@ def _rule_lines():
         "AI" "za" + ("A1b" * 12)[:35], "AQ." + b, "ya" "29." + b, "AK" "IA" + "ABCDEFGH12345678", "xo" "xb-" + "1234567890ab",
         "hf" "_" + b, "jina" "_" + b, "gs" "k_" + b, "xa" "i-" + b, "r8" "_" + b, "tskey-" "auth-" + "Ab1Cd2-" + b,
         "np" "m_" + b[:36], "pypi-" "AgE" + b + b, "dckr" "_pat_" + b, "sk" "_live_" + b, "123456789:" "AA" + b[:33],
+        "AA" "AA" + "Ab1Cd2E" + ":APA" "91b" + (b * 4)[:134],
         "SG." + b[:22] + "." + (b * 2)[:43], "ey" "J" + b[:9] + ".ey" "J" + b[:9] + "." + b[:9],
         "$2b$12$" + (b * 2)[:53],
         "https://alice:" + "Pw1" "x9q" + "@example.com/", "Authorization: token " + b[:18], "Bearer " + b[:18],
@@ -1029,15 +1030,16 @@ def test_a_cut_piece_is_found_when_another_keys_anchor_overlaps_it():
 
 def test_remnant_max_is_the_longest_remnant_of_a_key_character():
     """The walk back from a tail candidate stops one past REMNANT_MAX: right only while no remnant is longer. A
-    cuttable value is ASCII (_KEY_SHAPE), so its characters are the ASCII ones that shape holds; the longest form is
-    `\\u002b`. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
+    cuttable value is ASCII (_KEY_SHAPE and the token rules' formats), and every ASCII character's longest form is
+    `\\u00XX` (5): the token rules add `.` (dotted keys), `:` (Telegram, FCM), `$` and `,` (password hashes) to
+    _KEY_SHAPE's; its characters and two of those are checked here, the rest have the same forms. No longer string of a form's own characters is a way the known rule writes one, and no longer family of
     forms writers use either (claude-scrub's S81 test)."""
     import itertools
     # _KEY_SHAPE's characters and the two the token rules' formats add (the dot of dotted keys, Telegram's colon)
     chars = [chr(i) for i in range(128) if scrub._KEY_SHAPE.fullmatch(chr(i) * 16)] + [".", ":"]
-    assert set("+/_=.:-") <= set(chars) and all(c.isalnum() or c in "+/_=.:-" for c in chars), chars
+    assert set("+/_=.:~-") <= set(chars) and all(c.isalnum() or c in "+/_=.:~-" for c in chars), chars
     assert max(len(x) for c in chars for x in scrub._remnants(c)) == scrub.REMNANT_MAX
-    for c in "+/_=.:-":
+    for c in "+/_=.:~-":
         o = ord(c)
         forms = ["%02x" % o, "u%04x" % o, "x%02x" % o, "%03o" % o]
         written = scrub._char_at(c)[0]
@@ -1547,13 +1549,14 @@ def _shows_any(values, out, width):
 
 
 def test_a_dotted_vendor_key_is_cut_to_no_piece():
-    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots, which _KEY_SHAPE lacks: they have pieces through the
-    token rules (key_shaped), and without them a cut of a stored one showed up to 69 of its characters (made-up
-    keys)."""
+    """SendGrid, JWTs, Google's ya29. and AQ. keys hold dots, which _KEY_SHAPE lacks, and an FCM server key a colon:
+    they have pieces through the token rules (key_shaped), and without them a cut of a stored one showed up to 69 of
+    its characters (claude-scrub's S96, S125; made-up keys)."""
     b64u = _ALNUM + "-_"
     keys = {"sendgrid": "SG." + _r(22, b64u) + "." + _r(43, b64u),
             "jwt": "eyJ" + _r(20, b64u) + ".eyJ" + _r(20, b64u) + "." + _r(20, b64u),
-            "ya29": "ya29." + "Zq7" + _r(40, b64u), "aq": "AQ." + "Zq7" + _r(50, b64u)}
+            "ya29": "ya29." + "Zq7" + _r(40, b64u), "aq": "AQ." + "Zq7" + _r(50, b64u),
+            "fcm": "AA" "AA" + _r(7, b64u) + ":APA" "91b" + _r(134, b64u)}
     known = tuple(keys.values())
     for name, key in keys.items():
         assert scrub.key_shaped(key), name
@@ -1562,6 +1565,25 @@ def test_a_dotted_vendor_key_is_cut_to_no_piece():
             for shown in ("cut " + key[:n] + "...", "..." + key[-n:] + " end", "cut " + key[:n] + "\n"):
                 out = redact(shown, known)
                 assert not _shows_any([key], out, scrub.PIECE_MIN), (name, n, shown[:8])
+    # an FCM server key nobody stored is the token rule's
+    assert redact("key=" + keys["fcm"] + " x") == "key=[redacted] x"
+    assert redact('"' + keys["fcm"] + '"') == '"[redacted]"'
+
+
+def test_a_name_value_line_has_no_pieces_and_a_token_with_an_equals_sign_has():
+    """An env file's NAME=value line is known whole: its head is the name, so it has no pieces and text naming the
+    variable keeps it. An Atlassian API token holds `=` too (ATATT3, base64url, `=`, 8 hex), with a run of letters and
+    digits before it: with any `=` refused, 7 of 7 head cuts of a stored one showed (claude-scrub's S121; made up)."""
+    line = "DB_PASSWORD=" + "Zq7" + _r(20)
+    atl = "ATATT3" + _r(180, _ALNUM + "-_") + "=" + _r(8, "0123456789ABCDEF")
+    known = (line, atl)
+    for n in range(scrub.PIECE_MIN, len(atl), 7):
+        for shown in ("cut " + atl[:n] + "...", "..." + atl[-n:] + " end"):
+            assert not _shows_any([atl], redact(shown, known), scrub.PIECE_MIN), (n, shown[:8])
+    assert not scrub.key_shaped(line) and scrub.key_shaped(atl)
+    assert scrub.key_shaped("Zq7" + _r(30) + "==")    # padding is no `=`
+    for t in ("set DB_PASSWORD in the env", "export DB_PASSWORD=$(cat f)", "DB_PASSWORD="):
+        assert redact(t, known) == t, t
 
 
 def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
@@ -1590,10 +1612,17 @@ def test_a_value_a_token_rule_matches_is_key_shaped_whatever_its_runs():
 
 def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
     """key_shaped asks the token rules first: a Telegram bot token holds a colon _KEY_SHAPE refuses, so it had no pieces
-    and a `tail -c 36` printed its 35 secret characters. And the dot stays out of _KEY_SHAPE: a hostname stored as a line
-    of a key file is no key, and a text naming its domain keeps it (claude-scrub's S110; made-up values)."""
+    and a `tail -c 36` printed its 35 secret characters; its `<digits>:` is the bot's public id, so no piece (S119). And
+    the dot stays out of _KEY_SHAPE: a hostname or a dotted file name stored as a line of a key file is no key, and a
+    text naming its domain keeps it (claude-scrub's S110; made-up values)."""
     tok = "7123456789:AA" + _r(33, _ALNUM + "_-")
     assert scrub.key_shaped(tok)
+    # its `<digits>:` is the bot's public id (every chat sees it): its header, so the id alone is no piece
+    assert scrub.public_len(tok) == 11, scrub.public_len(tok)
+    for t in ('getMe: {"ok":true,"result":{"id":7123456789,"is_bot":true}}', "from.id 7123456789 in every update",
+              "bot 7123456789: started"):
+        assert redact(t, (tok,)) == t, t
+    assert redact("cut " + tok[:11 + scrub.PIECE_MIN] + "...", (tok,)) == "cut [redacted]..."
     for n in range(scrub.PIECE_MIN, len(tok)):
         for shown in ("cut " + tok[:n] + "...", "..." + tok[-n:] + " end"):
             assert not _shows_any([tok[11:]], redact(shown, (tok,)), 8), (n, shown[:12])
@@ -1603,11 +1632,21 @@ def test_a_telegram_token_has_pieces_and_a_hostname_has_none():
              "tunnel": "6ff42ae2-765d-4adf-8112-31c55c1551ef.tunnel.example.com",
              "ngrok": "a1b2c3d4e5f6.free.example.app", "mail": "mx7k2p9q4r1s.mail.example.com",
              "nlb": "Prod-NLB-0123456789abcdef.elb.us-west-2.example.com",
-             "windows": "SRV-DB-0123456789AB.corp.example.com"}
+             "windows": "SRV-DB-0123456789AB.corp.example.com",
+             # a k8s service, a provider's internal name, a vault, an app host, an onion, a backup archive, a public key
+             # file (claude-scrub's S118 list)
+             "k8s": "my-svc2024abcdef.my-namespace.svc.cluster.local", "internal": "ip-10-0-12-34.us-west-2.compute.internal",
+             "keyvault": "kv-prod2024abcdef.vault.example.net", "apphost": "my-project-123456abc.app.example.com",
+             "paas": "shielded-mesa-12345abc.paas.example.com", "onion": "abcdefgh2345ijklmnop67qrstuv.onion",
+             "archive": "backup-2024-11-08T0300abc.tar.gz", "pubkey": "id_ed25519_github2024abc.pub"}
     texts = {"rds": 'host: "*.rds.example.com" (any database)', "cdn": 'served from "cdn.example.net"',
              "storage": 'see "blob.core.example.net"', "tunnel": "CNAME to tunnel.example.com",
              "ngrok": 'open "free.example.app"', "mail": "write to ops@mail.example.com or bob@mail.example.com",
-             "nlb": 'see "elb.us-west-2.example.com"', "windows": 'ask corp.example.com or "example.com"'}
+             "nlb": 'see "elb.us-west-2.example.com"', "windows": 'ask corp.example.com or "example.com"',
+             "k8s": "curl my-namespace.svc.cluster.local", "internal": 'any "us-west-2.compute.internal" host',
+             "keyvault": 'see "vault.example.net"', "apphost": 'on "app.example.com"', "paas": 'deployed to "paas.example.com"',
+             "onion": 'reach it as ".onion"', "archive": 'restore "backup-2024-11-08"',
+             "pubkey": 'copy id_ed25519_github2024 and "github2024abc.pub"'}
     for name, host in hosts.items():
         assert not scrub.key_shaped(host), name
         assert redact(texts[name], (host,)) == texts[name], name
@@ -1767,7 +1806,10 @@ def test_osc_sequences_and_spelled_out_escapes_split_nothing():
              ("\\\\u001b]8;;http://example.com/a\\\\u001b\\\\\\\\", "\\\\u001b]8;;\\\\u001b\\\\\\\\"),
              ("\\u001b]8;;http://example.com/a\\u0007", "\\u001b]8;;\\u0007"),
              ("\\e[1;31m", "\\e[0m"), ("\\033[1;31m", "\\033[0m"), ("\\x1b[1;31m", "\\x1b[0m"),
-             ("\\\\x1B[1;31m", "\\\\x1B[0m"), ("\\e(B", "\\e[m")]
+             ("\\\\x1B[1;31m", "\\\\x1B[0m"), ("\\e(B", "\\e[m"),
+             # strace's write() of grep --color, bash's set -x / printf %q / declare -p, Rust's and Swift's debug strings
+             ("\\33[01;31m\\33[K", "\\33[m\\33[K"), ("\\E[01;31m\\E[K", "\\E[m\\E[K"), ("\\u{1b}[1;31m", "\\u{1b}[0m"),
+             ("\\u{1B}[1;31m", "\\u{1B}[0m")]
     for a, b in pairs:
         text = "x " + value[:5] + a + value[5:9] + b + value[9:] + " y"
         assert redact(text, (value,)) == "x [redacted] y", (a, b)
@@ -1780,22 +1822,33 @@ def test_osc_sequences_and_spelled_out_escapes_split_nothing():
     long = E + "]8;;http://example.com/" + "u" * 5000
     assert redact("x " + value[:5] + long + E + "\\" + value[5:9] + E + "]8;;" + E + "\\" + value[9:] + " y",
                   (value,)) == "x [redacted] y"
-    start = time.process_time()    # 300,000 `^[]` with no end, and 400 unended OSCs of 10 KB: each scan ends at the next opener
+    # linear: 300,000 `^[]` with no end (each stops at the next `^`); an unended OSC behind a run of 1,000 backslashes
+    # (each backslash of the run started a scan of the 1 MB body: 46 s of CPU before a backslash-led opener started once
+    # per run, claude-scrub's S114); and a long run of backslashes with a colour code after it (each backslash started an
+    # opener that took the rest of the run: 80,000 took 14 s of CPU before, its S122)
+    start = time.process_time()
     redact("^[]" * 300000)
-    redact((E + "]8;;" + "a" * 10000) * 400)
-    assert time.process_time() - start < 10    # claude-scrub measured 0.6 s of CPU at load ~400
+    redact("\\" * 1000 + "e]8;;" + "a" * 1000000)
+    redact("\\" * 100000 + "z\\u001b[0m")
+    # claude-scrub measured 1.6 s of CPU for the three (2026-11-08, load ~320); before, the OSC case alone took 39 s and
+    # the run 18 s: 10 s is 6x the one and a quarter of the other
+    assert time.process_time() - start < 10, "an unended OSC is not linear"
 
 
 def test_every_spelling_of_an_osc_start_and_end_splits_nothing():
     """One table of spellings (ESC_FORMS, BEL_FORMS) serves ANSI's starts, its OSC ends and has_ansi: a form that opens
     an OSC also ends it, with an ST or a BEL in any of its forms (claude-scrub's S104). Each start x each end, a value
-    and a token split, door and stream; and an ST holds the next code's backslashes out."""
+    and a token split, door and stream; and an ST followed at once by the next code ends one code where the next
+    starts (claude-scrub's S114, S115, S120)."""
     esc_spellings = {"raw": ("\x1b", "\\"), "caret": ("^[", "\\"), "json": ("\\u001b", "\\\\"),
                      "json twice": ("\\\\u001b", "\\\\\\\\"), "json upper": ("\\u001B", "\\\\"),
                      "spelled e": ("\\e", "\\\\"), "spelled 033": ("\\033", "\\\\"), "spelled x1b": ("\\x1b", "\\\\"),
-                     "spelled x1b, escaped": ("\\\\x1b", "\\\\\\\\")}
+                     "spelled x1b, escaped": ("\\\\x1b", "\\\\\\\\"),
+                     "caret, JSON": ("^[", "\\\\"), "caret, JSON twice": ("^[", "\\\\\\\\"),    # `cat -v` output in JSON
+                     "strace 33": ("\\33", "\\\\"), "strace 33, in JSON": ("\\\\33", "\\\\\\\\"), "bash E": ("\\E", "\\\\"),
+                     "Rust u{1b}": ("\\u{1b}", "\\\\"), "Swift u{1B}": ("\\u{1B}", "\\\\")}
     bel_spellings = {"raw": "\x07", "caret": "^G", "json": "\\u0007", "json twice": "\\\\u0007", "spelled x07": "\\x07",
-                     "spelled a": "\\a", "spelled 007": "\\007"}
+                     "spelled a": "\\a", "spelled 007": "\\007", "strace 7": "\\7", "Rust u{7}": "\\u{7}"}
     value = "Zq7" + _r(10) + "9"
     gh = "gh" "p_" + _r(36)
     ends = {"ST " + n: esc + bs for n, (esc, bs) in esc_spellings.items()}
@@ -1809,8 +1862,12 @@ def test_every_spelling_of_an_osc_start_and_end_splits_nothing():
                 assert _streamed(text + "\n", 5, known) == "x [redacted] y\n", (oname, ename)
     for oname, (opener, bs) in esc_spellings.items():
         close, openr = opener + "]8;;" + opener + bs, opener + "]8;;http://example.com/a" + opener + bs
-        spans = [m.span() for m in scrub.ANSI.finditer(close + openr)]
-        assert spans == [(0, len(close)), (len(close), len(close + openr))], (oname, spans)
+        # a backslash-led code starts where its run of backslashes starts, so an ST's 2b backslashes before the next
+        # backslash-led code are that code's and the ST ends after its ESC; raw and caret codes split where the text does
+        text = close + openr
+        spans = [m.span() for m in scrub.ANSI.finditer(text)]
+        assert len(spans) == 2 and spans[0][0] == 0 and spans[0][1] == spans[1][0] and spans[1][1] == len(text), (oname, spans)
+        assert opener[0] == "\\" or spans[0][1] == len(close), (oname, spans)
         assert redact("x " + value[:5] + close + openr + value[5:] + " y", (value,)) == "x [redacted] y", oname
         assert scrub.has_ansi("a " + opener + "]8;;u" + opener + "\\ b"), oname
 
@@ -1890,21 +1947,30 @@ def test_the_stream_releases_a_hold_only_where_its_end_read_as_the_texts_end_als
 def test_a_key_cut_or_left_open_before_a_public_key_line_shows_nothing():
     """K17 left SSH public-key blobs out of the body runs, and K18 took that back: a key cut inside its first body
     line then a public-key line showed the piece, and a key with no END line then a public key and over 1 KB of log
-    showed its short last line. Made-up key and public key, three shapes, door and stream."""
+    showed its short last line. Every public-key type: an exclusion of one type's blob start (ssh-rsa's alone, the
+    commonest line of an authorized_keys) passed with an ed25519 line only (claude-scrub's S117). Each blob is its
+    type's real fixed start (the length and name the wire format begins with) and made-up bytes, about a real key's
+    length. Made-up key, three shapes, door and stream."""
+    import base64
+    import struct
     _, body = _made_key("pkcs8", seed=15)
-    pub = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + _r(43) + " root@host"
+    rng = _random.Random(15)
+    pubs = {t: t + " " + base64.b64encode(struct.pack(">I", len(t)) + t.encode() + bytes(rng.randrange(256) for _ in range(n)))
+            .decode() + " root@host" for t, n in (("ssh-ed25519", 36), ("ssh-rsa", 270), ("ecdsa-sha2-nistp256", 104),
+                                                  ("sk-ssh-ed25519@openssh" ".com", 60))}
     shapes = {"journal": _per_line(lambda i: "2026-11-08T10:00:%02d+0000 host-01 app[7]: " % i),
               "quote": _per_line(lambda i: "> "),
               "bat": _per_line(lambda i: "\x1b[38;5;246m%4d\x1b[0m \x1b[38;5;246m│\x1b[0m " % (i + 1))}
     filler = "".join("line %d of ordinary log text, nothing in it\n" % i for i in range(30))
     assert len(filler) > scrub.PEM_REACH
-    for name, f in shapes.items():
-        for k in range(16, 64, 5):    # cut inside the first body line, then a public-key line and more text
-            text = "x\n" + f(PK_HEAD + "\n" + body[0][:k] + "\n") + f(pub + "\nafter the keys\n")
+    for kind, pub in pubs.items():
+        for name, f in shapes.items():
+            for k in range(16, 64, 5):    # cut inside the first body line, then a public-key line and more text
+                text = "x\n" + f(PK_HEAD + "\n" + body[0][:k] + "\n") + f(pub + "\nafter the keys\n")
+                out = redact(text)
+                assert _shown([body[0][:k]], out) == [], (kind, name, k)
+                assert _streamed(text, 7) == out, (kind, name, k)
+            text = "x\n" + f(PK_HEAD + "\n" + "\n".join(body) + "\n") + f(pub + "\n") + f(filler)    # no END line
             out = redact(text)
-            assert _shown([body[0][:k]], out) == [], (name, k)
-            assert _streamed(text, 7) == out, (name, k)
-        text = "x\n" + f(PK_HEAD + "\n" + "\n".join(body) + "\n") + f(pub + "\n") + f(filler)    # no END line
-        out = redact(text)
-        assert _shown(body, out, 8) == [], name
-        assert _streamed(text, 7) == out, name
+            assert _shown(body, out, 8) == [], (kind, name)
+            assert _streamed(text, 7) == out, (kind, name)

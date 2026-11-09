@@ -346,15 +346,21 @@ don't raise these again.
 - Revisit when: a real secret file needs a section or parent to mark its values.
 - Approved: 2026-11-07, the maintainer picked "Known limitation (Recommended)".
 
-### An alert can wait past its 180 s push behind a long triage
-- Kind: deferred.
-- What the operator sees: with every triage at `xhigh`, an alert queued behind a running review or daily look can reach
-  its 180 s wait with no verdict. A capture or hog then goes to the digest (a later push verdict still pushes within
-  30 min); an always-notify alert, rule, security case or urgent note pushes at 180 s without its why. A replay of 97
-  real alerts estimated 0 misses on an idle server and 2 to 10 with it shared.
-- Why: triage runs one case at a time, and a second worker on the same queue doesn't help (two looks at 07:30 take
-  both); the fix is a second lane for cases with a push deadline, with a per-request timeout.
-- Revisit when: the next version.
+### An alert can push without its why when its verdict takes over 180 s
+- Kind: known limitation.
+- What the operator sees: an alert push waits up to 180 s (`WAIT_S`) for the local model's why, then pushes without
+  it. A capture or hog that reaches 180 s with no verdict goes to the digest instead, and a later push verdict still
+  pushes within 30 min (`LATE_PUSH_S`); a rule, security alert, urgent note or always-notify alert pushes at 180 s
+  without its why, which the case page shows once it lands.
+- Why: a miss comes from a burst of alerts, or from an alert that arrives while a capture is mid-triage: rule,
+  security and urgent cases already go first in the queue (`P_ALERT`, `P_URGENT`). A second triage lane doesn't help:
+  the model server's throughput is fixed (two requests decode at about half speed each), so an alert run beside a
+  look finishes about when it would have after waiting. At xhigh, a simulation of the 110 real alerts of 2026-11-03 to
+  11-07 missed 0.2 to 0.9 per 110 on an idle server (verdicts p50 48 s, p99 132 s), and 11 to 25 with the server
+  shared the whole time; sampled every 10 s for 6,465 samples (2026-11-07 18:44 to 11-08 14:33), the server was busy
+  1.8% of the time and never held two requests at once.
+- Revisit when: a security or rule push goes without its why more than once a month.
+- Approved: 2026-11-08, the maintainer picked "Keep 180 s (Recommended)".
 
 ### Three private-key rules where one could do
 - Kind: deferred.
@@ -393,13 +399,24 @@ don't raise these again.
     key with no END line followed by a public key and over 1 KB showed its short last line.
   - (e) The first two private-key rules, which the third also covers: see the entry above; folding them into the third
     caps the live stream's hold after a lone head at about 1 KB.
+  - (f) A key printed with a prefix on every line and no END line, then more than 1 KB of other text, shows its short
+    last line (under 64 characters, or `=`-padded): the end of the key's last value, every other line hidden.
+  - (g) `journalctl -o json`, `-o json-pretty`, `-o verbose` and `-o export` (and json-seq, json-sse) put about 1.1 KB
+    of fields between a key's lines, past the rules' 1 KB reach, so a key not in `secret_paths` shows in those forms
+    (in part or whole); housekeepd's journal tool uses `short-iso`.
+  - (h) A key printed with a prefix on every line and cut 1 to 15 characters into its first body line shows those
+    characters (for a SEC1 EC key up to 34 of P-256's 256 private bits; for RSA, OpenSSH and Ed25519 PKCS#8, public
+    header).
+  - (i) A key shown without its BEGIN line (a `tail`, a pasted middle, a plain `diff` of two keys) is caught only line
+    by line where a line is key-shaped; anchoring on its END line is the planned fix.
 - Why: the third rule decides by the end of the text and by what a body line looks like (both cases, 64 or more
   characters), and a text cut anywhere has neither. Each fix moves a false hide or a leak elsewhere: a start rule for a
   first line (`b3Bl` for OpenSSH, `M` for DER, `l` or `x` for GnuPG; encrypted traditional PEM's first line is
   ciphertext with any start, so a `DEK-Info:` header would have to allow any) needs measuring against the leak corpus,
   and a lower width floor hides more text after a lone head.
 - Revisit when: the next version's design pass over the private-key rules, done in claude-scrub too: one rule with a
-  line-start shape per key format, the width floor, and the first two rules folded in.
+  line-start shape per key format, the width floor, the reach for the journal's JSON forms, an END-line anchor, and the
+  first two rules folded in. What the pass doesn't fix comes back as a known-limitation question with its figures.
 
 ### A known value's punctuation escaped and then percent-encoded shows
 - Kind: deferred.
@@ -409,3 +426,49 @@ don't raise these again.
 - Why: in the encoding table, the escape forms (`\"`, `\u0022`, `\x22` ...) accept only raw backslashes before
   them, never an encoded one (`%5C`, `&#92;`). claude-scrub's table has the same gap.
 - Revisit when: the next change to the encoding table: let an escape's backslashes be any encoded backslash too.
+
+### A whole-value base64 or hex copy of a known value shows
+- Kind: deferred.
+- What the operator sees: a known value encoded whole, as base64 or hex, shows where no other rule takes it: docker
+  `config.json`'s `auths` (`"auth": "<base64 of user:password>"`), `kubectl get secret -o yaml`'s `data:` under a
+  name that marks no secret, a hex dump. Each character's own encodings (`\uXXXX`, `%XX`, HTML entities, quote
+  doubling) are matched, and so is a `curl -v` `Authorization: Basic` line (the bearer and basic rule).
+- Why: real tools print these, so it is a leak to fix, not a limitation; matching them needs each known value's
+  encoded forms, which the encoding table doesn't make.
+- Revisit when: the next version: an encoded-variant matcher, base64 at its three alignments plus hex per known value,
+  with the edge characters each alignment leaves dropped; in claude-scrub too.
+
+### A word-led key-shaped stored value hides that word
+- Kind: known limitation.
+- What the operator sees: a value in a `secret_paths` file that looks like a key and starts or ends with a word of 8
+  or more characters (a password beginning `Password` or `nextcloud`, then random characters) hides that word wherever
+  other text has it with no token character after it (a start) or before it (an end): `Password: hunter` reads
+  `[redacted]: hunter`. The value itself is hidden either way.
+- Why: a cut piece is the value's first or last 8 or more characters where the text's run of token characters ends,
+  and a word-led value's first 8 are the word. Letter-only pieces needing 16 characters would end it, but then a cut
+  could show up to 15 characters of about one random key in five.
+- Revisit when: a real stored value's word is hidden somewhere it matters.
+- Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".
+
+### A piece from the middle of a stored value shows
+- Kind: known limitation.
+- What the operator sees: a command that slices the middle of a `secret_paths` value shows that slice: `cut -c3-30`
+  of a key file shows 28 characters, `fold -w 16` its middle rows, and a character-level word diff (`git diff
+  --word-diff-regex=.`) of a rotated token shows most of it. A head or a tail of 8 or more characters is hidden.
+- Why: a middle piece has neither of the value's ends, so no rule can tell it from other text; matching every
+  substring of every value would hide ordinary text.
+- Revisit when: a middle piece of a stored value shows in practice.
+- Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".
+
+### A cut of a random stored token with no 12-character letter and digit run shows
+- Kind: known limitation.
+- What the operator sees: a random token stored in a `secret_paths` file with no vendor prefix a token rule knows,
+  and no run of 12 letters and digits holding both (its `-`, `_`, `+` or `/` break the runs), has no cut pieces, so a
+  byte or width cut of it shows the piece. By length, of random base64url tokens 18% have no pieces at 20 characters,
+  10% at 24, 3% at 32, 1% at 40, about none from 64; of base62 3% at 20 (those with no digit); of hex none. The whole
+  value is always hidden, and vendor tokens have pieces through their token rule.
+- Why: the run rule is what keeps labels, model ids, paths and hostnames in a key file from having pieces; seven
+  other key-shape tests were measured and none kept 99% of 20-character tokens on every alphabet without new false
+  hides (the best, an 8-character run of any two classes, went from 9 to 69 files with false hides).
+- Revisit when: a cut key piece ever shows in practice.
+- Approved: 2026-11-08, the maintainer picked "Accept (Recommended)".

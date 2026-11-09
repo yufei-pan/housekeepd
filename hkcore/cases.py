@@ -27,7 +27,13 @@ from hkcore.toolspec import canonical_args, fix_label, overlay_file
 from hkcore.triage import cap_output, decides_push
 
 WAIT_S = 180    # from the case opening to its push, at the latest
-#   the user's pick, "Wait up to 3 min, then push": it covers all 91 measured verdicts (p99 100 s, max 146 s, 2026-11-07)
+#   at xhigh, every triage's level: a simulation of the 110 real alerts of 2026-11-03 to 11-07, with xhigh replay times,
+#   put an alert's verdict at p50 48 s, p90 85 s, p99 132 s on an idle model server, so 180 s misses 0.2 per 110 (0.9
+#   at the slower service ratio). Idle is what the server was: its /slots, sampled every 10 s from 2026-11-07 18:44 to
+#   11-08 14:33 (6,465 samples), was busy 1.8% of the time and never held two requests at once. Shared the whole time
+#   the same simulation misses 11 to 25, from bursts of alerts, and a second lane can't help: the server's throughput
+#   is fixed. The user kept 180 s on 2026-11-08 (docs/limitations.md). The replay answered tools from recordings, so
+#   live xhigh verdicts may run somewhat longer.
 LATE_PUSH_S = 1800    # a capture or hog that went to the digest still pushes on a late push verdict this long
 #   not measured: no capture or hog has gone to the digest yet; half an hour is how long a late why still beats the digest
 P_ALERT, P_URGENT, P_JUDGE, P_LOOK = 0, 1, 2, 3    # triage queue priorities, the lowest first
