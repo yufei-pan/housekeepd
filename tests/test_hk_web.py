@@ -3198,3 +3198,28 @@ def test_a_long_prefixed_block_is_held_in_linear_time():
     out += door.end()
     assert time.process_time() - start < 3    # 0.75 s CPU measured; a re-scan of the hold per line would take minutes
     assert run[:12] not in "".join(out) and "".join(out) == scrub.redact("".join(lines))
+
+
+def test_a_deeply_nested_answer_or_body_never_passes_text_through(srv):
+    """claude-scrub's W49 found its hook passing a result through when its walk failed on deep nesting. Here every walk
+    before the door fails closed: an answer json's parser could have made (it stops near 10,000 levels) is walked and
+    redacted whole; one deeper than the walk can go answers 500 with nothing of it; a body too deep to parse answers
+    400 naming no content (made-up token)."""
+    tok = "gh" "p_" + "Ab1" * 12
+    deep = tok
+    for _ in range(9000):
+        deep = [deep]
+    srv.engine.status_result = {"x": deep}
+    code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
+    assert code == 200 and tok not in body.decode() and "[redacted]" in body.decode()
+    for _ in range(16000):    # past the walk's reach (the recursion limit, 20000)
+        deep = [deep]
+    srv.engine.status_result = {"x": deep}
+    code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
+    assert code == 500 and json.loads(body) == {"error": "internal error"}
+    srv.engine.status_result = {"x": "ok"}
+    raw = ("[" * 12000 + json.dumps(tok) + "]" * 12000).encode()
+    code, _, body = unix_request(srv.sock, "POST", "/api/tell", body=raw,
+                                 headers={**user(srv), "Content-Type": "application/json"})
+    assert code == 400 and tok not in body.decode() and "Ab1" not in body.decode()
+
