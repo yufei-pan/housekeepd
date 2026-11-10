@@ -11,7 +11,9 @@ RAW_KEY_START and raw_bytes; X509_LABELS, PEM_ARMOUR_ANY, PEM_HEADER_LINE, BASE6
 PPK_PUBLIC, PPK_STRUCTURE; strict_b64, holds_key_start, der_tags, ssh_blob, public_body, public_block, blob_spans,
 public_cuts): secretfiles.values_of reads a file's text through them, so a key folder's positively public material (an
 SSH public key's blob, a certificate, a public key, a .ppk's public and structure lines) is no stored value, and
-anything that doesn't parse cleanly stays stored. They match it but for these, on purpose:
+anything that doesn't parse cleanly stays stored. The same branch made an SSH key-type header's base64 public in
+public_len and public_tail (R63: SSH_HEADER_NAMES, SSH_HEADER_B64, ssh_head, ssh_tail), so a stored key line that ends
+or starts in one hides nothing of other keys' public lines. They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -533,29 +535,67 @@ def _pem_value(v):
     return any(re.search(p, v) for n, p in TOKEN_RULES if n == "private-key")
 
 
+# An SSH key's blob starts with its key type: a 4-byte length, then the name (RFC 4251's string). That header's base64
+# is the same in every key of the type, so it is public too (claude-scrub's R63): a head piece must run PIECE_MIN past
+# the longest start of the value that ends one (ssh_head), and a tail piece PIECE_MIN before the longest end that starts
+# one (ssh_tail). Without it, ssh-keygen's default RSA key (3072 bits), stored line by line, hid 14 characters of every
+# other RSA-3072 public key: its 9th body line ends `...AAAAB3NzaC1yc2`, the start of its private section's `ssh-rsa`.
+# Such a start or end counts from PIECE_MIN (8) characters: a shorter header part can't make a piece alone, so it never
+# hides other keys' public material, and counted, a chance match would let a cut show 1 to 3 more characters (over every
+# body line of 200 keys of each of 23 types, a line starts with 1, 2 or 3 characters that end a header's base64 by
+# chance on 30%, 0.6% and under 0.1% of lines, and never more; a real header split by the wrap is 12 to 25 characters at
+# the end of an OpenSSH line, or 18 at its start).
+SSH_HEADER_NAMES = (b"ssh-rsa", b"ssh-dss", b"ssh-ed25519", b"ssh-ed448", b"ecdsa-sha2-nistp256", b"ecdsa-sha2-nistp384",
+                    b"ecdsa-sha2-nistp521", b"sk-ssh-ed25519@openssh.com", b"sk-ecdsa-sha2-nistp256@openssh.com")
+# Each header at the three byte alignments base64 can put it at (3 bytes are 4 characters), kept to the characters its
+# own bytes decide: a character holds 6 bits, so after k bytes the header's whole characters run from index ceil(8k / 6)
+# to floor((8k + 8 * its length) / 6).
+SSH_HEADER_B64 = tuple(sorted({
+    binascii.b2a_base64(bytes(k) + h, newline=False).decode()[-(-8 * k // 6):(8 * k + 8 * len(h)) // 6]
+    for h in (len(n).to_bytes(4, "big") + n for n in SSH_HEADER_NAMES) for k in range(3)}))
+
+
+@functools.lru_cache(maxsize=None)    # one per known value
+def ssh_head(v):
+    """The length of v's longest start that ends a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0."""
+    return max((n for h in SSH_HEADER_B64 for n in range(PIECE_MIN, min(len(h), len(v)) + 1) if h.endswith(v[:n])),
+               default=0)
+
+
+@functools.lru_cache(maxsize=None)    # one per known value
+def ssh_tail(v):
+    """The length of v's longest end that starts a key-type header's base64 (SSH_HEADER_B64), from PIECE_MIN; else 0."""
+    return max((n for h in SSH_HEADER_B64 for n in range(PIECE_MIN, min(len(h), len(v)) + 1) if h.startswith(v[-n:])),
+               default=0)
+
+
 @functools.lru_cache(maxsize=None)    # one per known value
 def public_len(v):
+    """How many of v's first characters are public: a Telegram bot's id, a password hash's parameters, a private key's
+    armour before its body, a vendor's header (PUBLIC_HEADER_LIST), or an SSH key-type header's base64 (ssh_head),
+    whichever is longest. A head piece must hold PIECE_MIN characters past it."""
     if re.fullmatch(dict(TOKEN_RULES)["telegram-bot-token"], v):
-        return v.index(":") + 1
-    hashed = re.fullmatch(dict(TOKEN_RULES)["password-hash"], v)
-    if hashed:
-        return hashed.end(hashed.lastgroup)
-    if _pem_value(v):
-        return re.search(PEM_HEAD + _PEM_BREAKS, v).end()
-    return next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
+        n = v.index(":") + 1
+    elif hashed := re.fullmatch(dict(TOKEN_RULES)["password-hash"], v):
+        n = hashed.end(hashed.lastgroup)
+    elif _pem_value(v):
+        n = re.search(PEM_HEAD + _PEM_BREAKS, v).end()
+    else:
+        n = next((len(h) for h in PUBLIC_HEADER_LIST if v.startswith(h)), 0)
+    return max(n, ssh_head(v))
 
 
 @functools.lru_cache(maxsize=None)    # one per known value
 def public_tail(v):
     """How many of v's last characters are public: from a private key's last END line, with the breaks before it, to
-    the end of v (a certificate stored after the key too); 0 for any other value. A tail piece must hold PIECE_MIN
-    characters before it. The last END, not the first (claude-scrub's W50): a value holding two keys keeps the second
-    key's body private, so a tail cut of it is hidden."""
+    the end of v (a certificate stored after the key too), or an SSH key-type header's base64 (ssh_tail), whichever is
+    longer; 0 for any other value. A tail piece must hold PIECE_MIN characters before it. The last END, not the first
+    (claude-scrub's W50): a value holding two keys keeps the second key's body private, so a tail cut of it is hidden."""
     head = re.search(PEM_HEAD, v) if _pem_value(v) else None
     m = None
     for m in re.compile(_PEM_BREAKS + PEM_TAIL).finditer(v, head.end()) if head else ():
         pass
-    return len(v) - m.start() if m else 0
+    return max(len(v) - m.start() if m else 0, ssh_tail(v))
 
 
 def key_shaped(v):

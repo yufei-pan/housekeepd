@@ -1,10 +1,12 @@
 """secret_paths: the exact values in the operator's key files join Config.secrets(), so every redaction point (pushes,
 the digest, stored lines, everything the triage model is sent) takes them out, and nothing read is ever logged."""
+import base64
 import json
 import os
 import random
 import re
 import string
+import struct
 import sys
 
 import pytest
@@ -932,3 +934,119 @@ def test_public_removed_keeps_line_numbers(made):
                 assert len(_LINE_END.split(out)) == len(_LINE_END.split(t)), t[:40]
                 assert _LINE_END.findall(out) == _LINE_END.findall(t), t[:40]
                 assert out == lf.replace("\n", end), t[:40]
+
+
+# SSH key-type headers are public in the piece test (claude-scrub's R63), and a key folder's values hide nothing of
+# other keys' public material but an SSH2 key's comment (its design, section 2.4).
+@pytest.fixture(scope="module")
+def key_sets(tmp_path_factory):
+    """(putty, sets): 5 key sets (hk_keygen.key_sets), two key folders and three other keys' sets, with puttygen's part
+    when it is on PATH."""
+    if not all([hk_keygen.have(t) for t in sorted(hk_keygen.TOOLS)]):
+        pytest.skip("no openssl or ssh-keygen on PATH")
+    putty = hk_keygen.have("puttygen", so="test_other_keys_public_material_loses_only_the_ssh2_comment did not run")
+    return putty, hk_keygen.key_sets(5, tmp_path_factory.mktemp("sets"), putty)
+
+
+def _hidden_by(monkeypatch, values, text):
+    """Where redact() hides something in text with these stored values and no pattern: the known values and their cut
+    pieces alone."""
+    with monkeypatch.context() as m:
+        m.setattr(scrub, "_TOKENS", [])
+        m.setattr(scrub, "_VALUES", [])
+        return scrub.hidden_spans(text, tuple(values))
+
+
+def test_an_rsa_3072_private_line_hides_nothing_of_other_public_keys(key_sets, monkeypatch):
+    """ssh-keygen's default RSA key (3072 bits) has a 9th body line that ends in its private section's `ssh-rsa` header.
+    Stored line by line, its tail piece hid those 14 characters in every other RSA-3072 public key. A key type's header
+    is the same in every key of the type, so it is public in the piece test."""
+    _putty, sets = key_sets
+    name = b"ssh-" b"rsa"
+    head = struct.pack(">I", len(name)) + name
+    header = base64.b64encode(head).decode()[:len(head) * 8 // 6]    # the characters its own bytes decide, 6 bits each
+    key = sets[0]["rsa3072"]
+    lines = _body(key)
+    values = values_of(key)
+    assert lines[8].endswith(header) and lines[8] in values
+    for s in sets[1:4]:
+        pub = s["rsa3072.pub"]
+        for text in (pub, 'from="10.0.0.0/8",no-agent-forwarding ' + pub, "host.example " + " ".join(pub.split()[:2])):
+            assert header in text and _hidden_by(monkeypatch, values, text) == [], text[:40]
+
+
+def test_ssh_header_parts_count_from_eight_characters():
+    """A start or end of a value that is part of a key-type header's base64 counts from PIECE_MIN (8): a shorter part
+    can't make a piece alone, and counted, a chance match would let a cut show 1 to 3 more characters."""
+    assert len(scrub.SSH_HEADER_B64) == 3 * len(scrub.SSH_HEADER_NAMES)    # each name at its three byte alignments
+    for h in scrub.SSH_HEADER_B64:
+        assert (scrub.ssh_head(h[-7:] + "x" * 20), scrub.ssh_head(h[-8:] + "x" * 20)) == (0, 8), h
+        assert (scrub.ssh_tail("x" * 20 + h[:7]), scrub.ssh_tail("x" * 20 + h[:8])) == (0, 8), h
+        assert scrub.public_len(h[-8:] + "x" * 20) == 8 and scrub.public_tail("x" * 20 + h[:8]) == 8, h
+        assert scrub.public_len(h + "x" * 20) == len(h) and scrub.public_tail("x" * 20 + h) == len(h), h
+
+
+def _folder(s, i):
+    """Key set s as a key folder (claude-scrub's design, section 2.4): file name -> text. i names its known_hosts
+    line's host."""
+    files = {}
+    for kind in hk_keygen.SSH_KINDS:
+        pub = s[kind + ".pub"].strip()
+        files.update({kind: s[kind], kind + ".pub": pub + "\n",
+                      "authorized_keys-" + kind: 'from="10.0.0.0/8",no-agent-forwarding ' + pub + "\n",
+                      "known_hosts-" + kind: "host%d.example " % i + " ".join(pub.split()[:2]) + "\n"})
+    for kind in hk_keygen.PUTTY_KINDS:
+        files["ppk-" + kind], files["ppkpub-" + kind] = s["ppk-" + kind], s["ppkpub-" + kind]
+    files.update({"sshcom": s["sshcom"], "sshcompub": s["sshcompub"], "combined": s["rsa.key"] + s["rsa.crt"],
+                  "ec.crt": s["ec.crt"]})
+    return files
+
+
+def _private_lines(s):
+    """Key set s's private lines: its OpenSSH keys' and RSA key's body lines, the SSH2 key's, and the .ppk keys'
+    Private-Lines."""
+    out = [x for kind in hk_keygen.SSH_KINDS for x in _body(s[kind])] + _body(s["rsa.key"]) + _body(s["sshcom"])
+    for kind in hk_keygen.PUTTY_KINDS:
+        lines = s["ppk-" + kind].splitlines()
+        k = next(i for i, x in enumerate(lines) if x.startswith("Private-" "Lines:"))
+        out += lines[k + 1:k + 1 + int(lines[k].split(":")[1])]
+    return out
+
+
+def _others(s):
+    """Key set s's public material as other text shows it, 27 texts: each .pub line alone, with an option and as a
+    known_hosts line; the .ppk keys' OpenSSH public keys; the SSH2 public block; both certificates."""
+    out = []
+    for kind in hk_keygen.SSH_KINDS:
+        pub = s[kind + ".pub"]
+        out += [pub, 'from="x" ' + pub, "h " + " ".join(pub.split()[:2]) + "\n"]
+    return out + [s["ppkpub-" + kind] for kind in hk_keygen.PUTTY_KINDS] + [s["sshcompub"], s["ec.crt"], s["rsa.crt"]]
+
+
+def test_other_keys_public_material_loses_only_the_ssh2_comment(key_sets, monkeypatch, capsys):
+    """Two key folders stored, then three other key sets' public material of the same kinds read. Every private line is
+    a value, and what the folders' values hide of the other keys' public text lies in an SSH2 public block's
+    `Comment: "rsa-key-<date>"` line alone: puttygen gives every RSA key made on one day that comment, and the folder's
+    SSH2 private key stores it as a header line (header lines are free text, so they stay stored: the accepted cost)."""
+    putty, sets = key_sets
+    if not putty:
+        pytest.skip("no puttygen on PATH")
+    kept = private = hit = texts = chars = total = 0
+    outside = []    # hidden spans that lie in no such Comment line
+    for i, s in enumerate(sets[:2]):
+        values = list(dict.fromkeys(v for text in _folder(s, i).values() for v in values_of(text)))
+        lines = [x for x in _private_lines(s) if len(x) >= MIN_CHARS]    # a shorter one is no value
+        kept, private = kept + sum(x in values for x in lines), private + len(lines)
+        for text in (t for other in sets[2:] for t in _others(other)):
+            spans = _hidden_by(monkeypatch, values, text)
+            for a, b in spans:
+                start, end = text.rfind("\n", 0, a) + 1, text.find("\n", a)
+                end = len(text) if end < 0 else end
+                if not (text[start:end].startswith('Comment: "rsa-key-') and b <= end):
+                    outside.append((text[:24], text[a:b]))
+            texts, total, hit = texts + 1, total + len(text), hit + bool(spans)
+            chars += sum(b - a for a, b in spans)
+    with capsys.disabled():    # the figure, for the stage's acceptance (shown when the test runs without -n)
+        print("\n   private lines stored %d of %d; other keys' public texts hit %d of %d, characters hidden %d of %d "
+              "(%d spans outside a Comment line)" % (kept, private, hit, texts, chars, total, len(outside)))
+    assert kept == private and not outside, outside[:3]

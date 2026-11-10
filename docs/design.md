@@ -1296,7 +1296,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   `$y$j9T$`, read from the password-hash rule's named groups), and everything of a stored value before a private key's
   body (its BEGIN line and break, and a PEM block before it, as `openssl ecparam -genkey` or an mTLS bundle writes);
   everything after the body, from its END line, is a public tail (`scrub.public_tail`), so a tail piece needs 8
-  characters of the body before it too. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
+  characters of the body before it too. An SSH key type's header in base64 (`AAAAB3NzaC1yc2` for `ssh-rsa`, at each of
+  base64's three byte alignments: `scrub.SSH_HEADER_B64`) is public at either end, where a stored value starts or ends
+  in 8 or more of its characters: ssh-keygen's RSA-3072 key has a line ending in its private section's `ssh-rsa`, which
+  hid 14 characters of every other RSA-3072 public key. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
 - **Known values in any encoding.** A known value matches however a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape
