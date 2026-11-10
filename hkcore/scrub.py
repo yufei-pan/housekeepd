@@ -6,12 +6,12 @@ The rules below are copied from claude-scrub (its claude_scrub.py): first at com
 prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-b branch at 190818c: TOKEN_RULES,
 VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
 heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. Its rn-a branch
-(2026-11-09, P2a) added public_removed, copied with what it reads (the raw-key starts RAW_H to RAW_KEY_START and
-raw_bytes; X509_LABELS, PEM_ARMOUR_ANY, PEM_HEADER_LINE, BASE64_LINE, SSH_BLOB, SSH_KEY_TYPE, PPK_PUBLIC,
-PPK_STRUCTURE; strict_b64, holds_key_start, der_tags, ssh_blob, public_body, public_block): secretfiles.values_of runs
-it on a file's text first, so a key folder's positively public material (an SSH public key's blob, a certificate, a
-public key, a .ppk's public and structure lines) is no stored value, and anything that doesn't parse cleanly stays
-stored. They match it but for these, on purpose:
+(2026-11-09, P2a) added public_removed and public_pieces, copied with what they read (the raw-key starts RAW_H to
+RAW_KEY_START and raw_bytes; X509_LABELS, PEM_ARMOUR_ANY, PEM_HEADER_LINE, BASE64_LINE, SSH_BLOB, SSH_KEY_TYPE,
+PPK_PUBLIC, PPK_STRUCTURE; strict_b64, holds_key_start, der_tags, ssh_blob, public_body, public_block, blob_spans,
+public_cuts): secretfiles.values_of reads a file's text through them, so a key folder's positively public material (an
+SSH public key's blob, a certificate, a public key, a .ppk's public and structure lines) is no stored value, and
+anything that doesn't parse cleanly stays stored. They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -378,17 +378,18 @@ def der_tags(der):
 
 
 def ssh_blob(field):
-    """Whether base64 is an SSH public-key blob, whole: strings (each a 4-byte length, then that many bytes) that fill
-    it exactly, the first a key-type name (SSH_KEY_TYPE), and no private-key start in it."""
+    """The key-type name (bytes) of an SSH public-key blob in base64, whole: strings (each a 4-byte length, then that
+    many bytes) that fill it exactly, the first a key-type name (SSH_KEY_TYPE), and no private-key start in it; else
+    None."""
     raw = strict_b64(field + '=' * (-len(field) % 4))
     if not raw or holds_key_start(raw):
-        return False
+        return None
     parts, at = [], 0
     while at + 4 <= len(raw):
         n = int.from_bytes(raw[at:at + 4], 'big')
         parts.append(raw[at + 4:at + 4 + n])
         at += 4 + n
-    return at == len(raw) and SSH_KEY_TYPE.fullmatch(parts[0]) is not None
+    return parts[0] if at == len(raw) and SSH_KEY_TYPE.fullmatch(parts[0]) else None
 
 
 def public_body(label, lines):
@@ -396,7 +397,7 @@ def public_body(label, lines):
     bytes hold no private-key start and pass the label's test (X509_LABELS' comment)."""
     text = ''.join(lines)
     if label == 'SSH2 PUBLIC KEY':
-        return ssh_blob(text)
+        return ssh_blob(text) is not None
     der = strict_b64(text)
     if not der or holds_key_start(der):
         return False
@@ -425,19 +426,31 @@ def public_block(bare, i):
     while k < len(bare) and BASE64_LINE.fullmatch(bare[k]):
         k += 1
     end = PEM_ARMOUR_ANY.fullmatch(bare[k]) if k < len(bare) else None
-    if private or k == start or not end or end.group(2, 3) != ('END', label) or not public_body(label, bare[start:k]):
+    if private or not end or end.group(2, 3) != ('END', label) or not public_body(label, bare[start:k]):
         return []
     return [i, *range(start, k), k]
 
 
-def public_removed(text):
-    """text with what is positively public blanked, for a harvest to read (P2a, R174): an SSH public-key blob's field
-    becomes spaces of its length (the rest of its line is still read: an authorized_keys option's token, a JSON or YAML
-    line's other fields); a whole block whose body passes its label's test becomes line ends, its header lines kept
-    (public_block); a .ppk's Public-Lines become line ends when together they are an SSH blob, and so do its structure
-    lines (PPK_STRUCTURE). Everything else stays, so a block or line in doubt is stored: over-hiding is the only cost.
-    Every line end stays, so no line moves."""
-    lines = re.split(r'(?<=\n)|(?<=\r)(?!\n)', text)  # each line with its own line end: \n, \r\n or \r (R45)
+def blob_spans(line):
+    """The (start, end) of each SSH public-key blob field in a line (ssh_blob), taking in the key-type name right before
+    it when that is the blob's own: stored alone, the name would hide that type in every public key line (R178's
+    reason)."""
+    spans = []
+    for f in SSH_BLOB.finditer(line):
+        name = ssh_blob(f.group())
+        if name:  # the name as its own word, then spaces or tabs, then the blob
+            word = re.search(r'(?<![a-z0-9@.-])' + re.escape(name.decode()) + r'[ \t]+\Z', line[:f.start()])
+            spans.append((word.start() if word else f.start(), f.end()))
+    return spans
+
+
+def public_cuts(text):
+    """Each line of text with its own line end (\n, \r\n or \r: R45), and what of it is positively public (P2a,
+    R174): None when the whole line is (a whole block's BEGIN, body or END line whose body passes its label's test,
+    public_block; a .ppk's Public-Lines when together they are an SSH blob; a .ppk structure line, PPK_STRUCTURE), else
+    its blob fields' spans (blob_spans). Everything else is kept, so a block or line in doubt is stored: over-hiding is
+    the only cost."""
+    lines = re.split(r'(?<=\n)|(?<=\r)(?!\n)', text)
     bare = [x.strip(' \t\r\n') for x in lines]
     drop = set()
     for i, s in enumerate(bare):
@@ -447,12 +460,38 @@ def public_removed(text):
         if PPK_STRUCTURE.fullmatch(s):
             drop.add(i)
         n = PPK_PUBLIC.fullmatch(s)
-        public = bare[i + 1:i + 1 + int(n.group(1))] if n else []
-        if public and len(public) == int(n.group(1)) and ssh_blob(''.join(public)):
-            drop.update(range(i + 1, i + 1 + len(public)))
-    return ''.join(x[len(x.rstrip('\r\n')):] if i in drop else
-                   SSH_BLOB.sub(lambda f: ' ' * len(f.group()) if ssh_blob(f.group()) else f.group(), x)
-                   for i, x in enumerate(lines))
+        # a count can't exceed the file's lines, so a longer digit string is no count (and int() refuses one of over
+        # 4,300 digits, R183); with none, k is 0 and the empty text is no blob
+        k = int(n.group(1)) if n and len(n.group(1)) <= len(str(len(bare))) else 0
+        if i + k < len(bare) and ssh_blob(''.join(bare[i + 1:i + 1 + k])):
+            drop.update(range(i + 1, i + 1 + k))
+    return [(x, None if i in drop else blob_spans(x)) for i, x in enumerate(lines)]
+
+
+def public_removed(text):
+    """text with what is positively public blanked (public_cuts), for a harvest to read: a public line becomes its
+    line end, and a blob field (with its key-type name) spaces of its length, so the rest of its line is still read (an
+    authorized_keys option's token, a JSON or YAML line's other fields). Every line end stays, so no line moves."""
+    out = []
+    for x, spans in public_cuts(text):
+        if spans is None:
+            x = x[len(x.rstrip('\r\n')):]
+        for a, b in spans or ():
+            x = x[:a] + ' ' * (b - a) + x[b:]
+        out.append(x)
+    return ''.join(out)
+
+
+def public_pieces(text):
+    """The text a harvest stores whole as a line once public material is out (R181): each line stripped, a public line
+    giving none, and a line a blob was cut from giving the text on each side of the blob, so a value typed beside a
+    public key (a token, a private value, a comment) is stored alone, as a line's text is, and not with the blob's
+    spaces inside it, which no text shows."""
+    pieces = []
+    for x, spans in public_cuts(text):
+        ends = [0, *(e for span in spans for e in span), len(x)] if spans is not None else []
+        pieces += [x[a:b].strip(' \t\r\n') for a, b in zip(ends[::2], ends[1::2])]
+    return [p for p in pieces if p]
 
 
 # ---------------------------------------------------------------- end of the copy -------------------------------

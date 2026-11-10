@@ -6,9 +6,10 @@ it there; following one can only add values to redact), and a folder met twice, 
 A file's values come from its text with no regard to its format (values_of): every key-shaped run of characters
 anywhere, every line whole, the value after a name that marks a secret, a netrc or pgpass password. Values shorter than
 MIN_CHARS are left out. Formats are read only to drop what is positively public; anything that doesn't parse cleanly
-stays stored (scrub.public_removed, first): an SSH public key's blob, a whole certificate, CSR, CRL or public-key block
-whose body parses as one, and a .ppk's public and structure lines, with every header line kept. Stored, they would
-hide the same public text wherever it shows, and other keys' public text that shares their headers.
+stays stored (scrub.public_removed and public_pieces, first): an SSH public key's blob and its key-type name (the text
+on each side is a line of its own), a whole certificate, CSR, CRL or public-key block whose body parses as one, and a
+.ppk's public and structure lines, with every header line kept. Stored, they would hide the same public text wherever
+it shows, and other keys' public text that shares their headers.
 
 Nothing read is ever logged, printed, stored or put in an error: a path that can't be read is one stderr line naming
 the path and the reason (an OS error's own words, or a fixed word), said once until it changes."""
@@ -78,7 +79,10 @@ def values_of(text):
     """The values to redact from one file's text, in order, each once. No format is parsed for secrets: a file in any
     format (env, toml, yaml, json, ini, netrc, a bare key) gives them by their shape and by a few names. Formats are read
     only to drop what is positively public; anything that doesn't parse cleanly stays stored (scrub.public_removed)."""
-    text = scrub.public_removed(text)    # positively public material is no stored value (P2a): blanked, every line kept
+    # positively public material is no stored value (P2a): 3 reads each line's text without it, a blob's sides apart
+    # (public_pieces), and 1 and 2 read the text with it blanked, every line kept
+    lines = scrub.public_pieces(text)
+    text = scrub.public_removed(text)
     found = []
     for run in _RUN.findall(_ESCAPED_BREAK.sub("\n", text)):    # 1. anything key-shaped, anywhere
         if scrub.key_shaped(run):
@@ -87,7 +91,6 @@ def values_of(text):
         for v in (m.group(2), m.group(3), m.group(4), m.group(5)):
             if v is not None and _named_value(m.group(1), v.strip()):
                 found.append(v.strip())
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
     for line in lines:    # 3. every line whole (exact), and a netrc's or pgpass's password
         if _NETRC_LINE.fullmatch(line):
             found += _NETRC_PASSWORD.findall(line)

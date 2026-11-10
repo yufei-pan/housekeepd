@@ -5,6 +5,7 @@ import os
 import random
 import re
 import string
+import sys
 
 import pytest
 
@@ -267,7 +268,9 @@ def test_the_corpus_logs_stay_readable_and_every_corpus_secret_is_redacted_whole
         finally:
             scrub._TOKENS, scrub._VALUES = patterns
     wiped = [line for line in LOGS if scrub.redact(line, known) != scrub.redact(line, ())]
-    assert wiped == ["PGHOST=db.internal not reachable"]    # the exact line of a file the operator keeps, the one cost
+    # the costs: the exact line of a file the operator keeps, and a key's comment, stored alone since it sits beside a
+    # public blob (R181: the text on each side of a blob is stored as a line's text is)
+    assert wiped == ["ssh-ed25519 key for alice@laptop accepted", "PGHOST=db.internal not reachable"]
     missed = {label for label, secret in SECRETS.items() if secret in known_only("value %s seen" % secret)}
     assert missed == OPEN_MISSES    # the known limitation: see test_known_limitation_what_the_rule_still_misses
     for label, secret in SECRETS.items():
@@ -693,6 +696,7 @@ def _kept_shapes(made, i):
     cb, key = "\n".join(cert_body), "\n".join(rsa_body)
     t = [_tok() for _ in range(20)]
     pw = "Hx" + _r(10) + "!" + _r(6)
+    word, b64v = "Zq" + _r(9) + "7", _r(43, _B64) + "="    # Haiku's two: a 12-letter word, a 32-byte value's base64
     shapes = {
         'Opus F6: an authorized_keys line with environment="TOKEN=..."': (
             'environment="DEPLOY_TOKEN=%s",restrict %s\n' % (t[0], pub), [t[0]]),
@@ -760,6 +764,9 @@ def _kept_shapes(made, i):
         "Haiku: a key cut into two CERTIFICATE blocks": (
             _armoured("CERTIFICATE", p8_body[:12]) + _armoured("CERTIFICATE", p8_body[12:]), p8_body),
         "a blob-shaped field with three = stays stored": ("ssh-ed25519 %s=== made@up\n" % blob, [blob + "==="]),
+        # R181 (Haiku): a value typed after a blob on a key-file line is a value alone, as its line was before P2a
+        "R181: a blob, then a typed word": ("%s %s %s\n" % (pub.split()[0], blob, word), [word]),
+        "R181: a blob, then a base64 private value": ("%s %s %s\n" % (pub.split()[0], blob, b64v), [b64v]),
     }
     for header in ("x-api-token: ", "Comment: ", "Subject: token ", "Version: ", "Hash: ", "Charset: ", "MessageID: "):
         secret = _tok()
@@ -791,12 +798,13 @@ def _dropped_shapes(made):
     private = [_r(64, _B64) for _ in range(3)]
     key = keys["trad_rsa2048"][0].read_text()
     cert = material["certificate"]
+    key_type = pub.split()[0]    # it goes with its blob (blob_spans): alone it would hide that type in every key line
     shapes = {
-        "a .pub line's blob": (pub + "\n", [blob], []),
+        "a .pub line's blob": (pub + "\n", [blob, key_type], []),
         "an authorized_keys line's blob, after its options": (
-            'from="10.0.0.0/8",no-agent-forwarding ' + pub + "\n", [blob], []),
-        "a known_hosts line's blob": ("host1.example " + " ".join(pub.split()[:2]) + "\n", [blob], []),
-        "a JSON config's public key": (json.dumps({"public_key": pub}) + "\n", [blob], []),
+            'from="10.0.0.0/8",no-agent-forwarding ' + pub + "\n", [blob, key_type], []),
+        "a known_hosts line's blob": ("host1.example " + " ".join(pub.split()[:2]) + "\n", [blob, key_type], []),
+        "a JSON config's public key": (json.dumps({"public_key": pub}) + "\n", [blob, key_type], []),
         "two certificates in one file": (cert + cert, _body(cert), []),
         "a certificate, then a private key": (cert + key, _body(cert), _body(key)),
     }
@@ -822,6 +830,8 @@ def test_public_removed_keeps_every_secret_beside_public_material(made):
         for name, (text, secrets) in _kept_shapes(made, i).items():
             values = values_of(text)
             assert all(s.strip() in values for s in secrets), (name, sum(s.strip() not in values for s in secrets))
+            shown = scrub.redact(text, values)    # and hidden in the text it came from (R181: by redact's output)
+            assert all(s.strip() not in shown for s in secrets), name
     # and a key file alone keeps every line of 8 or more characters but its armour, in all 25 types: no private line
     # reads as public material (an OpenSSH body line starting `AAAA` is no blob), and a DEK key's headers stay
     keys, _material = made
@@ -855,10 +865,14 @@ def test_public_removed_drops_public_material(made, monkeypatch):
         assert not any(x in v for x in gone for v in values), name
         assert all(x in values for x in kept), name
     with monkeypatch.context() as m:    # and no shape is an empty case: before P2a some of it was stored
-        m.setattr(scrub, "public_removed", lambda text: text)
+        m.setattr(scrub, "public_cuts", lambda text: [(x, []) for x in re.split(r"(?<=\n)|(?<=\r)(?!\n)", text)])
         for name, (text, gone, _kept) in shapes.items():
             assert any(x in v for x in gone for v in values_of(text)), name
     assert scrub.public_removed(material["pkcs7"]) == material["pkcs7"]    # no positive test: stored
+    # R183: a Public-Lines count longer than the text has lines is no count, so the line after it stays (a count one
+    # digit past int()'s limit would raise); the count line itself is a .ppk structure line, and goes
+    huge = "Public-Lines: " + "9" * (sys.int_info.default_max_str_digits + 1) + "\nx\n"
+    assert scrub.public_removed(huge) == "\nx\n" and scrub.public_pieces(huge) == ["x"]
     # each positive test: the public material made here passes its own, and no label without a test takes it
     for name, label in (("certificate", "CERTIFICATE"), ("csr", "CERTIFICATE REQUEST"), ("crl-rsa", "X509 CRL"),
                         ("crl-ec", "X509 CRL"), ("crl-ed25519", "X509 CRL"), ("spki-rsa", "PUBLIC KEY"),
