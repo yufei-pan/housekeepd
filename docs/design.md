@@ -1220,17 +1220,27 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   folder is followed (the operator put it there, and a followed link can only add values to redact); a folder met
   twice, by a loop, is walked once, by (device, inode). Text is UTF-8 (a BOM is dropped, a byte that isn't UTF-8 costs
   only its own line); a file with a NUL byte is "not text".
-- **Which values (`secretfiles.values_of`): no format is parsed.** Format parsers were tried first and every review
-  found another format they got wrong (YAML `name:` headers, URLs, paths and the word `password` under secret names,
-  JSON numbers under `token_*`). The rule is the same for env, toml, yaml, json, ini, netrc and a bare key:
-  0. *Public material out first* (`scrub.public_removed`, copied from claude-scrub). An SSH public key's blob becomes
-     spaces (the rest of its line is still read: an `authorized_keys` option's token, a JSON line's other fields); a
-     PEM block with a public label (certificates, requests, CRLs, public keys, parameters, PKCS#7, CMS, OpenPGP public
-     keys and signatures, SSH2 public keys, SSH signatures) becomes line ends to its own END line, or only its BEGIN
-     line when it has none, unless its body's bytes hold a DER or OpenSSH private-key start (a mislabelled key stays
-     stored); a `.ppk`'s lines but its Private-Lines become line ends. No line moves. Stored, public material would
-     hide the same public text wherever it shows. Header lines inside a private block (`Comment:`, `DEK-Info:`) are
-     free text and stay values.
+- **Which values (`secretfiles.values_of`): no format is parsed for secrets; formats are read only to drop what is
+  positively public, and anything that doesn't parse cleanly stays stored.** Format parsers were tried first and
+  every review found another format they got wrong (YAML `name:` headers, URLs, paths and the word `password` under
+  secret names, JSON numbers under `token_*`). The rule is the same for env, toml, yaml, json, ini, netrc and a bare
+  key:
+  0. *Positively public material out first* (`scrub.public_removed`, copied from claude-scrub). Formats are read only
+     to drop what is positively public; anything that doesn't parse cleanly stays stored, so a parsing mistake
+     over-hides and never leaks. An SSH public key's blob field becomes spaces when it decodes whole as one (strings
+     that fill it, a key-type name first); the rest of its line is still read (an `authorized_keys` option's token, a
+     JSON line's other fields). A PEM block's base64 lines and armour become line ends only when the block is whole
+     (its BEGIN line alone, optional `Name: value` headers and a blank line, base64 lines only, its own END line alone)
+     and its body passes its label's test: the X.509 family (CERTIFICATE, X509 and TRUSTED CERTIFICATE, CERTIFICATE
+     REQUEST and NEW CERTIFICATE REQUEST, X509 CRL, PUBLIC KEY) one complete DER SEQUENCE whose last element is a BIT
+     STRING; RSA PUBLIC KEY a SEQUENCE of exactly two INTEGERs; SSH2 PUBLIC KEY an SSH blob. A body holding a DER or
+     OpenSSH private-key start never goes, nor does a block with a Proc-Type or DEK-Info header, nor any other label.
+     A `.ppk`'s Public-Lines become line ends when together they are an SSH blob, and so do its structure lines, each
+     whole (the key-type line, `Encryption:`, `Key-Derivation:` and the Argon2 costs, the Public-Lines and
+     Private-Lines counts): stored, the key-type line would hide that type in every other key's public line. Header
+     lines always stay (a PEM block's, a `.ppk`'s `Comment:`): they are free text where a secret may be typed. So do a
+     `.ppk`'s `Argon2-Salt:` and `Private-MAC:` lines, and whatever follows the key. No line moves. Stored, public
+     material would hide the same public text wherever it shows.
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
      is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught.

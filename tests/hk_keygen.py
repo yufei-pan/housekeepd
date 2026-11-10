@@ -11,8 +11,8 @@ from pathlib import Path
 
 PW = "pass:" + "throw" + "away" + "phrase"    # letters only: no rule reads it as a password
 SPW = "throw" + "away" + "phrase"
-# The 23 key types the scrubbers are measured on: "@" is the key file. A traditional key is made as PKCS#8, then
-# written with `openssl pkey -traditional`.
+# The 23 key types the scrubbers are measured on, and RSA-512 and RSA-768: "@" is the key file. A traditional key is
+# made as PKCS#8, then written with `openssl pkey -traditional`.
 TYPES = {}
 for _b in (256, 384, 521):
     TYPES["ssh_ecdsa%d" % _b] = [["ssh-keygen", "-q", "-t", "ecdsa", "-b", str(_b), "-N", "", "-f", "@"]]
@@ -37,6 +37,10 @@ TYPES["trad_ec384"] = [_ec + ["ec_paramgen_curve:P-384", "-out", "@.p8"],
 TYPES["trad_rsa2048_enc"] = [["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out", "@.p8"],
                              ["openssl", "pkey", "-in", "@.p8", "-traditional", "-aes256", "-passout", PW, "-out", "@"]]
 TYPES["pgp"] = None    # a GnuPG-armoured block of random bytes: a stand-in, no gpg-agent needed (pgp())
+# Traditional RSA-512 and RSA-768 too, whose modulus INTEGER has a short length
+for _b in (512, 768):
+    TYPES["trad_rsa%d" % _b] = [["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:%d" % _b, "-out",
+                                 "@.p8"], ["openssl", "pkey", "-in", "@.p8", "-traditional", "-out", "@"]]
 TOOLS = {"ssh-keygen", "openssl"}    # what keys() and public_material() run
 _told = set()
 
@@ -95,7 +99,7 @@ def _run(*cmd, cwd):
 def public_material(folder):
     """Public material of each kind a key folder holds, made fresh: name -> its text. A certificate, a CSR, CRLs
     (version 2) signed with RSA, EC and Ed25519 keys, SubjectPublicKeyInfo of RSA, EC, Ed25519, Ed448, X25519 and X448
-    keys, a PKCS#1 RSA public key, a PKCS#7 bundle and an ssh public line."""
+    keys, a PKCS#1 RSA public key, a PKCS#7 bundle, an ssh public line and its RFC 4716 form."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     algos = {"rsa": ["RSA", "-pkeyopt", "rsa_keygen_bits:2048"], "ec": ["EC", "-pkeyopt", "ec_paramgen_curve:P-256"],
@@ -121,4 +125,5 @@ def public_material(folder):
     out["pkcs7"] = _run("openssl", "crl2pkcs7", "-nocrl", "-certfile", "rsa.crt", cwd=folder)
     _run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "made@up", "-f", "ssh", cwd=folder)
     out["ssh-public"] = (folder / "ssh.pub").read_text()
+    out["ssh2-public"] = _run("ssh-keygen", "-e", "-f", "ssh.pub", cwd=folder)    # RFC 4716, with its Comment header
     return out

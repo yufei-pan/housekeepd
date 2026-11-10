@@ -7,9 +7,11 @@ prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub
 VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
 heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. Its rn-a branch
 (2026-11-09, P2a) added public_removed, copied with what it reads (the raw-key starts RAW_H to RAW_KEY_START and
-raw_bytes, PUBLIC_PEM_LABEL, PEM_ARMOUR_ANY, SSH_BLOB, SSH_KEY_TYPE, ssh_blob, private_body): secretfiles.values_of runs
-it on a file's text first, so a key folder's public material (an SSH public key's blob, a certificate, a .ppk's public
-lines) is no stored value. They match it but for these, on purpose:
+raw_bytes; X509_LABELS, PEM_ARMOUR_ANY, PEM_HEADER_LINE, BASE64_LINE, SSH_BLOB, SSH_KEY_TYPE, PPK_PUBLIC,
+PPK_STRUCTURE; strict_b64, holds_key_start, der_tags, ssh_blob, public_body, public_block): secretfiles.values_of runs
+it on a file's text first, so a key folder's positively public material (an SSH public key's blob, a certificate, a
+public key, a .ppk's public and structure lines) is no stored value, and anything that doesn't parse cleanly stays
+stored. They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -31,13 +33,11 @@ pass reading codes that only spaces and codes follow to the end of the text as g
 claude-scrub's patterns change, copy them
 again and name the change here."""
 import array
-import base64
 import binascii
 import bisect
 import functools
 import hashlib
 import re
-import struct
 import sys
 import threading
 
@@ -255,16 +255,18 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
 
 
 # ---------------------------------------------------------------- public material ------------------------------
-# Public material in a key folder is no stored value (P2a; R7, R36, R62, R96, R97, R121): stored, a certificate's body,
-# an SSH public key's blob or a .ppk's Public-Lines would hide the same public text wherever it shows, and their shared
-# headers would be pieces of other keys' public material. Both harvests, bare and structured, run public_removed on a
-# file's text first. housekeepd copies this block into hkcore/scrub.py (its values_of runs it first too); its site's
-# drift test compares the copies.
+# Public material in a key folder is no stored value (P2a; R7, R36, R62, R96, R174): stored, a certificate's body, an
+# SSH public key's blob or a .ppk's Public-Lines would hide the same public text wherever it shows, and their shared
+# headers would be pieces of other keys' public material. It goes only when it is positively public: a format is read
+# only to drop what is positively public, and anything that doesn't parse cleanly stays stored, so a parsing mistake
+# over-hides and never leaks (R174, R175). Both harvests, bare and structured, run public_removed on a file's text
+# first. housekeepd copies this block into hkcore/scrub.py (its values_of runs it first too); its site's drift test
+# compares the copies.
 #
 # A raw private key's first bytes, as a scrubber gets them: a byte from 0x80 up arrives as U+FFFD (Claude Code,
 # opencode, pi and housekeepd's runner decode UTF-8 with replacement) or as a surrogate escape (a decoding with
-# surrogateescape, as private_body makes); a byte under 0x80 arrives as itself, NUL and the other control bytes too
-# (R71, R87). private_body reads a block's bytes with RAW_KEY_START.
+# surrogateescape, as holds_key_start makes); a byte under 0x80 arrives as itself, NUL and the other control bytes too
+# (R71, R87). holds_key_start reads a decoded body's bytes with RAW_KEY_START.
 RAW_H = r'[\ufffd\udc80-\udcff]'  # one byte from 0x80 up, as each form shows it
 RAW_X = r'[\s\S]'  # a length byte: any one character
 RAW_HV = r'[^\x00-\x7f]'  # a key byte from 0x80 up: with the bytes after it, it may decode to one character of any
@@ -308,78 +310,149 @@ RAW_KEY_START = ('(?:' + RAW_SEQ + r'(?:\x02\x01\x00\x02' + RAW_H + RAW_X + r'{1
                  + r'|\x02\x01\x010\x05' + raw_bytes(0x06, 0x03, 0x2b, 0x65) + r'[n-q]\x04'
                  + '|0' + RAW_LEN + RAW_OID_PBE + ')'
                  + r'|openssh-key-v1\x00\x00\x00\x00[\x04-\x20][a-z0-9-])')
-# The PEM labels of public material: certificates, certificate requests, CRLs, public keys, parameters, PKCS#7 and CMS,
-# OpenPGP public keys and signatures, SSH2 public keys and SSH signatures. Any other label is stored as before.
-PUBLIC_PEM_LABEL = re.compile(r'(?:TRUSTED |X509 )?CERTIFICATE|(?:NEW )?CERTIFICATE REQUEST|X509 CRL|'
-                              r'(?:RSA |EC |DSA )?PUBLIC KEY|(?:EC |DH |DSA )PARAMETERS|PKCS7|CMS|PGP PUBLIC KEY BLOCK|'
-                              r'PGP SIGNATURE|SSH2 PUBLIC KEY|SSH SIGNATURE')
+# The labels whose body has a positive test (R174). The X.509 family: its DER is one complete SEQUENCE whose last
+# element is a BIT STRING (a signature, or a SubjectPublicKeyInfo's key; a private structure ends in an INTEGER, an
+# OCTET STRING or a context tag). RSA PUBLIC KEY: one SEQUENCE of exactly two INTEGERs, n and e (RSAPrivateKey has
+# nine). SSH2 PUBLIC KEY (RFC 4716): an SSH public-key blob (ssh_blob). Any other label (PKCS7, CMS, parameters,
+# OpenPGP's, SSH signatures, EC or DSA PUBLIC KEY) has no positive test, so its block stays stored.
+X509_LABELS = ('CERTIFICATE', 'X509 CERTIFICATE', 'TRUSTED CERTIFICATE', 'CERTIFICATE REQUEST',
+               'NEW CERTIFICATE REQUEST', 'X509 CRL', 'PUBLIC KEY')
 # An armour line in either style: RFC 7468's five dashes, or RFC 4716's four and a space (SSH2). Groups: the dashes,
 # BEGIN or END, the label.
 PEM_ARMOUR_ANY = re.compile(r'(-{4,5}) ?(BEGIN|END) ([A-Za-z0-9 ]+?) ?-{4,5}')
+PEM_HEADER_LINE = re.compile(r'[A-Za-z0-9-]+:.*')  # a header after BEGIN: `Name: value` (RFC 1421, RFC 4716, OpenPGP)
+BASE64_LINE = re.compile(r'[A-Za-z0-9+/]+=*')  # a body line: base64 alone; the strict decode checks its padding
 # An SSH public-key blob's field: base64 starting `AAAA` (a uint32 length under 256, its first three bytes 0), with
-# the field's padding as written (ssh_blob's decode refuses more than base64's two).
-SSH_BLOB = re.compile(r'(?<![A-Za-z0-9+/=])AAAA[A-Za-z0-9+/]+={0,3}')
+# the field's padding as written; ssh_blob's decode refuses more than base64's two, so a malformed field stays stored
+# (R166).
+SSH_BLOB = re.compile(r'(?<![A-Za-z0-9+/=])AAAA[A-Za-z0-9+/]+=*')
 SSH_KEY_TYPE = re.compile(rb'(?:ssh-|ecdsa-sha2-|sk-|rsa-sha2-)[a-z0-9@.-]+')  # a key-type name's bytes
+PPK_PUBLIC = re.compile(r'Public-Lines:[ \t]*([0-9]+)')  # a .ppk's header naming how many public lines follow
+# A .ppk line that is the format's own structure, whole: its key-type line, Encryption, Key-Derivation and the Argon2
+# cost lines, the Public-Lines and Private-Lines counts. No free text fits one, so it goes (R170); the Comment,
+# Argon2-Salt and Private-MAC lines, and any other line, stay (R171, R174). Stored, the key-type line would hide that
+# key type in every other key's public line (the folder test, A2's fix round 1: 882 of 60,810 characters of other
+# keys' public text hidden, against 162 without it).
+PPK_STRUCTURE = re.compile(r'PuTTY-User-Key-File-[0-9]+:[ \t]*' + SSH_KEY_TYPE.pattern.decode() + '|'
+                           r'Encryption:[ \t]*(?:none|aes256-cbc)|Key-Derivation:[ \t]*Argon2(?:id|i|d)|'
+                           r'(?:Argon2-(?:Memory|Passes|Parallelism)|Public-Lines|Private-Lines):[ \t]*[0-9]+')
+
+
+def strict_b64(text):
+    """The bytes of strict base64 (its alphabet only, padding only at its end), or None."""
+    try:
+        return binascii.a2b_base64(text, strict_mode=True)
+    except ValueError:
+        return None
+
+
+def holds_key_start(data):
+    """Whether bytes hold a DER or OpenSSH private-key start: RAW_KEY_START, on them decoded with surrogateescape."""
+    return re.search(RAW_KEY_START, data.decode('utf-8', 'surrogateescape')) is not None
+
+
+def der_tags(der):
+    """The tags of a DER SEQUENCE's elements, when der is exactly one complete SEQUENCE that its elements fill; else
+    None."""
+    def element(at):  # (tag, where its content starts, where it ends), or None when it runs past der
+        if at + 2 > len(der):
+            return None
+        start, n = at + 2, der[at + 1]
+        if n & 0x80:  # the long form: the low 7 bits count the length's bytes (0x80 alone is BER's indefinite form)
+            k = n & 0x7f
+            if not k or start + k > len(der):
+                return None
+            n, start = int.from_bytes(der[start:start + k], 'big'), start + k
+        return (der[at], start, start + n) if start + n <= len(der) else None
+    top = element(0)
+    if not top or top[0] != 0x30 or top[2] != len(der):
+        return None
+    tags, at = [], top[1]
+    while at < len(der):
+        e = element(at)
+        if not e:
+            return None
+        tags.append(e[0])
+        at = e[2]
+    return tags
 
 
 def ssh_blob(field):
-    """An SSH public-key blob: base64 of a uint32 n (its 4 bytes), then n bytes of a key-type name (SSH_KEY_TYPE)."""
-    try:
-        raw = base64.b64decode(field + '=' * (-len(field) % 4), validate=True)
-    except (binascii.Error, ValueError):
+    """Whether base64 is an SSH public-key blob, whole: strings (each a 4-byte length, then that many bytes) that fill
+    it exactly, the first a key-type name (SSH_KEY_TYPE), and no private-key start in it."""
+    raw = strict_b64(field + '=' * (-len(field) % 4))
+    if not raw or holds_key_start(raw):
         return False
-    return len(raw) > 4 and SSH_KEY_TYPE.fullmatch(raw[4:4 + struct.unpack('>I', raw[:4])[0]]) is not None
+    parts, at = [], 0
+    while at + 4 <= len(raw):
+        n = int.from_bytes(raw[at:at + 4], 'big')
+        parts.append(raw[at + 4:at + 4 + n])
+        at += 4 + n
+    return at == len(raw) and SSH_KEY_TYPE.fullmatch(parts[0]) is not None
 
 
-def private_body(lines):
-    """Whether a block's body is a private key (R97, R121): a converter's label or a mislabel can put one under BEGIN
-    CERTIFICATE. The body is its lines that are neither blank nor a `Name: value` header, as base64; it is private when
-    its bytes, decoded with surrogateescape, hold a DER or OpenSSH private-key start (RAW_KEY_START)."""
-    body = ''.join(x.strip() for x in lines if x.strip() and not re.match(r'[A-Za-z0-9-]+:', x.strip()))
-    if not body.endswith('='):
-        body = body[:len(body) - len(body) % 4]  # whole groups of 4 characters: a cut or unpadded end decodes too
-    try:
-        raw = base64.b64decode(body)
-    except (binascii.Error, ValueError):
+def public_body(label, lines):
+    """Whether a whole block's body (its base64 lines) is positively public by its label (R174): strict base64 whose
+    bytes hold no private-key start and pass the label's test (X509_LABELS' comment)."""
+    text = ''.join(lines)
+    if label == 'SSH2 PUBLIC KEY':
+        return ssh_blob(text)
+    der = strict_b64(text)
+    if not der or holds_key_start(der):
         return False
-    return re.search(RAW_KEY_START, raw.decode('utf-8', 'surrogateescape')) is not None
+    tags = der_tags(der)
+    if label == 'RSA PUBLIC KEY':
+        return tags == [0x02, 0x02]
+    return label in X509_LABELS and bool(tags) and tags[-1] == 0x03
+
+
+def public_block(bare, i):
+    """The lines to blank of the block whose BEGIN line is bare[i] (lines without their spaces, tabs and line ends):
+    its BEGIN, body and END lines, when it is whole and its body positively public (public_body); else none (R174).
+    Whole: header lines (`Name: value`, continued on the next line after a `\\`, RFC 4716) and one blank line may
+    follow BEGIN, then base64 lines only, then its own END line. Any other line first means the text is not one block
+    (a quote or code on an armour line, a cut block, a token among the lines), and nothing of it goes. Header lines
+    stay, as free text where a secret may be typed (R96, R171); a Proc-Type or DEK-Info header marks a private block."""
+    label, k, private = PEM_ARMOUR_ANY.fullmatch(bare[i]).group(3), i + 1, False
+    while k < len(bare) and PEM_HEADER_LINE.fullmatch(bare[k]):
+        private = private or bare[k].startswith(('Proc-Type:', 'DEK-Info:'))
+        while bare[k].endswith('\\') and k + 1 < len(bare):
+            k += 1
+        k += 1
+    if k < len(bare) and not bare[k]:
+        k += 1
+    start = k
+    while k < len(bare) and BASE64_LINE.fullmatch(bare[k]):
+        k += 1
+    end = PEM_ARMOUR_ANY.fullmatch(bare[k]) if k < len(bare) else None
+    if private or k == start or not end or end.group(2, 3) != ('END', label) or not public_body(label, bare[start:k]):
+        return []
+    return [i, *range(start, k), k]
 
 
 def public_removed(text):
-    """text with what is public by format blanked, for a harvest to read (P2a): an SSH public-key blob's field becomes
-    spaces of its length (the rest of its line is still read: an authorized_keys option's token, a JSON or YAML line's
-    other fields); a PEM block with a public label becomes its line ends, to its own END line (only its BEGIN line when
-    it has none), unless its body holds a private key's start (private_body); a .ppk's lines other than its
-    Private-Lines block become their line ends. Every line end stays, so no line moves. Header lines (`Name: value`) in
-    a private block stay: they are free text, and a secret typed there must be stored (R96)."""
+    """text with what is positively public blanked, for a harvest to read (P2a, R174): an SSH public-key blob's field
+    becomes spaces of its length (the rest of its line is still read: an authorized_keys option's token, a JSON or YAML
+    line's other fields); a whole block whose body passes its label's test becomes line ends, its header lines kept
+    (public_block); a .ppk's Public-Lines become line ends when together they are an SSH blob, and so do its structure
+    lines (PPK_STRUCTURE). Everything else stays, so a block or line in doubt is stored: over-hiding is the only cost.
+    Every line end stays, so no line moves."""
     lines = re.split(r'(?<=\n)|(?<=\r)(?!\n)', text)  # each line with its own line end: \n, \r\n or \r (R45)
-    out, i, private_left = [], 0, 0
-    ppk = text.startswith('PuTTY-User-Key-File-')
-    while i < len(lines):
-        line = lines[i]
-        a = PEM_ARMOUR_ANY.fullmatch(line.strip())
-        if a and a.group(2) == 'BEGIN' and PUBLIC_PEM_LABEL.fullmatch(a.group(3)):
-            # Its body runs to the next armour line, which is its own END line or, when another block's line comes
-            # first (a cut certificate, then a private key), shows it has none.
-            stop = next((k for k in range(i + 1, len(lines)) if PEM_ARMOUR_ANY.fullmatch(lines[k].strip())), len(lines))
-            if not private_body(lines[i + 1:stop]):
-                e = stop < len(lines) and PEM_ARMOUR_ANY.fullmatch(lines[stop].strip())
-                end = stop if e and e.group(2, 3) == ('END', a.group(3)) else i  # none of its own: only the BEGIN line
-                out += [x[len(x.rstrip('\r\n')):] for x in lines[i:end + 1]]
-                i = end + 1
-                continue
-        if ppk:  # the header lines, the Public-Lines and Private-MAC go; the Private-Lines block stays
-            if private_left:
-                out.append(line)
-                private_left -= 1
-            else:
-                n = re.match(r'Private-Lines:[ \t]*([0-9]+)', line.strip())
-                private_left = int(n.group(1)) if n else 0
-                out.append(line[len(line.rstrip('\r\n')):])
-        else:
-            out.append(SSH_BLOB.sub(lambda f: ' ' * len(f.group()) if ssh_blob(f.group()) else f.group(), line))
-        i += 1
-    return ''.join(out)
+    bare = [x.strip(' \t\r\n') for x in lines]
+    drop = set()
+    for i, s in enumerate(bare):
+        a = PEM_ARMOUR_ANY.fullmatch(s)
+        if a and a.group(2) == 'BEGIN':
+            drop.update(public_block(bare, i))
+        if PPK_STRUCTURE.fullmatch(s):
+            drop.add(i)
+        n = PPK_PUBLIC.fullmatch(s)
+        public = bare[i + 1:i + 1 + int(n.group(1))] if n else []
+        if public and len(public) == int(n.group(1)) and ssh_blob(''.join(public)):
+            drop.update(range(i + 1, i + 1 + len(public)))
+    return ''.join(x[len(x.rstrip('\r\n')):] if i in drop else
+                   SSH_BLOB.sub(lambda f: ' ' * len(f.group()) if ssh_blob(f.group()) else f.group(), x)
+                   for i, x in enumerate(lines))
 
 
 # ---------------------------------------------------------------- end of the copy -------------------------------

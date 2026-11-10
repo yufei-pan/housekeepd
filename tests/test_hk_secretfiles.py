@@ -622,31 +622,54 @@ _P2A = random.Random(96)
 _ALNUM = string.ascii_letters + string.digits
 _B64 = _ALNUM + "+/"
 _LINE_END = re.compile(r"\r\n|\r|\n")    # R45's line ends
+_ZWSP, _BAD_BYTE = chr(0x200b), chr(0xfffd)    # a zero-width space; a byte that isn't UTF-8, as values_of reads it
+# Every label public material was first dropped by; a body now goes only by a positive test of its own label's structure
+_LABELS = ("CERTIFICATE", "X509 CERTIFICATE", "TRUSTED CERTIFICATE", "CERTIFICATE REQUEST", "NEW CERTIFICATE REQUEST",
+           "X509 CRL", "PUBLIC KEY", "RSA PUBLIC KEY", "EC PUBLIC KEY", "DSA PUBLIC KEY", "EC PARAMETERS", "DH PARAMETERS",
+           "DSA PARAMETERS", "PKCS7", "CMS", "PGP PUBLIC KEY BLOCK", "PGP SIGNATURE", "SSH2 PUBLIC KEY", "SSH SIGNATURE")
 
 
 def _r(n, chars=_ALNUM):
     return "".join(_P2A.choice(chars) for _ in range(n))
 
 
-def _tok():    # a made-up token: key-shaped, so values_of stores it alone
-    return "Zq" + _r(30)
+def _tok():    # a made-up token: key-shaped (a letter and a digit), so values_of stores it alone
+    return "Zq" + _r(29) + "7"
 
 
-def _body(pem):    # a PEM's body lines: neither armour nor blank nor a `Name: value` header
-    return [x for x in pem.splitlines() if x and not x.startswith("-----") and not re.match(r"[A-Za-z0-9-]+:", x)]
+def _body(pem):    # a PEM's body lines: neither armour (either style) nor blank nor a `Name: value` header
+    return [x for x in pem.splitlines() if x and not x.startswith("----") and not re.match(r"[A-Za-z0-9-]+:", x)]
 
 
-def _ppk(public, private):
+def _armoured(label, lines):    # a block with this label around these lines, in its label's armour style
+    d, e = ("---- ", " ----") if label == "SSH2 PUBLIC KEY" else ("-----", "-----")
+    return d + "BEGIN " + label + e + "\n" + "".join(x + "\n" for x in lines) + d + "END " + label + e + "\n"
+
+
+def _ppk(public, private, comment="made-up-key"):
     """A made-up .ppk (PuTTY's format 3, unencrypted) with these public and private lines."""
-    return "".join(["PuTTY-User-" "Key-File-3: ssh-rsa\n", "Encryption: none\n", "Comment: made-up-key\n",
+    return "".join(["PuTTY-User-" "Key-File-3: ssh-ed25519\n", "Encryption: none\n", "Comment: %s\n" % comment,
                     "Public-Lines: %d\n" % len(public), *[x + "\n" for x in public],
                     "Private-" "Lines: %d\n" % len(private), *[x + "\n" for x in private],
                     "Private-MAC: %s\n" % _r(64, "0123456789abcdef")])
 
 
+def _ppk_encrypted(public, private, comment="made-up-key"):
+    """The same .ppk encrypted, as PuTTY's format 3 writes it: aes256-cbc, then the Argon2id costs and salt before
+    Private-Lines (8192 KiB and parallelism 1 are puttygen's defaults; the format takes any count)."""
+    text = _ppk(public, private, comment).replace("Encryption: none\n", "Encryption: aes256-cbc\n")
+    return text.replace("Private-" "Lines:", "Key-Derivation: Argon2id\nArgon2-Memory: 8192\nArgon2-Passes: 13\n"
+                        "Argon2-Parallelism: 1\nArgon2-Salt: %s\nPrivate-" "Lines:" % _r(32, "0123456789abcdef"), 1)
+
+
+# A .ppk's structure lines: what scrub.PPK_STRUCTURE drops, by name
+_PPK_STRUCTURE_NAMES = ("PuTTY-User-", "Encryption:", "Key-Derivation:", "Argon2-Memory:", "Argon2-Passes:",
+                        "Argon2-Parallelism:", "Public-Lines:", "Private-" "Lines:")
+
+
 @pytest.fixture(scope="module")
 def made(tmp_path_factory):
-    """3 throwaway keys of each of the 23 types, and fresh public material of each kind."""
+    """3 throwaway keys of each of the 25 types, and fresh public material of each kind."""
     if not all([hk_keygen.have(t) for t in sorted(hk_keygen.TOOLS)]):
         pytest.skip("no openssl or ssh-keygen on PATH")
     d = tmp_path_factory.mktemp("p2a")
@@ -654,15 +677,21 @@ def made(tmp_path_factory):
 
 
 def _kept_shapes(made, i):
-    """The design's Kept shapes (its section 2.4), with key i of each type used: name -> (text, the secrets values_of
-    must still store)."""
+    """Shapes whose secrets values_of must still store, with key i of each type used: name -> (text, secrets). The
+    design's Kept shapes (its section 2.4), then the reviews' (a quoted or coded armour line, a .ppk's later lines and
+    Comment, private bodies no positive test reads as public)."""
     keys, material = made
     pub = material["ssh-public"].strip()
+    blob = pub.split()[1]
     priv = keys["ssh_ed25519"][i].read_text()
     rsa = keys["trad_rsa2048"][i].read_text().splitlines()
     p8 = keys["p8_rsa2048"][i].read_text().splitlines()
     rsa_body, p8_body, ssh_body = _body("\n".join(rsa)), _body("\n".join(p8)), _body(priv)
-    t = [_tok() for _ in range(10)]
+    cert = material["certificate"]
+    cert_body = _body(cert)
+    bc, ec = "-----BEGIN CERTIFICATE-----", "-----END CERTIFICATE-----"
+    cb, key = "\n".join(cert_body), "\n".join(rsa_body)
+    t = [_tok() for _ in range(20)]
     pw = "Hx" + _r(10) + "!" + _r(6)
     shapes = {
         'Opus F6: an authorized_keys line with environment="TOKEN=..."': (
@@ -682,7 +711,7 @@ def _kept_shapes(made, i):
         "Haiku F1: a certificate with no END, then a private key": (
             "-----BEGIN CERTIFICATE-----\n" + "\n".join(rsa_body[:4]) + "\n" + "\n".join(rsa) + "\n", rsa_body),
         "a certificate with no END, then a private key, then a whole certificate": (
-            material["certificate"].split("-----END")[0] + "\n".join(rsa) + "\n" + material["certificate"], rsa_body),
+            cert.split("-----END")[0] + "\n".join(rsa) + "\n" + cert, rsa_body),
         "Haiku F2: an ACCESS TOKEN block": (
             "-----BEGIN ACCESS TOKEN-----\n%s\n-----END ACCESS TOKEN-----\n" % (t[7] + t[7]), [t[7] + t[7]]),
         "Haiku F3: a blob after an environment= option": ('environment="API_TOKEN=%s" %s\n' % (t[8], pub), [t[8]]),
@@ -690,59 +719,132 @@ def _kept_shapes(made, i):
             "\n".join(rsa[:1] + ["Note: " + t[9]] + rsa[1:]) + "\n", [t[9]]),
         'Haiku F12: "Comment: ... C:\\" in a private block, then the body': (
             "\n".join(rsa[:1] + ["Comment: note C:\\"] + rsa[1:]) + "\n", rsa_body),
+        "Opus F1: .env, a quoted END, a token, a quoted key, then a quoted certificate": (
+            bc + "\n" + cb + "\n" + ec + '"\nAPI_TOKEN=' + t[10] + '\nKEY="' + rsa[0] + "\n" + key + "\n" + rsa[-1]
+            + '"\nCA="' + bc + "\n" + cb + "\n" + ec + '\n"\n', [t[10]] + rsa_body),
+        "Opus F1: TOML triple quotes around a certificate, a key and a CA": (
+            'cert = """\n' + bc + "\n" + cb + "\n" + ec + '"""\ntoken = "' + t[11] + '"\nkey = """' + rsa[0] + "\n" + key
+            + "\n" + rsa[-1] + '"""\nca = """' + bc + "\n" + cb + "\n" + ec + '\n"""\n', [t[11]] + rsa_body),
+        "Opus F1: Python ''' strings, a comment after the END": (
+            "CERT = '''\n" + bc + "\n" + cb + "\n" + ec + "'''  # the leaf\nTOKEN = '" + t[12] + "'\nKEY = '''" + rsa[0]
+            + "\n" + key + "\n" + rsa[-1] + "'''\nCA = '''" + bc + "\n" + cb + "\n" + ec + "\n'''\n", [t[12]] + rsa_body),
+        "Opus F1: a comment after an END, then secrets, then a certificate": (
+            bc + "\n" + cb + "\n" + ec + " # leaf\npassword: " + pw + "\napi_key = " + t[13] + "\nCA: " + bc + "\n" + cb
+            + "\n" + ec + "\n", [pw, t[13]]),
+        "Opus F1: colour codes on an END line, a token and a prefixed key, then an END": (
+            bc + "\n" + cb + "\n\x1b[32m" + ec + "\x1b[0m\ntoken = " + t[14] + "\nKEY=" + rsa[0] + "\n" + key + "\n"
+            + rsa[-1] + " (the key)\n" + ec + "\n", [t[14]] + rsa_body),
+        "a cut certificate, secrets, then a stray END": (
+            bc + "\n" + "\n".join(cert_body[:2]) + "\npassword: " + pw + "\napi_token = " + t[15] + "\n" + ec + "\n",
+            [pw, t[15]]),
+        ".ppk, then a passphrase line": (_ppk([blob], [_r(64, _B64)]) + "passphrase: " + pw + "\n", [pw]),
+        ".ppk, then the same key in OpenSSH form": (_ppk([blob], [_r(64, _B64)]) + priv, ssh_body),
+        ".ppk: its Comment line": (_ppk([blob], [_r(64, _B64)], comment="deploy " + t[16]), ["Comment: deploy " + t[16]]),
+        "Haiku: a traditional RSA key relabelled CERTIFICATE, a zero-width space in a line": (
+            _armoured("CERTIFICATE", rsa_body[:2] + [rsa_body[2][:30] + _ZWSP + rsa_body[2][30:]] + rsa_body[3:]),
+            rsa_body[:2] + [rsa_body[2][:30] + _ZWSP + rsa_body[2][30:]] + rsa_body[3:]),
+        "Haiku: a traditional RSA key relabelled CERTIFICATE, a stray byte in a line": (
+            _armoured("CERTIFICATE", rsa_body[:3] + [rsa_body[3][:9] + _BAD_BYTE + rsa_body[3][9:]] + rsa_body[4:]),
+            rsa_body[:3] + [rsa_body[3][:9] + _BAD_BYTE + rsa_body[3][9:]] + rsa_body[4:]),
+        "Haiku: a relabelled key, a space inside its first line": (
+            _armoured("CERTIFICATE", [rsa_body[0][:20] + " " + rsa_body[0][20:]] + rsa_body[1:]),
+            [rsa_body[0][:20] + " " + rsa_body[0][20:]] + rsa_body[1:]),
+        "Haiku: a relabelled key, a space before its first line": (
+            _armoured("CERTIFICATE", [" " + rsa_body[0]] + rsa_body[1:]), rsa_body),
+        "Haiku: an api_token: line before a relabelled body": (
+            _armoured("CERTIFICATE", ["api_token: " + t[17]] + rsa_body), [t[17]] + rsa_body),
+        "Haiku: a Key ID: line before a relabelled body": (
+            _armoured("PUBLIC KEY", ["Key ID: " + t[18]] + rsa_body), [t[18]] + rsa_body),
+        "Haiku: a token line inside a real certificate": (
+            _armoured("CERTIFICATE", cert_body[:3] + ["token: " + t[19]] + cert_body[3:]), [t[19]]),
+        "Haiku: a key cut into two CERTIFICATE blocks": (
+            _armoured("CERTIFICATE", p8_body[:12]) + _armoured("CERTIFICATE", p8_body[12:]), p8_body),
+        "a blob-shaped field with three = stays stored": ("ssh-ed25519 %s=== made@up\n" % blob, [blob + "==="]),
     }
     for header in ("x-api-token: ", "Comment: ", "Subject: token ", "Version: ", "Hash: ", "Charset: ", "MessageID: "):
         secret = _tok()
         shapes['R96: "%s<token>" right after a private BEGIN' % header.strip()] = (
             "\n".join(p8[:1] + [header + secret] + p8[1:]) + "\n", [secret])
     dek = keys["trad_rsa2048_enc"][i].read_text()
-    shapes["R96: a DEK-encrypted key: its Proc-Type and DEK-Info lines, and its body"] = (
-        dek, [x for x in dek.splitlines() if x and not x.startswith("-----")])
-    shapes["R97 (Haiku F3): a PKCS#8 key's body under BEGIN and END CERTIFICATE"] = (
-        "-----BEGIN CERTIFICATE-----\n" + "\n".join(p8_body) + "\n-----END CERTIFICATE-----\n", p8_body)
-    shapes["R97: a traditional RSA body under BEGIN and END PUBLIC KEY"] = (
-        "-----BEGIN PUBLIC KEY-----\n" + "\n".join(rsa_body) + "\n-----END PUBLIC KEY-----\n", rsa_body)
-    shapes["R97: an OpenSSH key's body under BEGIN and END CERTIFICATE"] = (
-        "-----BEGIN CERTIFICATE-----\n" + "\n".join(ssh_body) + "\n-----END CERTIFICATE-----\n", ssh_body)
+    dek_lines = [x for x in dek.splitlines() if x and not x.startswith("-----")]
+    shapes["R96: a DEK-encrypted key: its Proc-Type and DEK-Info lines, and its body"] = (dek, dek_lines)
+    shapes["Haiku: a DEK-encrypted key under CERTIFICATE, with its headers"] = (_armoured("CERTIFICATE", [
+        x for x in dek.splitlines() if not x.startswith("-----")]), dek_lines)
+    shapes["Haiku: a DEK-encrypted body under CERTIFICATE, its headers gone"] = (
+        _armoured("CERTIFICATE", _body(dek)), _body(dek))
+    pgp = keys["pgp"][i].read_text()
+    shapes["Haiku: the GnuPG stand-in under PGP PUBLIC KEY BLOCK"] = (
+        _armoured("PGP PUBLIC KEY BLOCK", [x for x in pgp.splitlines() if not x.startswith("-----")]),
+        [x for x in _body(pgp) if len(x) >= 8])
+    shapes["R97 (Haiku F3): a PKCS#8 key's body under BEGIN and END CERTIFICATE"] = (_armoured("CERTIFICATE", p8_body), p8_body)
+    shapes["R97: a traditional RSA body under BEGIN and END PUBLIC KEY"] = (_armoured("PUBLIC KEY", rsa_body), rsa_body)
+    shapes["R97: an OpenSSH key's body under BEGIN and END CERTIFICATE"] = (_armoured("CERTIFICATE", ssh_body), ssh_body)
     return shapes
 
 
 def _dropped_shapes(made):
-    """The design's Still dropped shapes: name -> (text, what values_of stores none of, what it still stores)."""
-    _keys, material = made
+    """What is positively public: name -> (text, what values_of stores none of, what it still stores)."""
+    keys, material = made
     pub = material["ssh-public"].strip()
     blob = pub.split()[1]
-    public = [blob[:30] + _r(34, _B64)] + [_r(64, _B64) for _ in range(5)]
-    private = [_r(64, _B64) for _ in range(14)]
+    public = [blob[i:i + 64] for i in range(0, len(blob), 64)]
+    private = [_r(64, _B64) for _ in range(3)]
+    key = keys["trad_rsa2048"][0].read_text()
+    cert = material["certificate"]
     shapes = {
         "a .pub line's blob": (pub + "\n", [blob], []),
         "an authorized_keys line's blob, after its options": (
             'from="10.0.0.0/8",no-agent-forwarding ' + pub + "\n", [blob], []),
         "a known_hosts line's blob": ("host1.example " + " ".join(pub.split()[:2]) + "\n", [blob], []),
         "a JSON config's public key": (json.dumps({"public_key": pub}) + "\n", [blob], []),
-        ".ppk: its Public-Lines go, its Private-Lines stay": (_ppk(public, private), public, private),
+        "two certificates in one file": (cert + cert, _body(cert), []),
+        "a certificate, then a private key": (cert + key, _body(cert), _body(key)),
     }
+    # a .ppk: its Public-Lines and structure lines go (the key type with them, which would hide that type in every
+    # other key's public line); its Comment, salt, Private-Lines and Private-MAC stay
+    for name, make in ((".ppk", _ppk), ("an encrypted .ppk", _ppk_encrypted)):
+        text = make(public, private, comment="made-up-key-1")
+        lines = text.splitlines()
+        shapes[name + ": its Public-Lines and structure lines go; the rest stays"] = (
+            text, [x for x in public if len(x) >= 8] + [x for x in lines if x.startswith(_PPK_STRUCTURE_NAMES)] + ["ssh-ed25519"],
+            private + [x for x in lines if x.startswith(("Comment:", "Argon2-Salt:", "Private-MAC:"))])
     for name, text in material.items():
-        if name != "ssh-public":
-            shapes[name + ": its body"] = (text, _body(text), [])
+        if name not in ("ssh-public", "pkcs7"):    # pkcs7: no positive test, so it stays stored
+            shapes[name + ": its body"] = (text, [x for x in _body(text) if len(x) >= 8],
+                                           [x for x in text.splitlines() if x.startswith("Comment:")])
     return shapes
 
 
 def test_public_removed_keeps_every_secret_beside_public_material(made):
-    """The reviewers' shapes: a secret beside public material, a private body under a public label, and header lines
-    right after a private BEGIN (free text: R96) stay stored, each value exactly."""
+    """The reviewers' shapes stay stored, each value exactly: a secret beside public material, a private body under a
+    public label in any form a positive test can't read as public, header lines (free text), anything after a .ppk."""
     for i in range(3):
         for name, (text, secrets) in _kept_shapes(made, i).items():
             values = values_of(text)
-            assert all(s in values for s in secrets), (name, sum(s not in values for s in secrets))
-    # and a key file alone keeps every line of 8 or more characters but its armour, in all 23 types: no private line
-    # reads as public material (an OpenSSH body line starting `AAAA` is no blob), and a DEK key's headers stay (R96)
+            assert all(s.strip() in values for s in secrets), (name, sum(s.strip() not in values for s in secrets))
+    # and a key file alone keeps every line of 8 or more characters but its armour, in all 25 types: no private line
+    # reads as public material (an OpenSSH body line starting `AAAA` is no blob), and a DEK key's headers stay
     keys, _material = made
     for t, paths in keys.items():
         for p in paths:
             text = p.read_text()
             values = values_of(text)
             assert all(x in values for x in text.splitlines() if len(x) >= 8 and not x.startswith("-----")), (t, p.name)
+
+
+def test_every_key_type_under_any_public_label_stays_stored(made):
+    """All 25 types (DEK-encrypted, the PGP stand-in and RSA-512/768 included) under each label public material was
+    first dropped by: every body line stays stored, since no private body passes a label's positive test."""
+    keys, _material = made
+    for t, paths in keys.items():
+        for p in paths:
+            lines = [x for x in p.read_text().splitlines() if not x.startswith("-----")]
+            for label in _LABELS:
+                text = _armoured(label, lines)
+                assert scrub.public_removed(text) == text, (t, p.name, label)
+            values = values_of(_armoured("CERTIFICATE", lines))
+            assert all(x.strip() in values for x in lines if len(x) >= 8), (t, p.name)
+    assert len(keys) == 25, sorted(keys)
 
 
 def test_public_removed_drops_public_material(made, monkeypatch):
@@ -756,29 +858,16 @@ def test_public_removed_drops_public_material(made, monkeypatch):
         m.setattr(scrub, "public_removed", lambda text: text)
         for name, (text, gone, _kept) in shapes.items():
             assert any(x in v for x in gone for v in values_of(text)), name
-    # R97: no public block is taken for private, of any kind made here (an ssh public line's blob too)
-    for name, text in material.items():
-        lines = [text.split()[1]] if name == "ssh-public" else [x for x in text.splitlines() if not x.startswith("-----")]
-        assert not scrub.private_body(lines), name
-
-
-def test_private_body_reads_every_private_key_type(made):
-    """R156: the 21 DER and OpenSSH types. Left out: the DEK-encrypted traditional RSA key, whose body is ciphertext,
-    and the PGP stand-in, since the bytes test leaves OpenPGP's packet starts out (a tag byte from 0x80 up is a
-    surrogate there, so a PGP PUBLIC KEY BLOCK's own key packet would read as private)."""
-    keys, _material = made
-    checked = set()
-    for t, paths in keys.items():
-        if t in ("trad_rsa2048_enc", "pgp"):
-            continue
-        checked.add(t)
-        for p in paths:
-            lines = [x for x in p.read_text().splitlines() if not x.startswith("-----")]
-            assert scrub.private_body(lines), (t, p.name)
-            # so under a public label its block stays as it is, every body line stored (the bytes test alone, R121)
-            mislabelled = "-----BEGIN CERTIFICATE-----\n" + "\n".join(lines) + "\n-----END CERTIFICATE-----\n"
-            assert scrub.public_removed(mislabelled) == mislabelled, (t, p.name)
-    assert len(checked) == 21, sorted(checked)
+    assert scrub.public_removed(material["pkcs7"]) == material["pkcs7"]    # no positive test: stored
+    # each positive test: the public material made here passes its own, and no label without a test takes it
+    for name, label in (("certificate", "CERTIFICATE"), ("csr", "CERTIFICATE REQUEST"), ("crl-rsa", "X509 CRL"),
+                        ("crl-ec", "X509 CRL"), ("crl-ed25519", "X509 CRL"), ("spki-rsa", "PUBLIC KEY"),
+                        ("spki-x448", "PUBLIC KEY"), ("pkcs1-public", "RSA PUBLIC KEY"), ("ssh2-public", "SSH2 PUBLIC KEY")):
+        lines = _body(material[name])
+        assert scrub.public_body(label, lines), name
+        assert not scrub.public_body("PKCS7", lines) and not scrub.public_body("EC PARAMETERS", lines), name
+    assert not scrub.public_body("CERTIFICATE", _body(material["pkcs1-public"]))    # two INTEGERs end in no BIT STRING
+    assert not scrub.public_body("RSA PUBLIC KEY", _body(material["spki-rsa"]))
 
 
 def test_public_removed_keeps_line_numbers(made):
