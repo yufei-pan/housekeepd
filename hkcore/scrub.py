@@ -17,7 +17,8 @@ or starts in one hides nothing of other keys' public lines, and public_tail read
 back from it (pem_breaks_before, R203) in place of a search that was quadratic in a long run of them. That branch's P3
 gave the password-hash rule six more forms (argon2 without `v=`, gost-yescrypt `$gy$`, md5crypt `$1$` and apr1,
 scrypt `$7$`, Django's `pbkdf2_sha256$` and `pbkdf2_sha1$`), added X's app bearer token (x-bearer-token: public_len
-reads its run of `A`s from its `xbearer` group as a public head, as it reads a hash's parameters, R163), and took `%`
+reads its run of `A`s from its `xbearer` group as a public head, as it reads a hash's parameters, R163; no match
+starts inside a base64url run, R212), took scrypt's and yescrypt's salts to crypt(5)'s bounds (R213), and took `%`
 into the bearer rule's value (URL-encoded tokens, R19). They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
@@ -233,24 +234,27 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # Each form's parameter head is a named group: public_len reads a stored hash's public head from it. The lengths
     # are each format's own (crypt(5), Apache's apr1, Django): bcrypt's 2-digit cost, then 53 (22 of salt, 31 of
     # hash); argon2's salt and hash in base64, with `v=` or without (argon2 1.0); sha-crypt's salt of 1 to 16, then 43
-    # (SHA-256) or 86 (SHA-512) of hash; yescrypt's and gost-yescrypt's (`$gy$`) 43 of hash (256 bits); md5crypt's and
-    # apr1's salt of 1 to 8, then 22 of hash (128 bits); scrypt's N, r and p in 11 characters, a salt of 1 to 64
-    # (libxcrypt writes 22) and 43 of hash; Django's PBKDF2 salt of 1 to 64 letters and digits (it writes 22, and 12
-    # before 3.2) and its hash in padded base64: 27 or more before the `=`, SHA-1's 20 bytes (SHA-256's 32 are 43).
+    # (SHA-256) or 86 (SHA-512) of hash; md5crypt's and apr1's salt of 1 to 8, then 22 of hash (128 bits). yescrypt's
+    # and gost-yescrypt's (`$gy$`) salt of 0 to 86, and scrypt's N, r and p in 11 characters, then a salt of 0 to 86,
+    # each then 43 of hash (256 bits): crypt(5)'s format (scrypt's is `$7$` and 11 to 97 characters) (claude-scrub's R213).
+    # Django's PBKDF2 salt of 1 to 64 letters and digits (it writes 22, and 12 before 3.2) and its hash in padded
+    # base64: 27 or more before the `=`, SHA-1's 20 bytes (SHA-256's 32 are 43).
     ('password-hash', r'(?P<bcrypt>\$2[aby]?\$[0-9]{2}\$)[./A-Za-z0-9]{53}'
                       r'|(?P<argon2>\$argon2(?:id|i|d)\$(?:v=[0-9]+\$)?m=[0-9]+,t=[0-9]+,p=[0-9]+\$)'
                       r'[A-Za-z0-9+/]{8,}\$[A-Za-z0-9+/]{16,}'
                       r'|(?P<shacrypt>\$[56]\$(?:rounds=[0-9]+\$)?)[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}'
-                      r'|(?P<yescrypt>\$g?y\$[./A-Za-z0-9]+\$)[./A-Za-z0-9]+\$[./A-Za-z0-9]{43}'
+                      r'|(?P<yescrypt>\$g?y\$[./A-Za-z0-9]+\$)[./A-Za-z0-9]{0,86}\$[./A-Za-z0-9]{43}'
                       r'|(?P<md5crypt>\$(?:1|apr1)\$)[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}'
-                      r'|(?P<scrypt>\$7\$[./A-Za-z0-9]{11})[./A-Za-z0-9]{1,64}\$[./A-Za-z0-9]{43}'
+                      r'|(?P<scrypt>\$7\$[./A-Za-z0-9]{11})[./A-Za-z0-9]{0,86}\$[./A-Za-z0-9]{43}'
                       r'|(?P<django>(?<![A-Za-z0-9_])pbkdf2_sha(?:1|256)\$[0-9]+\$)[A-Za-z0-9]{1,64}\$'
                       r'[A-Za-z0-9+/]{27,}={0,2}'),
     # X's app-only bearer token: a run of `A`s, then URL-encoded base64 (`%2B`, `%2F`, `%3D`). The run is a named group,
     # the token's public head (public_len). 20 and 60: X's one documented example, 21 `A`s then 95 characters
     # (claude-scrub's R14, R46). The run is possessive: it takes every `A`, so a run of `A`s alone (base64 of zero
-    # bytes) is no token.
-    ('x-bearer-token', r'(?<![A-Za-z0-9+/%])(?P<xbearer>A{20,}+)[A-Za-z0-9%]{60,}'),
+    # bytes) is no token. No match starts inside a run of base64 or base64url (`_`, `-`): one-line base64url of binary
+    # data had runs of `A`s after its `-` and `_` (314 hits on 211 MB of encoded binaries, claude-scrub's R212); a
+    # token in text follows a space, `=`, `:` or a quote.
+    ('x-bearer-token', r'(?<![A-Za-z0-9+/%_\-])(?P<xbearer>A{20,}+)[A-Za-z0-9%]{60,}'),
 ]
 VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('url-password', SCHEME + r'''[^\s/:@"'<>\\]*:([^\s/@"'<>\\`…]{3,})@''', not_placeholder),

@@ -1953,6 +1953,48 @@ def test_a_bearer_token_with_percent_escapes_is_hidden():
         assert len(v) == 24 and redact(text) == text.replace(v, "[redacted]"), text
 
 
+def test_crypt5_s_longest_and_empty_salts_are_hidden_whole():
+    """crypt(5)'s formats (claude-scrub's R213): scrypt's `$7$` then 11 to 97 characters (N, r and p, then a salt of up
+    to 86), and yescrypt's and gost-yescrypt's salt of 0 to 86. The longest scrypt salt and an empty or longest
+    yescrypt salt are hidden whole, in a sentence and on a shadow line (made up)."""
+    rng, c = _random.Random(168), _ALNUM + "./"
+    for _ in range(30):    # 30 of each, as the hash test makes of each form
+        for h in ("$7$" + _r(11, c, rng) + _r(86, c, rng) + "$" + _r(43, c, rng), "$y$j9T$$" + _r(43, c, rng),
+                  "$gy$j9T$$" + _r(43, c, rng), "$y$j9T$" + _r(86, c, rng) + "$" + _r(43, c, rng)):
+            for text in ("alice set " + h + " as the hash", "alice:" + h + ":20000:0:99999:7:::"):
+                assert redact(text) == text.replace(h, "[redacted]"), text
+
+
+def test_one_line_base64url_of_binary_data_is_no_x_token():
+    """Base64url of binary data on one line (a JSON field, a JWE) has runs of `A`s (zero bytes) after its own `-` or
+    `_`; the X rule takes no start inside a base64url run, so none of them is a token (claude-scrub's R212). Blocks of
+    30 random bytes, 18 zero bytes (24 `A`s, past the rule's 20) and 60 random bytes: a `-` or `_` comes before the run
+    in 1 block of 32 and 60 characters with neither follow it in about 1 of 7, so the lookbehind without them takes
+    about 9 of these 2,000 blocks (asserted: the text holds the case)."""
+    rng = _random.Random(169)
+    data = b"".join(bytes(rng.randrange(256) for _ in range(30)) + bytes(18) + bytes(rng.randrange(256) for _ in range(60))
+                    for _ in range(2000))
+    text = '{"data": "' + _base64.urlsafe_b64encode(data).decode().rstrip("=") + '"}'
+    x_rule = re.compile(dict(scrub.TOKEN_RULES)["x-bearer-token"])
+    before = re.compile(r"(?<![A-Za-z0-9+/%])" + x_rule.pattern.split(")", 1)[1])    # design §4's lookbehind
+    assert before.pattern != x_rule.pattern and before.search(text)
+    assert not x_rule.search(text)
+
+
+def test_the_x_bearer_token_after_bearer_a_quote_or_equals_is_hidden():
+    """Where an X token stands in text (after `Bearer `, a quote, `=`) is outside the rule's lookbehind, so the rule
+    takes it there whole (claude-scrub's R212; made up)."""
+    rng = _random.Random(170)
+    x_rule = re.compile(dict(scrub.TOKEN_RULES)["x-bearer-token"])
+    for _ in range(30):    # 30 tokens, as the hash test makes of each form
+        tok = "A" * 21 + _x_tail(rng)
+        for text in ('curl -H "Authorization: Bearer ' + tok + '" https://api.example/', '{"app_bearer": "' + tok + '"}',
+                     "app = '" + tok + "'", "X_BEARER=" + tok + "\n"):
+            at = text.index(tok)
+            assert [m.span() for m in x_rule.finditer(text)] == [(at, at + len(tok))], text
+            assert redact(text) == text.replace(tok, "[redacted]"), text
+
+
 # ---- colour codes inside a value: the rules also read the text with its codes out (claude-scrub's S48) ----
 # The terminal codes a reader's terminal drops, by the standard's own shape and not scrub's ANSI, so codes left inside
 # a leaking value can't hide the leak from a test (claude-scrub's S82).
