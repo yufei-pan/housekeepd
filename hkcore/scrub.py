@@ -5,8 +5,11 @@ The rules below are copied from claude-scrub (its claude_scrub.py): first at com
 3e79b19fb11d9bf272d063182ef39cdb7162cc20 (2026-11-07, its pem-first branch), then again on 2026-11-08 from its
 prefixed-keys branch for the private-key rules, and on 2026-11-09 from its scrub-next-b branch at 190818c: TOKEN_RULES,
 VALUE_RULES, PLACEHOLDERS, PUBLIC_HEADERS, the terminal-code pattern ANSI and the cut-piece rule's shape and public
-heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. They match it but
-for these, on purpose:
+heads and tails (key_shaped, public_len, public_tail), with the names, helpers and checks they use. Its rn-a branch
+(2026-11-09, P2a) added public_removed, copied with what it reads (the raw-key starts RAW_H to RAW_KEY_START and
+raw_bytes, PUBLIC_PEM_LABEL, PEM_ARMOUR_ANY, SSH_BLOB, SSH_KEY_TYPE, ssh_blob, private_body): secretfiles.values_of runs
+it on a file's text first, so a key folder's public material (an SSH public key's blob, a certificate, a .ppk's public
+lines) is no stored value. They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -28,10 +31,13 @@ pass reading codes that only spaces and codes follow to the end of the text as g
 claude-scrub's patterns change, copy them
 again and name the change here."""
 import array
+import base64
+import binascii
 import bisect
 import functools
 import hashlib
 import re
+import struct
 import sys
 import threading
 
@@ -246,6 +252,136 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('nextcloud-app-password', r'(?:(?<![A-Za-z0-9\-])|(?<=\\[nrt]))([A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){4})(?![A-Za-z0-9\-])',
      nc_app_password),
 ]
+
+
+# ---------------------------------------------------------------- public material ------------------------------
+# Public material in a key folder is no stored value (P2a; R7, R36, R62, R96, R97, R121): stored, a certificate's body,
+# an SSH public key's blob or a .ppk's Public-Lines would hide the same public text wherever it shows, and their shared
+# headers would be pieces of other keys' public material. Both harvests, bare and structured, run public_removed on a
+# file's text first. housekeepd copies this block into hkcore/scrub.py (its values_of runs it first too); its site's
+# drift test compares the copies.
+#
+# A raw private key's first bytes, as a scrubber gets them: a byte from 0x80 up arrives as U+FFFD (Claude Code,
+# opencode, pi and housekeepd's runner decode UTF-8 with replacement) or as a surrogate escape (a decoding with
+# surrogateescape, as private_body makes); a byte under 0x80 arrives as itself, NUL and the other control bytes too
+# (R71, R87). private_body reads a block's bytes with RAW_KEY_START.
+RAW_H = r'[\ufffd\udc80-\udcff]'  # one byte from 0x80 up, as each form shows it
+RAW_X = r'[\s\S]'  # a length byte: any one character
+RAW_HV = r'[^\x00-\x7f]'  # a key byte from 0x80 up: with the bytes after it, it may decode to one character of any
+                          # kind (C3 A9 is U+00E9)
+
+
+def raw_bytes(*bs):
+    """A byte string's pattern: printable ASCII as itself, the space and control bytes as \\xNN, a byte from 0x80 up
+    as RAW_H."""
+    return ''.join(RAW_H if x >= 0x80 else re.escape(chr(x)) if 0x20 < x < 0x7f else '\\x%02x' % x for x in bs)
+
+
+RAW_LEN = '(?:[\\x00-\\x7f]|' + RAW_H + RAW_X + '{1,2})'  # a DER length: the short form, or 81 LL, or 82 LL LL
+RAW_SEQ = '0' + RAW_LEN  # a SEQUENCE (0x30 is '0')
+# PKCS#8's private-key algorithms, pinned whole: rsaEncryption and RSASSA-PSS (1.2.840.113549.1.1.1 and .10),
+# dhKeyAgreement (1.2.840.113549.1.3.1); id-ecPublicKey (1.2.840.10045.2.1) and DSA (1.2.840.10040.4.1); X25519, X448,
+# Ed25519 and Ed448 (1.3.101.110 to .113, `n` to `q`).
+RAW_OID_KEY = ('(?:' + raw_bytes(0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01) + r'(?:\x01[\x01\x0a]|\x03\x01)'
+               + '|' + raw_bytes(0x06, 0x07, 0x2a, 0x86, 0x48, 0xce) + r'(?:=\x02\x01|8\x04\x01)'
+               + '|' + raw_bytes(0x06, 0x03, 0x2b, 0x65) + '[n-q])')
+# Encrypted PKCS#8 (R35's forms): PBES2 (1.2.840.113549.1.5.13), or one of the six PKCS#12 PBE schemes
+# (1.2.840.113549.1.12.1.1 to .6, `[\x01-\x06]`)
+RAW_OID_PBE = ('(?:' + raw_bytes(0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x05, 0x0d)
+               + '|' + raw_bytes(0x06, 0x0a, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x0c, 0x01) + r'[\x01-\x06])')
+# A DER or OpenSSH private key's start:
+# - PKCS#1 RSA and DSA: version 0, then the modulus (p) as an INTEGER of the long form, a 0 byte and a byte from 0x80
+#   up. The INTEGER is the condition: the bare version-0 INTEGER start hit 12 of 9,350 system files, 10 of them
+#   machine code;
+# - SEC1 EC: version 1, then the private scalar's OCTET STRING of 24 to 66 bytes (`[\x18-\x42]`: P-192 to P-521's
+#   scalar);
+# - PKCS#8 version 0: a SEQUENCE with a short length, then RAW_OID_KEY;
+# - PKCS#8 version 1 (with the public key): an Ed or X curve, then the key's OCTET STRING. A CRL's TBS is version 1,
+#   then its signature's OID, then the issuer: an Ed25519- or RSA-PSS-signed CRL names a key OID there, so version 1
+#   takes only the Ed and X curves, followed by an OCTET STRING, not a CRL's issuer;
+# - encrypted PKCS#8: RAW_OID_PBE;
+# - OpenSSH's binary key (base64 -d of its body): the magic, then its cipher's name, whose length is 4 (`none`) to 32
+#   (`[\x04-\x20]`: the longest in use, chacha20-poly1305@openssh.com, is 29; the magic alone hit 7 system binaries).
+RAW_KEY_START = ('(?:' + RAW_SEQ + r'(?:\x02\x01\x00\x02' + RAW_H + RAW_X + r'{1,2}\x00' + RAW_HV
+                 + r'|\x02\x01\x01\x04[\x18-\x42]'
+                 + r'|\x02\x01\x000[\x00-\x7f]' + RAW_OID_KEY
+                 + r'|\x02\x01\x010\x05' + raw_bytes(0x06, 0x03, 0x2b, 0x65) + r'[n-q]\x04'
+                 + '|0' + RAW_LEN + RAW_OID_PBE + ')'
+                 + r'|openssh-key-v1\x00\x00\x00\x00[\x04-\x20][a-z0-9-])')
+# The PEM labels of public material: certificates, certificate requests, CRLs, public keys, parameters, PKCS#7 and CMS,
+# OpenPGP public keys and signatures, SSH2 public keys and SSH signatures. Any other label is stored as before.
+PUBLIC_PEM_LABEL = re.compile(r'(?:TRUSTED |X509 )?CERTIFICATE|(?:NEW )?CERTIFICATE REQUEST|X509 CRL|'
+                              r'(?:RSA |EC |DSA )?PUBLIC KEY|(?:EC |DH |DSA )PARAMETERS|PKCS7|CMS|PGP PUBLIC KEY BLOCK|'
+                              r'PGP SIGNATURE|SSH2 PUBLIC KEY|SSH SIGNATURE')
+# An armour line in either style: RFC 7468's five dashes, or RFC 4716's four and a space (SSH2). Groups: the dashes,
+# BEGIN or END, the label.
+PEM_ARMOUR_ANY = re.compile(r'(-{4,5}) ?(BEGIN|END) ([A-Za-z0-9 ]+?) ?-{4,5}')
+# An SSH public-key blob's field: base64 starting `AAAA` (a uint32 length under 256, its first three bytes 0), with
+# the field's padding as written (ssh_blob's decode refuses more than base64's two).
+SSH_BLOB = re.compile(r'(?<![A-Za-z0-9+/=])AAAA[A-Za-z0-9+/]+={0,3}')
+SSH_KEY_TYPE = re.compile(rb'(?:ssh-|ecdsa-sha2-|sk-|rsa-sha2-)[a-z0-9@.-]+')  # a key-type name's bytes
+
+
+def ssh_blob(field):
+    """An SSH public-key blob: base64 of a uint32 n (its 4 bytes), then n bytes of a key-type name (SSH_KEY_TYPE)."""
+    try:
+        raw = base64.b64decode(field + '=' * (-len(field) % 4), validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return len(raw) > 4 and SSH_KEY_TYPE.fullmatch(raw[4:4 + struct.unpack('>I', raw[:4])[0]]) is not None
+
+
+def private_body(lines):
+    """Whether a block's body is a private key (R97, R121): a converter's label or a mislabel can put one under BEGIN
+    CERTIFICATE. The body is its lines that are neither blank nor a `Name: value` header, as base64; it is private when
+    its bytes, decoded with surrogateescape, hold a DER or OpenSSH private-key start (RAW_KEY_START)."""
+    body = ''.join(x.strip() for x in lines if x.strip() and not re.match(r'[A-Za-z0-9-]+:', x.strip()))
+    if not body.endswith('='):
+        body = body[:len(body) - len(body) % 4]  # whole groups of 4 characters: a cut or unpadded end decodes too
+    try:
+        raw = base64.b64decode(body)
+    except (binascii.Error, ValueError):
+        return False
+    return re.search(RAW_KEY_START, raw.decode('utf-8', 'surrogateescape')) is not None
+
+
+def public_removed(text):
+    """text with what is public by format blanked, for a harvest to read (P2a): an SSH public-key blob's field becomes
+    spaces of its length (the rest of its line is still read: an authorized_keys option's token, a JSON or YAML line's
+    other fields); a PEM block with a public label becomes its line ends, to its own END line (only its BEGIN line when
+    it has none), unless its body holds a private key's start (private_body); a .ppk's lines other than its
+    Private-Lines block become their line ends. Every line end stays, so no line moves. Header lines (`Name: value`) in
+    a private block stay: they are free text, and a secret typed there must be stored (R96)."""
+    lines = re.split(r'(?<=\n)|(?<=\r)(?!\n)', text)  # each line with its own line end: \n, \r\n or \r (R45)
+    out, i, private_left = [], 0, 0
+    ppk = text.startswith('PuTTY-User-Key-File-')
+    while i < len(lines):
+        line = lines[i]
+        a = PEM_ARMOUR_ANY.fullmatch(line.strip())
+        if a and a.group(2) == 'BEGIN' and PUBLIC_PEM_LABEL.fullmatch(a.group(3)):
+            # Its body runs to the next armour line, which is its own END line or, when another block's line comes
+            # first (a cut certificate, then a private key), shows it has none.
+            stop = next((k for k in range(i + 1, len(lines)) if PEM_ARMOUR_ANY.fullmatch(lines[k].strip())), len(lines))
+            if not private_body(lines[i + 1:stop]):
+                e = stop < len(lines) and PEM_ARMOUR_ANY.fullmatch(lines[stop].strip())
+                end = stop if e and e.group(2, 3) == ('END', a.group(3)) else i  # none of its own: only the BEGIN line
+                out += [x[len(x.rstrip('\r\n')):] for x in lines[i:end + 1]]
+                i = end + 1
+                continue
+        if ppk:  # the header lines, the Public-Lines and Private-MAC go; the Private-Lines block stays
+            if private_left:
+                out.append(line)
+                private_left -= 1
+            else:
+                n = re.match(r'Private-Lines:[ \t]*([0-9]+)', line.strip())
+                private_left = int(n.group(1)) if n else 0
+                out.append(line[len(line.rstrip('\r\n')):])
+        else:
+            out.append(SSH_BLOB.sub(lambda f: ' ' * len(f.group()) if ssh_blob(f.group()) else f.group(), line))
+        i += 1
+    return ''.join(out)
+
+
 # ---------------------------------------------------------------- end of the copy -------------------------------
 
 

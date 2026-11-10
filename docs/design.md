@@ -1223,6 +1223,14 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 - **Which values (`secretfiles.values_of`): no format is parsed.** Format parsers were tried first and every review
   found another format they got wrong (YAML `name:` headers, URLs, paths and the word `password` under secret names,
   JSON numbers under `token_*`). The rule is the same for env, toml, yaml, json, ini, netrc and a bare key:
+  0. *Public material out first* (`scrub.public_removed`, copied from claude-scrub). An SSH public key's blob becomes
+     spaces (the rest of its line is still read: an `authorized_keys` option's token, a JSON line's other fields); a
+     PEM block with a public label (certificates, requests, CRLs, public keys, parameters, PKCS#7, CMS, OpenPGP public
+     keys and signatures, SSH2 public keys, SSH signatures) becomes line ends to its own END line, or only its BEGIN
+     line when it has none, unless its body's bytes hold a DER or OpenSSH private-key start (a mislabelled key stays
+     stored); a `.ppk`'s lines but its Private-Lines become line ends. No line moves. Stored, public material would
+     hide the same public text wherever it shows. Header lines inside a private block (`Comment:`, `DEK-Info:`) are
+     free text and stay values.
   1. *Shape, anywhere.* Every run of `[A-Za-z0-9+/_-]+=*` that passes `scrub.key_shaped` is a value (runs split at `=`
      but keep trailing padding; `\n`, `\r` and `\t` escapes become line breaks first, so a PEM in JSON works), and so
      is each key-shaped `/`-part of a run, so a webhook token cut inside its URL is still caught.

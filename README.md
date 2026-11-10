@@ -158,7 +158,8 @@ A push waits up to 3 minutes from the case opening, for the model's why. With no
   command through the ntfy topic, where anyone with the topic can read it (see Known limits).
 
 Every push goes through a secret scrubber first (`hkcore/scrub.py`, patterns copied from claude-scrub). It also
-takes out the exact contents of the files under `secret_paths` (your key folder, say), and the same redaction runs on
+takes out the exact contents of the files under `secret_paths` (your key folder, say; not their public material: an SSH
+public key's blob, a certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
 as it came. A private key printed with something before every line (journal timestamps, `> ` quotes, a colour code)

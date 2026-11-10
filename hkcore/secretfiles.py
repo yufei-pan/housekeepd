@@ -5,7 +5,10 @@ it there; following one can only add values to redact), and a folder met twice, 
 
 A file's values come from its text with no regard to its format (values_of): every key-shaped run of characters
 anywhere, every line whole, the value after a name that marks a secret, a netrc or pgpass password. Values shorter than
-MIN_CHARS are left out.
+MIN_CHARS are left out. Public material is blanked first (scrub.public_removed): an SSH public key's blob, a PEM block
+with a public label (a certificate, a public key) whose body is no private key, and a .ppk's lines but its private
+ones: stored, they would hide the same public text wherever it shows, and other keys' public text that shares their
+headers.
 
 Nothing read is ever logged, printed, stored or put in an error: a path that can't be read is one stderr line naming
 the path and the reason (an OS error's own words, or a fixed word), said once until it changes."""
@@ -74,6 +77,7 @@ def _named_value(name, v):
 def values_of(text):
     """The values to redact from one file's text, in order, each once. No format is parsed: a file in any format (env,
     toml, yaml, json, ini, netrc, a bare key) gives its secrets by their shape and by a few names."""
+    text = scrub.public_removed(text)    # public material is no stored value (P2a): blanked first, every line kept
     found = []
     for run in _RUN.findall(_ESCAPED_BREAK.sub("\n", text)):    # 1. anything key-shaped, anywhere
         if scrub.key_shaped(run):
