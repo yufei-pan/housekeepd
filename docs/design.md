@@ -1255,7 +1255,7 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   3. *Lines.* Every line is a value whole (exact; a key-shaped side of a public blob is a line of its own, step 0),
      except comments, `[header]`/`[[header]]` lines and a YAML `name:` header; a one-line file counts whole whatever it
      is. The password after `password` on a line made entirely of netrc's words counts, and so does the last field of a
-     `.pgpass` line.
+     `.pgpass` line, as written and as libpq reads it (each `\x` as `x`: `\:` is `:`, `\\` is `\`).
   **Key-shaped** is one function, `scrub.key_shaped`: a value one of scrub's token rules matches whole (asked first:
   SendGrid `SG.`, JWTs, Google's `ya29.` and `AQ.`, Telegram's and FCM's `:`, Azure client secrets and a private key
   stored on one line hold characters the shape refuses or may lack its run, and a short `AIza`, `glpat-` or

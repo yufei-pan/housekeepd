@@ -9,6 +9,7 @@ import string
 import struct
 import sys
 import time
+import urllib.parse
 
 import pytest
 
@@ -256,6 +257,20 @@ def test_netrc_words_count_only_on_a_line_made_of_netrcs_own_words_and_pgpass_co
     assert "protected" not in found and {"netrcsecret1", "anonsecret1"} <= set(found)
     found = values_of("host.example:5432:appdb:alice:pgpassword99\n*:*:*:alice:wildcardpw1\n")
     assert {"pgpassword99", "wildcardpw1"} <= set(found)
+
+
+def test_a_pgpass_password_with_escapes_is_stored_as_the_client_sends_it():
+    """A .pgpass field writes `:` and `\\` behind a backslash, and libpq reads `\\x` as `x`. The password is stored as
+    the file writes it and as libpq reads it, so `PGPASSWORD=...` and a connection string hide it whole (stored only
+    escaped, the part from its first escape on showed). Made up, built from pieces."""
+    pw = "Hunter2" + ":" + "Sail" + "\\" + "boat9"
+    escaped = pw.replace("\\", "\\\\").replace(":", "\\:")
+    values = values_of("db.example:5432:app:alice:" + escaped + "\n")
+    assert escaped in values and pw in values
+    for text in ("PGPASSWORD=" + pw, "export PGPASSWORD='" + pw + "'",
+                 "postgresql://alice:" + urllib.parse.quote(pw, safe="") + "@db.example:5432/app"):
+        shown = scrub.redact(text, values)
+        assert not any(part in shown for part in ("Hunter2", "Sail", "boat9")), shown
 
 
 def test_the_corpus_logs_stay_readable_and_every_corpus_secret_is_redacted_whole_and_cut(monkeypatch):
@@ -990,13 +1005,19 @@ def test_ssh_header_parts_count_from_eight_characters():
 def test_a_long_key_file_line_is_stored():
     """A key file's line of any length is a value (100,000 characters: claude-scrub's middle compile figure), read in
     bounded time: _NAME_VALUE and _PGPASS start a match only where its run starts. The line is one run of name
-    characters with no separator, the shape both were slow on."""
+    characters with no separator, the shape both were slow on. values_of's bound catches a slow _NAME_VALUE; a slow
+    _PGPASS alone stays under it, so it has a bound of its own."""
     line = "Zq" + _r(100_000 - 3) + "7"
     t0 = time.process_time()
     values = values_of(line + "\n")
     # 30 s of CPU, as claude-scrub's: values_of took 124 s on such a line while those patterns tried every character as
     # a start, and takes about 0.01 s now, so a regression fails here and load doesn't
     assert time.process_time() - t0 < 30
+    t0 = time.process_time()
+    secretfiles._PGPASS.findall(line)
+    # 5 s of CPU: with only _PGPASS trying every character as a start, values_of took 17.5 s on this line (under the
+    # bound above), and it takes about 0.001 s now, so its regression fails here and load doesn't
+    assert time.process_time() - t0 < 5
     assert line in values and line not in scrub.redact("echo %s done" % line, values)
 
 

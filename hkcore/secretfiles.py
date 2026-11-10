@@ -64,6 +64,10 @@ _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S+)")
 # quadratic in its length (1.2 s at 30,000 characters); the same matches on 1,000,000 pgpass-shaped lines (17,866 with
 # a match) and 890,932 other lines.
 _PGPASS = re.compile(r"(?<![^:\s])[^:\s]++:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")
+# A .pgpass field writes `:` and `\` behind a backslash, and libpq reads each `\x` as `x` (passwordFromFile). The
+# password is stored as the file writes it and as the client sends it: stored only escaped, `PGPASSWORD=` with the real
+# one showed it from its first escape on.
+_PGPASS_ESCAPE = re.compile(r"\\(.)")
 
 
 class NotText(Exception):
@@ -105,7 +109,8 @@ def values_of(text):
     for line in lines:    # 3. every line whole (exact), and a netrc's or pgpass's password
         if _NETRC_LINE.fullmatch(line):
             found += _NETRC_PASSWORD.findall(line)
-        found += _PGPASS.findall(line)
+        for password in _PGPASS.findall(line):
+            found += [password, _PGPASS_ESCAPE.sub(r"\1", password)]
         if len(lines) == 1 or not (_HEADER.fullmatch(line) or _ARMOUR_LINE.fullmatch(line)):
             found.append(line)
     return list(dict.fromkeys(v for v in found if len(v) >= MIN_CHARS))
