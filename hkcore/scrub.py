@@ -14,8 +14,11 @@ SSH public key's blob, a certificate, a public key, a .ppk's public and structur
 anything that doesn't parse cleanly stays stored. The same branch made an SSH key-type header's base64 public in
 public_len and public_tail (R63: SSH_HEADER_NAMES, SSH_HEADER_B64, ssh_head, ssh_tail), so a stored key line that ends
 or starts in one hides nothing of other keys' public lines, and public_tail reads the breaks before a key's END line
-back from it (pem_breaks_before, R203) in place of a search that was quadratic in a long run of them. They match it
-but for these, on purpose:
+back from it (pem_breaks_before, R203) in place of a search that was quadratic in a long run of them. That branch's P3
+gave the password-hash rule six more forms (argon2 without `v=`, gost-yescrypt `$gy$`, md5crypt `$1$` and apr1,
+scrypt `$7$`, Django's `pbkdf2_sha256$` and `pbkdf2_sha1$`), added X's app bearer token (x-bearer-token: public_len
+reads its run of `A`s from its `xbearer` group as a public head, as it reads a hash's parameters, R163), and took `%`
+into the bearer rule's value (URL-encoded tokens, R19). They match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -227,18 +230,34 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # The third takes a key with a prefix, a quote mark or a colour code on every line (a journal, `> `, a repr,
     # git diff, bat, grep -n), as PEM_PREFIXED says.
     ('private-key', PEM_PREFIXED),
-    # Each form's parameter head is a named group: public_len reads a stored hash's public head from it.
+    # Each form's parameter head is a named group: public_len reads a stored hash's public head from it. The lengths
+    # are each format's own (crypt(5), Apache's apr1, Django): bcrypt's 2-digit cost, then 53 (22 of salt, 31 of
+    # hash); argon2's salt and hash in base64, with `v=` or without (argon2 1.0); sha-crypt's salt of 1 to 16, then 43
+    # (SHA-256) or 86 (SHA-512) of hash; yescrypt's and gost-yescrypt's (`$gy$`) 43 of hash (256 bits); md5crypt's and
+    # apr1's salt of 1 to 8, then 22 of hash (128 bits); scrypt's N, r and p in 11 characters, a salt of 1 to 64
+    # (libxcrypt writes 22) and 43 of hash; Django's PBKDF2 salt of 1 to 64 letters and digits (it writes 22, and 12
+    # before 3.2) and its hash in padded base64: 27 or more before the `=`, SHA-1's 20 bytes (SHA-256's 32 are 43).
     ('password-hash', r'(?P<bcrypt>\$2[aby]?\$[0-9]{2}\$)[./A-Za-z0-9]{53}'
-                      r'|(?P<argon2>\$argon2(?:id|i|d)\$v=[0-9]+\$m=[0-9]+,t=[0-9]+,p=[0-9]+\$)'
+                      r'|(?P<argon2>\$argon2(?:id|i|d)\$(?:v=[0-9]+\$)?m=[0-9]+,t=[0-9]+,p=[0-9]+\$)'
                       r'[A-Za-z0-9+/]{8,}\$[A-Za-z0-9+/]{16,}'
                       r'|(?P<shacrypt>\$[56]\$(?:rounds=[0-9]+\$)?)[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{43,86}'
-                      r'|(?P<yescrypt>\$y\$[./A-Za-z0-9]+\$)[./A-Za-z0-9]+\$[./A-Za-z0-9]{43}'),
+                      r'|(?P<yescrypt>\$g?y\$[./A-Za-z0-9]+\$)[./A-Za-z0-9]+\$[./A-Za-z0-9]{43}'
+                      r'|(?P<md5crypt>\$(?:1|apr1)\$)[./A-Za-z0-9]{1,8}\$[./A-Za-z0-9]{22}'
+                      r'|(?P<scrypt>\$7\$[./A-Za-z0-9]{11})[./A-Za-z0-9]{1,64}\$[./A-Za-z0-9]{43}'
+                      r'|(?P<django>(?<![A-Za-z0-9_])pbkdf2_sha(?:1|256)\$[0-9]+\$)[A-Za-z0-9]{1,64}\$'
+                      r'[A-Za-z0-9+/]{27,}={0,2}'),
+    # X's app-only bearer token: a run of `A`s, then URL-encoded base64 (`%2B`, `%2F`, `%3D`). The run is a named group,
+    # the token's public head (public_len). 20 and 60: X's one documented example, 21 `A`s then 95 characters
+    # (claude-scrub's R14, R46). The run is possessive: it takes every `A`, so a run of `A`s alone (base64 of zero
+    # bytes) is no token.
+    ('x-bearer-token', r'(?<![A-Za-z0-9+/%])(?P<xbearer>A{20,}+)[A-Za-z0-9%]{60,}'),
 ]
 VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('url-password', SCHEME + r'''[^\s/:@"'<>\\]*:([^\s/@"'<>\\`…]{3,})@''', not_placeholder),
     ('authorization-token', r'''(?i:authorization)["']?[ \t]*[:=][ \t]*["']?(?i:token|bot)[ \t]+'''
                             r'''([A-Za-z0-9_\-.~+/]{16,}=*)''', mixed),
-    ('bearer-token', r'''(?i:bearer|basic)[ \t]+([A-Za-z0-9_\-.~+/]{16,}=*)''', mixed),
+    # `%`: a URL-encoded token (`%2B`, `%3D`) is one value, not cut at its first escape (claude-scrub's R19)
+    ('bearer-token', r'''(?i:bearer|basic)[ \t]+([A-Za-z0-9_\-.~+/%]{16,}=*)''', mixed),
     ('sshpass', r'''sshpass[ \t]+-p[ \t]*(?:\\*["'])?([^\s"'\\`…]{4,})''', not_placeholder),
     # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it.
     ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t][^\n|;&]{0,200}?[ \t]-p(?=[^\s-])|'''
@@ -517,7 +536,9 @@ def public_pieces(text):
 # writes (`$argon2id$v=19$m=65536,t=3,p=4$`, bcrypt's `$2b$12$`, sha-crypt's `$6$rounds=656000$`, yescrypt's `$y$j9T$`),
 # so a doc quoting the parameters is no cut piece and a stored hash's pieces start at its salt. Each form of the
 # password-hash rule names its head as a group, so the head is read from the rule's own match (claude-scrub's S126,
-# S131, S140).
+# S131, S140). An X app bearer token's run of `A`s is public too, the same in every token (21 in X's documented
+# example): its rule names the run as a group (`xbearer`), read the same way, so a run of `A`s in other text (base64 of
+# zero bytes) is no piece of a stored token (claude-scrub's R163).
 # A private key's armour is public too, the same in every key of its kind. For a value that holds a private key (one
 # stored as an `.env` line, `\n`-joined, or beside another PEM block, see _pem_value), everything before its body (the
 # BEGIN line and the break after it) is its head and everything after it (the END line, the breaks around it, and any
@@ -572,13 +593,14 @@ def ssh_tail(v):
 
 @functools.lru_cache(maxsize=None)    # one per known value
 def public_len(v):
-    """How many of v's first characters are public: a Telegram bot's id, a password hash's parameters, a private key's
-    armour before its body, a vendor's header (PUBLIC_HEADER_LIST), or an SSH key-type header's base64 (ssh_head),
-    whichever is longest. A head piece must hold PIECE_MIN characters past it."""
+    """How many of v's first characters are public: a Telegram bot's id, a password hash's parameters, an X app bearer
+    token's run of `A`s, a private key's armour before its body, a vendor's header (PUBLIC_HEADER_LIST), or an SSH
+    key-type header's base64 (ssh_head), whichever is longest. A head piece must hold PIECE_MIN characters past it."""
     if re.fullmatch(dict(TOKEN_RULES)["telegram-bot-token"], v):
         n = v.index(":") + 1
-    elif hashed := re.fullmatch(dict(TOKEN_RULES)["password-hash"], v):
-        n = hashed.end(hashed.lastgroup)
+    elif headed := (re.fullmatch(dict(TOKEN_RULES)["password-hash"], v)
+                    or re.fullmatch(dict(TOKEN_RULES)["x-bearer-token"], v)):
+        n = headed.end(headed.lastgroup)
     elif _pem_value(v):
         n = re.search(PEM_HEAD + _PEM_BREAKS, v).end()
     else:
@@ -620,7 +642,8 @@ def public_tail(v):
 
 def key_shaped(v):
     """The one question 'does this value look like a key': a token rule matches it whole (asked first: it may hold
-    characters _KEY_SHAPE refuses, the `:` of Telegram and FCM keys, the line breaks of a one-line private key), or it
+    characters _KEY_SHAPE refuses, the `:` of Telegram and FCM keys, the `$` of a password hash, the `%` of X's bearer
+    token, the line breaks of a one-line private key), or it
     holds a private key (_pem_value: one stored beside another PEM block), or it is of key shape, holds no name's end (a hostname, a file name, a host and a path), is no NAME=value line (_named),
     and has a run of 12 or more letters and digits holding both a letter and a digit (the numbers and their reasons
     are above)."""

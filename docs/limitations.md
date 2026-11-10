@@ -524,25 +524,15 @@ don't raise these again.
   value holds a line feed) must cover `\r` too, with its test, or `values_of` must split at `\r`: values can hold one
   (a CR-only key file, a quoted CR).
 
-### Password hashes the password-hash rule does not know
-- Kind: deferred.
-- What the operator sees: an md5crypt `$1$`, apr1 `$apr1$` (htpasswd's default), scrypt `$7$`, gost-yescrypt `$gy$`,
-  an argon2 hash without `v=`, or a Django `pbkdf2_sha256$` hash is not hidden by any rule when nobody stored it; stored
-  in a `secret_paths` file it is hidden whole, but a cut of it can show (7 of 58 cuts of a made-up apr1 hash).
-- Why: the rule knows bcrypt, argon2 with `v=`, sha-crypt and yescrypt only, and `$` is no key character, so such a
-  hash has pieces only through the key-shaped runs `values_of` keeps of it.
-- Revisit when: the next version: those forms join the password-hash rule, each with its parameter head as a named
-  group (public, as public_len reads them), in claude-scrub too.
-
 ### Stored tokens with `%`, `:`, `$` or `@` and no token rule can show under a cut
 - Kind: deferred.
-- What the operator sees: a stored token holding a character outside the key shape (an X app bearer token holds `%2B`
-  and `%3D`) and no token rule of its own is hidden whole, and its key-shaped runs are values of their own with pieces,
-  but a cut near a `%` can still show a short run (4 of 218 cuts of a made-up X bearer token).
+- What the operator sees: a stored token holding a character outside the key shape (a URL-encoded token of a format no
+  rule knows holds `%2B` and `%3D`) and no token rule of its own is hidden whole, and its key-shaped runs are values of
+  their own with pieces, but a cut near a `%` can still show a short run.
 - Why: pieces need the key shape or a token rule's whole match; those characters stay out of the shape because labels,
   paths and URLs hold them.
-- Revisit when: the next version: the X bearer token gets a token rule (its fixed shape checked against the
-  documentation first); the rest go to the K19 design pass with the other cut questions, in claude-scrub too.
+- Revisit when: the next version: a value with punctuation gets pieces when it holds a symbol and two of lower case,
+  upper case and digit, in claude-scrub too.
 
 ### A watch frame that cuts cards can leave a few rows empty
 - Kind: deferred.

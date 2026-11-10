@@ -1291,9 +1291,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   whole value we already let through. A head piece counts its 8 past a vendor's public header (`scrub.PUBLIC_HEADERS`,
   claude-scrub's closed list of the token formats' fixed headers of 8 or more: `sk-ant-api03-`, `sk-proj-`,
   `github_pat_`, `sk_live_`...): every key of the format starts with it, so `'sk-or-v1-['` in a rule's own line is no
-  cut key. Three headers are not fixed and count too: a Telegram bot token's `<digits>:` (the bot's public id), a
+  cut key. Four headers are not fixed and count too: a Telegram bot token's `<digits>:` (the bot's public id), a
   stored password hash's parameter head (`$argon2id$v=19$m=65536,t=3,p=4$`, `$2b$12$`, `$6$rounds=656000$`,
-  `$y$j9T$`, read from the password-hash rule's named groups), and everything of a stored value before a private key's
+  `$y$j9T$`, `$apr1$`, `pbkdf2_sha256$600000$`, read from the password-hash rule's named groups), an X app bearer
+  token's run of `A`s (read from its rule's `xbearer` group), and everything of a stored value before a private key's
   body (its BEGIN line and break, and a PEM block before it, as `openssl ecparam -genkey` or an mTLS bundle writes);
   everything after the body, from its END line, is a public tail (`scrub.public_tail`), so a tail piece needs 8
   characters of the body before it too. An SSH key type's header in base64 (`AAAAB3NzaC1yc2` for `ssh-rsa`, at each of
