@@ -24,9 +24,12 @@ and after a URL-encoded delimiter (R221); public_len reads a stored value's lead
 (A_RUN, R218), and the edge before Django's forms takes a JSON escape (R216). The bearer rule's value takes `%XX`
 escapes but `%20` (R19, R227) and follows `Bearer%20` and `Bearer+` too (R221, R226). The branch's P4 (R5) let an
 escape's backslash be encoded: past a value's first character, every form of a character that is no letter, digit or
-backslash may follow a run of encoded backslashes (`%5C`, `&#92;`, `&#x5c;`: ENCODED_BACKSLASHES, starting where
+backslash may follow a run of encoded backslashes (`%5C`, `&#92;`, `&#x5c;`: ENCODED_BACKSLASH, starting where
 ENCODED_RUN_START allows), and a backslash run's encoded form takes n or more, as its raw form does (_token_rx); an
-escape's letters may follow an encoded backslash too (`%5Cu0022`: ESCAPE_AFTER, R233). They match it but for these, on
+escape's letters may follow an encoded backslash too (`%5Cu0022`: ESCAPE_AFTER, R233). Its fix round (R236) let that
+encoded form give items back (`%5Cx5c` is one backslash, or one and a value's own `x5c`), from where
+BACKSLASH_RUN_START allows; a value's first token reads an escape's letters behind a raw backslash only, in the cut
+pieces' backward growth too; and a character's longer forms come before itself (R238). They match it but for these, on
 purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
@@ -748,12 +751,11 @@ def _known(known):
 SHORT_ESCAPE = {"\t": "t", "\n": "n", "\r": "r", "\b": "b", "\f": "f", "\a": "a", "\v": "v", "\x1b": "[eE]"}    # JSON, C, bash
 HTML_NAMED = {'"': "quot", "&": "amp", "<": "lt", ">": "gt", "'": "apos"}
 
-# An encoded backslash, as URL, decimal and hex HTML write one; and a run of them (P4, R5): an escape's backslash put in
-# a URL or a page, so `\"` reads `%5C%22` and `\\` reads `%5C%5C`. Any length, since each layer of escaping doubles a
-# run and adds one; possessive, so a run is read once. All of it or none: a value's own `%` or `&` (`p%5Cw` stored as
-# written) is tried with none.
+# An encoded backslash, as URL, decimal and hex HTML write one (P4, R5): an escape's backslash put in a URL or a page,
+# so `\"` reads `%5C%22` and `\\` reads `%5C%5C`. A run of them may stand before a value's character past its first
+# (_token_rx): any length, since each layer of escaping doubles a run and adds one; possessive, so a run is read
+# once; all of it or none, so a value's own `%` or `&` (`p%5Cw` stored as written) is tried with none.
 ENCODED_BACKSLASH = r"(?:%5[cC]|&#0*92;|&#[xX]0*5[cC];)"
-ENCODED_BACKSLASHES = r"(?:" + ENCODED_BACKSLASH + r"++)?"
 # Where a run may start when the value's token before it can end an encoded backslash (`C`, `c`, `;`, a backslash run):
 # not right after one, or a value led by such a token (`C"...`) would read a long run once from each place inside it,
 # in time quadratic in its length. No other token's text can end one, so no other run needs this. A lookbehind has one
@@ -767,7 +769,14 @@ ENCODED_RUN_START = ("(?<!%5[cC])" + "".join("(?<!&#%s92;)" % ("0" * k) for k in
 # by the last character an encoded one ends with. Any other `C`, `c` or `;` lets the letters through too: that needs
 # the value's own characters around them, and only hides more. One class compiles about as fast as the raw backslash
 # alone; four lookbehinds reading each encoded form whole took 20 to 45% more compile at 2,000 values (A5's cost3.py).
+# A value's first token takes only a raw backslash's (its own run is in _encodings), as the cut pieces' _grow_back does.
 ESCAPE_AFTER = r"(?<=[\\cC;])"
+# Where a backslash run's encoded form may start when the value's token before it is `C`, `c`, `;` or `4` (R236): as
+# ENCODED_RUN_START, and not right after a backslash's escape (`\x5c`, `%5Cu005c`, `&#92;134`), which ends in those.
+# Else a value led by `c\` would read a long run of them once from each one, in time quadratic in its length. The
+# escape's own backslash, raw or encoded, ends in ESCAPE_AFTER's class. The price: a value holding such letters right
+# after a backslash, `C`, `c` or `;` and right before its own backslash (`\x5c\`), that backslash encoded, shows.
+BACKSLASH_RUN_START = ENCODED_RUN_START + r"(?<![\\cC;]u005[cC])(?<![\\cC;](?:x5[cC]|134))"
 
 
 def _token_rx(tok, root, after=None):
@@ -781,25 +790,30 @@ def _token_rx(tok, root, after=None):
     - %XX for each UTF-8 byte, and + for a space (URL, form);
     - an HTML entity: decimal or hex with any leading zeros, and the named ones;
     - ' also as '' (SQL), '\'' and '"'"' (shell); " also as "" (CSV);
-    - past the value's first token, any of these behind a run of encoded backslashes (ENCODED_BACKSLASHES), and at
-      any token an escape's letters behind one (ESCAPE_AFTER; a root's own run in _encodings).
-    A run of backslashes in the value needs a run at least as long, raw or encoded. Runs are possessive, and a root
-    token starts only at the start of a run, so a long run of backslashes costs one scan, not one per position.
-    `after` is the value's token before this one, None when not known (an encoded run then takes ENCODED_RUN_START)."""
+    - past the value's first token, any of these behind a run of encoded backslashes (ENCODED_BACKSLASH, from where
+      ENCODED_RUN_START lets one start), and an escape's letters behind one (ESCAPE_AFTER; a root's own run in
+      _encodings).
+    A run of backslashes in the value needs a run at least as long, raw or encoded. A raw run is possessive, and a root
+    token starts only at the start of one, so a long run of backslashes costs one scan, not one per position; an
+    encoded run is read once from each place ENCODED_RUN_START or BACKSLASH_RUN_START lets it start.
+    `after` is the value's token before this one, None when not known (an encoded run then takes those starts)."""
     lead = r"(?<!\\)" if root else ""
     start = ENCODED_RUN_START if after is None or after in ("C", "c", ";") or after[0] == "\\" else ""
-    if tok[0] == "\\":    # a run of backslashes: as itself, or each backslash encoded
+    if tok[0] == "\\":    # a run of backslashes: each backslash encoded, or as itself; the longer form first (R238)
         n, encoded = len(tok), _encodings("\\", lead)
         if root:    # exactly n encoded, as before: a root takes no run before its forms (below)
-            return "(?:" + lead + r"\\{%d,}+|%s{%d})" % (n, encoded, n)
-        return "(?:" + r"\\{%d,}+|" % n + start + "%s{%d,}+)" % (encoded, n)    # n or more: a layer doubles a run
+            return "(?:%s{%d}|" % (encoded, n) + lead + r"\\{%d,}+)" % n
+        # n or more: a layer doubles a run. Not possessive (R236): `%5Cx5c` is one backslash written `\x5c` and then
+        # encoded, or one encoded backslash and the value's own `x5c`, and only the value's next tokens tell which.
+        run_start = BACKSLASH_RUN_START if after is None or after in ("C", "c", ";", "4") else ""
+        return "(?:" + run_start + "%s{%d,}|" % (encoded, n) + r"\\{%d,}+)" % n
     if tok.isascii() and tok.isalnum():
         return re.escape(tok)
     if root:
         # No run before a root's forms: the escape before a value is no part of it. An escape's letters need theirs
         # (`%5Cu0022` is all of `"`), so _encodings gives a root that alternative, behind ENCODED_RUN_START.
         return _encodings(tok, lead)
-    return ("(?:" + start + ENCODED_BACKSLASH + "++)?" if start else ENCODED_BACKSLASHES) + _encodings(tok, lead)
+    return "(?:" + start + ENCODED_BACKSLASH + "++)?" + _encodings(tok, lead)
 
 
 # How much longer than its value a known value's text can be, for one encoding layer: the longest form any character
@@ -828,18 +842,23 @@ def _encodings(tok, lead):
         escapes += [bs.join("x" + _hexre("%02x" % b) for b in utf8), bs.join("%03o" % b for b in utf8)]
     if tok in SHORT_ESCAPE:
         escapes.append(SHORT_ESCAPE[tok])
+    # The longer forms before the character itself (R238): at a value's end the first form that matches is taken, so
+    # `&#38;` read as `&` left `#38;` showing. One that starts with a literal is skipped at a glance by the regex
+    # engine.
+    # `""` stays after `"`: first, it would take the closing quote of a JSON string the value ends (`"...\""`).
+    alts = []
     if tok == "\\":    # one encoded backslash before its escape, not a run: each is one item of a run's {n}
-        alts = [lead + r"(?:\\++|" + ENCODED_BACKSLASH + ")(?:" + "|".join(escapes) + ")"]
-    else:    # one lookbehind guards all the escapes: a position with no backslash before it fails them at once
-        alts = [lead + r"\\*+(?:" + re.escape(tok) + "|" + ESCAPE_AFTER + "(?:" + "|".join(escapes) + "))"]
-    # an alternative that starts with a literal is skipped at a glance by the regex engine, so % and & come first
+        alts.append(lead + r"(?:\\++|" + ENCODED_BACKSLASH + ")(?:" + "|".join(escapes) + ")")
     alts += ["".join("%" + _hexre("%02x" % b) for b in utf8), "&#0*%d;" % code, "&#[xX]0*%s;" % _hexre("%x" % code)]
     if tok in HTML_NAMED:
         alts.append("&%s;" % HTML_NAMED[tok])
-    if tok == " ":
-        alts.append(r"\+")
     if tok == "'":
         alts += ["''", r"'\\++''", r"""'\\*+"'\\*+"'"""]
+    if tok != "\\":    # one lookbehind guards all the escapes: a position with no backslash before it fails them
+        alts.append(lead + r"\\*+(?:" + re.escape(tok) + "|" + (r"(?<=\\)" if lead else ESCAPE_AFTER) + "(?:"
+                    + "|".join(escapes) + "))")
+    if tok == " ":
+        alts.append(r"\+")
     if tok == '"':
         alts.append(lead + r'\\*+"\\*+"')
     if lead and tok != "\\":    # a root's escape behind encoded backslashes: no run before its other forms (_token_rx)
@@ -904,10 +923,12 @@ def _trie_rx(words):
 
 
 @functools.lru_cache(maxsize=None)    # one per character of a known value: a set changes only with a secret file
-def _char_at(c):
+def _char_at(c, first=False):
     """Token `c` of a known value (a character, or a run of backslashes) in any encoding (_token_rx): a pattern to match
-    at a place, and one that ends where a search's end is, for growing a piece backward."""
-    tok = _token_rx(c, False)
+    at a place, and one that ends where a search's end is, for growing a piece backward. first: the value's first
+    token, read as the known rule's root reads it, so a piece grown back over all of a value is one the known rule
+    finds (R236: a piece after `;x2d` is no `-` the rule would hide)."""
+    tok = _token_rx(c, first)
     return re.compile(tok), re.compile("(?:%s)\\Z" % tok)
 
 
@@ -948,7 +969,7 @@ def _grow_back(s, at, v, n):
         while i > 0 and v[i] == v[i - 1] == "\\":
             i -= 1
         tok = v[i:e]
-        m = _char_at(tok)[1].search(s, max(0, at - BACK_WINDOW), at)
+        m = _char_at(tok, i == 0)[1].search(s, max(0, at - BACK_WINDOW), at)
         if not m:
             break
         at, n = m.start(), n + len(tok)

@@ -1302,11 +1302,17 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
   base64's three byte alignments: `scrub.SSH_HEADER_B64`) is public at either end, where a stored value starts or ends
   in 8 or more of its characters: ssh-keygen's RSA-3072 key has a line ending in its private section's `ssh-rsa`, which
   hid 14 characters of every other RSA-3072 public key. A header not listed counts as secret, the safe side. A phrase or a path (an env var name, `https://`, `localhost`) has no pieces.
-- **Known values in any encoding.** A known value matches however a writer encodes its characters: every value in
+- **Known values in any encoding.** A known value matches in each way a writer encodes its characters: every value in
   one trie pattern (claude-scrub's known-value matcher, copied: `_token_rx`, `_encodings`, `_trie_rx`), each ASCII
   letter or digit as itself and every other character also behind any run of backslashes, as a short escape
   (`\t` ... `\e`), `\uXXXX` (a surrogate pair beyond the BMP, a lone surrogate too), `\xXX`, octal, `\UXXXXXXXX`,
-  `%XX` per UTF-8 byte (`+` for a space), an HTML entity, and a quote doubled (`''`, `'\''`, `'"'"'`, `""`). Letter
+  `%XX` per UTF-8 byte (`+` for a space), an HTML entity, and a quote doubled (`''`, `'\''`, `'"'"'`, `""`); the
+  longer forms are tried first, so a value's last character written `&#38;` is hidden whole. An escape's
+  backslashes may be encoded too, as an escape put in a URL or a page writes them (`%5C%22` past a value's first
+  character, `&#92;u0022` at any): a run of `%5C`, `&#92;` or `&#x5c;` starts only where no such run, or a backslash's own escape,
+  ends just before (`ENCODED_RUN_START`, `BACKSLASH_RUN_START`), so a long run is read once from one place, not from
+  each. Other mixes of these layers can show (a raw backslash before an entity, `\&quot;`; HTML then URL,
+  `%26%2392%3B`): deferred, in `docs/limitations.md`. Letter
   and digit roots stay literal and the others sit behind one lookahead, so the scan stays close to a literal one.
   A cut piece is found by its value's first or last 8 characters in the same table, then grown one encoded character
   at a time. A tail whose text before it is what another program's cut left of the value's previous character

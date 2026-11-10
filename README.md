@@ -724,7 +724,9 @@ Each is explained in `docs/limitations.md`.
 - Leaks the next version fixes (deferred, in `docs/limitations.md`): a `secret_paths` value cut by `head -c` or
   `tail -c` with more output glued straight on (`head -c 20 f; echo ---`) shows the cut piece; a known value encoded
   whole as base64 or hex
-  (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows; and a private key not in
+  (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows, and so does one written
+  through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded, HTML then URL as
+  `%26%2392%3B`); and a private key not in
   `secret_paths` can show in part when
   it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64
   characters (its last line, a cut first line's piece, or the whole key). A cut of a stored token with `%` in it and no

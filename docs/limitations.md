@@ -443,6 +443,22 @@ don't raise these again.
 - Revisit when: the next version: an encoded-variant matcher, base64 at its three alignments plus hex per known value,
   with the edge characters each alignment leaves dropped; in claude-scrub too.
 
+### A known value written through a mix of character-level encodings can show
+- Kind: deferred.
+- What the operator sees: a stored value is hidden in each character-level encoding (backslashes, `\uXXXX`, `%XX`,
+  HTML entities, doubled quotes) and in an escape whose backslash a URL or a page then encodes (`%5C%22`,
+  `&#92;u0022`), but some other mixes of these layers show it, whole or in part: a raw backslash before an encoded
+  character (`\&quot;`, `\&#34;`, `\\\&#34;`, `\&#39;`, `\%22`); a run of backslashes written part raw, part encoded
+  (`Ab\%5CCd...`); HTML and then URL encoding (`&#92;` written `%26%2392%3B`); and a value led by such a character
+  keeps its own escape's backslash outside the marker (the `%5C` of `%5C%22...`).
+- Why: the per-character pattern meets a new combination with each review round, and each alternative added to it
+  costs compile time and needs its own check that a long run still costs linear time. Design note: decoded views of
+  the URL, HTML and JSON layers with position maps, as this version's decode view does for base64 (P5): decode each
+  layer once, match the known values in the decoded text, and map each hit back to the text as written. That also
+  ends the backtracking of a stored value with 16 or more `"` in a row against runs of `\"`, exponential today (no
+  real stored value has such a run, and a scan's deadline, P9, bounds it).
+- Revisit when: the next redactors version, its first design item, in both repos together.
+
 ### A word-led key-shaped stored value hides that word
 - Kind: known limitation.
 - What the operator sees: a value in a `secret_paths` file that looks like a key and starts or ends with a word of 8

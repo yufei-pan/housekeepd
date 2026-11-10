@@ -1099,6 +1099,74 @@ def test_a_long_run_of_encoded_backslashes_costs_linear_time():
             scrub.redact(after + run + "z", known)
             assert time.process_time() - start < 2, (unit, after)
 
+# -- A5's fix round (R236, R238) -------------------------------------------------------------------------------------
+# A value holding a backslash and an escape's own letters, its backslash encoded; a value whose last character is
+# written longer; a cut piece after another character's escape letters; values led by `c\`, `C\`, `4\` or `;\` before a
+# long run of a backslash's escapes. Made-up values.
+F1_VALUES = ["Ab3x7Kq2" + "\\" * k + letters + "Lm4Rt9Zp" for letters in ("134", "x5c", "x5C", "u005c", "u005C")
+             for k in (1, 2)]
+
+
+@pytest.mark.parametrize("value", F1_VALUES)
+def test_a_value_holding_a_backslash_then_its_escape_letters_is_hidden_with_the_backslash_encoded(value):
+    # Opus's F1: `%5Cx5c` is one backslash written `\x5c` and then encoded, or one encoded backslash and the value's
+    # own `x5c`; a possessive run read the first and could not give it back.
+    for src in (value, json.dumps(value)[1:-1]):
+        for bs in ("%5C", "%5c", "&#92;", "&#x5c;", "&#X5C;", "&#092;"):
+            for before, after in (("x ", " y"), ('{"m": "', '"}')):
+                out = scrub.redact(before + src.replace("\\", bs) + after, tuple(F1_VALUES))
+                assert out == before + "[redacted]" + after, (bs, out)
+
+
+R238_TAILS = {"&": ("&#38;", "&amp;", "&#x26;", "&#0038;", "%26"), "%": ("%25", "&#37;"),
+              "'": ("''", "&#39;", "&apos;", "'\\''"), '"': ("&quot;", "&#34;", "%22", '\\"'),
+              "\\": ("\\u005c", "\\x5c", "\\134", "%5C", "&#92;", "\\\\")}
+
+
+@pytest.mark.parametrize("last", R238_TAILS)
+def test_a_value_ending_in_a_character_written_longer_is_hidden_whole(last):
+    # Haiku's R238: at a value's end the first form that matches is taken, so `&#38;` read as `&` left `#38;`. `""` for
+    # a last `"` is not read first: it would take the closing quote of a JSON string the value ends.
+    value = "Cd8y" + "Jr3vNb5S" + last
+    for f in R238_TAILS[last]:
+        assert scrub.redact("x " + value[:-1] + f + " y", (value,)) == "x [redacted] y", f
+    if last == '"':
+        assert scrub.redact('{"k": "' + json.dumps(value)[1:-1] + '"}', (value,)) == '{"k": "[redacted]"}'
+
+
+def test_a_cut_tail_after_another_characters_escape_letters_is_hidden():
+    # Opus's M2: grown back over `x2d` after a `;` (past a value's first token a `;`, `C` or `c` lets an escape's
+    # letters through), the piece reached the whole value and was dropped as the known rule's, whose first `-` takes
+    # them behind a backslash only. A value's first token now grows as the rule's root reads it.
+    value = "-" + "Ab3x7Kq2Lm4Rt9Zp5Wq"
+    for t in ("x foo;x2d" + value[1:] + " y", "x foo;\\x2d" + value[1:] + " y"):
+        assert scrub.redact(t, (value,)) == "x foo;[redacted] y", t
+    assert scrub.redact("x " + value + " y", (value,)) == "x [redacted] y"
+
+
+def test_a_long_run_of_a_backslashs_escapes_costs_linear_time():
+    # Haiku's shapes (R236): a value led by `c`, `C`, `4` or `;` then a backslash, before a long run of a backslash's
+    # escapes, each of which ends in one of those (`\x5c`, `%5Cu005C`, `\134`, `&#92;`): the value's root matched at
+    # each and its encoded run read the rest from there, 38 to 99 s of CPU at 400,000 characters. Each run is timed at
+    # 100,000 and 400,000 characters, best of 3, the two taken in turn so a load that comes and goes falls on both: at
+    # most 5 times (Haiku's bound: 4 times the text, and room for the timing's spread, 3.5 to 4.7 in A5's linear2.py
+    # with 30 such runs at once; quadratic is 16). Over 2 s at 100,000 fails at once (about 15 times the linear cost,
+    # as above).
+    import time
+    known = tuple(c + "\\" + "Cd9Qw7Xz" for c in ("c", "C", "4", ";"))
+
+    def cpu(t):
+        start = time.process_time()
+        scrub.redact(t, known)
+        return time.process_time() - start
+    for unit in ("\\x5c", "\\134", "\\u005C", "%5Cx5c", "%5Cu005C", "&#92;u005c", "%5C%5Cu005c", "&#x5c;134", "&#92;",
+                 "%5C"):
+        small, large = unit * (100_000 // len(unit)), unit * (400_000 // len(unit))
+        times = [cpu(small)]
+        assert times[0] < 2, (unit, times[0])
+        times += [cpu(large), cpu(small), cpu(large), cpu(small), cpu(large)]
+        assert min(times[1::2]) <= 5 * min(times[::2]), (unit, times)
+
 
 def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
     live = ("Pq7" + "\"Rs8Tu9Vw0",)
