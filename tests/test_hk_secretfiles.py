@@ -590,6 +590,8 @@ def test_no_value_of_any_reader_holds_a_line_feed():
         values = values_of(text)
         assert values, name
         assert not [v for v in values if "\n" in v], name
+    values = values_of(files["vt, ff, nel"])    # each part its own line, as before P2a (R191)
+    assert "TOKEN=%s" % tok in values and "PASSWORD=%s" % pw in values, "vt, ff, nel"
 
 
 def test_a_multi_line_dotenv_keys_quoted_armour_is_no_value():
@@ -846,6 +848,31 @@ def test_public_removed_keeps_every_secret_beside_public_material(made):
             text = p.read_text()
             values = values_of(text)
             assert all(x in values for x in text.splitlines() if len(x) >= 8 and not x.startswith("-----")), (t, p.name)
+
+
+def test_a_key_file_splits_into_values_as_before_p2a(made):
+    """R191: a key file's values are its lines as before P2a (splitlines, then strip), so passwords joined by a form
+    feed, U+2028 or NEL, or one with a pasted NBSP or U+3000, are each a value alone: hidden in an outside line too.
+    A text with no public material gives exactly the lines values_of took before P2a (daa3a46)."""
+    texts = []
+    for name, sep in (("form feed", chr(0x0c)), ("U+2028", chr(0x2028)), ("NEL", chr(0x85))):
+        pw1, pw2 = "Hx" + _r(10) + "!" + _r(6), "Hy" + _r(10) + "!" + _r(6)
+        texts.append(pw1 + sep + pw2 + "\n")
+        values = values_of(texts[-1])
+        for pw in (pw1, pw2):
+            assert pw in values and pw not in scrub.redact("echo %s done" % pw, values), name
+    for name, pad in (("NBSP", chr(0xa0)), ("U+3000", chr(0x3000))):
+        pw = "Hx" + _r(10) + "!" + _r(6)
+        texts.append(pw + pad + "\n")
+        values = values_of(texts[-1])
+        assert pw in values and pw + pad not in values and pw not in scrub.redact("echo %s done" % pw, values), name
+    keys, _material = made
+    texts += [text for i in range(3) for text, _ in _kept_shapes(made, i).values()]
+    texts += [p.read_text() for ps in keys.values() for p in ps] + list(FILES.values())
+    plain = [t for t in texts if all(spans == [] for _, spans in scrub.public_cuts(t))]
+    assert len(plain) > len(keys), len(plain)
+    for t in plain:
+        assert scrub.public_pieces(t) == [line.strip() for line in t.splitlines() if line.strip()], t[:40]
 
 
 def test_every_key_type_under_any_public_label_stays_stored(made):

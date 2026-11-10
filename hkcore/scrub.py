@@ -483,15 +483,17 @@ def public_removed(text):
 
 
 def public_pieces(text):
-    """The text a harvest stores whole as a line once public material is out (R181, R188): each line stripped, a public
-    line giving none, and a line a blob was cut from giving each side of the blob that key_shaped accepts. A public
-    key's other text is by convention a comment or a host list, which stored would hide wherever it shows (`github.com`
-    in every git remote, `user@host` in every prompt); a token-shaped side is plausibly a secret typed there, and is
-    stored alone, not with the blob's spaces inside it, which no text shows."""
+    """The text a harvest stores whole as a line once public material is out (R181, R188, R191): its lines as before
+    P2a (splitlines, then strip: a form feed, NEL or U+2028 ends a value too, and a pasted NBSP is no part of one; R45's
+    line ends only place public_cuts' lines), a public line giving none, and of a line a blob was cut from, each part
+    of each side of the blob that key_shaped accepts. A public key's other text is by convention a comment or a host
+    list, which stored would hide wherever it shows (`github.com` in every git remote, `user@host` in every prompt); a
+    token-shaped side is plausibly a secret typed there, and is stored alone, not with the blob's spaces inside it,
+    which no text shows."""
     pieces = []
     for x, spans in public_cuts(text):
         ends = [0, *(e for span in spans for e in span), len(x)] if spans is not None else []
-        sides = [x[a:b].strip(' \t\r\n') for a, b in zip(ends[::2], ends[1::2])]
+        sides = [s.strip() for a, b in zip(ends[::2], ends[1::2]) for s in x[a:b].splitlines()]
         pieces += [p for p in sides if p and (not spans or key_shaped(p))]
     return pieces
 
