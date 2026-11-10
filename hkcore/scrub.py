@@ -772,11 +772,14 @@ ENCODED_RUN_START = ("(?<!%5[cC])" + "".join("(?<!&#%s92;)" % ("0" * k) for k in
 # A value's first token takes only a raw backslash's (its own run is in _encodings), as the cut pieces' _grow_back does.
 ESCAPE_AFTER = r"(?<=[\\cC;])"
 # Where a backslash run's encoded form may start when the value's token before it is `C`, `c`, `;` or `4` (R236): as
-# ENCODED_RUN_START, and not right after a backslash's escape (`\x5c`, `%5Cu005c`, `&#92;134`), which ends in those.
-# Else a value led by `c\` would read a long run of them once from each one, in time quadratic in its length. The
-# escape's own backslash, raw or encoded, ends in ESCAPE_AFTER's class. The price: a value holding such letters right
-# after a backslash, `C`, `c` or `;` and right before its own backslash (`\x5c\`), that backslash encoded, shows.
-BACKSLASH_RUN_START = ENCODED_RUN_START + r"(?<![\\cC;]u005[cC])(?<![\\cC;](?:x5[cC]|134))"
+# ENCODED_RUN_START, and not where the text right before is a backslash's escape (`\x5c`, `%5Cu005c`, `&#92;134`),
+# which ends in those. Else a value led by `c\` would read a long run of them once from each one, in time quadratic in
+# its length. Each lookbehind reads the escape whole, its backslash raw, `%5C`, or an entity's `92;` or `5c;` (R244),
+# so a value's own letters after another character (`c134\`, `,134\` as `%2C134%5C`) still match. The condition is
+# on the text: a value holding a backslash and then those letters right before its own backslash (`\x5c\`, `\134\134`),
+# that backslash encoded, shows.
+BACKSLASH_RUN_START = (ENCODED_RUN_START + r"(?<!\\(?:x5[cC]|134))(?<!(?:%5[cC]|92;|5[cC];)(?:x5[cC]|134))"
+                       + r"(?<!\\u005[cC])(?<!(?:%5[cC]|92;|5[cC];)u005[cC])")
 
 
 def _token_rx(tok, root, after=None):

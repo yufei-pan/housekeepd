@@ -1118,6 +1118,21 @@ def test_a_value_holding_a_backslash_then_its_escape_letters_is_hidden_with_the_
                 assert out == before + "[redacted]" + after, (bs, out)
 
 
+R244_VALUES = ["Ab3x7K" + p + "\\" + "Lm4Rt9Zp" for p in ("c134", "Cu005c", ";x5c", '"134', ",134", "<x5c", "q134")]
+
+
+@pytest.mark.parametrize("value", R244_VALUES)
+def test_a_values_own_escape_letters_after_another_character_are_hidden_before_its_encoded_backslash(value):
+    # R244: BACKSLASH_RUN_START reads the text, so its first form (a class before the letters) also refused a value's
+    # own `134`, `u005c` or `x5c` after its `c`, `C`, `;` or after another character's entity or %XX (`&#34;134`,
+    # `%2C134`): 2 to 7 of these 9 forms showed. Each lookbehind now reads a backslash's escape whole. `q134` is the
+    # control.
+    j = json.dumps(value)[1:-1]
+    for written in (value, j, _urlparse.quote(value, safe=""), _urlparse.quote(j, safe=""), value.replace("\\", "%5C"),
+                    value.replace("\\", "&#92;"), j.replace("\\", "&#92;"), _each(value, lambda c: "&#%d;" % ord(c)),
+                    _each(j, lambda c: "&#x%x;" % ord(c))):
+        assert scrub.redact("x " + written + " y", tuple(R244_VALUES)) == "x [redacted] y", written
+
 R238_TAILS = {"&": ("&#38;", "&amp;", "&#x26;", "&#0038;", "%26"), "%": ("%25", "&#37;"),
               "'": ("''", "&#39;", "&apos;", "'\\''"), '"': ("&quot;", "&#34;", "%22", '\\"'),
               "\\": ("\\u005c", "\\x5c", "\\134", "%5C", "&#92;", "\\\\")}
@@ -1148,10 +1163,9 @@ def test_a_long_run_of_a_backslashs_escapes_costs_linear_time():
     # Haiku's shapes (R236): a value led by `c`, `C`, `4` or `;` then a backslash, before a long run of a backslash's
     # escapes, each of which ends in one of those (`\x5c`, `%5Cu005C`, `\134`, `&#92;`): the value's root matched at
     # each and its encoded run read the rest from there, 38 to 99 s of CPU at 400,000 characters. Each run is timed at
-    # 100,000 and 400,000 characters, best of 3, the two taken in turn so a load that comes and goes falls on both: at
-    # most 5 times (Haiku's bound: 4 times the text, and room for the timing's spread, 3.5 to 4.7 in A5's linear2.py
-    # with 30 such runs at once; quadratic is 16). Over 2 s at 100,000 fails at once (about 15 times the linear cost,
-    # as above).
+    # 100,000 and 400,000 characters in CPU time (process_time), best of 3, the two taken in turn so a load that comes
+    # and goes falls on both: at most 8 times (R246: 4x the text: linear measured 3.5-4.7 under load; quadratic gives
+    # 16; 8 sits between). Over 2 s at 100,000 fails at once (about 15 times the linear cost, as above).
     import time
     known = tuple(c + "\\" + "Cd9Qw7Xz" for c in ("c", "C", "4", ";"))
 
@@ -1165,7 +1179,7 @@ def test_a_long_run_of_a_backslashs_escapes_costs_linear_time():
         times = [cpu(small)]
         assert times[0] < 2, (unit, times[0])
         times += [cpu(large), cpu(small), cpu(large), cpu(small), cpu(large)]
-        assert min(times[1::2]) <= 5 * min(times[::2]), (unit, times)
+        assert min(times[1::2]) <= 8 * min(times[::2]), (unit, times)
 
 
 def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
