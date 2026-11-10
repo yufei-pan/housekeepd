@@ -2,8 +2,9 @@
 """Filesystems filling fast (housekeepd detector `disk-trend`; Python 3.9; read-only; run_on = "local").
 
 It runs on the daemon's host once per watched host (HK_HOST) and reads only the daemon's API: the host card's
-`host.disk_pct.<slug>` metrics (/api/metrics) and 6 h of each (/api/history). A least-squares slope over samples
-spanning at least 4 h projects when the filesystem is full. At 80% or more and filling:
+`host.disk_pct.<slug>` metrics with a sample in the last 6 h (/api/metrics) and 6 h of each (/api/history). A
+least-squares slope over samples spanning at least 4 h projects when the filesystem is full. At 80% or more and
+filling:
 - under 3 h to full: a rule `fail`;
 - 3 to 24 h: a `warn` in a detector block (housekeepd opens a detector case).
 
@@ -76,7 +77,9 @@ def card_reporting(host, get, now):
 def read(host, get, now):
     """({slug: [(ts, pct)]} of the host's disk metrics over the last 6 h, the slugs whose history could not be read),
     or None when the metric list could not be read."""
-    status, data = get("/api/metrics?" + urlencode({"host": host, "prefix": PREFIX}))
+    # only the names with a sample in the window: one with none has nothing to judge, and a host with many throwaway
+    # mounts keeps their names for a year, one history request each otherwise
+    status, data = get("/api/metrics?" + urlencode({"host": host, "prefix": PREFIX, "since": "%ds" % WINDOW_S}))
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("metrics"), list):
         return None
     out, unread = {}, []

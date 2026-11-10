@@ -576,6 +576,49 @@ def test_metric_names_by_prefix_is_literal(store):
     assert store.metric_names("hub", "odd.\ud7ff") == ["odd.\ud7ffa"]
 
 
+def test_metric_names_since_leaves_out_names_with_no_recent_sample(store):
+    since = NOW - 6 * 3600
+    store.add_samples("host", "hub", {"disk_pct.live": 1, "cpu_pct": 1}, NOW)
+    store.add_samples("host", "hub", {"disk_pct.gone": 1, "disk_pct.mixed": 1}, NOW - 86400)    # one old sample each
+    store.add_samples("host", "hub", {"disk_pct.mixed": 2}, NOW - 600)    # and a recent one
+    store.add_samples("host", "hub", {"disk_pct.edge": 1}, since)    # exactly at `since`: in
+    store.add_samples("host", "hub", {"disk_pct.just_out": 1}, since - 1)
+    store.add_samples("host", "vps", {"disk_pct.other": 1}, NOW)    # another host's
+    store._write("INSERT INTO rollup (metric, host, ts, vmin, vavg, vmax, n) VALUES "
+                 "('host.disk_pct.rolled', 'hub', ?, 1, 1, 1, 1), ('host.disk_pct.rolled_old', 'hub', ?, 1, 1, 1, 1), "
+                 "('host.disk_pct.live', 'hub', ?, 1, 1, 1, 1)", (since + 300, since - 300, NOW - 3 * 86400))
+    everything = ["host.disk_pct.edge", "host.disk_pct.gone", "host.disk_pct.just_out", "host.disk_pct.live",
+                  "host.disk_pct.mixed", "host.disk_pct.rolled", "host.disk_pct.rolled_old"]
+    assert store.metric_names("hub", "host.disk_pct.") == everything    # no `since`: every name ever kept
+    assert store.metric_names("hub", "host.disk_pct.", None) == everything
+    # only a name with a sample, or a rollup bucket, in the window; the prefix and the host still bound it
+    recent = ["host.disk_pct.edge", "host.disk_pct.live", "host.disk_pct.mixed", "host.disk_pct.rolled"]
+    assert store.metric_names("hub", "host.disk_pct.", since) == recent
+    assert store.metric_names("hub", "host.", since) == ["host.cpu_pct"] + recent
+    assert store.metric_names("hub", "host.disk_pct.l", since) == ["host.disk_pct.live"]
+    assert store.metric_names("vps", "host.disk_pct.", since) == ["host.disk_pct.other"]
+    assert store.metric_names("nohost", "host.disk_pct.", since) == []
+    assert store.metric_names("hub", "host.disk_pct.", NOW + 1) == []    # nothing newer than the newest sample
+    # what it lists is what history() has points for in the same window
+    for name in everything:
+        assert bool(store.history(name, "hub", since, NOW)) == (name in recent), name
+
+
+def test_metric_names_since_stays_on_the_primary_key(store):
+    """The query with `since` is still a range on the leading column of (metric, host, ts), in both tables: a plan
+    that scans a whole table would read every sample of every host on each call."""
+    seen = []
+    store._db.set_trace_callback(seen.append)
+    store.metric_names("hub", "host.disk_pct.", NOW - 6 * 3600)
+    store._db.set_trace_callback(None)
+    [sql] = [q for q in seen if q.startswith("SELECT metric FROM samples")]
+    assert "ts >= " in sql
+    plan = [r[3] for r in store._query("EXPLAIN QUERY PLAN " + sql)]
+    assert [p for p in plan if p.startswith(("SEARCH", "SCAN"))] == [
+        "SEARCH samples USING PRIMARY KEY (metric>? AND metric<?)",
+        "SEARCH rollup USING PRIMARY KEY (metric>? AND metric<?)"]
+
+
 def test_thin_drops_details_after_30_days_and_cases_after_a_year(store):
     old = store.add_case(host="hub", kind="rule", opened=NOW - 400 * 86400, closed=NOW - 366 * 86400)
     kept = store.add_case(host="hub", kind="rule", opened=NOW - 400 * 86400, closed=NOW - 364 * 86400)

@@ -237,8 +237,10 @@ class Store:
                            "ORDER BY host", (metric, metric))
         return [r[0] for r in rows]
 
-    def metric_names(self, host: str, prefix: str) -> list:
-        """The metrics of `host` whose names start with `prefix`, taken literally (no wildcards), sorted."""
+    def metric_names(self, host: str, prefix: str, since: float = None) -> list:
+        """The metrics of `host` whose names start with `prefix`, taken literally (no wildcards), sorted. With
+        `since`, only those with a sample (raw, or a rollup bucket) at or after it: the same `ts` that history()
+        reads, so every name listed has a point there."""
         # a range on the primary key's leading column, not LIKE (case-blind for ASCII, needs escaping) and not
         # substr (a full scan): text compares as UTF-8 bytes, which order like code points
         where, args = "host=?", [host]
@@ -249,6 +251,9 @@ class Store:
             if upper is not None:
                 where += " AND metric < ?"
                 args.append(upper)
+        if since is not None:
+            where += " AND ts >= ?"
+            args.append(since)
         rows = self._query("SELECT metric FROM samples WHERE %s UNION SELECT metric FROM rollup WHERE %s ORDER BY 1"
                            % (where, where), (*args, *args))
         return [r[0] for r in rows]

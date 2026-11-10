@@ -302,7 +302,7 @@ class FakeEngine:
         self.tools = {}    # name -> toolspec.Tool, for code that reads engine.tools
         self.hosts = []    # config.Host list, for code that reads engine.hosts
         self.cases = None    # a CaseBook, for code that reads engine.cases
-        self.metric_names_result = {}    # host -> [metric]
+        self.metric_names_result = {}    # host -> [metric], or {metric: newest sample time}
         self.expectable = set()    # case ids mark_expected takes
         self.checks = {}    # case id -> what resolve_case answers for a case with a check (Engine.resolve_case's dict)
         self.items, self.expected = set(), set()    # (tool, host, key) baseline items, and the ones marked expected
@@ -350,9 +350,13 @@ class FakeEngine:
         self._call("history", metric, host, since, until)
         return list(self.history_result.get((metric, host), []))
 
-    def metric_names(self, host, prefix):
-        self._call("metric_names", host, prefix)
-        return sorted(m for m in self.metric_names_result.get(host, []) if m.startswith(prefix))
+    def metric_names(self, host, prefix, since=None):
+        """`metric_names_result[host]` is a list of names, or a {name: time of its newest sample} dict, which `since`
+        filters as the store does. A call without `since` is recorded as it always was."""
+        self._call("metric_names", host, prefix, *(() if since is None else (since,)))
+        have = self.metric_names_result.get(host, [])
+        return sorted(m for m in have if m.startswith(prefix) and (since is None or not isinstance(have, dict)
+                                                                    or have[m] >= since))
 
     def notes(self):
         self._call("notes")

@@ -544,6 +544,37 @@ def test_api_metrics_needs_host_and_prefix(srv):
     assert status_of(srv, "GET", "/api/metrics?host=vps&prefix=h") in (401, 403)
 
 
+def test_api_metrics_since_lists_only_names_with_a_recent_sample(srv):
+    from hkcore.config import Host
+    e = srv.engine
+    e.hosts = [Host("vps", False, "vps", [], False, [])]
+    now = time.time()
+    e.metric_hosts_result = {"host.cpu_pct": ["vps"]}    # /api/history looks the metric up before it reads `since`
+    e.metric_names_result = {"vps": {"host.disk_pct.root": now - 60, "host.disk_pct.srv": now - 5 * 3600,
+                                     "host.disk_pct.old": now - 86400, "host.cpu_pct": now - 30}}
+    get = lambda q: unix_request(srv.sock, "GET", "/api/metrics?" + q, headers=user(srv))
+    names = lambda q: json.loads(get(q)[2])["metrics"]
+    assert names("host=vps&prefix=host.disk_pct.") == ["host.disk_pct.old", "host.disk_pct.root", "host.disk_pct.srv"]
+    assert e.calls[-1] == ("metric_names", "vps", "host.disk_pct.")    # no `since`: as it always was
+    assert names("host=vps&prefix=host.disk_pct.&since=6h") == ["host.disk_pct.root", "host.disk_pct.srv"]
+    assert abs(e.calls[-1][3] - (now - 6 * 3600)) < 5
+    assert names("host=vps&prefix=host.disk_pct.&since=30%20min") == ["host.disk_pct.root"]
+    assert abs(e.calls[-1][3] - (now - 1800)) < 5
+    assert names("host=vps&prefix=host.disk_pct.&since=3600") == ["host.disk_pct.root"]    # seconds, as /api/history
+    assert names("host=VPS&prefix=host.&since=2d") == sorted(e.metric_names_result["vps"])
+    assert names("host=vps&prefix=host.disk_pct.&since=") == ["host.disk_pct.old", "host.disk_pct.root",
+                                                               "host.disk_pct.srv"]    # blank: no `since`
+    assert e.calls[-1] == ("metric_names", "vps", "host.disk_pct.")
+    # a bad `since` is the 400 /api/history gives
+    for bad in ("soon", "-1h", "6x"):
+        code, _, body = get("host=vps&prefix=host.&since=" + bad)
+        code2, _, body2 = unix_request(srv.sock, "GET", "/api/history?metric=host.cpu_pct&since=" + bad, headers=user(srv))
+        assert (code, json.loads(body)) == (code2, json.loads(body2)) and code == 400, bad
+        assert json.loads(body)["error"].startswith("since: not a duration")
+    # host and prefix are still required first
+    assert json.loads(get("host=vps&since=6h")[2])["error"] == "prefix: required"
+
+
 def test_static_files_and_traversal(srv):
     code, headers, body = unix_request(srv.sock, "GET", "/", headers=user(srv))
     assert code == 200 and body.startswith(b"<!doctype html>") and headers["content-type"].startswith("text/html")

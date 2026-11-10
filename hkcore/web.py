@@ -1229,24 +1229,31 @@ class _Handler(BaseHTTPRequestHandler):
             since = self._when(arg("from"), "from") if arg("from") else now - 86400
             until = self._when(arg("to"), "to") if arg("to") else now
         else:
-            try:
-                since, until = now - parse_duration(arg("since") or "24h"), now
-            except ValueError as e:
-                raise _Reply(400, "since: %s" % e)
+            since, until = self._ago(arg("since") or "24h", now), now
         points = self.server.engine.history(metric, host, since, until)
         return {"metric": metric, "host": host, "points": [list(p) for p in points]}
 
+    @staticmethod
+    def _ago(text, now):
+        """The time `text` (a duration, as /api/history's `since` takes it) before `now`; 400 when it is not one."""
+        try:
+            return now - parse_duration(text)
+        except ValueError as e:
+            raise _Reply(400, "since: %s" % e)
+
     def _metrics(self, query):
         """{"host", "metrics"}: the host's metric names starting with `prefix` (taken literally). Both are required;
-        a host is matched to a configured one in any case."""
+        a host is matched to a configured one in any case. With `since` (a duration, as /api/history's), only the
+        names with a sample in the last that long: a caller that reads that window asks for no other."""
         q = parse_qs(query, keep_blank_values=True)
-        host, prefix = ((q.get(name) or [""])[0].strip() for name in ("host", "prefix"))
+        host, prefix, since = ((q.get(name) or [""])[0].strip() for name in ("host", "prefix", "since"))
         for name, value in (("host", host), ("prefix", prefix)):
             if not value:
                 raise _Reply(400, "%s: required" % name)
+        since = self._ago(since, self.server.clock()) if since else None
         names = [h.name for h in self.server.engine.hosts]
         host = next((h for h in names if h.lower() == host.lower()), host)
-        return {"host": host, "metrics": self.server.engine.metric_names(host, prefix)}
+        return {"host": host, "metrics": self.server.engine.metric_names(host, prefix, since)}
 
     def _inventory(self, query):
         """What the inventory tool stored: {"rows", "total", "capped", "counts"}, or with `changes` a window's

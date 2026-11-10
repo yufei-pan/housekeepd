@@ -15,6 +15,7 @@ import pytest
 from hk_testlib import HK, FakeEngine, load_run
 from hkcore import blocks, web
 from hkcore.config import Config
+from hkcore.toolspec import parse_duration
 
 mod = load_run("disk-trend")
 NOW = 1793600000.0
@@ -45,7 +46,10 @@ class Api:
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/api/metrics":
             assert q["host"] == "hub" and q["prefix"] == "host.disk_pct."
-            return 200, {"host": "hub", "metrics": sorted(self.metrics)}
+            # `since` as the daemon reads it: only the names with a sample in the last that long
+            since = NOW - parse_duration(q["since"])
+            return 200, {"host": "hub", "metrics": sorted(m for m, pts in self.metrics.items()
+                                                          if any(p[0] >= since for p in pts))}
         assert u.path == "/api/history" and q["host"] == "hub"
         if q["metric"] == "host.cpu_pct":    # the host card's own heartbeat
             assert q["since"] == "1h"
@@ -178,6 +182,21 @@ def test_disk_trend_one_unreadable_history_still_judges_the_others():
     assert rc == 3 and p.findings == [] and "did not answer" in text
 
 
+def test_disk_trend_asks_for_the_history_of_the_names_in_its_window_only():
+    """A host with many throwaway mounts keeps a metric name for each for a year: one history request each was about
+    9,300 an hour."""
+    gone = {"host.disk_pct.tmp_%d" % i: [[NOW - 86400 - i, 40, 40, 40]] for i in range(1000)}    # one sample, a day ago
+    api = Api({**gone, "host.disk_pct.root": series(80, 2.0), "host.disk_pct.srv": series(50, 0.1)})
+    rc, text, p = go(api)
+    assert rc == 0 and [(f.level, f.key) for f in p.findings] == [("warn", "disk-fast:root")]
+    assert text.startswith("2 filesystems, 1 filling fast")
+    asked = [urlsplit(path) for path in api.paths]
+    assert [u.path for u in asked].count("/api/metrics") == 1
+    assert parse_qs([u for u in asked if u.path == "/api/metrics"][0].query)["since"] == ["21600s"]    # WINDOW_S
+    history = sorted(parse_qs(u.query)["metric"][0] for u in asked if u.path == "/api/history")
+    assert history == ["host.cpu_pct", "host.disk_pct.root", "host.disk_pct.srv"]    # the card check and the 2 live ones
+
+
 # -- against a real API ---------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -210,6 +229,34 @@ def test_disk_trend_against_a_real_api(base):
         env["HK_SOCKET"] = str(base / "nothing.sock")
         r = subprocess.run([str(HK / "tools" / "disk-trend" / "run")], capture_output=True, text=True, env=env, timeout=30)
         assert r.returncode == 3 and blocks.parse(r.stdout).findings == []
+    finally:
+        for s in servers:
+            s.shutdown()
+            s.server_close()
+
+
+def test_disk_trend_against_a_real_api_asks_only_for_recent_names(base):
+    engine = FakeEngine()
+    now = time.time()
+    pts = [[now - 6 * 3600 + i * 600, 0, 80 + i * 2 / 6.0, 0] for i in range(37)]
+    engine.metric_names_result = {"hub": {"host.disk_pct.root": now - 30, "host.disk_pct.tmp_old": now - 86400,
+                                          "host.cpu_pct": now - 30}}
+    engine.history_result = {("host.disk_pct.root", "hub"): pts, ("host.cpu_pct", "hub"): [[now - 30, 4, 5, 6]]}
+    c = Config(socket=base / "run" / "web.sock", cli_token=base / "cli.token", web_dir=base / "web", out_dir=base / "out",
+               tools_dirs=(HK / "tools",), events_listen=None, timezone="UTC", ntfy_url="https://ntfy/hk")
+    c.cli_token.write_text("tok")
+    servers = web.make_servers(engine, c)
+    for s in servers:
+        threading.Thread(target=s.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
+    try:
+        env = dict(os.environ, HK_SOCKET=str(c.socket), HK_TOKEN_FILE=str(c.cli_token), HK_HOST="hub",
+                   PYTHONPATH=str(HK / "tools" / "_lib"))
+        r = subprocess.run([str(HK / "tools" / "disk-trend" / "run")], capture_output=True, text=True, env=env, timeout=30)
+        assert r.returncode == 0, r.stderr + r.stdout
+        assert [(f.level, f.key) for f in blocks.parse(r.stdout).findings] == [("warn", "disk-fast:root")]
+        assert [call[1] for call in engine.calls if call[0] == "history"] == ["host.disk_pct.root", "host.cpu_pct"]
+        [names] = [call for call in engine.calls if call[0] == "metric_names"]
+        assert names[1:3] == ("hub", "host.disk_pct.") and abs(names[3] - (now - 6 * 3600)) < 60
     finally:
         for s in servers:
             s.shutdown()
