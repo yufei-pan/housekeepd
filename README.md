@@ -726,8 +726,8 @@ Each is explained in `docs/limitations.md`.
   whole as base64 or hex
   (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows, and so does one written
   through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded, HTML then URL as
-  `%26%2392%3B`) or holding a backslash then `x5c`, `134` or `u005c` right before its own backslash, that one
-  encoded; and a private key not in
+  `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or `5c;`, such as
+  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded; and a private key not in
   `secret_paths` can show in part when
   it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64
   characters (its last line, a cut first line's piece, or the whole key). A cut of a stored token with `%` in it and no

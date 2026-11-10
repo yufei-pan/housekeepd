@@ -453,7 +453,10 @@ don't raise these again.
   keeps its own escape's backslash outside the marker (the `%5C` of `%5C%22...`). So does a value holding a backslash
   and then an escape's letters right before its own backslash, that backslash encoded (`\x5c\` or `\134\134`
   stored, `%5Cx5c%5C` written): the guard that keeps a long run of a backslash's escapes linear reads the text there
-  as one more escape.
+  as one more escape. Likewise a value holding a character whose HTML reference ends in `92;` or `5c;` (`À` as
+  `&#192;`, `Ŝ` as `&#x15c;`) right before those letters and its own backslash, written by an encoder that writes
+  the character and the backslash as references and leaves the letters raw: the guard reads that reference's end
+  as an escape's (R248).
 - Why: the per-character pattern meets a new combination with each review round, and each alternative added to it
   costs compile time and needs its own check that a long run still costs linear time. Design note: decoded views of
   the URL, HTML and JSON layers with position maps, as this version's decode view does for base64 (P5): decode each
