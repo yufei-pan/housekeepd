@@ -31,8 +31,16 @@ MIN_CHARS = 8
 _RUN = re.compile(r"[A-Za-z0-9+/_-]+=*")
 _ESCAPED_BREAK = re.compile(r"\\[nrt]")
 # 2. A name, its separator, then the value as a quoted string, as the rest of the line, or as the part before the first
-# `,` or `}` (flow YAML, a one-line JSON). A lookahead, so the next pair on the same line is seen too.
-_NAME_VALUE = re.compile(r"""["']?([A-Za-z_][\w.\-]*)["']?[ \t]*(?:=>|:=|=|:)[ \t]*"""
+# `,` or `}` (flow YAML, a one-line JSON). A lookahead, so the next pair on the same line is seen too. A match starts
+# only where its run of name characters starts (or at a quote before it), the name at the run's first letter or `_`:
+# with a start at every character, each read to the run's end, one long line cost time quadratic in its length (7.9 s
+# for this pattern on a made-up 30,000-character line, and values_of 124 s on a 100,000-character one; 2026-11-09).
+# The groups and match ends are the same, since a leftmost match already took its run's first name start (none
+# differed on 710,707 texts, 285,606 with a match: both repos' text, random texts and random name-value texts). Many
+# pairs on one line still cost more per pair, as each value's lookahead reads on to the line's end (100,000
+# characters of `k: ` take 2.6 s).
+_NAME_VALUE = re.compile(r"""(?<![\w.\-])["']?(?:[^\W_A-Za-z]|[.\-])*+([A-Za-z_][\w.\-]*+)["']?[ \t]*"""
+                         r"""(?:=>|:=|=|:)[ \t]*"""
                          r"""(?=(?:"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'|(([^\n,}]*)[^\n]*)))""")
 _NAMED = re.compile(scrub.KEYWORD)
 _PASSWORD_PARTS = frozenset(("pass", "pwd", "pw", "pin"))
@@ -52,7 +60,10 @@ _HEADER = re.compile(r"\[[^\]]*\]\]?|[A-Za-z_][\w.\-]*:|[#;].*|//.*")
 _ARMOUR_LINE = re.compile(r"""(?:(?:export\s+)?[A-Za-z_][\w.\-]*\s*(?:=>|:=|=|:)\s*)?["']?-----(?:BEGIN|END) [A-Z0-9 ]+-----["']?""")
 _NETRC_LINE = re.compile(r"(?i)(?:default\s*|(?:machine|login|account|port|password)\s+\S+\s*)+")    # only netrc's words
 _NETRC_PASSWORD = re.compile(r"(?i)\bpassword\s+(\S+)")
-_PGPASS = re.compile(r"[^:\s]+:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")    # host:port:db:user:password
+# host:port:db:user:password, from a field's start: with a start at every character, a long line with no `:` cost time
+# quadratic in its length (1.2 s at 30,000 characters); the same matches on 1,000,000 pgpass-shaped lines (17,866 with
+# a match) and 890,932 other lines.
+_PGPASS = re.compile(r"(?<![^:\s])[^:\s]++:(?:\d+|\*):[^:\s]+:[^:\s]+:(.+)")
 
 
 class NotText(Exception):

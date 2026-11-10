@@ -8,6 +8,7 @@ import re
 import string
 import struct
 import sys
+import time
 
 import pytest
 
@@ -984,6 +985,45 @@ def test_ssh_header_parts_count_from_eight_characters():
         assert (scrub.ssh_tail("x" * 20 + h[:7]), scrub.ssh_tail("x" * 20 + h[:8])) == (0, 8), h
         assert scrub.public_len(h[-8:] + "x" * 20) == 8 and scrub.public_tail("x" * 20 + h[:8]) == 8, h
         assert scrub.public_len(h + "x" * 20) == len(h) and scrub.public_tail("x" * 20 + h) == len(h), h
+
+
+def test_a_long_key_file_line_is_stored():
+    """A key file's line of any length is a value (100,000 characters: claude-scrub's middle compile figure), read in
+    bounded time: _NAME_VALUE and _PGPASS start a match only where its run starts. The line is one run of name
+    characters with no separator, the shape both were slow on."""
+    line = "Zq" + _r(100_000 - 3) + "7"
+    t0 = time.process_time()
+    values = values_of(line + "\n")
+    # 30 s of CPU, as claude-scrub's: values_of took 124 s on such a line while those patterns tried every character as
+    # a start, and takes about 0.01 s now, so a regression fails here and load doesn't
+    assert time.process_time() - t0 < 30
+    assert line in values and line not in scrub.redact("echo %s done" % line, values)
+
+
+def test_public_tail_reads_a_long_run_of_breaks_back_once():
+    """public_tail searched _PEM_BREAKS + PEM_TAIL at each place of a run of breaks inside a one-line key, reading the
+    run to its end each time: 37 s for 65,536 spaces, 41 s for `\\n` escapes (claude-scrub's R203). It finds the last
+    END line once and reads the breaks back from it, with the search's answers."""
+    head, end = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
+    for run in (" " * 65_536, "\\n" * 32_768):
+        for v, want in ((head + run + "x" + end, len(end)), (head + "x" + run + end, len(run) + len(end))):
+            t0 = time.process_time()
+            assert scrub.public_tail(v) == want
+            # 5 s of CPU: the search took 37 s here and the walk back takes a few milliseconds, so a regression fails
+            # and load doesn't
+            assert time.process_time() - t0 < 5
+    # and the search's answers on random shapes after a BEGIN: spaces, line ends, `\n` and `\r` behind backslash runs,
+    # bare backslashes, n and r, END lines alone and glued
+    search = re.compile(scrub._PEM_BREAKS + scrub.PEM_TAIL)
+    toks = [" ", "\t", "\n", "\r\n", "\\n", "\\\\n", "\\r", "\\", "n", "r", "x", chr(0xa0), chr(0x2028), end,
+            "-----END EC " "PRIVATE KEY-----", "-----END " "PRIVATE KEY", "-----", head]
+    for _ in range(5000):
+        v = head + "".join(_P2A.choice(toks) for _ in range(_P2A.randrange(14)))
+        if scrub._pem_value(v):
+            m = None
+            for m in search.finditer(v, re.search(scrub.PEM_HEAD, v).end()):
+                pass
+            assert scrub.public_tail(v) == max(len(v) - m.start() if m else 0, scrub.ssh_tail(v)), v
 
 
 def _folder(s, i):
