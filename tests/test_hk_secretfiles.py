@@ -268,9 +268,7 @@ def test_the_corpus_logs_stay_readable_and_every_corpus_secret_is_redacted_whole
         finally:
             scrub._TOKENS, scrub._VALUES = patterns
     wiped = [line for line in LOGS if scrub.redact(line, known) != scrub.redact(line, ())]
-    # the costs: the exact line of a file the operator keeps, and a key's comment, stored alone since it sits beside a
-    # public blob (R181: the text on each side of a blob is stored as a line's text is)
-    assert wiped == ["ssh-ed25519 key for alice@laptop accepted", "PGHOST=db.internal not reachable"]
+    assert wiped == ["PGHOST=db.internal not reachable"]    # the exact line of a file the operator keeps, the one cost
     missed = {label for label, secret in SECRETS.items() if secret in known_only("value %s seen" % secret)}
     assert missed == OPEN_MISSES    # the known limitation: see test_known_limitation_what_the_rule_still_misses
     for label, secret in SECRETS.items():
@@ -696,7 +694,9 @@ def _kept_shapes(made, i):
     cb, key = "\n".join(cert_body), "\n".join(rsa_body)
     t = [_tok() for _ in range(20)]
     pw = "Hx" + _r(10) + "!" + _r(6)
-    word, b64v = "Zq" + _r(9) + "7", _r(43, _B64) + "="    # Haiku's two: a 12-letter word, a 32-byte value's base64
+    # Haiku's two, made key-shaped (R188): a typed token, and a 32-byte value's base64 (44 characters) with a run of
+    # letters and digits holding both; a random one is key-shaped 1,983 times in 2,000
+    word, b64v = _tok(), "Zq" + _r(17) + "7/" + _r(22, _B64) + "="
     shapes = {
         'Opus F6: an authorized_keys line with environment="TOKEN=..."': (
             'environment="DEPLOY_TOKEN=%s",restrict %s\n' % (t[0], pub), [t[0]]),
@@ -764,9 +764,10 @@ def _kept_shapes(made, i):
         "Haiku: a key cut into two CERTIFICATE blocks": (
             _armoured("CERTIFICATE", p8_body[:12]) + _armoured("CERTIFICATE", p8_body[12:]), p8_body),
         "a blob-shaped field with three = stays stored": ("ssh-ed25519 %s=== made@up\n" % blob, [blob + "==="]),
-        # R181 (Haiku): a value typed after a blob on a key-file line is a value alone, as its line was before P2a
-        "R181: a blob, then a typed word": ("%s %s %s\n" % (pub.split()[0], blob, word), [word]),
-        "R181: a blob, then a base64 private value": ("%s %s %s\n" % (pub.split()[0], blob, b64v), [b64v]),
+        # R181, R188 (Haiku): a token-shaped value typed after a blob on a key-file line is a value alone, as its
+        # line was before P2a
+        "R188: a blob, then a typed token": ("%s %s %s\n" % (pub.split()[0], blob, word), [word]),
+        "R188: a blob, then a base64 private value": ("%s %s %s\n" % (pub.split()[0], blob, b64v), [b64v]),
     }
     for header in ("x-api-token: ", "Comment: ", "Subject: token ", "Version: ", "Hash: ", "Charset: ", "MessageID: "):
         secret = _tok()
@@ -804,6 +805,11 @@ def _dropped_shapes(made):
         "an authorized_keys line's blob, after its options": (
             'from="10.0.0.0/8",no-agent-forwarding ' + pub + "\n", [blob, key_type], []),
         "a known_hosts line's blob": ("host1.example " + " ".join(pub.split()[:2]) + "\n", [blob, key_type], []),
+        # R188: a side of a blob that isn't key-shaped is a comment or a host list, hidden wherever it shows if stored
+        "a known_hosts line: github.com before the blob": (
+            "github.com " + " ".join(pub.split()[:2]) + "\n", [blob, key_type, "github.com"], []),
+        "a .pub line: alice@laptop after the blob": (
+            " ".join(pub.split()[:2]) + " alice@laptop\n", [blob, key_type, "alice@laptop"], []),
         "a JSON config's public key": (json.dumps({"public_key": pub}) + "\n", [blob, key_type], []),
         "two certificates in one file": (cert + cert, _body(cert), []),
         "a certificate, then a private key": (cert + key, _body(cert), _body(key)),

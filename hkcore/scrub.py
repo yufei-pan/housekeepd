@@ -483,15 +483,17 @@ def public_removed(text):
 
 
 def public_pieces(text):
-    """The text a harvest stores whole as a line once public material is out (R181): each line stripped, a public line
-    giving none, and a line a blob was cut from giving the text on each side of the blob, so a value typed beside a
-    public key (a token, a private value, a comment) is stored alone, as a line's text is, and not with the blob's
-    spaces inside it, which no text shows."""
+    """The text a harvest stores whole as a line once public material is out (R181, R188): each line stripped, a public
+    line giving none, and a line a blob was cut from giving each side of the blob that key_shaped accepts. A public
+    key's other text is by convention a comment or a host list, which stored would hide wherever it shows (`github.com`
+    in every git remote, `user@host` in every prompt); a token-shaped side is plausibly a secret typed there, and is
+    stored alone, not with the blob's spaces inside it, which no text shows."""
     pieces = []
     for x, spans in public_cuts(text):
         ends = [0, *(e for span in spans for e in span), len(x)] if spans is not None else []
-        pieces += [x[a:b].strip(' \t\r\n') for a, b in zip(ends[::2], ends[1::2])]
-    return [p for p in pieces if p]
+        sides = [x[a:b].strip(' \t\r\n') for a, b in zip(ends[::2], ends[1::2])]
+        pieces += [p for p in sides if p and (not spans or key_shaped(p))]
+    return pieces
 
 
 # ---------------------------------------------------------------- end of the copy -------------------------------
