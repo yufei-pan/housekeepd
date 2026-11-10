@@ -2057,6 +2057,66 @@ def test_an_x_or_bearer_token_after_a_url_encoded_delimiter_is_hidden():
     assert re.search(r"(?<=%2[BF])A{20,}+[A-Za-z0-9%]{60,}", blob) and not x_rule.search("d=" + blob + "&e=1")
 
 
+def _bearer_value(rng):
+    """A made-up URL-encoded bearer value: 18 random letters and digits with three of `%2B`, `%2F` and `%3D` among
+    them, 27 characters (and a digit, so the rule's mixed check holds)."""
+    v = _r(6, _ALNUM, rng)
+    for _ in range(3):
+        v += rng.choice(("%2B", "%2F", "%3D")) + _r(4, _ALNUM, rng)
+    return v
+
+
+def test_a_bearer_value_after_a_form_encoded_plus_is_hidden():
+    """Form encoding (urlencode, quote_plus) writes a space as `+`, so a header in a form or a query reads
+    `Authorization%3A+Bearer+<token>`; the bearer rule's separator takes `+` too (claude-scrub's R226). Before, these
+    showed whole (made up)."""
+    import urllib.parse
+    rng = _random.Random(173)
+    for _ in range(30):    # 30 tokens, as the hash test makes of each form
+        v = _bearer_value(rng)
+        raw = _r(8, _ALNUM, rng) + "+" + _r(7, _ALNUM, rng) + "/" + _r(7, _ALNUM, rng) + "="    # as a header holds it
+        enc = urllib.parse.quote_plus(raw)
+        for secret, text in ((v, "h=Authorization%3A+Bearer+" + v + "&x=1"), (v, "Authorization=Bearer+" + v),
+                             (v, "auth=Basic+" + v + "&y=2"),
+                             (enc, urllib.parse.urlencode({"h": "Authorization: Bearer " + raw}))):
+            assert redact(text) == text.replace(secret, "[redacted]"), text
+
+
+def test_a_long_run_after_bearer_costs_no_memory():
+    """A greedy repeat of a group keeps a frame per repeat: the separator `(?:[ \\t]|%20)+` took 123 MB for a million
+    spaces after `bearer` (1.43 GB for claude-scrub's R226's 10 million). Both of the rule's groups repeat
+    possessively, so 10 million spaces, `%20`s, `+`s or value characters after `bearer` cost under 1 MB (0.0
+    measured)."""
+    import tracemalloc
+    rx = re.compile(dict((n, p) for n, p, _ in scrub.VALUE_RULES)["bearer-token"])
+    n = 10_000_000    # R226's run
+    for text in ("bearer" + " " * n, "Bearer" + "%20" * (n // 3), "Basic" + "+" * n, "bearer " + "a1" * (n // 2),
+                 "bearer " + "a%2B" * (n // 4)):
+        tracemalloc.start()
+        try:
+            rx.search(text)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 1 << 20, (text[:12], peak)
+
+
+def test_an_encoded_space_ends_a_bearer_value():
+    """A bearer or basic value never holds an encoded space (RFC 6750's b64token has none; its `+`, `/` and `=` encode
+    as %2B, %2F and %3D), so `%20` ends the value (claude-scrub's R227): a documentation link to OpenZFS's
+    `Basic%20Concepts/dRAID%20Howto.html` (whose second `%20` made the value mixed) is no token, and a value with
+    %2B, %2F and %3D is hidden whole, up to a `%20` after it (made up)."""
+    rng = _random.Random(174)
+    link = "https://openzfs.github.io/openzfs-docs/Basic%20Concepts/dRAID%20Howto.html"
+    for text in (link, '<a href="' + link + '">dRAID</a>', "see " + link.replace("Basic", "basic")):
+        assert redact(text) == text, text
+    for _ in range(30):    # 30 tokens, as the hash test makes of each form
+        v = _bearer_value(rng)
+        for text in ("h=Authorization%3A%20Bearer%20" + v + "%20x", 'curl -H "Authorization: Bearer ' + v + '"',
+                     "q=Basic+" + v + "%20and%20more"):
+            assert redact(text) == text.replace(v, "[redacted]"), text
+
+
 # ---- colour codes inside a value: the rules also read the text with its codes out (claude-scrub's S48) ----
 # The terminal codes a reader's terminal drops, by the standard's own shape and not scrub's ANSI, so codes left inside
 # a leaking value can't hide the leak from a test (claude-scrub's S82).

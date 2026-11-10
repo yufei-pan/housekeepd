@@ -21,8 +21,9 @@ and the labels Django and Nextcloud write before argon2 and bcrypt (`argon2$`, `
 salt bounds (empty salts too) and any length where a format sets none (R213, R215, R217, R219, R220). It added X's app
 bearer token (x-bearer-token, R14), which starts at no place inside a base64url run (R212), after a JSON escape (R216)
 and after a URL-encoded delimiter (R221); public_len reads a stored value's leading run of 20 or more `A`s as public
-(A_RUN, R218), and the edge before Django's forms takes a JSON escape (R216). The bearer rule's value takes `%` (R19)
-and follows `Bearer%20` too (R221). They match it but for these, on purpose:
+(A_RUN, R218), and the edge before Django's forms takes a JSON escape (R216). The bearer rule's value takes `%XX`
+escapes but `%20` (R19, R227) and follows `Bearer%20` and `Bearer+` too (R221, R226). They match it but for these, on
+purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -278,7 +279,8 @@ TOKEN_RULES = [  # (name, pattern); the whole match is the secret
     # had runs of `A`s after its `-` and `_` (314 hits on 211 MB of encoded binaries, claude-scrub's R212). A match
     # starts after a JSON escape, as the other rules' do (R216), and after a URL-encoded delimiter, `%20 %22 %26 %27
     # %2C %3A %3D %3F` in either case (a token in a query string or an encoded header, R221); `%2B` and `%2F` stay
-    # out, being base64's own.
+    # out, being base64's own, and so do `%0A`, `%0D` and `%09` for now: URL-encoded base64 wrapped in lines puts a
+    # line of zero bytes' `A`s after `%0A` (deferred, docs/limitations.md, claude-scrub's R228).
     # The `A` is checked before the edges: 0.037 s per MB of host text without that, 0.006 with it.
     ('x-bearer-token', r'(?=A)(?:(?:(?<![A-Za-z0-9+/%_\-])|(?<=\\[nrt]))|(?<=%(?:2[0267Cc]|3[AaDdFf])))'
                        r'A{20,}+[A-Za-z0-9%]{60,}'),
@@ -287,10 +289,14 @@ VALUE_RULES = [  # (name, pattern, check); group 1 is the secret
     ('url-password', SCHEME + r'''[^\s/:@"'<>\\]*:([^\s/@"'<>\\`…]{3,})@''', not_placeholder),
     ('authorization-token', r'''(?i:authorization)["']?[ \t]*[:=][ \t]*["']?(?i:token|bot)[ \t]+'''
                             r'''([A-Za-z0-9_\-.~+/]{16,}=*)''', mixed),
-    # `%`: a URL-encoded token (`%2B`, `%3D`) is one value, not cut at its first escape (claude-scrub's R19)
-    # The value also after `Bearer%20`: a header written into a URL (`Authorization%3A%20Bearer%20...`,
-    # claude-scrub's R221)
-    ('bearer-token', r'''(?i:bearer|basic)(?:[ \t]|%20)+([A-Za-z0-9_\-.~+/%]{16,}=*)''', mixed),
+    # `%`: a URL-encoded token (`%2B`, `%2F`, `%3D`) is one value, not cut at its first escape (claude-scrub's
+    # R19); but no `%20`, as a b64token holds no space (RFC 6750): a link's `Basic%20Concepts/dRAID%20Howto.html` is
+    # no value (claude-scrub's R227). The value also after `Bearer%20` and form encoding's `Bearer+`: a header written
+    # into a URL or a form (`Authorization%3A%20Bearer%20...`, `Authorization%3A+Bearer+...`; claude-scrub's R221,
+    # R226). Both groups repeat possessively: a greedy group keeps a frame per repeat, 1.43 GB for 10 million spaces
+    # after `bearer` (R226).
+    ('bearer-token', r'''(?i:bearer|basic)(?:[ \t+]|%20)++((?:[A-Za-z0-9_\-.~+/]|%(?!20)[0-9A-Fa-f]{2}){16,}+=*)''',
+     mixed),
     ('sshpass', r'''sshpass[ \t]+-p[ \t]*(?:\\*["'])?([^\s"'\\`…]{4,})''', not_placeholder),
     # The command as a word (not "*/mysql'" in a find), and the flag before any | ; & that ends it.
     ('short-flag', r'''(?:(?<![\w.\-])|(?<=\\[nrt]))(?:(?:mysql|mariadb|mysqldump|mysqladmin)[ \t][^\n|;&]{0,200}?[ \t]-p(?=[^\s-])|'''

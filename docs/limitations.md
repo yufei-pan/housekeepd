@@ -540,10 +540,14 @@ don't raise these again.
   shows when its rule refuses a start after a letter or digit, as an escape ends in one: in a query string
   (`?next=%2Fx%3Ftoken%3D<token>`) or a header written into a URL (`Authorization%3A%20token%20<token>`), Hugging
   Face, Stripe, xAI, Replicate, AWS key id and OpenAI `sk-` tokens show, and a Telegram bot token after `%20` (a
-  made-up token of each). X's app bearer token and a `Bearer%20` value are hidden there; tokens whose rule has no such
-  edge (GitHub's, Google's `AIza`) and the same text unencoded are hidden too.
+  made-up token of each). X's app bearer token is hidden after exactly eight delimiters, `%20`, `%22`, `%26`, `%27`,
+  `%2C`, `%3A`, `%3D` and `%3F`, in either case; after an encoded line break or tab (`%0A`, `%0D`, `%09`) it shows
+  unless it is stored. A `Bearer%20` or `Bearer+` value is hidden; tokens whose rule has no such edge (GitHub's,
+  Google's `AIza`) and the same text unencoded are hidden too.
 - Why: each rule's edge reads only the character before the match; only the X rule and the bearer rule read the
-  escapes so far (claude-scrub's R221).
+  escapes so far (claude-scrub's R221). The X rule leaves `%0A`, `%0D` and `%09` out: URL-encoded base64 wrapped in
+  lines puts a line of zero bytes' `A`s right after `%0A`, which would read as an X token, so those need a boundary
+  of their own (claude-scrub's R228).
 - Revisit when: the next redactors version: every rule with an edge takes the same URL-encoded delimiters, with the
   X rule's base64 control.
 

@@ -729,7 +729,8 @@ Each is explained in `docs/limitations.md`.
   it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64
   characters (its last line, a cut first line's piece, or the whole key). A cut of a stored token with `%` in it and no
   token rule of its own can show a piece, and a token right after a URL-encoded delimiter (`%3D`, `%20`) shows unless
-  it is an X app bearer token or a `Bearer` value, or its rule has no edge (GitHub's, Google's `AIza`).
+  it is a `Bearer` value, an X app bearer token after one of the eight delimiters its rule reads (after `%0A`, `%0D` or
+  `%09` only when stored), or its rule has no edge (GitHub's, Google's `AIza`).
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.
