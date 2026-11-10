@@ -1042,6 +1042,34 @@ def test_an_escape_written_with_every_punctuation_encoded_is_hidden():
             assert scrub.redact("x " + written + " y", values) == "x [redacted] y", written
 
 
+def _u_every(v):    # every character that is no ASCII letter or digit as \uXXXX (.NET's and Go's JSON write some so)
+    return "".join(c if c.isascii() and c.isalnum() else _u_esc(c) for c in v)
+
+
+# R233: an escape written with letters (`\u0022`, `\n`, `\xc3`) whose backslash is then encoded: .NET's
+# System.Text.Json (`"` and `+` as `\u0022`, `\u002B`), Go's encoding/json (`&` as `\u0026`), Python's json.dumps
+# (`é` as `\u00e9`, an emoji as a surrogate pair, a line break as `\n`), a bytes repr; a value led by one (a root); a
+# backslash written `\u005c`
+P4_LETTER_VALUES = {
+    "quote": ("Ab" + "x7Kq2w" + '"' + "Lm4Rt9Zp", _u_every), "plus": ("Cd" + "y8Jr3v" + "+" + "Nb5Su0Xo", _u_every),
+    "ampersand": ("Ef" + "w2Hk7q" + "&" + "Tg3Yp8Zr", _u_every),
+    "e-acute": ("Gh" + "u3Fd6s" + "\u00e9" + "Wb2Mn7Qa", lambda v: json.dumps(v)[1:-1]),
+    "emoji": ("Op" + "q4Ws8d" + "\U0001F600" + "Qr7St3Uv", lambda v: json.dumps(v)[1:-1]),
+    "line break": ("Ij" + "e5Qa1z" + "\n" + "Vc4Lp9Rt", lambda v: json.dumps(v)[1:-1]),
+    "bytes": ("Kl" + "o2Xt8b" + "\u00e9" + "Rd6Hy3Ns", lambda v: _each(v, lambda c: "".join("\\x%02x" % b for b in _utf8(c)))),
+    "led by a quote": ('"' + "Gx5Hk2Qm9Rt", _u_every), "backslash": ("Wx" + "j6Rv1n" + "\\" + "Yz3Ab6Cd", _u_every),
+}
+
+
+@pytest.mark.parametrize("name", P4_LETTER_VALUES)
+def test_an_escape_written_with_letters_behind_an_encoded_backslash_is_hidden(name):
+    value, escape = P4_LETTER_VALUES[name]
+    e = escape(value)
+    for written in (e, _urlparse.quote(e, safe=""), e.replace("\\", "&#92;"), e.replace("\\", "&#x5C;"),
+                    _urlparse.quote(json.dumps(e)[1:-1], safe=""), json.dumps(e)[1:-1].replace("\\", "&#92;")):
+        assert scrub.redact("x " + written + " y", tuple(v for v, _ in P4_LETTER_VALUES.values())) == "x [redacted] y", written
+
+
 def test_a_value_holding_an_encoded_backslash_as_written_is_still_hidden():
     # A value's own `%5C` or `&#92;` (a URL-encoded password stored as written): the run before its `%` or `&` is tried
     # with none, so the value as written still matches, and so does it escaped and encoded.
@@ -1063,7 +1091,7 @@ def test_a_long_run_of_encoded_backslashes_costs_linear_time():
     known = ("C" + '"' + "ab3Kq7", "c" + "-" + "ab3Kq7", ";" + '"' + "ab3Kq7", "2;" + "!" + "ab3Kq7", "\\" + '"' + "ab3Kq7",
              '"' + "ab3Kq7Lm", "\\" + "ab3Kq7Lm", "Ab" + '"' + "3Kq7Lm", "Ab" + "\\" + "3Kq7Lm")
     rng = random.Random(5)
-    for unit in ("%5C", "%5c", "&#92;", "&#x5c;", "&#X5C;", "&#092;", "&#x0005c;", "&#0000000092;", None):
+    for unit in ("%5C", "%5c", "&#92;", "&#x5c;", "&#X5C;", "&#092;", "&#x0005c;", "&#0000000092;", "%5Cu0022", None):
         run = (unit * (100_000 // len(unit)) if unit else
                "".join(rng.choice(("%5C", "%5c", "&#92;", "&#x5C;")) for _ in range(25_000)))
         for after in ("", "Ab", "C", ";", "\\"):
