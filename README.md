@@ -500,12 +500,12 @@ marked seeded and not reviewed.
 `hwstat` is the same program as `hk`. Run under that name, it is the dashboard with its own options. The dashboard is
 fitted to the terminal's width; with `--watch` or `-n` it fits the height too, so the verdict and what needs you stay at
 the top. When it doesn't fit, the head gives way to the cards, but is not shortened below half the rows: the `→` button
-lines go first, then the notes become a count, then the cases list is cut to `+N more cases`. The verdict, the
-findings, the prompts and the suggestions line are never cut that way, so the head can be longer. The tallest boxes are
-cut first, each keeping its header lines and one more, and ending `… N more lines: run without -n`. A terminal too short
-for the verdict and the findings shows their top and a last line saying how many lines are cut. The same note on several
-cases is one entry naming them all, wrapped onto more lines when it is long. `hk` talks to
-the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
+lines go first, then the notes become a count (only when they take more than one line), then the cases list is cut to
+`+N more cases`. The verdict, the findings, the prompts and the suggestions line are never cut that way, so the head can
+be longer. The tallest boxes are cut first, each keeping at least its header lines and one more, and ending `… N more
+lines: run without -n`. A terminal too short for the verdict and the findings shows their top and a last line saying how
+many lines are cut. The same note on several cases is one entry naming them all, wrapped onto more lines when it is
+long. `hk` talks to the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
 
 `hk ask` prints each new line of the case as it comes (`you:`, `claude:`, `tool:`, `asked:`, `agent:`) and each prompt
 once, with how to answer it from another shell. Its exit is 0 when the turn ended well and 1 when it failed, was stopped

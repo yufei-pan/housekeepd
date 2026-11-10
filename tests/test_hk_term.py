@@ -881,13 +881,22 @@ def test_a_tiny_terminal_cuts_the_frame_bottom():
     assert len(render_dashboard(st, 80, False, rows=1).splitlines()) == 1    # still says what it cut
 
 
-def test_the_cut_line_has_no_blank_line_above_it():
+def test_the_cut_line_has_no_blank_line_above_it_and_the_rows_are_all_used():
     st = tall_status()
     out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=7).splitlines()]
-    assert out[-2] == "● hub: reboot pending" and "or a taller window" in out[-1]    # the head is 4 lines, then a blank
+    # the head is 4 lines, then the blank: it would be the line above the cut line, so the first box's top takes its place
+    assert len(out) == 6 and out[3] == "● hub: reboot pending" and out[4].startswith("╭─ ● CVE watch")
+    assert "or a taller window" in out[-1] and "" not in out
+    cuts = 0
     for rows in range(2, 40):
         out = [ANSI.sub("", l) for l in render_dashboard(st, 80, False, rows=rows).splitlines()]
-        assert len(out) < 2 or out[-2] != "" or "or a taller window" not in out[-1], rows
+        assert len(out) <= rows - 1, rows
+        if "or a taller window" in out[-1]:
+            cuts += 1
+            assert len(out) == rows - 1, rows    # the budget filled
+            assert len(out) < 2 or out[-2] != "", rows    # no blank directly above the cut line
+            assert int(re.match(r"… (\d+) more lines", out[-1]).group(1)) >= 2, rows    # plural, as it always was
+    assert cuts == 32    # rows 2 to 33 at this width; from 34 rows the boxes are cut to fit instead
 
 
 def _note(host, text, case=None, key=None):
@@ -930,6 +939,25 @@ def test_a_folded_note_wraps_so_no_case_number_is_lost():
         assert head[3] == "● hub: reboot pending"    # the next note starts a line of its own
     assert len(render_dashboard(st, 200, False).splitlines()[1:2]) == 1    # wide enough: one line, as before
     assert render_dashboard(st, 200, False).splitlines()[1].endswith("[cases 264-265, 267-273, 277, 293] · hub: reboot pending")
+
+
+def test_a_long_note_keeps_its_case_tag_whole():
+    """Findings keep the case tag after a cut text (`_tagged`); notes did not: "[case 2…" at 80 columns."""
+    st = host_status()
+    text = "Call Trace in the display driver's commit path while the GPU resets (kept quiet by the local model)"
+    assert len(text) > 90
+    st.update(findings=[_note("hub", text, 277)], verdict={"text": "1 note", "need_you": 0, "notes": 1})
+    for rows in (None, 30):    # one-shot and watch alike
+        head = render_dashboard(st, 80, False, rows=rows).splitlines()[1]
+        assert head.startswith("● hub: Call Trace in the display driver") and head.endswith("… [case 277]")
+        assert vwidth(head) <= 80
+    wide = render_dashboard(st, 200, False).splitlines()[1]
+    assert wide == "● hub: %s [case 277]" % text    # it fits: as it was
+    # a long one without a case is cut at the end of the line, as before, and one that fits next to others still packs
+    st.update(findings=[_note("hub", text), _note("hub", "reboot pending", 5), _note("gpu1", "disk 90% full", 6)])
+    lines = render_dashboard(st, 80, False).splitlines()
+    assert lines[1].endswith("…") and "[case" not in lines[1]
+    assert lines[2] == "● hub: reboot pending [case 5] · gpu1: disk 90% full [case 6]"
 
 
 def busy_status():

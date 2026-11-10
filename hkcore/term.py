@@ -532,9 +532,9 @@ def _case_ranges(ids):
 
 
 def _folded_notes(notes):
-    """The notes as display items (text, True when it names several cases), those with a case that are the same but
-    for it (same host, same text, which holds their state: "kept quiet by the local model" or "pushed") folded into
-    one naming every case, at the first one's place."""
+    """The notes as display items (text, case tag, True when the tag names several cases), those with a case that are
+    the same but for it (same host, same text, which holds their state: "kept quiet by the local model" or "pushed")
+    folded into one naming every case, at the first one's place."""
     items, at = [], {}
     for f in notes:
         label = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
@@ -547,21 +547,26 @@ def _folded_notes(notes):
         else:
             at[key] = [label, [f["case"]]]
             items.append(at[key])
-    return [(label + (_case_ranges(ids) if ids else ""), bool(ids) and len(set(ids)) > 1) for label, ids in items]
+    return [(label, _case_ranges(ids) if ids else "", bool(ids) and len(set(ids)) > 1) for label, ids in items]
 
 
 def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them), each line led by a blue dot
-    and dim, as (text, style). A note too long for a line is clipped; one folded over several cases is wrapped
-    instead, its other lines indented under its text, as a clipped case list would lose case numbers."""
+    and dim, as (text, style). A note too long for a line is cut, as findings are (`_tagged`): its text, never its case
+    tag, so the case stays readable; one folded over several cases is wrapped instead, its other lines indented under
+    its text, as a cut case list would lose case numbers. One without a case is cut at the line's end."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
-    for item, many in _folded_notes(notes):
-        if many and vwidth(item) + 2 > width:
+    for label, tag, many in _folded_notes(notes):
+        item = label + tag
+        if tag and vwidth(item) + 2 > width:    # too long for a line of its own: the case goes first
             if cur:
                 lines.append(dot + cur)
                 cur = ""
-            lines.extend((dot if i == 0 else "  ") + piece for i, piece in enumerate(wrap(item, width - 2)))
+            if many:
+                lines.extend((dot if i == 0 else "  ") + piece for i, piece in enumerate(wrap(item, width - 2)))
+            else:
+                lines.append(dot + clip(label, max(1, width - 2 - vwidth(tag))) + tag)
             continue
         joined = cur + " · " + item if cur else item
         if cur and vwidth(joined) + 2 > width:
@@ -883,14 +888,14 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         edge = CARD_STYLE.get(color_name) if color_name in ("red", "amber") else "dim"
         boxes.append((card.get("title") or card.get("id") or "?", CARD_STYLE.get(color_name), edge, age, body))
     heights = [len(b[4]) + 2 for b in boxes]    # the body and the two borders
-    head = _head(status, name, width, compact=True)
     limit = None if rows is None else max(1, rows - 1)
+    room = None
     if limit is not None:
         cards = 1 + _packed_height(heights, columns) if boxes else 0    # the blank line, then the cards whole
-        if len(head) + cards > limit:
-            # the frame doesn't fit: the head gives way to the cards, but keeps half the rows, as the verdict and what
-            # needs you are the part a watch view must not lose
-            head = _head(status, name, width, compact=True, room=max(limit // 2, limit - cards))
+        # the head gives way to the cards by what they need, but keeps half the rows: the cards are the live part a
+        # watch view exists for, and the verdict and what needs you are the part it must not lose
+        room = max(limit // 2, limit - cards)
+    head = _head(status, name, width, compact=True, room=room)
     out = [paint(t, s, color) for t, s in head]
     if boxes:
         out.append("")
@@ -915,8 +920,8 @@ def render_dashboard(status, width, color, *, host=None, hide=frozenset(), histo
         out.append(" ".join(cells).rstrip())
     if limit is not None and len(out) > limit:
         kept = out[:limit - 1]
-        while kept and not kept[-1]:
-            kept.pop()    # not the blank between the head and the cards, right above the cut line
+        if kept and not kept[-1]:    # the blank between the head and the cards would be right above the cut line:
+            kept[-1] = out[limit - 1]    # the next line takes its place, so the rows are all used
         cut = "… %d more lines: %s, or a taller window" % (len(out) - len(kept), MORE_HINT)
         out = kept + [paint(clip(cut, width), "dim", color)]
     return "\n".join(out) + "\n"

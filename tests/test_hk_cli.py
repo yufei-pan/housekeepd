@@ -2046,6 +2046,26 @@ def test_ctrl_c_while_connecting_to_a_daemon_that_never_accepts_ends_at_once(tmp
     assert (p.returncode, out, err) == (130, "", "")
 
 
+PTY_DEADLINE = 20    # seconds a test waits on a pty: tty_run_cmd's own default, far above a first frame (well under
+                     # a second); a watch that never draws fails at it with what it had read, and doesn't hang the suite
+
+
+def pty_read(master, until, deadline=PTY_DEADLINE):
+    """What a pty gives, read until `until(data)` holds, the pty ends or the deadline passes; (data, until(data))."""
+    data, end = b"", time.time() + deadline
+    while not until(data) and time.time() < end:
+        r, _, _ = select.select([master], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:    # the pty reports its end this way once the child is gone
+                break
+            if not chunk:
+                break
+            data += chunk
+    return data, until(data)
+
+
 @pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
 def test_a_refreshing_dashboard_ends_with_the_terminal_as_it_was(srv, sig):
     """Ctrl-C (os._exit from the handler) and SIGTERM (sys.exit, the finally) both put the cursor and autowrap back."""
@@ -2054,26 +2074,114 @@ def test_a_refreshing_dashboard_ends_with_the_terminal_as_it_was(srv, sig):
                           "-n", "0.1"], stdin=slave, stdout=slave, stderr=slave, env=base_env({"COLUMNS": "100"}),
                          close_fds=True)
     os.close(slave)
-    data = b""
     try:
-        while b"2 things need you" not in data:    # drawn at least once, cursor hidden, autowrap off
-            data += os.read(master, 65536)
+        data, drawn = pty_read(master, lambda d: b"2 things need you" in d)    # drawn once, cursor hidden, autowrap off
+        assert drawn, data
         p.send_signal(sig)
         assert p.wait(timeout=10) == 0
-        while True:
-            try:
-                chunk = os.read(master, 65536)
-            except OSError:    # the pty reports its end this way once the child is gone
-                break
-            if not chunk:
-                break
-            data += chunk
+        rest, _ = pty_read(master, lambda d: False, deadline=2)    # until the pty ends
+        data += rest
     finally:
         p.kill()
         p.wait()
         os.close(master)
     assert data.startswith(b"\x1b[?25l\x1b[?7l") and data.endswith(b"\x1b[?7h\x1b[?25h") and b"Traceback" not in data
     assert data.count(b"\x1b[?7l") == 1 and data.count(b"\x1b[?7h") == 1    # off once, on once
+
+
+# What a shell does for a job: the driver is a session leader owning the pty as its terminal, and hk runs in a process
+# group of its own that is the terminal's foreground one. Only then does the tty driver send Ctrl-Z as a SIGTSTP that
+# stops the group (a group whose parent is outside the session is orphaned, and the kernel drops its SIGTSTP).
+JOB_DRIVER = r"""
+import fcntl, json, os, pty, select, signal, struct, subprocess, sys, termios, time
+argv, env, wait = json.loads(sys.argv[1])
+end = time.time() + wait    # one deadline for the whole run: a step that never happens is False or "timeout", no hang
+ON, OFF, FRAME = b"\x1b[?25l\x1b[?7l", b"\x1b[?7h\x1b[?25h", b"\x1b[H\x1b[2J"
+signal.signal(signal.SIGTTOU, signal.SIG_IGN)    # as a shell does: it takes the terminal back from a job
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+p = subprocess.Popen(argv, stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, preexec_fn=os.setpgrp)
+os.tcsetpgrp(slave, p.pid)
+data = b""
+
+def read_some(secs=0.1):
+    global data
+    if select.select([master], [], [], secs)[0]:
+        try:
+            data += os.read(master, 65536)
+        except OSError:
+            pass
+
+def until(test):
+    while not test() and time.time() < end:
+        read_some()
+    return test()
+
+def child_state():
+    while time.time() < end:
+        pid, status = os.waitpid(p.pid, os.WUNTRACED | os.WNOHANG)
+        if pid:
+            return "stopped" if os.WIFSTOPPED(status) else "exited %d" % os.waitstatus_to_exitcode(status)
+        read_some()
+    return "timeout"
+
+def drain():
+    read_some(0.3)
+    read_some(0)
+
+res = {"drawn": until(lambda: b"2 things need you" in data)}
+os.write(master, b"\x1a")    # Ctrl-Z
+res["after_ctrl_z"] = child_state()
+drain()
+res["off_when_stopped"] = data.endswith(OFF)
+os.tcsetpgrp(slave, os.getpgrp())    # the shell takes the terminal back, then `fg` gives it to the job again
+mark = len(data)
+os.tcsetpgrp(slave, p.pid)
+os.killpg(p.pid, signal.SIGCONT)
+until(lambda: data[mark:].count(FRAME) >= 2)
+res["frames_after_fg"] = data[mark:].count(FRAME)
+res["rearmed_after_fg"] = ON in data[mark:]
+res["off_after_fg"] = OFF in data[mark:]
+os.write(master, b"\x03")    # Ctrl-C
+res["after_ctrl_c"] = child_state()
+drain()
+res["ends_with_off"] = data.endswith(OFF)
+res["on_count"], res["off_count"] = data.count(ON), data.count(OFF)
+try:
+    os.killpg(p.pid, signal.SIGKILL)
+except OSError:
+    pass
+print(json.dumps(res))
+"""
+
+
+def test_ctrl_z_puts_the_terminal_back_and_fg_takes_it_away_again(srv):
+    wait = PTY_DEADLINE
+    argv = [sys.executable, str(HK / "bin" / "hk"), "--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.1"]
+    done = subprocess.run([sys.executable, "-c", JOB_DRIVER, json.dumps([argv, base_env({"COLUMNS": "100"}), wait])],
+                          capture_output=True, text=True, timeout=wait + 10, start_new_session=True)
+    assert done.returncode == 0, done.stderr
+    res = json.loads(done.stdout)
+    assert res == {
+        "drawn": True,
+        "after_ctrl_z": "stopped", "off_when_stopped": True,    # the shell's prompt gets the cursor and autowrap
+        "frames_after_fg": 2, "rearmed_after_fg": True, "off_after_fg": False,    # frames go on, with both taken again
+        "after_ctrl_c": "exited 0", "ends_with_off": True,    # and Ctrl-C puts them back
+        "on_count": 2, "off_count": 2}, res    # on at the start and at fg, off at Ctrl-Z and at Ctrl-C
+
+
+def test_the_stop_handler_writes_the_codes_stops_and_takes_the_terminal_again(monkeypatch):
+    """The order, without a terminal: the shell's codes, the default stop, then (after SIGCONT) the handler again and
+    the watch's codes."""
+    events = []
+    monkeypatch.setattr(cli.os, "write", lambda fd, data: events.append(("write", fd, data)))
+    monkeypatch.setattr(cli.os, "kill", lambda pid, sig: events.append(("kill", pid == os.getpid(), sig)))
+    monkeypatch.setattr(cli.signal, "signal", lambda sig, h: events.append(("signal", sig, h)))
+    cli._stop_with_the_terminal_back(signal.SIGTSTP, None)
+    assert events == [("write", 1, cli.WATCH_OFF.encode()), ("signal", signal.SIGTSTP, signal.SIG_DFL),
+                      ("kill", True, signal.SIGTSTP), ("signal", signal.SIGTSTP, cli._stop_with_the_terminal_back),
+                      ("write", 1, cli.WATCH_ON.encode())]
 
 
 class ScriptedClient:

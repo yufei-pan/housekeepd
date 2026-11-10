@@ -544,3 +544,12 @@ don't raise these again.
 - Revisit when: the next version: the X bearer token gets a token rule (its fixed shape checked against the
   documentation first); the rest go to the K19 design pass with the other cut questions, in claude-scrub too.
 
+### A watch frame that cuts cards can leave a few rows empty
+- Kind: deferred.
+- What the operator sees: in `hwstat -n`, when the cards are cut to fit the rows, the frame can end a few rows short of
+  the terminal's height (6 empty rows of 59 in a made-up 80-column case of 7 cut boxes in one column), though the cut
+  boxes could have shown a line more each. Each cut box still says how many lines it hides.
+- Why: all the tall boxes are cut to one common height, which steps down by one line for every box above it, so the
+  last step can free more rows than the frame needed (in one column, up to one fewer than the boxes cut). Handing the
+  spare rows back, a line each to the tallest boxes, adds a second pass to `_fit_cap` for a few rows.
+- Revisit when: the next change to the watch view's fit, or an operator sees it often.
