@@ -362,75 +362,50 @@ don't raise these again.
 - Revisit when: a security or rule push goes without its why more than once a month.
 - Approved: 2026-11-08, the maintainer picked "Keep 180 s (Recommended)".
 
-### Three private-key rules where one could do
-- Kind: deferred.
-- What the operator sees: a live run's output after a line that names a head (a note, a grep hit) is held until no
-  key rule can reach past it: about 1 KB more, but while every line after it holds only letters, digits, spaces and
-  `+/=:-.,()_` (an `ls -l` listing, compiler command lines) it is held until a line with another character comes or
-  the run ends, then sent as the stored copy reads (nothing is hidden by the hold, only late). Folding the first two
-  rules into the third caps this hold at about 1 KB. It is also a part that can go: two of the rules take a plain
-  block (with and without its END line) and the third a block with a prefix or a colour code on every line; on a plain block the
-  first and third give the same span. One more: the no-END rule's body takes digits and spaces, so after a key cut
-  short it also hides the first digits of the next line (a timestamp's year, up to its `-`).
-- Why: the third rule needs body lines of 64 or more characters, and the tests' made-up blocks are 56 wide; and the
-  no-END rule also takes a block whose only line is a 40 to 63 character piece, which the third rule leaves to its
-  cut branch only at the end of the text.
-- Revisit when: the next version: rewrite the tests' 56-wide bodies as 64 or 70, find the 40 to 63 character case
-  another home (or show the third rule covers it), then fold the first two into the third, in claude-scrub too.
+### No anchor: a private key with no BEGIN line, first line or END line
+- Kind: known limitation.
+- What the operator sees: a plain `diff` of two OpenSSH, PGP or passphrase-encrypted keys that are not in `secret_paths`
+  shows the lines that differ (2,135 of 5,517 diff lines in the measurement). The same goes for a pasted middle of a
+  key, or a PuTTY key with every header line removed. Keys in `secret_paths` are stored line by line, so they are hidden
+  in every shape measured. (Revision 4.1's entry said so too, but base64 of a key file wrapped in a JSON string, as
+  GitHub's contents API returns it, showed up to 55 of 130 key lines. Revision 5 hides it: claude-scrub's R90, §5.3.)
+  A cut copy of a key that is not in `secret_paths` shows too (R86, R120: Haiku F9): base64 of a DER key with its first
+  1 to 3 lines dropped showed 100%, and a cut OpenPGP export likewise, since the cut removes the start the rules read.
+- Why: such text has nothing that marks it as a key. A rule taking any two long base64 lines would hide every
+  certificate and base64 output.
+- Revisit when: such a diff or paste of a real key shows.
+- Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)".
 
-### Private keys under prefixes and cuts
+### Key lines cut under 48 characters behind a prefix
+- Kind: known limitation.
+- What the operator sees: a key outside `secret_paths` whose lines are all cut narrow shows. Journal lines cut to 90 or
+  80 columns (41 or 31 characters of key) show 2,319 and 2,565 of 2,763 key lines, and a `> ` quote cut at 40 shows
+  1,659.
+- Why: a floor of 40 joined unrelated journal lines into one hidden span of 36 KB.
+- Revisit when: a tool or habit that cuts that narrow shows up.
+- Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)".
+
+### A key's journal lines with other services' records between them (Q-A)
+- Kind: known limitation.
+- What the operator sees: a key outside `secret_paths`, printed to the journal line by line while other services log
+  in between, shows most of its lines when the journal is read back. In JSON, two records (4,444 characters) between
+  key lines show 25 of 26 lines; in short-iso, four other 250-character lines do the same.
+- Why: a journal gap of 8,192 hid ordinary text in 14 of 25 chunks.
+- Revisit when: a key is seen logged that way on a busy host.
+- Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)".
+
+### A `secret_paths` value cut by `head -c` or `tail -c` with more output glued on shows the cut piece
 - Kind: deferred.
-- What the operator sees, in ten shapes (a)-(j): nine of a key that is not a plain block (keys in the secret files are
-  hidden by their known values in all of them, except where a value is glued to other text, (j)), and a byte cut of a
-  `secret_paths` value with more output glued on:
-  - (a) A key cut inside its first body line (another program's byte cut, a killed run) and followed by more text shows
-    the cut piece. Under a prefix that is a journal line; plain text shows a 30-character piece too. A piece that ends
-    the text is hidden (16 characters or more), but a piece followed by a newline and text is not. A SEC1 P-256 key's
-    piece shows up to 53 characters, of which the private scalar is most; a PKCS#8 Ed25519 key shows 41 of its 43 seed
-    characters. A cut inside a later body line shows a piece too, rarely: of made-up keys of every type cut inside a
-    body line, with 0 to 2 lines after the cut, a piece of 16 or more characters shows in 148 of 485 cuts in the first
-    body line and in 4 of 2,335 in a later one (the second re-review's F6; the 4 are not explained yet). The cut the
-    runner makes moves back in front of the key, so this is another program's cut or raw text.
-  - (b) A prefixed key whose lines are all cut narrower than 64 characters (a tool that wraps or truncates lines at 56
-    or 63) shows in full: 36 of 36 lines of four key types at 56 and 63 characters; at 64 it is hidden.
-  - (c) Host notes that name a private-key head and, within 1 KB, end in a base64 digest or a PascalCase word of 16
-    characters or more (an `ssh-keygen -l` fingerprint, a WireGuard public key, `ConnectionRefusedError`) show the
-    head and everything after it to the end as one hidden value; a save that adds a long line is refused ("a hidden
-    value would show"). A hash of one case or a lowercase word is not affected.
-  - (d) An SSH public key (known_hosts, authorized_keys, `head -1` of the host key files) within 1 KB after a head is
-    hidden together with the text up to it, because its blob looks like a key body line. Leaving blobs out of the
-    rule was tried and removed: a key cut inside its first line followed by a public key then showed its piece, and a
-    key with no END line followed by a public key and over 1 KB showed its short last line.
-  - (e) The first two private-key rules, which the third also covers: see the entry above; folding them into the third
-    caps the live stream's hold after a lone head at about 1 KB.
-  - (f) A key printed with a prefix on every line and no END line, or with its END line cut short, then more than 1 KB
-    of other text, shows its short last line (under 64 characters, or `=`-padded): the end of the key's last value,
-    every other line hidden. The same holds with no prefix when `grep --color` highlights a letter in the key: the
-    codes at a line's edge stop the plain-block rule on the text with its codes out.
-  - (g) `journalctl -o json`, `-o json-pretty`, `-o verbose` and `-o export` (and json-seq, json-sse) put about 1.1 KB
-    of fields between a key's lines, past the rules' 1 KB reach, so a key not in `secret_paths` shows in those forms
-    (in part or whole); housekeepd's journal tool uses `short-iso`.
-  - (h) A key printed with a prefix on every line and cut 1 to 15 characters into its first body line shows those
-    characters (for a SEC1 EC key up to 34 of P-256's 256 private bits; for RSA, OpenSSH and Ed25519 PKCS#8, public
-    header).
-  - (i) A key shown without its BEGIN line (a `tail`, a pasted middle, a plain `diff` of two keys) is caught only line
-    by line where a line is key-shaped; anchoring on its END line is the planned fix.
-  - (j) Glued byte cuts (claude-scrub's S84). A key-shaped `secret_paths` value cut by `head -c N` or `tail -c N`,
-    with more output glued straight on, shows the cut piece on every door (the page, `hk`, pushes, the triage model's
-    input): with a made-up 40-character token in a file, `head -c 20 f; echo ---`, `head -c 20 f && echo ok` and
-    `head -c 20 f; echo _end` show its first 20 characters, and `echo -n x; tail -c 20 f` its last 20; plain
-    `head -c 20 f; echo` is hidden. `head -c 60` of a key file followed by `; echo ---` shows the first body line's
-    piece. A cut piece counts only where the run of token characters ends (or starts) with it, and glued output
-    continues the run.
-- Why: the third rule decides by the end of the text and by what a body line looks like (both cases, 64 or more
-  characters), and a text cut anywhere has neither; a glued cut has no edge where the piece ends. Each fix moves a false
-  hide or a leak elsewhere: a start rule for a first line (`b3Bl` for OpenSSH, `M` for DER, `l` or `x` for GnuPG;
-  encrypted traditional PEM's first line is ciphertext with any start, so a `DEK-Info:` header would have to allow any)
-  needs measuring against the leak corpus, and a lower width floor hides more text after a lone head.
-- Revisit when: the next version's design pass over the private-key rules, done in claude-scrub too: one rule with a
-  line-start shape per key format, the width floor, the reach for the journal's JSON forms, an END-line anchor, the
-  first two rules folded in, and the glued cut (j). What the pass doesn't fix comes back as a known-limitation
-  question with its figures.
+- What the operator sees (claude-scrub's S84): a key-shaped `secret_paths` value cut by `head -c N` or `tail -c N`,
+  with more output glued straight on, shows the cut piece on every door (the page, `hk`, pushes, the triage model's
+  input): with a made-up 40-character token in a file, `head -c 20 f; echo ---`, `head -c 20 f && echo ok` and
+  `head -c 20 f; echo _end` show its first 20 characters, and `echo -n x; tail -c 20 f` its last 20; plain
+  `head -c 20 f; echo` is hidden.
+- Why: a cut piece counts only where the run of token characters ends (or starts) with it, and glued output continues
+  the run. The rest of this entry (private keys under prefixes, cut, without a BEGIN line or in journalctl's JSON forms)
+  was closed by the one private-key rule and its mirror; what that rule doesn't take is in the three entries above.
+- Revisit when: the next version: a glued piece counts once it runs 8 characters past the value's shared header
+  (claude-scrub's design §2.1), in claude-scrub too.
 
 ### A whole-value base64 or hex copy of a known value shows
 - Kind: deferred.

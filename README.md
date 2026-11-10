@@ -162,8 +162,10 @@ takes out the exact contents of the files under `secret_paths` (your key folder,
 SSH public key's blob, a whole certificate or public-key block, a `.ppk`'s public lines), and the same redaction runs on
 everything the triage model is sent, so it never reads a key and can't pass one on. housekeepd's answers are
 redacted too: a key in a log reads `[redacted]` on the page, in `hk` and to Claude Code, while the store keeps the text
-as it came. A private key printed with something before every line (journal timestamps, `> ` quotes, a colour code)
-is hidden too, in short journal and log formats, and so is a value or key split by colour codes (`grep --color` on a
+as it came. A private key is hidden in the shapes it is printed in: with something before every line (journal
+timestamps, `> ` quotes, a colour code), in journal and log formats and journalctl's JSON, verbose and export forms,
+cut short or without its BEGIN line, and as a DER or OpenSSH key's base64 with no head; so is a value or key split by
+colour codes (`grep --color` on a
 common letter, `bat`, OSC 8 links, `cat -v`'s `^[`). Host notes keep their keys through a save: the notes show each hidden value numbered and named by the copy of the
 notes it came from (`[redacted 1 7lwg7]`, `[redacted 2 7lwg7]`, ...), and a save puts each one back by its number, wherever you moved or copied it; delete a marker and
 its value goes. A marker that names no value (a bare `[redacted]`, a number not shown, an edited or damaged one) is
@@ -727,13 +729,13 @@ Each is explained in `docs/limitations.md`.
   (docker `config.json`'s `auths`, `kubectl get secret -o yaml` under a plain name) shows, and so does one written
   through some mixes of character encodings (`\&quot;`, a backslash run part raw and part encoded, HTML then URL as
   `%26%2392%3B`) or holding a backslash (or a character written as a reference ending in `92;` or `5c;`, such as
-  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded; and a private key not in
-  `secret_paths` can show in part when
-  it is cut, printed without its BEGIN line, in `journalctl -o json` or `-o verbose`, or with its lines cut under 64
-  characters (its last line, a cut first line's piece, or the whole key). A cut of a stored token with `%` in it and no
+  `&#192;`) then `x5c`, `134` or `u005c` right before its own backslash, that one encoded. A cut of a stored token with `%` in it and no
   token rule of its own can show a piece, and a token right after a URL-encoded delimiter (`%3D`, `%20`) shows unless
   it is a `Bearer` value, an X app bearer token after one of the eight delimiters its rule reads (after `%0A`, `%0D` or
   `%09` only when stored), or its rule has no edge (GitHub's, Google's `AIza`).
+- A private key not in `secret_paths` shows where nothing marks it as a key (a plain `diff` of two keys, a pasted
+  middle, a copy with its first lines cut off), where every line is cut under 48 characters behind a prefix, or where
+  other services' journal records sit between its lines.
 - A run that draws a progress bar with carriage returns alone shows it only when the run ends.
 - An alert pushes without the local model's why when its verdict takes over 180 s (a burst of alerts); the case
   page shows the why once it lands.

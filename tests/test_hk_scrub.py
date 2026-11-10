@@ -118,7 +118,11 @@ def test_the_short_string_skip_is_exact_under_every_rule():
 
 OTHER = "Zx8cVb7NmLk6JhGf"    # made up, key-shaped
 M = scrub.REDACTED
-PEM_BODY = ["MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA" + str(i) * 8 for i in range(4)]
+# A made-up key's body: its first line starts as a real one does (an RSA-512 PKCS#8 key's DER header, built from pieces:
+# the private-key rule starts a chain after a head at a first line's start), the others are made-up base64 with both
+# cases, 56 wide
+PEM_BODY = ["MIIBVA" + "IBADAN" + "BgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA" + "0" * 8] + [
+    ("Zx8cVb7NmLk6JhGf" * 4)[i:i + 48] + str(i) * 8 for i in range(1, 4)]
 PEM = "-----BEGIN PRIVATE KEY-----\n" + "\n".join(PEM_BODY) + "\n-----END PRIVATE KEY-----"
 TOK = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
 
@@ -467,14 +471,14 @@ def test_restore_a_key_file_block_is_one_hidden_value():
 
 # An unencrypted OpenSSH key's first body line is the same in every key of its type: the format's public prefix. Every
 # line after it here is made up (no real key anywhere).
-SSH_FIRST = "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
+SSH_FIRST = "b3BlbnNzaC1r" + "ZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW"
 SSH_HEAD, SSH_TAIL = "-----BEGIN OPENSSH " "PRIVATE KEY-----", "-----END OPENSSH " "PRIVATE KEY-----"
 
 
 def _ssh_key(seed):
     import random
     rnd = random.Random(seed)
-    chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" + "abcdefghijklmnopqrstuvwxyz" + "0123456789+/"
     return [SSH_FIRST] + ["".join(rnd.choice(chars) for _ in range(70)) for _ in range(4)]
 
 
@@ -587,16 +591,16 @@ def _rule_lines():
         "sshpass -p " + "Pw1" "x9q", "mysql -u alice -p" + "Pw1" "x9q", "curl -u alice:" + "Pw1" "x9q" + " https://example.com",
         "--to" "ken=" + b[:12], 'pass' 'word: "' + b[:12] + '"', "pass" "word: '" + b[:12] + "'", "tok" "en=" + b[:12],
         "pass" "word " + b[:12], "Ab1cd-Ef2gh-Ij3kl-Mn4op-Qr5st", "known " + KEY + " value",
-        # the third private-key rule: a prefix on every line, which the first two can't take (`[`)
+        # the private-key rule with a prefix on every line (the old third rule's case)
         "".join("u[1]: " + x + "\n" for x in ["-----BEGIN " "PRIVATE KEY-----"] + _runs(2, 5)) + "u[1]: -----END " "PRIVATE KEY-----",
     ]
 
 
 def _runs(n, seed, width=64):
-    """n made-up base64 body lines of `width`, each holding both cases (the third private-key rule's runs)."""
+    """n made-up base64 body lines of `width`, each holding both cases (the private-key rule's runs)."""
     import random
     rnd = random.Random(seed)
-    chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ" + "abcdefghijklmnopqrstuvwxyz" + "0123456789+/"
     out = []
     while len(out) < n:
         line = "".join(rnd.choice(chars) for _ in range(width))
@@ -609,7 +613,7 @@ RULE_NOTES = ["intro\n  %s\nmiddle: plain\n%s again\nend" % (line, line) for lin
     "a\n" + PEM + "\nb", "key: |\n" + "\n".join("    " + x for x in PEM.split("\n")) + "\nb",    # indented (YAML)
     "a\n" + PEM.replace("-----END PRIVATE KEY-----", "-----END PRIVATE KEY----------BEGIN PRIVATE KEY-----\n" +
                         PEM_BODY[0] + "\n-----END PRIVATE KEY-----") + "\nb",    # two blocks run together
-    "a\n" + PEM.rsplit("\n", 1)[0] + "\nb",    # a head with no tail: the second rule takes the rest
+    "a\n" + PEM.rsplit("\n", 1)[0] + "\nb",    # a head with no tail: the rule takes the rest
     "a\n" + PEM + "\n" + TOK + "\n" + PEM + "\nz"]
 
 
@@ -634,13 +638,8 @@ def test_the_view_passes_the_door_unchanged_under_every_rule():
         assert redact(v, (KEY,)) == v, stored
         assert scrub.MARK.sub(M, v) == redact(stored, (KEY,)), stored
         assert save(stored, lambda s: s, (KEY,)) == stored
-        if stored == "-----BEGIN " "PRIVATE KEY-----\n" + KEY:
-            # a key cut inside its first line at the end of the notes (the third rule's cut branch): the head and the
-            # piece are one value only while the notes end there, so text added after it would leave the head out of
-            # every hidden span; the save is refused rather than guessed at
-            with pytest.raises(scrub.Shown):
-                save(stored, lambda s: s + "\nadded", (KEY,))
-            continue
+        # (a head then KEY is no key cut short: KEY does not start as a key's first line does, so text added after it
+        # changes nothing)
         assert save(stored, lambda s: s + "\nadded", (KEY,)) == stored + "\nadded"
     for n in (1, 9, 99, 999):
         for f in fronts:
@@ -1265,18 +1264,20 @@ def test_many_tail_candidates_in_one_token_run_cost_linear_time():
     assert time.process_time() - start < 2
 
 
-# ---- the third private-key rule: a key with a prefix, a quote mark or a colour code on every line ----
+# ---- a private key with a prefix, a quote mark or a colour code on every line (the third rule's, now the one rule's) ----
 # Every key here is made up from pieces: base64 lines of 64 or 70 characters with both cases (the rule's runs).
 PK_HEAD, PK_TAIL = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
 
 
 def _made_key(kind, end=True, seed=1):
     """(text, body lines): an OpenSSH-shaped key (its public first line, 70-wide lines, a short last line) or a
-    PKCS#8-shaped one (64-wide, a short last line), with or without its END line."""
+    PKCS#8-shaped one (its first line starting with an RSA-2048 key's DER header, 64-wide, a short last line), with or
+    without its END line."""
     if kind == "openssh":
         head, tail, body = SSH_HEAD, SSH_TAIL, [SSH_FIRST] + _runs(5, seed, 70) + [_runs(1, seed + 50, 70)[0][:23]]
     else:
-        head, tail, body = PK_HEAD, PK_TAIL, _runs(6, seed, 64) + [_runs(1, seed + 50, 64)[0][:30] + "=="]
+        first = "MIIEvQ" + "IBADAN" + "BgkqhkiG9w0BAQEFAASC" + _runs(1, seed + 100, 32)[0]
+        head, tail, body = PK_HEAD, PK_TAIL, [first] + _runs(5, seed, 64) + [_runs(1, seed + 50, 64)[0][:30] + "=="]
     return head + "\n" + "\n".join(body) + "\n" + (tail + "\n" if end else ""), body
 
 
@@ -1392,7 +1393,7 @@ def test_hex_ids_paths_and_one_case_runs_after_a_lone_head_stay():
     assert redact(text) == text
 
 
-def test_the_third_key_rule_stops_at_armour_at_its_reach_and_at_a_marker():
+def test_the_key_rule_stops_at_armour_at_its_reach_and_at_a_marker():
     journal = PREFIXED_SHAPES["journal"]
     key, body = _made_key("pkcs8", end=False)
     cert = _runs(4, 31)
@@ -1438,58 +1439,67 @@ def test_a_prefixed_key_is_one_hidden_value_in_the_notes_view():
     assert _shows(body, redact(moved)) == []
 
 
-def test_the_third_key_rule_costs_linear_time_and_flat_memory():
-    """Each bound is ten times or more what a linear scan took (measured 2026-11-08 on a loaded host) and far under what
-    a quadratic one would."""
+def test_the_key_rule_and_its_mirror_cost_linear_time_and_flat_memory():
+    """Each bound is ten times or more what a linear scan took (measured 2026-11-08 on a loaded host, the third rule
+    before the one rule) and far under what a quadratic one would."""
     import time
     import tracemalloc
-    rule = re.compile(scrub.PEM_PREFIXED)
+    rule = re.compile(scrub.PRIVATE_KEY)
     run = _runs(1, 51)[0]
     chain = PK_HEAD + (" " * 1000 + run) * ((1 << 20) // 1064)    # 1 MiB, each run just within reach of the last
     start = time.process_time()
     assert len(list(rule.finditer(chain))) == 1
     assert time.process_time() - start < 1    # 64 ms measured; a re-scan per run would be ~1,000 times that
+    ended = (run + " " * 1000) * ((1 << 20) // 1064) + PK_TAIL    # the mirror on the same chain, from an END line
+    start = time.process_time()
+    assert scrub.MIRROR_RX.search(ended[::-1]).end() == len(ended)
+    assert time.process_time() - start < 1
     short = _runs(16, 52, 63)    # one short of a run: every line is gap, each head looks ahead its whole reach
     heads = (PK_HEAD + "\n" + "\n".join(short) + "\n") * ((256 << 10) // 1100)
     start = time.process_time()
     redact(heads)
     assert time.process_time() - start < 2    # 0.17 s measured
-    dense = PK_HEAD + ("\n" + run) * ((4 << 20) // 65)    # a 4 MiB chain of body lines
-    tracemalloc.start()
-    try:
-        assert rule.search(dense).end() == len(dense)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert peak < 8 << 20    # 0 measured with the possessive loop; 125 MB with a plain `+` (a frame per line)
+    lines = ("\n" + run) * ((4 << 20) // 65)    # a 4 MiB chain of body lines, after a head, and before an END line
+    for rx, text in ((rule, PK_HEAD + lines), (scrub.MIRROR_RX, (lines + "\n" + PK_TAIL)[::-1])):    # the mirror reversed
+        tracemalloc.start()
+        try:
+            assert rx.search(text).end() >= len(text) - 1    # all of it (the mirror ends at the first run, not its newline)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 8 << 20    # 0 measured with the possessive loop; 125 MB with a plain `+` (a frame per line)
 
 
 def test_a_window_that_ends_before_the_text_is_not_its_end():
     """The extra rounds rescan the lines that hold a colour code or a hit with each one collapsed. Such a window ends at
-    its line's end, which is not the text's: a head and a base64 piece ending the line are no key cut short (the
-    third rule's cut branch, `\\Z`) when more text follows, coloured or not, as in the text read whole."""
-    piece = "AbCdef0123456789abcdef"    # both cases, as a cut key's piece holds
+    its line's end, which is not the text's. A head and a base64 piece that does not start as a key's first line does
+    are no key, coloured or not, whether the text ends after them or not; a piece that does is a key cut short either
+    way, coloured or not."""
+    piece = "AbCdef0123456789abcdef"    # both cases, but no first line's start
+    first = "MC4C" + "AQAw" + "BQYDK2VwBCIEI" + "Ab3dEf"    # an Ed25519 PKCS#8 key's DER header and 6 made-up characters
     for before, after in (("\x1b[1m", "\x1b[0m"), ("", "")):
         text = "x " + before + PK_HEAD + after + " " + piece + "\nnext line\n"
         assert redact(text) == text, repr(before)
+        assert redact(text[:-len("\nnext line\n")]) == text[:-len("\nnext line\n")], repr(before)
+        for tail in ("", "\nnext line\n"):
+            out = redact("x " + before + PK_HEAD + after + " " + first + tail)
+            assert first[-12:] not in out and out.startswith("x "), (repr(before), tail)
     known = "x " + KEY + " " + PK_HEAD + " " + piece + "\nnext line\n"
     assert redact(known, (KEY,)) == known.replace(KEY, M)
-    cut = "x \x1b[1m" + PK_HEAD + "\x1b[0m " + piece    # where the text does end, it is a key cut short
-    assert piece not in redact(cut)
 
 
 def test_a_prefixed_key_cut_inside_its_first_body_line_hides_the_piece():
-    """Another tool's byte cut inside a one- or two-line key's first body line (Ed25519 PKCS#8: it holds the seed):
-    a base64 piece of 16 or more that ends the text, or ends it but for the newline a print adds, goes with the head.
-    Under 16 it holds no private bits in PKCS#8 (its header fills 21), so it stays, and so does the head then."""
-    line = _runs(1, 81)[0]
+    """Another tool's byte cut inside a one- or two-line key's first body line (Ed25519 PKCS#8: it holds the seed): a
+    piece that starts as a first line does, 8 characters or more, goes with the head, whether the text ends there or
+    not. Under 8 it holds no private bits (PKCS#8's header fills 21), so it stays, and so does the head then."""
+    line = "MC4C" + "AQAw" + "BQYDK2VwBCIEI" + _runs(1, 81)[0][:43]    # the DER header (built from pieces), 43 made up
     head = "2026-11-08T10:00:00+0000 host-01 app[1]: " + PK_HEAD + "\n2026-11-08T10:00:00+0000 host-01 app[1]: "
-    for n in (16, 40, 63):
+    for n in (8, 16, 40, 63):
         for after in ("", "\n", " \r\n"):
             shown = redact(head + line[:n] + after)
-            assert line[:n][-12:] not in shown and shown.startswith("2026-11-08T10:00:00+0000 host-01 app[1]: "), n
+            assert line[:n][-8:] not in shown and shown.startswith("2026-11-08T10:00:00+0000 host-01 app[1]: "), n
             assert _streamed(head + line[:n] + after, 7) == shown
-    assert redact(head + line[:15]) == head + line[:15]
+    assert redact(head + line[:7]) == head + line[:7]
 
 
 def _shows8(body, out):
@@ -1502,7 +1512,8 @@ def test_a_text_cut_inside_the_end_line_of_a_key_shows_no_body_line(shape):
     """Cut at every position from the END line's first dash to the end of the text, with nothing after the cut, a
     newline, or a short echo: the last body line (short, in no run) went with the END line before, but for a text that
     ended inside the armour (PEM_GAP refuses its dashes, so `\\Z` was out of reach): 3,425 of 130,476 cuts showed it
-    in 12 real keys under the prefixed shapes. The unprefixed shapes were hidden by the first two rules and stay so."""
+    in 12 real keys under the prefixed shapes. The unprefixed shapes were hidden by the old first two rules, and are by
+    the one rule now."""
     shapes = dict(PREFIXED_SHAPES, plain=lambda t: t, indent=_per_line(lambda i: "    "))
     for kind in ("openssh", "pkcs8"):
         for variant in ("as-is", "json"):
@@ -1563,7 +1574,8 @@ def test_a_window_that_ends_before_the_text_is_not_a_cut_end_line_either():
     run = _runs(1, 61)[0]
     key = "\x1b[1m" + PK_HEAD + "\x1b[0m " + run
     text = key + " (words after the run)\n" + "later line of plain words\n" * 60
-    assert redact(text) == text.replace(key[4:] + " ", M, 1)    # the second rule stops at the bracket
+    assert redact(text) == text.replace(key[4:], M, 1)    # the key's span ends at its run (the old no-END rule ran on
+    # into the space after it and stopped at the bracket)
 
 
 # The first 16 characters of every key type's first body line (the DER or openssh-key-v1 header), from 200 keys of each
@@ -1571,21 +1583,21 @@ def test_a_window_that_ends_before_the_text_is_not_a_cut_end_line_either():
 # for the RSA ones). They are structure, no secret. SEC1 EC keys end theirs in the first scalar characters (made up here).
 KEY_HEADERS = {
     "openssh (every type)": "b3BlbnNzaC1rZXkt",
-    "pkcs8 ec p256": "MIGHAgEAMBMGByqG", "pkcs8 ec p384": "MIG2AgEAMBAGByqG",
-    "pkcs8 ed25519": "MC4CAQAwBQYDK2Vw", "pkcs8 ed448": "MEcCAQAwBQYDK2Vx",
-    "pkcs8 rsa 2048": "MIIEvQIBADANBgkq", "pkcs8 rsa 2048 b": "MIIEvgIBADANBgkq",
-    "pkcs8 rsa 3072": "MIIG/QIBADANBgkq", "pkcs8 rsa 3072 b": "MIIG/gIBADANBgkq",
-    "pkcs8 rsa 4096": "MIIJQgIBADANBgkq", "pkcs8 rsa 4096 b": "MIIJQwIBADANBgkq",
-    "pkcs8 encrypted rsa": "MIIFNTBfBgkqhkiG",
-    "pkcs1 rsa 2048": "MIIEowIBAAKCAQEA", "pkcs1 rsa 2048 b": "MIIEpAIBAAKCAQEA",
-    "pkcs1 rsa 3072": "MIIG4wIBAAKCAYEA", "pkcs1 rsa 3072 b": "MIIG4gIBAAKCAYEA",
-    "pkcs1 rsa 4096": "MIIJKAIBAAKCAgEA", "pkcs1 rsa 4096 b": "MIIJKQIBAAKCAgEA",
-    "sec1 ec p256": "MHcCAQEEI" + "Ab3dEfG",    # 7 characters of the scalar
-    "sec1 ec p384": "MIGkAgEBBDB" + "Ab3dE",
+    "pkcs8 ec p256": "MIGHAg" + "EAMBMGByqG", "pkcs8 ec p384": "MIG2Ag" + "EAMBAGByqG",
+    "pkcs8 ed25519": "MC4CAQ" + "AwBQYDK2Vw", "pkcs8 ed448": "MEcCAQ" + "AwBQYDK2Vx",
+    "pkcs8 rsa 2048": "MIIEvQ" + "IBADANBgkq", "pkcs8 rsa 2048 b": "MIIEvg" + "IBADANBgkq",
+    "pkcs8 rsa 3072": "MIIG/Q" + "IBADANBgkq", "pkcs8 rsa 3072 b": "MIIG/g" + "IBADANBgkq",
+    "pkcs8 rsa 4096": "MIIJQg" + "IBADANBgkq", "pkcs8 rsa 4096 b": "MIIJQw" + "IBADANBgkq",
+    "pkcs8 encrypted rsa": "MIIFNT" + "BfBgkqhkiG",
+    "pkcs1 rsa 2048": "MIIEow" + "IBAAKCAQEA", "pkcs1 rsa 2048 b": "MIIEpA" + "IBAAKCAQEA",
+    "pkcs1 rsa 3072": "MIIG4w" + "IBAAKCAYEA", "pkcs1 rsa 3072 b": "MIIG4g" + "IBAAKCAYEA",
+    "pkcs1 rsa 4096": "MIIJKA" + "IBAAKCAgEA", "pkcs1 rsa 4096 b": "MIIJKQ" + "IBAAKCAgEA",
+    "sec1 ec p256": "MHcCAQ" + "EEI" + "Ab3dEfG",    # 7 characters of the scalar
+    "sec1 ec p384": "MIGkAg" + "EBBDB" + "Ab3dE",
 }
 # The one exception: a traditional 3072-bit RSA key with a length byte that leaves the header with no lowercase letter
 # (73 of 200 keys). It is the DER header and the public modulus's start, no private bit.
-HEADER_WITHOUT_LOWERCASE = ("MIIG5AIBAAKCAYEA", "MIIG4QIBAAKCAYEA")
+HEADER_WITHOUT_LOWERCASE = ("MIIG5A" + "IBAAKCAYEA", "MIIG4Q" + "IBAAKCAYEA")
 
 
 def test_a_cut_piece_holds_both_cases_and_every_key_types_first_16_characters_do():
@@ -2636,3 +2648,216 @@ def test_redacting_many_distinct_texts_grows_no_cache_past_the_known_values():
         secretfiles.values_of("TOKEN=%s\nKEY=%s\n" % (r(40), r(64)))
     assert scrub.public_len.cache_info().currsize <= len(known)
     assert scrub.public_tail.cache_info().currsize <= len(known)
+
+
+# ---- one private-key rule and its mirror (claude-scrub's P1, its design section 1); the colour window's guard ----
+import functools as _functools    # noqa: E402
+import shutil as _shutil    # noqa: E402
+import tempfile as _tempfile    # noqa: E402
+
+import hk_keygen    # noqa: E402
+
+# The 23 key types claude-scrub's design measures (RSA-512 and RSA-768 are the public-material tests'); the DER types
+# (no OpenSSH, PGP or DEK-encrypted key); the types with a DER or OpenSSH start (STRICT)
+P1_TYPES = [t for t in hk_keygen.TYPES if t not in ("trad_rsa512", "trad_rsa768")]
+DER_TYPES = [t for t in P1_TYPES if not t.startswith(("ssh_", "pgp")) and t != "trad_rsa2048_enc"]
+STRICT_TYPES = [t for t in P1_TYPES if t not in ("pgp", "trad_rsa2048_enc")]
+# How many characters of a type's first body line are public, the same in every key of the type (the prefix 95% of
+# 200 keys share): EC and Ed keys' DER headers, an encrypted key's algorithm header; RSA's and OpenSSH's first lines
+# are public whole (the modulus, the public key), so 70; the DEK-encrypted and PGP bodies are private from the start.
+P1_PUB = {"p8_ec256": 48, "p8_ec384": 46, "p8_ed25519": 21, "p8_ed448": 21, "trad_ec256": 9, "trad_ec384": 10,
+          "p8_enc_rsa2048": 48, "trad_rsa2048_enc": 0, "pgp": 0, "ssh_ed25519_enc": 62}
+# The prefix of a one-line DER key that 95% of 200 keys of the type share: RSA's is short only because its length
+# bytes vary, and its next 20 or so characters are DER header and the public modulus
+DER_PREFIX = {"p8_ec256": 48, "p8_ec384": 46, "p8_ed25519": 21, "p8_ed448": 21, "p8_enc_rsa2048": 48, "p8_rsa2048": 5,
+              "p8_rsa3072": 5, "p8_rsa4096": 4, "trad_ec256": 9, "trad_ec384": 10, "trad_rsa2048": 4, "trad_rsa3072": 4,
+              "trad_rsa4096": 4}
+_CODES = re.compile(r"(?:\x1b|\\+u001[bB])\[[0-?]*[ -/]*[@-~]")    # terminal codes, raw or JSON-escaped
+
+
+def _ready():
+    if not all([hk_keygen.have(t) for t in sorted(hk_keygen.TOOLS)]):
+        pytest.skip("NOT CHECKED: no openssl or ssh-keygen on PATH")
+
+
+@_functools.lru_cache(maxsize=None)
+def _p1_keys(t):
+    """3 throwaway keys of type t, made in a temp folder that goes at once: their texts."""
+    d = _tempfile.mkdtemp(prefix="hk-p1-")
+    try:
+        return tuple(p.read_text() for p in hk_keygen.keys([t], 3, d)[t])
+    finally:
+        _shutil.rmtree(d, True)
+
+
+def _shown_lines(out, lines, w=12):
+    """The lines of which some w-character window is in out, its terminal codes removed (the design's count)."""
+    out = _CODES.sub("", out)
+    return [x for x in lines if any(x[i:i + w] in out for i in range(len(x) - w + 1))]
+
+
+def _shown_run(spans, a, b):
+    """The longest run of [a, b) that no span covers: what shows of a piece there. Read from the spans, so a few
+    characters of the piece found elsewhere in the text by chance (a journal entry's hex ids) don't count."""
+    covered = [False] * (b - a)
+    for x, y in spans:
+        covered[max(x, a) - a:max(min(y, b) - a, 0)] = [True] * max(min(y, b) - max(x, a), 0)
+    return max((len(r) for r in "".join("x" if c else "." for c in covered).split("x")), default=0)
+
+
+def _shown_chars(out, secret, w=8):
+    """How many characters of secret some w-character window of it in out covers."""
+    cov = [False] * len(secret)
+    for i in range(len(secret) - w + 1):
+        if secret[i:i + w] in out:
+            cov[i:i + w] = [True] * w
+    return sum(cov)
+
+
+def _body(pem):    # a PEM's body lines: neither armour nor blank nor a `Name: value` header
+    return [x for x in hk_keygen.split_lines(pem) if x and not x.startswith("----") and not re.match(r"[A-Za-z0-9-]+:", x)]
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_a_whole_key_is_hidden_in_every_shape(t):
+    """3 keys of type t in the 17 shapes, each as is, with CRLF, and inside one and two JSON layers: no body line
+    shows."""
+    _ready()
+    shapes, missed = hk_keygen.shapes(), []
+    for i, key in enumerate(_p1_keys(t)):
+        lines = hk_keygen.body_lines(key)
+        for sn, sf in shapes.items():
+            shaped = sf(key)
+            missed += [(i, sn, vn) for vn, vf in hk_keygen.VARIANTS.items() if _shown_lines(redact(vf(shaped)), lines)]
+    assert not missed, missed[:5]
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_a_key_cut_or_without_its_end_line_shows_nothing_private(t):
+    """No END line and 2 KB of text after it, in every shape (with CRLF and JSON layers for every other key); the first
+    body line cut 8, 12, 15, 24, 40 and 56 characters in, then text, in every shape: at most 3 private characters (a cut
+    of 4 shows up to 4, public header or ciphertext); every line cut narrower by another tool; `tail -n 10` and
+    `tail -c 300`."""
+    _ready()
+    shapes, rnd, missed = hk_keygen.shapes(), _random.Random(P1_TYPES.index(t)), []
+    for i, key in enumerate(_p1_keys(t)):
+        lines, ne = hk_keygen.body_lines(key), hk_keygen.no_end(key)
+        for sn, sf in shapes.items():
+            for vn, vf in hk_keygen.VARIANTS.items():
+                if vn != "as-is" and (sn.startswith("journal-") or i % 2):
+                    continue
+                if _shown_lines(redact(vf(sf(ne) + hk_keygen.journal_text(rnd, 2048))), lines):
+                    missed.append(("no END, then 2 KB", i, sn, vn))
+            for k in (8, 12, 15, 24, 40, 56):
+                cut = hk_keygen.cuts(key, k)["first-line"]
+                line, pub = hk_keygen.split_lines(cut)[-1], P1_PUB.get(t, 70)
+                if k - pub >= 4:    # 4 or more private characters in the piece
+                    text = sf(cut + "\n" + hk_keygen.journal_text(rnd, 300))
+                    at = text.index(line)
+                    most = _shown_run(scrub.hidden_spans(text), at + pub, at + k)
+                    if most > 3:
+                        missed.append(("cut %d, then text" % k, i, sn, most))
+        for nn, nf in hk_keygen.NARROW.items():
+            if _shown_lines(redact(nf(key)), lines):
+                missed.append(("narrower", i, nn))
+        kl = hk_keygen.split_lines(key, True)
+        for what, text in (("tail -n 10", "".join(kl[-10:])), ("tail -c 300", key[-300:])):
+            if _shown_lines(redact(text), lines):
+                missed.append((what, i))
+    assert not missed, missed[:5]
+
+
+def test_strict_alone_and_small_encrypted_keys_are_taken(tmp_path):
+    """With no head, a DER or OpenSSH key's body lines (STRICT: its first line and one more), and a one-line DER key
+    alone (ALONE), each among text; and the small encrypted PKCS#8 keys (claude-scrub's R35) both ways: nothing
+    shows."""
+    _ready()
+    small = hk_keygen.small_encrypted(tmp_path / "small")
+    assert len(small) == 9, sorted(small)
+    missed = []
+    for t, key in [(t, k) for t in STRICT_TYPES for k in _p1_keys(t)] + list(small.items()):
+        lines = hk_keygen.body_lines(key)
+        for what, text in (("headless", "$ sed 1d key\n" + "\n".join(_body(key)) + "\n$ done\n"),
+                           ("crlf", "$ sed 1d key\r\n" + "\r\n".join(_body(key)) + "\r\n$ done\r\n"),
+                           ("json", json.dumps({"output": "\n".join(_body(key)) + "\n"}))):
+            if _shown_lines(redact(text), lines):
+                missed.append((what, t))
+        if t in DER_TYPES or t in small:
+            one = hk_keygen.one_line(key)
+            missed += [("one line alone", t, x[:2]) for x in ("KEY=" + one + "\n", "x " + one + " y", one)
+                       if _shown_lines(redact(x), [one])]
+    assert not missed, missed[:5]
+
+
+def _private_key_hits(text):    # the private-key rule's spans and its mirror's in text
+    spans = [m.span() for m in re.finditer(scrub.PRIVATE_KEY, text)]
+    n = len(text)
+    return spans + [(n - m.end(), n - m.start()) for m in scrub.MIRROR_RX.finditer(text[::-1])]
+
+
+def test_public_material_is_never_hidden(tmp_path):
+    """Public material (SPKI of RSA, EC, Ed25519, Ed448, X25519, X448; a PKCS#1 public key; certificates, a CSR, CRLs,
+    PKCS#7; an ssh public line and its RFC 4716 form) as a first line with no head, as one line and alone, and as it is:
+    no private-key hit, and the door hides nothing. 20,000 random 80-character base64 runs alone: none taken."""
+    _ready()
+    hit = []
+    for name, text in hk_keygen.public_material(tmp_path / "public").items():
+        lines = [text.split()[1]] if name == "ssh-public" else _body(text)
+        one = "".join(lines)
+        for what, x in (("as is", text), ("first line", "x\n" + "\n".join(lines) + "\ny\n"), ("one line", "x " + one + " y"),
+                        ("alone", one)):
+            if _private_key_hits(x) or scrub.hidden_spans(x):
+                hit.append((name, what))
+    g = _random.Random(34)
+    runs = ["".join(g.choice(_string.ascii_letters + _string.digits + "+/") for _ in range(80)) for _ in range(20_000)]
+    assert not hit and not [x for x in runs if _private_key_hits(x)], hit
+
+
+@pytest.mark.parametrize("t", DER_TYPES)
+def test_a_headless_glued_cut_shows_no_private_character(t):
+    """Nothing stored, a one-line DER key cut from its type's public prefix + 8 to 77 characters, between a command and
+    the next output: no private character shows, but for RSA, whose 95%-shared prefix is short only because its length
+    bytes vary (13 characters at most: DER header and the public modulus)."""
+    _ready()
+    worst = 0
+    for key in _p1_keys(t):
+        src = hk_keygen.one_line(key)
+        for n in range(DER_PREFIX[t] + 8, 78):
+            for after in ("\n---", "---\nok\n"):
+                out = redact("$ cmd\n" + hk_keygen.cuts(key, n)["headless"] + after)
+                worst = max(worst, _shown_chars(out, src[DER_PREFIX[t]:n]))
+    assert worst <= (13 if "rsa" in t and "enc" not in t else 0), worst
+
+
+def _guard_texts(key, rnd, code=True):
+    """claude-scrub's R99 case (Haiku's tail-c300), and its one-line form: a key's tail (its last body lines, the first
+    cut 50 characters from its end, so the mirror's run reaches it) after a cut line of journal text, with a colour code
+    in a later line, or on the key's own line in the one-line form (none with code=False). [(text, where the key starts,
+    where its END line ends)]."""
+    lines = hk_keygen.split_lines(key, True)
+    k = max([i for i, x in enumerate(lines) if x.strip() and not x.startswith("-----")][1], len(lines) - 5)
+    tail = lines[k][-51:] + "".join(lines[k + 1:])    # 50 characters of a body line and its newline, then the rest
+    end = tail.index("-----END") + len(hk_keygen.split_lines(tail)[-1])
+    before = hk_keygen.journal_text(rnd, 6000)
+    before = before[:before.rindex(" ", 0, len(before) - 20) + 1]    # cut inside its last line, after a space
+    after = hk_keygen.journal_text(rnd, 9000)
+    lead = "\x1b[1mlog\x1b[m " if code else "log "
+    if code:
+        after = after.replace(" done ", " \x1b[33mdone\x1b[m ", 1)
+    one = json.dumps(tail)[1:-1]
+    at = len(before) + len(lead)
+    return [(before + tail + after, len(before), len(before) + end),
+            (before + lead + one + "\n" + after, at, at + one.index("-----END") + len(hk_keygen.split_lines(tail)[-1]))]
+
+
+def test_the_window_guard_reads_no_window_start_as_the_text_start():
+    """R99: the windows the door rescans (the lines that hold a colour code; the lines around each hit) had the armour
+    pair after them but not before, and the mirror read a window's start as the text's (a first line cut by
+    `tail -c`): a key's tail after a cut line of journal text, on a line with a colour code, was hidden from that
+    line's start. Now from the key's first byte, as with no colour code."""
+    _ready()
+    for t in ("p8_rsa2048", "ssh_ed25519", "trad_ec256"):
+        for code in (True, False):
+            for text, a, b in _guard_texts(_p1_keys(t)[0], _random.Random(99), code):
+                spans = [(x, y) for x, y in scrub.hidden_spans(text) if y > a - 200 and x < b + 200]
+                assert spans == [(a, b)], (t, code, spans, (a, b))

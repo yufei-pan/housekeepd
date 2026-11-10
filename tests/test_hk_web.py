@@ -3015,7 +3015,7 @@ def _stream(lines, known=()):
     return out + door.end()
 
 
-PROBE_BODY = ["MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA" + str(i) * 16 for i in range(4)]    # made up
+PROBE_BODY = ["MIIBVA" + "IBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA" + str(i) * 16 for i in range(4)]    # made up
 PROBE_HEAD, PROBE_TAIL = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
 
 
@@ -3131,7 +3131,7 @@ def test_two_private_keys_run_together_are_both_held():
 def test_the_hold_is_linear_in_the_lines_of_a_block(srv):
     from hkcore import scrub, web
     door = web._LineDoor(lambda: ())
-    lines = ["MIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n"] * 25_000    # 1.2 MB held after a head with no tail
+    lines = ["MIIBVA" + "IBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n"] * 25_000    # 1.2 MB held after a head with no tail
     start = time.process_time()
     out = door.feed("-----BEGIN PRIVATE KEY-----\n")
     for line in lines:

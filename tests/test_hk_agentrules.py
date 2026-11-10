@@ -279,7 +279,9 @@ def test_first_message_quotes_everything_outside_text(tmp_path):
 
 
 def test_first_message_redacts_the_quoted_text_before_cutting_it():
-    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + "".join("%064d\n" % i for i in range(2000)) + \
+    # a made-up OpenSSH body: its first line's start (`b3Bl`), then lines with both cases, as every key line has
+    body = "b3Bl" + "Ab%058d\n" % 0 + "".join("Ab%062d\n" % i for i in range(1, 2000))
+    key = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + body + \
           "-----END OPENSSH PRIVATE KEY-----\n"    # long enough for the cap to drop its BEGIN line
     case = {**CASE, "title": "key gk-secret-1234 " + key[:200] + "\n-----END OPENSSH PRIVATE KEY-----"}
     lines = [{"ts": 1000.0, "kind": "claude", "text": "used gk-secret-1234", "detail": None},
@@ -289,7 +291,7 @@ def test_first_message_redacts_the_quoted_text_before_cutting_it():
     assert "gk-secret-1234" in first_message(case, evidence, lines, "w", **words, known=())    # nothing known: nothing to hide
     message = first_message(case, evidence, lines, "w", **words, known=("gk-secret-1234",))
     assert "gk-secret-1234" not in message and "[redacted]" in message
-    assert re.search(r"\d{64}", message) is None    # no line of the key survives, in the evidence or the timeline
+    assert re.search(r"\d{58}", message) is None    # no line of the key survives, in the evidence or the timeline
     assert "bytes cut" not in message    # the key was one short [redacted] before the cut, so nothing needed cutting
 
 

@@ -622,3 +622,22 @@ entries go last, in the same commit as the change:
 - Why we had to change: stored public material (a certificate, a host's public key) hid the same public text wherever it showed, and its shared headers made pieces that hid other keys' public text. The first version dropped a block by its label unless a bytes test read its body as private; two reviews found that test fails open: a private key under a public label with one zero-width space, a stray byte, a quote on an armour line, a token among the lines, a DEK-encrypted body, an OpenPGP stand-in, a key cut into two blocks, and a `.ppk` whose mode blanked every later line were each dropped whole, so the key or token was not stored.
 - Original design was wrong because: it judged by the label and looked only for evidence of a private key, so everything the private-key test could not read went the unsafe way. A parser's mistakes must land on the side that costs only over-hiding.
 - Lesson: formats are read only to drop what is positively public; anything that doesn't parse cleanly stays stored. Prove "public" with a positive test of the whole structure, never "not private" with a search for a private one.
+
+## 2026-11-09 A piece of a text handed to the rules is guarded at both ends
+- Changed: `scrub._window_hits` rescans the lines around each hit as a window of the text (the extra rounds and the
+  colour views). A window that starts after the text's start now gets `-----\n-----\n` before it, as one that ends
+  before the text's end already got the same pair after it; its hits move back by the pair's length and are clipped
+  at the window's start. It came with the one private-key rule and its mirror (copied from claude-scrub, its P1), and
+  the mirror is why: it reads a key back from its END line and takes a base64 run that starts the text as the first
+  line a `tail -c` cut.
+- Why we had to change: with a colour code anywhere in a text, a key's tail after a cut line of journal text was
+  hidden from that line's start, not from the key's first byte (claude-scrub's R99, a `tail -c 300` case): the window
+  began at the line's start, and the mirror read the window's start as the text's. The same text with no colour code
+  was hidden from the key's first byte.
+- Original design was wrong because: a window is a piece of the text, not a text, and it was guarded at its end only,
+  for the rules that read the text's end (`\Z`: a key cut short, or cut inside its END line). The first rule that reads
+  the text's start found the piece's start unguarded.
+- Lesson: when a piece of a text goes to rules that read the text's start or end, guard the piece at both ends, so no
+  rule takes a piece's edge for the text's. The live stream (`web._LineDoor`) is the same lesson's other half: it
+  hands its rules the output so far, so it must not split where the mirror can still reach back to the start; its
+  rewrite holds an output's first 4,096 characters whole.

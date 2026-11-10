@@ -28,14 +28,14 @@ from test_hk_triage import TOOLS, W_HOSTS
 
 NOW = 1793520000.0
 TOKEN = "hk-test-token-9f3K2mQ7xLpZ"
-PEM_LINES = ["b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
+PEM_LINES = ["b3BlbnNzaC1r" + "ZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW",
              "QyNTUxOQAAACBt3nX0Vf1q2wErTyUiOpAsDfGhJkLzXcVbNm0987654321AbCdEfGhIjKl"]
 PEM = "-----BEGIN OPENSSH " "PRIVATE KEY-----\n%s\n-----END OPENSSH " "PRIVATE KEY-----\n" % "\n".join(PEM_LINES)
 OPEN_MISSES = {"docker auth base64 user:pass (8)", "yaml secrets: / db: hunterhunter (section only)",
                "toml [passwords] forgejo = Summer2024! (section only)", "plain name, human pw (known limitation)"}
 KV_SECRET = "Plain7Words-Here"
 JSON_ID = "client-0042abcdef99"
-JSON_KEY_LINE = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC"
+JSON_KEY_LINE = "MIIEvQ" + "IBADANBgkqhkiG9w0BAQEFAASC"
 OUTSIDE = "OUTSIDE-VALUE-123456"
 VALUES = [TOKEN, *PEM_LINES, KV_SECRET, JSON_ID, JSON_KEY_LINE]
 
@@ -457,9 +457,11 @@ def world(tmp_path, keys, fake_llm):
 
 def test_the_triage_model_never_receives_a_key(world, capsys):
     store, book, engine, fake_llm, pushes = world
+    # the JSON line last: its stored DER line, standing alone, starts a key (the one private-key rule), and a key with no
+    # END line runs on to the text's end within 1 KB, so it would take the cut line's words with it
     engine.runs = {"journal": FakeRun(lines=["smbd: read %s\n" % TOKEN, PEM, "api_secret=%s\n" % KV_SECRET,
-                                             '{"id": "%s", "k": "%s"}\n' % (JSON_ID, JSON_KEY_LINE),
-                                             "cut by the tool: %s…\n" % PEM_LINES[1][:30]])}
+                                             "cut by the tool: %s…\n" % PEM_LINES[1][:30],
+                                             '{"id": "%s", "k": "%s"}\n' % (JSON_ID, JSON_KEY_LINE)])}
     store.set_host_note("hub", "the note names %s" % JSON_ID, NOW)
     fid = store.upsert_finding("host", "hub", "u", key="u", level="fail", text="smbd failed with " + TOKEN, now=NOW,
                                seen_streak=2, missing_streak=0, expires=None)
@@ -1026,8 +1028,11 @@ def test_public_tail_reads_a_long_run_of_breaks_back_once():
     run to its end each time: 37 s for 65,536 spaces, 41 s for `\\n` escapes (claude-scrub's R203). It finds the last
     END line once and reads the breaks back from it, with the search's answers."""
     head, end = "-----BEGIN " "PRIVATE KEY-----", "-----END " "PRIVATE KEY-----"
+    # a value is a key's only with a start after its head (the one private-key rule), so each shape has a first line's
+    # start (made up, built from pieces) after the BEGIN line
+    key = head + "\n" + "MIIEvQ" + "IBADAN" + "BgkqhkiG9w0BAQEFAASC"
     for run in (" " * 65_536, "\\n" * 32_768):
-        for v, want in ((head + run + "x" + end, len(end)), (head + "x" + run + end, len(run) + len(end))):
+        for v, want in ((key + run + "x" + end, len(end)), (key + "x" + run + end, len(run) + len(end))):
             t0 = time.process_time()
             assert scrub.public_tail(v) == want
             # 5 s of CPU: the search took 37 s here and the walk back takes a few milliseconds, so a regression fails
@@ -1039,7 +1044,7 @@ def test_public_tail_reads_a_long_run_of_breaks_back_once():
     toks = [" ", "\t", "\n", "\r\n", "\\n", "\\\\n", "\\r", "\\", "n", "r", "x", chr(0xa0), chr(0x2028), end,
             "-----END EC " "PRIVATE KEY-----", "-----END " "PRIVATE KEY", "-----", head]
     for _ in range(5000):
-        v = head + "".join(_P2A.choice(toks) for _ in range(_P2A.randrange(14)))
+        v = key + "".join(_P2A.choice(toks) for _ in range(_P2A.randrange(14)))
         if scrub._pem_value(v):
             m = None
             for m in search.finditer(v, re.search(scrub.PEM_HEAD, v).end()):
