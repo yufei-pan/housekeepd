@@ -1846,20 +1846,16 @@ def test_a_password_hashs_parameter_head_is_no_piece_and_its_salt_is():
 # ---- the password-hash rule's forms, X's app bearer token and the bearer rule's `%` (claude-scrub's P3) ----
 import base64 as _base64    # noqa: E402
 
-_NEW_HASH_FORMS = ("argon2id without v=", "gost-yescrypt", "md5crypt", "apr1", "scrypt", "django pbkdf2_sha256",
-                   "django pbkdf2_sha1")
-
-
 def _hash_forms(rng):
     """Each form the password-hash rule knows: name -> (its public head, the rest), made up at the lengths the tools
-    write (libxcrypt's crypt, openssl passwd, Django), as in claude-scrub's tests/test_keys.py. The forms its P3 added
-    are _NEW_HASH_FORMS."""
+    write (libxcrypt's crypt, openssl passwd, Django, Nextcloud), as in claude-scrub's tests/test_keys.py. Before its P3
+    the rule knew bcrypt `$2b$`, argon2 with `v=`, sha-crypt and yescrypt only."""
     def s(n, chars=_ALNUM):
         return "".join(rng.choice(chars) for _ in range(n))
 
     def b64(n):    # n random bytes in padded base64, as Django writes a PBKDF2 hash
         return _base64.b64encode(bytes(rng.randrange(256) for _ in range(n))).decode()
-    c = _ALNUM + "./"    # crypt(3)'s base64 alphabet
+    c, b = _ALNUM + "./", _ALNUM + "+/"    # crypt(3)'s base64 alphabet, and base64's
     return {"bcrypt": ("$2b$12$", s(53, c)),    # 22 of salt, 31 of hash
             "argon2id": ("$argon2id$v=19$m=65536,t=3,p=4$", s(22, _ALNUM + "+/") + "$" + s(43, _ALNUM + "+/")),
             "argon2id without v=": ("$argon2id$m=65536,t=3,p=4$", s(22, _ALNUM + "+/") + "$" + s(43, _ALNUM + "+/")),
@@ -1873,7 +1869,26 @@ def _hash_forms(rng):
             "apr1": ("$apr1$", s(8, c) + "$" + s(22, c)),    # htpasswd's default
             "scrypt": ("$7$" + s(11, c), s(22, c) + "$" + s(43, c)),    # N, r and p in 11 characters
             "django pbkdf2_sha256": ("pbkdf2_sha256$600000$", s(22) + "$" + b64(32)),    # Django 4.2's iterations
-            "django pbkdf2_sha1": ("pbkdf2_sha1$600000$", s(22) + "$" + b64(20))}
+            "django pbkdf2_sha1": ("pbkdf2_sha1$600000$", s(22) + "$" + b64(20)),
+            # crypt(5)'s other forms and salts: an empty salt and a punctuated one, as libxcrypt and openssl write them
+            "bcrypt $2x$": ("$2x$10$", s(53, c)),
+            "md5crypt with no salt": ("$1$", "$" + s(22, c)),    # openssl passwd -1 -salt ''
+            "md5crypt web-01": ("$1$", "web-01$" + s(22, c)),
+            "sha256-crypt with no salt": ("$5$", "$" + s(43, c)),
+            "sha512-crypt with no salt": ("$6$", "$" + s(86, c)),
+            "sha512-crypt my_salt": ("$6$", "my_salt$" + s(86, c)),
+            "sha1crypt": ("$sha1$480000$", s(20, c) + "$" + s(28, c)),    # what libxcrypt writes
+            "SunMD5": ("$md5,rounds=5000$", s(8, c) + "$$" + s(22, c)),
+            "SunMD5 with one $": ("$md5$", s(8, c) + "$" + s(22, c)),
+            # argon2's shortest salt and tag (8 and 4 bytes); the labels Django and Nextcloud write before argon2 and
+            # bcrypt, and Django's scrypt (its hashers.py: n, the salt, r and p, then 64 bytes)
+            "argon2id shortest": ("$argon2id$v=19$m=65536,t=3,p=4$", s(11, b) + "$" + s(6, b)),
+            "django argon2": ("argon2$argon2id$v=19$m=102400,t=2,p=8$", s(22, b) + "$" + s(43, b)),
+            "django bcrypt_sha256": ("bcrypt_sha256$$2b$12$", s(53, c)),
+            "django bcrypt": ("bcrypt$$2b$12$", s(53, c)),
+            "django scrypt": ("scrypt$16384$", s(22) + "$8$5$" + b64(64)),
+            "nextcloud argon2id": ("3|$argon2id$v=19$m=65536,t=4,p=1$", s(22, b) + "$" + s(43, b)),
+            "nextcloud bcrypt": ("1|$2y$10$", s(53, c))}
 
 
 def _x_tail(rng, n=95):
@@ -1887,8 +1902,8 @@ def _x_tail(rng, n=95):
 
 
 def test_every_password_hash_form_is_hidden_whole():
-    """30 made-up hashes of each form, each hidden whole inside a sentence and on a shadow line. Before claude-scrub's
-    P3 the rule knew bcrypt, argon2 with `v=`, sha-crypt and yescrypt only."""
+    """30 made-up hashes of each form, each hidden whole inside a sentence and on a shadow line (claude-scrub's Q-b,
+    R217, R219, R220)."""
     rng, missed = _random.Random(163), []
     for _ in range(30):    # 30 of each form, as design §3 measured them
         for form, (head, rest) in _hash_forms(rng).items():
@@ -1900,12 +1915,10 @@ def test_every_password_hash_form_is_hidden_whole():
 
 
 def test_a_stored_hash_s_pieces_start_at_its_salt():
-    """A stored hash of each form claude-scrub's P3 added has pieces (its token rule matches it whole), and its
-    parameter head is public: public_len reads it from the form's named group, so a text naming the head keeps it and
-    a cut is a piece from PIECE_MIN characters past it (made up)."""
-    forms = _hash_forms(_random.Random(164))
-    for form in _NEW_HASH_FORMS:
-        head, rest = forms[form]
+    """A stored hash of each form has pieces (its token rule matches it whole, a label too: claude-scrub's R219), and
+    its parameter head is public: public_len reads it from the form's named group, so a text naming the head keeps it
+    and a cut is a piece from PIECE_MIN characters past it, a cut dropping the last 30 characters too (made up)."""
+    for form, (head, rest) in _hash_forms(_random.Random(164)).items():
         h = head + rest
         assert scrub.key_shaped(h) and scrub.public_len(h) == len(head), form
         for t in ("the format is " + head + " then salt and hash", 'grep -c "' + head + '" /etc/shadow'):
@@ -1913,20 +1926,29 @@ def test_a_stored_hash_s_pieces_start_at_its_salt():
         n = len(head) + scrub.PIECE_MIN    # the shortest head cut that is a piece
         assert redact("cut " + h[:n - 1] + " end", (h,)) == "cut " + h[:n - 1] + " end", form
         assert redact("cut " + h[:n] + " end", (h,)) == "cut [redacted] end", form
+        if len(h) - 30 >= n:
+            assert redact("cut " + h[:-30] + " end", (h,)) == "cut [redacted] end", form
 
 
 def test_a_stored_x_bearer_token_s_pieces_start_past_its_run_of_as():
-    """An X app bearer token starts with a run of `A`s (21 in X's documented example), the same in every token, and
-    public_len reads it from the rule's `xbearer` group as it reads a hash's head (claude-scrub's R163). So a run of
-    `A`s (base64 of zero bytes in a key, a blob or a dump) is no piece of a stored token, and a cut needs PIECE_MIN
-    past the run (made up)."""
+    """An X app bearer token starts with a run of `A`s (21 in X's documented example), and a stored value's leading
+    run of 20 or more `A`s is public, whatever follows (claude-scrub's R218, replacing R163's group): values_of stores
+    the token and its first run of letters and digits, so a run of `A`s in other text (base64 of zero bytes in a key, a
+    blob or a dump) is no piece of either, and a cut needs PIECE_MIN past the run. Through values_of, as the door
+    stores a secret file (made up)."""
+    from hkcore.secretfiles import values_of
     v = "A" * 21 + _x_tail(_random.Random(165))
-    assert scrub.key_shaped(v) and scrub.public_len(v) == 21
-    for t in ("zeros: " + "A" * 24 + " end", "AAAAB3NzaC1yc2EAAAADAQABAAABgQ " + "A" * 64 + "\n", "A" * 21):
-        assert redact(t, (v,)) == t, t
-    assert redact("cut " + v[:28] + " end", (v,)) == "cut " + v[:28] + " end"
-    assert redact("cut " + v[:29] + " end", (v,)) == "cut [redacted] end"
-    assert redact("cut " + v[:60] + "\n", (v,)) == "cut [redacted]\n"
+    assert "%" in v and scrub.key_shaped(v) and scrub.public_len(v) == 21
+    assert scrub.public_len("A" * 24 + "B3NzaC1yc2E" + _r(40, _ALNUM + "+/")) == 24    # zero bytes, then more
+    for text in (v + "\n", "X_BEARER_TOKEN=" + v + "\n"):
+        values = tuple(values_of(text))
+        assert v in values and len(values) > 1, values    # the token and its first run at least
+        for t in ("zeros: " + "A" * 24 + " end", "AAAAB3NzaC1yc2EAAAADAQABAAABgQ " + "A" * 64 + "\n",
+                  "zeros: " + "A" * 21 + " end", "A" * 21):
+            assert redact(t, values) == t, (text[:20], t)
+        assert redact("cut " + v[:28] + " end", values) == "cut " + v[:28] + " end"
+        assert redact("cut " + v[:29] + " end", values) == "cut [redacted] end"
+        assert redact("cut " + v[:60] + "\n", values) == "cut [redacted]\n"
 
 
 def test_the_x_bearer_token_is_hidden():
@@ -1972,12 +1994,12 @@ def test_one_line_base64url_of_binary_data_is_no_x_token():
     in 1 block of 32 and 60 characters with neither follow it in about 1 of 7, so the lookbehind without them takes
     about 9 of these 2,000 blocks (asserted: the text holds the case)."""
     rng = _random.Random(169)
-    data = b"".join(bytes(rng.randrange(256) for _ in range(30)) + bytes(18) + bytes(rng.randrange(256) for _ in range(60))
-                    for _ in range(2000))
+    data = b"".join(bytes(rng.randrange(256) for _ in range(30)) + bytes(18)
+                    + bytes(rng.randrange(256) for _ in range(60)) for _ in range(2000))
     text = '{"data": "' + _base64.urlsafe_b64encode(data).decode().rstrip("=") + '"}'
     x_rule = re.compile(dict(scrub.TOKEN_RULES)["x-bearer-token"])
-    before = re.compile(r"(?<![A-Za-z0-9+/%])" + x_rule.pattern.split(")", 1)[1])    # design §4's lookbehind
-    assert before.pattern != x_rule.pattern and before.search(text)
+    before = re.compile(r"(?<![A-Za-z0-9+/%])(?P<xbearer>A{20,}+)[A-Za-z0-9%]{60,}")    # design §4's rule
+    assert before.search(text)
     assert not x_rule.search(text)
 
 
@@ -1988,11 +2010,51 @@ def test_the_x_bearer_token_after_bearer_a_quote_or_equals_is_hidden():
     x_rule = re.compile(dict(scrub.TOKEN_RULES)["x-bearer-token"])
     for _ in range(30):    # 30 tokens, as the hash test makes of each form
         tok = "A" * 21 + _x_tail(rng)
-        for text in ('curl -H "Authorization: Bearer ' + tok + '" https://api.example/', '{"app_bearer": "' + tok + '"}',
+        for text in ('curl -H "Authorization: Bearer ' + tok + '" https://api.example/',
+                     '{"app_bearer": "' + tok + '"}',
                      "app = '" + tok + "'", "X_BEARER=" + tok + "\n"):
             at = text.index(tok)
             assert [m.span() for m in x_rule.finditer(text)] == [(at, at + len(tok))], text
             assert redact(text) == text.replace(tok, "[redacted]"), text
+
+
+def test_an_x_token_and_a_django_hash_after_a_json_escape_are_hidden_whole():
+    """A token on the next line of a JSON string or a repr follows `\\n` or `\\t` as written, whose letter the other
+    token rules let a match start after: the X rule and Django's form do too (claude-scrub's R216; made up)."""
+    rng = _random.Random(171)
+    for _ in range(30):    # 30 of each, as the hash test makes of each form
+        x = "A" * 21 + _x_tail(rng)
+        head, rest = _hash_forms(rng)["django pbkdf2_sha256"]
+        dj = head + rest
+        for secret, text in ((x, '{"stdout": "token file:\\n' + x + '\\n"}'), (x, "name\\t" + x + "\\tok"),
+                             (dj, '{"out": "users:\\n' + dj + '\\n"}'), (dj, "a\\t" + dj + "\\tb")):
+            assert redact(text) == text.replace(secret, "[redacted]"), text
+
+
+def test_an_x_or_bearer_token_after_a_url_encoded_delimiter_is_hidden():
+    """A token in a query string or a header written into a URL follows `%3D`, `%20`, `%22`... whose last character
+    is a letter or digit: the X rule starts after those (either case), and the bearer rule's value follows
+    `Bearer%20` (claude-scrub's R221). Haiku's control: URL-encoded base64 of binary data gives no X hit (`%2B` and
+    `%2F` stay out; a rule that took a start after them finds some there; made up)."""
+    import urllib.parse
+    rng = _random.Random(172)
+    for _ in range(30):    # 30 tokens, as the hash test makes of each form
+        x = "A" * 21 + _x_tail(rng)
+        k, m = sorted((rng.randrange(0, 19), rng.randrange(0, 19)))    # where the two escapes go among 18 others
+        b = _r(k, _ALNUM, rng) + "%2B" + _r(m - k, _ALNUM, rng) + "%3D" + _r(18 - m, _ALNUM, rng)
+        for secret, text in ((x, "https://a.example/login?next=%2Fx%3Ftoken%3D" + x + "&x=1"),
+                             (x, "GET /cb?state=%22" + x + "%22"), (x, "q=a%2cb%3d" + x + "%26z"),
+                             (x, "h=Authorization%3A%20Bearer%20" + x), (b, "h=Authorization%3A%20Bearer%20" + b)):
+            # hidden from its first character; in URL-encoded text the X rule's tail, URL-encoded itself, also takes
+            # the escapes after it (`%22`, `%26z`): more hidden, never less
+            out = redact(text)
+            assert out.startswith(text[:text.index(secret)] + "[redacted]") and secret[-8:] not in out, text
+    # as in the base64url test: zero runs among random bytes
+    data = b"".join(bytes(rng.randrange(256) for _ in range(30)) + bytes(18)
+                    + bytes(rng.randrange(256) for _ in range(60)) for _ in range(2000))
+    blob = urllib.parse.quote(_base64.b64encode(data).decode(), safe="")
+    x_rule = re.compile(dict(scrub.TOKEN_RULES)["x-bearer-token"])
+    assert re.search(r"(?<=%2[BF])A{20,}+[A-Za-z0-9%]{60,}", blob) and not x_rule.search("d=" + blob + "&e=1")
 
 
 # ---- colour codes inside a value: the rules also read the text with its codes out (claude-scrub's S48) ----

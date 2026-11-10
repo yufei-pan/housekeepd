@@ -534,6 +534,19 @@ don't raise these again.
 - Revisit when: the next version: a value with punctuation gets pieces when it holds a symbol and two of lower case,
   upper case and digit, in claude-scrub too.
 
+### A token right after a URL-encoded delimiter is hidden only by the X and bearer rules
+- Kind: deferred.
+- What the operator sees: a token written right after a URL-encoded delimiter (`%3D`, `%20`, `%22`, `%26`, `%3A`...)
+  shows when its rule refuses a start after a letter or digit, as an escape ends in one: in a query string
+  (`?next=%2Fx%3Ftoken%3D<token>`) or a header written into a URL (`Authorization%3A%20token%20<token>`), Hugging
+  Face, Stripe, xAI, Replicate, AWS key id and OpenAI `sk-` tokens show, and a Telegram bot token after `%20` (a
+  made-up token of each). X's app bearer token and a `Bearer%20` value are hidden there; tokens whose rule has no such
+  edge (GitHub's, Google's `AIza`) and the same text unencoded are hidden too.
+- Why: each rule's edge reads only the character before the match; only the X rule and the bearer rule read the
+  escapes so far (claude-scrub's R221).
+- Revisit when: the next redactors version: every rule with an edge takes the same URL-encoded delimiters, with the
+  X rule's base64 control.
+
 ### A watch frame that cuts cards can leave a few rows empty
 - Kind: deferred.
 - What the operator sees: in `hwstat -n`, when the cards are cut to fit the rows, the frame can end a few rows short of
