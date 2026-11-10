@@ -22,8 +22,11 @@ salt bounds (empty salts too) and any length where a format sets none (R213, R21
 bearer token (x-bearer-token, R14), which starts at no place inside a base64url run (R212), after a JSON escape (R216)
 and after a URL-encoded delimiter (R221); public_len reads a stored value's leading run of 20 or more `A`s as public
 (A_RUN, R218), and the edge before Django's forms takes a JSON escape (R216). The bearer rule's value takes `%XX`
-escapes but `%20` (R19, R227) and follows `Bearer%20` and `Bearer+` too (R221, R226). They match it but for these, on
-purpose:
+escapes but `%20` (R19, R227) and follows `Bearer%20` and `Bearer+` too (R221, R226). The branch's P4 (R5) let an
+escape's backslash be encoded: past a value's first character, every form of a character that is no letter, digit or
+backslash may follow a run of encoded backslashes (`%5C`, `&#92;`, `&#x5c;`: ENCODED_BACKSLASHES, starting where
+ENCODED_RUN_START allows), and a backslash run's encoded form takes n or more, as its raw form does (_token_rx). They
+match it but for these, on purpose:
 - the first private-key rule's body is the named PEM_BODY, so web.py's stream hold uses the very class the rule does;
 - claude-scrub's first two private-key rules also take its own `[REDACTED:label]` inside a block, so its hourly scrub
   can repair a block an older version of it split; housekeepd never writes that marker (its own markers are set aside
@@ -744,8 +747,23 @@ def _known(known):
 SHORT_ESCAPE = {"\t": "t", "\n": "n", "\r": "r", "\b": "b", "\f": "f", "\a": "a", "\v": "v", "\x1b": "[eE]"}    # JSON, C, bash
 HTML_NAMED = {'"': "quot", "&": "amp", "<": "lt", ">": "gt", "'": "apos"}
 
+# An encoded backslash, as URL, decimal and hex HTML write one; and a run of them (P4, R5): an escape's backslash put in
+# a URL or a page, so `\"` reads `%5C%22` and `\\` reads `%5C%5C`. Any length, since each layer of escaping doubles a
+# run and adds one; possessive, so a run is read once. All of it or none: a value's own `%` or `&` (`p%5Cw` stored as
+# written) is tried with none.
+ENCODED_BACKSLASH = r"(?:%5[cC]|&#0*92;|&#[xX]0*5[cC];)"
+ENCODED_BACKSLASHES = r"(?:" + ENCODED_BACKSLASH + r"++)?"
+# Where a run may start when the value's token before it can end an encoded backslash (`C`, `c`, `;`, a backslash run):
+# not right after one, or a value led by such a token (`C"...`) would read a long run once from each place inside it,
+# in time quadratic in its length. No other token's text can end one, so no other run needs this. A lookbehind has one
+# width, so each entity is spelled out with up to five leading zeros (decimal) or three (hex); six zeros before `92;`,
+# or four before `5c;`, are read alone: no other character's entity ends so (its code would be 100,000,092 or 0x100005C
+# at least, past U+10FFFF, Unicode's last).
+ENCODED_RUN_START = ("(?<!%5[cC])" + "".join("(?<!&#%s92;)" % ("0" * k) for k in range(6)) + "(?<!0{6}92;)"
+                     + "".join("(?<!&#[xX]%s5[cC];)" % ("0" * k) for k in range(4)) + "(?<!0{4}5[cC];)")
 
-def _token_rx(tok, root):
+
+def _token_rx(tok, root, after=None):
     r"""One token of a known value (a character, or a run of backslashes) as it can look in text. An ASCII letter
     or digit is itself. Any other character matches every way a writer encodes a character in text:
     - itself behind any run of backslashes (the layers of JSON, repr, shell or Markdown quoting: \" \\\" \/ \' \$);
@@ -755,15 +773,23 @@ def _token_rx(tok, root):
       (ascii()); \xXX and octal for each UTF-8 byte (bytes repr, bash $'...'). Hex is read in either case;
     - %XX for each UTF-8 byte, and + for a space (URL, form);
     - an HTML entity: decimal or hex with any leading zeros, and the named ones;
-    - ' also as '' (SQL), '\'' and '"'"' (shell); " also as "" (CSV).
-    A run of backslashes in the value needs a run at least as long. Runs are possessive, and a root token starts
-    only at the start of a run, so a long run of backslashes costs one scan, not one per position."""
+    - ' also as '' (SQL), '\'' and '"'"' (shell); " also as "" (CSV);
+    - past the value's first token, any of these behind a run of encoded backslashes (ENCODED_BACKSLASHES).
+    A run of backslashes in the value needs a run at least as long, raw or encoded. Runs are possessive, and a root
+    token starts only at the start of a run, so a long run of backslashes costs one scan, not one per position.
+    `after` is the value's token before this one, None when not known (an encoded run then takes ENCODED_RUN_START)."""
     lead = r"(?<!\\)" if root else ""
+    start = ENCODED_RUN_START if after is None or after in ("C", "c", ";") or after[0] == "\\" else ""
     if tok[0] == "\\":    # a run of backslashes: as itself, or each backslash encoded
-        return "(?:" + lead + r"\\{%d,}+|%s{%d})" % (len(tok), _encodings("\\", lead), len(tok))
+        n, encoded = len(tok), _encodings("\\", lead)
+        if root:    # exactly n encoded, as before: a root needs no run (below)
+            return "(?:" + lead + r"\\{%d,}+|%s{%d})" % (n, encoded, n)
+        return "(?:" + r"\\{%d,}+|" % n + start + "%s{%d,}+)" % (encoded, n)    # n or more: a layer doubles a run
     if tok.isascii() and tok.isalnum():
         return re.escape(tok)
-    return _encodings(tok, lead)
+    if root:    # the escape before a value is no part of it, and a root is tried at every position: no run
+        return _encodings(tok, lead)
+    return ("(?:" + start + ENCODED_BACKSLASH + "++)?" if start else ENCODED_BACKSLASHES) + _encodings(tok, lead)
 
 
 # How much longer than its value a known value's text can be, for one encoding layer: the longest form any character
@@ -831,12 +857,13 @@ def _trie_rx(words):
             out += (["|"] if i else []) + alt
         return out
 
-    def pieces(node, root):
-        """A node's pattern as pieces: strings, and (child, False) for a child's pattern still to write."""
+    def pieces(node, root, after):
+        """A node's pattern as pieces: strings, and (child, False, token) for a child's pattern still to write; `after`
+        is the token that leads to the node."""
         toks = sorted(k for k in node if k)
         if not toks:
             return []
-        alts = [[_token_rx(t, root), (node[t], False)] for t in toks]
+        alts = [[_token_rx(t, root, after), (node[t], False, t)] for t in toks]
         if root and any(not plain(t) for t in toks):
             # A root whose pattern starts with a lookbehind or a group is tried at every position, which costs ten
             # times the scan of a literal root. So the letter and digit roots stay literal alternatives, and each
@@ -854,7 +881,7 @@ def _trie_rx(words):
         body = alts[0] if len(alts) == 1 else ["(?:"] + joined(alts) + [")"]
         return ["(?:"] + body + [")?"] if "" in node else body
 
-    out, todo = [], [(trie, True)]
+    out, todo = [], [(trie, True, None)]
     while todo:
         item = todo.pop()
         if isinstance(item, str):

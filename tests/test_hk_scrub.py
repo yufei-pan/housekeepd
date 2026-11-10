@@ -1007,6 +1007,71 @@ def test_a_cut_piece_of_a_known_value_is_hidden_in_any_encoding(enc):
     assert scrub.redact("cut " + shown(value[-20:]) + " x", (value,)) == "cut [redacted] x"
 
 
+# -- an escape's backslash, encoded (P4, R5): `\"` put in a URL reads `%5C%22` --------------------------------------
+# A value holding `\` and one holding `"`, made up; each escape's backslash written as URL, decimal or hex HTML write
+# it. The probe's (p2b_bs_run.py) eight cases first.
+P4_VALUES = {"backslash": "Ab" + "x7Kq2w" + "\\" + "Lm4Rt9Zp", "quote": "Cd" + "y8Jr3v" + '"' + "Nb5Su0Xo"}
+
+
+def _p4_forms(value):
+    """(what goes before the value, the value written) for each of the probe's four shapes."""
+    j = json.dumps(value)[1:-1]
+    return {"JSON then URL": ("https://x/?q=", _urlparse.quote(j, safe="")),
+            "JSON twice then URL": ("https://x/?q=", _urlparse.quote(json.dumps(j)[1:-1], safe="")),
+            "JSON then HTML": ("", j.replace("\\", "&#92;")), "URL": ("", _urlparse.quote(value, safe=""))}
+
+
+@pytest.mark.parametrize("name", P4_VALUES)
+def test_an_escaped_then_encoded_value_is_hidden(name):
+    for form, (before, written) in _p4_forms(P4_VALUES[name]).items():
+        out = scrub.redact("x " + before + written + " y", tuple(P4_VALUES.values()))
+        assert out == "x " + before + "[redacted] y", form
+
+
+def test_an_escape_written_with_every_punctuation_encoded_is_hidden():
+    # Every character that is no letter or digit as a hex or decimal entity (OWASP's HTML encoder writes them so), or
+    # %XX, after JSON's escape: an escape's encoded backslash right after another character's entity, after a value's
+    # own `;`, `C` or backslash (where ENCODED_RUN_START checks a run's start), and a value's own backslash after
+    # another layer (n or more)
+    values = ("Ef" + "w2Hk7q" + '!"' + "Tg3" + "\\" + "Yp8Zr", "Qx" + "w2Hk7q" + ';"' + "Tg3C" + '"' + "Yp8Zr" + "\\" + '"' + "Lm2")
+    for value in values:
+        j = json.dumps(value)[1:-1]
+        for written in (_each(j, lambda c: "&#x%x;" % ord(c)), _each(j, lambda c: "&#%d;" % ord(c)),
+                        _each(json.dumps(j)[1:-1], lambda c: "&#x%X;" % ord(c)), _urlparse.quote(json.dumps(j)[1:-1], safe=""),
+                        _urlparse.quote(j, safe="")):
+            assert scrub.redact("x " + written + " y", values) == "x [redacted] y", written
+
+
+def test_a_value_holding_an_encoded_backslash_as_written_is_still_hidden():
+    # A value's own `%5C` or `&#92;` (a URL-encoded password stored as written): the run before its `%` or `&` is tried
+    # with none, so the value as written still matches, and so does it escaped and encoded.
+    values = ("Gh" + "u3Fd6s" + "%5C" + "Wb2Mn7", "Ij" + "e5Qa1z" + "&#92;" + "Vc4Lp9", "Kl" + "o2Xt8b" + "%5C%22" + "Rd6Hy3",
+              "Mn" + "i9Pw4c" + "\\" + "%5C" + "Sg0Ke5")
+    for value in values:
+        for written in (value, _urlparse.quote(json.dumps(value)[1:-1], safe=""), json.dumps(value)[1:-1]):
+            assert scrub.redact("x " + written + " y", values) == "x [redacted] y", (value[:2], written)
+
+
+def test_a_long_run_of_encoded_backslashes_costs_linear_time():
+    # Values whose start can end an encoded backslash (the `C` of `%5C`, the `;` of `&#92;`, a backslash itself) then
+    # punctuation, and values led by punctuation, before 100,000 characters of each encoded form (zero-padded too) and a mixture: each
+    # run read once. 2 s: about 15 times the linear cost (0.08 to 0.12 s of CPU for a whole redact at 100,000, A5's probe
+    # linear.py), and under a fifth of a run read once from each place inside it (17 to 37 s at 100,000 with the
+    # prototype's run before every token, A5's probe explore.py; 10 to 11.6 s for a guard blind to zero-padded entities).
+    import random
+    import time
+    known = ("C" + '"' + "ab3Kq7", "c" + "-" + "ab3Kq7", ";" + '"' + "ab3Kq7", "2;" + "!" + "ab3Kq7", "\\" + '"' + "ab3Kq7",
+             '"' + "ab3Kq7Lm", "\\" + "ab3Kq7Lm", "Ab" + '"' + "3Kq7Lm", "Ab" + "\\" + "3Kq7Lm")
+    rng = random.Random(5)
+    for unit in ("%5C", "%5c", "&#92;", "&#x5c;", "&#X5C;", "&#092;", "&#x0005c;", "&#0000000092;", None):
+        run = (unit * (100_000 // len(unit)) if unit else
+               "".join(rng.choice(("%5C", "%5c", "&#92;", "&#x5C;")) for _ in range(25_000)))
+        for after in ("", "Ab", "C", ";", "\\"):
+            start = time.process_time()
+            scrub.redact(after + run + "z", known)
+            assert time.process_time() - start < 2, (unit, after)
+
+
 def test_the_live_sets_patterns_survive_a_redact_with_no_known_values():
     live = ("Pq7" + "\"Rs8Tu9Vw0",)
     scrub.redact("a " + live[0] + " b", live)
