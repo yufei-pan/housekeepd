@@ -10,7 +10,7 @@
 export const LEVELS = { ok: 0, note: 1, warn: 2, fail: 3 };
 const SYNONYMS = { good: "ok", info: "note", warning: "warn", error: "fail", crit: "fail", critical: "fail",
   bad: "fail" };
-const KINDS = ["status", "metrics", "chart", "log", "action"];
+const KINDS = ["status", "metrics", "chart", "log", "action", "detail"];
 const LOG_FOLD = 20;
 
 // "=" and "`" too: no attribute-shaped text (` onerror=`) survives even as plain characters
@@ -458,6 +458,19 @@ function actionBlock(body, ctx) {
 
 // -- the whole stream -------------------------------------------------------------------------------------
 
+// A `detail` block: markdown for the detail view alone (hkcore/blocks.py). A card leaves it out; any other view draws
+// its body in place, as the rest of the stream. One level: a detail block inside one is plain code.
+function detailBlock(body, ctx) {
+  if (ctx.card) return "";
+  if (ctx.inDetail) return codeBlock(body);
+  ctx.inDetail = true;
+  try {
+    return renderMarkdown(body, ctx);
+  } finally {
+    delete ctx.inDetail;
+  }
+}
+
 // ctx: {runId, card, host, textOnly, noButtons}. ctx.worst is set to the worst status level seen ("ok" when there is
 // none). textOnly is for a conversation's words: every fence is plain code, spans stay as written, and with no runId
 // there are no images. noButtons is for output kept in a timeline fold: an action fence is plain code.
@@ -476,6 +489,7 @@ export function renderMarkdown(text, ctx = {}) {
       case "log": out.push(logBlock(seg)); break;
       case "chart": out.push(chartBlock(seg, ctx)); break;
       case "action": out.push(actionBlock(seg.body, ctx)); break;
+      case "detail": out.push(detailBlock(seg.body, ctx)); break;
       default: out.push(codeBlock(seg.body));
     }
   }

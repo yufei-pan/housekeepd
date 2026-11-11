@@ -11,6 +11,10 @@ is back with no open security finding (a level, or hide, the default); group=(ke
 finding, one case and one push, each keeping its own key: the block carries the bare word `group`, and its first line,
 the head, gives the key and words. Command lines go through mask_cmdline().
 
+A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
+stored detail, hk read and a case's timeline draw it in place. A tool that prints its --detail part this way can set
+`keep_detail = true` in tool.toml: its scheduled runs then pass --detail, and one run gives both the card and the detail.
+
 An `inventory` block (block("inventory", rows), each row (kind, source, name, version, flags)) is what is on the host:
 its rows go to housekeepd's table and never show on the card, but only for the tool named `inventory`: any other
 tool's block is dropped, rows and all, with no error. A tool that can't read one of its sources exits 3, so
@@ -238,6 +242,14 @@ class Report:
 
     def md(self, text):
         self._parts.append(str(text).rstrip("\n"))
+
+    def detail(self, text):
+        """Markdown for the detail view alone, as a ```detail block (the card leaves it out). Its fence is longer
+        than any backtick run in it, so a `log` or table inside stays inside."""
+        body = str(text).strip("\n")
+        if body.strip():
+            fence = fence_for(body)
+            self._parts.append("%sdetail\n%s\n%s" % (fence, body, fence))
 
     def status(self, level, text, key=None, kind=None, hold=None, known=None, again=None, group=None):
         """A finding. kind: security (or sec), hog or detector; none for a card finding. hold: seconds or a

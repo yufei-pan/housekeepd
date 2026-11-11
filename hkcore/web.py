@@ -601,6 +601,9 @@ class _Handler(BaseHTTPRequestHandler):
         if path == "/api/run":
             self._method(method, "POST")
             return self._run(who)
+        if path == "/api/detail":
+            self._method(method, "GET")
+            return self._json(200, self._detail(query))
         routed = self._case_routes(method, path, query, who)
         if routed is None:
             routed = self._safe_routes(method, path, who)
@@ -1266,6 +1269,20 @@ class _Handler(BaseHTTPRequestHandler):
             since, until = self._ago(arg("since") or "24h", now), now
         points = self.server.engine.history(metric, host, since, until)
         return {"metric": metric, "host": host, "points": [list(p) for p in points]}
+
+    def _detail(self, query):
+        """GET /api/detail?tool=&host=: what a card's detail view shows at once (Engine.kept_detail). `host` may be left
+        out for a tool on one host. 404 for a tool or host a run couldn't name, 409 for a tool that's off."""
+        q = parse_qs(query, keep_blank_values=True)
+        tool, host = ((q.get(name) or [""])[0].strip() for name in ("tool", "host"))
+        if not tool:
+            raise _Reply(400, "tool: required")
+        try:
+            return self.server.engine.kept_detail(tool, host or None)
+        except ToolOff as e:
+            raise _Reply(409, str(e))
+        except LookupError as e:
+            raise _Reply(404, str(e))
 
     @staticmethod
     def _ago(text, now):

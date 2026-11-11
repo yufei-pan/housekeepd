@@ -114,6 +114,7 @@ class RunResult:
     run_id: int | None = None    # the store's run row; set by the engine
     rows: list | None = None    # an inventory block's rows, None with no block; set by the engine
     rows_whole: bool = True    # False when a block never closed: its missing rows say nothing
+    detail: bool = False    # it ran with --detail; set by the engine
 
     @property
     def ok(self):

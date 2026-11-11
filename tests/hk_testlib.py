@@ -299,6 +299,7 @@ class FakeEngine:
         self.metric_hosts_result = {}
         self.history_result = {}
         self.runs = {}
+        self.kept = {}    # (tool, host) -> what kept_detail answers, or an exception it raises
         self.tools = {}    # name -> toolspec.Tool, for code that reads engine.tools
         self.hosts = []    # config.Host list, for code that reads engine.hosts
         self.cases = None    # a CaseBook, for code that reads engine.cases
@@ -452,6 +453,15 @@ class FakeEngine:
         with self._lock:
             self.events.append((client, payload, now))
             return len(self.events)
+
+    def kept_detail(self, tool_name, host_name):
+        """`kept[(tool, host)]`: the answer, or an exception to raise; else nothing is kept, as for a tool that keeps
+        none."""
+        self._call("kept_detail", tool_name, host_name)
+        answer = self.kept.get((tool_name, host_name))
+        if isinstance(answer, Exception):
+            raise answer
+        return answer if answer is not None else {"tool": tool_name, "host": host_name or "hub", "kept": False}
 
     def tool_needs_code(self, name):
         run = self.runs.get(name)

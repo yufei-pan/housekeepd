@@ -614,16 +614,17 @@ def test_history_header_fits_a_narrow_terminal(srv):
 
 
 def test_run_arguments_are_read_tolerantly():
-    assert cli.parse_run(["unit=smbd", "unit-restart"]) == ("unit-restart", None, {"unit": "smbd"}, False, False)
-    assert cli.parse_run(["host=vps", "unit=a=b", "t", "x=1"]) == ("t", "vps", {"unit": "a=b", "x": "1"}, False, False)
+    assert cli.parse_run(["unit=smbd", "unit-restart"]) == ("unit-restart", None, {"unit": "smbd"}, False, False, False)
+    assert cli.parse_run(["host=vps", "unit=a=b", "t", "x=1"]) == ("t", "vps", {"unit": "a=b", "x": "1"}, False, False,
+                                                                   False)
     for yes in ("yes", "true", "1", "ON", "True"):
-        assert cli.parse_run(["t", "--detail=" + yes, "--raw=" + yes]) == ("t", None, {}, True, True)
+        assert cli.parse_run(["t", "--detail=" + yes, "--raw=" + yes, "--fresh=" + yes]) == ("t", None, {}, True, True, True)
     for no in ("no", "false", "0", "off"):
-        assert cli.parse_run(["t", "--detail=" + no, "--raw=" + no]) == ("t", None, {}, False, False)
-    assert cli.parse_run(["--Detail", "t"]) == ("t", None, {}, True, False)
-    assert cli.parse_run(["--dry", "unit-restart"]) == ("unit-restart", None, {"dry": "true"}, False, False)
+        assert cli.parse_run(["t", "--detail=" + no, "--raw=" + no, "--fresh=" + no]) == ("t", None, {}, False, False, False)
+    assert cli.parse_run(["--Detail", "t"]) == ("t", None, {}, True, False, False)
+    assert cli.parse_run(["--dry", "unit-restart"]) == ("unit-restart", None, {"dry": "true"}, False, False, False)
     assert cli.parse_run(["--dry", "--mode=fast", "unit-restart", "--unit", "smbd", "--flag"]) == (
-        "unit-restart", None, {"dry": "true", "mode": "fast", "unit": "smbd", "flag": "true"}, False, False)
+        "unit-restart", None, {"dry": "true", "mode": "fast", "unit": "smbd", "flag": "true"}, False, False, False)
     assert cli.parse_run(["--host", "hub", "--dry", "unit-restart"])[:3] == ("unit-restart", "hub", {"dry": "true"})
     with pytest.raises(cli.UsageError) as e:
         cli.parse_run(["t", "--detail=maybe"])
@@ -1323,7 +1324,7 @@ def test_run_takes_no_host_word(srv):
     code, _, err = run_hk(["run", "disk", "hub"], srv)
     assert code == 2 and "unexpected argument: hub (parameters are key=value)" in err and "Usage: hk run" in err
     assert srv.engine.calls == []
-    assert cli.parse_run(["disk", "hub"], cli.READ_USAGE, host_word=True) == ("disk", "hub", {}, False, False)
+    assert cli.parse_run(["disk", "hub"], cli.READ_USAGE, host_word=True) == ("disk", "hub", {}, False, False, False)
 
 
 def test_settle_needs_hk_case(srv, book):

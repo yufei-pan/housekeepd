@@ -92,6 +92,10 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `unit-restart` | restarts one unit, on your tap or by a rule you approved |
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 
+A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
+(`keep_detail`: `cve` and `setuid`) shows its last scheduled run's at once instead, saying when it ran and how long ago,
+with Run now for a fresh one; `hk read <tool> <host> --detail` prints it the same way.
+
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
@@ -564,7 +568,9 @@ marked seeded and not reviewed.
                              another case closes as resolved by you, never as dismissed
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks
-    hk read <tool> [host] [k=v ...]   hk run for a tool that only reads; one that takes a confirm is refused
+    hk read <tool> [host] [k=v ...]   hk run for a tool that only reads; one that takes a confirm is refused; with
+                             --detail, a tool that keeps its detail prints its last run's at once, its age first on
+                             stderr (--fresh, or any k=v, runs it now)
     hk expected HOST TOOL KEY [--undo]   Expected (or its Undo) by item or group
     hk tell ...              a note for the model (see Triage)
     hk notes [HOST] [--set TEXT [--read FILE] | --append TEXT]   the hosts' notes for the model
@@ -639,6 +645,8 @@ A tool is a folder in a tools folder: `tool.toml` and an executable `run`. Copy 
     # changes = true      # it changes something: never scheduled, only run on a tap or by hk run
     # needs_confirm = true   # it changes nothing, but a run takes a confirm as above: a page run asks once, hk read refuses; it can have no card or every
     # triage = false      # off triage's belt, and its known items get no Security review
+    # keep_detail = true  # scheduled runs pass --detail and keep it: a tap on the card shows it at once (print the
+    #                     # --detail part with Report.detail, which the card leaves out); needs a schedule
     # run_on = "local"    # each host's instance runs on the hub (for tools that read housekeepd's history)
     # auto = true         # with changes = true: the safe list may run it by itself, once you approve a rule
     # label = "Restart {unit}"   # its words on buttons and pushes; {name} is a param's value, {{ }} a brace
@@ -654,7 +662,7 @@ value goes in on one line, cut to 80 characters, and a missing one gives the par
 Param types are `date`, `int`, `number`, `text`, `bool`, `choice` (with `choices = [...]`) and `host`.
 
 `run` prints markdown: prose, plus fenced blocks housekeepd acts on (`status`, `metrics`, `chart`, `log`, `action`,
-`image` and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
+`image`, `detail` (what only the detail view shows) and `inventory`; only the tool named `inventory` gives the host's rows to housekeepd). The helper `tools/_lib/hktool.py` (Python 3.9) writes them for you, and its docstring explains each:
 
     import hktool
     r = hktool.Report()

@@ -76,6 +76,17 @@ CLOSING = "Looked at the release notes and the new units; filed three ideas.\n\n
 CVE_LINES = ("Asked 380 of 412; 1 known exploited, no service runs any; 2 exposed and rated high; 14 known CVEs, 12 read, 9 "
              "with a fix", "6 packages no repository has", "2 programs run replaced files",
              "Not asked: 26 vendor-repo, the running kernel")
+CVE_DETAIL = "\n".join(
+    ["**Added to the list in the last 14 days**", ""] +
+    ["- 2026-11-%02d Example Vendor Product %d CVE-2026-%05d" % (10 - n % 9, n, 1000 + n) for n in range(12)] +
+    ["", "**Replaced files**", "", "- sshd", "- dbus-broker", "", "**What the feeds said**", "",
+     "```log feeds", "kev: 1,412 entries", "osv: 380 asked, 14 known", "```", "", "**By package**", ""] +
+    ["- libexample%d 1.%d.0-1: %d" % (n, n, 1 + n % 4) for n in range(90)])
+# The CVE card keeps its detail, as the real tool does: its scheduled runs pass --detail, so a tap on the card shows the
+# stored detail at once, long enough to scroll the panel on any screen.
+CVE_TOML = 'title = "CVE watch"\ncard = true\nevery = "1h"\nhost = "hub"\nkeep_detail = true\n'
+CVE = ("#!/bin/sh\ncat <<'EOF'\n%s\nEOF\ncase \" $* \" in *\" --detail \"*) printf '%%s\\n' '````detail' && cat <<'EOF'\n%s\nEOF\n"
+       "printf '%%s\\n' '````';; esac\n") % ("\n\n".join(CVE_LINES), CVE_DETAIL)
 INVENTORY_LINES = ("412 packages, 3 containers, 2 running from no package",)
 # A disk check that fails until the fixture's flag file exists: seed() opens its case, then makes the file, so a Resolve tap
 # on the page finds it fixed, after 2 s, so the button's "Checking…" shows. App's check always fails, so a Resolve there
@@ -306,9 +317,10 @@ def main():
         FIXED = base / "fixed"
         for name, title, run in (("power", "Power", OK), ("app-check", "App", FAILS), ("disk", "Disk", DISK % FIXED),
                                  ("old-check", "Old check", OK), ("logins", None, LOGINS % (base / "logins-runs", base / "logins-runs")),
-                                 ("retired", "Retired", OK), ("cve", "CVE watch", lines_tool(CVE_LINES)),
+                                 ("retired", "Retired", OK), ("cve", "CVE watch", CVE),
                                  ("inventory", "Inventory", lines_tool(INVENTORY_LINES))):
-            make_tool(base / "tools", name, LOGINS_TOML if name == "logins" else CARD % title, run)
+            make_tool(base / "tools", name, LOGINS_TOML if name == "logins" else CVE_TOML if name == "cve" else CARD % title,
+                      run)
         hosts = load_hosts(HOSTS_TOML)
         tools = load_tools(base / "tools", [h.name for h in hosts], "hub")
         (base / "cli.token").write_text("fixture-cli-token\n")

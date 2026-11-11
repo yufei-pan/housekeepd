@@ -1,7 +1,9 @@
 """The markdown stream: fenced typed blocks inside plain markdown (docs/design.md, The markdown stream).
 
 segments() splits a text into markdown and fenced blocks with CommonMark fence rules, so text inside a
-`log` or `code` fence can never be mistaken for a block. parse() reads the blocks housekeepd acts on."""
+`log`, `code` or `detail` fence can never be mistaken for a block. parse() reads the blocks housekeepd acts on: a
+`detail` block is markdown for the detail view alone, so nothing in it is a finding, a metric or a button, and the
+card leaves it out (drop_detail)."""
 from dataclasses import dataclass, field
 import json
 import math
@@ -13,7 +15,7 @@ from hkcore.toolspec import parse_duration
 LEVEL_ORDER = {"ok": 0, "note": 1, "warn": 2, "fail": 3}
 _SYNONYMS = {"good": "ok", "info": "note", "warning": "warn", "error": "fail", "crit": "fail",
              "critical": "fail", "bad": "fail"}
-KINDS = ("status", "metrics", "chart", "log", "action")
+KINDS = ("status", "metrics", "chart", "log", "action", "detail")
 # An inline colour span in tool markdown: {{level:text}}, text one line without "}}". The level is read as a status
 # level (any case, the synonyms, spaces around it: span_level) or dim. The page (web/md.js) and the terminal (term.py)
 # colour it; plain-text uses (pushes, the digest) keep the text. A marker with any other level stays as written.
@@ -57,7 +59,7 @@ def verdict_text(need_you, notes, suggestions=0):
 
 @dataclass
 class Segment:
-    kind: str    # markdown, status, metrics, chart, log, action, code
+    kind: str    # markdown, status, metrics, chart, log, action, detail, code
     info: str    # the fence's info string ("" for markdown)
     body: str
     span: tuple = field(default=(0, 0, 0), compare=False, repr=False)    # a fence: its line numbers (open, body end, end)
@@ -356,6 +358,19 @@ def drop_status_lines(text, hidden):
             if len(gone) == sum(1 for i in body if lines[i].strip()):
                 drop.update(range(opened, end))
     return "\n".join(swap.get(i, l) for i, l in enumerate(lines) if i not in drop or i in swap) if drop else text
+
+
+def drop_detail(text):
+    """`text` without its `detail` blocks, fences and all: what a card shows of a whole run. `text` itself when it
+    has none."""
+    if not text or "detail" not in text.lower():    # every detail fence's info holds the word: most outputs skip the scan
+        return text
+    lines = _LINES.split(text)
+    drop = set()
+    for seg in segments(text):
+        if seg.kind == "detail":
+            drop.update(range(seg.span[0], seg.span[2]))
+    return "\n".join(l for i, l in enumerate(lines) if i not in drop) if drop else text
 
 
 def _parse_metrics(body, p):

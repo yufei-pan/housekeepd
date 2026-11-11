@@ -1208,7 +1208,8 @@ def test_status_shape_verdict_and_order(engine):
     assert set(vps) == {"id", "tool", "title", "order", "color", "sections"}
     assert (vps["tool"], vps["title"], vps["order"], vps["color"]) == ("host", "vps", 100, "red")
     sec = vps["sections"][0]
-    assert set(sec) == {"host", "run_id", "markdown", "updated", "grey", "color"}
+    assert set(sec) == {"host", "run_id", "markdown", "updated", "grey", "color", "detail_kept"}
+    assert sec["detail_kept"] is False    # no tool here keeps its detail
     assert (sec["host"], sec["grey"], sec["color"], sec["updated"]) == ("vps", None, "red", NOW + 120)
     assert sec["run_id"] == engine.store.latest("host", "vps")["run_id"] and "frps" in sec["markdown"]
     updates = next(c for c in s["cards"] if c["id"] == "updates")

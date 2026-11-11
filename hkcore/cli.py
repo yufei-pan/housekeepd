@@ -6,7 +6,7 @@ of the home page. The same program: `hwstat` is `hk dashboard` with hwstat's own
     hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]
     hk cases [--open] [--json]    hk case <id> [--detail] [--json]    hk notes [HOST] [--set TEXT | --append TEXT]
     hk show [<id>] [--open] [--detail] [--json]    hk show --suggestions [--json]
-    hk read <tool> [host] [key=value ...]    hk settle [--] <answer>...
+    hk read <tool> [host] [--detail [--fresh]] [key=value ...]    hk settle [--] <answer>...
     hk tell [--urgent] [--security] [--after DATE] [--host H] [--from NAME] TEXT... | -
     hk case <id> resolve|dismiss|noise|should-push|expected|accept|task [reason...]    hk expected HOST TOOL KEY [--undo]
     hk resolve <id> [--json] [reason...]
@@ -50,7 +50,7 @@ GET_TIMEOUT_S = 15
 #   not measured (request times aren't logged): the slowest answers are reads of the store, well under a second
 DASH_ARGS = "[--watch] [-n SEC] [--no-gpu] [--no-ai] [--no-bak] [--color=auto|always|never] [[user@]host]"
 RUN_USAGE = "Usage: hk run <tool> [--host H] [--detail] [--raw] [key=value | --key value ...]"
-READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail] [--raw] [key=value | --key value ...]"
+READ_USAGE = "Usage: hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]"
 HISTORY_USAGE = "Usage: hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]"
 STATUS_USAGE = "Usage: hk status [--json]"
 LIST_USAGE = "Usage: hk list [--json]"
@@ -91,7 +91,9 @@ Commands:
               exit = the tool's exit (3: incomplete, a source did not answer), 124 timed out,
               255 host unreachable, 2 a refused argument.
   read        run a tool that only reads, the same way; a tool that changes something or takes a confirm is refused:
-                hk read <tool> [host] [--host H] [--detail] [--raw] [key=value | --key value ...]
+                hk read <tool> [host] [--host H] [--detail [--fresh]] [--raw] [key=value | --key value ...]
+              --detail of a tool that keeps its detail (keep_detail) prints its last run's, saying how old it is;
+              --fresh runs it now
   history     a metric over time as a sparkline with min/avg/max (also: hist):
                 hk history <metric> [--host H] [--since 24h | --from T --to T] [--json]
   inventory   what the inventory tool stored of each host, or what changed in a window (also: inv):
@@ -656,10 +658,11 @@ def _kv(token):
 
 
 def parse_run(argv, usage=RUN_USAGE, host_word=False):
-    """(tool, host, args, detail, raw) of `hk run`, or None for help; `--key value`, `--key=value` and `key=value` are
-    parameters. With `host_word`, as `hk read` has it, a second bare word is the host."""
+    """(tool, host, args, detail, raw, fresh) of `hk run`, or None for help; `--key value`, `--key=value` and
+    `key=value` are parameters. With `host_word`, as `hk read` has it, a second bare word is the host. `--fresh` is
+    hk read's (a run now, never the stored detail); `hk run` always runs now, so it takes the word and needs it not."""
     tool = host = None
-    args, detail, raw = {}, False, False
+    args, detail, raw, fresh = {}, False, False, False
     rest = list(argv)
     i = 0
     only_positional = False
@@ -679,15 +682,17 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
                         raise UsageError("--host needs a value", usage)
                     value, i = rest[i], i + 1
                 host = value
-            elif low in ("detail", "raw"):
+            elif low in ("detail", "raw", "fresh"):
                 try:
                     on = parse_bool(value) if eq else True
                 except ValueError as e:
                     raise UsageError("--%s: %s" % (low, e), usage)
                 if low == "detail":
                     detail = on
-                else:
+                elif low == "raw":
                     raw = on
+                else:
+                    fresh = on
             else:
                 if not eq:
                     nxt = rest[i] if i < len(rest) else None
@@ -713,7 +718,7 @@ def parse_run(argv, usage=RUN_USAGE, host_word=False):
             raise UsageError("unexpected argument: %s (parameters are key=value)" % a, usage)
     if tool is None:
         raise UsageError("a tool name is needed (see: hk list)", usage)
-    return tool, host, args, detail, raw
+    return tool, host, args, detail, raw, fresh
 
 
 def cmd_run(client, argv):
@@ -723,7 +728,7 @@ def cmd_run(client, argv):
             "otherwise or with --raw). A tool that changes something or takes a confirm is run: typing the command is the confirmation.\n"
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument.\n")
         return 0
-    tool, host, args, detail, raw = parsed
+    tool, host, args, detail, raw, _ = parsed
     payload = {"tool": tool, "args": args, "detail": detail, "confirm": True}
     return _stream_tool(client, payload, host, raw)
 
@@ -733,15 +738,57 @@ def cmd_read(client, argv):
     if parsed is None:
         say(READ_USAGE + "\n\nRuns a tool that only reads, as hk run does, and never needs a tap: it is the same request\n"
             "with no confirmation, so a tool that takes a confirm is refused. The word after the tool is the host.\n"
+            "--detail of a tool that keeps its detail (keep_detail in its tool.toml) prints the detail of its last\n"
+            "run at once, and says first, on stderr, how old it is; --fresh, or any key=value, runs it now instead.\n"
             "Exit: the tool's own, 124 timed out, 255 host unreachable, 2 a refused argument or such a tool.\n")
         return 0
-    tool, host, args, detail, raw = parsed
+    tool, host, args, detail, raw, fresh = parsed
+    if detail and not args and not fresh:
+        kept = _kept_detail(client, tool, host)
+        if kept is not None:
+            return _show_kept(client, kept, raw)
     try:
         return _stream_tool(client, {"tool": tool, "args": args, "detail": detail}, host, raw)
     except Fail as e:
         if e.status == 409 and e.message == CONFIRM_REQUIRED:
             raise Fail(2, "%s takes a confirm: use hk run" % tool) from None
         raise
+
+
+def _kept_detail(client, tool, host):
+    """The stored detail of (tool, host) from GET /api/detail, or None to run it now: the tool keeps none, nothing is
+    stored yet, or housekeepd refused (an older one has no such route; a run says what is wrong with the rest)."""
+    q = {"tool": tool}
+    if host:
+        q["host"] = host
+    try:
+        kept = client.get_json("/api/detail?" + urlencode(q))
+    except Fail as e:
+        if e.status is None:    # not answering, or the token refused: a run would fail alike
+            raise
+        return None
+    if not (isinstance(kept, dict) and kept.get("kept") is True and isinstance(kept.get("output"), str)):
+        return None
+    return kept
+
+
+def _show_kept(client, kept, raw):
+    """Prints a stored detail as a run's output is printed, its age first on stderr (a pipe or a cut result keeps
+    it), and returns the exit its run had."""
+    age = kept.get("age")
+    words = term.safe(str(kept.get("said") or "From the last run"))
+    if isinstance(age, (int, float)) and not isinstance(age, bool):
+        words += ", " + term._age(age)
+    again = "hk read %s %s --detail --fresh" % (kept.get("tool"), kept.get("host"))
+    say("%s; %s runs it now\n" % (words, term.safe(again)), sys.stderr)
+    output = kept["output"]
+    tty = sys.stdout.isatty()
+    if tty and not raw:
+        say(term.render_stream(output, term_width(), want_color("auto"), history_values(client)))
+    else:
+        say(term.defuse(output) if tty else output)
+    code = kept.get("exit")
+    return _run_exit({"exit": code if isinstance(code, int) and not isinstance(code, bool) else 0})
 
 
 def _stream_tool(client, payload, host, raw):

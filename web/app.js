@@ -827,13 +827,53 @@ function openDetail(card, hosts) {
   for (const host of hosts) {
     const box = el("div", { class: "run" });
     body.append(hosts.length > 1 ? el("section", { class: "prun" }, el("h3", {}, host), box) : box);
-    streamRun(box, { tool: card.tool, host, detail: true }, signal, { quietDone: true });
+    const sec = (card.sections || []).find((s) => s && s.host === host);
+    if (sec && sec.detail_kept === true) showKept(box, card.tool, host, signal);
+    else runDetail(box, card.tool, host, signal);
   }
   if (card.tool === "host" && hosts.length === 1) {
     const notes = el("section", { class: "hostnotes" });
     body.append(notes);
     drawHostNotes(notes, hosts[0], signal);
   }
+}
+
+// A card's detail run, live, as the panel always ran one: resolves to its `done`, or null.
+function runDetail(box, tool, host, signal) {
+  return streamRun(box, { tool, host, detail: true }, signal, { quietDone: true });
+}
+
+// The detail housekeepd kept from the last run of a tool that keeps it (the section's `detail_kept`, GET
+// /api/detail): drawn at once, under the server's words for the run and its age, with Run now, which runs it live in
+// its place (housekeepd keeps that run's in turn, and its card follows). Anything else (no answer, an older
+// housekeepd, nothing kept after all) runs it live, as a tool that keeps none does.
+async function showKept(box, tool, host, signal) {
+  box.replaceChildren(el("p", { class: "run-foot" }, "Loading…"));
+  let kept = null;
+  try {
+    const q = new URLSearchParams({ tool: String(tool), host: String(host) });
+    const res = await fetch(`/api/detail?${q}`, { credentials: "same-origin", cache: "no-store", signal });
+    if (res.ok) kept = await res.json();
+  } catch {
+    kept = null;
+  }
+  if (signal.aborted) return;
+  if (!kept || kept.kept !== true || typeof kept.output !== "string") {
+    runDetail(box, tool, host, signal);
+    return;
+  }
+  const at = typeof kept.at === "number" && Number.isFinite(kept.at) ? kept.at : null;
+  const when = el("p", { class: "kept-when" }, String(kept.said || "From the last run"),
+    at === null ? null : ", ", at === null ? null : el("span", { class: "age", "data-updated": at }, ago(serverNow() - at)));
+  const again = el("button", { type: "button", class: "tap-go kept-run" }, "Run now");
+  again.addEventListener("click", async () => {
+    const done = await runDetail(box, tool, host, signal);
+    if (done) poll();    // that run is the card's now too
+  });
+  const out = el("div", { class: "md" });
+  out.innerHTML = renderMarkdown(kept.output, { runId: Number.isInteger(kept.run_id) ? kept.run_id : null, host });
+  box.replaceChildren(el("div", { class: "kept-head" }, when, again), out);
+  fillCharts(out);
 }
 
 // What a fix's confirm says: the server's filled-in label (a finding button's `fix_label`, or `label` when the

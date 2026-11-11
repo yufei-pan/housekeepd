@@ -99,6 +99,8 @@ class Tool:
     triage: bool = True    # false: off triage's belt, and its known items get no Security review
     needs_confirm: bool = False    # a run takes a confirm, as a `changes` tool's does, though it changes nothing
     events: bool = False    # what it finds happened (a login) and stays in its window: no fix clears it, no Resolve check
+    keep_detail: bool = False    # its scheduled runs pass --detail: the stored output is the detail view's, the card
+    #   leaves out its `detail` blocks
 
 
 class ToolOff(LookupError):
@@ -246,6 +248,9 @@ def _fill(tool, data, host_names, today, local=None):
     if tool.needs_confirm and (tool.card or "every" in data):
         raise _SpecError("needs_confirm can't have a card or every: a confirm can't be scheduled")
     tool.events = _flag(data, "events")
+    tool.keep_detail = _flag(data, "keep_detail")
+    if tool.keep_detail and tool.every is None:
+        raise _SpecError("keep_detail needs a schedule (every, or a card): only a scheduled run keeps its detail")
     # `runs_per_case` (2026-11-07) is read as nothing: its one user, the scout's web reader, is gone
 
 
@@ -595,5 +600,5 @@ def inventory(tools):
         "user": t.user,
         "params": {n: {"type": p.type, "default": p.default, "choices": p.choices, "description": p.description}
                    for n, p in t.params.items()},
-        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer, "off": t.off,
+        "error": t.error, "auto": t.auto, "label": t.label, "layer": t.layer, "off": t.off, "keep_detail": t.keep_detail,
     } for _, t in sorted(tools.items())]

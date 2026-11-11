@@ -24,7 +24,8 @@ import urllib.parse
 
 from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
-from hkcore.blocks import LEVEL_ORDER, buttons_for, drop_status_lines, group_face, one_line, parse, verdict_text
+from hkcore.blocks import (LEVEL_ORDER, buttons_for, drop_detail, drop_status_lines, group_face, one_line, parse,
+                           verdict_text)
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
                           UNREACHABLE, CaseBook, _reason, needs_you)
 from hkcore.config import find_host
@@ -218,6 +219,12 @@ def _fold(current):
         kind = "security" if any(m.kind == "security" for m in members) else ""
         current[key] = dataclasses.replace(members[0], key=key, text=text, level=level, kind=kind, group="", head="")
     return groups
+
+
+def _kept(tool, row):
+    """True when the stored output of (tool, host), `row` from `latest`, is the detail view's: the tool keeps its
+    detail and the output is a whole --detail run's (a row an older housekeepd wrote is not)."""
+    return bool(tool.keep_detail and row and row.get("detail") and row.get("output") is not None)
 
 
 def _color(rank, grey):
@@ -550,7 +557,7 @@ class Engine:
         try:
             try:
                 args = toolspec.resolve_args(tool, {}, self._today())
-                run_id, r = self._run(tool, host, args, False, None, True)
+                run_id, r = self._run(tool, host, args, tool.keep_detail, None, True)
             except Exception as e:
                 self._error(tool, host, e, self.clock())
                 return
@@ -640,7 +647,8 @@ class Engine:
             pass
         return run_id, dataclasses.replace(r, run_id=run_id, output=output,
                                            reason=STOPPED if self.stopping else r.reason,
-                                           rows=inv.rows if inv.seen else None, rows_whole=inv.whole)
+                                           rows=inv.rows if inv.seen else None, rows_whole=inv.whole,
+                                           detail=bool(detail))
 
     def _tool_named(self, tool_name):
         """The installed tool by name, case-insensitively, or None."""
@@ -653,8 +661,9 @@ class Engine:
         tool = self._tool_named(tool_name)
         return bool(tool is not None and not tool.error and (tool.changes or tool.needs_confirm))
 
-    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
-        """A manual run: never touches findings or the card's latest output. `case` puts the case on the run's row."""
+    def _instance(self, tool_name, host_name):
+        """(tool, host) a manual run names: the tool by name in any case, the host by name, address or alias, or none
+        for a tool on one host. LookupError (ToolOff for a tool that's off) when they can't be run, saying why."""
         tool = self._tool_named(tool_name)
         if tool is None:
             raise LookupError("unknown tool %r" % tool_name)
@@ -667,19 +676,47 @@ class Engine:
             if len(hosts) != 1:
                 raise LookupError("%s runs on several hosts: name one of %s" % (tool.name,
                                                                                  ", ".join(h.name for h in hosts)))
-            host = hosts[0]
-        else:
-            host = find_host(self.hosts, host_name)
-            if host is None:
-                raise LookupError("unknown host %r" % host_name)
-            if host not in hosts:
-                raise LookupError("%s does not run on %s (only %s)" % (tool.name, host.name,
-                                                                        ", ".join(h.name for h in hosts)))
+            return tool, hosts[0]
+        host = find_host(self.hosts, host_name)
+        if host is None:
+            raise LookupError("unknown host %r" % host_name)
+        if host not in hosts:
+            raise LookupError("%s does not run on %s (only %s)" % (tool.name, host.name,
+                                                                    ", ".join(h.name for h in hosts)))
+        return tool, host
+
+    def kept_detail(self, tool_name, host_name):
+        """What the detail view of (tool, host) shows at once: `{tool, host, kept}`, and with `kept` the stored whole
+        --detail output, its run (`run_id`, `exit`), when it was stored (`at`, and `age` in seconds) and the server's words
+        for it (`said`).
+        `kept` is False for a tool that doesn't keep its detail, or before its first detail run is stored: the view then
+        runs it live. LookupError (ToolOff) as a run of it would raise."""
+        tool, host = self._instance(tool_name, host_name)
+        row = self.store.latest(tool.name, host.name)
+        out = {"tool": tool.name, "host": host.name, "kept": _kept(tool, row)}
+        if out["kept"]:
+            out.update(run_id=row["run_id"], exit=self.store.run_exit(row["run_id"]) if row["run_id"] else None,
+                       at=row["updated"], age=max(0.0, self.clock() - row["updated"]), said=self._run_words(row["updated"]),
+                       output=row["output"])
+        return out
+
+    def _run_words(self, at):
+        """"From the run at 14:00", with its date when that isn't today here."""
+        when = datetime.datetime.fromtimestamp(at, self.zone)
+        today = datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
+        return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
+
+    def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
+        """A manual run: never touches findings or the card's latest output, except the scheduled run's twin: a
+        detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs exactly as its scheduled run
+        does, so it is applied as one, and the card, its findings and the stored detail all follow it (the page's Run
+        now, `hk read --fresh`). `case` puts the case on the run's row."""
+        tool, host = self._instance(tool_name, host_name)
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
         run_id, r = self._run(tool, host, args, detail, on_output, False, case)
-        self.apply(tool, host, run_id, r, self.clock(), scheduled=False)
+        self.apply(tool, host, run_id, r, self.clock(), scheduled=bool(tool.keep_detail and detail and not raw_args))
         if tool.changes:
             self._mark_due(host.name)
         return r
@@ -732,7 +769,7 @@ class Engine:
         parsed = parse(r.output)
         if parsed.metrics:
             self.store.add_samples(tool.name, host.name, parsed.metrics, now)
-        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None)
+        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail)
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not r.incomplete and not r.truncated, now)
         current = _printed(parsed)
@@ -871,7 +908,7 @@ class Engine:
         latest = self.store.latest(tool.name, host.name) or {}
         since = latest.get("grey_since") or now
         self.store.set_latest(tool.name, host.name, latest.get("run_id"), latest.get("output"),
-                              latest.get("updated"), since, reason)
+                              latest.get("updated"), since, reason, detail=latest.get("detail"))
         if now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
             text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
             self._observe(tool.name, host.name, GREY, self._find(tool.name, host.name, GREY), key=GREY,
@@ -1495,7 +1532,8 @@ class Engine:
             return {"closed": self.cases.shown(self.store.case(case_id)["close_reason"])}
         tool, f = check
         host = find_host(self.hosts, f["host"])
-        run_id, r = self._run(tool, host, toolspec.resolve_args(tool, {}, self._today()), False, None, False)
+        # applied as a scheduled run, so it runs as one: with --detail for a tool that keeps its detail
+        run_id, r = self._run(tool, host, toolspec.resolve_args(tool, {}, self._today()), tool.keep_detail, None, False)
         why = _reason(reason, self.config.secrets())
         with self._lock:
             now = self.clock()
@@ -1661,14 +1699,15 @@ class Engine:
             grey = row.get("grey_reason") if row.get("grey_since") else None
         return {"host": host.name, "run_id": row.get("run_id"), "markdown": self._card_text(tool, host, row, secure),
                 "updated": row.get("updated"), "grey": grey,
-                "color": _color(worst.get((tool.name, host.name), 0), grey)}
+                "color": _color(worst.get((tool.name, host.name), 0), grey),
+                "detail_kept": _kept(tool, row)}
 
     def _card_text(self, tool, host, row, secure):
-        """The card's markdown: the latest output less the security lines the baseline rules no finding (a known item
-        of a `known=hide` tool, an expected one: _ruling), so the page and hk draw no amber the verdict does not
-        count. A line with no item yet (still on its debounce) has no ruling and stays. `hk read` and the run keep the
-        tool's whole output."""
-        text = row.get("output")
+        """The card's markdown: the latest output less its `detail` blocks (the detail view's alone) and less the
+        security lines the baseline rules no finding (a known item of a `known=hide` tool, an expected one: _ruling),
+        so the page and hk draw no amber the verdict does not count. A line with no item yet (still on its debounce)
+        has no ruling and stays. `hk read` and the run keep the tool's whole output."""
+        text = drop_detail(row.get("output"))
         if not text or "sec" not in text.lower():
             return text
         taken = self.store.meta_get("baseline:%s:%s" % (tool.name, host.name)) is not None

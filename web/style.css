@@ -351,6 +351,9 @@ dialog.panel::backdrop { background: rgba(0, 0, 0, 0.45); }
    on a phone moved it, 2026-11-11); closing the panel leaves the page where it was. */
 .panel-body { padding: 4px 16px 16px; overflow-y: auto; flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; }
 html:has(dialog.panel[open]) { overflow: hidden; }
+/* A kept detail's head: the server's words for its run and its age, then Run now. */
+.kept-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 10px 0 6px; }
+.kept-when { margin: 0; flex: 1 1 14em; color: var(--muted); font-size: 13px; }
 .prun h3 { margin: 14px 0 0; font-size: 1em; }
 .run-foot { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
 .run-foot.bad { color: var(--red); }
@@ -685,6 +688,7 @@ input[type="checkbox"] { min-height: 0; width: 18px; height: 18px; }
   .tap-close-group > button { flex: 1 1 0; }
   .tap-close-group > button.tap-main { flex: 1 0 100%; }
   details.tool > summary, .tasks > summary { min-height: 44px; }
+  button.kept-run { min-height: 44px; }
   .tasks > summary { padding: 12px 0; }
   dialog.panel {
     width: 100vw;

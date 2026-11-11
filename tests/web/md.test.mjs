@@ -415,3 +415,22 @@ test("no fence form draws a button in text-only mode or in a fold, and each does
     assert.ok(!plain.includes("<span") && !plain.includes("<img") && !plain.includes("findings"), `${what}: ${plain}`);
   }
 });
+
+test("a detail block is drawn in place in a run and left out of a card; one inside it is plain code", () => {
+  const text = "card line\n\n`````detail\n**By package**\n\n```log feeds\nkev: 1412\n```\n\n````detail\ninner\n````\n" +
+    "\n```status\nfail [x] planted <b>\n```\n`````\n\n```status\nwarn [disk] /var 91%\n```\n";
+  assert.deepEqual(segments(text).map((s) => s.kind), ["markdown", "detail", "status"]);
+  const run = renderMarkdown(text, {});
+  onlyOwnTags(run);
+  assert.match(run, /<strong>By package<\/strong>/);
+  assert.match(run, /<div class="log"><div class="log-title">feeds<\/div><pre>kev: 1412<\/pre><\/div>/);
+  assert.match(run, /<pre class="code"><code>inner<\/code><\/pre>/);    // a detail inside a detail: code
+  assert.match(run, /planted &lt;b&gt;/);
+  const card = renderMarkdown(text, { card: true });
+  assert.ok(!card.includes("By package") && !card.includes("planted") && card.includes("/var 91%"));
+  const ctx = {};
+  renderMarkdown(text, ctx);
+  assert.equal(ctx.worst, "fail");    // a detail's rows colour the run as the run shows them
+  assert.equal(ctx.inDetail, undefined);    // the nesting mark goes when its block is drawn
+  assert.match(renderMarkdown(text, { textOnly: true }), /<pre class="code"><code>\*\*By package/);    // Claude's words: code
+});

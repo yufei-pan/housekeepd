@@ -3927,10 +3927,82 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
   assert.match(CSS, /\.sess-turn > \.sess-state \{ flex: none; white-space: nowrap; \}/);
 });
 
+// -- a card's detail at once (keep_detail) ---------------------------------------------------------------------------------
+
+const KEPT_URL = "/api/detail?tool=cve&host=vps";
+const KEPT = { tool: "cve", host: "vps", kept: true, run_id: 9, exit: 0, at: T - 3 * 3600, age: 3 * 3600,
+  said: "From the run at 08:00", output: "Asked 4 of 4\n\n```detail\n**By package**\n\n- openssl: 2\n```\n" };
+const cveCard = (kept) => ({ id: "cve", tool: "cve", title: "CVE watch", order: 80, color: "green",
+  sections: [{ host: "vps", run_id: 9, markdown: "Asked 4 of 4\n", updated: T - 3 * 3600, grey: null, color: "green",
+    ...(kept === undefined ? {} : { detail_kept: kept }) }] });
+let keptGets = 0;
+Object.defineProperty(gets, KEPT_URL, { enumerable: true, configurable: true,
+  get() { keptGets++; return gets.keptAnswer; } });    // counts each fetch of the kept detail
+
+async function openCve(kept) {
+  statuses.push({ ...status(T, []), run_code: "code-kept", cards: [cveCard(kept)] });
+  poll();
+  await settle();
+  const art = document.getElementById("cards").children.find((c) => c.dataset.id === "cve");
+  listeners.click({ target: { closest: (sel) => (sel === "article.card" ? art : null) }, preventDefault() {} });
+  await settle();
+  await settle();
+}
+
+test("a card that keeps its detail shows the stored one at once, with the server's words and its age", async () => {
+  gets.keptAnswer = KEPT;
+  keptGets = 0;
+  posts.length = 0;
+  await openCve(true);
+  assert.equal(keptGets, 1);
+  assert.equal(posts.length, 0);    // nothing ran
+  const head = byClass(panelBody(), "kept-head")[0];
+  assert.equal(byClass(head, "kept-when")[0].textContent, "From the run at 08:00, 3 h ago");
+  assert.equal(byClass(head, "age")[0].dataset.updated, String(T - 3 * 3600));    // and it keeps moving, as a card's age does
+  const md = byClass(panelBody(), "md")[0];
+  assert.match(md.html, /By package/);    // the whole output, its detail block drawn in place
+  // Run now runs it live in the same place, and the status after it brings the card that run left
+  runs.push({ lines: [{ out: "Asked 5 of 5\n" }, DONE] });
+  statuses.push({ ...status(T + 60, []), run_code: "code-kept", cards: [cveCard(true)] });
+  named(head, "Run now").click();
+  await settle();
+  await settle();
+  assert.deepEqual(posts, [{ tool: "cve", host: "vps", detail: true, code: "code-kept" }]);
+  assert.equal(byClass(panelBody(), "kept-head").length, 0);
+  assert.match(byClass(panelBody(), "md")[0].html, /Asked 5 of 5/);
+});
+
+test("a card that keeps no detail runs it live at once, as before, and asks for nothing stored", async () => {
+  for (const kept of [false, undefined]) {    // undefined: an older housekeepd's status
+    keptGets = 0;
+    posts.length = 0;
+    runs.push({ lines: [{ out: "live\n" }, DONE] });
+    await openCve(kept);
+    assert.equal(keptGets, 0);
+    assert.deepEqual(posts, [{ tool: "cve", host: "vps", detail: true, code: "code-kept" }]);
+    assert.equal(byClass(panelBody(), "kept-head").length, 0);
+  }
+});
+
+test("a stored detail that isn't there after all, or a refused fetch, runs it live", async () => {
+  for (const answer of [{ tool: "cve", host: "vps", kept: false }, { fail: 404, body: { error: "not found" } },
+    { ...KEPT, output: 7 }]) {
+    gets.keptAnswer = answer;
+    keptGets = 0;
+    posts.length = 0;
+    runs.push({ lines: [{ out: "live\n" }, DONE] });
+    await openCve(true);
+    assert.equal(keptGets, 1);
+    assert.equal(posts.length, 1, JSON.stringify(answer));
+    assert.equal(byClass(panelBody(), "kept-head").length, 0);
+  }
+});
+
 test("the panel's body is its scroll box, and the page under an open panel never scrolls", () => {
   assert.match(CSS, /\.panel-body \{[^}]*overflow-y: auto;[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overscroll-behavior: contain;/);
   assert.match(CSS, /html:has\(dialog\.panel\[open\]\) \{ overflow: hidden; \}/);
   assert.match(CSS, /dialog\.panel\[open\] \{ display: flex; flex-direction: column; \}/);
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
   assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;/);
+  assert.match(phone, /button\.kept-run \{ min-height: 44px; \}/);
 });

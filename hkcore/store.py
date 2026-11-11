@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS samples (metric TEXT, host TEXT, ts INTEGER, value RE
 CREATE TABLE IF NOT EXISTS rollup (metric TEXT, host TEXT, ts INTEGER, vmin REAL, vavg REAL, vmax REAL, n INTEGER, PRIMARY KEY (metric, host, ts)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS runs (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, scheduled INTEGER, started REAL, ended REAL, exit INTEGER, timed_out INTEGER, unreachable INTEGER, wall_s REAL, cpu_s REAL, maxrss_kb INTEGER, reason TEXT, case_id INTEGER);
 CREATE INDEX IF NOT EXISTS runs_by_time ON runs (started);
-CREATE TABLE IF NOT EXISTS latest (tool TEXT, host TEXT, run_id INTEGER, output TEXT, updated REAL, grey_since REAL, grey_reason TEXT, PRIMARY KEY (tool, host));
+CREATE TABLE IF NOT EXISTS latest (tool TEXT, host TEXT, run_id INTEGER, output TEXT, updated REAL, grey_since REAL, grey_reason TEXT, detail INTEGER, PRIMARY KEY (tool, host));
 CREATE TABLE IF NOT EXISTS findings (id INTEGER PRIMARY KEY, tool TEXT, host TEXT, ident TEXT, key TEXT, level TEXT, text TEXT, first_seen REAL, last_seen REAL, seen_streak INTEGER, missing_streak INTEGER, pushed INTEGER DEFAULT 0, closed REAL, expires REAL, push_id INTEGER, kind TEXT DEFAULT '', hold REAL, case_id INTEGER, closed_off TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS findings_open ON findings (tool, host, ident) WHERE closed IS NULL;
 CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, ts REAL, client TEXT, source TEXT, host TEXT, title TEXT, body TEXT, push INTEGER, payload TEXT);
@@ -75,6 +75,7 @@ CREATE INDEX IF NOT EXISTS inventory_by_key ON inventory (host, kind, source, na
 # ones a table lacks. A new column goes in both places: here and in the table's CREATE above.
 ADDED_COLUMNS = {
     "runs": (("case_id", "INTEGER"),),
+    "latest": (("detail", "INTEGER"),),
     "findings": (("kind", "TEXT DEFAULT ''"), ("hold", "REAL"), ("case_id", "INTEGER"), ("closed_off", "TEXT")),
     "pushes": (("click", "TEXT"), ("actions", "TEXT"), ("security", "INTEGER DEFAULT 0"), ("case_id", "INTEGER")),
     "cases": (("card", "TEXT"), ("actions", "TEXT"), ("autofix", "TEXT"), ("agent_session", "TEXT DEFAULT ''"),
@@ -332,9 +333,12 @@ class Store:
             "FROM runs WHERE started >= ? AND ended IS NOT NULL GROUP BY tool, host ORDER BY tool, host",
             (since, since))
 
-    def set_latest(self, tool: str, host: str, run_id, output, updated, grey_since, grey_reason) -> None:
-        self._write("INSERT OR REPLACE INTO latest (tool, host, run_id, output, updated, grey_since, grey_reason) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)", (tool, host, run_id, output, updated, grey_since, grey_reason))
+    def set_latest(self, tool: str, host: str, run_id, output, updated, grey_since, grey_reason, detail=False) -> None:
+        """`detail`: the output is a whole --detail run's (a tool that keeps its detail); 0 on every other row, and NULL
+        on a row an older housekeepd wrote."""
+        self._write("INSERT OR REPLACE INTO latest (tool, host, run_id, output, updated, grey_since, grey_reason, detail) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (tool, host, run_id, output, updated, grey_since, grey_reason, int(bool(detail))))
 
     def latest(self, tool: str, host: str):
         rows = self._dicts("SELECT * FROM latest WHERE tool=? AND host=?", (tool, host))
