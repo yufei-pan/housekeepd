@@ -114,7 +114,7 @@ function syncChildren(parent, els) {
 
 // -- the Claude Code sessions ----------------------------------------------------------------------------------
 
-let claudeDrawn = "";    // the status's `claude` as last drawn: a poll redraws the strip only when it changed
+const claudeCache = new Map();    // a strip item's key -> {sig, el}: an unchanged chip keeps its element (a tap, focus)
 
 // A link out of the page, opened in its own tab; a link the server sent that isn't plainly http(s) is no link.
 function outLink(url, cls, text) {
@@ -146,20 +146,37 @@ function agentItemEl(a) {
   return el("li", { class: `sess sess-agent${a.state === "waiting" ? " sess-wait" : ""}` }, parts);
 }
 
+// The strip's item for `key`: the element drawn last time when `value` is unchanged, so a chip whose session didn't
+// change keeps its element through a poll, and with it a tap in progress and the focus (syncChildren).
+function claudeItem(key, value, make, seen) {
+  seen.add(key);
+  const sig = JSON.stringify(value);
+  const hit = claudeCache.get(key);
+  if (hit && hit.sig === sig) return hit.el;
+  const e = make(value);
+  claudeCache.set(key, { sig, el: e });
+  return e;
+}
+
+const noteEl = (text) => el("li", { class: "sess-note dim" }, text);
+
 // The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
 // read; then the agent. A folder that could not be read says why, never "no session".
-function claudeEls(cl) {
+function claudeEls(cl, seen) {
   const list = Array.isArray(cl.sessions) ? cl.sessions.filter((c) => c && typeof c === "object") : [];
   const n = Number.isInteger(cl.unreadable) && cl.unreadable > 0 ? cl.unreadable : 0;
   const items = [];
-  if (cl.error) items.push(el("li", { class: "sess-note dim" }, `Claude Code sessions: ${String(cl.error)}`));
-  else if (!list.length && !n) items.push(el("li", { class: "sess-note dim" }, "No Claude Code session is open."));
-  items.push(...list.map(sessionEl));
+  if (cl.error) items.push(claudeItem("error", `Claude Code sessions: ${String(cl.error)}`, noteEl, seen));
+  else if (!list.length && !n) items.push(claudeItem("none", "No Claude Code session is open.", noteEl, seen));
+  list.forEach((c, i) => {
+    const key = seen.has(`s:${c.id}`) ? `s:${c.id}:${i}` : `s:${c.id}`;    // two processes on one session: two chips
+    items.push(claudeItem(key, c, sessionEl, seen));
+  });
   if (n) {    // each may be a session that is open: never "none open" then
-    items.push(el("li", { class: "sess-note dim" },
-      `${n}${list.length ? " more" : ""} session record${n === 1 ? "" : "s"} could not be read`));
+    const text = `${n}${list.length ? " more" : ""} session record${n === 1 ? "" : "s"} could not be read`;
+    items.push(claudeItem("unreadable", text, noteEl, seen));
   }
-  if (cl.agent && typeof cl.agent === "object") items.push(agentItemEl(cl.agent));
+  if (cl.agent && typeof cl.agent === "object") items.push(claudeItem("agent", cl.agent, agentItemEl, seen));
   return items;
 }
 
@@ -167,10 +184,10 @@ function renderClaude(s) {
   const box = $("claude");
   const cl = s.claude && typeof s.claude === "object" ? s.claude : null;
   box.hidden = !cl;    // a daemon that sends none
-  const sig = cl ? JSON.stringify(cl) : "";
-  if (!cl || sig === claudeDrawn) return;
-  claudeDrawn = sig;
-  box.replaceChildren(...claudeEls(cl));
+  if (!cl) return;
+  const seen = new Set();
+  syncChildren(box, claudeEls(cl, seen));
+  for (const key of [...claudeCache.keys()]) if (!seen.has(key)) claudeCache.delete(key);
 }
 
 // -- the verdict and the findings ------------------------------------------------------------------------------

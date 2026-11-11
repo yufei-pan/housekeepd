@@ -1133,8 +1133,8 @@ def test_a_cut_box_keeps_its_header_lines_and_a_line_more():
 
 def _session(name, state, **more):
     words = {"working": "working", "idle": "idle", "waiting": "waiting for you (input needed)"}.get(state, "state unknown")
-    return {"id": "id-" + name, "pid": 100, "name": name, "folder": "/srv/" + name, "started": NOW, "state": state,
-            "words": words, "waiting_for": "", "link": "", "shell": "", **more}
+    return {"id": "id-" + name, "name": name, "folder": "/srv/" + name, "state": state, "words": words, "link": "",
+            "shell": "", **more}
 
 
 def _agent(cases, waiting=()):
@@ -1222,6 +1222,11 @@ def test_a_folder_that_could_not_be_read_is_a_dim_line_saying_why():
     out = render_dashboard(st, 200, True).splitlines()
     assert out[1] == "\x1b[2mClaude: can't read /home/op/.claude/sessions: Permission denied\x1b[0m"
     assert "none open" not in render_dashboard(st, 200, False)
+    st = claude_status(error="can't read /home/op/.claude/sessions: Permission denied", agent=_agent([7], [7]))
+    assert render_dashboard(st, 200, False).splitlines()[1] == (    # the agent still shows, as on the page
+        "Claude: can't read /home/op/.claude/sessions: Permission denied · housekeepd's agent: waiting for you on case 7")
+    line = render_dashboard(st, 200, True).splitlines()[1]
+    assert line.endswith("\x1b[2;33mhousekeepd's agent: waiting for you on case 7\x1b[0m")    # dim, and amber
 
 
 def test_none_open_and_what_could_not_be_read_are_said():

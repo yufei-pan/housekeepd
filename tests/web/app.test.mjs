@@ -3593,9 +3593,9 @@ test("the main action is filled, and on a phone it is alone at full width, under
 
 // -- the Claude Code sessions under the header (the status's `claude`, hkcore/sessions.py) ----------------------------
 
-const SESS = (name, state, more = {}) => ({ id: `id-${name}`, pid: 100, name, folder: `/srv/${name}`, started: T, state,
+const SESS = (name, state, more = {}) => ({ id: `id-${name}`, name, folder: `/srv/${name}`, state,
   words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
-  waiting_for: state === "waiting" ? "input needed" : "", link: "", shell: "", ...more });
+  link: "", shell: "", ...more });
 const AGENT_ON = (cid, waiting = false) => ({ state: waiting ? "waiting" : "working", cases: [cid],
   waiting: waiting ? [cid] : [],
   parts: [{ text: `housekeepd's agent: ${waiting ? "waiting for you on " : "working on "}` }, { text: `case ${cid}`, case: cid }] });
@@ -3686,6 +3686,25 @@ test("a poll with the same sessions keeps the strip's elements, and a daemon tha
   assert.notEqual(strip.children[0], chip);
   strip = await pollClaude(undefined);
   assert.equal(strip.hidden, true);
+});
+
+test("a chip whose session didn't change keeps its element and the focus when another chip changes", async () => {
+  const api = SESS("api", "working", { link: "https://claude.ai/code/session_01Ab" });
+  let strip = await pollClaude(CLAUDE({ sessions: [api, SESS("web", "working"), SESS("cli", "idle")],
+    agent: AGENT_ON(12) }));
+  const [chip, web, cli, agent] = strip.children;
+  const link = linksIn(chip)[0];
+  link.focus();
+  strip = await pollClaude(CLAUDE({ sessions: [api, SESS("web", "waiting"), SESS("cli", "idle")],
+    agent: AGENT_ON(12) }));
+  assert.equal(strip.children[0], chip);    // a tap on its link that spans the poll lands
+  assert.equal(document.activeElement, link);
+  assert.notEqual(strip.children[1], web);    // the one that changed is drawn anew
+  assert.ok(strip.children[1].className.includes("sess-wait"));
+  assert.equal(strip.children[2], cli);
+  assert.equal(strip.children[3], agent);
+  strip = await pollClaude(CLAUDE({ sessions: [SESS("cli", "idle")], agent: null }));    // two closed, the agent done
+  assert.deepEqual(strip.children, [cli]);
 });
 
 test("the strip wraps on a phone: chips wrap, and so does a long name inside one", () => {

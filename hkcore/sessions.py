@@ -2,11 +2,13 @@
 (README, Claude Code). `status_part` is the status's `claude`, computed on every /api/status call, so it is as fresh as
 the poll that shows it.
 
-Each Claude Code process writes <config dir>/sessions/<pid>.json while it runs (checked on Claude Code 2.1.322): its
-`pid`, `sessionId`, `cwd`, `startedAt` (ms), `procStart` (field 22 of /proc/<pid>/stat), `kind` (`interactive`,
-`background`), `name`, `status` (`busy`, `idle`, `waiting`), `waitingFor` and `bridgeSessionId` (the Remote Control id,
-null or absent with Remote Control off). A record outlives its process, so a session is open only while /proc/<pid>
-exists with that start time. Only `<pid>.json` is ever opened there: the `<pid>.key` files beside them hold peer tokens.
+Each Claude Code process writes <config dir>/sessions/<pid>.json while it runs (checked on Claude Code 2.1.322, in its
+own code too): its `pid`, `sessionId`, `cwd`, `startedAt` (ms), `procStart` (field 22 of /proc/<pid>/stat, a string),
+`kind` (`interactive`; `bg`, `daemon`, `daemon-worker` for background ones), `entrypoint` (`cli`; `sdk-cli` for a
+non-interactive run such as `claude -p`), `name`, `status` (`busy`, `shell`, `idle`, `waiting`: Claude Code's own UI
+words `busy` and `shell` both as working), `waitingFor` and `bridgeSessionId` (the Remote Control id, null or absent
+with Remote Control off). A record outlives its process, so a session is open only while /proc/<pid> exists, isn't a
+zombie, and has that start time. Only `<pid>.json` is ever opened there: the `.key` files beside them hold peer tokens.
 What a record says is outside text (RULES 9): an id makes a link only in the shape Claude Code gives it, and the
 clients show names and folders as text.
 
@@ -24,7 +26,10 @@ PROC = Path("/proc")
 RECORD = re.compile(r"([0-9]+)\.json")    # a session's record, named by its process's pid
 BRIDGE_ID = re.compile(r"session_[A-Za-z0-9]+")    # a Remote Control id as Claude Code writes it; else no link
 REMOTE_PAGE = "https://claude.ai/code/"    # where a Remote Control session opens (the URL Claude Code gives for one)
-STATES = {"busy": "working", "idle": "idle", "waiting": "waiting"}    # a record's `status`, as the clients name it
+# a record's `status`, as the clients name it: `shell` is idle at Claude's level with a shell command running, which
+# Claude Code's own list calls working
+STATES = {"busy": "working", "shell": "working", "idle": "idle", "waiting": "waiting"}
+HZ = os.sysconf("SC_CLK_TCK")    # the unit of /proc/<pid>/stat's start time: clock ticks since boot
 AGENT = "housekeepd's agent: "
 
 
@@ -42,16 +47,30 @@ def _read(path):
 
 
 def _stat(proc, pid):
-    """(parent pid, start time) of a running process, from /proc/<pid>/stat; None when there is no such process."""
+    """(parent pid, start time) of a running process, from /proc/<pid>/stat; None when there is no such process, or it
+    has exited and only waits to be reaped (state Z, or X as it goes)."""
     try:
         text = _read(proc / str(pid) / "stat")
     except OSError:
         return None
     fields = text.rsplit(b")", 1)[-1].split()    # after the command's name, which may hold spaces and parentheses
     try:
+        if fields[0] in (b"Z", b"X", b"x"):    # field 3, the state
+            return None
         return int(fields[1]), fields[19].decode("ascii")    # fields 4 and 22: the ppid and the start time
     except (IndexError, ValueError):
         return None
+
+
+def _boot_time(proc):
+    """When the machine booted (epoch seconds, whole), from /proc/stat's btime; None when it can't be read."""
+    try:
+        for line in _read(proc / "stat").splitlines():
+            if line.startswith(b"btime "):
+                return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
 
 
 def _zellij(proc, pid):
@@ -84,6 +103,7 @@ def shell_url(zellij_url, session):
 
 
 def _session(record, live, zellij_url, proc):
+    """The session as the status sends it."""
     status = record.get("status")
     state = STATES.get(status, "unknown") if isinstance(status, str) else "unknown"
     waiting_for = record["waitingFor"] if isinstance(record.get("waitingFor"), str) else ""
@@ -94,10 +114,8 @@ def _session(record, live, zellij_url, proc):
     folder = record["cwd"] if isinstance(record.get("cwd"), str) else ""
     name = record.get("name") if isinstance(record.get("name"), str) and record["name"].strip() else ""
     bridge = record.get("bridgeSessionId")
-    return {"id": record["sessionId"], "pid": record["pid"],
-            "name": name or os.path.basename(folder.rstrip("/")) or record["sessionId"][:8],
-            "folder": folder, "started": record["startedAt"] / 1000, "state": state, "words": words,
-            "waiting_for": waiting_for,
+    return {"id": record["sessionId"], "name": name or os.path.basename(folder.rstrip("/")) or record["sessionId"][:8],
+            "folder": folder, "state": state, "words": words,
             "link": REMOTE_PAGE + bridge if isinstance(bridge, str) and BRIDGE_ID.fullmatch(bridge) else "",
             "shell": shell_url(zellij_url, _zellij(proc, live[0])) if zellij_url else ""}
 
@@ -108,15 +126,16 @@ def _valid(record, pid):
         return isinstance(v, (int, float)) and not isinstance(v, bool)
     return (isinstance(record, dict) and type(record.get("pid")) is int and record["pid"] == pid
             and isinstance(record.get("sessionId"), str) and record["sessionId"]
-            and (isinstance(record.get("procStart"), str) or type(record.get("procStart")) is int)
+            and isinstance(record.get("procStart"), str)
             and number(record.get("startedAt")) and isinstance(record.get("kind"), str))
 
 
 def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC):
     """The interactive sessions open now whose records are in `folder`/sessions, oldest first, less those whose
-    `sessionId` is in `skip`: {"folder", "error", "sessions", "unreadable"}. `error` says why the folder could not be
-    read (then nothing was looked at: never "no sessions"); `unreadable` counts the records of running processes that
-    don't parse, each a session that may be open."""
+    `sessionId` is in `skip`, and less non-interactive runs (`claude -p`, the SDK's CLI): {"folder", "error",
+    "sessions", "unreadable"}. `error` says why the folder could not be read (then nothing was looked at: never "no
+    sessions"); `unreadable` counts the records that don't parse of processes running now, each a session that may be
+    open. One last written before its process started is a dead session's, its pid reused since: it is skipped."""
     where = Path(folder) / "sessions"
     out = {"folder": str(folder), "error": "", "sessions": [], "unreadable": 0}
     try:
@@ -124,7 +143,7 @@ def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC):
     except OSError as e:
         out["error"] = "can't read %s: %s" % (where, e.strerror or e)
         return out
-    found = []
+    found, boot = [], []    # boot: /proc/stat's btime, read once and only for a record that doesn't parse
     for entry in names:
         m = RECORD.fullmatch(entry)
         if not m:
@@ -135,16 +154,35 @@ def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC):
             continue    # its process is gone: the record outlived it
         try:
             record = json.loads(_read(where / entry))
+        except FileNotFoundError:
+            continue    # removed as its process ended
         except (OSError, ValueError):
             record = None
         if not _valid(record, pid):
-            out["unreadable"] += 1
+            if not boot:
+                boot.append(_boot_time(proc))
+            if not _written_before(where / entry, live[1], boot[0]):
+                out["unreadable"] += 1
             continue
-        if str(record["procStart"]) != live[1] or record["kind"] != "interactive" or record["sessionId"] in skip:
-            continue    # another process has its pid now; a background session; housekeepd's own turn
-        found.append(_session(record, live, zellij_url, proc))
-    out["sessions"] = sorted(found, key=lambda s: (s["started"], s["pid"]))    # a chip never moves under a finger
+        if (record["procStart"] != live[1] or record["kind"] != "interactive" or record.get("entrypoint") == "sdk-cli"
+                or record["sessionId"] in skip):
+            continue    # another process has its pid now; a background session; a print run; housekeepd's own turn
+        found.append(((record["startedAt"], pid), _session(record, live, zellij_url, proc)))
+    out["sessions"] = [s for _, s in sorted(found, key=lambda f: f[0])]    # a chip never moves under a finger
     return out
+
+
+def _written_before(path, start, boot):
+    """True when the file was last written before the process started `start` clock ticks after `boot`: a record
+    left by a dead session whose pid was reused. False when that can't be told (no boot time, no file time): such a
+    record counts as unreadable, since a session may be open. btime is whole seconds, rounded down, so a record its
+    own process wrote never reads as older."""
+    if boot is None:
+        return False
+    try:
+        return os.stat(path, follow_symlinks=False).st_mtime < boot + int(start) / HZ
+    except (OSError, ValueError):
+        return False
 
 
 def agent_item(turns, waiting):

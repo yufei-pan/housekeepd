@@ -661,11 +661,15 @@ def claude_line(claude):
     """The dashboard's one line on the Claude Code sessions open on the hub (the status's `claude`, sessions.py), as
     (safe text with its colour marks, style), or None from a daemon that sends none: the counts by state, the names of
     those waiting for you in amber, then housekeepd's agent in the server's words. A folder that could not be read is a
-    dim line saying why, never "none open"."""
+    dim line saying why, never "none open", and the agent still follows it, as on the page."""
     if not isinstance(claude, dict):
         return None
+    agent = claude.get("agent") if isinstance(claude.get("agent"), dict) else None
+    if agent:
+        words = safe("".join(str(p.get("text") or "") for p in agent.get("parts") or [] if isinstance(p, dict)))
+        agent = _amber(words) if agent.get("state") == "waiting" else words
     if claude.get("error"):
-        return "Claude: " + safe(claude["error"]), "dim"
+        return "Claude: " + safe(claude["error"]) + (" · " + agent if agent else ""), "dim"
     open_ = [s for s in claude.get("sessions") or [] if isinstance(s, dict)]
     states = [s.get("state") for s in open_]
     waiting = [safe(s.get("name") or "?") for s in open_ if s.get("state") == "waiting"]
@@ -682,10 +686,8 @@ def claude_line(claude):
         parts.append("%d in another state" % unknown)
     if unreadable:
         parts.append("%d record%s unreadable" % (unreadable, "" if unreadable == 1 else "s"))
-    agent = claude.get("agent") if isinstance(claude.get("agent"), dict) else None
     if agent:
-        words = safe("".join(str(p.get("text") or "") for p in agent.get("parts") or [] if isinstance(p, dict)))
-        parts.append(_amber(words) if agent.get("state") == "waiting" else words)
+        parts.append(agent)
     return "Claude: " + " · ".join(parts), None
 
 

@@ -20,12 +20,12 @@ T0 = 1_794_350_000_000    # ms, as startedAt is written
 ZELLIJ = "https://hub.example/main"
 
 
-def proc_entry(proc, pid, ppid=1, start="5000", argv=("claude",), comm="claude"):
-    """A made-up /proc/<pid>: `stat` with the parent and start time where the kernel puts them (fields 4 and 22,
-    after a command name that may hold spaces and parentheses), and `cmdline`, NUL-separated and NUL-ended."""
+def proc_entry(proc, pid, ppid=1, start="5000", argv=("claude",), comm="claude", state="S"):
+    """A made-up /proc/<pid>: `stat` with the state, parent and start time where the kernel puts them (fields 3, 4 and
+    22, after a command name that may hold spaces and parentheses), and `cmdline`, NUL-separated and NUL-ended."""
     d = Path(proc) / str(pid)
     d.mkdir(parents=True, exist_ok=True)
-    (d / "stat").write_text("%d (%s) S %d %s %s 0 0 0\n" % (pid, comm, ppid, " ".join(["0"] * 17), start))
+    (d / "stat").write_text("%d (%s) %s %d %s %s 0 0 0\n" % (pid, comm, state, ppid, " ".join(["0"] * 17), start))
     (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
 
 
@@ -71,11 +71,14 @@ def test_only_open_interactive_sessions_show_in_start_order_and_no_key_file_is_o
     record(claude, 102, "waits", status="waiting", waitingFor="input needed", startedAt=T0 + 10)    # started first
     record(claude, 103, "dead")    # no /proc/103: the record outlived its process
     record(claude, 104, "reused", procStart="1234")    # /proc/104 is another process, started at 5000
-    record(claude, 105, "bg", kind="background")
+    record(claude, 105, "bg", kind="bg")
+    record(claude, 108, "print-run", entrypoint="sdk-cli")    # `claude -p`: kind interactive, but nothing to open
+    record(claude, 109, "exited", status="busy")    # its process exited and waits to be reaped
     (claude / "sessions" / "106.json").write_text('{"pid": 106, "sessionId": "torn"')    # cut short
     (claude / "sessions" / "107.json").write_text("not json")    # its process is gone too: nothing to count
-    for pid in (101, 102, 104, 105, 106):
+    for pid in (101, 102, 104, 105, 106, 108):
         proc_entry(proc, pid)
+    proc_entry(proc, 109, state="Z")
     for pid in (101, 102):
         (claude / "sessions" / ("%d.key" % pid)).write_text("peer-token-never-read")
     opened.clear()    # what the test wrote: from here on, only what the reader opens
@@ -83,15 +86,12 @@ def test_only_open_interactive_sessions_show_in_start_order_and_no_key_file_is_o
     assert part["error"] == "" and part["unreadable"] == 1 and part["folder"] == str(claude)
     assert [s["name"] for s in part["sessions"]] == ["waits", "busy-one"]
     waits, busy = part["sessions"]
-    assert (waits["state"], waits["words"], waits["waiting_for"], waits["link"]) == (
-        "waiting", "waiting for you (input needed)", "input needed", "")
-    assert (busy["state"], busy["words"], busy["link"]) == (
-        "working", "working", "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv")
-    assert busy["id"] == "busy-one" and busy["pid"] == 101 and busy["folder"] == "/srv/busy-one"
-    assert busy["started"] == (T0 + 50) / 1000 and busy["shell"] == ""
+    assert (waits["state"], waits["words"], waits["link"]) == ("waiting", "waiting for you (input needed)", "")
+    assert busy == {"id": "busy-one", "name": "busy-one", "folder": "/srv/busy-one", "state": "working",
+                    "words": "working", "link": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv", "shell": ""}
     assert opened and not any(p.endswith(".key") for p in opened)
     assert {Path(p).name for p in opened if "/sessions/" in p} == {"101.json", "102.json", "104.json", "105.json",
-                                                                  "106.json"}    # a dead pid's record isn't even read
+                                                                  "106.json", "108.json"}    # a gone pid's isn't read
 
 
 def test_a_state_claude_code_adds_later_and_a_missing_one_are_shown_as_such(tmp_path):
@@ -99,11 +99,12 @@ def test_a_state_claude_code_adds_later_and_a_missing_one_are_shown_as_such(tmp_
     record(claude, 201, "new-word", status="compacting")
     record(claude, 202, "no-word", status=...)
     record(claude, 203, "odd-word", status=7)
-    for pid in (201, 202, 203):
+    record(claude, 204, "shell-word", status="shell")    # Claude idle, a shell command running: Claude Code says working
+    for pid in (201, 202, 203, 204):
         proc_entry(proc, pid)
     got = {s["name"]: (s["state"], s["words"]) for s in sessions.open_sessions(claude, proc=proc)["sessions"]}
     assert got == {"new-word": ("unknown", 'state "compacting"'), "no-word": ("unknown", "state unknown"),
-                   "odd-word": ("unknown", "state unknown")}
+                   "odd-word": ("unknown", "state unknown"), "shell-word": ("working", "working")}
 
 
 def test_a_record_missing_what_open_needs_is_unreadable_and_one_without_a_name_uses_its_folder(tmp_path):
@@ -112,14 +113,45 @@ def test_a_record_missing_what_open_needs_is_unreadable_and_one_without_a_name_u
     record(claude, 302, "no-kind", kind=...)
     record(claude, 303, "wrong-pid", pid=999)
     record(claude, 304, "bool-pid", pid=True)
+    record(claude, 308, "int-start", procStart=5000)    # Claude Code writes a string, and reads only a string
     record(claude, 305, "nameless", name=..., cwd="/srv/web-app/")
     record(claude, 306, "blank", name="  ", cwd=...)
     (claude / "sessions" / "307.json").write_text("[1, 2]")
-    for pid in range(301, 308):
+    for pid in range(301, 309):
         proc_entry(proc, pid)
     part = sessions.open_sessions(claude, proc=proc)
-    assert part["unreadable"] == 5
-    assert [(s["name"], s["folder"]) for s in part["sessions"]] == [("web-app", "/srv/web-app/"), ("blank"[:8], "")]
+    assert part["unreadable"] == 6
+    assert [(s["name"], s["folder"]) for s in part["sessions"]] == [("web-app", "/srv/web-app/"), ("blank", "")]
+
+
+def test_a_broken_record_older_than_its_pids_process_is_a_dead_sessions(tmp_path):
+    """A record a crash left half-written: once its pid is reused it is older than the process that has the pid now,
+    so it is skipped; one written since that process started may be its own, and counts. Times as the kernel gives
+    them: btime in /proc/stat, the start time in clock ticks after it."""
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    boot = 1_794_000_000
+    proc.mkdir()
+    (proc / "stat").write_text("cpu  1 2 3 4\nintr 1 2 3\nbtime %d\nprocesses 9\n" % boot)
+    start = 600 * sessions.HZ    # each process started 10 minutes after boot
+    for pid, written in ((401, boot + 590), (402, boot + 610), (403, boot + 600.5)):
+        path = claude / "sessions" / ("%d.json" % pid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"pid": %d, "sessionId": "torn' % pid)
+        os.utime(path, (written, written))
+        proc_entry(proc, pid, start=str(start))
+    assert sessions.open_sessions(claude, proc=proc)["unreadable"] == 2    # 402 and 403: written after their start
+    (proc / "stat").write_text("cpu  1 2 3 4\n")    # no btime: can't tell, so it counts
+    assert sessions.open_sessions(claude, proc=proc)["unreadable"] == 3
+
+
+@pytest.mark.parametrize("state", ["Z", "X", "x"])
+def test_an_exited_process_not_yet_reaped_is_not_open(tmp_path, state):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 501, "exited", status="busy")
+    proc_entry(proc, 501, state=state)
+    assert sessions.open_sessions(claude, proc=proc)["sessions"] == []
+    proc_entry(proc, 501, state="R")
+    assert [s["name"] for s in sessions.open_sessions(claude, proc=proc)["sessions"]] == ["exited"]
 
 
 def test_a_real_process_is_open_while_it_runs_and_not_after(tmp_path):
@@ -269,12 +301,17 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
         assert engine.status(time.time())["claude"]["agent"] is None
         cid = engine.agent.ask(None, "what is the uptime?", time.time())
         wait_until(lambda: store.open_prompts(cid), timeout=30)
+        turn = engine.agent.turn_sessions()[cid]
+        assert isinstance(turn, str) and turn
         proc_entry(proc, 702)
-        record(claude, 702, "agent-de", status="waiting", sessionId=engine.agent.turn_sessions()[cid])
+        record(claude, 702, "agent-de", status="waiting", sessionId=turn, entrypoint="sdk-cli")
         part = engine.status(time.time())["claude"]
-        assert [s["name"] for s in part["sessions"]] == ["mine"]
+        assert [s["name"] for s in part["sessions"]] == ["mine"] and part["unreadable"] == 0    # skipped, not broken
         assert part["sessions"][0]["link"] == "https://claude.ai/code/session_01Mine"
-        assert part["agent"]["state"] == "waiting" and part["agent"]["cases"] == [cid]
+        assert part["agent"]["state"] == "waiting" and part["agent"]["cases"] == [cid] and part["agent"]["waiting"] == [cid]
+        record(claude, 702, "agent-de", status="waiting", sessionId=turn)    # even one Claude Code labelled interactive
+        part = engine.status(time.time())["claude"]
+        assert [s["name"] for s in part["sessions"]] == ["mine"] and part["unreadable"] == 0
         assert part["folder"] == str(claude) and part["error"] == ""
     finally:
         engine.agent.close()

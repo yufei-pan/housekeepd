@@ -5,6 +5,7 @@ import dataclasses
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import socket
@@ -83,6 +84,25 @@ def srv():
 
 def user(srv):
     return {"Authorization": "Bearer " + srv.token}
+
+
+def test_remote_control_and_zellij_links_come_through_the_status_door_unchanged(srv):
+    """/api/status is redacted on its way out (scrub.Door). Remote Control links are an id of 24 letters and digits after
+    `session_01`, which a secret rule could take for a token: real-shaped ones, and a zellij link with an encoded name,
+    must come through as the engine made them, on the first poll and on the door's memo."""
+    rnd = random.Random(20261110)
+    alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    links = ["https://claude.ai/code/session_01" + "".join(rnd.choice(alnum) for _ in range(24)) for _ in range(200)]
+    links.append("https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv")
+    sessions = [{"id": "%08x-0000-4000-8000-%012d" % (i, i), "name": "s%d" % i, "folder": "/srv/s%d" % i,
+                 "state": "working", "words": "working", "link": link,
+                 "shell": "https://hub.example/zellij/my%20work" if i % 2 else "https://hub.example/work"}
+                for i, link in enumerate(links)]
+    claude = {"folder": "/home/op/.claude", "error": "", "unreadable": 0, "sessions": sessions, "agent": None}
+    srv.engine.status_result = {**srv.engine.status_result, "claude": claude}
+    for _ in range(2):
+        code, _, body = unix_request(srv.sock, "GET", "/api/status", headers=user(srv))
+        assert code == 200 and json.loads(body)["claude"] == claude
 
 
 def status_of(srv, method, path, headers=None, body=None):

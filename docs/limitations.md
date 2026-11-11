@@ -573,3 +573,15 @@ don't raise these again.
   last step can free more rows than the frame needed (in one column, up to one fewer than the boxes cut). Handing the
   spare rows back, a line each to the tallest boxes, adds a second pass to `_fit_cap` for a few rows.
 - Revisit when: the next change to the watch view's fit, or an operator sees it often.
+
+### A session's `shell` link opens its zellij session, not its tab
+- Kind: known limitation.
+- What the operator sees: the `shell` link on a session's chip (the strip under the page's header) opens the zellij
+  session that session runs in, on whatever tab zellij last showed, not the tab the session is in. When several Claude
+  Code sessions run as tabs of one zellij session, every chip's `shell` is the same link, and the same page as the
+  header's Shell link.
+- Why: zellij's web client addresses a session by URL path and has no way to address a tab (zellij's docs). The name
+  on the chip opens the session itself on claude.ai when Remote Control is on.
+- Revisit when: zellij's web client can open a given tab or pane.
+- Approved: 2026-11-10, the maintainer picked "Both" (the name opens Remote Control, a small link opens zellij) after
+  a question that said zellij web might not jump to one tab, so every click could land on the same page.
