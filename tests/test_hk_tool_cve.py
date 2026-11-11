@@ -49,6 +49,12 @@ def record(osv_id, eco=DEBIAN, name="openssl", aliases=(), upstream=(), vector=N
     return out
 
 
+def write_maps(world, pid, paths):
+    """/proc/<pid>/maps with each of `paths` mapped, in the kernel's shape."""
+    text = "".join("7f0000-7f1000 r-xp 00000000 08:01 %d %s\n" % (n + 1, path) for n, path in enumerate(paths))
+    (world.root / "proc" / str(pid) / "maps").write_text(text)
+
+
 class Host(World):
     """A Debian host: `sources` gives a package's source, `files` what it lists, `kernel` the package with the running
     kernel. `feeds` are read through the FakeFeeds of the test."""
@@ -76,8 +82,7 @@ class Host(World):
         if package:
             self.owned[exe] = package
         if maps:
-            text = "".join("7f0000-7f1000 r-xp 00000000 08:01 %d %s\n" % (n + 1, path) for n, path in enumerate(maps))
-            (self.root / "proc" / str(pid) / "maps").write_text(text)
+            write_maps(self, pid, maps)
 
     def __call__(self, argv, timeout=10, errors="replace"):
         if argv[:2] == ["dpkg-query", "-W"]:
@@ -149,6 +154,29 @@ def osv_bodies(fake):
 
 def asked(fake):
     return {(q["package"]["ecosystem"], q["package"]["name"], q["version"]) for b in fake.batches() for q in b}
+
+
+LIBC = "/usr/lib/x86_64-linux-gnu/libc.so.6"    # as a process maps it; Debian 12's libc6 lists /lib/x86_64-linux-gnu/
+LOCALE = "/usr/lib/locale/C.utf8/LC_CTYPE"    # mapped by most processes, and in no package
+
+
+def kept(host, name, pid, maps=(LIBC,), lists=True):
+    """A kept container's root (Debian 12, libc6 2.36-9) and its main process `pid`, running /usr/sbin/app, which no
+    package lists, with `maps` mapped. `lists=False` leaves out libc6's .list, so its file lists don't read whole."""
+    root = host.container_root(name)
+    if lists:
+        (root / "var/lib/dpkg/info").mkdir()
+        (root / "var/lib/dpkg/info/libc6.list").write_text("/.\n/lib\n/lib/x86_64-linux-gnu/libc.so.6\n/usr/share/doc/libc6\n")
+    host.proc(pid, "/usr/sbin/app", root=root)
+    if maps:
+        write_maps(host, pid, maps)
+    return root
+
+
+def libc_on_kev(fake, cve=A):
+    """libc6 2.36-9 of Debian 12, the containers' release, on the known-exploited list."""
+    hit(fake, record("DEBIAN-" + cve, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
+    fake.add_kev(cve, "GNU", "glibc")
 
 
 # -- the known-exploited tier ----------------------------------------------------------------------------------------
@@ -240,11 +268,61 @@ def test_running_kernel_always_counts(tool, host, fake):
 def test_kev_in_a_kept_container_is_a_warn_naming_it(tool, host, fake):
     docker(host, [ctr("webapp", pid=70), ctr("other", pid=71, digest="sha256:" + "cd" * 32)])
     for pid in (70, 71):
-        host.proc(pid, "/usr/sbin/app", root=host.container_root("c%d" % pid))
-    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
-    fake.add_kev(A, "GNU", "glibc")
+        kept(host, "c%d" % pid, pid)    # the map's /usr/lib is the list's /lib
+    libc_on_kev(fake)
     f = go(tool, host, fake).findings["cve:kev:" + A]
     assert f.text == "%s known exploited (GNU glibc): containers other, webapp" % A
+
+
+def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, host, fake):
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=(LOCALE,))
+    host.proc(71, "/usr/bin/worker", root=host.root / "containers/c")    # a second process of it, mapping the same
+    write_maps(host, 71, [LOCALE])
+    libc_on_kev(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert "cve:kev:" + A not in r.findings and r.rc == 0
+    assert "1 known exploited, no service runs any" in r.text.splitlines()[0]
+    unloaded = r.text.split("**Known exploited, no service runs it**")[1].split("**")[0]
+    assert "- %s (GNU glibc): libc6 (containers db)" % A in unloaded
+
+
+def test_a_kev_a_kept_container_loads_through_another_of_its_processes_is_a_warn(tool, host, fake):
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=(LOCALE,))
+    host.proc(71, "/usr/bin/worker", root=host.root / "containers/c")
+    write_maps(host, 71, [LOCALE, LIBC])
+    libc_on_kev(fake)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
+
+
+@pytest.mark.parametrize("digest", ["sha256:" + "ab" * 32, "sha256:" + "cd" * 32])    # one image, or one release
+def test_of_two_containers_holding_a_kev_only_the_one_that_loads_it_is_named(tool, host, fake, digest):
+    docker(host, [ctr("db", pid=70), ctr("db2", pid=71, digest=digest)])
+    kept(host, "c70", 70, maps=(LOCALE,))
+    kept(host, "c71", 71, maps=(LOCALE, LIBC))
+    libc_on_kev(fake)
+    f = go(tool, host, fake).findings["cve:kev:" + A]
+    assert f.text == "%s known exploited (GNU glibc): containers db2" % A
+    assert (f.group, f.head) == ("cve:kev/db2", "CVEs known exploited: containers db2")
+
+
+@pytest.mark.parametrize("lists, maps", [(False, (LOCALE,)), (True, ())], ids=["file lists not whole", "no maps read"])
+def test_a_container_whose_loads_cannot_be_told_counts_as_loading_what_it_holds(tool, host, fake, lists, maps):
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=maps, lists=lists)
+    libc_on_kev(fake)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
+
+
+def test_a_container_with_no_hit_on_the_list_has_its_loads_left_unread(tool, host, fake, monkeypatch):
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
+    fake.add_kev(B)
+    read = []
+    monkeypatch.setattr(hkinv, "container_file_owners", lambda root, paths: read.append(root) or ({}, True))
+    assert not go(tool, host, fake).findings and read == []
 
 
 def test_a_throwaway_container_is_not_asked_and_counted(tool, host, fake):
@@ -265,12 +343,11 @@ def test_a_unit_labelled_container_is_asked(tool, host, fake):
 def test_same_digest_is_asked_once(tool, host, fake, monkeypatch):
     docker(host, [ctr("one", pid=70), ctr("two", pid=71)])
     for pid in (70, 71):
-        host.proc(pid, "/usr/sbin/app", root=host.container_root("c%d" % pid))
+        kept(host, "c%d" % pid, pid)
     read = []
     real = hkinv.container_packages
     monkeypatch.setattr(hkinv, "container_packages", lambda root: read.append(root) or real(root))
-    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
-    fake.add_kev(A)
+    libc_on_kev(fake)
     r = go(tool, host, fake)
     assert len(read) == 1 and "containers one, two" in r.findings["cve:kev:" + A].text
 
@@ -442,9 +519,8 @@ def test_usn_cves_count_for_kev_and_an_advisory_with_none_is_counted(tool, host,
 
 def test_a_new_place_changes_the_text_not_the_key(tool, host, fake):
     docker(host, [ctr("one", pid=70)])
-    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
-    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
-    fake.add_kev(A)
+    kept(host, "c", 70)
+    libc_on_kev(fake)
     first = go(tool, host, fake).findings["cve:kev:" + A]
     host.package("libc6", "2.40-1")
     host.files["libc6"] = ["/usr/lib/libc.so.6"]
@@ -492,9 +568,8 @@ def test_known_exploited_is_a_group_of_its_own(tool, host, fake):
 
 def test_a_kev_in_a_container_groups_by_the_container(tool, host, fake):
     docker(host, [ctr("one", pid=70)])
-    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
-    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
-    fake.add_kev(A)
+    kept(host, "c", 70)
+    libc_on_kev(fake)
     f = go(tool, host, fake).findings["cve:kev:" + A]
     assert (f.group, f.head) == ("cve:kev/one", "CVEs known exploited: containers one")
 
@@ -1192,9 +1267,8 @@ def test_no_package_asked_with_other_subjects_left_is_not_none_known_exploited(t
 def test_a_known_exploited_hit_in_a_container_outranks_no_package_asked(tool, host, fake):
     host.put("etc/os-release", 'ID=debian\nPRETTY_NAME="Debian GNU/Linux forky/sid"\n')
     docker(host, [ctr("webapp", pid=70)])
-    host.proc(70, "/usr/sbin/app", root=host.container_root("c"))
-    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
-    fake.add_kev(A, "GNU", "glibc")
+    kept(host, "c", 70)
+    libc_on_kev(fake)
     r = go(tool, host, fake)    # the host's own packages go unasked, the container was asked and answered
     head = r.text.splitlines()[0]
     assert head.startswith("Asked 0 of") and "; 1 known exploited, " in head and "no package asked" not in head
@@ -1369,6 +1443,19 @@ def test_judge_is_pure(tool):
     assert judged.card[0].startswith("Asked 4 of 4; 1 known exploited, 1 of them running")
     assert judged.metrics == {"kev": 1, "exposed": 0, "known": 1}
     assert tool.judge(facts, kev, {"cve:kev:" + A}).findings == []
+
+
+def test_unloaded_kev_detail_names_where_each_package_sits(tool):
+    kev = {k: {"vendorProject": "Google", "product": "Chromium", "dateAdded": "2020-01-02", "cveID": k} for k in (A, B)}
+    held = tool.Subject("libxslt", "Alpine:v3.22", "1.1.43-r3", containers={"db", "db2"})
+    both = tool.Subject("libxml2", DEBIAN, "2.12-1", packages={"libxml2"}, containers={"img-a"})
+    host_only = tool.Subject("openssl", packages={"libssl3"})
+    for s, key in ((held, A), (both, B), (host_only, B)):
+        s.vuln(key)
+    judged = tool.judge(tool.Facts(subjects=[held, both, host_only], packages=4, asked=4, now=1793520000.0), kev, set())
+    assert judged.findings == [] and "2 known exploited, no service runs any" in judged.card[0]
+    assert "- %s (Google Chromium): libxslt (containers db, db2)" % A in judged.detail
+    assert "- %s (Google Chromium): libxml2 (the host, containers img-a), openssl" % B in judged.detail
 
 
 # -- what leaves home ------------------------------------------------------------------------------------------------

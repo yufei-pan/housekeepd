@@ -200,7 +200,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   managers don't spell. A daemon that is a script runs as its interpreter, and `owned_exposure` credits the script's
   owner beside the interpreter's. A file another program was handed is no script: `less README` or `find /usr` runs
   nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a tool
-  by its process), or in a kept running container. On the list with no service running it is a card count.
+  by its process), or loaded in a kept running container: one of its processes (those sharing the main process's root)
+  runs or maps a file of it, its exe and maps read as the container sees them and matched by `container_file_owners`
+  (`judge_loaded`, only for a container package hit by the list). A container whose processes aren't known, none of
+  whose maps read, or whose file lists don't read whole counts as loading all it holds. On the list with no service
+  running it and no container loading it is a card count, and `--detail` names the containers that hold it.
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
   container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's
@@ -208,7 +212,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
 - **Groups.** Each tier prints one block per program: `status security known=hide again=warn group`, the head
   `warn [cve:net/<program>] CVEs remote, no login, high impact: <where>`, then a line per CVE under its own key. A CVE on
-  several programs sits in the first name's group. A KEV group names a program that runs, else a container.
+  several programs sits in the first name's group. A KEV group names a program that runs, else a container that loads it.
 - An item in the `expected` param prints no finding and counts. The tier is in the key, so an exposed CVE that joins the
   list is new, and an Expected on one tier leaves the other.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline

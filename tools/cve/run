@@ -9,7 +9,8 @@ from a repository no feed covers is not asked, and the card says so.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push:
-- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service runs it or it's in a kept running container;
+- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service runs it or a kept running container's process has it
+  loaded;
 - `cve:net:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a tunnel.
 Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
 one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
@@ -88,6 +89,7 @@ class Subject:
     packages: set = dataclasses.field(default_factory=set)    # the host's own packages from it
     orphans: set = dataclasses.field(default_factory=set)    # those in no repository
     containers: set = dataclasses.field(default_factory=set)
+    loaded: set = dataclasses.field(default_factory=set)    # of `containers`, those that load it: set for a hit on the list
     programs: set = dataclasses.field(default_factory=set)    # what it is known by, for a program of its own
     exposed: dict = dataclasses.field(default_factory=dict)
     runs: bool = False
@@ -143,6 +145,7 @@ class Run:
         self.named = []    # things not asked, by label
         self.paths = []    # programs not asked, by path
         self.no_feed = []    # kept containers on an OS OSV had nothing for
+        self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
         self.tails = []    # kinds of thing never asked, once any of the rest is
 
     def count(self, one, many=None):
@@ -482,10 +485,12 @@ def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
         for c in group:
             main = known.get(c.pid)
             if main is None or main.root_key == host_key:
+                r.members[c.name] = None
                 if c.network.lower() == "host" or c.ports:
                     unknown.append(c.name)
                 continue
             members = [p for p in procs if p.root_key == main.root_key]
+            r.members[c.name] = (c.pid, members)
             if c.network.lower() == "host":
                 taken.update(p.pid for p in members)
             how = container_exposure(c, members, by_pid, targets, ips)
@@ -618,6 +623,32 @@ def rate_exposed(r):
                     r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
 
 
+def container_loads(r, name):
+    """{(source, version)} of the packages with a file that one of container `name`'s processes runs or has mapped, or
+    None when that can't be told: its processes not known, none of their maps read, or its file lists not read whole.
+    The paths are as the container sees them, as in `container_programs`."""
+    if r.members[name] is None:
+        return None
+    pid, members = r.members[name]
+    maps = [hkinv.mapped_files(p.pid, r.proc) for p in members]
+    if not any(maps):
+        return None
+    paths = {p.exe for p in members} | {path for m in maps for path in m}
+    owners, ok = hkinv.container_file_owners(at(r.root, "/proc/%d/root" % pid), sorted(paths))
+    return set(owners.values()) if ok else None
+
+
+def judge_loaded(r, kev):
+    """Which of the kept containers that hold each package hit by the list load it; one that can't be told counts as
+    loading it. Read only for those: each container costs a pass over its file lists."""
+    loads = {}
+    for s in r.subjects.values():
+        if s.containers and any(k in kev for k in s.vulns):
+            for c in s.containers - set(loads):
+                loads[c] = container_loads(r, c)
+            s.loaded = {c for c in s.containers if loads[c] is None or (s.name, s.version) in loads[c]}
+
+
 def judge_running(r, kev, running):
     """Whether a service runs something of each host package hit by the list. Read only for those: it costs a question each."""
     for s in r.subjects.values():
@@ -728,6 +759,7 @@ def gather(os_info, feeds, run, root="/"):
     served = [p for p in host_procs if p.pid in serving]
     judge_running(r, facts.kev, {p.exe for p in served} | {scripts[p.pid] for p in served if p.pid in scripts}
                   | {path for p in served for path in maps[p.pid]})
+    judge_loaded(r, facts.kev)
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
@@ -746,9 +778,9 @@ def names_of(names):
 
 
 def where_of(subjects):
-    """Where a CVE is live: the programs that run it, then the kept containers that hold it."""
+    """Where a CVE is live: the programs that run it, then the kept containers that load it."""
     programs = {p for s in subjects if s.runs for p in (s.programs or {s.name})}
-    containers = {c for s in subjects for c in s.containers}
+    containers = {c for s in subjects for c in s.loaded}
     parts = [names_of(programs)] if programs else []
     if containers:
         parts.append("containers " + names_of(containers))
@@ -756,8 +788,23 @@ def where_of(subjects):
 
 
 def live_names(subjects):
-    """Programs that run it, else the kept containers that hold it."""
-    return {p for s in subjects if s.runs for p in (s.programs or {s.name})} or {c for s in subjects for c in s.containers}
+    """Programs that run it, else the kept containers that load it."""
+    return {p for s in subjects if s.runs for p in (s.programs or {s.name})} or {c for s in subjects for c in s.loaded}
+
+
+def held_of(subjects):
+    """`libxslt (containers db, db2), openssl`: each package, and the kept containers that hold it; `the host, containers
+    db` when the host's own package is the same question."""
+    on_host, containers = set(), {}
+    for s in subjects:
+        containers.setdefault(s.name, set()).update(s.containers)
+        if s.packages:
+            on_host.add(s.name)
+    words = []
+    for name in sorted(containers):
+        where = (["the host"] if name in on_host else []) + ["containers " + names_of(containers[name])]
+        words.append(cell(name, NAME_MAX) + (" (%s)" % ", ".join(where) if containers[name] else ""))
+    return ", ".join(words[:LINE_MAX]) + (" and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
 
 
 def exposed_names(subjects):
@@ -878,7 +925,7 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
     section("Exposed, remote, no login, high impact", [net_text(k, net[k]) for k in sorted(net)])
     section("Known exploited, no service runs it",
             ["%s (%s): %s" % (k, cell("%s %s" % (kev[k]["vendorProject"], kev[k]["product"]), NAME_MAX),
-                              names_of({s.name for s in listed[k]})) for k in sorted(set(listed) - set(live))])
+                              held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)

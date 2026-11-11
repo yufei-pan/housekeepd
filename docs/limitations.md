@@ -194,7 +194,9 @@ don't raise these again.
   host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one.
-- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops.
+- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. On
+  2026-11-11 two more came, one per host, for a library on a container's disk that no process of it loaded; "A
+  known-exploited CVE in a container's library pushes only while it is loaded" stops those.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
 
@@ -209,6 +211,22 @@ don't raise these again.
 - Revisit when: a real attack path through such a program.
 - Approved: 2026-11-06, "Count services only (Recommended)"; browsers, 2026-11-06, and a Unix socket, 2026-11-07, each
   "Accept, write it down (Recommended)".
+
+### A known-exploited CVE in a container's library pushes only while it is loaded
+- Kind: known limitation.
+- What the operator sees: a known-exploited CVE in a kept running container's OS package pushes only when one of that
+  container's processes runs or maps a file of the package as the tool runs (every 6 hours), and names only the
+  containers that do. A library a container loads per job or on demand (a converter it starts per request, an
+  extension loaded by one query) doesn't push unless it happens to be loaded then; it sits on the card under "no service
+  runs it", and `--detail` names the containers that hold it. Host packages already work this way. A container whose
+  processes, maps or file lists can't be read counts as loading everything it holds, as before.
+- Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
+  2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
+  mapped.
+- Revisit when: a real attack path through a container library loaded only per job, or a missed push for one.
+- Approved: 2026-11-11, the user's pick "Draft it for review (Recommended)", whose text named this cost: "a library that
+  a container loads only per job (a converter it starts per request) would stop pushing unless it happens to be loaded
+  when the tool runs. Host packages already work this way."
 
 ### A push spent on one program silences a later one on the same CVE
 - Kind: deferred.
