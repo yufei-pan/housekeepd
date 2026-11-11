@@ -426,11 +426,13 @@ that are tabs of one zellij session share one `shell` link (docs/limitations.md)
 them: they follow under the label `housekeepd's agent`, one dashed chip per running turn, oldest first, since the page
 is where they are reached. Each is a link to its case (where its prompt is answered): the case's number, its title on
 one line (cut, the whole title its tooltip), `working` or `waiting for you`, amber while it waits on a prompt, and the
-subagents that turn has working, as a session's (`agents not tracked` when its process can't be found). With none open
-the strip says so. Until the hook has run once under a session since the boot, the strip says `subagents not tracked:
-no hook has run since boot` in place of the counts, so no count reads as none. The hub's own dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working · 1
-waiting for you (web) · 1 idle · 5 subagents · housekeepd's agent: 7 turns · 2 subagents · 1 waiting for you (case
-223)`, the waiting names and cases in amber; each prompt has its own lines under it. `hk <host>` has none. Nothing here
+subagents that turn has working, as a session's (`agents not tracked` when its process can't be found). A terminal's
+`claude --resume` of a running turn's session is yours, a chip of its own. With none open the strip says so. Until the
+hook has recorded its first event since the boot (an agent's start, a task, a turn's end), the strip says `subagents
+not tracked: no hook has recorded since boot` in place of the counts, so no count reads as none. The hub's own
+dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working · 1 waiting for you (web) ·
+1 idle · 5 subagents · housekeepd's agent: 7 turns · 2 subagents · 1 waiting for you (case 223)`, the waiting names
+and cases in amber; each prompt has its own lines under it. `hk <host>` has none. Nothing here
 opens a case or pushes. The list comes from Claude Code's own records of the daemon's user
 (`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call: a record counts while its process
 runs (not exited and waiting to be reaped) with the start time it names; only interactive sessions are listed (no
@@ -465,9 +467,9 @@ The hook prints nothing and always exits 0, so it can't stop or change a session
 each at load 21, beside any other PostToolUse hook rather than after it (Claude Code runs them at once), so a call takes
 no longer than its slowest hook; the 10 s `timeout` only stops a hung one. It keeps one empty file per agent running a
 turn, and one per background task an agent started, named by the session's process, in `/run/housekeepd-subagents`
-(root's tmpfs: the daemon runs as root and lists root's sessions). It makes that folder only once it has found a Claude
-Code session above it, so a test run outside one leaves the "not tracked" words in place. The rest is what Claude Code
-does (measured on 2.1.322, hkcore/subagents.py):
+(root's tmpfs: the daemon runs as root and lists root's sessions). It makes that folder at the first event it records
+under a Claude Code session it has found above it, so a test run outside one leaves the "not tracked" words in place.
+The rest is what Claude Code does (measured on 2.1.322, hkcore/subagents.py):
 - An agent waiting on its own background command or Monitor (a builder on its test suite) counts while that runs, the
   session reading `working` meanwhile; Claude Code itself calls it waiting on its own background work. A Monitor that
   ends with no output wakes no one, so one that isn't persistent counts until Claude Code's own timeout for it at the

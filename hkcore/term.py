@@ -698,7 +698,7 @@ def claude_line(claude):
         parts.append("%d in another state" % unknown)
     if claude.get("agents_words"):    # the server's total: none from a daemon from before it was sent
         parts.append(safe(str(claude["agents_words"])))
-    elif claude.get("agents_note"):    # no hook has run since the boot: none counted is no "none"
+    elif claude.get("agents_note"):    # the hook has recorded nothing since the boot: none counted is no "none"
         parts.append(safe(str(claude["agents_note"])))
     if unreadable:
         parts.append("%d record%s unreadable" % (unreadable, "" if unreadable == 1 else "s"))

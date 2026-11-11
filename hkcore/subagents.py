@@ -35,10 +35,10 @@ One empty file per agent running a turn, `<pid>.<start time>.<agent id>`, and on
 `<pid>.<start time>.<agent id>.<task id>` (`.<deadline>` after it for a Monitor that isn't persistent: epoch seconds),
 in one folder: an event creates or unlinks files, so nothing needs a lock. An agent counts while it has either: its own
 goes at its SubagentStop, and a task's while it runs. The folder is on tmpfs under /run, since every session ends at a
-reboot, and with them all a record names. The hook makes it once it has found a Claude Code session above it, so a
-folder that isn't there means no hook has run under one since the boot: the status says the subagents aren't tracked,
-never that there are none. The daemon runs as root and lists root's sessions: the hook in those sessions runs as root
-too, so both use FOLDER."""
+reboot, and with them all a record names. The hook makes it at the first event it records, one under a Claude Code
+session it has found above it: an event it has no use for makes none, so a hook may have run while there is no folder.
+Until there is one the status says the subagents aren't tracked, never that there are none. The daemon runs as root and
+lists root's sessions: the hook in those sessions runs as root too, so both use FOLDER."""
 import json
 import math
 import os
@@ -46,12 +46,15 @@ from pathlib import Path
 import re
 import time
 
-from hkcore.sessions import PROC, _stat, config_dir
+from hkcore.sessions import PROC, _read, _stat, config_dir
 
 # an agent's or a task's id ("a" and 16 hex digits, "b" and 8 more in 2.1.322): anything else names no file. A record
 # is the pid and start time (/proc/<pid>/stat field 22) of the session's process, then the agent, then for a task the
-# task and, for a Monitor, when it ends at the latest: more dots, so the two never match each other's pattern.
-ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# task and, for a Monitor, when it ends at the latest: more dots, so the two never match each other's pattern. 107 is
+# the most two ids can take of a name under NAME_MAX (255): the rest is at most 41, a pid of 7 digits (pid_max's limit,
+# 4194304), a start time of 20 (a 64-bit count), a deadline of 10 (epoch seconds to 2286, as a Monitor's timeout_ms is
+# at most 1 h) and 4 dots.
+ID = re.compile(r"[A-Za-z0-9_-]{1,107}")
 RECORD = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)" % ID.pattern)
 TASK = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)\.(%s)(?:\.([0-9]+))?" % (ID.pattern, ID.pattern))
 # The tools whose PostToolUse names a background task the agent running them started, and the field naming it.
@@ -72,7 +75,7 @@ FOLDER = Path("/run/housekeepd-subagents")    # root's: the daemon and the sessi
 def counts(root, now=None):
     """{(pid, start time): how many subagents that Claude Code process has at work}, from the records in `root`: an
     agent counts while it runs a turn (its own record) or waits on a task of its own that still runs (the task's, until
-    its deadline when it has one). None when there is no folder: no hook has run under a session since the boot, so
+    its deadline when it has one). None when there is no folder: the hook has recorded nothing since the boot, so
     nothing is known. (The hook makes it, as root and 0700, so it is never there and unreadable.)"""
     now = time.time() if now is None else now
     try:
@@ -89,24 +92,39 @@ def counts(root, now=None):
 
 def session_process(pid, proc=PROC, claude=None):
     """(pid, start time) of the Claude Code session `pid` runs under: the nearest of it and its parents, at most UP
-    levels up, that has a session record in `claude`/sessions (config_dir); None when there is none."""
+    levels up, whose session record in `claude`/sessions (config_dir) is its own; None when there is none."""
     sessions = Path(config_dir() if claude is None else claude) / "sessions"
     for _ in range(UP + 1):
         live = _stat(proc, pid)    # None for pid 0, init's parent
         if live is None:
             return None
-        if os.path.isfile(sessions / ("%d.json" % pid)):
+        if _own_record(sessions / ("%d.json" % pid), live[1]):
             return pid, live[1]
         pid = live[0]
     return None
+
+
+def _own_record(path, start):
+    """True when `path` is the session record of the process started at `start`: its `procStart` says so, as
+    sessions._open checks, so a dead session's record whose pid a parent of the hook has now is passed over. One that
+    doesn't parse is taken as the live process's, caught mid-write (Claude Code's own reader rereads such a record of
+    a live pid): passing it over loses the event, and a dead one's needs both a write cut short and its pid reused by a
+    parent. False when there is no record."""
+    try:
+        record = json.loads(_read(path))
+    except ValueError:
+        return True
+    except OSError:
+        return False
+    return isinstance(record, dict) and record.get("procStart") == start
 
 
 def hook(data, root, *, pid=None, proc=PROC, claude=None, now=None):
     """One hook call, `data` the JSON Claude Code sent on stdin, `pid` the hook's parent (this process's, by default).
     Input it can't use and a folder it can't write are no error here; anything else raises, and the command
     (bin/hk-subagents) is what keeps a session safe: it catches everything, prints nothing and exits 0. The folder is
-    made only once a Claude Code session is found above the hook, so it means a hook ran under one (a test run as root
-    outside a session leaves none)."""
+    made at the first event it records, once a Claude Code session is found above the hook (a test run as root outside
+    a session leaves none)."""
     try:
         event = json.loads(data)
     except ValueError:
@@ -125,6 +143,9 @@ def hook(data, root, *, pid=None, proc=PROC, claude=None, now=None):
         if not (isinstance(task, str) and ID.fullmatch(task)):
             return    # in the foreground
         what = agent + "." + task
+        # No persistent Monitor reaches here in 2.1.322: its code makes each one non-persistent, timeout at most 30 min
+        # (10 in a `claude -p` with no stream input), while its remote flag `tengu_breezy_crescent` is on (its default,
+        # and as served on 2026-11-11; the public build reads no local override of it)
         if tool == "Monitor" and response.get("persistent") is not True and type(bound) in (int, float) and bound > 0:
             what += ".%d" % math.ceil(now + bound / 1000)    # Claude Code's own end for it, at the latest
     elif name == "PostToolUse" and tool == "TaskStop":
@@ -139,7 +160,7 @@ def hook(data, root, *, pid=None, proc=PROC, claude=None, now=None):
         owner = session_process(os.getppid() if pid is None else pid, proc, claude)
         if owner is None:
             return
-        os.makedirs(root, mode=0o700, exist_ok=True)    # "not tracked" ends with the first hook under a session
+        os.makedirs(root, mode=0o700, exist_ok=True)    # "not tracked" ends with the first event recorded
         prefix = "%d.%s." % owner
         if name == "SubagentStart" or name == "PostToolUse" and tool != "TaskStop":
             Path(root, prefix + what).touch(mode=0o600)    # new again on a resume, for a list's RECENT_S

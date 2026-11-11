@@ -250,7 +250,7 @@ def test_a_folder_that_cannot_be_read_says_why_and_never_no_sessions(tmp_path):
 def test_the_agents_turns_are_its_item_and_never_the_users_chips(tmp_path):
     claude, proc = tmp_path / "claude", tmp_path / "proc"
     record(claude, 601, "mine", startedAt=T0)
-    record(claude, 602, "agent-turn")    # a turn of housekeepd's agent: matched by sessionId
+    record(claude, 602, "agent-turn", entrypoint="sdk-cli")    # a turn of housekeepd's agent: matched by sessionId
     for pid in (601, 602):
         proc_entry(proc, pid)
     part = sessions.status_part(claude, {12: "agent-turn"}, set(), {12: "Disk almost full"}, proc=proc)
@@ -258,8 +258,8 @@ def test_the_agents_turns_are_its_item_and_never_the_users_chips(tmp_path):
     assert part["agent"] == {"state": "working", "parts": [{"text": "housekeepd's agent: 1 turn"}],
                              "turns": [{"case": 12, "title": "Disk almost full", "state": "working",
                                         "words": "working", "agents": None, "agents_words": ""}]}
-    nothing = sessions.status_part(claude, {}, {7}, {}, proc=proc)    # no turn: no item, and the record is the user's
-    assert nothing["agent"] is None and [s["name"] for s in nothing["sessions"]] == ["mine", "agent-turn"]
+    nothing = sessions.status_part(claude, {}, {7}, {}, proc=proc)    # no turn: no item, and a print run is no chip
+    assert nothing["agent"] is None and [s["name"] for s in nothing["sessions"]] == ["mine"]
     waits = sessions.status_part(claude, {12: "agent-turn"}, {12, 99}, {}, proc=proc)["agent"]
     assert waits["state"] == "waiting" and waits["turns"] == [{"case": 12, "title": "", "state": "waiting",
                                                                 "words": "waiting for you", "agents": None,
@@ -309,7 +309,8 @@ def test_one_status_call_costs_a_few_milliseconds_on_a_hundred_records(tmp_path)
     for i in range(100):
         proc_entry(proc, 1000 + i, ppid=3000 + i)
         proc_entry(proc, 3000 + i, ppid=2, argv=("bash",), comm="bash")
-        record(claude, 1000 + i, "s%d" % i, status=("busy", "idle", "waiting")[i % 3])
+        record(claude, 1000 + i, "s%d" % i, status=("busy", "idle", "waiting")[i % 3],
+               entrypoint="sdk-cli" if i < 5 else "cli")    # the first 5 are turns of housekeepd's agent
         (claude / "sessions" / ("%d.key" % (1000 + i))).write_text("never read")
     turns = {i: "s%d" % i for i in range(5)}
     best = min(_timed(lambda: sessions.status_part(claude, turns, {1}, {}, zellij_url=ZELLIJ, proc=proc))
@@ -369,9 +370,11 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
         assert part["sessions"][0]["agents_words"] == "1 agent" and part["agents_note"] == ""
         assert [p["text"] for p in part["agent"]["parts"]][:3] == ["housekeepd's agent: 1 turn", " · ", "2 subagents"]
         assert title and title in [c["title"] for c in engine.status(time.time())["open_cases"]]    # the list's own
-        record(claude, 702, "agent-de", status="waiting", sessionId=turn)    # even one Claude Code labelled interactive
+        proc_entry(proc, 703)
+        record(claude, 703, "terminal", sessionId=turn)    # the user's `claude --resume` of it: the same id, `cli`
         part = engine.status(time.time())["claude"]
-        assert [s["name"] for s in part["sessions"]] == ["mine"] and part["unreadable"] == 0
+        assert [s["name"] for s in part["sessions"]] == ["mine", "terminal"] and part["unreadable"] == 0
+        assert [t["agents"] for t in part["agent"]["turns"]] == [2]    # still the turn's own process's
         assert part["folder"] == str(claude) and part["error"] == ""
         store.update_case(cid, closed=time.time(), close_reason="fixed")    # a fix can close it while a prompt waits
         status = engine.status(time.time())

@@ -1733,14 +1733,17 @@ marked as named (its time set to 0), and the rest go, all but those no list has 
 goes, its turn having ended, and its tasks' stay while the list names them, so it counts while it waits on its test
 run; one with no usable id decides nothing. One that ended unseen goes at the main agent's next Stop (a task-list kill
 brings one at once), and one a list once named goes at the first list that misses it, while a resume's touch makes it
-new again. The hook finds the session's process as the nearest of its parents with a session record, so a record
-names the process, not the session id: `/clear` changes the id and keeps the process and its agents. A file per record
-needs no lock, and tmpfs empties at a reboot, when every session ends. The hook makes the folder only once it has
-found a session above it, so no folder means no hook has run under one since the boot (a test run as root outside a
-session makes none): `subagents.counts` is then None, each count null and `claude.agents_note` the server's words for
+new again. The hook finds the session's process as the nearest of its parents with a session record of its own (its
+`procStart` that process's start time, as the status checks: a dead session's record on a pid a shell has now is passed
+over), so a record names the process, not the session id: `/clear` changes the id and keeps the process and its
+agents. A file per record needs no lock, and tmpfs empties at a reboot, when every session ends. The hook makes the
+folder at the first event it records, under a session it has found above it (an event it has no use for, or a test
+run as root outside a session, makes none), so no folder means it has recorded nothing since the boot, not that no
+hook has run: `subagents.counts` is then None, each count null and `claude.agents_note` the server's words for
 it, never a count of 0. `Engine.status` reads the folder once and `status_part` gives each live session the count of
-its own pid and start time, and each of housekeepd's turns the count of the process whose record has its session id
-(`-p` writes one, and `--resume` keeps the id; with none found, null, and the words `agents not tracked`), with
+its own pid and start time, and each of housekeepd's turns the count of the process whose `claude -p` record
+(`entrypoint` `sdk-cli`) has its session id (`-p` writes one, and `--resume` keeps the id; with none found, null, and
+the words `agents not tracked`; a terminal's `claude --resume` of it, `cli`, is the user's session), with
 `agents_words`, the sessions' total (`claude.agents`, `claude.agents_words`) and the turns' in `parts` built by the
 server; a count of a process no longer running is never read. hk shows the server's total; the page shows each chip's
 words, dim, which stay whole on one line in a turn's chip (its title gives way). What Claude Code does at each event

@@ -1330,7 +1330,7 @@ def test_the_line_shows_the_servers_total_of_subagents_at_work_never_amber():
 
 
 def test_while_subagents_are_not_tracked_the_line_says_so_in_the_servers_words_and_the_turns_count_their_own():
-    note = "subagents not tracked: no hook has run since boot"
+    note = "subagents not tracked: no hook has recorded since boot"
     st = claude_status([_session("api", "working", None), _session("web", "idle", None)], _agent([7]))
     st["claude"]["agents_note"] = note
     assert render_dashboard(st, 300, False).splitlines()[1] == (

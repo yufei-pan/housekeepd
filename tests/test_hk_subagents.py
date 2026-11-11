@@ -312,7 +312,7 @@ def test_a_subagents_stop_without_a_usable_agent_id_decides_nothing(box):
 
 @pytest.mark.parametrize("data", [
     b"", b"not json", b"[]", b'"x"', b"\xff\xfe", event("SubagentStart", agent_id="../x"),
-    event("SubagentStart", agent_id="a/b"), event("SubagentStart", agent_id=""), event("SubagentStart", agent_id="a" * 65),
+    event("SubagentStart", agent_id="a/b"), event("SubagentStart", agent_id=""), event("SubagentStart", agent_id="a" * 108),
     event("SubagentStart", agent_id=7), event("SubagentStart"), event("Notification", agent_id=A1),
     event("PreToolUse", tool_name="TaskStop", tool_input={"task_id": A1}),
     event("PostToolUse", tool_name="Bash", agent_id="a.b", tool_response={"backgroundTaskId": T1}),
@@ -321,6 +321,15 @@ def test_a_subagents_stop_without_a_usable_agent_id_decides_nothing(box):
 def test_what_the_hook_cannot_use_writes_no_record(box, data):
     box.hook(data)
     assert box.names() == []
+
+
+def test_the_longest_ids_still_make_a_name_the_file_system_takes(tmp_path):
+    """The ID cap's reason: the widest pid (pid_max's limit), start time (64 bits) and deadline (epoch seconds to 2286)
+    with two ids of 107 make a name of NAME_MAX, 255."""
+    name = "%d.%s.%s.%s.%d" % (4194304, "1" * 20, "a" * 107, "b" * 107, 9999999999)
+    assert len(name) == 255 == os.pathconf(tmp_path, "PC_NAME_MAX")
+    (tmp_path / name).touch()
+    assert subagents.TASK.fullmatch(name) and not subagents.ID.fullmatch("a" * 108)
 
 
 def test_the_folder_is_made_by_the_first_hook_under_a_session_and_by_nothing_else(box):
@@ -357,6 +366,27 @@ def test_the_session_is_found_up_to_8_levels_above_the_hook_and_no_further(box):
     assert box.names() == []
     box.start(A1, under=5108)    # 8 levels below
     assert box.names() == [rec(A1, 5100, "5000")]
+
+
+def test_a_dead_sessions_record_whose_pid_the_hooks_shell_has_now_is_passed_over(box):
+    """A record names its process by `procStart`, as the status reads it: one a dead session left, its pid the hook's
+    shell's now, isn't the shell's, so the agent is the live session's above it, and the session counts it."""
+    proc_entry(box.proc, SHELL, ppid=CLAUDE, start="900", argv=("/bin/sh", "-c", "hk-subagents"), comm="sh")
+    record(box.claude, SHELL, "dead", procStart="12")
+    box.start(A1)
+    assert box.names() == [rec(A1)]
+    part = sessions.status_part(box.claude, {}, set(), {}, proc=box.proc, agents=box.count())
+    assert [(s["id"], s["agents"]) for s in part["sessions"]] == [(S1, 1), (S2, 0)]
+    record(box.claude, SHELL, "a-session", procStart="900")    # a record of the shell's own: the shell is a session
+    box.start(A2)
+    assert box.names() == [rec(A1), rec(A2, SHELL, "900")]
+
+
+def test_a_sessions_record_caught_mid_write_is_still_its_own(box):
+    """Claude Code's own reader rereads a live pid's record that doesn't parse: passing it over would lose the event."""
+    (box.claude / "sessions" / ("%d.json" % CLAUDE)).write_text('{"pid": %d, "sessionId": "0a3e' % CLAUDE)
+    box.start(A1)
+    assert box.names() == [rec(A1)]
 
 
 def test_a_folder_that_cannot_be_written_is_no_error(box, tmp_path):
@@ -529,7 +559,7 @@ def test_with_no_hook_run_since_boot_the_status_says_subagents_are_not_tracked_n
         proc_entry(proc, pid)
     untracked = subagents.counts(tmp_path / "agents")
     part = sessions.status_part(claude, {12: S2}, set(), {}, proc=proc, agents=untracked)
-    assert part["agents_note"] == "subagents not tracked: no hook has run since boot"
+    assert part["agents_note"] == "subagents not tracked: no hook has recorded since boot"
     assert [(s["agents"], s["agents_words"]) for s in part["sessions"]] == [(None, "")]
     assert [(t["agents"], t["agents_words"]) for t in part["agent"]["turns"]] == [(None, "")]
     assert [p["text"] for p in part["agent"]["parts"]] == ["housekeepd's agent: 1 turn"]    # the note says it, once
@@ -566,6 +596,30 @@ def test_a_turn_of_housekeepds_agent_has_the_subagents_of_its_own_process(tmp_pa
     assert [(t["agents"], t["agents_words"]) for t in part["agent"]["turns"]] == [(0, "")]
     one = sessions.agent_item({7: S1}, set(), {}, {7: 1})
     assert [p["text"] for p in one["parts"]] == ["housekeepd's agent: 1 turn", " · ", "1 subagent"]
+
+
+@pytest.mark.parametrize("order", [sorted, lambda names: sorted(names, reverse=True)], ids=["turn-first", "turn-last"])
+def test_a_terminal_resume_of_a_running_turn_is_the_users_session_and_the_turn_keeps_its_count(tmp_path, monkeypatch,
+                                                                                                order):
+    """`claude --resume <id>` in a terminal of a turn that runs: two live processes on one session id. The turn's
+    record is its `claude -p` one (`entrypoint` `sdk-cli`, as Claude Code 2.1.322 writes it) whichever the folder lists
+    last, and the terminal's is the user's session, with its own count."""
+    claude, proc, root = tmp_path / "claude", tmp_path / "proc", tmp_path / "agents"
+    record(claude, 4201, "turn", sessionId="S-turn", entrypoint="sdk-cli")
+    record(claude, 4300, "terminal", sessionId="S-turn")    # `cli`
+    for pid in (4201, 4300):
+        proc_entry(proc, pid)
+    root.mkdir()
+    for name in (rec(A1, 4201, "5000"), rec(A2, 4201, "5000"), rec(A3, 4201, "5000"), rec(A1, 4300, "5000")):
+        (root / name).write_text("")
+    agents = subagents.counts(root)
+    listdir = os.listdir
+    monkeypatch.setattr(sessions.os, "listdir", lambda path: order(listdir(path)))
+    assert sessions.os.listdir(claude / "sessions") == order(["4201.json", "4300.json"])
+    part = sessions.status_part(claude, {12: "S-turn"}, set(), {}, proc=proc, agents=agents)
+    assert [(t["case"], t["agents"], t["agents_words"]) for t in part["agent"]["turns"]] == [(12, 3, "3 agents")]
+    assert [(s["name"], s["agents"]) for s in part["sessions"]] == [("terminal", 1)]
+    assert part["agents_words"] == "1 subagent"
 
 
 def test_the_engines_status_counts_from_the_folder_it_was_given(tmp_path):

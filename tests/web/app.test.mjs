@@ -3845,7 +3845,7 @@ test("a turn chip of housekeepd's agent shows the subagents its process has work
 });
 
 test("while subagents aren't tracked the strip says so in the server's words, once", async () => {
-  const note = "subagents not tracked: no hook has run since boot";
+  const note = "subagents not tracked: no hook has recorded since boot";
   const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle", { agents: null }), SESS("web", "working",
     { agents: null })], agents_note: note, agent: AGENT_ON(12) }));
   assert.deepEqual(byClass(strip, "sess-note").map((e) => e.textContent), [note]);
