@@ -3134,6 +3134,27 @@ def test_hk_suggest_help_needs_no_case(srv):
     assert "hk suggest" in run_hk(["--help"], srv)[1]
 
 
+def test_hk_case_dismisses_a_fold_by_the_list_hk_prints(srv, book):
+    cids = [_rule_case(book, source="event", kind="capture", title="Call Trace", ident="event:%d" % i) for i in range(5)]
+    a, b, c, d, e = cids
+    for argv in (["case", "%d-%d,%d" % (a, b, d), "dismiss"],    # one word, as typed
+                 ["case", "%d," % c, "%d" % e, "dismiss", "seen", "it"]):    # pasted across words, then a reason
+        assert run_hk(argv, srv)[0] == 0, argv
+    assert srv.engine.calls[-2:] == [("dismiss_cases", [a, b, d], ""), ("dismiss_cases", [c, e], "seen it")]
+    assert all(book.case(x)["closed"] is not None for x in cids)
+    assert book.case(e)["close_reason"] == "dismissed: seen it"
+    code, out, err = run_hk(["case", "[cases %d-%d, %d]" % (a, b, d), "dismiss"], srv)    # hk's own tag, quoted
+    assert (code, out, err) == (0, "nothing to dismiss; closed already: %d-%d, %d\n" % (a, b, d), "")
+    rule = _rule_case(book)
+    code, out, err = run_hk(["case", "%d,%d" % (a, rule), "dismiss"], srv)    # a list takes captures only
+    assert code == 2 and "is a rule case" in err
+    before = len(srv.engine.calls)
+    for argv in (["case", "%d,%d" % (a, b), "noise"], ["case", "%d-%d" % (b, a), "dismiss"]):
+        code, out, err = run_hk(argv, srv)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk case"), argv
+    assert len(srv.engine.calls) == before    # nothing was sent
+
+
 def test_hk_case_dismiss_reason_with_a_number(srv, book):
     cid = _idea(srv)
     code, out, err = run_hk(["case", str(cid), "dismiss", "not", "since", "2025"], srv)

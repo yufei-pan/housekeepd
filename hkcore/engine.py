@@ -246,6 +246,31 @@ def tree_bytes(path):
     return total
 
 
+
+FOLD_MARK = " ×%d"    # after a folded row's text: how many notes it stands for
+
+
+def fold_notes(findings):
+    """Event notes that read the same (one tool, one host, the same text as shown, which holds what became of each push)
+    and that Dismiss takes are one row, at the first one's place, so a capture that repeats is one line and one tap: its
+    `cases` lists every note's case, oldest first, and its text ends with FOLD_MARK. The verdict still counts each note.
+    Every other finding stays as it is. One fold, at the source, for the page, hk and the digest alike."""
+    out, at = [], {}
+    for f in findings:
+        if f["dismiss"] is not True:
+            out.append(f)
+            continue
+        key = (f["tool"], f["host"], f["text"])
+        if key in at:
+            at[key]["cases"].append(f["case"])
+        else:
+            at[key] = dict(f, cases=list(f["cases"]))
+            out.append(at[key])
+    for f in at.values():
+        if len(f["cases"]) > 1:
+            f["text"] += FOLD_MARK % len(f["cases"])
+    return out
+
 class Engine:
     def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
                  pool_size=None, slow_pool_size=None, env=None, cases=None, claude_dir=None,
@@ -1360,20 +1385,48 @@ class Engine:
                                                actions=self._actions(row, latest, {}))
 
     def dismiss_case(self, case_id, now, reason=""):
-        """Dismiss: the case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later
-        (a finding's case refuses here, with ValueError, and its turn goes on). A tool case with an open proposal is a
-        Reject, and its parent is told, with the reason when there is one. The stop and the telling are out of the case's
-        locks: they write to a process. False when the case had closed already, and the reason went nowhere.
-        A capture's event note goes with it, silently (_close_note), also when the case had closed by itself before: the
-        note's own Dismiss is this one. One lock around both, so two taps close each once."""
-        closed = self.proposals.reject_case(case_id, reason.strip() or "dismissed", now)
-        if not closed:
+        """Dismiss on one case: dismiss_cases([case_id]) is True when this tap closed something, the case or its note."""
+        return bool(self.dismiss_cases([case_id], now, reason))
+
+    def dismiss_cases(self, case_ids, now, reason=""):
+        """Dismiss: each case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later.
+        A tool case with an open proposal is a Reject, and its parent is told, with the reason when there is one. A
+        capture's event note goes with it, silently (_close_note), also when the case had closed by itself before: the
+        note's own Dismiss, and a fold's (several notes on one row), is this one. Returns the ids this tap closed
+        something on (the case or its note), in the order given; the others had closed already, and the reason went
+        nowhere for them.
+        Every case is looked up and checked first (LookupError, ValueError naming it: a finding's case, a security case
+        before its push, and in a list of several anything but a capture), so a list that holds one it refuses changes
+        nothing. The checks and the closes are under the
+        engine's lock, so two taps close each case and note once. A turn stops only on a case this tap closed: one that
+        had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). The stop and the
+        telling are out of the case's locks: they write to a process."""
+        ids = list(dict.fromkeys(case_ids))
+        with self._lock:
+            for cid in ids:
+                case = self.cases._case(cid)
+                if len(ids) > 1 and case["kind"] != "capture":    # a typed range can't sweep up anything but notes
+                    raise ValueError("case %d is a %s case: several cases at once are a fold of event notes; dismiss it "
+                                     "on its own" % (cid, case["kind"]))
+                refused = self.cases.dismiss_refused(case)
+                if refused:
+                    raise ValueError(refused if len(ids) == 1 else "case %d: %s" % (cid, refused))
+        done, stop = [], []
+        for cid in ids:
+            if self.proposals.reject_case(cid, reason.strip() or "dismissed", now):
+                done.append(cid)
+                stop.append(cid)
+                continue
             with self._lock:
-                closed = self.cases.dismiss(case_id, now, reason)
-                if closed:
-                    self._close_note(case_id, now)
-        self.agent.stop_turn(case_id, "dismissed", now)
-        return closed
+                was_open = self.store.case(cid)["closed"] is None
+                if self.cases.dismiss(cid, now, reason):
+                    done.append(cid)
+                    self._close_note(cid, now)
+                    if was_open:
+                        stop.append(cid)
+        for cid in stop:
+            self.agent.stop_turn(cid, "dismissed", now)
+        return done
 
     def _close_note(self, case_id, now):
         """A person ended capture case `case_id` (Dismiss, Resolve): its event note leaves the page and hk's count now,
@@ -1504,7 +1557,8 @@ class Engine:
                      "text": r["text"], "since": r["first_seen"], "actions": self._actions(r, latest, actions),
                      "case": r["case_id"], "kind": r["kind"] or "", "quiet": self._quiet(r),
                      "look": agent["enabled"] and r["case_id"] is None,    # the page's and hk's Look
-                     "dismiss": self._dismisses(r)} for r in rows]    # and Dismiss: of its case (cases.dismisses_note)
+                     "dismiss": self._dismisses(r),    # and Dismiss: of its case (cases.dismisses_note)
+                     "cases": [r["case_id"]] if r["case_id"] is not None else []} for r in rows]
         for f in findings:    # the one place the suffixes are built: the page, hk and hwstat show them as sent
             for a in f["actions"]:    # the confirm's words: the fix tool's own label filled in, None without one
                 tool = self.tools.get(a["tool"])
@@ -1515,6 +1569,7 @@ class Engine:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name
             if f["autofix"]:
                 f["text"] += " (auto-fix %s)" % f["autofix"]
+        findings = fold_notes(findings)
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])

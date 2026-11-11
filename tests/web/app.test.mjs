@@ -2773,10 +2773,22 @@ test("a finding the server marks look has Look into it on its row, which goes to
   winListeners.hashchange();
 });
 
-test("a note the server marks dismiss has Dismiss on its row: one tap, no confirm, a Dismiss of its case, and the poll takes it away", async () => {
-  const note = { ...NOTE, id: 12, tool: "firewatcher", key: "event:7", case: 410, look: false, dismiss: true,
+// The queues these share with every test start empty and end empty, so a failure here can't hand its answer on.
+async function withQueues(work) {
+  statuses.length = 0;
+  answers.length = 0;
+  try {
+    await work();
+  } finally {
+    statuses.length = 0;
+    answers.length = 0;
+  }
+}
+
+test("a note the server marks dismiss has Dismiss on its row: one tap, no confirm, a Dismiss of its case, and the poll takes it away", () => withQueues(async () => {
+  const note = { ...NOTE, id: 12, tool: "firewatcher", key: "event:7", case: 410, cases: [410], look: false, dismiss: true,
     text: "disk stall (kept quiet by owl)" };
-  const kept = { ...NOTE, id: 13, key: "kept-note", look: false, dismiss: false, text: "a kept reboot" };
+  const kept = { ...NOTE, id: 13, key: "kept-note", look: false, dismiss: false, cases: [], text: "a kept reboot" };
   const rowOf = (words) => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes(words));
   statuses.push({ ...status(T, [note, kept]), run_code: "code-9" });
   window.location.hash = "";
@@ -2787,20 +2799,62 @@ test("a note the server marks dismiss has Dismiss on its row: one tap, no confir
   const confirms = [];
   const realConfirm = window.confirm;
   window.confirm = (q) => (confirms.push(q), true);
-  sent.length = 0;
-  statuses.push({ ...status(T, [kept]), run_code: "code-9" });    // the poll after the tap: the note has gone
-  named(rowOf("disk stall"), "Dismiss").click();
-  await settle();
-  window.confirm = realConfirm;
+  try {
+    sent.length = 0;
+    answers.push({ status: 200, body: { ok: true } });
+    statuses.push({ ...status(T, [kept]), run_code: "code-9" });    // the poll after the tap: the note has gone
+    named(rowOf("disk stall"), "Dismiss").click();
+    await settle();
+  } finally {
+    window.confirm = realConfirm;
+  }
   assert.deepEqual(confirms, []);
   assert.deepEqual(sent, [["/api/cases/410/dismiss", { code: "code-9" }]]);
   assert.equal(rowOf("disk stall"), undefined);
   assert.ok(rowOf("a kept reboot"));
   assert.equal(window.location.hash, "");    // it stays on the home page
-});
+}));
 
-test("a refused note Dismiss stays on its row and can be tried again", async () => {
-  const note = { ...NOTE, id: 14, tool: "firewatcher", key: "event:8", case: 411, look: false, dismiss: true, text: "a late stall" };
+test("a fold's one Dismiss sends every case of it in one request, and the row goes at once, even under a poll in flight", () => withQueues(async () => {
+  const fold = { ...NOTE, id: 15, tool: "firewatcher", key: "event:9", case: 420, cases: [420, 421, 423], look: false,
+    dismiss: true, text: "Call Trace ×3" };
+  const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("Call Trace"));
+  statuses.push({ ...status(T, [fold]), run_code: "code-9" });
+  await poll();
+  await settle();
+  assert.match(rowOf().textContent, /Call Trace ×3/);    // the server's words, as sent
+  sent.length = 0;
+  let release;
+  const held = new Promise((r) => { release = r; });
+  const realFetch = globalThis.fetch;
+  let first = true;
+  globalThis.fetch = async (url, opts) => {    // the first status read hangs: a poll in flight when the tap lands
+    if (url === "/api/status" && first) {
+      first = false;
+      await held;
+    }
+    return realFetch(url, opts);
+  };
+  try {
+    statuses.push({ ...status(T, [fold]), run_code: "code-9" });    // what the poll in flight reads: from before the tap
+    const inFlight = poll();
+    answers.push({ status: 200, body: { ok: true, dismissed: [420, 421, 423], closed_already: [] } });
+    statuses.push({ ...status(T, []), run_code: "code-9" });    // what the poll the tap asked for reads
+    named(rowOf(), "Dismiss").click();
+    await settle();
+    release();
+    await inFlight;
+    await settle();
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(sent, [["/api/cases/420,421,423/dismiss", { code: "code-9" }]]);
+  assert.equal(rowOf(), undefined);    // no wait for the next timer's poll
+}));
+
+test("a refused note Dismiss stays on its row and can be tried again", () => withQueues(async () => {
+  const note = { ...NOTE, id: 14, tool: "firewatcher", key: "event:8", case: 411, cases: [411], look: false, dismiss: true,
+    text: "a late stall" };
   const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("a late stall"));
   statuses.push({ ...status(T, [note]), run_code: "code-9" });
   await poll();
@@ -2810,7 +2864,7 @@ test("a refused note Dismiss stays on its row and can be tried again", async () 
   await settle();
   assert.match(rowOf().textContent, /no case 411/);
   assert.equal(named(rowOf(), "Dismiss").disabled, false);
-});
+}));
 
 test("a refusal stays on the finding's row and the tap can be tried again", async () => {
   const note = { ...NOTE, id: 9, key: "look-refused", look: true, text: "a late reboot" };

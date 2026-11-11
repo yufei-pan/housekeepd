@@ -247,6 +247,8 @@ def seed(engine):
     quiet_case = next(c for c in store.cases(limit=1000) if c["event_id"] == quiet)
     cases.verdict(quiet_case["id"], Verdict(["a loop test the user runs"], push=False), None, now)
     engine.on_event("vps", {"host": "web1", "title": "smbd crashed and restarted", "push": False}, now)
+    for n in range(3):    # one capture that repeats: a fold, one row and one Dismiss
+        engine.on_event("vps", {"host": "vps", "title": "kernel: Call Trace in the nfs client", "push": False}, now + n)
 
     planted = cases.open_ask("A conversation with every kind of line", now)
     for kind in LINE_KINDS:

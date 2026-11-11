@@ -1602,20 +1602,27 @@ class CaseBook:
         why = _reason(reason, self.config.secrets())
         with self._locked():
             case = self._case(case_id)
+            refused = self.dismiss_refused(case)
+            if refused:
+                raise ValueError(refused)
             if case["closed"] is not None and self.event_note(case) is not None:
                 self.store.add_line(case_id, now, "dismissed", "its note dismissed by the user" + (": " + why if why else ""))
                 return True
-            if case["closed"] is not None and case["source"] != "finding":
+            if case["closed"] is not None:
                 return False
-            refused = _dismiss_refused(case, self._off_orphan(case), self.zone)
-            if refused:
-                raise ValueError(refused)
             self.store.add_line(case_id, now, "dismissed", "dismissed by the user" + (": " + why if why else ""))
             if case["decided"] is None:
                 self.store.update_case(case_id, decided="none", decided_at=now)
             word = "done" if case["idea"] == "accepted" else "dismissed"    # the reason is the key's memory either way
             self._close(self.store.case(case_id), word + ": " + why if why else word, now)
             return True
+
+    def dismiss_refused(self, case):
+        """Why `dismiss` refuses this case, or None when it takes it (or answers that it had closed already): the one
+        rule, so Engine.dismiss_cases can check every case of a list before it closes any."""
+        if case["closed"] is not None and (case["source"] != "finding" or self.event_note(case) is not None):
+            return None
+        return _dismiss_refused(case, self._off_orphan(case), self.zone)
 
     def check_of(self, case):
         """The check behind the case, which Resolve runs: (tool, finding) when the case's finding is open and its tool

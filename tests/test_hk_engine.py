@@ -948,6 +948,104 @@ def test_a_tools_note_and_a_hogs_note_have_no_dismiss(engine):
     assert hog["case"] is not None and "dismiss" not in engine.cases.taps(engine.store.case(hog["case"]))
 
 
+def test_a_notes_dismiss_leaves_a_turn_on_its_settled_capture(engine):
+    """Ask Claude on a capture that has settled is what its push's button is for: clearing the note doesn't stop it."""
+    eid, cid = _capture(engine)
+    engine.cases.tick(engine.clock.t + WAIT_S)
+    held = json.dumps({"text": "why did coturn crash?", "typed": True, "at": engine.clock.t})
+    engine.store.update_case(cid, agent_state="limited", agent_held=held)
+    assert engine.dismiss_case(cid, engine.clock.t) is True and _note(engine, eid) is None
+    case = engine.store.case(cid)
+    assert (case["agent_state"], case["agent_held"]) == ("limited", held)
+    assert not any(ln["text"].startswith("stopped") for ln in engine.store.lines(cid))
+    other = engine.cases.open_ask("why is it slow", engine.clock.t)    # any case closed already: its turn goes on too
+    engine.cases.dismiss(other, engine.clock.t)
+    engine.store.update_case(other, agent_state="limited", agent_held=held)
+    assert engine.dismiss_case(other, engine.clock.t) is False and engine.store.case(other)["agent_state"] == "limited"
+    eid, cid = _capture(engine, title="open one")    # one this tap closes: its turn stops, as a case's Dismiss always did
+    engine.store.update_case(cid, agent_state="limited", agent_held=held)
+    assert engine.dismiss_case(cid, engine.clock.t) is True
+    assert engine.store.case(cid)["agent_state"] == "idle" and engine.store.case(cid)["agent_held"] is None
+
+
+def _fold(engine, title):
+    return [f for f in findings(engine) if f["tool"] == "firewatcher" and f["text"].startswith(title)]
+
+
+def test_notes_that_read_the_same_fold_into_one_row_and_one_dismiss_takes_them(engine):
+    eids = [engine.on_event("vps-firewatcher", {"host": "vps", "title": "Call Trace", "push": False}, engine.clock.t + i)
+            for i in range(3)]
+    engine.on_event("vps-firewatcher", {"host": "vps", "title": "other", "push": False}, engine.clock.t)
+    [row] = _fold(engine, "Call Trace")
+    cases = [engine.store.case(c)["id"] for c in row["cases"]]
+    assert row["text"] == "Call Trace ×3" and len(cases) == 3 and row["case"] == cases[0] and row["key"] == "event:%d" % eids[0]
+    assert row["dismiss"] is True and engine.status(engine.clock.t)["verdict"]["notes"] == 4    # each note still counts
+    assert [f["text"] for f in _fold(engine, "other")] == ["other"]    # one alone is no fold
+    assert engine.dismiss_cases(cases, engine.clock.t) == cases
+    assert _fold(engine, "Call Trace") == [] and engine.status(engine.clock.t)["verdict"]["notes"] == 1
+    assert all(engine.store.case(c)["close_reason"] == "dismissed" for c in cases) and calls(engine) == []
+    assert engine.dismiss_cases(cases, engine.clock.t) == []    # a second tap on the same fold: nothing more
+
+
+def test_a_fold_unfolds_as_its_notes_go_and_never_spans_hosts_or_outcomes(engine):
+    a = engine.on_event("c", {"host": "vps", "title": "disk stall", "push": False}, engine.clock.t)
+    b = engine.on_event("c", {"host": "vps", "title": "disk stall", "push": False}, engine.clock.t)
+    engine.on_event("c", {"host": "web1", "title": "disk stall", "push": False}, engine.clock.t)
+    rows = sorted((f["host"], f["text"]) for f in _fold(engine, "disk stall"))
+    assert rows == [("vps", "disk stall ×2"), ("web1", "disk stall")]    # a host is part of a note's identity
+    [first] = [f for f in _fold(engine, "disk stall") if f["host"] == "vps"]
+    engine.dismiss_case(first["cases"][0], engine.clock.t)    # one of the fold, by itself: the other stays
+    [left] = [f for f in _fold(engine, "disk stall") if f["host"] == "vps"]
+    assert left["text"] == "disk stall" and left["key"] == "event:%d" % b and len(left["cases"]) == 1
+    c = engine.on_event("c", {"host": "vps", "title": "disk stall", "push": True}, engine.clock.t)
+    engine.cases.tick(engine.clock.t + WAIT_S)    # triage off: the one sent always_notify pushes, the other to the digest
+    texts = sorted(f["text"] for f in _fold(engine, "disk stall") if f["host"] == "vps")
+    assert texts == ["disk stall (no verdict)", "disk stall (pushed)"] and a != c    # what became of each push tells apart
+
+
+def test_a_folds_dismiss_racing_its_expiry_closes_each_note_once(engine):
+    for n in range(20):
+        title = "race %d" % n
+        for _ in range(3):
+            engine.on_event("c", {"host": "vps", "title": title, "push": False}, engine.clock.t)
+        [row] = _fold(engine, title)
+        cases = row["cases"]
+        engine.clock.t += EVENT_KEEP_S
+        gate, out = threading.Barrier(2), []
+
+        def tap():
+            gate.wait()
+            out.append(engine.dismiss_cases(cases, engine.clock.t))
+
+        def expire():
+            gate.wait()
+            engine.tick(engine.clock.t)
+
+        threads = [threading.Thread(target=tap), threading.Thread(target=expire)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert open_rows(engine) == [] and calls(engine) == []
+        for cid in cases:
+            case = engine.store.case(cid)
+            assert case["closed"] is not None
+            lines = [ln for ln in engine.store.lines(cid) if ln["kind"] in ("dismissed", "closed")]
+            assert len([ln for ln in lines if ln["kind"] == "closed"]) == 1    # closed once, by one or the other
+            assert (cid in out[0]) == (case["close_reason"] == "dismissed")
+
+
+def test_a_list_dismiss_takes_only_captures_and_changes_nothing_when_one_refuses(engine):
+    eid, cid = _capture(engine, title="a")
+    ask = engine.cases.open_ask("why is it slow", engine.clock.t)
+    with pytest.raises(ValueError, match="case %d is a ask case" % ask):
+        engine.dismiss_cases([cid, ask], engine.clock.t)
+    with pytest.raises(LookupError):
+        engine.dismiss_cases([cid, 999], engine.clock.t)
+    assert engine.store.case(cid)["closed"] is None and _note(engine, eid) is not None    # nothing changed
+    assert engine.dismiss_cases([cid, cid], engine.clock.t) == [cid]    # a repeat is one
+
+
 def test_old_sender_push_true_counts_as_always_notify(engine):
     a = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": True}, NOW)
     b = engine.on_event("vps-firewatcher", {"host": "vps", "title": "loop test", "push": False}, NOW)
@@ -996,7 +1094,7 @@ def test_event_title_loses_a_leading_host_name(engine):    # M3: the core adds "
     assert [c[1] for c in calls(engine)][:2] == ["vps: coturn crashed", "vps: coturn crashed"]
     assert calls(engine)[2][1] == "edge-box: coturn crashed"    # an unknown host is kept as given, and stripped too
     texts = sorted(f["text"] for f in findings(engine))
-    assert texts == ["coturn crashed (pushed)"] * 3
+    assert texts == ["coturn crashed (pushed)", "coturn crashed (pushed) ×2"]    # vps's two fold; edge-box's stands apart
     engine.on_event("vps-firewatcher", {"host": "vps", "title": "vps:", "push": False}, NOW)
     assert any(f["text"] == "vps:" for f in findings(engine))    # nothing left after it: kept whole
 
@@ -1069,7 +1167,7 @@ def test_status_shape_verdict_and_order(engine):
     f = s["findings"][0]
     assert f == {"id": 1, "tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
                  "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": "",
-                 "quiet": False, "autofix": "", "look": False, "dismiss": False}
+                 "quiet": False, "autofix": "", "look": False, "dismiss": False, "cases": [1]}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")

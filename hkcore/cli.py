@@ -104,6 +104,7 @@ Commands:
                 hk case <id> resolve [reason...]   you or Claude fixed it (as hk resolve)
                 hk case <id> dismiss          close it, no push: it was not a problem; a capture's note goes with
                                               it, also once the case has closed (hk status names a note's case)
+                hk case 264-265,267-273 dismiss   a fold of notes at once, as hk status lists its cases (captures only)
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
@@ -1203,6 +1204,40 @@ TAP_WORDS = {"dismiss": "dismiss", "dismissed": "dismiss", "close": "dismiss", "
 TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected", "accept": "accepted", "task": "kept as a task"}
 REASON_TAPS = ("resolve", "dismiss", "accept", "task")    # with the id first, the words after one of these are its reason
 CASE_ID = re.compile(r"\s*(?:#|case[/#:]?)?\d+\s*", re.I)
+# a fold's cases as hk prints them (`[cases 264-265, 267-273, 277]`), one word: quoted when it holds spaces
+_ONE = r"#?\d{1,12}(?:-\d{1,12})?"
+CASE_LIST = re.compile(r"\s*\[?\s*(?:cases?[\s/#:]*)?(%s(?:\s*,\s*%s)*)\s*\]?\s*" % (_ONE, _ONE), re.I)
+
+
+def _joined(words):
+    """The words with a list typed across several (`264-265, 267-273, 277`, each piece but the last ending in a comma)
+    as one word, from the first, so hk's own list can be pasted unquoted."""
+    words = list(words)
+    while len(words) > 1 and words[0].rstrip().endswith(",") and CASE_LIST.fullmatch(words[0] + words[1]):
+        words[:2] = [words[0] + words[1]]
+    return words
+
+
+def _case_ref(word):
+    """A case id, or a list of them (with a comma or a range), as one word."""
+    return bool(CASE_ID.fullmatch(word) or (CASE_LIST.fullmatch(word) and re.search(r"[,-]", word)))
+
+
+def _case_list(word, usage=CASE_USAGE):
+    """The ids in `264-265,267-273,277` (or the bracketed form hk prints), in order, each once; UsageError for a range
+    that runs backwards."""
+    m = CASE_LIST.fullmatch(word)
+    if not m:
+        raise UsageError("a case list is ids and ranges joined by commas, such as 264-265,267-273 (got: %s)" % word,
+                         usage)
+    ids = []
+    for part in m.group(1).split(","):
+        a, _, b = part.strip().lstrip("#").partition("-")
+        lo, hi = int(a), int(b or a)
+        if hi < lo:
+            raise UsageError("the range %s runs backwards" % part.strip(), usage)
+        ids.extend(range(lo, hi + 1))
+    return list(dict.fromkeys(ids))
 
 
 def _tap_word(text):
@@ -1213,23 +1248,31 @@ def _tap_word(text):
 
 def _reason_started(words):
     """`hk case <id> dismiss|accept|task` has a word after it: that word starts the reason."""
-    return len(words) > 2 and bool(CASE_ID.fullmatch(words[0])) and _tap_word(words[1]) in REASON_TAPS
+    words = _joined(words)
+    return len(words) > 2 and _case_ref(words[0]) and _tap_word(words[1]) in REASON_TAPS
 
 
 def _tap_case(client, positional, as_json):
     """hk case <id> <verb>, the id and the verb in either order, and with the id first the reason of a verb that has
     one: every later word, so a number in it is no second id."""
     reason = ""
+    positional = _joined(positional)
     if _reason_started(positional):
         positional, reason = positional[:2], _utf8(" ".join(positional[2:]))
-    ids = [i for i, p in enumerate(positional) if CASE_ID.fullmatch(p)]
+    ids = [i for i, p in enumerate(positional) if _case_ref(p)]
     if len(ids) != 1 or ids[0] not in (0, len(positional) - 1):
         raise UsageError("one case id and one action are needed", CASE_USAGE)
-    cid = _case_id(positional.pop(ids[0]))
+    ref = positional.pop(ids[0])
     verb = _tap_word(" ".join(positional))
     if verb is None:
         raise UsageError("unknown action: %s (resolve, dismiss, noise, should-push, expected, accept or task)"
                          % " ".join(positional), CASE_USAGE)
+    if not CASE_ID.fullmatch(ref):
+        if verb != "dismiss":
+            raise UsageError("only dismiss takes several cases (a fold of notes): %s one case at a time" % verb,
+                             CASE_USAGE)
+        return _dismiss_list(client, _case_list(ref), reason, as_json)
+    cid = _case_id(ref)
     if verb == "resolve":
         return _resolve(client, cid, reason, as_json)
     answer = client.post_json("/api/cases/%d/%s" % (cid, verb), {"reason": reason} if reason else {})
@@ -1246,6 +1289,22 @@ def _tap_case(client, positional, as_json):
         say(term.safe("case %d: added to the host's notes: %s" % (cid, answer["note"])) + "\n")
     else:
         say("case %d: %s\n" % (cid, TAP_DONE[verb]))
+    return 0
+
+
+def _dismiss_list(client, ids, reason, as_json):
+    """hk case 264-265,267-273 dismiss: one Dismiss of a fold of notes (the server takes only captures in a list)."""
+    if len(ids) == 1:
+        return _tap_case(client, [str(ids[0]), "dismiss"] + ([reason] if reason else []), as_json)
+    answer = client.post_json("/api/cases/%s/dismiss" % ",".join(map(str, ids)), {"reason": reason} if reason else {})
+    if as_json:
+        say(json.dumps(answer) + "\n")
+        return 0
+    done, before = answer.get("dismissed") or [], answer.get("closed_already") or []
+    line = "cases %s: dismissed" % term.case_ranges(done) if done else "nothing to dismiss"
+    if before:
+        line += "; closed already: %s" % term.case_ranges(before)
+    say(line + "\n")
     return 0
 
 

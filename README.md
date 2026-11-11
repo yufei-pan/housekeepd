@@ -267,9 +267,13 @@ line to that host's notes, which the model reads in every triage. You can also e
 **Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which
 closes by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case
 `hk status` names beside the note) takes it off the page and out of the count at once, with no push, whether its case
-is still open or has closed. Dismiss and Resolve on its case take it away too. Noise and Should have pushed only teach
-the model, so the note stays. A tool's note (a reboot pending, a stopped guest) has no Dismiss: it goes when its tool
-stops reporting it, and a dismissed one would come back at the next run.
+is still open or has closed. Notes that read the same (one host, the same text) are one row, ending in `×N`, and one
+Dismiss takes them all (`hk case 264-265,267-273 dismiss`, the list `hk status` prints beside the row). Dismiss and
+Resolve on its case take it away too. A Claude turn you started on a capture that has closed goes on: only a Dismiss
+that closes an open case stops its turn. Dismiss can't be taken back, but the event, its case and its evidence stay
+under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
+stopped guest) has no Dismiss: it goes when its tool stops reporting it, and a dismissed one would come back at the next
+run.
 
 **Expected.** On a security case, **Expected** (or `hk case <id> expected`) marks its item fine from then on. On a
 group it marks all of them, and a later new one still alerts.
@@ -375,7 +379,9 @@ tool, up to its timeout.
 on anything but an open suggestion are a 400 in words (codes `not_a_suggestion`, `accepted_already`), a repeated Accept is a
 200 with `already`, a Dismiss of a case closed already is a 200 with `already` and `closed` (how it closed; the reason is not
 kept), except a capture whose note is still open, where it takes the note off (a plain 200, the reason on a `dismissed`
-line), and Accept with the agent off is a 503 (`agent_off`). `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
+line), and Accept with the agent off is a 503 (`agent_off`). `POST /api/cases/<id>,<id>,.../dismiss` dismisses a fold of
+notes at once (captures only; a finding's `cases` lists them) and answers `{"dismissed", "closed_already"}`, each a list of
+ids; one case it refuses, or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets. A command the redaction
@@ -546,7 +552,8 @@ marked seeded and not reviewed.
                              after resolve, dismiss, accept or task every later word is the reason, kept with resolve
                              and dismiss, so a number in it is no second id (accept: also accepted; task: also
                              make-it-a-task; resolve: also resolved, fixed); dismiss on a capture also takes its note
-                             off, even once the case has closed
+                             off, even once the case has closed; hk case 264-265,267-273 dismiss takes a fold of
+                             notes at once (captures only)
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
                              closes only if the finding is gone (exit 1 if still there or the check can't tell);
                              another case closes as resolved by you, never as dismissed

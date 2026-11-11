@@ -1562,6 +1562,19 @@ Should have pushed close nothing, and the case closing by itself (settled, no ve
 the day's record of what happened. A tool's `note` finding has no Dismiss: it closes when its tool stops printing it, and
 a closed one would open again at the next run.
 
+A fold: `engine.fold_notes` makes the notes that take Dismiss and read the same (tool, host and the text as shown, which
+holds what became of each push) one row at the first one's place, its text ending ` ×N` and its `cases` listing every
+note's case; every finding carries `cases` (`[case]`, or `[]` with none). The verdict still counts each note. The page's
+Dismiss posts `/api/cases/<id>,<id>,.../dismiss` and `hk case 264-265,267-273 dismiss` the same (hk expands the list it
+prints, also pasted unquoted); that route is `Engine.dismiss_cases`, which checks every case first under the engine's
+lock (it exists; `CaseBook.dismiss_refused`; and in a list of several, it is a capture, so a mistyped range can't sweep
+up anything but notes), then closes each case and note under the lock, once: a note that expired meanwhile, or a second
+tap, lands in `closed_already`. `dismiss_case` is the same for one id. A turn stops only on a case the tap closed: a
+Dismiss of a note whose capture had settled leaves a Claude turn on it running (Ask Claude on a closed capture is what
+the button is for), and so does a Dismiss of any case closed already. Notes and their cases are written in one engine
+lock but in separate store transactions; a write failing between them leaves a note with no case, and the sender, told
+of the failure, pushes the event itself.
+
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`
 the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);

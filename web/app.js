@@ -31,6 +31,7 @@ const toolsRunning = new Set();    // names of tools whose form has a run stream
 const toolsStale = new Set();    // of those, the ones whose inventory changed meanwhile (rebuilt when it ends)
 const historyLimit = makeLimiter(4);    // history fetches in flight, page-wide
 let polling = false;
+let pollAgain = false;    // a poll asked for while one was in flight (a tap's): it runs as soon as that one ends
 const cardCache = new Map();    // card id -> {sig, el}
 const findingCache = new Map();    // tool|host|key -> {sig, el}: an unchanged finding keeps its DOM (focus, a tap)
 const chartCache = new Map();    // data-spec -> {at, data}
@@ -247,17 +248,20 @@ function lookTap(f) {
   }), say];
 }
 
-// Dismiss on an event note the server says takes it (`dismiss`): one tap, no confirm, since its case can be looked at
-// again and nothing is lost. It is a Dismiss of the note's case (the server closes the note with it), so the case page,
-// hk and this row share one path; a note gone meanwhile (a second tap, its day over) is an `already`, and the poll takes
-// the row away either way. Only what goes wrong stays on the row.
+// Dismiss on an event note the server says takes it (`dismiss`): one tap, no confirm: the event, its case and its evidence
+// stay under Closed. It is a Dismiss of the note's case, or of every case of a fold (`cases`, the server's) in one request
+// (the server closes each note with its case), so the case page, hk and this row share one path; a note gone meanwhile (a
+// second tap, its day over) is an `already`, and the poll that follows at once takes the row away either way. Only what
+// goes wrong stays on the row.
 function dismissTap(f) {
   const say = el("span", { class: "tap-say", role: "status" });
+  const ids = (Array.isArray(f.cases) ? f.cases : [f.case]).map(caseId).filter(Boolean);
   return [tapButton("Dismiss", "tap small", say, async () => {
-    const r = await postJSON(`/api/cases/${caseId(f.case)}/dismiss`);
+    const r = await postJSON(`/api/cases/${ids.join(",")}/dismiss`);
     if (r.ok) {
       say.textContent = "";
-      loadClosed(true).then(poll);
+      poll();
+      loadClosed(true);
     }
     return r;
   }), say];
@@ -2410,7 +2414,10 @@ function banner(text) {
 }
 
 async function poll() {
-  if (polling) return;
+  if (polling) {
+    pollAgain = true;    // what it reads may be from before the tap: one more, right after it
+    return;
+  }
   polling = true;
   try {
     const res = await fetch("/api/status", { credentials: "same-origin", cache: "no-store" });
@@ -2450,6 +2457,10 @@ async function poll() {
   } finally {
     polling = false;
     updateAges();
+  }
+  if (pollAgain) {
+    pollAgain = false;
+    poll();
   }
   if (Date.now() - toolsAt > TOOLS_EVERY_MS) loadTools();
 }

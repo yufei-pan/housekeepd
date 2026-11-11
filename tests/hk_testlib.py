@@ -390,6 +390,16 @@ class FakeEngine:
     def dismiss_case(self, case_id, now, reason=""):
         return self.cases.dismiss(case_id, now, reason)
 
+    def dismiss_cases(self, case_ids, now, reason=""):
+        """As the engine's: every case checked first (a list of several takes captures only), then each dismissed."""
+        self._call("dismiss_cases", list(case_ids), reason)
+        ids = list(dict.fromkeys(case_ids))
+        for cid in ids:
+            case = self.cases._case(cid)
+            if len(ids) > 1 and case["kind"] != "capture":
+                raise ValueError("case %d is a %s case: several cases at once are a fold of event notes" % (cid, case["kind"]))
+        return [cid for cid in ids if self.cases.dismiss(cid, now, reason)]
+
     def resolve_case(self, case_id, now, reason=""):
         """A scripted check's answer for a case in `checks`; any other goes to the CaseBook's word, as the engine's does."""
         self._call("resolve_case", case_id, reason)

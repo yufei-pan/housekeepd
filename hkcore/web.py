@@ -77,6 +77,7 @@ _OUT_NAME = re.compile(r"[A-Za-z0-9_.-]+\.(png|jpg)")    # what images.ImageFilt
 _SURROGATE = re.compile("[\ud800-\udfff]")
 _FIX = re.compile(r"/api/fix/([^/]+)")
 _CASE = re.compile(r"/api/cases/(\d+)(?:/([^/]+))?")
+_CASE_LIST = re.compile(r"/api/cases/(\d+(?:,\d+)+)/([^/]+)")    # a fold of notes: several cases, one Dismiss
 _NOTES = re.compile(r"/api/notes/([^/]+)")
 _NOTES_ADD = re.compile(r"/api/notes/([^/]+)/(?i:append|add)")    # a new line, added at the store
 _SAFE_CODE = re.compile(r"/api/safe/([^/]+)")
@@ -648,6 +649,18 @@ class _Handler(BaseHTTPRequestHandler):
             self._json(200, {"cases": srv.engine.cases.briefs(open_only=open_only,
                                                               since=self._when(since, "since") if since else None)})
             return True
+        if m := _CASE_LIST.fullmatch(path):
+            self._method(method, "POST")
+            if unquote(m.group(2)).strip().lower() != "dismiss":
+                raise _Reply(400, "only dismiss takes several cases (a fold of notes): %s one case at a time"
+                             % unquote(m.group(2))[:40])
+            parts = m.group(1).split(",")
+            if any(len(p) > 12 for p in parts):    # no case has such an id
+                raise _Reply(404, "no such case")
+            req = self._object()
+            self._run_code(who, req)
+            self._json(200, self._dismiss_list([int(p) for p in parts], req, now))
+            return True
         if m := _CASE.fullmatch(path):
             if len(m.group(1)) > 12:    # no case has such an id (and int() refuses over 4300 digits)
                 raise _Reply(404, "no such case")
@@ -1135,6 +1148,23 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(e.status, str(e), code=e.code)
         except (LookupError, ValueError) as e:    # the case exists: what is left is the reason it cannot
             raise _Reply(400, str(e))
+
+    def _dismiss_list(self, ids, req, now):
+        """Dismiss on several cases at once, a fold of event notes (Engine.dismiss_cases): {"ok", "dismissed": the ids this
+        tap closed something on, "closed_already": the ids that had closed already, in the order sent}. Nothing changes when one
+        of them refuses (400 naming it) or does not exist (404)."""
+        engine = self.server.engine
+        reason = req.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            raise _Reply(400, "reason: expected text", code="bad_reason")
+        ids = list(dict.fromkeys(ids))
+        try:
+            done = engine.dismiss_cases(ids, now, reason or "")
+        except LookupError as e:
+            raise _Reply(404, str(e))
+        except ValueError as e:
+            raise _Reply(400, str(e))
+        return {"ok": True, "dismissed": done, "closed_already": [i for i in ids if i not in done]}
 
     def _suggest(self, req, now):
         """{case, key, title, body, hosts?, again?, security?}: one idea of a running scout turn; returns its case. The

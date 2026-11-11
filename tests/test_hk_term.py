@@ -763,6 +763,17 @@ def test_a_notes_dismiss_hint_shows_in_hk_status_only_when_the_server_says():
     assert "dismiss" not in render_status(st, 80, False)
 
 
+def test_a_fold_of_notes_shows_its_cases_in_hk_status_and_on_the_dashboard():
+    fold = {"id": 3, "tool": "firewatcher", "host": "vps", "key": "event:1", "level": "note", "text": "Call Trace ×3",
+            "since": 1.0, "actions": [], "case": 41, "cases": [41, 42, 44], "kind": "", "quiet": False, "look": False,
+            "dismiss": True}
+    st = {"verdict": {"text": "All good · 3 notes"}, "findings": [fold], "cards": [], "open_cases": [],
+          "agent": {"prompts": []}}
+    assert "Call Trace ×3 [cases 41-42, 44]" in render_status(st, 100, False)
+    assert "Call Trace ×3 [cases 41-42, 44]" in render_dashboard(st, 100, False)
+    assert "hk case 264-273 dismiss" in render_status(st, 120, False)
+
+
 def test_a_finding_number_shows_only_in_hk_status_and_only_when_the_server_says():
     finding = {"id": 12, "tool": "host", "host": "hub", "key": "reboot", "level": "warn", "text": "reboot pending",
                "since": 1.0, "actions": [], "case": None, "kind": "", "quiet": False, "look": True}

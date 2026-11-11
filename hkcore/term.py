@@ -478,17 +478,24 @@ def _age(seconds):
 
 NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
 FINDING_HINT = "hk ask --finding N: Claude looks into finding N, and changes nothing without asking."
-NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page."
+NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page; on a fold, hk case 264-273 dismiss."
 
 
 def _finding_text(f):
     return "● " + (f["host"] + ": " if f.get("host") else "") + f["text"]
 
 
+def _ids(f):
+    """The case ids a finding's row stands for: the server's `cases` (several on a fold of notes), else its `case`."""
+    many = f.get("cases")
+    ids = many if isinstance(many, list) and many else [f.get("case")]
+    return [i for i in ids if isinstance(i, int) and not isinstance(i, bool)]
+
+
 def _case_tag(f):
-    """` [case <id>]` for a finding that has a case (`hk case <id>`), else ""."""
-    cid = f.get("case")
-    return " [case %d]" % cid if isinstance(cid, int) and not isinstance(cid, bool) else ""
+    """` [case <id>]` for a finding that has a case (`hk case <id>`), ` [cases 264-273]` for a fold, else ""."""
+    ids = _ids(f)
+    return _case_ranges(ids) if ids else ""
 
 
 def _tagged(f, width, compact):
@@ -518,6 +525,11 @@ def _case_line(c):
     return "case %s %s: %s" % (c.get("id"), c.get("host") or "?", c.get("title") or "")
 
 
+def case_ranges(ids):
+    """`7`, or `264-265, 267-273, 277`: hk's words for a list of cases."""
+    return _case_ranges(ids).strip()[1:-1].partition(" ")[2]
+
+
 def _case_ranges(ids):
     """` [case 7]`, or ` [cases 264-265, 267-273, 277]`: the numbers sorted, runs of consecutive ones as ranges."""
     ids = sorted(set(ids))
@@ -544,9 +556,9 @@ def _folded_notes(notes):
             continue
         key = (f.get("host"), f["text"])
         if key in at:
-            at[key][1].append(f["case"])
+            at[key][1].extend(_ids(f))
         else:
-            at[key] = [label, [f["case"]]]
+            at[key] = [label, list(_ids(f))]
             items.append(at[key])
     return [(label, _case_ranges(ids) if ids else "", bool(ids) and len(set(ids)) > 1) for label, ids in items]
 
