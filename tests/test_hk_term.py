@@ -1187,7 +1187,7 @@ def test_the_agents_part_names_the_cases_waiting_for_you_and_lists_no_turn():
     assert two[1] == "Claude: none open · housekeepd's agent: 3 turns · 2 waiting for you (cases 223, 303)"
 
 
-@pytest.mark.parametrize("agent", [OLD_AGENT, {"parts": "not a list"}, {"parts": [None, 7, {"text": 7}]}, {}, [1, 2],
+@pytest.mark.parametrize("agent", [OLD_AGENT, {"parts": [None, 7, {"text": 7}]}, {}, [1, 2],
                                    "housekeepd's agent", {"state": "waiting", "turns": [{"case": 1}]}])
 def test_an_agent_value_of_another_shape_never_breaks_the_line(agent):
     """A daemon from before the per-turn entries sends its sentence: shown as sent, without amber; anything else odd

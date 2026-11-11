@@ -668,8 +668,8 @@ def claude_line(claude):
         return None
     agent = claude.get("agent") if isinstance(claude.get("agent"), dict) else None
     if agent:
-        parts = agent.get("parts") if isinstance(agent.get("parts"), list) else []
-        words = [(safe(str(p.get("text") or "")), p.get("state") == "waiting") for p in parts if isinstance(p, dict)]
+        words = [(safe(str(p.get("text") or "")), p.get("state") == "waiting") for p in agent.get("parts") or []
+                 if isinstance(p, dict)]
         agent = "".join(_amber(text) if amber else text for text, amber in words)
     if claude.get("error"):
         return "Claude: " + safe(claude["error"]) + (" · " + agent if agent else ""), "dim"

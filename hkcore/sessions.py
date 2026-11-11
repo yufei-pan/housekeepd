@@ -187,18 +187,19 @@ def _written_before(path, start, boot):
 
 
 def agent_item(turns, waiting, titles):
-    """housekeepd's own agent, from the cases its turns run on, those of them with a prompt open, and {case id: title};
-    None with no turn running. Its turns can be reached only from the page, so `turns` has one entry per turn, in case
-    order (a chip never moves under a finger): `case`, `title` ("" when there is none), `state` (`working`, or
-    `waiting` with a prompt open on its case) and `words`, that state as the clients show it. `parts` is the one-line
-    form for hk, its words in order: the count, then the waiting cases named, that part with `state` `waiting`. The
-    item's `state` is `waiting` when any turn waits. Every word is built here, so each client shows the same (RULES 10).
-    A client from before `turns` existed joins `parts` into one line, amber by the item's `state`: the line it shows
-    is this one."""
-    cases = sorted(set(turns))
+    """housekeepd's own agent, from {case id: Claude session id} of its running turns in the order they started (the
+    runner's), the cases with a prompt open, and {case id: title}; None with no turn running. Its turns can be reached
+    only from the page, so `turns` has one entry per turn, oldest first as the user's sessions are: a turn that starts
+    is added at the end, so no chip moves down under a finger. Each has `case`, `title` ("" when there is none),
+    `state` (`working`, or `waiting` with a prompt open on its case) and `words`, that state as the clients show it.
+    `parts` is the one-line form for hk, its words in order: the count, then the waiting cases named (in case order),
+    that part with `state` `waiting`. The item's `state` is `waiting` when any turn waits. Every word is built here, so
+    each client shows the same (RULES 10). A client from before `turns` existed joins `parts` into one line, amber by
+    the item's `state`: the line it shows is this one."""
+    cases = list(turns)
     if not cases:
         return None
-    wait = [cid for cid in cases if cid in waiting]
+    wait = sorted(cid for cid in cases if cid in waiting)
     parts = [{"text": "%s%d turn%s" % (AGENT, len(cases), "" if len(cases) == 1 else "s")}]
     if wait:
         named = ("case " if len(wait) == 1 else "cases ") + ", ".join(str(cid) for cid in wait)
@@ -211,7 +212,8 @@ def agent_item(turns, waiting, titles):
 
 def status_part(folder, turns, waiting, titles, *, zellij_url="", proc=PROC):
     """The status's `claude`: the user's open sessions (open_sessions) and housekeepd's agent (agent_item). `turns`
-    maps each running turn's case to its Claude session id: those records are the agent's, never the user's."""
+    maps each running turn's case to its Claude session id, in the order the turns started: those records are the
+    agent's, never the user's."""
     part = open_sessions(folder, skip=frozenset(turns.values()), zellij_url=zellij_url, proc=proc)
     part["agent"] = agent_item(turns, waiting, titles)
     return part

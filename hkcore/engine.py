@@ -1521,7 +1521,8 @@ class Engine:
         # read after `agent`: a turn that starts in between is still left out of the user's sessions
         turns = self.agent.turn_sessions()
         titles = {c["id"]: c["title"] for c in open_cases}
-        # a turn can outlive its case's close (a fix closes it while Claude's next prompt waits): the store's title
+        # a turn's case not among them (closed under it, as a fix can while Claude's next prompt waits, or past the
+        # newest 200 that `open_cases` holds): the store's title
         titles.update({cid: (self.store.case(cid) or {}).get("title") for cid in turns if cid not in titles})
         return {"verdict": {"text": verdict_text(need, notes, waiting), "need_you": need, "notes": notes,
                             "suggestions": waiting},

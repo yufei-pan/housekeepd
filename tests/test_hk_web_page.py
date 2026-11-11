@@ -352,7 +352,6 @@ def test_page_fixture_starts_and_serves_its_cases():
         assert [s["shell"] for s in claude["sessions"]][:2] == ["https://zellij.example/work"] * 2
         turns = claude["agent"]["turns"]
         assert claude["agent"]["state"] == "waiting" and len(turns) > 1 and all(t["title"] for t in turns)
-        assert [t["case"] for t in turns] == sorted(t["case"] for t in turns)
         assert {t["state"] for t in turns} == {"working", "waiting"}
 
         kinds = {c["kind"] for c in status["open_cases"]}

@@ -376,7 +376,7 @@ class AgentRunner:
         self._here = next((h.name for h in self.hosts if h.local), None) or "housekeepd"    # where a command runs
         self.notifier, self.clock = notifier, clock
         self._lock = threading.RLock()
-        self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case
+        self._procs = {}    # case id -> its _Process, from the moment a spawn claims the case; in claim order
         self._differs_memo = {}    # prompt id -> (known set, text, does the door change it): see _differs
         self._asked = {}    # prompt id -> what only memory holds of an open prompt: the raw input above all
         self._interrupts = itertools.count(1)
@@ -2009,8 +2009,10 @@ class AgentRunner:
                 "last": case.get("agent_last") or ""}
 
     def turn_sessions(self):
-        """{case id: Claude session id} of every process the runner has: the sessions the status's list of the user's
-        Claude Code sessions leaves out, as housekeepd's own (sessions.status_part)."""
+        """{case id: Claude session id} of every process the runner has, in the order they were claimed (`_procs` is a
+        dict, and a claim adds its case at the end; a process that ends and starts again in one step is claimed again,
+        so it goes last): the sessions the status's list of the user's Claude Code sessions leaves out, as housekeepd's
+        own, and the order the page's chips keep (sessions.status_part)."""
         with self._lock:
             return {cid: proc.session for cid, proc in self._procs.items()}
 

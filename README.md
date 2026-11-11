@@ -397,7 +397,7 @@ zellij session on the web, when it runs in one and `zellij_url` is set) and its 
 the chip's tooltip). `shell` opens the zellij session its Claude runs in, not that session's tab (zellij's docs describe
 opening a session, not a tab), so sessions that are tabs of one zellij session share one `shell` link
 (docs/limitations.md). housekeepd's own turns are never among them: they follow under the label `housekeepd's agent`,
-one dashed chip per running turn in case order, since the page is where they are reached. Each is a link to its case
+one dashed chip per running turn, oldest first, since the page is where they are reached. Each is a link to its case
 (where its prompt is answered): the case's number, its title on one line (cut, the whole title its tooltip) and
 `working` or `waiting for you`, amber while it waits on a prompt. With none open the strip says so. The hub's own
 dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working · 1 waiting for you (web) · 1
@@ -410,9 +410,10 @@ shell command while Claude waits reads as working, as in Claude Code; and only `
 the `.key` files beside them. A folder that can't be read says why, and a record that doesn't parse, of a process
 running now and written since it started, is counted as unreadable: neither reads as "none open". `/api/status` has it
 as `claude`: `folder`, `error`, `unreadable`, `sessions` (each `id`, `name`, `folder`, `state` (one of `working`,
-`idle`, `waiting`, `unknown`), `words`, `link`, `shell`) and `agent` (null while no turn runs, or `state`, `waiting`
-when any turn waits; `turns`, one per running turn in case order, each `case`, `title`, `state` (`working` or `waiting`)
-and `words`; and `parts`, hk's words for the line in order, the part naming the waiting cases with `state` `waiting`).
+`idle`, `waiting`, `unknown`), `words`, `link`, `shell`) and `agent` (null while no turn runs, or `state`: `waiting`
+when any turn waits, else `working`; `turns`, one per running turn in the order they started, each `case`, `title`,
+`state` (`working` or `waiting`) and `words`; and `parts`, hk's words for the line in order, the part naming the waiting
+cases with `state` `waiting`).
 
 ### Tools Claude writes
 

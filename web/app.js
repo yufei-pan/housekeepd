@@ -165,8 +165,8 @@ const noteEl = (text) => el("li", { class: "sess-note dim" }, text);
 const labelEl = (text) => el("li", { class: "sess-label dim" }, text);    // a line of its own: the chips go under it
 
 // The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
-// read; then, under their own label, housekeepd's agent's turns in case order, one chip each. A folder that could not
-// be read says why, never "no session".
+// read; then, under their own label, housekeepd's agent's turns as sent, oldest first too, one chip each. A folder that
+// could not be read says why, never "no session".
 function claudeEls(cl, seen) {
   const list = Array.isArray(cl.sessions) ? cl.sessions.filter((c) => c && typeof c === "object") : [];
   const n = Number.isInteger(cl.unreadable) && cl.unreadable > 0 ? cl.unreadable : 0;

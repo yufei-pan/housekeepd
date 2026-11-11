@@ -260,25 +260,28 @@ def test_the_agents_turns_are_its_item_and_never_the_users_chips(tmp_path):
                               {"text": "1 waiting for you (case 12)", "state": "waiting"}]
 
 
-def test_the_agent_has_one_entry_per_turn_in_case_order_and_names_the_waiting_ones():
-    """The page's chips and hk's line come from here (RULES 10): one entry per turn, by case id whatever order the
-    runner holds them in, each with its case's title; a turn on a case that closed keeps whatever title it was given."""
-    turns = {303: "c", 188: "a", 225: "b", 223: "d", 189: "e"}
+def test_the_agent_has_one_entry_per_turn_in_start_order_and_names_the_waiting_ones():
+    """The page's chips and hk's line come from here (RULES 10): one entry per turn in the order the runner started them,
+    oldest first like the user's sessions, each with its case's title; a turn on a case that closed keeps whatever title
+    it was given. hk's line names the waiting cases in case order."""
+    turns = {303: "c", 188: "a", 225: "b", 223: "d", 189: "e"}    # as the runner claimed them
     titles = {188: "Disk almost full on hub", 189: "smbd failed", 223: "A closed case's title", 225: "",
               303: "Rotate the app's log"}    # 223 closed: the engine gives the store's title
     item = sessions.agent_item(turns, {223, 303, 999}, titles)    # 999: a prompt on no running turn
-    assert [t["case"] for t in item["turns"]] == [188, 189, 223, 225, 303]
+    assert [t["case"] for t in item["turns"]] == [303, 188, 225, 223, 189]
     assert [(t["title"], t["state"], t["words"]) for t in item["turns"]] == [
-        ("Disk almost full on hub", "working", "working"), ("smbd failed", "working", "working"),
-        ("A closed case's title", "waiting", "waiting for you"), ("", "working", "working"),
-        ("Rotate the app's log", "waiting", "waiting for you")]
+        ("Rotate the app's log", "waiting", "waiting for you"), ("Disk almost full on hub", "working", "working"),
+        ("", "working", "working"), ("A closed case's title", "waiting", "waiting for you"),
+        ("smbd failed", "working", "working")]
     assert item["state"] == "waiting"
     assert "".join(p["text"] for p in item["parts"]) == ("housekeepd's agent: 5 turns · 2 waiting for you "
                                                          "(cases 223, 303)")
     assert [p["text"] for p in item["parts"] if p.get("state") == "waiting"] == ["2 waiting for you (cases 223, 303)"]
+    later = sessions.agent_item({**turns, 101: "f"}, set(), titles)    # a turn starts on an older case: it goes last,
+    assert [t["case"] for t in later["turns"]] == [303, 188, 225, 223, 189, 101]    # so no chip moves down
     calm = sessions.agent_item({7: "x", 4: "y"}, set(), {})
     assert calm["state"] == "working" and calm["parts"] == [{"text": "housekeepd's agent: 2 turns"}]
-    assert [(t["case"], t["title"]) for t in calm["turns"]] == [(4, ""), (7, "")]    # no title known: "", not a guess
+    assert [(t["case"], t["title"]) for t in calm["turns"]] == [(7, ""), (4, "")]    # no title known: "", not a guess
     assert sessions.agent_item({}, {1}, {1: "x"}) is None
 
 
@@ -356,6 +359,35 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
         assert cid not in [c["id"] for c in status["open_cases"]]
         assert status["claude"]["agent"]["turns"] == [{"case": cid, "title": title, "state": "waiting",
                                                        "words": "waiting for you"}]    # still shown, the store's title
+    finally:
+        engine.agent.close()
+        engine.close()
+        store.close()
+
+
+def test_a_turn_started_on_an_older_case_comes_last_in_the_status(tmp_path):
+    """A real Engine and AgentRunner over the fake claude: the runner's start order reaches the status. A turn on a newer
+    case starts first, then one on an older case: the older case's chip is added after it, not before it."""
+    ask = [{"ask": {"tool": "Bash", "input": {"command": "uptime"}, "description": "from the test"}, "output": "ok"},
+           {"result": "success", "text": "done"}]
+    fake = make_fake_claude(tmp_path / "fake", [ask, ask])
+    config = Config(timezone="UTC", db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock",
+                    cli_token=tmp_path / "cli.token", tools_dirs=(tmp_path / "tools",),
+                    agent=AgentConfig(command=fake.path, typed_mode="auto"))
+    config.db.parent.mkdir()
+    (tmp_path / "tools").mkdir()
+    store = Store(config.db)
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {}, claude_dir=tmp_path / "claude", proc_root=tmp_path / "proc")
+    try:
+        older = engine.cases.open_ask("the older case", time.time())
+        newer = engine.cases.open_ask("the newer case", time.time())
+        assert older < newer
+        for cid in (newer, older):
+            engine.agent.ask(cid, "look at it", time.time())
+            wait_until(lambda: store.open_prompts(cid), timeout=30)
+        turns = engine.status(time.time())["claude"]["agent"]["turns"]
+        assert [(t["case"], t["title"], t["state"]) for t in turns] == [
+            (newer, "the newer case", "waiting"), (older, "the older case", "waiting")]
     finally:
         engine.agent.close()
         engine.close()

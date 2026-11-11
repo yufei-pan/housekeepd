@@ -3596,7 +3596,7 @@ test("the main action is filled, and on a phone it is alone at full width, under
 const SESS = (name, state, more = {}) => ({ id: `id-${name}`, name, folder: `/srv/${name}`, state,
   words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
   link: "", shell: "", ...more });
-// `claude.agent` as hkcore/sessions.py builds it: one entry per turn, in case order, and hk's line as `parts`
+// `claude.agent` as hkcore/sessions.py builds it: one entry per turn, oldest first, and hk's line as `parts`
 const TURN = (cid, title, waiting = false) => ({ case: cid, title, state: waiting ? "waiting" : "working",
   words: waiting ? "waiting for you" : "working" });
 const AGENT = (...turns) => ({ state: turns.some((t) => t.state === "waiting") ? "waiting" : "working",
@@ -3657,7 +3657,7 @@ test("each turn of the agent is a chip of its own: its case, its title, its stat
   const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: AGENT(...turns) }));
   const [, label, ...chips] = strip.children;
   assert.equal(label.textContent, "housekeepd's agent");
-  assert.equal(chips.length, 5);    // one per turn, in the order sent (case order)
+  assert.equal(chips.length, 5);    // one per turn, in the order sent (the order they started)
   chips.forEach((chip, i) => {
     const t = turns[i];
     const [link] = linksIn(chip);
@@ -3764,12 +3764,14 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
   assert.match(CSS, /\.sessions \{\n  display: flex;\n  flex-wrap: wrap;/);
   assert.match(CSS, /\.sess \{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
   assert.match(CSS, /\.sess-wait \{ border-color: var\(--amber\); background: var\(--amber-bg\); \}/);
-  assert.match(CSS, /\.sess-agent \{ border-style: dashed; \}/);
+  // a turn's chip is all link: the padding is the link's, so a tap on the chip's rim opens the case too
+  assert.match(CSS, /\.sess-agent \{ border-style: dashed; padding: 0; \}/);
   assert.match(CSS, /\.sess-label \{ flex-basis: 100%;/);    // the agent's label on a line of its own, its chips under it
   // a turn's chip: one line, the title cut with an ellipsis, never the number or the state; the chip never wider than
   // the strip (.sess's max-width), so nothing scrolls sideways on a phone
-  assert.match(CSS, /\.sess-turn \{ display: flex;[^}]*min-width: 0;/);
+  assert.match(CSS, /\.sess-turn \{ display: flex;[^}]*min-width: 0; padding: 3px 10px;/);
   assert.match(CSS, /\.sess-case \{ flex: none;/);
-  assert.match(CSS, /\.sess-title \{ min-width: 0;[^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
+  // 36ch: on a wide screen a long title is cut too, so a chip doesn't take a whole line (the reason is beside it)
+  assert.match(CSS, /\.sess-title \{ min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
   assert.match(CSS, /\.sess-turn > \.sess-state \{ flex: none; white-space: nowrap; \}/);
 });
