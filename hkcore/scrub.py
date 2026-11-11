@@ -254,8 +254,15 @@ CLOSED = '(?=' + GAP + PEM_TAIL + ')' + GAP + EDGE + BOTH + B64C + '{16,}+'
 # (it starts anywhere; 8 as FIRST's); a whole line of 64 that is no public-key blob (`AAAA`), for a format whose
 # first line we don't know (64: RFC 7468's line width, an uncut first line; the start is what turns a head into a key,
 # so it must be a whole line); or a closed block (CLOSED).
-START = ('(?:' + PGP_HEAD + GAP + FIRST_PGP + '|' + PEM_HEAD + '(?:' + GAP + '(?:' + FIRST + '|' + DEK_INFO + GAP + EDGE
-         + B64C + '{8,}+|(?!AAAA)' + body_run(64) + ')|' + CLOSED + '))')
+# The ciphertext after DEK-Info is, first, a run that ends its line (the body's first line, or what a cut left of it);
+# then a journal MESSAGE field's value (journalctl's JSON forms); then any run. The first run after the header could
+# be the next line's prefix (a journal's host name, `NetworkManager[812]:`): the chain then started there and lost a
+# single-case cut of the first line (B7's reviews, R268: 8 characters of ciphertext shown in 1 of the key test's 4,758
+# texts; 35 of 3,000 cuts in journal-max, 300 of 600 behind `NetworkManager[812]:`; now 0 of 3,000 and 0 of 600).
+DEK_END = r'(?=(?:\$|(?:\x1b|\\+u001[bB])\[[0-9;]*m)*(?:\\+[rn]|[\r\n]|\Z))'  # LINE_END without a quote: the line's end
+START = ('(?:' + PGP_HEAD + GAP + FIRST_PGP + '|' + PEM_HEAD + '(?:' + GAP + '(?:' + FIRST + '|' + DEK_INFO + '(?:' + GAP
+         + EDGE + B64C + '{8,}+' + DEK_END + '|' + JOURNAL_GAP + EDGE + B64C + '{8,}+|' + GAP + EDGE + B64C + '{8,}+)'
+         + '|(?!AAAA)' + body_run(64) + ')|' + CLOSED + '))')
 # The key's short last line, when no END line comes: the rest of the last run's line (LREST: no armour, line break or
 # list separator), a line break (LBREAK: raw, escaped, or a repr or JSON list's `', '`), and that line up to a base64
 # run at its end with both cases or `=` padding (an ordinary line's last word has one case), maybe then `$` (cat -A)

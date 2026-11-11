@@ -2815,6 +2815,34 @@ def test_a_key_cut_or_without_its_end_line_shows_nothing_private(t):
     assert not missed, _failed(missed)
 
 
+def test_a_dek_info_keys_first_cut_is_found_past_a_line_prefix():
+    """An encrypted traditional key's headers, then a cut of 8 characters of its first body line, then journal text:
+    the start after DEK-Info took the first 8-character run after the header, which could be the next line's prefix
+    (a journal-max host name, `NetworkManager[812]:`), and a single-case cut then showed (claude-scrub measured 35 of
+    3,000 cuts in its journal-max shape, 300 of 600 behind `NetworkManager[812]:`). Random 8-character pieces stand in
+    for keys: the cut keeps nothing else of the key."""
+    _ready()
+    kl = hk_keygen.split_lines(_p1_keys("trad_rsa2048_enc")[0], True)
+    i = 0
+    while kl[i].startswith("-----") or ":" in kl[i] or not kl[i].strip():
+        i += 1
+    head, dek = kl[:i], [j for j, x in enumerate(kl[:i]) if x.startswith("DEK-Info")][0]
+    b64c = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    g, jr, missed = _random.Random(1), _random.Random(2), []
+    shapes = dict(hk_keygen.shapes(), **{"NetworkManager prefix": hk_keygen.per_line(
+        lambda j: "2026-11-08T10:00:%02d+0000 host-01 NetworkManager[812]: " % (j % 60))})
+    for trial in range(300):
+        piece = "".join(g.choice(b64c) for _ in range(8))
+        h = list(head)
+        h[dek] = h[dek].split(",")[0] + "," + "".join(g.choice("0123456789ABCDEF") for _ in range(32)) + "\n"
+        for sn in ("journal-max", "NetworkManager prefix"):
+            text = shapes[sn]("".join(h) + piece + "\n" + hk_keygen.journal_text(jr, 2048))
+            at = text.index(piece)
+            if _shown_run(scrub.hidden_spans(text), at, at + 8) > 3:
+                missed.append((sn, trial))
+    assert not missed, missed[:5]
+
+
 def test_strict_alone_and_small_encrypted_keys_are_taken(tmp_path):
     """With no head, a DER or OpenSSH key's body lines (STRICT: its first line and one more), and a one-line DER or
     OpenSSH key alone (ALONE), each among text; and the small encrypted PKCS#8 keys (claude-scrub's R35) both ways:
