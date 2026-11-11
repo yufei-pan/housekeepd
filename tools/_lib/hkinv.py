@@ -708,15 +708,19 @@ def container_file_owners(root, paths):
 
 
 def container_package_files(root, wanted):
-    """({(source, source_version): {path}}, ok): every path the packages of each of `wanted` in the container list. ok
-    False when the database or one of their .list files couldn't be read; what they list then says nothing."""
+    """({(source, source_version): {path}}, {those whose binary packages there are all architecture-independent}, ok),
+    from one read of the container's database: every path the packages of each of `wanted` list, and which of them are
+    scripts, jars or PHP that interpreters read and never map (INDEPENDENT). ok False when the database or one of their
+    .list files couldn't be read; what they list then says nothing."""
     recs = _database(root, os_release(root))
     if recs is None:
-        return {}, False
-    found, ok = {}, True
+        return {}, set(), False
+    found, independent, ok = {}, {}, True
     for rec in recs:
-        if (rec.source, rec.version) not in wanted:
+        key = (rec.source, rec.version)
+        if key not in wanted:
             continue
+        independent[key] = independent.get(key, True) and rec.machine in INDEPENDENT
         if rec.block is not None:
             paths = set(_apk_files(rec.block))
         else:
@@ -725,21 +729,8 @@ def container_package_files(root, wanted):
                 ok = False
                 continue
             paths = {m.group().rstrip("/") for m in _LIST_LINE.finditer(text)}
-        found.setdefault((rec.source, rec.version), set()).update(paths)
-    return found, ok
-
-
-def container_independent(root, wanted):
-    """Those of `wanted` {(source, source_version)} whose binary packages in the container are all
-    architecture-independent (INDEPENDENT: scripts, jars, PHP, read by interpreters and never mapped). Empty when the
-    database can't be read: then nothing is said."""
-    recs = _database(root, os_release(root))
-    seen = {}
-    for rec in recs or ():
-        key = (rec.source, rec.version)
-        if key in wanted:
-            seen[key] = seen.get(key, True) and rec.machine in INDEPENDENT
-    return {key for key, independent in seen.items() if independent}
+        found.setdefault(key, set()).update(paths)
+    return found, {key for key, alone in independent.items() if alone}, ok
 
 
 # -- containers ------------------------------------------------------------------------------------------------------
@@ -1640,11 +1631,11 @@ def _include_files(entry, names):
 
 TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't known: how it was started
 TUNNEL_OWN_ROOT = "in a root of its own"
-TUNNEL_MISSING = "config missing"    # ... or a file that failed
-TUNNEL_UNREAD = "config not read"
+TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
+#   walker refused is never looked at again
 TUNNEL_NOT_WHOLE = "config not read whole"
 TUNNEL_INCLUDE = "an include not read"
-TUNNEL_FILE_WHYS = (TUNNEL_MISSING, TUNNEL_UNREAD, TUNNEL_NOT_WHOLE, TUNNEL_INCLUDE)
+TUNNEL_FILE_WHYS = (TUNNEL_UNREAD, TUNNEL_NOT_WHOLE, TUNNEL_INCLUDE)
 
 
 def tunnel_targets(procs, programs, read=None, root="/", names=None, empty=None, unknown=None):
@@ -1697,8 +1688,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, empty=None,
             except OSError:
                 data = None
             if data is None:
-                gone = path.startswith("/") and not os.path.lexists(at(root, path))
-                whys.append(TUNNEL_MISSING if gone else TUNNEL_UNREAD)
+                whys.append(TUNNEL_UNREAD)
                 continue
             found, entries, whole = _config_targets(_text(data))
             reached |= found

@@ -614,8 +614,8 @@ def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and listen_tunnel_keys(parsed) == []
     f = next(f for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
     assert (f.level, f.kind, f.known) == ("warn", "security", "warn")
-    assert f.text == "tunneld's tunnel targets aren't known (config missing), so what it publishes here isn't reviewed"
-    line = "Tunnel targets not known, so what it publishes isn't reviewed: tunneld (config missing)"
+    assert f.text == "tunneld's tunnel targets aren't known (config not read), so what it publishes here isn't reviewed"
+    line = "Tunnel targets not known, so what it publishes isn't reviewed: tunneld (config not read)"
     assert [seg.kind for seg in blocks.segments(text) if line in seg.body] == ["markdown"]    # on the card, not a log
 
 

@@ -1443,7 +1443,7 @@ def test_snap_failing_is_a_label_not_exit_3(tool, host, fake):
     assert r.rc == 0 and "snaps not counted" in r and "flatpaks not counted" in r
 
 
-@pytest.mark.parametrize("argv, why", [(["/usr/bin/tunneld", "-c", "/etc/gone.toml"], "config missing"),
+@pytest.mark.parametrize("argv, why", [(["/usr/bin/tunneld", "-c", "/etc/gone.toml"], "config not read"),
                                        (["/usr/bin/tunneld"], "no config named")], ids=["missing", "no config"])
 def test_a_tunnel_whose_targets_cannot_be_read_counts_every_listener_exposed_in_a_whole_run(tool, host, fake,
                                                                                          monkeypatch, argv, why):

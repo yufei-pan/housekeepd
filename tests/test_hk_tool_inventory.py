@@ -864,6 +864,22 @@ def test_a_large_or_off_limits_tunnel_config_is_not_read_and_says_so(tool, world
     assert r.rc == 3 and "Not answered: tunnel config" in r.text
 
 
+
+def test_an_off_limits_tunnel_config_is_never_looked_at(world, monkeypatch):
+    """The walker refuses it before opening it; nothing after asks whether it is there (a stat could wake a disk)."""
+    world.put("srv/pool/c.toml", "localPort = 41003\n")
+    world.proc(307, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/srv/pool/c.toml"])
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
+    procs = [p for p in hkinv.processes(str(world.root / "proc")) if p.pid == 307]
+    touched = []
+    for name in ("stat", "lstat", "open", "listdir", "scandir"):
+        real = getattr(os, name)
+        monkeypatch.setattr(os, name, lambda path, *a, real=real, **k: (touched.append(str(path)), real(path, *a, **k))[1])
+    unknown = []
+    assert hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unknown=unknown) == set()
+    assert unknown == [("tunnelc", hkinv.TUNNEL_UNREAD)]
+    assert not [t for t in touched if "srv/pool" in t]
+
 # -- a tunnel config's `includes` ------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -1195,12 +1211,13 @@ def test_a_tunnel_program_with_no_config_named_says_exposure_is_not_known(tool, 
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text and "Not answered" not in r.text
 
 
-def test_a_tunnel_program_whose_config_gives_no_target_says_so(tool, world, monkeypatch):
+def test_a_tunnel_program_whose_config_gives_no_target_has_known_exposure(tool, world, monkeypatch):
+    """Read whole, it publishes nothing here: not "Exposure not known", the CVE card's answer too."""
     world.put("run/t.toml", 'serverAddr = "203.0.113.5"\n')
     world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
-    assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
+    assert r.rc == 0 and "Exposure not known" not in r.text and "Not answered" not in r.text
 
 
 def test_a_tunnel_config_naming_a_target_in_a_form_not_read_is_not_answered(tool, world, monkeypatch):
@@ -1268,7 +1285,7 @@ def test_one_programs_why_never_carries_to_the_next():
     configs = {"/etc/b.toml": b"localPort = 41700\n"}
     unknown = []
     got = hkinv.tunnel_targets(procs, {"tunnela", "tunnelb"}, read=configs.get, unknown=unknown)
-    assert got == {("127.0.0.1", 41700)} and unknown == [("tunnela", hkinv.TUNNEL_MISSING)]
+    assert got == {("127.0.0.1", 41700)} and unknown == [("tunnela", hkinv.TUNNEL_UNREAD)]
 
 
 # -- how a target names this host ------------------------------------------------------------------------------------

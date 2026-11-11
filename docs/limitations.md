@@ -212,10 +212,19 @@ don't raise these again.
   process loaded, which "A known-exploited CVE in a container's library pushes only while it is live" stops. The count
   starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
-  said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)"; Ubuntu's
-  own status, 2026-11-11, "Ask Ubuntu's status (Recommended)"; Debian's `unimportant` on the known-exploited tier,
-  2026-11-11, "keeping it as a --detail line for the scout but with no finding or push", then reversed the same day,
-  2026-11-11, "Push, with a note (Recommended)".
+  said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
+  Ubuntu's own status, 2026-11-11: asked "Cause: OSV lists a CVE Ubuntu hasn't evaluated as hitting every version, and
+  lags Ubuntu's verdicts (…). Change the CVE watch?", the user picked "Ask Ubuntu's status (Recommended)": "For the few
+  hits that would push, read ubuntu.com's CVE record. 'not-affected' clears the hit. 'needs-triage' stays on the card
+  without a network-tier push until Ubuntu decides." Debian's `unimportant` on the known-exploited tier, 2026-11-11:
+  asked "Should I change the cve tool in the housekeepd core so that tier honours 'unimportant' too, keeping it as a
+  --detail line for the scout but with no finding or push?", picked "Yes, fix the tool (Recommended)"; superseded the
+  same day: asked "The reviewer read Debian's definition: 'unimportant' also covers packages outside Debian's security
+  support, which can be affected and never fixed, so a real exploited CVE could go quiet. (…) Keep it as you picked, or
+  push them anyway?", picked "Push, with a note (Recommended)": "A known-exploited CVE still pushes even when Debian
+  rates it unimportant. The card adds 'Debian rates it unimportant', so one Expected tap ends it." (Ours: the list of
+  other statuses that push and the reasons the card gives were not in either question; they are how the pick was
+  built.)
 
 ### A container on another release is judged by the feeds alone
 - Kind: known limitation.
@@ -226,7 +235,10 @@ don't raise these again.
 - Why: each image would need its own release asked (its codename read from the image) and, for Ubuntu's fixed
   version, a version compare on hosts without dpkg.
 - Revisit when: a false push comes from a container's distribution package.
-- Approved: 2026-11-11, "Accept (Recommended)".
+- Approved: 2026-11-11: asked "CVE watch: a container on another release, or on a host that isn't Ubuntu, is judged by
+  the feeds alone. Its distro's own per-release verdict isn't asked, so its CVE can push even when that distro says
+  not-affected. (…) Accept as a known limitation, or build it?", the user picked "Accept (Recommended)": "Written down as
+  a known limitation. Revisit when a false push actually comes from a container's distro package."
 
 ### A CVE is matched by source package, not by the part that holds the flaw
 - Kind: known limitation.
@@ -237,13 +249,17 @@ don't raise these again.
 - Why: the feeds (OSV, Debian, Alpine) name the source package and the version that fixes it, not which of its binary
   packages holds the flaw, so nothing automatic can tell the parts apart.
 - Revisit when: the feeds name binary packages.
-- Approved: 2026-11-11, "Yes, record it (Recommended)".
+- Approved: 2026-11-11: asked "[A] container was flagged because the watch matches by source package. Its image has
+  openssh-keygen and openssh-client from Alpine's 'openssh' source, so it counts, even though the flaw is in sshd. The
+  feeds don't say which binary package holds a flaw, so I see no clean fix. Should I write this down (…) as a known
+  limitation (revisit if the feeds ever name binary packages)?", the user picked "Yes, record it (Recommended)".
 
 ### An open tunnel finding closes when the tunnel's targets stop being readable
 - Kind: known limitation.
-- What the operator sees: when a tunnel program's targets stop being readable (its config missing, not read or not
+- What the operator sees: when a tunnel program's targets stop being readable (its config not read or not
   whole, an include not read, the program started with no config or moved into a container), the Security card raises
-  one `tunnel:unknown:<program>` finding and its runs stay whole. A `listen:tunnel/...` finding still open when that
+  one `tunnel:unknown:<program>` finding, the CVE watch counts every listener as exposed, and both cards' runs stay
+  whole (the inventory's own exit 3 for an unread config stays: the deferred entry below). A `listen:tunnel/...` finding still open when that
   starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later, saying it cleared.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
   Expected taps and list lines are untouched: they are stored, not findings.
@@ -252,7 +268,13 @@ don't raise these again.
   lasted. One finding for the state and whole runs keep every other answer working.
 - Revisit when: the engine gets a per-key "not answered" for another reason, such as the inventory's deferred entry
   below.
-- Approved: 2026-11-11, "Accept (Recommended)".
+- Approved: 2026-11-11: asked "If you pick 'One finding, whole runs': a tunnel finding that is still open (a new
+  publication you haven't tapped yet) when the tunnel's config stops reading closes about 10 minutes later as cleared.
+  When the config reads again it comes back amber, without a push. It needs both rare things at once. (…) Revisit if the
+  engine gets a per-key 'not answered' for another reason. Accept as a known limitation?", the user picked "Accept
+  (Recommended)", beside "One finding, whole runs (Recommended)" for the state itself. An earlier pick the same day,
+  "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
+  design; the design it was about is gone, so it is not written here.
 
 ### The inventory answers an unread tunnel config and an unclear tunnel program differently
 - Kind: deferred.
@@ -281,36 +303,73 @@ don't raise these again.
 ### A known-exploited CVE in a container's library pushes only while it is live
 - Kind: known limitation.
 - What the operator sees: a known-exploited CVE in a kept running container's OS package pushes only when one of that
-  container's processes runs, maps, has open, or has a setuid or setgid file of the package as the tool runs (every 6 hours), or
-  every package of its source there is architecture-independent (scripts, jars, PHP, which interpreters read and never
-  map, count wherever they are held, and the card calls them "held as interpreted code"), and names only the containers where it is live; host packages are judged by the
-  same test. A library a container loads per job or
-  on demand (a converter it starts per request, an extension loaded by one query) doesn't push unless it happens to be
-  loaded then; it sits on the card under "no service runs it", and `--detail` names the containers that hold it. The
-  other way, a program that happens to be reading a package's file as the tool runs (a backup going through `/usr`)
-  makes that package count as running, on the host or in a container, which can cause a rare false push. A module an
-  interpreter (Python, Perl, PHP) imported and closed is neither mapped nor open; it still counts when its source's
-  packages are all architecture-independent, as pure-Python, Perl and PHP packages are, so only one in a source that
-  also ships machine code is missed, on the host and in containers: "live" is narrower than "in use". In a container, a person's terminal (a `docker exec
-  -it` shell, on a terminal other than the container's console) counts only with a listener, as on the host. A
-  container counts as running everything it holds, as before, when that can't be told: its main process unknown (or on
-  the host's root), a name both docker and podman use, none of its counted processes' maps read, its hit packages' file
-  lists not read whole, or a deleted exe or code mapping no package of it lists (a library upgraded in place); the card
-  names a container whose file lists didn't read whole.
+  container's processes runs, maps, has open, or has a setuid or setgid file of the package as the tool runs (every 6
+  hours), and names only the containers where it is live; host packages are judged by the same test. A library a
+  container loads per job or on demand (a converter it starts per request, an extension loaded by one query) doesn't
+  push unless it happens to be loaded then; it sits on the card under "no service runs it", and `--detail` names the
+  containers that hold it. A package whose source's packages there are all architecture-independent (pure Python, Perl
+  or PHP, jars) pushes wherever it is installed, used or not, and the card calls it "held as interpreted code". A
+  container counts as having everything it holds live, as before, when that can't be told: its main process unknown (or
+  on the host's root), a name both docker and podman use, none of its counted processes' maps read, or its hit
+  packages' file lists not read whole (the card names such a container). Two more ways it can push for a package
+  nothing uses have entries of their own: "A file held open when the watch runs counts its package as in use" and "A
+  replaced library in a container makes its known-exploited hits push".
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
-  mapped. Open files count because a JVM reads its `.jar` files through them and maps none.
-- Revisit when: a real attack path through a container library loaded only per job, a missed push for one, a false
-  push from a reader such as a backup, or a known-exploited CVE missed in a pure-Python, Perl or PHP OS package that a
-  service imports and closes.
-- Approved: 2026-11-11, the user's pick "Draft it for review (Recommended)", whose text named this cost: "a library that
-  a container loads only per job (a converter it starts per request) would stop pushing unless it happens to be loaded
-  when the tool runs. Host packages already work this way." Open files, 2026-11-11, the user's pick "Count open files too
-  (Recommended)", whose text named this cost: "a program that happens to be reading a package's file when the tool runs
-  (a backup going through /usr) makes that package count as running, which can cause a rare false push." A module an
-  interpreter imported and closed, 2026-11-11, the user's pick "Accept, write it down (Recommended)", whose text read:
-  "Same as the host already. CISA's list rarely names a pure-Python, Perl or PHP distro package. The entry records your
-  OK and says to revisit if such a CVE is ever missed."
+  mapped. Open files count because a JVM reads its `.jar` files through them and maps none. Interpreted code is read and
+  closed, so no reading of a process can see it run; the user picked pushing for it wherever it is installed.
+- Revisit when: a real attack path through a container library loaded only per job, or a missed push for one.
+- Approved: 2026-11-11: asked "The CVE watch treats every OS package in a running container as 'running', even when no
+  process loads it (design, 2026-11-05). Tonight that sent two pushes for a library nothing loads (…). Should I draft a
+  change to the cve tool? With it, a container's package counts only when one of the container's processes has a file of
+  it loaded, as host packages already work; anything else would go on the card's 'no service runs it' list and not
+  push.", the user picked "Draft it for review (Recommended)": "(…) The cost: a library that a container loads only per
+  job (a converter it starts per request) would stop pushing unless it happens to be loaded when the tool runs. Host
+  packages already work this way." Open files, 2026-11-11: asked "Java reads its .jar files through open files, not
+  mapped memory. (…) How should the test treat files a process has open?", picked "Count open files too (Recommended)":
+  "A package counts as running when a counted process has one of its files open, as well as running or mapping it.
+  Applies to host and containers alike. Cost: a program that happens to be reading a package's file when the tool runs
+  (a backup going through /usr) makes that package count as running, which can cause a rare false push." Interpreted
+  code, 2026-11-11 at 11:45: asked "a pure-Python, Perl or PHP OS package that a service imports and then closes is
+  neither mapped nor open. So a known-exploited CVE in such a package would not push. (…) Accept it and write it down, or
+  keep containers pushing for these packages?", picked "Accept, write it down (Recommended)". Superseded at about 14:20
+  the same day: asked "At 11:45 (…) you picked 'Accept, write it down': such a package doesn't push. Two facts weren't in
+  that question. (1) My CVE stack has a rule, added at 03:23 without asking you, that pushes for these anyway; it
+  contradicts your pick. (2) CISA's known-exploited list does name such packages: WordPress and Roundcube (PHP) are in
+  it. (…) Which?", picked "Push whenever installed (Recommended)": "Any installed pure-script package with a
+  known-exploited CVE pushes, used or not. No misses. The cost is a push for one installed but unused: rare, since the
+  list seldom names script packages, and you'd want to remove it anyway."
+
+### A file held open when the watch runs counts its package as in use
+- Kind: known limitation.
+- What the operator sees: any process holding a package's file open when the watch runs (every 6 hours), a backup or an
+  indexer going through `/usr` for example, makes that package count as in use, on the host or in a container. So a
+  known-exploited package nothing uses can push. The push names the program holding the file.
+- Why: a JVM reads its `.jar` files through open files and maps none, so open files must count, and a reader can't be
+  told from a user by its open files alone.
+- Revisit when: it pushes falsely.
+- Approved: 2026-11-11, first with "Count open files too (Recommended)", whose text named this cost (the entry above);
+  then, asked "CVE watch: since 'Count open files too' (…), any process holding a package's file open when the watch
+  runs (every 6 h) counts that package as in use. So a backup or indexer reading a known-exploited package's files at
+  that moment makes it push, even if nothing uses it. That cost was never put to you. The push names the program holding
+  the file, so it's easy to tell. Accept as a known limitation?", the user picked "Accept (Recommended)": "Written down
+  as a known limitation. It needs a known-exploited package and a reader on its files at the same moment. Revisit if it
+  ever pushes falsely." (Ours: that question's "never put to you" was wrong; the earlier pick's text did name it.)
+
+### A replaced library in a container makes its known-exploited hits push
+- Kind: known limitation.
+- What the operator sees: when a process in a kept container still maps a library file that an upgrade inside the
+  container replaced, the watch can't tell which package that code came from, so every known-exploited hit in that
+  container pushes, marked "counted live, not read", used or not. Restarting the container clears it. Hosts don't work
+  this way.
+- Why: the replaced file is no longer in any package's list, and ignoring it could miss a hit whose code is exactly
+  that file. Containers are rarely upgraded in place, and this fails toward a push.
+- Revisit when: it pushes falsely.
+- Approved: 2026-11-11: asked "CVE watch: if a process inside a container still maps a library file that an upgrade
+  inside the container replaced, the tool can't tell which package that code came from. Then every known-exploited hit
+  in that container pushes, marked 'counted live, not read', used or not. Hosts don't do this, and Docker containers are
+  rarely upgraded in place, so it's rare. It fails toward a push. Accept as a known limitation?", the user picked "Accept
+  (Recommended)": "Written down as a known limitation. Restarting the container clears it. Revisit if it pushes falsely."
 
 ### A process in a root of its own that no container claims runs nothing for the CVE watch
 - Kind: deferred.

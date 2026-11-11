@@ -130,8 +130,10 @@ it doesn't know:
 - A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
-  `name:port`), and for a tunnel program that names no config, whose configs give no target, or that runs off the host's
-  root (by program name). These are how things were started, not a source that failed, so the run stays whole. A config
+  `name:port`), and for a tunnel program that names no config or that runs off the host's root (by program name). These
+  are how things were started, not a source that failed, so the run stays whole. A tunnel program whose configs were
+  read whole and give no target publishes nothing here: its exposure is known, so it isn't on that line, as on the CVE
+  card. A config
   line that names a target key (`localPort`, `local_port`, ...) in a form the regex doesn't take (an inline table, YAML,
   an old `.ini`), or a value we can't read (a template the tunnel program fills from its environment, a port that is no
   port, an address that is neither a name nor an address), makes the file unread, never "no target". The
@@ -147,7 +149,7 @@ it doesn't know:
   a tunnel`. A line or an Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet,
   so a listener both beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
   program's targets aren't known, and why: started with no config named, or in a root of its own (its config and
-  address space aren't the host's), or a config missing, not read or not whole, or an include not read
+  address space aren't the host's), or a config not read (missing, refused or too big) or not whole, or an include not read
   (`TUNNEL_FILE_WHYS`). Nothing stands in for the targets on this card. By the user's pick (2026-11-11, "One finding,
   whole runs (Recommended)"), what such a program publishes isn't reviewed, so the card raises one security warn of its
   own per program, `tunnel:unknown:<program>`, naming the program and why, with no listener list: the tool can't say
@@ -234,9 +236,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   tool by its process), or a kept running container runs it by the same `runs` test: one of its processes (those sharing
   the main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
   UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
-  console on all its own processes) runs, maps or has open a file of it, or a file of it in the container is setuid or
-  setgid, or all its packages there are architecture-independent (`hkinv.container_independent`). Paths are as the
-  container sees them, and the package's files come from the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
+  console on all its own processes; one with no terminal, such as what `docker exec -i` or a plain `docker exec` runs,
+  counts, as a host program with no terminal does) runs, maps or has open a file of it, or a file of it in the container is setuid or
+  setgid, or all its packages there are architecture-independent. Paths are as the container sees them, and the
+  package's files and machines come from one read of the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
   place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
   told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
@@ -272,8 +275,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   read"); one live only because an architecture-independent package is held is "held as interpreted code"
   (`Subject.held`). Each pushes the same. `judge_running` tries the file test first, on whatever part of the list came
   back (`dpkg-query -L` prints what it read before failing on another package), then architecture-independence, and
-  only then counts an unread file list as live: a package that never needs its list never turns the run into exit 3,
-  and a host package whose list doesn't read is counted live with the card line "File lists not read whole, so all
+  only then counts an unread file list as live: a package that never needs its list is never counted live for want
+  of it, and a host package whose list doesn't read is counted live with the card line "File lists not read whole, so all
   they hold counts as live: host packages <names>", as a kept container's is.
 - **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
   records lag Ubuntu's tracker and list

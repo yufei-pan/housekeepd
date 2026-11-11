@@ -104,10 +104,10 @@ that the host has no list, and the host card shows no purpose or core units. You
 named by `-c` or `--config`, says which local listeners are reachable from outside, and only its `localPort`, `localIP`,
 `localAddr` and `includes` lines are read. `includes` is a list of quoted strings on one line, each a literal folder and a
 file pattern (`conf.d/*.toml`; a relative one is against the program's working folder); those files are read the same
-way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
-file `inventory` knows of no tunnel. `security` reviews each listener a tunnel reaches as published to the internet,
+way, one level deep. `inventory` reports a config or folder that can't be read as `Not answered: tunnel config` (the
+Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel. `security` reviews each listener a tunnel reaches as published to the internet,
 key `listen:tunnel/<port>:<program>`, covered by a list line `tunnel 6543 python3` (a `tcp` line for its bind doesn't
-cover it); when a tunnel program's targets can't be read (a config missing, not read or not whole, a template, no `-c`,
+cover it); when a tunnel program's targets can't be read (a config not read or not whole, a template, no `-c`,
 or the program in a container), `security` raises one finding of its own for it, `tunnel:unknown:<program>`, naming
 why, and `cve` counts every listener as exposed through it; both runs stay whole. A script run by hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
@@ -858,9 +858,11 @@ Each is explained in `docs/limitations.md`.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
-  or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like; a library loaded
-  per job or on demand stays on the card under "no service runs it", and a program reading a package's files then (a
-  backup) can make it count.
+  or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like (those
+  push whenever installed); a library loaded per job or on demand stays on the card under "no service runs it", and a
+  program reading a package's files then (a backup) can make it count.
+- A process in a kept container still mapping a library that an upgrade inside it replaced makes every known-exploited
+  CVE in that container push, marked "counted live, not read", until the container restarts.
 - A known-exploited CVE pushes even when Debian rates it `unimportant`; the card says so beside the push, and one
   Expected tap ends it.
 - A kept container on another release, or on a host that isn't Ubuntu, is judged by the feeds alone, so a CVE its

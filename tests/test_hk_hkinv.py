@@ -1268,14 +1268,19 @@ def test_machines_on_pacman_are_read_from_its_own_records(tmp_path):
     assert hkinv.machines({"foo"}, ROLLING_INFO, None, str(tmp_path / "none")) == ({}, False)
 
 
-def test_container_independent_names_the_sources_whose_packages_are_all_architecture_independent(tmp_path):
+def test_container_package_files_name_the_sources_whose_packages_are_all_architecture_independent(tmp_path):
     (tmp_path / "var/lib/dpkg/info").mkdir(parents=True)
     (tmp_path / "var/lib/dpkg/status").write_text(
         "".join("Package: %s\nStatus: install ok installed\nVersion: 1.0-1\nSource: %s\nArchitecture: %s\n\n" % row
                 for row in [("libfoo1", "foo", "amd64"), ("foo-data", "foo", "all"), ("bar-php", "bar", "all"), ("baz", "baz", "amd64")]))
+    for name, path in [("libfoo1", "/usr/lib/libfoo.so.1"), ("foo-data", "/usr/share/foo/x"), ("bar-php", "/usr/share/bar/i.php"),
+                       ("baz", "/usr/bin/baz")]:
+        (tmp_path / "var/lib/dpkg/info" / (name + ".list")).write_text("/.\n" + path + "\n")
     wanted = {("foo", "1.0-1"), ("bar", "1.0-1"), ("baz", "1.0-1"), ("gone", "1.0-1")}
-    assert hkinv.container_independent(str(tmp_path), wanted) == {("bar", "1.0-1")}    # foo has a machine package
-    assert hkinv.container_independent(str(tmp_path / "none"), wanted) == set()
+    files, independent, ok = hkinv.container_package_files(str(tmp_path), wanted)
+    assert ok and independent == {("bar", "1.0-1")}    # foo has a machine package
+    assert {"/usr/lib/libfoo.so.1", "/usr/share/foo/x"} <= files[("foo", "1.0-1")]    # both its packages' files
+    assert hkinv.container_package_files(str(tmp_path / "none"), wanted) == ({}, set(), False)
 
 
 @pytest.mark.parametrize("host_len, whole", [(253, True), (254, False)])

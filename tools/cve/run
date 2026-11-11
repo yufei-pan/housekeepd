@@ -679,7 +679,7 @@ def container_runs(r, name, wanted):
     interpreted code held. Live is `runs`, as for the host's packages: its processes are those sharing its main process's
     root, and the paths are as the container sees them (`container_programs`). A person's terminal in it (`docker exec
     -it`), one other than its main process's (a container started with `-t` has its console), doesn't count without a
-    listener in its own network namespace. A package all of whose binary packages there are architecture-independent
+    listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the host. A package all of whose binary packages there are architecture-independent
     (scripts, jars, PHP: interpreters read them and never map them) is live held at all. None when that can't be told:
     its processes not known, none of their maps read, a deleted exe or code mapping no package lists (a library upgraded
     in place), or the packages' file lists not read whole (which goes on `r.lists_unread`)."""
@@ -699,12 +699,12 @@ def container_runs(r, name, wanted):
         if ok and gone - set(owners):
             return None
     if ok:
-        files, ok = hkinv.container_package_files(root, wanted)
+        files, independent, ok = hkinv.container_package_files(root, wanted)
     if not ok:
         r.lists_unread.append(name)
         return None
     live = {key for key, f in files.items() if runs(f, paths, hkinv.setuid_files(f, root))}
-    held = hkinv.container_independent(root, wanted) - live
+    held = independent - live
     return live | held, held
 
 

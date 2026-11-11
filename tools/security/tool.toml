@@ -1,5 +1,5 @@
 title = "Security"
-description = "Listening sockets reachable beyond loopback and the tailnet, checked against each host's expected list."
+description = "Listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list."
 card = true
 order = 40
 every = "5m"    # a new listener or login shows within 5 min
