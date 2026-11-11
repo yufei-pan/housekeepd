@@ -400,6 +400,49 @@ def package_files(names, os_info, run=run_cmd):
     return files, rc == 0
 
 
+INDEPENDENT = frozenset(("all", "noarch", "any"))    # the machine of a package with no machine code in it: dpkg's word,
+#   rpm's and apk's, pacman's. Interpreters read such code (PHP, Python, Perl, jars) and never map it.
+_PACMAN_LOCAL = "var/lib/pacman/local"
+
+
+def machines(names, os_info, run=run_cmd, root="/"):
+    """({name: {machine}}, ok): what each of the host's packages `names` is built for, as its database spells it (one
+    machine, or several for packages side by side). One call; pacman's own records are read instead, since the labels
+    of `pacman -Qi` are translated. ok False when a name got no answer."""
+    names = set(names)
+    if package_manager(os_info) == "pacman":
+        found = _pacman_machines(names, root)
+    else:
+        argv = {"dpkg": ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"],
+                "rpm": ["rpm", "-q", "--qf", "%{NAME}\\t%{ARCH}\\n"]}[package_manager(os_info)]
+        out = run(argv + sorted(names), COMMAND_S)[1]    # its exit says only that some name got no line
+        found = {}
+        for line in out.splitlines():
+            name, _, machine = line.partition("\t")
+            if name in names and machine:
+                found.setdefault(name, set()).add(machine)
+    return found, names <= set(found)
+
+
+def _pacman_machines(names, root):
+    """{name: {machine}} from each installed package's `desc` in a folder named name-version-release: a `%FIELD%` line,
+    then its value, for its name and its machine."""
+    found = {}
+    try:
+        folders = os.listdir(at(root, _PACMAN_LOCAL))
+    except OSError:
+        return found
+    for folder in folders:
+        if folder.rsplit("-", 2)[0] not in names:
+            continue
+        lines = _text(read_contained(root, "%s/%s/desc" % (_PACMAN_LOCAL, folder)) or b"").splitlines()
+        fields = {key.strip("%"): value for key, value in zip(lines, lines[1:]) if key[:1] == "%" == key[-1:]}
+        machine = fields.get("ARCH")
+        if fields.get("NAME") in names and machine:
+            found.setdefault(fields["NAME"], set()).add(machine)
+    return found
+
+
 def setuid_files(paths, root="/"):
     """Those of the files `paths` under `root` with the setuid or setgid bit. An off-limits path, by name or through a
     link, or one that isn't a regular file, is not one. Under a root that is not the host's own (a container's), a
@@ -521,7 +564,7 @@ _DPKG_GAP = re.compile(r"\n[ \t]*\n")
 _APK_GAP = re.compile(r"\n\n")
 _DPKG_SOURCE = re.compile(r"(\S+)(?:\s+\((\S+)\))?")
 _DPKG_FIELD = re.compile(r"^(Package|Version|Status|Source|Architecture):(.*)$", re.M)
-_APK_FIELD = re.compile(r"^([PVo]):(.*)$", re.M)
+_APK_FIELD = re.compile(r"^([PVoA]):(.*)$", re.M)
 _APK_PATH = re.compile(r"^([FR]):(.*)$", re.M)
 _LIST_LINE = re.compile(r"[^\n]+")
 _MERGED = re.compile(r"/(bin|sbin|lib|lib32|lib64|libx32)/")
@@ -554,8 +597,8 @@ def _dpkg_status(text):
 
 
 def _apk_installed(text):
-    """[_Rec] from apk's installed file: P name, V version, o origin (its source); the F and R lines stay in the record's
-    text, for _apk_files."""
+    """[_Rec] from apk's installed file: P name, V version, o origin (its source), A its machine; the F and R lines stay
+    in the record's text, for _apk_files."""
     recs = []
     for block in _blocks(text, _APK_GAP):
         fields = {}
@@ -564,7 +607,7 @@ def _apk_installed(text):
         name, version = fields.get("P", ""), fields.get("V", "")
         source = fields.get("o") or name
         if _good(name, version, source):
-            _add(recs, _Rec(name, "", source, version, block))
+            _add(recs, _Rec(name, fields.get("A", ""), source, version, block))
     return recs
 
 
@@ -684,6 +727,19 @@ def container_package_files(root, wanted):
             paths = {m.group().rstrip("/") for m in _LIST_LINE.finditer(text)}
         found.setdefault((rec.source, rec.version), set()).update(paths)
     return found, ok
+
+
+def container_independent(root, wanted):
+    """Those of `wanted` {(source, source_version)} whose binary packages in the container are all
+    architecture-independent (INDEPENDENT: scripts, jars, PHP, read by interpreters and never mapped). Empty when the
+    database can't be read: then nothing is said."""
+    recs = _database(root, os_release(root))
+    seen = {}
+    for rec in recs or ():
+        key = (rec.source, rec.version)
+        if key in wanted:
+            seen[key] = seen.get(key, True) and rec.machine in INDEPENDENT
+    return {key for key, independent in seen.items() if independent}
 
 
 # -- containers ------------------------------------------------------------------------------------------------------
@@ -1206,8 +1262,6 @@ def script_path(exe, argv):
 # -- what runs -------------------------------------------------------------------------------------------------------
 
 _DELETED = " (deleted)"
-MAPS_LIMIT = 16 << 20
-#   44 times the largest /proc/<pid>/maps of 1,110 processes measured (375 KB)
 _NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
 _CONFIG_FLAGS = ("-c", "--config", "-config")
 
@@ -1299,15 +1353,23 @@ def mapped_files(pid, proc="/proc"):
     """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. `deleted` is
     of code: a segment mapped executable whose file is gone, which a library upgraded in place leaves; a deleted data
     file (a database's, an AIO ring's, ld.so.cache after an update) runs no code. Shared memory and the like have no
-    inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files."""
+    inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files. Read a line at a time and whole, with
+    no cap: the libraries loaded at start sit at the top of the address space, so at the end of the file, and a search
+    engine's index maps can run to tens of MB before them. The kernel bounds the file (`vm.max_map_count`, 1,048,576 on
+    the fleet): at that bound, every line a distinct file, it read in 0.49 s at 200 MB (measured 2026-11-11). What is
+    kept is one entry a file."""
     found = {}
-    for line in _text(_proc_text("%s/%s/maps" % (proc, pid), MAPS_LIMIT)).splitlines():
-        f = line.split(None, 5)
-        if len(f) < 6 or f[4] == "0" or not f[5].startswith("/") or f[5].startswith(_NOT_FILES):
-            continue
-        deleted = f[5].endswith(_DELETED)
-        path = f[5][:-len(_DELETED)] if deleted else f[5]
-        found[path] = found.get(path, False) or (deleted and "x" in f[1])    # a file maps in several segments
+    try:
+        with open("%s/%s/maps" % (proc, pid), "rb") as f:
+            for raw in f:
+                parts = _text(raw).rstrip("\n").split(None, 5)
+                if len(parts) < 6 or parts[4] == "0" or not parts[5].startswith("/") or parts[5].startswith(_NOT_FILES):
+                    continue
+                deleted = parts[5].endswith(_DELETED)
+                path = parts[5][:-len(_DELETED)] if deleted else parts[5]
+                found[path] = found.get(path, False) or (deleted and "x" in parts[1])    # a file maps in several segments
+    except OSError:    # gone, or never readable: the process's maps say nothing
+        return {}
     return found
 
 

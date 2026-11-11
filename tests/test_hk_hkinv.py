@@ -1220,3 +1220,59 @@ def test_os_release_codename(tmp_path):
     assert hkinv.os_release(str(tmp_path)).codename == "jammy"
     put(tmp_path, "etc/os-release", 'ID=ubuntu\n')
     assert hkinv.os_release(str(tmp_path)).codename == ""
+
+
+# -- what a process has, and what a package is built for -------------------------------------------------------------
+
+def test_open_files_are_the_paths_a_process_holds_open(tmp_path):
+    fd = tmp_path / "70" / "fd"
+    fd.mkdir(parents=True)
+    for n, target in enumerate(["/usr/share/java/a.jar", "socket:[1]", "pipe:[2]", "anon_inode:[eventfd]", "/dev/null",
+                                "/memfd:x (deleted)", "/var/lib/b.db (deleted)"]):
+        os.symlink(target, str(fd / str(n)))
+    assert hkinv.open_files(70, str(tmp_path)) == {"/usr/share/java/a.jar", "/var/lib/b.db"}
+    assert hkinv.open_files(71, str(tmp_path)) == set()    # gone
+
+
+def test_maps_are_read_whole_whatever_their_length(tmp_path):
+    (tmp_path / "70").mkdir()
+    line = "7e0000-7e1000 r--s 00000000 08:01 99 /data/%s\n" % ("x" * 100)
+    (tmp_path / "70/maps").write_text(line * ((17 << 20) // len(line)) + "7f0000-7f1000 r-xp 00000000 08:01 1 /lib/libc.so.6\n")
+    assert hkinv.mapped_files(70, str(tmp_path)) == {"/data/" + "x" * 100: False, "/lib/libc.so.6": False}
+
+
+DEBIAN_INFO = hkinv.OsInfo("debian", "13", "", "Debian 13")
+ROCKY_INFO = hkinv.OsInfo("rocky", "9.8", "rhel centos fedora", "Rocky 9.8")
+ROLLING_INFO = hkinv.OsInfo("rolling", "", "", "Rolling")    # pacman: neither dpkg's family nor rpm's
+
+
+def test_machines_by_dpkg_and_rpm_in_one_call_and_unanswered_names_say_so():
+    calls = []
+
+    def run(argv, timeout=10, errors="replace"):
+        calls.append(argv)
+        out = {"dpkg-query": "libfoo1:amd64\tamd64\nfoo-php\tall\n", "rpm": "kernel\tx86_64\nkernel\tx86_64\nfoo\tnoarch\n"}
+        return 1, out[argv[0]] + "package gone is not installed\n", ""
+    assert hkinv.machines({"libfoo1:amd64", "foo-php"}, DEBIAN_INFO, run) == ({"libfoo1:amd64": {"amd64"}, "foo-php": {"all"}}, True)
+    assert calls[0][:3] == ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"]
+    assert hkinv.machines({"kernel", "foo", "gone"}, ROCKY_INFO, run) == ({"kernel": {"x86_64"}, "foo": {"noarch"}}, False)
+
+
+def test_machines_on_pacman_are_read_from_its_own_records(tmp_path):
+    local = tmp_path / "var/lib/pacman/local"
+    for folder, name, machine in [("foo-1:2.0-1", "foo", "any"), ("foo-bar-1.0-1", "foo-bar", "x86_64"), ("odd-1-1", "other", "any")]:
+        (local / folder).mkdir(parents=True)
+        (local / folder / "desc").write_text("%%NAME%%\n%s\n\n%%VERSION%%\n1\n\n%%ARCH%%\n%s\n\n" % (name, machine))
+    assert hkinv.machines({"foo", "foo-bar"}, ROLLING_INFO, None, str(tmp_path)) == ({"foo": {"any"}, "foo-bar": {"x86_64"}}, True)
+    assert hkinv.machines({"odd"}, ROLLING_INFO, None, str(tmp_path)) == ({}, False)    # its record names another
+    assert hkinv.machines({"foo"}, ROLLING_INFO, None, str(tmp_path / "none")) == ({}, False)
+
+
+def test_container_independent_names_the_sources_whose_packages_are_all_architecture_independent(tmp_path):
+    (tmp_path / "var/lib/dpkg/info").mkdir(parents=True)
+    (tmp_path / "var/lib/dpkg/status").write_text(
+        "".join("Package: %s\nStatus: install ok installed\nVersion: 1.0-1\nSource: %s\nArchitecture: %s\n\n" % row
+                for row in [("libfoo1", "foo", "amd64"), ("foo-data", "foo", "all"), ("bar-php", "bar", "all"), ("baz", "baz", "amd64")]))
+    wanted = {("foo", "1.0-1"), ("bar", "1.0-1"), ("baz", "1.0-1"), ("gone", "1.0-1")}
+    assert hkinv.container_independent(str(tmp_path), wanted) == {("bar", "1.0-1")}    # foo has a machine package
+    assert hkinv.container_independent(str(tmp_path / "none"), wanted) == set()

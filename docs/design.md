@@ -211,7 +211,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (deps.md); the tracker's group and dnf's update line name theirs.
 - `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of
   its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
-  hits a host package) of host processes, or a setuid one. A process with a controlling terminal and no TCP or UDP
+  hits a host package) of host processes, or a setuid one; or every package of it is architecture-independent
+  (`hkinv.machines`: dpkg's `all`, rpm's and apk's `noarch`, pacman's `any`), which counts held at all, since
+  interpreters read such code (PHP, Python, Perl, jars) and never map it. Maps are read whole, a line at a time: the
+  libraries sit at their end. A process with a controlling terminal and no TCP or UDP
   listener doesn't count: it is nearly always a person's or their editor's, and it serves no one. Only an interpreter
   (the exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a
   JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
@@ -224,7 +227,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   the main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
   UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
   console on all its own processes) runs, maps or has open a file of it, or a file of it in the container is setuid or
-  setgid. Paths are as the container sees them, and the package's files come from the container's own database
+  setgid, or all its packages there are architecture-independent (`hkinv.container_independent`). Paths are as the container sees them, and the package's files come from the container's own database
   (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
   place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
@@ -247,7 +250,7 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
   hit off both tiers. Debian uses it for code not built into the binary package, for non-issues in practice, and for
   packages outside security support, so it is not "not affected": it is Debian's rating, followed on the
-  known-exploited tier by the user's pick (2026-11-11, case 291: a `--detail` line for the scout, no finding or push).
+  known-exploited tier by the user's pick (2026-11-11: a `--detail` line for the scout, no finding or push).
   The card's head counts such CVEs (`N known exploited, Debian rates them unimportant`) and `--detail` lists them under
   "Known exploited, Debian rates it unimportant (no push)". A release Debian marks `<not-affected>` has no entry in OSV,
   so no hit at all.

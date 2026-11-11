@@ -189,10 +189,15 @@ don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
   run, one a vendor already patched without moving the version, or one whose record needs conditions this host doesn't
-  meet. On an Ubuntu host each hit that would push is first asked of Ubuntu's own record: one Ubuntu says this release
-  doesn't have (`not-affected`), or fixed at or below the installed version, doesn't push; an exposed one Ubuntu hasn't
-  triaged yet (`needs-triage`) waits on the card with no push until Ubuntu decides, while a known-exploited one still
-  pushes; any other answer, or none, pushes as before and the card says why. A hit Debian rates `unimportant` (OSV's
+  meet. On an Ubuntu host each hit that would push in a package of the host's own release (a kept container on that
+  release shares it) is first asked of Ubuntu's own record; a container on another release, or any container on a host
+  that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
+  at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
+  the card with no push until Ubuntu decides, while a known-exploited one still pushes. Any other status (`needed`,
+  `pending`, `deferred`, `ignored`, a fix above the installed version) pushes as before and shows only in `--detail`.
+  When the status can't be read, the hit pushes and the card says why: ubuntu.com didn't answer, Ubuntu has no record
+  of the CVE, its record has a shape not read, Ubuntu has no such package in this release, the ID names no CVE, the
+  release's name isn't known, or dpkg couldn't compare the versions. A hit Debian rates `unimportant` (OSV's
   record carries Debian's urgency) doesn't push on either tier, and a known-exploited one is a `--detail` line. A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
   as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host
@@ -203,8 +208,8 @@ don't raise these again.
 - Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
   2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
   triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
-  process loaded, which "A known-exploited CVE in a container's library pushes only while it is loaded" stops. The
-  count starts again on 2026-11-11.
+  process loaded, which "A known-exploited CVE in a container's library pushes only while it is live" stops. The count
+  starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)"; Ubuntu's
   own status, 2026-11-11, "Ask Ubuntu's status (Recommended)"; Debian's `unimportant` on the known-exploited tier,
@@ -212,9 +217,9 @@ don't raise these again.
 
 ### A CVE is matched by source package, not by the part that holds the flaw
 - Kind: known limitation.
-- What the operator sees: a kept container is flagged for a CVE when one of its processes runs or maps a file of any
-  binary package of the affected source (or always, when its processes can't be read), and on a host any running part
-  of that source counts as running it. A container that runs only the `ssh` client from Alpine's `openssh` is flagged
+- What the operator sees: a kept container is flagged for a CVE when any binary package of the affected source is live
+  in it (one of its processes runs, maps or holds open a file of it, or a file of it is setuid; or always, when its
+  processes can't be read), and on a host any running part of that source counts as running it. A container that runs only the `ssh` client from Alpine's `openssh` is flagged
   for a known-exploited flaw in `sshd`. One Expected tap on the CVE ends it.
 - Why: the feeds (OSV, Debian, Alpine) name the source package and the version that fixes it, not which of its binary
   packages holds the flaw, so nothing automatic can tell the parts apart.
@@ -234,17 +239,20 @@ don't raise these again.
 - Approved: 2026-11-06, "Count services only (Recommended)"; browsers, 2026-11-06, and a Unix socket, 2026-11-07, each
   "Accept, write it down (Recommended)".
 
-### A known-exploited CVE in a container's library pushes only while it is loaded
+### A known-exploited CVE in a container's library pushes only while it is live
 - Kind: known limitation.
 - What the operator sees: a known-exploited CVE in a kept running container's OS package pushes only when one of that
-  container's processes runs, maps, has open, or has a setuid file of the package as the tool runs (every 6 hours), and
-  names only the containers that do; host packages are judged by the same test. A library a container loads per job or
+  container's processes runs, maps, has open, or has a setuid file of the package as the tool runs (every 6 hours), or
+  every package of its source there is architecture-independent (scripts, jars, PHP, which interpreters read and never
+  map, count wherever they are held), and names only the containers where it is live; host packages are judged by the
+  same test. A library a container loads per job or
   on demand (a converter it starts per request, an extension loaded by one query) doesn't push unless it happens to be
   loaded then; it sits on the card under "no service runs it", and `--detail` names the containers that hold it. The
   other way, a program that happens to be reading a package's file as the tool runs (a backup going through `/usr`)
   makes that package count as running, on the host or in a container, which can cause a rare false push. A module an
-  interpreter (Python, Perl, PHP) imported and closed is neither mapped nor open, so it doesn't count, on the host as
-  before and now in containers: "loaded" is narrower than "in use". In a container, a person's terminal (a `docker exec
+  interpreter (Python, Perl, PHP) imported and closed is neither mapped nor open; it still counts when its source's
+  packages are all architecture-independent, as pure-Python, Perl and PHP packages are, so only one in a source that
+  also ships machine code is missed, on the host and in containers: "live" is narrower than "in use". In a container, a person's terminal (a `docker exec
   -it` shell, on a terminal other than the container's console) counts only with a listener, as on the host. A
   container counts as running everything it holds, as before, when that can't be told: its main process unknown (or on
   the host's root), a name both docker and podman use, none of its counted processes' maps read, its hit packages' file

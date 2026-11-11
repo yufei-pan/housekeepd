@@ -854,8 +854,11 @@ Each is explained in `docs/limitations.md`.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
-  or has a setuid file of as the tool runs (every 6 hours); a library loaded per job or on demand stays on the card under
-  "no service runs it", and a program reading a package's files then (a backup) can make it count.
+  or has a setuid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like; a library loaded
+  per job or on demand stays on the card under "no service runs it", and a program reading a package's files then (a
+  backup) can make it count.
+- A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
+  for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
 - A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.

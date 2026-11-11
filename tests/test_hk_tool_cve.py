@@ -94,6 +94,7 @@ class Host(World):
         super().__init__(root)
         self.sources = {}
         self.files = {}
+        self.machines = {}    # a package's machine, amd64 when not named; None: no answer
         self.setup_kernel("linux-image-" + RELEASE, "linux-signed-amd64", NEVER_RAN)
 
     def setup_kernel(self, package, source, version, release=RELEASE, origin="Debian"):
@@ -118,6 +119,11 @@ class Host(World):
             write_fds(self, pid, fds, folders)
 
     def __call__(self, argv, timeout=10, errors="replace"):
+        if argv[:3] == ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"]:
+            self.calls.append(list(argv))
+            if self.machines is None:    # dpkg's database can't be read
+                return 2, "", "dpkg-query: error"
+            return 0, "".join("%s\t%s\n" % (n, self.machines.get(n, "amd64")) for n in argv[3:]), ""
         if argv[:2] == ["dpkg-query", "-W"]:
             self.calls.append(list(argv))
             return 0, "".join("%s\t%s\t%s\t%s\tii \n" % ((n, v) + self.sources.get(n, ("", ""))) for n, v, _ in self.packages), ""
@@ -386,7 +392,7 @@ def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, h
     assert "cve:kev:" + A not in r.findings and r.rc == 0
     assert "1 known exploited, no service runs any" in r.text.splitlines()[0]
     unloaded = r.text.split("**Known exploited, no service runs it**")[1].split("**")[0]
-    assert "- %s (GNU glibc): libc6 (containers db)" % A in unloaded
+    assert "- %s (GNU glibc): libc6 (container db)" % A in unloaded
 
 
 def test_a_kev_a_kept_container_loads_through_another_of_its_processes_is_a_warn(tool, host, fake):
@@ -953,6 +959,8 @@ def rocky(host, age_days=0, updateinfo=UPDATEINFO, no_updateinfo=NO_UPDATEINFO):
     host.answers[("rpm", "-qa")] = (0, RPM_QA, "")
     host.answers[("rpm", "-qf")] = (0, RPM_OWNERS, "")
     host.answers[("rpm", "-ql")] = (0, "/usr/lib/modules/x\n", "")
+    host.answers[("rpm", "-q", "--qf")] = (0, "".join("%s\tx86_64\n" % line.split("\t")[0] for line in RPM_QA.splitlines())
+                                           + "kernel\tx86_64\n", "")    # dnf's notices name `kernel`, rpm's list
     host.answers[("dnf", "-C", "-q", "updateinfo", "list")] = (0, (HK / "tests/fixtures/cve/dnf-list.txt").read_text(), "")
     host.answers[("dnf", "-C", "-q", "updateinfo", "info")] = (0, (HK / "tests/fixtures/cve/dnf-info.txt").read_text(), "")
     host.answers[("dnf", "-C", "-q", "repoquery")] = (0, (HK / "tests/fixtures/cve/dnf-repoquery.txt").read_text(), "")
@@ -1089,6 +1097,8 @@ def pacman_host(host, packages="openssl 3.6.5-1\nwebd 1.0-1\nmine 0.1-1\nvkvm 1.
     host.answers[("pacman", "-Qm")] = (0, "mine 0.1-1\n", "")
     host.answers[("pacman", "-Qo")] = (0, PACMAN_OWNERS, "")
     host.answers[("vercmp",)] = (0, "-1\n", "")
+    for name, version in (line.split() for line in packages.splitlines()):    # pacman's own records: what each is built for
+        host.put("var/lib/pacman/local/%s-%s/desc" % (name, version), "%%NAME%%\n%s\n\n%%ARCH%%\nx86_64\n" % name)
 
 
 def group(name, packages, cves, status="Vulnerable", severity="High", fixed=None):
@@ -1756,16 +1766,185 @@ def test_judge_is_pure(tool):
 
 
 def test_unloaded_kev_detail_names_where_each_package_sits(tool):
-    kev = {k: {"vendorProject": "Google", "product": "Chromium", "dateAdded": "2020-01-02", "cveID": k} for k in (A, B)}
-    held = tool.Subject("libxslt", "Alpine:v3.22", "1.1.43-r3", containers={"db", "db2"})
+    kev = {k: {"vendorProject": "VendorB", "product": "Browser", "dateAdded": "2020-01-02", "cveID": k} for k in (A, B)}
+    held = tool.Subject("libfoo", ALPINE, "1.2-r3", containers={"db", "db2"})
     both = tool.Subject("libxml2", DEBIAN, "2.12-1", packages={"libxml2"}, containers={"img-a"})
     host_only = tool.Subject("openssl", packages={"libssl3"})
     for s, key in ((held, A), (both, B), (host_only, B)):
         s.vuln(key)
     judged = tool.judge(tool.Facts(subjects=[held, both, host_only], packages=4, asked=4, now=1793520000.0), kev, set())
     assert judged.findings == [] and "2 known exploited, no service runs any" in judged.card[0]
-    assert "- %s (Google Chromium): libxslt (containers db, db2)" % A in judged.detail
-    assert "- %s (Google Chromium): libxml2 (the host, containers img-a), openssl" % B in judged.detail
+    assert "- %s (VendorB Browser): libfoo (containers db, db2)" % A in judged.detail
+    assert "- %s (VendorB Browser): libxml2 (the host, container img-a), openssl" % B in judged.detail    # one: container
+
+
+# -- what counts as live: one rule for the host and its containers --------------------------------------------------
+
+JAR = "/usr/share/java/foo.jar"
+
+
+def foo_on_kev(fake, eco="Debian:12"):
+    """Source `foo` 1.0-1 on the known-exploited list."""
+    hit(fake, record("DEBIAN-" + A, eco=eco, name="foo"), name="foo", version="1.0-1", eco=eco)
+    fake.add_kev(A, "VendorF", "Foo")
+
+
+def held_open(world, pid, *targets):
+    """/proc/<pid>/fd: one link a target, as the kernel names it."""
+    fd = world.root / "proc" / str(pid) / "fd"
+    fd.mkdir()
+    for n, target in enumerate(targets):
+        os.symlink(target, str(fd / str(n)))
+
+
+def image(host, name, pid, packages, exe="/usr/sbin/app", argv=None, maps=(LOCALE,)):
+    """A kept running Debian 12 container `name`, its main process `pid` running `exe` with `maps`, holding `packages`
+    {binary: (source, machine, [files])} at 1.0-1, each file on its disk."""
+    root = host.root / "containers" / name
+    (root / "var/lib/dpkg/info").mkdir(parents=True)
+    host.put("containers/%s/etc/os-release" % name, "ID=debian\nVERSION_ID=12\n")
+    status = ""
+    for binary, (source, machine, files) in packages.items():
+        status += "Package: %s\nStatus: install ok installed\nVersion: 1.0-1\nSource: %s\nArchitecture: %s\n\n" % (
+            binary, source, machine)
+        (root / "var/lib/dpkg/info" / (binary + ".list")).write_text("/.\n" + "".join(f + "\n" for f in files))
+        for f in files:
+            host.put("containers/%s%s" % (name, f), "x")
+    (root / "var/lib/dpkg/status").write_text(status)
+    host.proc(pid, exe, argv=argv, root=root)
+    if maps:
+        write_maps(host, pid, maps)
+    docker(host, [ctr(name, pid=pid)])
+    return root
+
+
+def live_by_maps(host, root):
+    write_maps(host, 70, [LOCALE, "/usr/lib/x86_64-linux-gnu/libfoo.so.1"])
+
+
+def live_by_open_file(host, root):
+    held_open(host, 70, "socket:[4021]", "pipe:[4022]", "/dev/null", JAR)
+
+
+def live_by_script(host, root):
+    (host.root / "proc/70/cmdline").write_bytes(b"/usr/bin/python3\0/usr/bin/food\0-n\0")
+    os.unlink(str(host.root / "proc/70/exe"))
+    os.symlink("/usr/bin/python3.11", str(host.root / "proc/70/exe"))
+
+
+def live_by_setuid(host, root):
+    (root / "usr/bin/foo-helper").chmod(0o4755)
+
+
+LIVE = {"maps": live_by_maps, "open file": live_by_open_file, "script": live_by_script, "setuid": live_by_setuid}
+FOO_FILES = ["/usr/lib/x86_64-linux-gnu/libfoo.so.1", JAR, "/usr/bin/food", "/usr/bin/foo-helper"]
+
+
+def test_a_container_package_that_is_all_architecture_independent_is_live_held_at_all(tool, host, fake):
+    image(host, "blog", 70, {"foo-php": ("foo", "all", ["/usr/share/foo/index.php"]), "foo-l10n": ("foo", "all", [])})
+    foo_on_kev(fake)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("foo 1.0-1 in container blog")
+
+
+def test_a_source_with_a_machine_package_held_is_not_live_for_its_independent_ones(tool, host, fake):
+    image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]), "foo-data": ("foo", "all", ["/usr/share/foo/x"])})
+    foo_on_kev(fake)
+    r = go(tool, host, fake)
+    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
+
+
+def test_an_alpine_noarch_package_is_live_held_at_all(tool, host, fake):
+    root = host.root / "containers/app"
+    host.put("containers/app/lib/apk/db/installed", "P:musl\nV:1.2.5-r21\no:musl\nA:x86_64\n\n"
+             "P:foo-doc\nV:1.0-r1\no:foo\nA:noarch\nF:usr/share/doc/foo\nR:README\n\n")
+    host.put("containers/app/etc/os-release", "ID=alpine\nVERSION_ID=3.24.1\n")
+    host.proc(70, "/usr/bin/app", root=root)
+    write_maps(host, 70, [LOCALE])
+    docker(host, [ctr("app", pid=70)])
+    hit(fake, record("ALPINE-" + A, eco=ALPINE, name="foo"), name="foo", version="1.0-r1", eco=ALPINE)
+    fake.add_kev(A, "VendorF", "Foo")
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("foo 1.0-r1 in container app")
+
+
+def test_maps_of_any_length_are_read_to_the_libraries_at_their_end(tool, host, fake):
+    """A search engine maps its index files first, tens of MB of lines, and its libraries at the top of the address
+    space: the end of the file."""
+    image(host, "search", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/x86_64-linux-gnu/libfoo.so.1"])}, maps=())
+    line = "7e0000-7e1000 r--s 00000000 08:01 99 /var/lib/search/indices/%s/_seg.cfs\n" % ("x" * 64)
+    body = line * ((17 << 20) // len(line)) + "7f0000-7f1000 r-xp 00000000 08:01 1 /usr/lib/x86_64-linux-gnu/libfoo.so.1\n"
+    (host.root / "proc/70/maps").write_text(body)
+    foo_on_kev(fake)
+    assert "cve:kev:" + A in go(tool, host, fake).findings
+
+
+def test_a_container_process_whose_maps_did_not_read_counts_through_its_exe(tool, host, fake):
+    docker(host, [ctr("db", pid=70)])
+    root = kept(host, "c", 70, maps=(LOCALE,))
+    (root / "var/lib/dpkg/info/libc6.list").write_text("/.\n/lib/x86_64-linux-gnu/libc.so.6\n/sbin/ldconfig\n")
+    host.proc(71, "/sbin/ldconfig", root=root)    # no maps
+    libc_on_kev(fake)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("libc6 2.36-9 in container db")
+
+
+def host_foo(host, machine="amd64"):
+    host.package("libfoo1", "1.0-1", source="foo")
+    host.files["libfoo1"] = list(FOO_FILES)
+    host.machines["libfoo1"] = machine
+    for f in FOO_FILES:
+        host.put(f.lstrip("/"), "x")
+
+
+def host_live_by_maps(host):
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/x86_64-linux-gnu/libfoo.so.1"])
+
+
+def host_live_by_open_file(host):
+    host.running(50, "/usr/bin/java", "openjdk")
+    held_open(host, 50, "socket:[4021]", "/dev/null", JAR + " (deleted)")
+
+
+def host_live_by_script(host):
+    host.package("python3.11", "3.11-1")
+    host.running(50, "/usr/bin/python3.11", "python3.11", argv=["/usr/bin/python3.11", "/usr/bin/food"])
+
+
+def host_live_by_setuid(host):
+    (host.root / "usr/bin/foo-helper").chmod(0o4755)
+
+
+def host_live_by_independence(host):
+    host.machines["libfoo1"] = "all"
+
+
+HOST_LIVE = {"maps": host_live_by_maps, "open file": host_live_by_open_file, "script": host_live_by_script,
+             "setuid": host_live_by_setuid, "architecture-independent": host_live_by_independence}
+
+
+@pytest.mark.parametrize("how", sorted(HOST_LIVE))
+def test_a_host_package_runs_where_a_service_runs_maps_or_holds_open_a_file_of_it_one_is_setuid_or_it_is_independent(tool, host, fake, how):
+    host_foo(host)
+    hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
+    fake.add_kev(A, "VendorF", "Foo")
+    r = go(tool, host, fake)
+    assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
+    HOST_LIVE[how](host)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.startswith("%s known exploited (VendorF Foo): foo 1.0-1" % A)
+
+
+def test_a_host_source_with_a_machine_package_is_not_live_for_its_independent_ones(tool, host, fake):
+    host_foo(host)
+    host.package("foo-data", "1.0-1", source="foo")
+    host.machines["foo-data"] = "all"
+    hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
+    fake.add_kev(A, "VendorF", "Foo")
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
+
+
+def test_package_machines_that_do_not_answer_are_exit_3(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.machines = None
+    r = go(tool, host, fake)
+    assert r.rc == 3 and "package machines did not answer" in r
 
 
 # -- what leaves home ------------------------------------------------------------------------------------------------
@@ -2313,7 +2492,7 @@ def test_a_kev_no_container_loads_is_not_asked_of_ubuntu(tool, uhost, fake):
     libc_on_kev_ubuntu(fake)
     r = go(tool, uhost, fake, ["--detail"])
     assert not r.findings and not ubuntu_asked(fake)
-    assert "- %s (GNU glibc): libc6 (containers db)" % A in r
+    assert "- %s (GNU glibc): libc6 (container db)" % A in r
 
 
 def test_a_debian_unimportant_kev_in_a_loading_container_still_pushes_the_container(tool, host, fake):

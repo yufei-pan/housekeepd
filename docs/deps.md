@@ -79,7 +79,7 @@ vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherw
   and one package may have several `affected` entries, one per branch: 4 of the 6 multi-fix `urllib3` records read the
   older branch's fix when the last listed is taken. So `fix_of` names a version only when the package's ranges hold one
   `introduced` and then one `fixed`, one span ending in it (as in the Debian and Ubuntu records captured, one entry per
-  release; an Alpine record **[not captured]**); otherwise only "a fix exists" may reach a push.
+  release; no Alpine record is captured yet); otherwise only "a fix exists" may reach a push.
 - **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
   its IDs one by one and says `ratings of <name>`) or past `ANSWER_S` (120 s, however slowly it trickles),
   and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
