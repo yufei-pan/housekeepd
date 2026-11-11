@@ -2773,6 +2773,45 @@ test("a finding the server marks look has Look into it on its row, which goes to
   winListeners.hashchange();
 });
 
+test("a note the server marks dismiss has Dismiss on its row: one tap, no confirm, a Dismiss of its case, and the poll takes it away", async () => {
+  const note = { ...NOTE, id: 12, tool: "firewatcher", key: "event:7", case: 410, look: false, dismiss: true,
+    text: "disk stall (kept quiet by owl)" };
+  const kept = { ...NOTE, id: 13, key: "kept-note", look: false, dismiss: false, text: "a kept reboot" };
+  const rowOf = (words) => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes(words));
+  statuses.push({ ...status(T, [note, kept]), run_code: "code-9" });
+  window.location.hash = "";
+  await poll();
+  await settle();
+  assert.deepEqual(buttons(rowOf("disk stall")).map((b) => b.textContent), ["Dismiss"]);
+  assert.deepEqual(buttons(rowOf("a kept reboot")), []);    // a tool's note: no Dismiss, it would come back
+  const confirms = [];
+  const realConfirm = window.confirm;
+  window.confirm = (q) => (confirms.push(q), true);
+  sent.length = 0;
+  statuses.push({ ...status(T, [kept]), run_code: "code-9" });    // the poll after the tap: the note has gone
+  named(rowOf("disk stall"), "Dismiss").click();
+  await settle();
+  window.confirm = realConfirm;
+  assert.deepEqual(confirms, []);
+  assert.deepEqual(sent, [["/api/cases/410/dismiss", { code: "code-9" }]]);
+  assert.equal(rowOf("disk stall"), undefined);
+  assert.ok(rowOf("a kept reboot"));
+  assert.equal(window.location.hash, "");    // it stays on the home page
+});
+
+test("a refused note Dismiss stays on its row and can be tried again", async () => {
+  const note = { ...NOTE, id: 14, tool: "firewatcher", key: "event:8", case: 411, look: false, dismiss: true, text: "a late stall" };
+  const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("a late stall"));
+  statuses.push({ ...status(T, [note]), run_code: "code-9" });
+  await poll();
+  await settle();
+  answers.push({ status: 400, body: { error: "no case 411" } });
+  named(rowOf(), "Dismiss").click();
+  await settle();
+  assert.match(rowOf().textContent, /no case 411/);
+  assert.equal(named(rowOf(), "Dismiss").disabled, false);
+});
+
 test("a refusal stays on the finding's row and the tap can be tried again", async () => {
   const note = { ...NOTE, id: 9, key: "look-refused", look: true, text: "a late reboot" };
   const rowOf = () => all().find((e) => e.className.startsWith?.("finding") && e.textContent.includes("a late reboot"));

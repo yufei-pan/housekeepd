@@ -102,7 +102,8 @@ Commands:
                 hk case <id> [--detail] [--json]      (--detail unfolds them; also: cases <id>)
               and the page's taps on it, a reason printed and exit 2 when the case cannot take one:
                 hk case <id> resolve [reason...]   you or Claude fixed it (as hk resolve)
-                hk case <id> dismiss          close it, no push: it was not a problem
+                hk case <id> dismiss          close it, no push: it was not a problem; a capture's note goes with
+                                              it, also once the case has closed (hk status names a note's case)
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)

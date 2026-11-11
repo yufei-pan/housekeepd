@@ -1171,7 +1171,7 @@ def test_a_security_item_open_only_as_a_plain_case_still_pushes(store, book, not
 
 
 def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and hk read these
-    cid, _ = open_fail(store, book)
+    cid, row = open_fail(store, book)
     taps = lambda **kw: (store.update_case(cid, **kw), book.detail(cid, NOW)["taps"])[1]
     assert taps(kind="capture", source="event") == ["resolve", "noise", "should-push", "dismiss"]
     assert taps(kind="hog", source="finding") == ["noise", "should-push"]    # no tool here: nothing to check
@@ -1184,7 +1184,10 @@ def test_detail_lists_the_taps_the_server_takes(store, book):    # the page and 
     assert taps(closed=NOW) == ["expected"]    # closed too: the same rule as Engine.mark_expected
     store.set_item("security", "vps", "listen:tcp/4444", "expected", "nc", NOW)
     assert taps() == []    # nothing left to mark
-    assert taps(kind="capture", source="event") == ["noise", "should-push"]    # closed: it still teaches
+    # closed: it still teaches, and while its note is on the page Dismiss takes the note off
+    assert taps(kind="capture", source="event") == ["noise", "should-push", "dismiss"]
+    store.close_finding(row["id"], NOW)
+    assert taps() == ["noise", "should-push"]    # the note has gone: nothing left to dismiss
 
 
 def test_a_case_takes_its_findings_colour(store, book):

@@ -23,7 +23,7 @@ from hk_testlib import (HOSTS_TOML, FakeEngine, FakeRun, UnixHTTPConnection, mak
 from hkcore import web
 from hkcore.agent import ALLOW_WHY, PROMPT_GONE, SHOWN_MAX
 from hkcore.agentrules import NO_WORDS
-from hkcore.cases import TEXT_MAX
+from hkcore.cases import TEXT_MAX, WAIT_S
 from hkcore.config import AgentConfig, Config, load_hosts
 from hkcore.engine import Engine
 from hkcore.proposals import PROPOSAL_GONE
@@ -1151,6 +1151,21 @@ def test_case_taps_via_api(tool_srv):
         status, body = post(tool_srv, "/api/cases/%d/%s" % (rule, verb))
         assert status == 400 and body["error"], verb
     assert tool_srv.store.case(rule)["closed"] is None
+
+
+def test_a_notes_dismiss_via_api_after_its_capture_settled(tool_srv):
+    """The page's Dismiss on a note is a Dismiss of its case: the status says which notes take it, the note goes from
+    the status, and a second tap is `already` with how the case closed."""
+    now = time.time()
+    eid = tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "disk stall", "push": False}, now)
+    tool_srv.engine.cases.tick(now + WAIT_S)    # triage off: settled by itself, the note stays
+    [note] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["key"] == "event:%d" % eid]
+    assert note["dismiss"] is True and tool_srv.store.case(note["case"])["closed"] is not None
+    assert post(tool_srv, "/api/cases/%d/dismiss" % note["case"], {"reason": "seen"}) == (200, {"ok": True})
+    st = get(tool_srv, "/api/status")[1]
+    assert not [f for f in st["findings"] if f["key"] == "event:%d" % eid] and st["verdict"]["notes"] == 0
+    assert post(tool_srv, "/api/cases/%d/dismiss" % note["case"]) == \
+        (200, {"ok": True, "already": True, "closed": "no verdict coming"})
 
 
 def test_resolve_via_api_checks_a_findings_case_and_closes_another_by_word(tool_srv):

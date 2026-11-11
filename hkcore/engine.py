@@ -1363,11 +1363,26 @@ class Engine:
         """Dismiss: the case closes, and whatever it is doing or waiting to do stops, so a closed case can't spawn later
         (a finding's case refuses here, with ValueError, and its turn goes on). A tool case with an open proposal is a
         Reject, and its parent is told, with the reason when there is one. The stop and the telling are out of the case's
-        locks: they write to a process. False when the case had closed already, and the reason went nowhere."""
-        closed = self.proposals.reject_case(case_id, reason.strip() or "dismissed", now) \
-            or self.cases.dismiss(case_id, now, reason)
+        locks: they write to a process. False when the case had closed already, and the reason went nowhere.
+        A capture's event note goes with it, silently (_close_note), also when the case had closed by itself before: the
+        note's own Dismiss is this one. One lock around both, so two taps close each once."""
+        closed = self.proposals.reject_case(case_id, reason.strip() or "dismissed", now)
+        if not closed:
+            with self._lock:
+                closed = self.cases.dismiss(case_id, now, reason)
+                if closed:
+                    self._close_note(case_id, now)
         self.agent.stop_turn(case_id, "dismissed", now)
         return closed
+
+    def _close_note(self, case_id, now):
+        """A person ended capture case `case_id` (Dismiss, Resolve): its event note leaves the page and hk's count now,
+        as an expired one does (_close with no Resolved push; nothing pushed for the note itself). The engine's lock is
+        held. Nothing for another kind, or a note that has gone already."""
+        case = self.store.case(case_id)
+        row = self.cases.event_note(case) if case is not None else None
+        if row is not None:
+            self._close(row, now, resolve=False)
 
     def resolve_case(self, case_id, now, reason=""):
         """Resolve, the user's "I fixed it": the answer, {"closed": how} or {"already": True, "closed": how}, and for a
@@ -1396,6 +1411,7 @@ class Engine:
             check = self.cases.check_of(case)
             if check is None:
                 self.cases.resolve(case_id, now, reason)
+                self._close_note(case_id, now)
         if check is None:
             self.agent.stop_turn(case_id, "resolved", now)    # out of the locks: it writes to a process
             return {"closed": self.cases.shown(self.store.case(case_id)["close_reason"])}
@@ -1487,7 +1503,8 @@ class Engine:
         findings = [{"id": r["id"], "tool": r["tool"], "host": r["host"], "key": r["ident"], "level": r["level"],
                      "text": r["text"], "since": r["first_seen"], "actions": self._actions(r, latest, actions),
                      "case": r["case_id"], "kind": r["kind"] or "", "quiet": self._quiet(r),
-                     "look": agent["enabled"] and r["case_id"] is None} for r in rows]    # the page's and hk's Look
+                     "look": agent["enabled"] and r["case_id"] is None,    # the page's and hk's Look
+                     "dismiss": self._dismisses(r)} for r in rows]    # and Dismiss: of its case (cases.dismisses_note)
         for f in findings:    # the one place the suffixes are built: the page, hk and hwstat show them as sent
             for a in f["actions"]:    # the confirm's words: the fix tool's own label filled in, None without one
                 tool = self.tools.get(a["tool"])
@@ -1539,6 +1556,13 @@ class Engine:
                 "claude": sessions.status_part(self.claude_dir, turns, {p["case"] for p in agent["prompts"]}, titles,
                                                zellij_url=self.config.zellij_url, proc=self.proc_root,
                                                agents=subagents.counts(self.agents_dir))}
+
+    def _dismisses(self, row):
+        """True for an event note that Dismiss takes off: a Dismiss of its capture case (CaseBook.dismisses_note)."""
+        if row["case_id"] is None or row["level"] != "note":
+            return False
+        case = self.store.case(row["case_id"])
+        return bool(case and self.cases.dismisses_note(case))
 
     def _quiet(self, row):
         """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""

@@ -843,6 +843,111 @@ def test_event_opens_a_capture_case_and_answers_without_pushing(engine):
     assert open_rows(engine) == [] and kinds(engine) == ["capture"]
 
 
+def _note(engine, eid):
+    """The event's note as the status shows it, or None once it has gone."""
+    return next((f for f in findings(engine) if f["key"] == "event:%d" % eid), None)
+
+
+def _capture(engine, title="coturn crashed", push=False):
+    eid = engine.on_event("vps-firewatcher", {"host": "vps", "title": title, "push": push}, engine.clock.t)
+    return eid, _note(engine, eid)["case"]
+
+
+def test_dismiss_on_an_open_capture_takes_its_note_off_with_no_push(engine):
+    eid, cid = _capture(engine, push=True)    # would push at its deadline
+    assert _note(engine, eid)["dismiss"] is True and engine.status(engine.clock.t)["verdict"]["notes"] == 1
+    assert engine.dismiss_case(cid, engine.clock.t) is True
+    assert engine.store.case(cid)["close_reason"] == "dismissed" and _note(engine, eid) is None
+    assert engine.status(engine.clock.t)["verdict"] == {"text": "All good", "need_you": 0, "notes": 0, "suggestions": 0}
+    engine.tick(engine.clock.t + WAIT_S)
+    engine.cases.tick(engine.clock.t + WAIT_S)
+    assert calls(engine) == [] and open_rows(engine) == []    # no capture push, and no Resolved for the note
+
+
+def test_dismiss_after_the_capture_settled_takes_its_note_and_keeps_how_it_closed(engine):
+    eid, cid = _capture(engine)
+    engine.cases.tick(engine.clock.t + WAIT_S)    # triage off: to the digest, and the case settles by itself
+    case = engine.store.case(cid)
+    assert case["closed"] is not None and case["close_reason"] == "no verdict coming"
+    note = _note(engine, eid)
+    assert note["text"] == "coturn crashed (no verdict)" and note["dismiss"] is True    # settling leaves the note
+    assert engine.cases.taps(case) == ["noise", "should-push", "dismiss"]    # what the case page and hk offer
+    assert engine.dismiss_case(cid, engine.clock.t, "seen it") is True
+    assert _note(engine, eid) is None and open_rows(engine) == [] and calls(engine) == []
+    case = engine.store.case(cid)
+    assert case["close_reason"] == "no verdict coming" and engine.cases.taps(case) == ["noise", "should-push"]
+    assert [ln["text"] for ln in engine.store.lines(cid) if ln["kind"] == "dismissed"] == \
+        ["its note dismissed by the user: seen it"]
+    assert engine.dismiss_case(cid, engine.clock.t) is False    # a second tap: closed already, nothing more
+    assert len([ln for ln in engine.store.lines(cid) if ln["kind"] == "dismissed"]) == 1
+
+
+def test_resolve_on_a_capture_takes_its_note(engine):
+    eid, cid = _capture(engine)
+    assert engine.resolve_case(cid, engine.clock.t) == {"closed": "resolved by the user"}
+    assert _note(engine, eid) is None and calls(engine) == []
+    assert engine.store.case(cid)["close_reason"] == "resolved by the user"    # its own words, not the note's expiry
+
+
+def test_noise_expected_and_the_case_settling_leave_the_note(engine):
+    """Noise and Should have pushed only teach the model; a capture has no baseline item to mark Expected; and the case
+    settling by itself leaves the note for its day: only a person's Dismiss or Resolve takes it before then."""
+    eid, cid = _capture(engine)
+    engine.cases.teach(cid, "noise", engine.clock.t)
+    engine.cases.teach(cid, "should-push", engine.clock.t)
+    with pytest.raises(LookupError):
+        engine.mark_expected(cid, engine.clock.t)
+    assert engine.store.case(cid)["closed"] is None and _note(engine, eid)["dismiss"] is True
+    engine.cases.tick(engine.clock.t + WAIT_S)
+    assert engine.store.case(cid)["closed"] is not None and _note(engine, eid) is not None
+
+
+def test_a_note_that_expired_is_dismissed_already(engine):
+    eid, cid = _capture(engine)
+    engine.clock.t += EVENT_KEEP_S
+    engine.tick(engine.clock.t)    # before triage decided: the case goes with it, undecided, so nothing pushes
+    assert _note(engine, eid) is None and engine.store.case(cid)["close_reason"] == "cleared before the push"
+    assert engine.dismiss_case(cid, engine.clock.t) is False and calls(engine) == []
+    assert engine.store.case(cid)["close_reason"] == "cleared before the push"
+    eid, cid = _capture(engine, title="later")
+    engine.cases.tick(engine.clock.t + WAIT_S)    # settled, then the day runs out
+    engine.clock.t += EVENT_KEEP_S
+    engine.tick(engine.clock.t)
+    assert _note(engine, eid) is None and engine.dismiss_case(cid, engine.clock.t) is False
+    assert engine.store.case(cid)["close_reason"] == "no verdict coming"
+
+
+def test_two_dismiss_taps_racing_close_the_case_and_the_note_once(engine):
+    for _ in range(20):
+        eid, cid = _capture(engine, title="race %d" % engine.clock.t)
+        engine.clock.t += 1
+        gate, out = threading.Barrier(2), []
+
+        def tap():
+            gate.wait()
+            out.append(engine.dismiss_case(cid, engine.clock.t))
+
+        threads = [threading.Thread(target=tap) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        assert sorted(out) == [False, True] and _note(engine, eid) is None
+        assert len([ln for ln in engine.store.lines(cid) if ln["kind"] == "dismissed"]) == 1
+
+
+def test_a_tools_note_and_a_hogs_note_have_no_dismiss(engine):
+    """A tool's note closes when its tool stops printing it: a dismissed one would open again at the next run."""
+    feed(engine, "host", "web1", ["note [reboot] reboot pending"])
+    for _ in range(32):
+        feed_kind(engine, "host", "vps", HOG, [BUSY])
+    notes = [f for f in findings(engine) if f["level"] == "note"]
+    assert {f["key"] for f in notes} == {"reboot", "hog:cpu:sd-cli"}
+    assert all(f["dismiss"] is False for f in notes)
+    hog = next(f for f in notes if f["key"].startswith("hog:"))
+    assert hog["case"] is not None and "dismiss" not in engine.cases.taps(engine.store.case(hog["case"]))
+
+
 def test_old_sender_push_true_counts_as_always_notify(engine):
     a = engine.on_event("vps-firewatcher", {"host": "vps", "title": "coturn crashed", "push": True}, NOW)
     b = engine.on_event("vps-firewatcher", {"host": "vps", "title": "loop test", "push": False}, NOW)
@@ -964,7 +1069,7 @@ def test_status_shape_verdict_and_order(engine):
     f = s["findings"][0]
     assert f == {"id": 1, "tool": "host", "host": "vps", "key": "unit:frps.service", "level": "fail",
                  "text": "frps.service failed", "since": NOW + 60, "actions": [], "case": 1, "kind": "",
-                 "quiet": False, "autofix": "", "look": False}
+                 "quiet": False, "autofix": "", "look": False, "dismiss": False}
     assert [c["id"] for c in s["cards"]] == ["power", "updates", "security"] + ["host@" + h.name for h in HOSTS]
     assert [c["id"] for c in s["cards"]][:2] == ["power", "updates"] and s["cards"][-1]["id"] == "host@kvm"
     vps = next(c for c in s["cards"] if c["id"] == "host@vps")

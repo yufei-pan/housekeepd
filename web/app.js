@@ -247,6 +247,22 @@ function lookTap(f) {
   }), say];
 }
 
+// Dismiss on an event note the server says takes it (`dismiss`): one tap, no confirm, since its case can be looked at
+// again and nothing is lost. It is a Dismiss of the note's case (the server closes the note with it), so the case page,
+// hk and this row share one path; a note gone meanwhile (a second tap, its day over) is an `already`, and the poll takes
+// the row away either way. Only what goes wrong stays on the row.
+function dismissTap(f) {
+  const say = el("span", { class: "tap-say", role: "status" });
+  return [tapButton("Dismiss", "tap small", say, async () => {
+    const r = await postJSON(`/api/cases/${caseId(f.case)}/dismiss`);
+    if (r.ok) {
+      say.textContent = "";
+      loadClosed(true).then(poll);
+    }
+    return r;
+  }), say];
+}
+
 // One line: the dot, the host and text (wrapping only when the text itself is too long), its fix buttons, then the
 // tool and how long it has been open, muted at the right. The text is shown as the status sends it: a quiet one
 // already says so. `f.why` (set by renderSummary from the finding's open case) is the first why line, under it.
@@ -256,6 +272,7 @@ function findingEl(f, now) {
   const text = f.text;
   const taps = actions.map((a) => actionButton(a, f));
   if (f.look === true) taps.push(...lookTap(f));
+  if (f.dismiss === true && cid) taps.push(...dismissTap(f));
   return el("li", { class: `finding lvl-${f.level}${f.quiet ? " quiet" : ""}` },
     dotEl(f.level, f.quiet),
     el("span", { class: "ftext" }, f.host ? el("span", { class: "fhost" }, f.host) : null,

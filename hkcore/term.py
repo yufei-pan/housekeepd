@@ -478,6 +478,7 @@ def _age(seconds):
 
 NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
 FINDING_HINT = "hk ask --finding N: Claude looks into finding N, and changes nothing without asking."
+NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page."
 
 
 def _finding_text(f):
@@ -812,9 +813,12 @@ def _head(status, host, width, compact=False, room=None):
         lines.append(("", None))
     for c in listed:
         _emit(lines, _case_line(c), _case_style(c), width, indent="  ")
-    if any(f.get("look") is True for f in need + notes):
+    hints = [h for h, shown in ((FINDING_HINT, any(f.get("look") is True for f in need + notes)),
+                                (NOTE_HINT, any(f.get("dismiss") is True for f in notes))) if shown]
+    if hints:
         lines.append(("", None))
-        _emit(lines, FINDING_HINT, "dim", width)
+    for h in hints:
+        _emit(lines, h, "dim", width)
     return lines
 
 

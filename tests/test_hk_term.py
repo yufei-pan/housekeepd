@@ -749,6 +749,20 @@ def test_status_shows_one_line_for_tools_off():
     assert all(vwidth(l) <= 30 for l in render_dashboard(st, 30, False, host=None, hide=set()).splitlines())
 
 
+def test_a_notes_dismiss_hint_shows_in_hk_status_only_when_the_server_says():
+    note = {"id": 3, "tool": "firewatcher", "host": "vps", "key": "event:1", "level": "note", "text": "disk stall",
+            "since": 1.0, "actions": [], "case": 41, "kind": "", "quiet": False, "look": False, "dismiss": True}
+    st = {"verdict": {"text": "All good · 1 note"}, "findings": [note], "cards": [], "open_cases": [],
+          "agent": {"prompts": []}}
+    out = render_status(st, 80, False)
+    assert "disk stall [case 41]" in out and "hk case N dismiss" in out
+    assert "dismiss" not in render_dashboard(st, 80, False)
+    st["findings"] = [{**note, "dismiss": False}]
+    assert "dismiss" not in render_status(st, 80, False)
+    st["findings"] = [{k: v for k, v in note.items() if k != "dismiss"}]    # a daemon from before the field
+    assert "dismiss" not in render_status(st, 80, False)
+
+
 def test_a_finding_number_shows_only_in_hk_status_and_only_when_the_server_says():
     finding = {"id": 12, "tool": "host", "host": "hub", "key": "reboot", "level": "warn", "text": "reboot pending",
                "since": 1.0, "actions": [], "case": None, "kind": "", "quiet": False, "look": True}

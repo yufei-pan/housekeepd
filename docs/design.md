@@ -1549,6 +1549,19 @@ Dismiss during a turn interrupts it and voids its prompts, and one on a `queued`
 case can't spawn later. A finding's case refuses Dismiss and its turn goes on, and a finding that clears closes the
 case and leaves its turn running.
 
+An event's note (its finding, kept `EVENT_KEEP_S`) and its capture case end apart: the case settles by itself once triage
+has decided, minutes in, while the note stays for the day. A person's end of the case takes the note too: `dismiss_case`
+and `resolve_case` (the word, a capture has no check) call `Engine._close_note` under the engine's lock, which closes the
+open note as an expired one closes (`_close(..., resolve=False)`: no push). `CaseBook.event_note` is the note while it is
+open, and a capture that has closed keeps taking Dismiss while it has one (`taps`; `dismiss` adds a `dismissed` line
+`its note dismissed by the user[: <reason>]`, keeps the close reason and returns True). The status's `dismiss` on a
+finding is `CaseBook.dismisses_note`: the page's Dismiss on the note posts `/api/cases/<case>/dismiss`, and `hk status`
+names the case (`hk case <id> dismiss`), so the note, the case page and `hk` take one path. Two taps: the second finds
+case and note closed (`already`); a note that expired meanwhile closed its case with it, so it is `already` too. Noise and
+Should have pushed close nothing, and the case closing by itself (settled, no verdict coming) leaves the note: the note is
+the day's record of what happened. A tool's `note` finding has no Dismiss: it closes when its tool stops printing it, and
+a closed one would open again at the next run.
+
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`
 the payload itself sends must be a configured host or a plain name (letters, digits, `.`, `_`, `-`, up to 64);

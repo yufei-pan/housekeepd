@@ -1595,10 +1595,16 @@ class CaseBook:
         stands). Dismiss: an open case that is not a finding's closes (`dismissed`, or `dismissed: <reason>`), with no push;
         an accepted suggestion closes `done`, or `done: <reason>`, since it was wanted. ValueError for a finding's case (it closes when its
         finding clears) and for a security case not decided yet (it pushes first): a tap can never silence a rule fail
-        or a security push. The reason is redacted before the cut, so no part of a secret survives it."""
+        or a security push. The reason is redacted before the cut, so no part of a secret survives it.
+        A capture that has closed (it settles by itself once triage has decided) while its event note is still on the
+        page takes Dismiss for the note: a `dismissed` line, True, and Engine.dismiss_case closes the note; how the case
+        closed stands."""
         why = _reason(reason, self.config.secrets())
         with self._locked():
             case = self._case(case_id)
+            if case["closed"] is not None and self.event_note(case) is not None:
+                self.store.add_line(case_id, now, "dismissed", "its note dismissed by the user" + (": " + why if why else ""))
+                return True
             if case["closed"] is not None and case["source"] != "finding":
                 return False
             refused = _dismiss_refused(case, self._off_orphan(case), self.zone)
@@ -1878,9 +1884,23 @@ class CaseBook:
         out += ["noise", "should-push"] if decides_push(case) else []
         if self.expectable_items(case):
             out.append("expected")
-        if case["kind"] != "tool" and _dismiss_refused(case, self._off_orphan(case), self.zone) is None:
+        if case["kind"] != "tool" and (_dismiss_refused(case, self._off_orphan(case), self.zone) is None
+                                       or (case["closed"] is not None and self.event_note(case) is not None)):
             out.append("dismiss")
         return out
+
+    def event_note(self, case):
+        """A capture's event note while it is still on the page (its open finding row), else None. Dismiss takes it off:
+        on the case, open or closed, and on the note itself (the status's `dismiss`), which is a Dismiss of this case."""
+        if case["kind"] != "capture" or case.get("finding_id") is None:
+            return None
+        f = self.store.finding(case["finding_id"])
+        return f if f is not None and f["closed"] is None else None
+
+    def dismisses_note(self, case):
+        """The note's own Dismiss (the status's `dismiss`): the case is a capture whose note is open, and it takes Dismiss
+        (`taps`), the one rule for the note's row, the case page and `hk case <id> dismiss`."""
+        return self.event_note(case) is not None and "dismiss" in self.taps(case)
 
     def _why_missing(self, case):
         """Why the case has no why from the triage model, in a few words, for the case page (MODEL for its name)."""
