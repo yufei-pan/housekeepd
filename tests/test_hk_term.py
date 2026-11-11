@@ -771,7 +771,10 @@ def test_a_fold_of_notes_shows_its_cases_in_hk_status_and_on_the_dashboard():
           "agent": {"prompts": []}}
     assert "Call Trace ×3 [cases 41-42, 44]" in render_status(st, 100, False)
     assert "Call Trace ×3 [cases 41-42, 44]" in render_dashboard(st, 100, False)
-    assert "hk case 264-273 dismiss" in render_status(st, 120, False)
+    assert "  → hk case 41-42,44 dismiss" in render_status(st, 120, False)    # its own list, never an example
+    assert "264" not in render_status(st, 120, False)
+    st["findings"] = [{**fold, "dismiss": False}]    # not one Dismiss takes: no command
+    assert "→ hk case" not in render_status(st, 120, False)
 
 
 def test_a_finding_number_shows_only_in_hk_status_and_only_when_the_server_says():
@@ -933,37 +936,44 @@ def _note(host, text, case=None, key=None):
     return f
 
 
-def test_the_same_note_on_several_cases_folds_into_one():
+def _fold(host, text, cases):
+    """A fold of notes as the server sends it (engine.fold_notes): one row, its `cases`, its text ending in ×N."""
+    return {**_note(host, "%s ×%d since 08:00" % (text, len(cases)), cases[0]), "cases": list(cases), "dismiss": True}
+
+
+def test_hk_shows_the_servers_rows_and_never_folds_on_its_own():
     st = host_status()
     quiet, pushed = "*Call Trace* (kept quiet by the local model)", "*Call Trace* (pushed)"
-    notes = ([_note("hub", quiet, c) for c in (277, 264, 265, 267, 268, 269, 270, 271, 272, 273, 293)]
-             + [_note("hub", pushed, 259), _note("gpu1", quiet, 266), _note("hub", "reboot pending"),
-                _note("hub", "reboot pending", key="other")])
-    st.update(findings=notes, verdict={"text": "15 notes", "need_you": 0, "notes": 15})
-    lines = render_dashboard(st, 200, False).splitlines()
+    fold = _fold("hub", quiet, (264, 265, 267, 268, 269, 270, 271, 272, 273, 277, 293))
+    notes = ([fold, _note("hub", pushed, 259), _note("gpu1", quiet, 266), _note("hub", "reboot pending"),
+              _note("hub", "reboot pending", key="other"),
+              {**_note("hub", quiet, 300), "tool": "other-source"}, {**_note("hub", quiet, 301), "tool": "other-source"}])
+    st.update(findings=notes, verdict={"text": "17 notes", "need_you": 0, "notes": 17})
+    lines = render_dashboard(st, 300, False).splitlines()
     text = "\n".join(lines)
-    assert "hub: %s [cases 264-265, 267-273, 277, 293]" % quiet in text    # sorted, consecutive runs as ranges
-    assert "hub: %s [case 259]" % pushed in text    # another state is another note
-    assert "gpu1: %s [case 266]" % quiet in text    # another host too
-    assert text.count("hub: reboot pending") == 2    # a note with no case is never folded
-    assert lines[0] == "15 notes"    # the count is of notes, not lines
+    assert "hub: %s ×11 since 08:00 [cases 264-265, 267-273, 277, 293]" % quiet in text    # sorted, runs as ranges
+    assert "hub: %s [case 259]" % pushed in text and "gpu1: %s [case 266]" % quiet in text
+    assert text.count("hub: reboot pending") == 2
+    assert "[case 300]" in text and "[case 301]" in text    # two rows the server kept apart stay two
+    assert lines[0] == "17 notes"    # the count is of notes, not lines
+    full = render_status(st, 200, False)
+    assert "  → hk case 264-265,267-273,277,293 dismiss" in full    # the fold's own list, under its row
+    assert full.count("→ hk case") == 1    # only a fold has one
 
 
 def test_a_folded_note_wraps_so_no_case_number_is_lost():
     st = host_status()
     quiet = "*Call Trace* (kept quiet by the local model)"
-    notes = [_note("hub", quiet, c) for c in (277, 264, 265, 267, 268, 269, 270, 271, 272, 273, 293)]
-    notes.append(_note("hub", "reboot pending"))
+    notes = [_fold("hub", quiet, (264, 265, 267, 268, 269, 270, 271, 272, 273, 277, 293)), _note("hub", "reboot pending")]
+    shown = quiet + " ×11 since 08:00"
     st.update(findings=notes, verdict={"text": "12 notes", "need_you": 0, "notes": 12})
     for rows in (None, 30):    # one-shot and watch alike
         lines = render_dashboard(st, 80, False, rows=rows).splitlines()
         head = lines[:lines.index("")]
         assert "…" not in "".join(head) and all(vwidth(l) <= 80 for l in head)
-        assert head[1].startswith("● hub: " + quiet + " [cases 264-265,")    # the line that would clip at "27…"
-        assert head[2].startswith("  ") and head[2].strip().endswith("293]")    # the rest, indented under the text
-        assert " ".join(l.strip() for l in head[1:3]) == "● hub: %s [cases 264-265, 267-273, 277, 293]" % quiet
+        assert head[1].startswith("● hub: " + shown)
+        assert " ".join(l.strip() for l in head[1:3]) == "● hub: %s [cases 264-265, 267-273, 277, 293]" % shown
         assert head[3] == "● hub: reboot pending"    # the next note starts a line of its own
-    assert len(render_dashboard(st, 200, False).splitlines()[1:2]) == 1    # wide enough: one line, as before
     assert render_dashboard(st, 200, False).splitlines()[1].endswith("[cases 264-265, 267-273, 277, 293] · hub: reboot pending")
 
 

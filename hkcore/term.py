@@ -478,7 +478,7 @@ def _age(seconds):
 
 NEED_SHOWN = 8    # warn and fail findings the dashboard lists before "+N more (hk status)"
 FINDING_HINT = "hk ask --finding N: Claude looks into finding N, and changes nothing without asking."
-NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page; on a fold, hk case 264-273 dismiss."
+NOTE_HINT = "hk case N dismiss: the note of case N goes, as Dismiss on the page (a fold's own command is under it)."
 
 
 def _finding_text(f):
@@ -544,33 +544,25 @@ def _case_ranges(ids):
     return " [cases %s]" % ", ".join("%d" % a if a == b else "%d-%d" % (a, b) for a, b in runs)
 
 
-def _folded_notes(notes):
-    """The notes as display items (text, case tag, True when the tag names several cases), those with a case that are
-    the same but for it (same host, same text, which holds their state: "kept quiet by the local model" or "pushed")
-    folded into one naming every case, at the first one's place."""
-    items, at = [], {}
-    for f in notes:
-        label = safe((f["host"] + ": " if f.get("host") else "") + f["text"])
-        if not _case_tag(f):
-            items.append([label, None])
-            continue
-        key = (f.get("host"), f["text"])
-        if key in at:
-            at[key][1].extend(_ids(f))
-        else:
-            at[key] = [label, list(_ids(f))]
-            items.append(at[key])
-    return [(label, _case_ranges(ids) if ids else "", bool(ids) and len(set(ids)) > 1) for label, ids in items]
+def fold_command(f):
+    """`hk case 41-42,44 dismiss` for a fold of notes the server sent (`cases`, more than one, and `dismiss`), else None:
+    its own list, as hk case reads it, never an example."""
+    ids = _ids(f)
+    if f.get("dismiss") is not True or len(set(ids)) < 2:
+        return None
+    return "hk case %s dismiss" % case_ranges(ids).replace(" ", "")
 
 
 def _note_lines(notes, width):
     """The notes packed onto as few lines as they fit (whole notes, ` · ` between them), each line led by a blue dot
-    and dim, as (text, style). A note too long for a line is cut, as findings are (`_tagged`): its text, never its case
-    tag, so the case stays readable; one folded over several cases is wrapped instead, its other lines indented under
-    its text, as a cut case list would lose case numbers. One without a case is cut at the line's end."""
+    and dim, as (text, style). Each is a row as the server sent it: a fold of repeats is the server's (its ` ×N` text and
+    its `cases`), never one of hk's own. A note too long for a line is cut, as findings are (`_tagged`): its text, never
+    its case tag, so the case stays readable; a fold is wrapped instead, its other lines indented under its text, as a
+    cut case list would lose case numbers. One without a case is cut at the line's end."""
     dot = chr(_MARK_OPEN + SPAN_LEVELS.index("note")) + "●" + chr(_MARK_CLOSE + SPAN_LEVELS.index("note")) + " "
     lines, cur = [], ""
-    for label, tag, many in _folded_notes(notes):
+    for f in notes:
+        label, tag, many = safe((f["host"] + ": " if f.get("host") else "") + f["text"]), _case_tag(f), len(set(_ids(f))) > 1
         item = label + tag
         if tag and vwidth(item) + 2 > width:    # too long for a line of its own: the case goes first
             if cur:
@@ -821,6 +813,9 @@ def _head(status, host, width, compact=False, room=None):
             for a in f.get("actions") or []:
                 _emit(lines, "  → " + run_command(a["tool"], a.get("host"), a.get("args") or {}), None, width,
                       indent="    ")
+            fold = fold_command(f)
+            if fold:    # its own list: a range typed by hand could run into another note's case
+                _emit(lines, "  → " + fold, "dim", width, indent="    ")
     if listed:
         lines.append(("", None))
     for c in listed:

@@ -267,10 +267,13 @@ line to that host's notes, which the model reads in every triage. You can also e
 **Dismissing a note.** An event (a firewatcher capture) shows as a note for a day, beside its capture case, which
 closes by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case
 `hk status` names beside the note) takes it off the page and out of the count at once, with no push, whether its case
-is still open or has closed. Notes that read the same (one host, the same text) are one row, ending in `×N`, and one
-Dismiss takes them all (`hk case 264-265,267-273 dismiss`, the list `hk status` prints beside the row). Dismiss and
-Resolve on its case take it away too. A Claude turn you started on a capture that has closed goes on: only a Dismiss
-that closes an open case stops its turn. Dismiss can't be taken back, but the event, its case and its evidence stay
+is still open or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in
+`×N since 14:05` (how many, and when the first came; its age is the newest one's), and one Dismiss takes them all:
+`hk status` prints the row's own command under it (`hk case 264-265,267-273 dismiss`). A list you type must be one such
+fold, or nothing is dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would
+otherwise take another note, and the push it was waiting for. Dismiss and Resolve on its case take it away too. A Claude
+turn you started on a capture that has closed goes on, and so does an Ask still waiting there: only a Dismiss that closes
+an open case stops its turn. Dismiss can't be taken back, but the event, its case and its evidence stay
 under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
 stopped guest) has no Dismiss: it goes when its tool stops reporting it, and a dismissed one would come back at the next
 run.
@@ -380,8 +383,9 @@ on anything but an open suggestion are a 400 in words (codes `not_a_suggestion`,
 200 with `already`, a Dismiss of a case closed already is a 200 with `already` and `closed` (how it closed; the reason is not
 kept), except a capture whose note is still open, where it takes the note off (a plain 200, the reason on a `dismissed`
 line), and Accept with the agent off is a 503 (`agent_off`). `POST /api/cases/<id>,<id>,.../dismiss` dismisses a fold of
-notes at once (captures only; a finding's `cases` lists them) and answers `{"dismissed", "closed_already"}`, each a list of
-ids; one case it refuses, or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
+notes at once (a finding's `cases` lists them; every case must be a capture of the first one's source, host and title) and
+answers `{"dismissed", "closed_already"}`, each a list of ids, with the fold's `host` and `title`; one case it refuses,
+or one that doesn't exist, is a 400 or 404 naming it, and nothing changes. `POST /api/prompts/<id>` takes `{allow, message?, answers?}`, where `allow` must be a JSON `true` or `false`. From a page,
 each of these carries the run code. A push's buttons use one-time codes and need none: `POST /api/ask/<code>` and
 `POST /api/prompt/<code>/allow|deny`, which ignore their body. With the agent off an ask is a 503 with the reason.
 `GET /api/cases/<id>` shows the open prompts whole, in the redacted form every caller gets. A command the redaction
@@ -390,9 +394,10 @@ every client, since nobody can read what it would run. Anything outside printabl
 space that ends a line (after a backslash it changes what runs) is shown as an escape such as `\u202e` or `\x20`, with
 a mark saying so, on the page and in `hk` alike. `/api/status`, which every client polls, shows each prompt's text cut
 to 400 characters (`cut`).
-A prompt on a closed case still counts under Needs you, once per case. Dismiss
-also stops the case's turn, or what it had queued; a turn on a finding's case runs on when its finding clears, and the case
-stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
+A prompt on a closed case still counts under Needs you, once per case. A Dismiss that closes an open case
+also stops its turn, or cancels what it had queued or held for a limit; a Dismiss on a case that had closed already (a
+settled capture's note) leaves a turn there, or an Ask waiting there, alone. A turn on a finding's case runs on when its
+finding clears, and the case stays closed. `GET /api/cases/<id>?after=<line id>` returns only the newer lines, with the open prompts cut as the
 status's are and no `evidence`.
 
 A prompt unanswered for 20 s pushes. Allow and Deny are on the push only when it is a Bash command the push shows exactly
@@ -553,7 +558,7 @@ marked seeded and not reviewed.
                              and dismiss, so a number in it is no second id (accept: also accepted; task: also
                              make-it-a-task; resolve: also resolved, fixed); dismiss on a capture also takes its note
                              off, even once the case has closed; hk case 264-265,267-273 dismiss takes a fold of
-                             notes at once (captures only)
+                             notes at once (one fold: hk status prints its command under its row)
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
                              closes only if the finding is gone (exit 1 if still there or the check can't tell);
                              another case closes as resolved by you, never as dismissed

@@ -104,7 +104,7 @@ Commands:
                 hk case <id> resolve [reason...]   you or Claude fixed it (as hk resolve)
                 hk case <id> dismiss          close it, no push: it was not a problem; a capture's note goes with
                                               it, also once the case has closed (hk status names a note's case)
-                hk case 264-265,267-273 dismiss   a fold of notes at once, as hk status lists its cases (captures only)
+                hk case 264-265,267-273 dismiss   a fold of notes at once, as hk status prints under its row
                 hk case <id> noise            triage should have kept it quiet (also: quiet); a line in its notes
                 hk case <id> should-push      triage should have pushed it (also: missed, should-have-pushed)
                 hk case <id> expected         its security item is fine: Expected from now on (also: expect)
@@ -1206,15 +1206,18 @@ REASON_TAPS = ("resolve", "dismiss", "accept", "task")    # with the id first, t
 CASE_ID = re.compile(r"\s*(?:#|case[/#:]?)?\d+\s*", re.I)
 # a fold's cases as hk prints them (`[cases 264-265, 267-273, 277]`), one word: quoted when it holds spaces
 _ONE = r"#?\d{1,12}(?:-\d{1,12})?"
-CASE_LIST = re.compile(r"\s*\[?\s*(?:cases?[\s/#:]*)?(%s(?:\s*,\s*%s)*)\s*\]?\s*" % (_ONE, _ONE), re.I)
+CASE_LIST = re.compile(r"\s*\[?\s*(?:cases?[\s/#:]*)?(%s(?:\s*,\s*%s)*)\s*,?\s*\]?\s*" % (_ONE, _ONE), re.I)
+REQUEST_LINE_MAX = 65536 - 64    # bytes of ids one Dismiss request carries: http.server reads the request line with
+#   readline(65537) and answers 414 past 65,536 bytes; 64 for "POST /api/cases/", "/dismiss HTTP/1.1" and the line end
 
 
 def _joined(words):
-    """The words with a list typed across several (`264-265, 267-273, 277`, each piece but the last ending in a comma)
-    as one word, from the first, so hk's own list can be pasted unquoted."""
+    """The words with a list typed across several at the start (`264-265, 267-273, 277`, or hk's tag pasted unquoted,
+    `[cases 264-265, 267-273]`) as one word: the longest run of leading words that reads as one list, in one pass."""
     words = list(words)
-    while len(words) > 1 and words[0].rstrip().endswith(",") and CASE_LIST.fullmatch(words[0] + words[1]):
-        words[:2] = [words[0] + words[1]]
+    for k in range(len(words), 1, -1):
+        if CASE_LIST.fullmatch(" ".join(words[:k])):
+            return [" ".join(words[:k])] + words[k:]
     return words
 
 
@@ -1230,14 +1233,18 @@ def _case_list(word, usage=CASE_USAGE):
     if not m:
         raise UsageError("a case list is ids and ranges joined by commas, such as 264-265,267-273 (got: %s)" % word,
                          usage)
-    ids = []
+    spans = []
     for part in m.group(1).split(","):
         a, _, b = part.strip().lstrip("#").partition("-")
         lo, hi = int(a), int(b or a)
         if hi < lo:
             raise UsageError("the range %s runs backwards" % part.strip(), usage)
-        ids.extend(range(lo, hi + 1))
-    return list(dict.fromkeys(ids))
+        spans.append((lo, hi))
+    size = sum((hi - lo + 1) * (len(str(hi)) + 1) for lo, hi in spans)    # counted before anything is built
+    if size > REQUEST_LINE_MAX:
+        raise UsageError("the list names %d cases, more than one request carries: check the range (a fold is the list "
+                         "hk status prints)" % sum(hi - lo + 1 for lo, hi in spans), usage)
+    return list(dict.fromkeys(i for lo, hi in spans for i in range(lo, hi + 1)))
 
 
 def _tap_word(text):
@@ -1293,7 +1300,8 @@ def _tap_case(client, positional, as_json):
 
 
 def _dismiss_list(client, ids, reason, as_json):
-    """hk case 264-265,267-273 dismiss: one Dismiss of a fold of notes (the server takes only captures in a list)."""
+    """hk case 264-265,267-273 dismiss: one Dismiss of a fold of notes (the server takes a list only when it is one fold:
+    one source, host and title), said with the fold's host and title."""
     if len(ids) == 1:
         return _tap_case(client, [str(ids[0]), "dismiss"] + ([reason] if reason else []), as_json)
     answer = client.post_json("/api/cases/%s/dismiss" % ",".join(map(str, ids)), {"reason": reason} if reason else {})
@@ -1301,10 +1309,13 @@ def _dismiss_list(client, ids, reason, as_json):
         say(json.dumps(answer) + "\n")
         return 0
     done, before = answer.get("dismissed") or [], answer.get("closed_already") or []
-    line = "cases %s: dismissed" % term.case_ranges(done) if done else "nothing to dismiss"
-    if before:
-        line += "; closed already: %s" % term.case_ranges(before)
-    say(line + "\n")
+    what = "%s: %s" % (answer["host"], answer["title"]) if answer.get("host") else "cases " + term.case_ranges(ids)
+    if done:
+        line = "%d note%s dismissed: %s" % (len(done), "" if len(done) == 1 else "s", what)
+        line += "; closed already: case%s %s" % ("" if len(before) == 1 else "s", term.case_ranges(before)) if before else ""
+    else:
+        line = "closed already: %s (case%s %s)" % (what, "" if len(before) == 1 else "s", term.case_ranges(before))
+    say(term.safe(line) + "\n")
     return 0
 
 

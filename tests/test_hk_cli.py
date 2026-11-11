@@ -3135,24 +3135,43 @@ def test_hk_suggest_help_needs_no_case(srv):
 
 
 def test_hk_case_dismisses_a_fold_by_the_list_hk_prints(srv, book):
-    cids = [_rule_case(book, source="event", kind="capture", title="Call Trace", ident="event:%d" % i) for i in range(5)]
-    a, b, c, d, e = cids
+    cids = [_rule_case(book, source="event", kind="capture", title="Call Trace", ident="event:%d" % i) for i in range(8)]
+    a, b, c, d, e, f, g, h = cids
     for argv in (["case", "%d-%d,%d" % (a, b, d), "dismiss"],    # one word, as typed
-                 ["case", "%d," % c, "%d" % e, "dismiss", "seen", "it"]):    # pasted across words, then a reason
+                 ["case", "%d," % c, "%d" % e, "dismiss", "seen", "it"],    # pasted across words, then a reason
+                 ["case", "%d," % f, "%d," % g, "%d" % h, "dismiss"]):    # three pieces, as hk status prints them
         assert run_hk(argv, srv)[0] == 0, argv
-    assert srv.engine.calls[-2:] == [("dismiss_cases", [a, b, d], ""), ("dismiss_cases", [c, e], "seen it")]
+    assert run_hk(["case", "%d-%d,%d" % (a, b, d), "dismiss"], srv)[1] == \
+        "closed already: hub: Call Trace (cases %d-%d, %d)\n" % (a, b, d)
+    assert srv.engine.calls[-4:-1] == [("dismiss_cases", [a, b, d], ""), ("dismiss_cases", [c, e], "seen it"),
+                                       ("dismiss_cases", [f, g, h], "")]
     assert all(book.case(x)["closed"] is not None for x in cids)
     assert book.case(e)["close_reason"] == "dismissed: seen it"
     code, out, err = run_hk(["case", "[cases %d-%d, %d]" % (a, b, d), "dismiss"], srv)    # hk's own tag, quoted
-    assert (code, out, err) == (0, "nothing to dismiss; closed already: %d-%d, %d\n" % (a, b, d), "")
+    assert (code, out, err) == (0, "closed already: hub: Call Trace (cases %d-%d, %d)\n" % (a, b, d), "")
+    code, out, _ = run_hk(["case", "[cases", "%d-%d," % (a, b), "%d," % d, "%d]" % f, "dismiss"], srv)    # unquoted
+    assert code == 0 and srv.engine.calls[-1] == ("dismiss_cases", [a, b, d, f], "")
+    more = [_rule_case(book, source="event", kind="capture", title="Call Trace", ident="event:x%d" % i) for i in range(2)]
+    assert run_hk(["case", "%d,%d" % tuple(more), "dismiss"], srv)[1] == "2 notes dismissed: hub: Call Trace\n"
     rule = _rule_case(book)
-    code, out, err = run_hk(["case", "%d,%d" % (a, rule), "dismiss"], srv)    # a list takes captures only
-    assert code == 2 and "is a rule case" in err
+    code, out, err = run_hk(["case", "%d,%d" % (a, rule), "dismiss"], srv)    # a list is one fold
+    assert code == 2 and "case %d (hub: restic backup failed) is not in the fold" % rule in err
     before = len(srv.engine.calls)
-    for argv in (["case", "%d,%d" % (a, b), "noise"], ["case", "%d-%d" % (b, a), "dismiss"]):
+    for argv in (["case", "%d,%d" % (a, b), "noise"], ["case", "%d-%d" % (b, a), "dismiss"],
+                 ["case", "1-100000", "dismiss"]):    # too many for one request: refused before anything is built
         code, out, err = run_hk(argv, srv)
         assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk case"), argv
+    assert "names 100000 cases, more than one request carries" in run_hk(["case", "1-100000", "dismiss"], srv)[2]
     assert len(srv.engine.calls) == before    # nothing was sent
+
+
+def test_a_huge_typed_range_is_refused_without_building_it():
+    from hkcore import cli
+    with pytest.raises(cli.UsageError, match="names 999999999999 cases"):
+        cli._case_list("1-999999999999")    # a list this size would take terabytes: it is counted, never built
+    assert cli._case_list("[cases 1-3, 5]") == [1, 2, 3, 5]
+    assert cli._joined(["264-265,", "267-273,", "277", "dismiss", "5,", "6"]) == ["264-265, 267-273, 277", "dismiss",
+                                                                                  "5,", "6"]
 
 
 def test_hk_case_dismiss_reason_with_a_number(srv, book):

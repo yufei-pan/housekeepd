@@ -1151,7 +1151,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _dismiss_list(self, ids, req, now):
         """Dismiss on several cases at once, a fold of event notes (Engine.dismiss_cases): {"ok", "dismissed": the ids this
-        tap closed something on, "closed_already": the ids that had closed already, in the order sent}. Nothing changes when one
+        tap closed something on, "closed_already": the ids that had closed already, in the order sent, and the fold's
+        "host" and "title"}. Nothing changes when one
         of them refuses (400 naming it) or does not exist (404)."""
         engine = self.server.engine
         reason = req.get("reason")
@@ -1164,7 +1165,9 @@ class _Handler(BaseHTTPRequestHandler):
             raise _Reply(404, str(e))
         except ValueError as e:
             raise _Reply(400, str(e))
-        return {"ok": True, "dismissed": done, "closed_already": [i for i in ids if i not in done]}
+        first = engine.cases.store.case(ids[0])    # the fold's: every case in the list shares its host and title
+        return {"ok": True, "dismissed": done, "closed_already": [i for i in ids if i not in done],
+                "host": first["host"], "title": first["title"]}
 
     def _suggest(self, req, now):
         """{case, key, title, body, hosts?, again?, security?}: one idea of a running scout turn; returns its case. The

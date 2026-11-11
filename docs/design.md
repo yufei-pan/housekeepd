@@ -1544,9 +1544,12 @@ only for a cut one). A blank `after` means none, and anything but a line id is a
 400. `QUIET` matches on the
 path, not the whole request line, and a case's poll is in it: only a successful GET stays out of the journal.
 
-`Engine.dismiss_case` is what the Dismiss tap calls: `cases.dismiss`, then `agent.stop_turn` out of the case's locks. So a
-Dismiss during a turn interrupts it and voids its prompts, and one on a `queued` or `limited` case cancels it, so a closed
-case can't spawn later. A finding's case refuses Dismiss and its turn goes on, and a finding that clears closes the
+`Engine.dismiss_cases` is what the Dismiss tap calls (`dismiss_case` for one id): `cases.dismiss`, then `agent.stop_turn`
+out of the case's locks, for each case this tap closed while it was open. So a Dismiss that closes a case during a turn
+interrupts it and voids its prompts, and one that closes a `queued` or `limited` case cancels it, so a case a Dismiss
+closes can't spawn later. A Dismiss on a case that had closed already (the note of a settled capture) leaves its turn,
+or an Ask held or queued there, alone: an Ask on a closed capture is a look the user asked for, and dismissing the note
+says "I've seen it", not "cancel my question". A finding's case refuses Dismiss and its turn goes on, and a finding that clears closes the
 case and leaves its turn running.
 
 An event's note (its finding, kept `EVENT_KEEP_S`) and its capture case end apart: the case settles by itself once triage
@@ -1563,17 +1566,20 @@ the day's record of what happened. A tool's `note` finding has no Dismiss: it cl
 a closed one would open again at the next run.
 
 A fold: `engine.fold_notes` makes the notes that take Dismiss and read the same (tool, host and the text as shown, which
-holds what became of each push) one row at the first one's place, its text ending ` ×N` and its `cases` listing every
-note's case; every finding carries `cases` (`[case]`, or `[]` with none). The verdict still counts each note. The page's
-Dismiss posts `/api/cases/<id>,<id>,.../dismiss` and `hk case 264-265,267-273 dismiss` the same (hk expands the list it
-prints, also pasted unquoted); that route is `Engine.dismiss_cases`, which checks every case first under the engine's
-lock (it exists; `CaseBook.dismiss_refused`; and in a list of several, it is a capture, so a mistyped range can't sweep
-up anything but notes), then closes each case and note under the lock, once: a note that expired meanwhile, or a second
+holds what became of each push) one row at the first one's place, its text ending ` ×N since 14:05` (the first note's
+local time, `yesterday` before it when that was another day: words that never go stale between polls), its `since` the
+newest note's (so a repeat a minute ago reads as now) and its `cases` listing every note's case; every finding carries `cases` (`[case]`, or `[]` with none). The verdict still counts each note. The page's
+Dismiss posts `/api/cases/<id>,<id>,.../dismiss`, and `hk status` prints each fold's own `hk case 264-265,267-273
+dismiss` under its row (hk folds nothing itself: it shows the server's rows). hk expands the list it prints (joined
+from every piece when pasted unquoted, and refused before anything is built when it names more ids than one request
+line carries, http.server's 65,536 bytes). That route is `Engine.dismiss_cases`, which checks every case
+first under the engine's lock (it exists; `CaseBook.dismiss_refused`; and in a list of several, it is a note of the first
+one's fold, `_fold_of`: a capture with the same source, host and title, so a range typed across a fold's gaps can't take
+another note, or the push it waits for; the refusal names the stray case), then closes each case and note under the
+lock, once: a note that expired meanwhile, or a second
 tap, lands in `closed_already`. `dismiss_case` is the same for one id. A turn stops only on a case the tap closed: a
-Dismiss of a note whose capture had settled leaves a Claude turn on it running (Ask Claude on a closed capture is what
-the button is for), and so does a Dismiss of any case closed already. Notes and their cases are written in one engine
-lock but in separate store transactions; a write failing between them leaves a note with no case, and the sender, told
-of the failure, pushes the event itself.
+Dismiss of a note whose capture had settled leaves a Claude turn on it running, and an Ask held or queued there (Ask
+Claude on a closed capture is what the button is for), and so does a Dismiss of any case closed already.
 
 **Events.** `POST /api/events` takes a bearer token from `[tokens]`; the token's key names the client. The event is
 stored and opens a capture case. If it cannot be stored the sender gets an error and can push on its own. A `host`

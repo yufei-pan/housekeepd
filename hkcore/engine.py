@@ -247,15 +247,17 @@ def tree_bytes(path):
 
 
 
-FOLD_MARK = " ×%d"    # after a folded row's text: how many notes it stands for
+FOLD_MARK = " ×%d since %s"    # after a folded row's text: how many notes it stands for, and when the first came
 
 
-def fold_notes(findings):
+def fold_notes(findings, zone, now):
     """Event notes that read the same (one tool, one host, the same text as shown, which holds what became of each push)
     and that Dismiss takes are one row, at the first one's place, so a capture that repeats is one line and one tap: its
-    `cases` lists every note's case, oldest first, and its text ends with FOLD_MARK. The verdict still counts each note.
-    Every other finding stays as it is. One fold, at the source, for the page, hk and the digest alike."""
-    out, at = [], {}
+    `cases` lists every note's case, oldest first; its `since` is the newest note's, so a repeat a minute ago reads as now;
+    and its text ends with FOLD_MARK, how many and the first one's local time ("yesterday" before it when that was
+    another day), words that never go stale between polls. The verdict still counts each note. Every other finding stays
+    as it is. One fold, at the source, for the page, hk and the digest alike."""
+    out, at, first = [], {}, {}
     for f in findings:
         if f["dismiss"] is not True:
             out.append(f)
@@ -263,13 +265,20 @@ def fold_notes(findings):
         key = (f["tool"], f["host"], f["text"])
         if key in at:
             at[key]["cases"].append(f["case"])
+            at[key]["since"] = max(at[key]["since"], f["since"])
+            first[key] = min(first[key], f["since"])
         else:
             at[key] = dict(f, cases=list(f["cases"]))
+            first[key] = f["since"]
             out.append(at[key])
-    for f in at.values():
+    today = datetime.datetime.fromtimestamp(now, zone).date()
+    for key, f in at.items():
         if len(f["cases"]) > 1:
-            f["text"] += FOLD_MARK % len(f["cases"])
+            start = datetime.datetime.fromtimestamp(first[key], zone)
+            f["text"] += FOLD_MARK % (len(f["cases"]), ("" if start.date() == today else "yesterday ")
+                                      + start.strftime("%H:%M"))
     return out
+
 
 class Engine:
     def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
@@ -1396,18 +1405,26 @@ class Engine:
         something on (the case or its note), in the order given; the others had closed already, and the reason went
         nowhere for them.
         Every case is looked up and checked first (LookupError, ValueError naming it: a finding's case, a security case
-        before its push, and in a list of several anything but a capture), so a list that holds one it refuses changes
-        nothing. The checks and the closes are under the
+        before its push, and in a list of several one that is not a note of the first one's fold, by _fold_of), so a list
+        that holds one it refuses changes nothing. The checks and the closes are under the
         engine's lock, so two taps close each case and note once. A turn stops only on a case this tap closed: one that
         had closed already keeps its turn (a look on a settled capture is what its Ask Claude is for). The stop and the
         telling are out of the case's locks: they write to a process."""
         ids = list(dict.fromkeys(case_ids))
         with self._lock:
+            fold = None
             for cid in ids:
                 case = self.cases._case(cid)
-                if len(ids) > 1 and case["kind"] != "capture":    # a typed range can't sweep up anything but notes
-                    raise ValueError("case %d is a %s case: several cases at once are a fold of event notes; dismiss it "
-                                     "on its own" % (cid, case["kind"]))
+                if len(ids) > 1:    # one fold, or nothing: a typed range can't sweep up another note, or a push to come
+                    which = self._fold_of(case)
+                    fold = fold or which
+                    if which is None:
+                        raise ValueError("case %d (%s: %s) is not an event note: a list is one fold of notes, so nothing "
+                                         "was dismissed" % (cid, case["host"], case["title"]))
+                    if which != fold:
+                        raise ValueError("case %d (%s: %s) is not in the fold of case %d (%s: %s): a list is one fold of "
+                                         "notes, so nothing was dismissed"
+                                         % (cid, case["host"], case["title"], ids[0], fold[1], fold[2]))
                 refused = self.cases.dismiss_refused(case)
                 if refused:
                     raise ValueError(refused if len(ids) == 1 else "case %d: %s" % (cid, refused))
@@ -1427,6 +1444,14 @@ class Engine:
         for cid in stop:
             self.agent.stop_turn(cid, "dismissed", now)
         return done
+
+    def _fold_of(self, case):
+        """What a fold of notes shares, (source, host, title), for a capture case; None for any other case. The title is
+        the event's, fixed when the case opened, so a fold the page drew before triage decided still matches."""
+        if case["kind"] != "capture":
+            return None
+        f = self.store.finding(case["finding_id"]) if case.get("finding_id") is not None else None
+        return (f["tool"] if f else None, case["host"], case["title"])
 
     def _close_note(self, case_id, now):
         """A person ended capture case `case_id` (Dismiss, Resolve): its event note leaves the page and hk's count now,
@@ -1569,7 +1594,7 @@ class Engine:
                 f["text"] += " (kept quiet by %s)" % self.cases.triage_name
             if f["autofix"]:
                 f["text"] += " (auto-fix %s)" % f["autofix"]
-        findings = fold_notes(findings)
+        findings = fold_notes(findings, self.zone, now)
         worst = {}
         for r in rows:
             k = (r["tool"], r["host"])

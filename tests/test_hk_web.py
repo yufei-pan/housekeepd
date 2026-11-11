@@ -1173,15 +1173,16 @@ def test_a_folds_dismiss_via_api_takes_every_note_in_one_request(tool_srv):
     for _ in range(3):
         tool_srv.engine.on_event("vps-firewatcher", {"host": "vps", "title": "Call Trace", "push": False}, now)
     [row] = [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["text"].startswith("Call Trace")]
-    assert row["text"] == "Call Trace ×3" and len(row["cases"]) == 3 and row["dismiss"] is True
+    assert row["text"].startswith("Call Trace ×3 since ") and len(row["cases"]) == 3 and row["dismiss"] is True
     first = row["cases"][0]
     assert post(tool_srv, "/api/cases/%d/dismiss" % first) == (200, {"ok": True})    # one of them alone, first
     path = "/api/cases/%s/dismiss" % ",".join(map(str, row["cases"]))
-    assert post(tool_srv, path) == (200, {"ok": True, "dismissed": row["cases"][1:], "closed_already": [first]})
+    assert post(tool_srv, path) == (200, {"ok": True, "dismissed": row["cases"][1:], "closed_already": [first],
+                                          "host": "vps", "title": "Call Trace"})
     assert not [f for f in get(tool_srv, "/api/status")[1]["findings"] if f["text"].startswith("Call Trace")]
     ask = tool_srv.engine.cases.open_ask("why", now)
     status, body = post(tool_srv, "/api/cases/%d,%d/dismiss" % (first, ask))
-    assert status == 400 and "is a ask case" in body["error"] and tool_srv.store.case(ask)["closed"] is None
+    assert status == 400 and "is not an event note" in body["error"] and tool_srv.store.case(ask)["closed"] is None
     assert post(tool_srv, "/api/cases/%d,99999/dismiss" % first)[0] == 404
     status, body = post(tool_srv, "/api/cases/%d,%d/noise" % (first, ask))
     assert status == 400 and "only dismiss takes several cases" in body["error"]

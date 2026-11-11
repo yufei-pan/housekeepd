@@ -391,13 +391,16 @@ class FakeEngine:
         return self.cases.dismiss(case_id, now, reason)
 
     def dismiss_cases(self, case_ids, now, reason=""):
-        """As the engine's: every case checked first (a list of several takes captures only), then each dismissed."""
+        """As the engine's: every case checked first (a list of several is one fold: captures of one host and title),
+        then each dismissed."""
         self._call("dismiss_cases", list(case_ids), reason)
         ids = list(dict.fromkeys(case_ids))
-        for cid in ids:
-            case = self.cases._case(cid)
-            if len(ids) > 1 and case["kind"] != "capture":
-                raise ValueError("case %d is a %s case: several cases at once are a fold of event notes" % (cid, case["kind"]))
+        cases = [self.cases._case(cid) for cid in ids]
+        for case in cases[1:] if len(ids) > 1 else []:
+            if any(c["kind"] != "capture" for c in (cases[0], case)) or (case["host"], case["title"]) != (
+                    cases[0]["host"], cases[0]["title"]):
+                raise ValueError("case %d (%s: %s) is not in the fold of case %d" % (case["id"], case["host"],
+                                                                                  case["title"], ids[0]))
         return [cid for cid in ids if self.cases.dismiss(cid, now, reason)]
 
     def resolve_case(self, case_id, now, reason=""):
