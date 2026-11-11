@@ -1660,10 +1660,12 @@ The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scro
 (`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
 the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag
 on the panel's head and one in a body with nothing to scroll; the page is where it was when the panel closes (Safari
-on a phone moved it, 2026-11-11). Checked in Playwright's WebKit (an iPhone 13 profile with touch), Chromium and
-Firefox, at phone and desktop sizes: the page didn't move. Playwright's WebKit is not iOS Safari: iOS Safari honours an
-`overflow: hidden` root lock against touch only from iOS 26.4 (WebKit bugs 240859 and 236561; Safari 26.4's release
-notes), so on an older iOS, with the page scrolled down, a drag on the head or on a short body can still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
+on a phone moved it, 2026-11-11). Checked in Playwright's WebKit (an iPhone 13 profile; wheel and touch events, not
+a real touch drag), Chromium and Firefox, at phone and desktop sizes: the page didn't move there. Playwright's WebKit
+is not iOS Safari, and whether iOS honours the root lock depends on its version: WebKit bug 240859 (a `<body>` lock,
+resolved; a comment there points to Safari 26.4's release notes) is fixed in recent iOS 26, while 236561 (the root
+element) and 317941 (a leak under one touch sequence) are still open. So the user's iPhone decides; on an older iOS,
+with the page scrolled down, a drag on the head or on a short body may still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
 desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
 `#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with

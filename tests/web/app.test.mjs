@@ -4007,7 +4007,7 @@ test("a stored detail that isn't there after all, or a refused fetch, runs it li
   }
 });
 
-test("the panel's body is its scroll box, and the page under an open panel never scrolls", () => {
+test("the panel's body is its scroll box, and the page under an open panel is locked", () => {
   assert.match(CSS, /\.panel-body \{[^}]*overflow-y: auto;[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overscroll-behavior: contain;/);
   assert.match(CSS, /html:has\(dialog\.panel\[open\]\) \{ overflow: hidden; \}/);
   assert.match(CSS, /html \{ scrollbar-gutter: stable; \}/);    // a desktop page doesn't shift as its scrollbar hides
