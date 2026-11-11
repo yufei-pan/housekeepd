@@ -114,6 +114,7 @@ class Subject:
     programs: set = dataclasses.field(default_factory=set)    # what it is known by, for a program of its own
     exposed: dict = dataclasses.field(default_factory=dict)
     runs: bool = False
+    untold: set = dataclasses.field(default_factory=set)    # where it counts as live only because that couldn't be read
     held: set = dataclasses.field(default_factory=set)    # where it is live only as interpreted code held, never seen
     #   run: "" for the host, else a container's name
     vulns: dict = dataclasses.field(default_factory=dict)
@@ -145,8 +146,8 @@ class Facts:
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     exposure_unknown: list = dataclasses.field(default_factory=list)
-    tunnels_unknown: list = dataclasses.field(default_factory=list)    # why a tunnel's targets can't be read: loopback counts
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
+    packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
 
     def missed(self, source):
@@ -172,6 +173,7 @@ class Run:
         self.no_feed = []    # kept containers on an OS OSV had nothing for
         self.members = {}    # a kept container's name: (its pid, its processes), or None when they can't be told
         self.lists_unread = []    # kept containers whose file lists didn't read whole: all they hold counts as live
+        self.packages_unread = set()    # host packages whose file lists didn't read: each counts as live
         self.tails = []    # kinds of thing never asked, once any of the rest is
 
     def count(self, one, many=None):
@@ -706,8 +708,9 @@ def container_runs(r, name, wanted):
 
 
 def judge_loaded(r, kev):
-    """Which of the kept containers that hold each package hit by the list have it live (`loaded`), and where that is
-    only as interpreted code held (`held`); one that can't be told counts as having it live. Read only for those."""
+    """Which of the kept containers that hold each package hit by the list have it live (`loaded`), where that is only as
+    interpreted code held (`held`), and where it counts as live only because that couldn't be told (`untold`). Read
+    only for those."""
     hits = {}
     for s in r.subjects.values():
         if s.containers and any(k in kev for k in s.vulns):
@@ -716,17 +719,23 @@ def judge_loaded(r, kev):
     for c, subjects in hits.items():
         found = container_runs(r, c, {(s.name, s.version) for s in subjects})
         for s in subjects:
-            if found is None or (s.name, s.version) in found[0]:
+            if found is None:
                 s.loaded.add(c)
-            if found is not None and (s.name, s.version) in found[1]:
-                s.held.add(c)
+                s.untold.add(c)
+            elif (s.name, s.version) in found[0]:
+                s.loaded.add(c)
+                if (s.name, s.version) in found[1]:
+                    s.held.add(c)
 
 
 def judge_running(r, kev, served, maps):
     """Whether a service runs something of each host package hit by the list: a file of it among what `served`
     processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package of
-    it is architecture-independent, which counts held at all (`held`), as in `container_runs`. Read only for those: it
-    costs a question each, and the served processes' open files are read only then."""
+    it is architecture-independent, which counts held at all (`held`), as in `container_runs`; else, when its file list
+    didn't read whole, it counts as live (`untold`, named on the card), as a kept container's does: no exit 3, since the
+    fallback pushes. The file test comes first, and reads what part of the list did come back, so what is seen running
+    is called running. Read only for those: it costs a question each, and the served processes' open files are read
+    only then."""
     hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
     if not hits:
         return
@@ -736,14 +745,15 @@ def judge_running(r, kev, served, maps):
         r.facts.miss("package machines")
     for s in hits:
         files, ok = hkinv.package_files(s.packages, r.info, r.run)
-        if not ok:
-            r.facts.miss("package files")
-        elif runs(files, running, hkinv.setuid_files(files, r.root)):
+        if ok and runs(files, running, hkinv.setuid_files(files, r.root)):
             s.runs = True
-            continue
-        if all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages):
+        elif all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages):
             s.runs = True
             s.held.add("")
+        elif not ok:
+            s.runs = True
+            s.untold.add("")
+            r.packages_unread.update(s.packages)
 
 
 def would_push(subjects, kev, expected):
@@ -863,13 +873,11 @@ def gather(os_info, feeds, run, root="/", expected=()):
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
     unseen = []
-    socks, targets, ips, unclear, empty = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
-    facts.tunnels_unknown = sorted(set(unclear))
-    if "tunnel config" in unseen:    # its targets hold ANY_LOOPBACK, so loopback counts as published; the inventory's exit 3 stays
-        unseen.remove("tunnel config")
-        facts.tunnels_unknown.append("a config not read whole")
-    if facts.tunnels_unknown:
-        targets.add(hkinv.ANY_LOOPBACK)
+    socks, targets, ips, unknown_tunnels, empty = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
+    if unknown_tunnels:    # what a tunnel publishes can't be told: exposed findings stay open (exit 3), and no CVE is
+        #   made one per stand-in listener
+        facts.not_answered.append("tunnel targets not known, so exposed findings stay open: "
+                                  + hkinv.unknown_text(unknown_tunnels))
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -915,6 +923,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     facts.exposure_unknown = sorted(set(unknown) | set(empty) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
     facts.lists_unread = sorted(set(r.lists_unread))
+    facts.packages_unread = sorted(r.packages_unread)
     facts.not_asked, facts.not_asked_all = not_asked_lines(r)
     for source in silent:
         facts.miss(source)
@@ -1079,10 +1088,12 @@ def ubuntu_lines(facts):
     return lines
 
 
-def unimportant_names(listed):
-    """`CVE (package)` for each known-exploited hit Debian rates unimportant: it pushes all the same, so the card says so."""
-    return sorted({"%s (%s)" % (k, cell(s.name, NAME_MAX)) for k, subjects in listed.items() for s in subjects
-                   if s.vulns[k].unimportant})
+def unimportant_names(listed, pushed):
+    """`CVE (package)` for each package a push names (`pushed`: live, not Expected; a host program that runs it, or a
+    container that loads it) whose hit Debian rates unimportant: it pushes all the same, so the card says so beside the
+    push. A tapped CVE, or a package the push doesn't name, is left out: the line must never invite a tap for another."""
+    return sorted({"%s (%s)" % (k, cell(s.name, NAME_MAX)) for k in pushed for s in listed[k]
+                   if s.vulns[k].unimportant and (s.runs or s.loaded)})
 
 
 def kev_text(key, entry, subjects):
@@ -1095,9 +1106,14 @@ def net_text(key, subjects):
 
 
 def running(subjects):
-    """True when something runs it: a host program, or a container that runs, maps or holds it open (or can't be told),
-    not only one that holds it as interpreted code."""
-    return any((s.runs and "" not in s.held) or s.loaded - s.held for s in subjects)
+    """True when something is seen to run it: a host program, or a container that runs, maps or holds it open; not one
+    that only holds it as interpreted code, nor one counted live because it couldn't be read."""
+    return any((s.runs and "" not in s.held | s.untold) or s.loaded - s.held - s.untold for s in subjects)
+
+
+def untold(subjects):
+    """Not seen running, and counted live somewhere because that couldn't be read."""
+    return not running(subjects) and any(s.untold for s in subjects)
 
 
 def head_line(facts, kev, listed, live, net, tapped):
@@ -1106,8 +1122,11 @@ def head_line(facts, kev, listed, live, net, tapped):
         words.append("the known-exploited list not read")
     elif live:
         ran = {k for k in live if running(listed[k])}
-        parts = (["%d of them running" % len(ran)] if ran else []) + \
-            (["%d %sheld as interpreted code" % (len(live - ran), "" if ran else "of them ")] if live - ran else [])
+        unread = {k for k in live if untold(listed[k])}
+        held = live - ran - unread
+        parts = [w % n for w, n in (("%d running", len(ran)), ("%d counted live, not read", len(unread)),
+                                    ("%d held as interpreted code", len(held))) if n]
+        parts[0] = parts[0].replace(" ", " of them ", 1)
         words.append("%d known exploited, %s" % (len(listed), ", ".join(parts)))
     elif listed:
         words.append("%d known exploited, no service runs any" % len(listed))
@@ -1130,7 +1149,7 @@ def card_lines(facts, kev, listed, live, net, tapped):
     lines = []
     if facts.not_answered:
         lines.append("Not answered: " + "; ".join(facts.not_answered))
-    lines.append(("So far: " if facts.not_answered else "") + head_line(facts, kev, listed, live, net, tapped))
+    lines.append(("So far: " if facts.not_answered else "") + head_line(facts, kev, listed, live, net, len(tapped)))
     if facts.no_repository:
         known = {k for s in facts.subjects if s.orphans for k in s.vulns}
         lines.append("%s no repository has%s" % (plural(facts.no_repository, "package"),
@@ -1146,14 +1165,14 @@ def card_lines(facts, kev, listed, live, net, tapped):
                                      else "%d advisories name" % len(facts.advisories)))
     if counts:
         lines.append(", ".join(counts))
-    unimportant = unimportant_names(listed)
+    unimportant = unimportant_names(listed, live - {k[len("cve:kev:"):] for k in tapped if k.startswith("cve:kev:")})
     if unimportant:
         lines.append("Known exploited, Debian rates it unimportant: " + names_of(unimportant))
     lines += ubuntu_lines(facts)
-    if facts.lists_unread:    # the fallback pushes, so nothing closes on it: no exit 3
-        lines.append("File lists not read whole, so all they hold counts as live: " + containers_of(facts.lists_unread))
-    if facts.tunnels_unknown:
-        lines.append("%s: %s" % (hkinv.TUNNELS_UNKNOWN, names_of(facts.tunnels_unknown)))
+    unread = ([containers_of(facts.lists_unread)] if facts.lists_unread else []) + \
+        (["host packages " + names_of(facts.packages_unread)] if facts.packages_unread else [])
+    if unread:    # the fallback pushes, so nothing closes on it: no exit 3
+        lines.append("File lists not read whole, so all they hold counts as live: " + "; ".join(unread))
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
     if facts.not_asked:
@@ -1169,15 +1188,18 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
             lines.extend(["", "**%s**" % title, ""] + ["- " + row for row in rows])
 
     section("Known exploited, something runs", [kev_text(k, kev[k], listed[k]) for k in sorted(live) if running(listed[k])])
+    section("Known exploited, counted live: what runs it couldn't be read",
+            [kev_text(k, kev[k], listed[k]) for k in sorted(live) if untold(listed[k])])
     section("Known exploited, held as interpreted code (scripts, jars: read, never mapped, so held counts)",
-            [kev_text(k, kev[k], listed[k]) for k in sorted(live) if not running(listed[k])])
+            [kev_text(k, kev[k], listed[k]) for k in sorted(live) if not running(listed[k]) and not untold(listed[k])])
     section("Exposed, remote, no login, high impact", [net_text(k, net[k]) for k in sorted(net)])
     section("Known exploited, no service runs it",
             ["%s (%s): %s" % (k, cell("%s %s" % (kev[k]["vendorProject"], kev[k]["product"]), NAME_MAX),
                               held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
     section("Ubuntu's own status", ["%s (%s): %s" % (k, cell(name, NAME_MAX), said) for k, name, said in ubuntu_rows(facts)])
-    section("Known exploited, Debian rates it unimportant", unimportant_names(listed))
+    section("Known exploited, Debian rates it unimportant",
+            unimportant_names(listed, live - {k[len("cve:kev:"):] for k in tapped_keys if k.startswith("cve:kev:")}))
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,
@@ -1198,7 +1220,8 @@ def package_line(s, all_rows):
 
 def judge(facts, kev, expected, rows=False):
     """Judged from what was gathered; reads nothing else. An item in `expected` prints no finding and counts. The groups
-    are built before that check, so a tapped CVE moves no one's group or words."""
+    are built before that check, so a tapped CVE moves no one's group or a finding's words; the card's "Debian rates it
+    unimportant" line follows the findings, so a tapped CVE leaves it."""
     expected = set(expected)
     listed, net = tiers(facts.subjects, kev)
     live = {k for k, subjects in listed.items() if where_of(subjects)}
@@ -1219,7 +1242,7 @@ def judge(facts, kev, expected, rows=False):
         findings.append(Finding("note", "cve:not-asked", "; ".join(facts.not_answered), ""))
     metrics = {} if facts.not_answered else {
         "kev": len(listed), "exposed": len(net), "known": len({k for s in facts.subjects for k in s.vulns})}
-    return Judged(findings, card_lines(facts, kev, listed, live, net, len(tapped)),
+    return Judged(findings, card_lines(facts, kev, listed, live, net, tapped),
                   detail_lines(facts, kev, listed, live, net, tapped, rows), metrics)
 
 

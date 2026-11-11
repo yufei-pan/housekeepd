@@ -593,62 +593,89 @@ def test_a_published_listener_on_the_list_or_tapped_is_expected(tunnel_host, tmp
     assert [f.key for f in parsed.findings] == ["listen:tunnel/6543:appd"]
 
 
-UNKNOWN = "The tunnel's targets aren't known, so loopback services count as published: "
-NOT_READ = UNKNOWN + "a config not read whole"
 OTHER_LOOPBACK = tcp("127.0.0.1:9999", u("other"))    # a loopback service no config names
+WIDE = tcp("*:41902", u("wide"))    # a wildcard bind
 
 
-def published_keys(parsed):
+def unknown_keys(parsed):
+    return sorted(f.key for f in parsed.findings if f.key.startswith("tunnel:unknown:"))
+
+
+def listen_tunnel_keys(parsed):
     return sorted(f.key for f in parsed.findings if f.key.startswith("listen:tunnel/"))
 
 
-def test_a_tunnel_config_that_cannot_be_read_counts_every_loopback_listener_published(tunnel_host):
-    """The user's pick (2026-11-11, "Treat as published"): what can't be read fails toward a push, and the run stays whole."""
+def test_a_tunnel_config_that_cannot_be_read_is_one_finding_naming_every_listener(tunnel_host):
+    """Its targets can't be told, so it may publish any listener: one finding of its own for the state, one push, and
+    exit 3, so no published listener's finding closes meanwhile."""
     (tunnel_host.root / "etc/t.toml").unlink()
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK, tcp("100.64.0.7:41901", u("tailapp")),
-                                                 tcp("*:41902", u("wide"))))
-    assert rc == 0 and notes(parsed) == [("note", "tunnels", NOT_READ)]
-    assert published_keys(parsed) == ["listen:tunnel/6543:appd", "listen:tunnel/9999:other"]    # the tailnet bind is not loopback
-    assert "listen:tcp/41902:wide" in {f.key for f in parsed.findings}    # a wildcard bind is beyond, once
-    assert NOT_READ in text    # on the card too
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK, WIDE, tcp("100.64.0.7:41901", u("tailapp"))))
+    assert rc == 3 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and listen_tunnel_keys(parsed) == []
+    f = next(f for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+    assert f.level == "warn" and f.text.startswith("tunneld's tunnel targets aren't known (config missing), so it may "
+                                                  "publish any of the 4 listeners here: appd 127.0.0.1:6543")
+    assert all(w in f.text for w in ("other 127.0.0.1:9999", "wide *:41902", "tailapp 100.64.0.7:41901"))
+    assert "```status security known=warn" in text
+    assert "Tunnel targets not known, so what it publishes can't be told and nothing published closes: " \
+           "tunneld (config missing)" in text
 
 
-def test_a_config_in_a_form_the_reader_does_not_take_counts_loopback_published(tunnel_host):
-    tunnel_host.put("etc/t.toml", 'proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n')
+def test_many_listeners_are_named_up_to_eight_and_counted(tunnel_host):
+    tunnel_host.put("etc/t.toml", 'localPort = "{{.Envs.P}}"\n')
+    many = [tcp("127.0.0.1:%d" % (41000 + n), u("svc%d" % n)) for n in range(52)]
+    rc, text, parsed = tunnel_go(tunnel_host, ss(*many))
+    found = [f for f in parsed.findings if f.key.startswith(("tunnel:", "listen:tunnel/"))]
+    assert [f.key for f in found] == ["tunnel:unknown:tunneld"]    # one finding, not 52
+    assert "any of the 52 listeners here" in found[0].text and found[0].text.endswith(" and 44 more")
+
+
+@pytest.mark.parametrize("config, why", [
+    ('proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n', "config not read whole"),
+    ("[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n", "config not read whole"),
+    ('[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"\n', "config not read whole"),
+    ("[[proxies]]\nlocalIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}\n", "config not read whole"),
+    ('[[proxies]]\nlocalIP = "{{.Envs.IP}}"\nlocalPort = 7777\n', "config not read whole"),
+    ('[[proxies]]\nlocalAddr = "127.0.0.1:{{.Envs.APP_PORT}}"\n', "config not read whole"),
+    ('[[proxies]]\nlocalAddr = "${HOST}:7777"\n', "config not read whole"),
+    ('includes = ["/etc/gone/*.toml"]\n', "an include not read"),
+], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include"])
+def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
+    tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert rc == 0 and notes(parsed) == [("note", "tunnels", NOT_READ)]
-    assert published_keys(parsed) == ["listen:tunnel/6543:appd"]
-    tunnel_host.put("etc/t.toml", "[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n")    # an old .ini
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert rc == 0 and published_keys(parsed) == ["listen:tunnel/6543:appd"]
+    assert rc == 3 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
-@pytest.mark.parametrize("lines", ['localIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"',
-                                   "localIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}",
-                                   'localIP = "{{.Envs.IP}}"\nlocalPort = 7777',
-                                   'localAddr = "127.0.0.1:{{.Envs.APP_PORT}}"', 'localAddr = "${HOST}:7777"'],
-                         ids=["quoted port", "bare port", "address beside a port", "addr port", "addr host"])
-def test_a_target_value_the_reader_cannot_read_counts_loopback_published_never_no_target(tunnel_host, lines):
-    """The tunnel program fills a template from its environment; we can't, so the target is unread, not absent."""
-    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "app"\n%s\n' % lines)
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert rc == 0 and notes(parsed) == [("note", "tunnels", NOT_READ)]
-    assert published_keys(parsed) == ["listen:tunnel/6543:appd"]
+@pytest.mark.parametrize("make, why", [
+    (lambda h: h.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"]), "no config named"),
+    (lambda h: h.proc(62, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"],
+                      root=h.container_root("c62", database=False)), "in a root of its own"),
+], ids=["no -c", "a container"])
+def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tunnel_host, make, why):
+    make(tunnel_host)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
+    assert rc == 3 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert listen_tunnel_keys(parsed) == ["listen:tunnel/6543:appd"]    # the read config's real target still reviewed
+    assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
-def test_a_tunnel_program_naming_no_config_counts_loopback_published(tunnel_host):
+def test_a_tap_on_the_state_covers_the_state_alone(tunnel_host):
     tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
-    assert rc == 0 and published_keys(parsed) == ["listen:tunnel/6543:appd", "listen:tunnel/9999:other"]
-    assert notes(parsed) == [("note", "tunnels", UNKNOWN + "tunneld (no config named, or in a root of its own)")]
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=tunnel:unknown:tunneld"])
+    assert rc == 3 and unknown_keys(parsed) == []
+    assert listen_tunnel_keys(parsed) == ["listen:tunnel/6543:appd"]    # a real publication still shows
 
 
-def test_a_tunnel_program_in_a_root_of_its_own_counts_loopback_published(tunnel_host):
-    tunnel_host.proc(62, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"],
-                     root=tunnel_host.container_root("c62", database=False))
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
-    assert rc == 0 and UNKNOWN + "tunneld (no config named, or in a root of its own)" in text
-    assert published_keys(parsed) == ["listen:tunnel/6543:appd", "listen:tunnel/9999:other"]
+def test_while_targets_are_unknown_a_published_listener_s_finding_does_not_close(tmp_path, tunnel_host):
+    """A wildcard-bound real target loses its tunnel key when its config stops reading; exit 3 keeps its open
+    finding: an incomplete run closes nothing (hkcore/engine.py, _apply_ok)."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "speed"\nlocalPort = 41903\n')
+    wide = tcp("*:41903", u("speedy"))
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wide))
+    assert rc == 0 and "listen:tunnel/41903:speedy" in listen_tunnel_keys(parsed)
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "speed"\nlocalPort = "{{.Envs.SPEED_PORT}}"\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wide))
+    assert rc == 3 and listen_tunnel_keys(parsed) == [] and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
 
 
 def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):

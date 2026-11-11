@@ -1443,9 +1443,12 @@ def test_snap_failing_is_a_label_not_exit_3(tool, host, fake):
     assert r.rc == 0 and "snaps not counted" in r and "flatpaks not counted" in r
 
 
-@pytest.mark.parametrize("argv", [["/usr/bin/tunneld", "-c", "/etc/gone.toml"], ["/usr/bin/tunneld"]], ids=["not read", "no config"])
-def test_a_tunnel_whose_targets_cannot_be_read_counts_loopback_services_published(tool, host, fake, monkeypatch, argv):
-    """The user's pick (2026-11-11, "Treat as published"): it fails toward a push, and the run stays whole."""
+@pytest.mark.parametrize("argv, why", [(["/usr/bin/tunneld", "-c", "/etc/gone.toml"], "config missing"),
+                                       (["/usr/bin/tunneld"], "no config named")], ids=["missing", "no config"])
+def test_a_tunnel_whose_targets_cannot_be_read_is_one_card_line_and_keeps_exposed_findings_open(tool, host, fake,
+                                                                                                monkeypatch, argv, why):
+    """A loopback-only program's exposed CVEs can't be ruled out, nor made one finding each: the card says so in one
+    line, and exit 3 keeps the exposed findings already open."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.running(60, "/usr/bin/tunneld", argv=argv)
     host.package("webd", "1.0-1")
@@ -1453,10 +1456,9 @@ def test_a_tunnel_whose_targets_cannot_be_read_counts_loopback_services_publishe
     host.ss = listener("127.0.0.1", 6543, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     r = go(tool, host, fake)
-    assert r.rc == 0 and "webd (exposed tunnel/6543)" in r.findings["cve:net:" + A].text
-    why = "a config not read whole" if len(argv) > 1 else "tunneld"
-    assert "The tunnel's targets aren't known, so loopback services count as published: %s" % why in r
-    assert "Exposure not known" not in r
+    assert r.rc == 3 and not [k for k in r.findings if k.startswith("cve:net")]
+    assert r.text.splitlines()[0] == ("Not answered: tunnel targets not known, so exposed findings stay open: tunneld (%s)"
+                                      % why)
 
 
 def test_an_image_whose_date_is_gone_does_not_stop_the_run(tool, host, fake):
@@ -1712,10 +1714,35 @@ def test_a_spent_budget_is_one_note(tool, host, fake):
     assert r.findings["cve:not-asked"].text.count("OSV") == 1
 
 
-def test_a_failed_package_files_read_is_exit_3(tool, host, fake):
+def test_a_host_package_whose_file_list_does_not_read_counts_as_live_and_says_so(tool, host, fake):
+    """As a kept container's: the fallback pushes, so nothing closes on it, and the run is whole."""
     openssl_on_kev(host, fake)
+    r = go(tool, FailingFiles(host), fake, ["--detail"])
+    assert r.rc == 0 and "cve:kev:" + A in r.findings and "cve:not-asked" not in r.findings
+    assert "File lists not read whole, so all they hold counts as live: host packages libssl3" in r
+    assert "1 known exploited, 1 of them counted live, not read" in r and "running" not in r.text.splitlines()[0]
+    assert "**Known exploited, counted live: what runs it couldn't be read**" in r
+
+
+def test_an_independent_package_never_needs_its_file_list(tool, host, fake):
+    """Architecture-independence is decided before a failed file list could matter: no exit 3, and it is held."""
+    host_foo(host, machine="all")
+    hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
+    fake.add_kev(A, "VendorF", "Foo")
     r = go(tool, FailingFiles(host), fake)
-    assert r.rc == 3 and "package files did not answer" in r.findings["cve:not-asked"].text
+    assert r.rc == 0 and "cve:kev:" + A in r.findings and "held as interpreted code" in r
+    assert "File lists not read whole" not in r
+
+
+def test_interpreted_code_that_a_service_holds_open_is_running(tool, host, fake):
+    """The file test comes before the independence rule, so what is seen running is called running."""
+    host_foo(host, machine="all")    # a jar: architecture-independent, and a served JVM holds it open
+    hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
+    fake.add_kev(A, "VendorF", "Foo")
+    host_live_by_open_file(host)
+    r = go(tool, host, fake, ["--detail"])
+    assert "cve:kev:" + A in r.findings
+    assert "1 known exploited, 1 of them running" in r and "interpreted" not in r.text.splitlines()[0]
 
 
 class FailingFiles:
@@ -2523,7 +2550,21 @@ def test_debian_unimportant_on_the_list_pushes_with_a_note(tool, host, fake):
     assert "1 known exploited, 1 of them running" in r
     assert "Known exploited, Debian rates it unimportant: %s (openssl)" % A in r.text.splitlines()
     assert "**Known exploited, Debian rates it unimportant**\n\n- %s (openssl)" % A in r and "(no push)" not in r
-    assert not go(tool, host, fake, ["expected=cve:kev:" + A]).findings
+    tapped = go(tool, host, fake, ["--detail", "expected=cve:kev:" + A])
+    assert not tapped.findings and "Debian rates it unimportant" not in tapped    # the tap ends the push and its note
+
+
+def test_the_unimportant_note_names_only_what_a_push_names(tool, host, fake):
+    """Debian's rating of a host package nothing runs must not sit beside a container's push for the same CVE."""
+    openssl_on_kev(host, fake, urgency="unimportant")    # on the host, unimportant, and nothing runs it
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    both = fake.vulns["DEBIAN-" + A]
+    both["affected"].append(record("DEBIAN-" + A, eco="Debian:12", name="libc6")["affected"][1])
+    hit(fake, both, name="libc6", version="2.36-9", eco="Debian:12")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.findings["cve:kev:" + A].text.endswith(": libc6 2.36-9 in container db")
+    assert "Debian rates it unimportant" not in r
 
 
 def test_debian_unimportant_still_keeps_an_exposed_hit_off_net_while_its_kev_pushes(tool, host, fake):

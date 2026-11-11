@@ -107,9 +107,9 @@ file pattern (`conf.d/*.toml`; a relative one is against the program's working f
 way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
 file `inventory` knows of no tunnel. `security` reviews each listener a tunnel reaches as published to the internet,
 key `listen:tunnel/<port>:<program>`, covered by a list line `tunnel 6543 python3` (a `tcp` line for its bind doesn't
-cover it); when a tunnel's targets can't be read (a config not read or not whole, a template, a tunnel program with no
-`-c` or in a container), every loopback listener counts as published, in `security` and in `cve`, and the card says
-why. A script run by hand on the distro's own interpreter, with no unit, has no row of its own: a port it opens
+cover it); when a tunnel program's targets can't be read (a config missing, not read or not whole, a template, no `-c`,
+or the program in a container), `security` raises one finding of its own for it, `tunnel:unknown:<program>`, naming
+why and every listener it may publish, and both `security` and `cve` exit 3 so nothing published closes meanwhile. A script run by hand on the distro's own interpreter, with no unit, has no row of its own: a port it opens
 shows on the interpreter's package row (see Known limits).
 
 ## The site layer
@@ -855,9 +855,11 @@ Each is explained in `docs/limitations.md`.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
-  or has a setuid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like; a library loaded
+  or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like; a library loaded
   per job or on demand stays on the card under "no service runs it", and a program reading a package's files then (a
   backup) can make it count.
+- A known-exploited CVE pushes even when Debian rates it `unimportant`; the card says so beside the push, and one
+  Expected tap ends it.
 - A kept container on another release, or on a host that isn't Ubuntu, is judged by the feeds alone, so a CVE its
   distribution says doesn't apply can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged

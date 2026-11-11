@@ -239,6 +239,17 @@ don't raise these again.
 - Revisit when: the feeds name binary packages.
 - Approved: 2026-11-11, "Yes, record it (Recommended)".
 
+### The inventory answers an unread tunnel config and an unclear tunnel program differently
+- Kind: deferred.
+- What the operator sees: `inventory` gives a tunnel config it couldn't read (missing, not whole, a template) "Not
+  answered: tunnel config" and exit 3, so packages removed on that host stay in `hk inventory` while it lasts; but a
+  tunnel program started with no `-c`, or in a root of its own, gives "Exposure not known: <program>" and exit 0, so its
+  stored `exposed:tunnel` flags clear. Neither pushes: the inventory has no findings.
+- Why: the split predates the CVE and Security cards' one reading of the state; the inventory is a record, so it takes
+  no stand-in flags, and choosing one answer for it is its own change.
+- Revisit when: the next inventory change; both states should keep the stored flags and leave the rest of the run
+  whole.
+
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,

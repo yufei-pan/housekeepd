@@ -145,14 +145,19 @@ it doesn't know:
   `listen:tunnel/<port>:<program>` (beside the bind's `listen:<proto>/<port>:<program>`, as the inventory's
   `exposed:tunnel/<port>` sits beside `exposed:<proto>/<port>`), list line `tunnel <port> <process>`, text `published by
   a tunnel`. A line or an Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet,
-  so a listener both beyond and published needs both. When a tunnel's targets can't be read (a config or an include
-  not read, a config read but not whole, or a tunnel program started with no config or in a root of its own, whose
-  config and address space aren't the host's), every listener bound to loopback counts as published
-  (`hkinv.ANY_LOOPBACK` among the targets; a wildcard bind is already beyond), on the card and in the CVE watch's
-  exposed tier alike, with `note [tunnels]`: "The tunnel's targets aren't known, so loopback services count as
-  published: <why>". The user's pick (2026-11-11, "Treat as published (Recommended)"): it fails toward a push, and the
-  run stays whole, so findings close as usual. Only what leaves nothing to tell, the process list or the addresses not
-  read, is exit 3. A program whose configs were read whole and name no target is a note, and the run stays whole.
+  so a listener both beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
+  program's targets aren't known, and why: started with no config named, or in a root of its own (its config and
+  address space aren't the host's), or a config missing, not read or not whole, or an include not read
+  (`TUNNEL_FILE_WHYS`). Nothing stands in for the targets. The user's pick (2026-11-11, "Treat as published
+  (Recommended)") is kept as it fails toward a push: the program may publish any listener here, so the card raises one
+  security warn of its own per program, `tunnel:unknown:<program>`, naming why and the listeners (loopback, wildcard,
+  LAN and tailnet alike; the first 8, the rest counted). One finding, one push, however many listeners; an Expected tap
+  on it covers that state alone, never a real `listen:tunnel/...` key, so a later real publication still pushes. The run
+  is exit 3, the engine's one "not answered" mechanism, so no `listen:tunnel/...` finding closes while what is
+  published can't be told (a wildcard-bound real target loses its key when its config stops reading). Exit 3 still lets
+  a new finding push on a host whose baseline is taken; a brand-new host takes none until a whole run, so there the
+  state's finding is a known item and doesn't push. The process list or the addresses not read is exit 3 with `note
+  [tunnels]`. A program whose configs were read whole and name no target is a note, and the run stays whole.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -255,12 +260,18 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier
   it pushes all the same, by the user's pick (2026-11-11, "Push, with a note (Recommended)", which reversed that
   morning's "a `--detail` line for the scout, no finding or push"): the card adds "Known exploited, Debian rates it
-  unimportant: <CVE> (<package>)" and `--detail` lists them under "Known exploited, Debian rates it unimportant". One
-  Expected tap ends each. A release Debian marks `<not-affected>` has no entry in OSV, so no hit at all.
-- **Running or held.** The card's head and `--detail` say "running" (section "Known exploited, something runs") only
-  where something runs, maps or holds open a file, a setuid or setgid one is held, or a container can't be told; a
-  CVE live only because an architecture-independent package is held is "held as interpreted code" (its own `--detail`
-  section): it pushes the same, but nothing was seen to run it (`Subject.held`).
+  unimportant: <CVE> (<package>)" and `--detail` lists them under "Known exploited, Debian rates it unimportant", each
+  only for a package a push names (a host program that runs it, a container that loads it) and never for an Expected
+  CVE, so the line never invites a tap that would quiet another package's push. One Expected tap ends each. A release
+  Debian marks `<not-affected>` has no entry in OSV, so no hit at all.
+- **Running, counted or held.** The card's head and `--detail` say "running" (section "Known exploited, something
+  runs") only where something is seen to run, map or hold open a file, or a setuid or setgid one is held. A CVE live
+  only because what runs it couldn't be read (a kept container's processes or file lists, a host package's file list:
+  `Subject.untold`) is "counted live, not read" (section "Known exploited, counted live: what runs it couldn't be
+  read"); one live only because an architecture-independent package is held is "held as interpreted code"
+  (`Subject.held`). Each pushes the same. `judge_running` tries the file test first, then architecture-independence, and only then counts an unread file list as live: a package that never needs
+  its list never turns the run into exit 3, and a host package whose list doesn't read is counted live with the card line "File lists not read whole,
+  so all they hold counts as live: host packages <names>", as a kept container's is.
 - **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
   records lag Ubuntu's tracker and list
   every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
@@ -291,11 +302,12 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   list is new, and an Expected on one tier leaves the other.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
   is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
-  (`snaps not counted`), a tunnel whose targets can't be read makes every loopback listener exposed through it, with
-  the card line "The tunnel's targets aren't known, so loopback services count as published: <why>" (the inventory's
-  own exit 3 stays), a container whose file lists didn't read whole counts as having all it holds live, with the card
-  line "File lists not read whole, so all they hold counts as live: container <name>" (the fallback pushes, so nothing
-  closes on it), and the image dates are never asked for. An `osv_detail` answer over its size is that package's alone: its
+  (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, with the card
+  line "File lists not read whole, so all they hold counts as live: container <name>; host packages <names>" (the
+  fallback pushes, so nothing closes on it), and the image dates are never asked for. A tunnel whose targets aren't
+  known is not answered, "tunnel targets not known, so exposed findings stay open: <program> (<why>)": a loopback-only
+  program's exposed CVEs can't be ruled out, but aren't made one finding each, and exit 3 keeps open the exposed
+  findings already there. An `osv_detail` answer over its size is that package's alone: its
   IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
   the card's counts read `So far:`.

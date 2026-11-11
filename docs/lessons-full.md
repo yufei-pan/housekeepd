@@ -669,11 +669,12 @@ entries go last, in the same commit as the change:
 - Changed: the Security card reviews every listener that a tunnel running on the host reaches as a path of its own,
   key `listen:tunnel/<port>:<program>` and list line `tunnel <port> <process>`, beside the bind's `listen:<proto>/...`:
   a line or tap for a LAN bind doesn't cover a publication to the internet. It reads tunnels through
-  `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule. When a
-  tunnel's targets can't be read (a config not read or not whole, a tunnel program started with no config or in a
-  root of its own), every loopback listener counts as published on both, by the user's pick ("Treat as published"),
-  with a note saying why; that replaced an exit 3, which kept findings from closing but pushed nothing new. Only the
-  process list or the addresses not read is exit 3.
+  `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule, and
+  which alone decides that a tunnel's targets aren't known, and why. In that state the card raises one finding of its
+  own per tunnel program, `tunnel:unknown:<program>`, naming the listeners it may publish, and exits 3 so no published
+  listener's finding closes. A first build counted every loopback listener as published under the real
+  `listen:tunnel/...` key: 32 cases at once on the largest host, and a tap on a stand-in would have hidden a later real
+  publication. Keying the state apart keeps the user's "Treat as published" (it pushes) as one push.
 - Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
   CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
 - Original design was wrong because: it took "bound beyond loopback and the tailnet" to mean "reachable from outside".
