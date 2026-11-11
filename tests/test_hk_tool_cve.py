@@ -2270,3 +2270,61 @@ def test_debian_unimportant_on_the_list_is_a_detail_line_with_no_push(tool, host
     assert not r.findings and r.metrics["kev"] == 0
     assert "1 known exploited, Debian rates it unimportant" in r and "none known exploited" not in r
     assert "**Known exploited, Debian rates it unimportant (no push)**\n\n- %s (openssl)" % A in r
+
+
+
+# -- Ubuntu's status beside the known-exploited words and a container's loads -----------------------------------------
+
+def ubuntu_kept(host, name, pid, maps=(LIBC,)):
+    """A kept container on the host's own release (Ubuntu 24.04), holding libc6 2.36-9."""
+    root = kept(host, name, pid, maps=maps)
+    (root / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.3 LTS"\n'
+                                         "VERSION_CODENAME=noble\n")
+    return root
+
+
+def libc_on_kev_ubuntu(fake, fixed=None):
+    hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="libc6", fixed=fixed), name="libc6", version="2.36-9", eco=UBUNTU)
+    fake.add_kev(A, "GNU", "glibc")
+
+
+def test_ubuntu_clears_a_kev_a_container_on_the_hosts_release_loads(tool, uhost, fake):
+    docker(uhost, [ctr("db", pid=70)])
+    ubuntu_kept(uhost, "c", 70)
+    libc_on_kev_ubuntu(fake)
+    ubuntu_says(fake, A, "not-affected", package="libc6")
+    r = go(tool, uhost, fake)
+    assert not r.findings and "Ubuntu says not affected or fixed in this release: %s (libc6)" % A in r
+
+
+@pytest.mark.parametrize("osv_fix", [None, "2.36-11"])
+def test_a_kev_line_names_ubuntus_own_fix_for_this_release(tool, uhost, fake, osv_fix):
+    docker(uhost, [ctr("db", pid=70)])
+    ubuntu_kept(uhost, "c", 70)
+    libc_on_kev_ubuntu(fake, fixed=osv_fix)
+    ubuntu_says(fake, A, "released", package="libc6", fixed="2.36-10")
+    f = go(tool, uhost, fake).findings["cve:kev:" + A]
+    assert f.text == "%s known exploited (GNU glibc): libc6 2.36-9 in container db; fixed in 2.36-10, needs a rebuilt image" % A
+
+
+def test_a_kev_no_container_loads_is_not_asked_of_ubuntu(tool, uhost, fake):
+    docker(uhost, [ctr("db", pid=70)])
+    ubuntu_kept(uhost, "c", 70, maps=(LOCALE,))
+    libc_on_kev_ubuntu(fake)
+    r = go(tool, uhost, fake, ["--detail"])
+    assert not r.findings and not ubuntu_asked(fake)
+    assert "- %s (GNU glibc): libc6 (containers db)" % A in r
+
+
+def test_a_debian_unimportant_kev_in_a_loading_container_still_pushes_the_container(tool, host, fake):
+    """Debian's urgency is per subject: the host's unimportant copy leaves the container on Debian 12 as it is."""
+    openssl_on_kev(host, fake, urgency="unimportant")
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    both = fake.vulns["DEBIAN-" + A]    # one DEBIAN-CVE record holds every release's entries, as OSV's do
+    both["affected"].append(record("DEBIAN-" + A, eco="Debian:12", name="libc6")["affected"][1])
+    hit(fake, both, name="libc6", version="2.36-9", eco="Debian:12")
+    r = go(tool, host, fake, ["--detail"])
+    assert r.findings["cve:kev:" + A].text.endswith(": libc6 2.36-9 in container db")
+    assert "- %s (openssl)" % A in r.text.split("Debian rates it unimportant (no push)**")[1]

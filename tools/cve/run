@@ -774,7 +774,8 @@ def ask_ubuntu(r, subjects, kev, expected):
             continue
         if v.ubuntu == UBUNTU_NO_PACKAGE:
             v.ubuntu_unread = "Ubuntu has no such package in this release"
-        if v.ubuntu_fix:
+        if v.ubuntu_fix:    # Ubuntu's own fix for this release is the one a line names, whatever OSV's spans say
+            v.fix, v.fixed = True, {v.ubuntu_fix}
             here = at_or_above(s.version, v.ubuntu_fix)
             v.fixed_here = bool(here)
             if here is None:

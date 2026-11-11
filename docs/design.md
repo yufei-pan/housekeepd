@@ -258,7 +258,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
   distribution is never asked. Four or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run
   asks again. `not-affected` takes the hit off both tiers; `released` does when the host's
-  `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`);
+  `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
+  version, for this release, is the fix a known-exploited line names in place of OSV's);
   `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, and the card says
   `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`, `pending`, `deferred`, `ignored` and a
   `released` above the installed version change nothing. `DNE` (no such package in this release) changes nothing
