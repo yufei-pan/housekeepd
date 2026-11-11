@@ -107,8 +107,9 @@ file pattern (`conf.d/*.toml`; a relative one is against the program's working f
 way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
 file `inventory` knows of no tunnel. `security` reviews each listener a tunnel reaches as published to the internet,
 key `listen:tunnel/<port>:<program>`, covered by a list line `tunnel 6543 python3` (a `tcp` line for its bind doesn't
-cover it); a tunnel whose targets it can't tell makes its run incomplete (exit 3), so nothing it publishes closes
-unseen. A script run by hand on the distro's own interpreter, with no unit, has no row of its own: a port it opens
+cover it); when a tunnel's targets can't be read (a config not read or not whole, a template, a tunnel program with no
+`-c` or in a container), every loopback listener counts as published, in `security` and in `cve`, and the card says
+why. A script run by hand on the distro's own interpreter, with no unit, has no row of its own: a port it opens
 shows on the interpreter's package row (see Known limits).
 
 ## The site layer
@@ -857,6 +858,8 @@ Each is explained in `docs/limitations.md`.
   or has a setuid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like; a library loaded
   per job or on demand stays on the card under "no service runs it", and a program reading a package's files then (a
   backup) can make it count.
+- A kept container on another release, or on a host that isn't Ubuntu, is judged by the feeds alone, so a CVE its
+  distribution says doesn't apply can still push; one Expected tap ends it.
 - A CVE is matched by source package, so a container that runs only one part of a source (the `ssh` client) is flagged
   for a flaw in another (`sshd`); one Expected tap on the CVE ends it.
 - A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.

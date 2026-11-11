@@ -145,11 +145,14 @@ it doesn't know:
   `listen:tunnel/<port>:<program>` (beside the bind's `listen:<proto>/<port>:<program>`, as the inventory's
   `exposed:tunnel/<port>` sits beside `exposed:<proto>/<port>`), list line `tunnel <port> <process>`, text `published by
   a tunnel`. A line or an Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet,
-  so a listener both beyond and published needs both. A tunnel whose targets can't be told is exit 3 with
-  `note [tunnels]`, so a published listener's finding never closes because it went unseen: a config, an include, the
-  process list or the addresses not read, a config read but not whole, or a tunnel program started with no config or in
-  a root of its own (its config and its address space aren't the host's). A program whose configs were read whole and
-  name no target is a note, and the run stays whole.
+  so a listener both beyond and published needs both. When a tunnel's targets can't be read (a config or an include
+  not read, a config read but not whole, or a tunnel program started with no config or in a root of its own, whose
+  config and address space aren't the host's), every listener bound to loopback counts as published
+  (`hkinv.ANY_LOOPBACK` among the targets; a wildcard bind is already beyond), on the card and in the CVE watch's
+  exposed tier alike, with `note [tunnels]`: "The tunnel's targets aren't known, so loopback services count as
+  published: <why>". The user's pick (2026-11-11, "Treat as published (Recommended)"): it fails toward a push, and the
+  run stays whole, so findings close as usual. Only what leaves nothing to tell, the process list or the addresses not
+  read, is exit 3. A program whose configs were read whole and name no target is a note, and the run stays whole.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -211,12 +214,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (deps.md); the tracker's group and dnf's update line name theirs.
 - `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of
   its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
-  hits a host package) of host processes, or a setuid one; or every package of it is architecture-independent
+  hits a host package) of host processes, or a setuid or setgid one; or every package of it is architecture-independent
   (`hkinv.machines`: dpkg's `all`, rpm's and apk's `noarch`, pacman's `any`), which counts held at all, since
   interpreters read such code (PHP, Python, Perl, jars) and never map it. Maps are read whole, a line at a time: the
-  libraries sit at their end. A process with a controlling terminal and no TCP or UDP
-  listener doesn't count: it is nearly always a person's or their editor's, and it serves no one. Only an interpreter
-  (the exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a
+  libraries sit at their end. A process with a controlling terminal and no TCP or UDP listener doesn't count: it is
+  nearly always a person's or their editor's, and it serves no one. Only an interpreter (the exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a
   JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
   first argument that is no option (`-W ignore` and `-X utf8` take their value), when that is an absolute path
   (`python3 -u /usr/bin/x` is `/usr/bin/x`, `python3 -m foo` has none), without a closing slash, which the package
@@ -227,13 +229,14 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   the main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
   UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
   console on all its own processes) runs, maps or has open a file of it, or a file of it in the container is setuid or
-  setgid, or all its packages there are architecture-independent (`hkinv.container_independent`). Paths are as the container sees them, and the package's files come from the container's own database
-  (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
+  setgid, or all its packages there are architecture-independent (`hkinv.container_independent`). Paths are as the
+  container sees them, and the package's files come from the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
   place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
   told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
   its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place),
-  or the hit packages' file lists not read whole. On the list with no service running it and no container running it is
+  or the hit packages' file lists not read whole (the card names such a container: "File lists not read whole, so all
+  they hold counts as live"). On the list with no service running it and no container running it is
   a card count, and `--detail` names the containers that hold it. Its text
   names each package with its version, where it is and its fix, `·` between them, the host's first:
   `openssl 3.0-1; fixed in 3.0-2` for one the host runs, which the host's own update fixes (a program no package owns
@@ -248,13 +251,18 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
   `Unknown` tracker group with no fix `N undecided`, neither clear.
 - **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
-  hit off both tiers. Debian uses it for code not built into the binary package, for non-issues in practice, and for
-  packages outside security support, so it is not "not affected": it is Debian's rating, followed on the
-  known-exploited tier by the user's pick (2026-11-11: a `--detail` line for the scout, no finding or push).
-  The card's head counts such CVEs (`N known exploited, Debian rates them unimportant`) and `--detail` lists them under
-  "Known exploited, Debian rates it unimportant (no push)". A release Debian marks `<not-affected>` has no entry in OSV,
-  so no hit at all.
-- **Ubuntu's own status** (`ask_ubuntu`, after `judge_running`). OSV's Ubuntu records lag Ubuntu's tracker and list
+  hit off `net`. Debian uses it for code not built into the binary package, for non-issues in practice, and for
+  packages outside security support, so it is not "not affected": it is Debian's rating. On the known-exploited tier
+  it pushes all the same, by the user's pick (2026-11-11, "Push, with a note (Recommended)", which reversed that
+  morning's "a `--detail` line for the scout, no finding or push"): the card adds "Known exploited, Debian rates it
+  unimportant: <CVE> (<package>)" and `--detail` lists them under "Known exploited, Debian rates it unimportant". One
+  Expected tap ends each. A release Debian marks `<not-affected>` has no entry in OSV, so no hit at all.
+- **Running or held.** The card's head and `--detail` say "running" (section "Known exploited, something runs") only
+  where something runs, maps or holds open a file, a setuid or setgid one is held, or a container can't be told; a
+  CVE live only because an architecture-independent package is held is "held as interpreted code" (its own `--detail`
+  section): it pushes the same, but nothing was seen to run it (`Subject.held`).
+- **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
+  records lag Ubuntu's tracker and list
   every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
   `expected`), in a package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
   (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
@@ -283,8 +291,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   list is new, and an Expected on one tier leaves the other.
 - Anything that didn't answer goes on `not_answered`: exit 3 and `note [cve:not-asked]`, so nothing closes and no baseline
   is taken. Only a source whose silence could hide something or wrongly close it: snap and flatpak failing is a label
-  (`snaps not counted`), an unreadable tunnel config is `Exposure not known: tunnel config` (the inventory's own exit 3
-  stays), and the image dates are never asked for. An `osv_detail` answer over its size is that package's alone: its
+  (`snaps not counted`), a tunnel whose targets can't be read makes every loopback listener exposed through it, with
+  the card line "The tunnel's targets aren't known, so loopback services count as published: <why>" (the inventory's
+  own exit 3 stays), a container whose file lists didn't read whole counts as having all it holds live, with the card
+  line "File lists not read whole, so all they hold counts as live: container <name>" (the fallback pushes, so nothing
+  closes on it), and the image dates are never asked for. An `osv_detail` answer over its size is that package's alone: its
   IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
   the card's counts read `So far:`.

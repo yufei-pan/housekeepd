@@ -664,14 +664,16 @@ entries go last, in the same commit as the change:
 - Why we had to change: one night brought two pushes, one per host, for an XSLT library in a database image. Only an optional extension of the database uses it; every process of the container mapped the XML library and none mapped the XSLT one. The first draft of the fix gave containers a narrower test than the host (exe and maps only, no scripts, setuid files or terminal rule), which review caught; and a JVM reads its `.jar` files through open files and maps none, on either side.
 - Original design was wrong because: "does it run" had two tests. Host packages were judged by what processes have loaded, container packages by what sits on the image's disk, since the package list was already read and the file lists were not. The cheaper test was the looser one, so every unused library in an image could push.
 - Lesson: answer one question by one function wherever its subject sits; a cheaper stand-in for one place (on disk counts as running) turns everything unused there into an alert, and a second copy of the test drifts from the first. Where the real test can't be read, keep the old answer, which errs toward telling.
-- Second round (the stack's review): both sides still missed code an interpreter reads and never maps, PHP apps, Python and Perl modules, jars that are not held open. A source whose binary packages are all architecture-independent (dpkg `all`, rpm and apk `noarch`, pacman `any`) now counts as running wherever it is held, on the host (`hkinv.machines`) and in a container (`hkinv.container_independent`); a source with one machine package is judged by the files as before. `hkinv.mapped_files` reads the whole maps file a line at a time: its 16 MiB cut dropped exactly the libraries loaded at start, which sit at its end. Lesson: a test of "runs" built on one kernel signal (maps) is blind to everything that runs without it; name the ways a file can run, and test each.
+- Second round (the stack's review): both sides still missed code an interpreter reads and never maps, PHP apps, Python and Perl modules, jars that are not held open. A source whose binary packages are all architecture-independent (dpkg `all`, rpm and apk `noarch`, pacman `any`) now counts as running wherever it is held, on the host (`hkinv.machines`) and in a container (`hkinv.container_independent`); a source with one machine package is judged by the files as before. `hkinv.mapped_files` reads the whole maps file a line at a time: its 16 MiB cut dropped exactly the libraries loaded at start, which sit at its end. Lesson: a test of "runs" built on one kernel signal (maps) is blind to everything that runs without it; name the ways a file can run, and test each. Architecture-independence is the exception to "seen running": no reading of a process can see such code run, so held counts; the card calls it "held as interpreted code", never "running" (`Subject.held`), and a setuid or setgid file in it counts as running.
 ## 2026-11-11 Reachable means beyond loopback or published by a tunnel
 - Changed: the Security card reviews every listener that a tunnel running on the host reaches as a path of its own,
   key `listen:tunnel/<port>:<program>` and list line `tunnel <port> <process>`, beside the bind's `listen:<proto>/...`:
   a line or tap for a LAN bind doesn't cover a publication to the internet. It reads tunnels through
-  `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule, and it
-  exits 3 when a tunnel's targets can't be told (a config not read or not whole, the process list, the addresses, a
-  tunnel program started with no config or in a root of its own).
+  `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule. When a
+  tunnel's targets can't be read (a config not read or not whole, a tunnel program started with no config or in a
+  root of its own), every loopback listener counts as published on both, by the user's pick ("Treat as published"),
+  with a note saying why; that replaced an exit 3, which kept findings from closing but pushed nothing new. Only the
+  process list or the addresses not read is exit 3.
 - Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
   CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
 - Original design was wrong because: it took "bound beyond loopback and the tailnet" to mean "reachable from outside".
@@ -681,10 +683,11 @@ entries go last, in the same commit as the change:
 
 ## 2026-11-11 A distribution's own verdict outranks a feed's copy of it
 - Changed: on an Ubuntu host the CVE watch asks Ubuntu's own record for each hit that would push. Separately, a
-  known-exploited hit Debian rates `unimportant` (Debian's urgency, already in OSV's record) is now a `--detail` line
-  with no push, by the user's pick; Debian's word is a rating, not "not affected", and the card says so.
-- Why we had to change: five false pushes in a week, each a CVE the distribution had already ruled on or not yet looked
-  at: OSV's copy listed every release as affected until Ubuntu triaged, and lagged Ubuntu's own `not-affected`.
+  known-exploited hit Debian rates `unimportant` (Debian's urgency, already in OSV's record) was first made a `--detail`
+  line with no push, by the user's pick; the same day the user reversed it ("Push, with a note"): it pushes, and the
+  card says Debian rates it unimportant, since Debian's word is a rating, not "not affected". It stays off `net`.
+- Why we had to change: several false pushes in a week, each a CVE the distribution had already ruled on or not yet
+  looked at: OSV's copy listed every release as affected until Ubuntu triaged, and lagged Ubuntu's own `not-affected`.
 - Original design was wrong because: it read the distribution through an aggregator and took the aggregator's default
   (affected) for the distribution's answer.
 - Lesson: when a feed copies another source's verdict, ask the source for the few items that would act, and treat its

@@ -198,7 +198,8 @@ don't raise these again.
   When the status can't be read, the hit pushes and the card says why: ubuntu.com didn't answer, Ubuntu has no record
   of the CVE, its record has a shape not read, Ubuntu has no such package in this release, the ID names no CVE, the
   release's name isn't known, or dpkg couldn't compare the versions. A hit Debian rates `unimportant` (OSV's
-  record carries Debian's urgency) doesn't push on either tier, and a known-exploited one is a `--detail` line. A
+  record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
+  says "Known exploited, Debian rates it unimportant". A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
   as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host
   ends each.
@@ -213,13 +214,25 @@ don't raise these again.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)"; Ubuntu's
   own status, 2026-11-11, "Ask Ubuntu's status (Recommended)"; Debian's `unimportant` on the known-exploited tier,
-  2026-11-11, "keeping it as a --detail line for the scout but with no finding or push".
+  2026-11-11, "keeping it as a --detail line for the scout but with no finding or push", then reversed the same day,
+  2026-11-11, "Push, with a note (Recommended)".
+
+### A container on another release is judged by the feeds alone
+- Kind: known limitation.
+- What the operator sees: a kept container on another release than the host's, or any container on a host that isn't
+  Ubuntu, is judged by the feeds (OSV) alone: its distribution's own verdict isn't asked, so one of its CVEs can push
+  even when that distribution says this release isn't affected or already fixed it. Containers on the host's own
+  Ubuntu release are asked, as the host is. One Expected tap on the CVE ends it.
+- Why: each image would need its own release asked (its codename read from the image) and, for Ubuntu's fixed
+  version, a version compare on hosts without dpkg.
+- Revisit when: a false push comes from a container's distribution package.
+- Approved: 2026-11-11, "Accept (Recommended)".
 
 ### A CVE is matched by source package, not by the part that holds the flaw
 - Kind: known limitation.
 - What the operator sees: a kept container is flagged for a CVE when any binary package of the affected source is live
-  in it (one of its processes runs, maps or holds open a file of it, or a file of it is setuid; or always, when its
-  processes can't be read), and on a host any running part of that source counts as running it. A container that runs only the `ssh` client from Alpine's `openssh` is flagged
+  in it (one of its processes runs, maps or holds open a file of it, or a file of it is setuid or setgid; or always,
+  when its processes can't be read), and on a host any running part of that source counts as running it. A container that runs only the `ssh` client from Alpine's `openssh` is flagged
   for a known-exploited flaw in `sshd`. One Expected tap on the CVE ends it.
 - Why: the feeds (OSV, Debian, Alpine) name the source package and the version that fixes it, not which of its binary
   packages holds the flaw, so nothing automatic can tell the parts apart.
@@ -242,9 +255,9 @@ don't raise these again.
 ### A known-exploited CVE in a container's library pushes only while it is live
 - Kind: known limitation.
 - What the operator sees: a known-exploited CVE in a kept running container's OS package pushes only when one of that
-  container's processes runs, maps, has open, or has a setuid file of the package as the tool runs (every 6 hours), or
+  container's processes runs, maps, has open, or has a setuid or setgid file of the package as the tool runs (every 6 hours), or
   every package of its source there is architecture-independent (scripts, jars, PHP, which interpreters read and never
-  map, count wherever they are held), and names only the containers where it is live; host packages are judged by the
+  map, count wherever they are held, and the card calls them "held as interpreted code"), and names only the containers where it is live; host packages are judged by the
   same test. A library a container loads per job or
   on demand (a converter it starts per request, an extension loaded by one query) doesn't push unless it happens to be
   loaded then; it sits on the card under "no service runs it", and `--detail` names the containers that hold it. The
@@ -256,7 +269,8 @@ don't raise these again.
   -it` shell, on a terminal other than the container's console) counts only with a listener, as on the host. A
   container counts as running everything it holds, as before, when that can't be told: its main process unknown (or on
   the host's root), a name both docker and podman use, none of its counted processes' maps read, its hit packages' file
-  lists not read whole, or a deleted exe or code mapping no package of it lists (a library upgraded in place).
+  lists not read whole, or a deleted exe or code mapping no package of it lists (a library upgraded in place); the card
+  names a container whose file lists didn't read whole.
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
   mapped. Open files count because a JVM reads its `.jar` files through them and maps none.

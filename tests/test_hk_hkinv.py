@@ -1276,3 +1276,12 @@ def test_container_independent_names_the_sources_whose_packages_are_all_architec
     wanted = {("foo", "1.0-1"), ("bar", "1.0-1"), ("baz", "1.0-1"), ("gone", "1.0-1")}
     assert hkinv.container_independent(str(tmp_path), wanted) == {("bar", "1.0-1")}    # foo has a machine package
     assert hkinv.container_independent(str(tmp_path / "none"), wanted) == set()
+
+
+@pytest.mark.parametrize("host_len, whole", [(253, True), (254, False)])
+def test_a_target_host_name_is_read_up_to_the_longest_dns_name(host_len, whole):
+    name = ("a" * 62 + ".") * 4 + "aaaa"    # 256 characters of labels
+    name = name[:host_len - 1] + "b"
+    assert len(name) == host_len
+    targets, entries, got = hkinv._config_targets('localIP = "%s"\nlocalPort = 6543\n' % name)
+    assert got is whole and bool(targets) is whole

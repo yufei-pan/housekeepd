@@ -1578,10 +1578,12 @@ def _readable(key, value):
 
 
 def _pair(values, targets):
-    """Adds the target of one section's `localIP` and `localPort`, whichever came first."""
-    port = _port(values.get("localPort", ""))
-    if port is not None:
-        targets.add((_target_ip(values.get("localIP", TUNNEL_DEFAULT_IP)), port))
+    """Adds the target of one section's `localIP` and `localPort`, whichever came first. A value not read (None) names
+    no target: a port beside an address we can't read is not guessed onto loopback."""
+    port = _port(values.get("localPort") or "")
+    ip = values.get("localIP", TUNNEL_DEFAULT_IP)
+    if port is not None and ip is not None:
+        targets.add((_target_ip(ip), port))
     values.clear()
 
 
@@ -1608,6 +1610,7 @@ def _config_targets(text):
                 entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(m.group(4)) if a or b)
         elif not _readable(m.group(1), m.group(2)):
             whole = False
+            values[m.group(1)] = None
         elif m.group(1) == "localAddr":
             host, _, port = m.group(2).rpartition(":")
             targets.add((_target_ip(host or TUNNEL_DEFAULT_IP), _port(port)))
@@ -1716,6 +1719,21 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
     return targets
 
 
+ANY_LOOPBACK = ("loopback", 0)    # the target a tunnel whose targets can't be read stands for: every listener on
+#   loopback counts as one it publishes (the user's pick, 2026-11-11, "Treat as published": it fails toward a push)
+TUNNELS_UNKNOWN = "The tunnel's targets aren't known, so loopback services count as published"
+
+
+def on_loopback(sock):
+    """True when the socket is bound to loopback itself: 127.0.0.0/8, ::1 or lo. A wildcard bind is `beyond` already."""
+    if sock.iface in LOOPBACK_IFACES:
+        return True
+    try:
+        return ipaddress.ip_address(_ip(sock.addr)).is_loopback
+    except ValueError:
+        return False
+
+
 def sock_flags(sock, targets, ips):
     """The exposed:* words of one listener: `exposed:<proto>/<port>` when `beyond`, and `exposed:tunnel/<port>` when a
     tunnel's target at one of this host's addresses `ips` reaches it. A target at another host's address is that host's
@@ -1727,10 +1745,14 @@ def sock_flags(sock, targets, ips):
 
 
 def tunneled(sock, targets, ips):
-    """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener."""
+    """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener,
+    or, when a tunnel's targets can't be read (ANY_LOOPBACK among them), when it is on loopback."""
     addr = _ip(sock.addr)
     for ip, port in targets:
-        if port == sock.port and _here(ip, ips) and (sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr)):
+        if (ip, port) == ANY_LOOPBACK:
+            if on_loopback(sock):
+                return True
+        elif port == sock.port and _here(ip, ips) and (sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr)):
             return True
     return False
 
@@ -1749,20 +1771,21 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, tunnel targets, this host's addresses, the tunnel programs whose targets can't be told): `ss` and
-    read_tunnels."""
+    """(sockets, tunnel targets, this host's addresses, the tunnel programs whose targets can't be told, those whose
+    configs name no target): `ss` and read_tunnels."""
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
     targets, ips, unclear, empty = read_tunnels(host_procs, other_procs, run, root, silent)
-    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear + empty
+    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear, empty
 
 
 def read_tunnels(host_procs, other_procs, run, root, silent):
     """(tunnel targets, this host's addresses, the tunnel programs whose targets can't be told, those whose configs
     were read whole and name no target), the one reading of the tunnels the CVE watch and the Security card share. A
     program's targets can't be told when that is how it was started: no config named, or a root of its own. A config
-    or include that could not be read, or not whole, goes on `silent` instead."""
+    or include that could not be read, or not whole, goes on `silent` instead. The CVE watch and the Security card then
+    add ANY_LOOPBACK to the targets; the inventory says only that it wasn't answered."""
     unread, unclear, empty = [], [], []
     programs = tunnel_programs()
     targets = tunnel_targets(host_procs, programs, root=root, unread=unread, unclear=unclear, empty=empty)

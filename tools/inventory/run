@@ -237,7 +237,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
 
     procs, host_procs, host_key = hkinv.read_procs(at(root, "/proc"), silent)
     host_pids = {p.pid for p in host_procs}
-    socks, targets, ips, unclear = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
+    socks, targets, ips, unclear, empty = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     owned, owners_ok = hkinv.owners([p.exe for p in host_procs], info, run)
     if not owners_ok:
@@ -260,7 +260,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
             silent.append(command)
             engines_ok = False
     unknown = container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, taken)
-    unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
+    unknown = sorted(set(unknown) | set(unclear) | set(empty) | hkinv.unclaimed(socks, procs, taken, targets, ips))
 
     packages = rows.count("package")
     kept = sum(not c.throwaway for c in ctrs)

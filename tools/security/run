@@ -8,10 +8,11 @@ every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bri
 of the list or it is a warn. Firewalls are ignored on purpose. Apart from that, every socket a tunnel running here
 reaches (the site's tunnel programs and their configs, read as the CVE watch reads them: hkinv.read_tunnels) must match
 a `tunnel <port> <process>` line: a tunnel publishes it to the internet, which a line for its bind doesn't cover, so a
-socket both beyond and published needs both. A tunnel whose targets can't be told (a config, include, the process list
-or the addresses not read, or a tunnel program started with no config or in a root of its own) is exit 3
-(hktool.INCOMPLETE) with `note [tunnels]`, so nothing it publishes closes for being unseen; one whose configs were read
-whole and name no target is a note. The readers and the judge take text, so the tests feed them `ss -Hltnup`
+socket both beyond and published needs both. When a tunnel's targets can't be read (a config or include not read, or
+not whole, or a tunnel program started with no config or in a root of its own), every listener on loopback counts as
+published (hkinv.ANY_LOOPBACK, the user's pick: it fails toward a push), with `note [tunnels]` saying why. Only what
+leaves nothing to tell, the process list or the addresses not read, is exit 3 (hktool.INCOMPLETE), so nothing closes
+for being unseen. A tunnel whose configs were read whole and name no target is a note. The readers and the judge take text, so the tests feed them `ss -Hltnup`
 fixtures; process names are untrusted (they appear in the warn text and the detail log only).
 
 The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>`, or
@@ -231,16 +232,23 @@ def detail_lines(matches, tapped=()):
 
 
 def published(run, root):
-    """((tunnel targets, this host's addresses), the tunnel programs whose targets can't be told, those whose configs
-    name no target, what didn't answer): hkinv's reading, which the CVE watch shares. No process is read when the site
-    names no tunnel program."""
+    """((tunnel targets, this host's addresses), why a tunnel's targets can't be told (its programs, and `a config not
+    read`), the programs whose configs name no target, what didn't answer): hkinv's reading, which the CVE watch shares.
+    A config not read is no silence here: with any of these, the targets hold ANY_LOOPBACK. No process is read when the
+    site names no tunnel program."""
     if not hkinv.tunnel_programs():
         return (set(), set()), [], [], []
     silent = []
     procs, host_procs, _ = hkinv.read_procs(at(root, "/proc"), silent)
     host = {p.pid for p in host_procs}
     targets, ips, unclear, empty = hkinv.read_tunnels(host_procs, [p for p in procs if p.pid not in host], run, root, silent)
-    return (targets, ips), unclear, empty, silent
+    why = ["%s (no config named, or in a root of its own)" % n for n in sorted(set(clean_name(n) for n in unclear))]
+    if "tunnel config" in silent:
+        silent.remove("tunnel config")
+        why.append("a config not read whole")
+    if why:
+        targets.add(hkinv.ANY_LOOPBACK)
+    return (targets, ips), why, empty, silent
 
 
 # -- main ------------------------------------------------------------------------------------------------
@@ -270,7 +278,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     def programs(names):
         return ", ".join(sorted(set(clean_name(n) for n in names)))
     notes = (["Tunnels not read: " + ", ".join(silent)] if silent else []) + \
-        (["Tunnel targets not known (no config named, or in a root of its own): " + programs(unclear)] if unclear else []) + \
+        (["%s: %s" % (hkinv.TUNNELS_UNKNOWN, ", ".join(unclear))] if unclear else []) + \
         (["Tunnel config names no target: " + programs(empty)] if empty else [])
     if notes:
         report.md("; ".join(notes))
@@ -284,7 +292,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     if notes:
         report.status("note", "; ".join(notes), "tunnels")
     report.emit(out)
-    return hktool.INCOMPLETE if silent or unclear else 0
+    return hktool.INCOMPLETE if silent else 0
 
 
 if __name__ == "__main__":
