@@ -745,7 +745,7 @@ def judge_running(r, kev, served, maps):
         r.facts.miss("package machines")
     for s in hits:
         files, ok = hkinv.package_files(s.packages, r.info, r.run)
-        if ok and runs(files, running, hkinv.setuid_files(files, r.root)):
+        if runs(files, running, hkinv.setuid_files(files, r.root)):    # a list read in part still shows what runs
             s.runs = True
         elif all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages):
             s.runs = True

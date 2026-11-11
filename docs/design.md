@@ -269,9 +269,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   only because what runs it couldn't be read (a kept container's processes or file lists, a host package's file list:
   `Subject.untold`) is "counted live, not read" (section "Known exploited, counted live: what runs it couldn't be
   read"); one live only because an architecture-independent package is held is "held as interpreted code"
-  (`Subject.held`). Each pushes the same. `judge_running` tries the file test first, then architecture-independence, and only then counts an unread file list as live: a package that never needs
-  its list never turns the run into exit 3, and a host package whose list doesn't read is counted live with the card line "File lists not read whole,
-  so all they hold counts as live: host packages <names>", as a kept container's is.
+  (`Subject.held`). Each pushes the same. `judge_running` tries the file test first, on whatever part of the list came
+  back (`dpkg-query -L` prints what it read before failing on another package), then architecture-independence, and
+  only then counts an unread file list as live: a package that never needs its list never turns the run into exit 3,
+  and a host package whose list doesn't read is counted live with the card line "File lists not read whole, so all
+  they hold counts as live: host packages <names>", as a kept container's is.
 - **Ubuntu's own status** (`ask_ubuntu`, after `judge_running` and `judge_loaded`, which decide what would push). OSV's Ubuntu
   records lag Ubuntu's tracker and list
   every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in

@@ -1755,6 +1755,47 @@ class FailingFiles:
         return (2, "", "broken\n") if argv[:2] == ["dpkg-query", "-L"] else self.host(argv, timeout, errors)
 
 
+
+class PartialFiles(FailingFiles):
+    """A host whose `dpkg-query -L` prints what it read, then fails on another package (exit 1)."""
+
+    def __call__(self, argv, timeout=10, errors="replace"):
+        if argv[:2] == ["dpkg-query", "-L"]:
+            return 1, "".join(f + "\n" for f in self.host.files.get("libssl3", ())), "package gone is not installed\n"
+        return self.host(argv, timeout, errors)
+
+
+def test_a_file_list_read_in_part_still_shows_what_runs(tool, host, fake):
+    """What came back is evidence: a mapped file of the package in it is running, not "counted live, not read"."""
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    r = go(tool, PartialFiles(host), fake)
+    assert r.rc == 0 and "cve:kev:" + A in r.findings
+    assert "1 known exploited, 1 of them running" in r and "File lists not read whole" not in r
+
+
+def test_a_container_counted_live_unread_is_not_called_running(tool, host, fake):
+    """No maps read: the container counts as having libc6 live, and the card says it couldn't be read."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=())
+    libc_on_kev(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.findings["cve:kev:" + A].text.endswith(" in container db")
+    assert "1 known exploited, 1 of them counted live, not read" in r and "running" not in r.text.splitlines()[0]
+    assert "**Known exploited, counted live: what runs it couldn't be read**" in r
+
+
+def test_one_cve_a_host_program_runs_and_a_container_holds_unread_is_counted_once_as_running(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=())
+    both = fake.vulns["DEBIAN-" + A]
+    both["affected"].append(record("DEBIAN-" + A, eco="Debian:12", name="libc6")["affected"][1])
+    hit(fake, both, name="libc6", version="2.36-9", eco="Debian:12")
+    head = go(tool, host, fake).text.splitlines()[0]
+    assert "1 known exploited, 1 of them running" in head and "counted live" not in head
+
 # -- --detail --------------------------------------------------------------------------------------------------------
 
 def busy_host(host, fake):
@@ -2565,6 +2606,18 @@ def test_the_unimportant_note_names_only_what_a_push_names(tool, host, fake):
     r = go(tool, host, fake, ["--detail"])
     assert r.findings["cve:kev:" + A].text.endswith(": libc6 2.36-9 in container db")
     assert "Debian rates it unimportant" not in r
+
+
+def test_the_unimportant_note_names_a_containers_push_alone(tool, host, fake):
+    """Only a container loads it: its push still carries Debian's rating."""
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70)
+    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6", urgency="unimportant"), name="libc6",
+        version="2.36-9", eco="Debian:12")
+    fake.add_kev(A, "GNU", "glibc")
+    r = go(tool, host, fake)
+    assert r.findings["cve:kev:" + A].text.endswith(": libc6 2.36-9 in container db")
+    assert "Known exploited, Debian rates it unimportant: %s (libc6)" % A in r.text.splitlines()
 
 
 def test_debian_unimportant_still_keeps_an_exposed_hit_off_net_while_its_kev_pushes(tool, host, fake):
