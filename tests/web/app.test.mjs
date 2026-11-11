@@ -3926,3 +3926,11 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
   assert.match(CSS, /\.sess-title \{ min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
   assert.match(CSS, /\.sess-turn > \.sess-state \{ flex: none; white-space: nowrap; \}/);
 });
+
+test("the panel's body is its scroll box, and the page under an open panel never scrolls", () => {
+  assert.match(CSS, /\.panel-body \{[^}]*overflow-y: auto;[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overscroll-behavior: contain;/);
+  assert.match(CSS, /html:has\(dialog\.panel\[open\]\) \{ overflow: hidden; \}/);
+  assert.match(CSS, /dialog\.panel\[open\] \{ display: flex; flex-direction: column; \}/);
+  const phone = CSS.slice(CSS.indexOf("@media (max-width"));
+  assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;/);
+});

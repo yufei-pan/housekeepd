@@ -1622,6 +1622,11 @@ that's off shows `off` and has no Run form. `tools_off_line` is one line under t
 
 **The page** (`web/`) is static files under a strict CSP: no inline script or style. It polls `/api/status`, draws
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
+The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
+(`overscroll-behavior: contain`); while the panel is open the page under it can't scroll (`html:has(dialog.panel[open])
+{ overflow: hidden }`), so on a phone a drag on the panel's head, or past its body's end, never moves the page, and the
+page is where it was when the panel closes (Safari on a phone moved it, 2026-11-11; checked in WebKit, Chromium and
+Firefox at phone and desktop sizes).
 `#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
