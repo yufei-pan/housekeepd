@@ -395,9 +395,9 @@ don't raise these again.
 - Why: the gap between two key lines reaches 1,024 characters in plain journal lines and 12,288 in journalctl's JSON,
   verbose and export forms (to the next MESSAGE field). A longer reach makes a key with no END line take more of the
   journal after it (at 12,288 a mean of 694 characters and at most 10,971 in a busy host's journal; at 16,384, 763 and
-  14,353) and costs more on worst-case text (a cut key start on every line: 19 s/MB at 4,096, 50 at 12,288). The old
-  why ("a journal gap of 8,192 hid ordinary text in 14 of 25 chunks") did not reproduce on the built rule: 0 of 800
-  chunks at every reach to 32,768.
+  14,353) and costs more on worst-case text (a DER key start and a word on every line: 13 to 16 s/MB at 4,096, 47 to 51
+  at 12,288). The old why ("a journal gap of 8,192 hid ordinary text in 14 of 25 chunks") did not reproduce on the built
+  rule: 0 of 800 chunks at every reach to 32,768.
 - Revisit when: a key is seen logged that way on a busy host.
 - Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)". Its figures and why
   updated 2026-11-10, the maintainer picked "Update it (Recommended)".
@@ -411,8 +411,9 @@ don't raise these again.
   with under 1 KB after it, nothing shows. A key in `secret_paths`: its lines are known values, and a cut of one glued
   to output is the glued-cut entry below.
 - Why: the piece stands behind the next line's prefix, and nothing marks where that prefix ends: a rule taking "the
-  first base64 run somewhere in the next line" would hide a word in the line after every key that has no END line.
-  The key's last line is taken when the piece ends its line; that line end is the evidence, and a glued cut has none.
+  first base64 run somewhere in the next line" would hide a word in the line after every key that has no END line
+  (reasoned, not measured). The key's last line is taken when the piece ends its line; that line end is the evidence,
+  and a glued cut has none.
 - Revisit when: such a cut of a real key is seen, or cutting journal output by bytes becomes a habit.
 - Approved: 2026-11-10, the maintainer picked "Accept both (Recommended)".
 
@@ -451,8 +452,8 @@ don't raise these again.
   hidden, and after a line end of any kind nothing shows. A key in `secret_paths`: at most 7 characters showed in the
   reviews' shapes (14 in one, probably public header); the glued-cut entry below covers the rest.
 - Why: the mirror takes the line above a key's top line only when all of that line is base64. Taking "the base64 run
-  that ends the line above" instead would hide the last word of the line above every key's tail ("... the last lines
-  of the file").
+  that ends the line above" instead would hide the last word of the line above every key's tail ("... the last lines of
+  the file"; reasoned, not measured).
 - Revisit when: such a cut of a real key is seen.
 - Approved: 2026-11-10, the maintainer picked "Accept both (Recommended)".
 

@@ -1500,6 +1500,13 @@ def test_one_case_runs_end_lines_and_narrow_blocks_cost_linear_time():
     lines = _runs((1 << 20) // 41, 47, 40)
     took = cpu(PK_HEAD + "\n" + "MIIEvQ" + "IBADAN" + "BgkqhkiG9w0B" + "\n" + "".join(x + "\n" for x in lines))
     assert took < 1, ("a block of 40-column lines", took)
+    # A line of backslashes glued to a word, directly above an END line: PLAIN_R repeats the mirror's line break (LB_R),
+    # and while LB_R's backslash runs gave characters back, a run was split between the two at every place, quadratic
+    # in the run. 32,000 backslashes: 13.8 to 15.6 s before they were possessive, 0.003 s now (measured as above, load
+    # 15 to 25). 32,000 and not 1 MiB: a quadratic rule fails the bound in seconds, not in hours.
+    for word in ("abc", _runs(1, 49, 21)[0]):
+        took = cpu("\\" * 32000 + word + "\n" + PK_TAIL + "\n")
+        assert took < 1, ("backslashes glued to a word above an END line", len(word), took)
 
 
 def test_a_window_that_ends_before_the_text_is_not_its_end():

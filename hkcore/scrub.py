@@ -281,8 +281,11 @@ PRIVATE_KEY = '(?:' + START + STEP + '*+|' + STRICT + STEP + '++|' + ALONE + STE
 # run before a tail cost 2.64 s). On the reversed text the gap refuses our marker reversed. It runs only when the text
 # holds one of MIRROR_TRIGGERS (_hits_once).
 # A line break read backwards: `\n` then a CR, or an escaped break's letter and backslashes (`n\`, `n\\r\\`). The letter
-# may be missing: the base64 run before it (read backwards) has taken it, `n` and `r` being base64 characters.
-LB_R = r'(?:\n\r?|[rn]?\\+(?:r\\+)?)'
+# may be missing: the base64 run before it (read backwards) has taken it, `n` and `r` being base64 characters. Its
+# backslash runs are possessive, as every loop here: PLAIN_R repeats LB_R, and a run that could split between the
+# two was tried at every split, quadratic in a backslash run glued to a word above an END line (B1r1 Haiku 1: 32,000
+# backslashes took 13 to 16 s, now 0.003 s); the texts matched are the same.
+LB_R = r'(?:\n\r?|[rn]?\\++(?:r\\++)?)'
 # Where a line starts, read backwards: a line break (an escaped one's backslash when the run took its letter, or its
 # letter and backslash), a quote, the text's start
 LS_R = r'(?=[\r\n\\\'"]|[rn]\\|\Z)'
