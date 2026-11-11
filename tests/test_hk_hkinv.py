@@ -1211,3 +1211,13 @@ def test_a_process_name_made_of_a_second_line_cannot_take_the_real_pid_away():
 def test_real_ss_lines_still_read_with_several_users():
     got = hkinv.parse_ss('tcp LISTEN 0 128 0.0.0.0:80 0.0.0.0:* users:(("nginx",pid=10,fd=6),("nginx",pid=11,fd=6))\n')
     assert got[0].names == ["nginx"] and got[0].pids == [10, 11]
+
+
+def test_os_release_codename_is_one_word_or_none(tmp_path):
+    put(tmp_path, "etc/os-release", 'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n')
+    assert hkinv.os_release(str(tmp_path)).codename == "noble"
+    put(tmp_path, "etc/os-release", 'ID=ubuntu\nUBUNTU_CODENAME=jammy\n')
+    assert hkinv.os_release(str(tmp_path)).codename == "jammy"
+    for odd in ("Noble", "no ble", "../x", ""):
+        put(tmp_path, "etc/os-release", 'ID=ubuntu\nVERSION_CODENAME="%s"\n' % odd)
+        assert hkinv.os_release(str(tmp_path)).codename == ""

@@ -1,5 +1,5 @@
-"""The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list and
-the tracker, and the text dnf prints.
+"""The public vulnerability feeds, for the CVE tool (Python 3.9; standard library only): OSV.dev, CISA's KEV list, the
+tracker, Ubuntu's own record of a CVE, and the text dnf prints.
 
 An absence counts only when the source was asked and answered, so every question here ends in an answer or NotAnswered:
 a timeout, any status but 200, text that isn't JSON, a key or shape we don't know, a page left unread, every canary of a
@@ -17,6 +17,7 @@ import urllib.request
 OSV_URL = "https://api.osv.dev"
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 TRACKER_URL = "https://security.archlinux.org/issues/all.json"
+UBUNTU_URL = "https://ubuntu.com/security/cves"    # + /<CVE>.json
 USER_AGENT = "housekeepd-cve"
 
 BATCH_MAX = 1000    # queries OSV takes in one querybatch, canaries included: 1001 is a 400 [measured 2026-11-06]
@@ -59,6 +60,8 @@ CONTROL = "Go"
 TRACKER_STATUS = {"Vulnerable", "Testing", "Fixed", "Not affected", "Unknown"}
 TRACKER_SEVERITY = {"Critical", "High", "Medium", "Low", "Unknown"}
 TRACKER_NOT_OPEN = {"Not affected"}    # the tracker says so; an `Unknown` group is judged by its fix, in vercmp_open
+# Ubuntu's words for a source package in one release (docs/deps.md); any other is no answer
+UBUNTU_STATUSES = {"not-affected", "DNE", "needs-triage", "needed", "pending", "deferred", "released", "ignored"}
 
 _CVE = re.compile(r"CVE-\d{4}-\d{4,}")
 _DISTRO_CVE = re.compile(r"(?:DEBIAN-|UBUNTU-|ALPINE-)?(CVE-\d{4}-\d{4,})")
@@ -73,8 +76,10 @@ _DNF_LIST = re.compile(r"(%s)\s+(?:(\w+)/)?Sec\.\s+(\S+)" % _NOTICE.pattern)
 _DNF_RULE = re.compile(r"={20,}")
 _DNF_LABEL = re.compile(r"\s*(Update ID|Type|Updated|Bugs|CVEs|Description|Severity|Rights|Files|Installed): ?(.*)")
 _DNF_MORE = re.compile(r"\s+: ?(.*)")    # a continuation line is dnf's colon, then its text
+_DEB_VERSION = re.compile(r"(?:[0-9]+:)?[0-9][A-Za-z0-9.+~-]*")    # dpkg's: [epoch:]upstream[-revision], a digit first
 
 Hit = namedtuple("Hit", "group cve_ids severity package fixed")
+UbuntuStatus = namedtuple("UbuntuStatus", "status fixed")    # fixed: the version of a `released`, else None
 
 
 class NotAnswered(Exception):
@@ -215,12 +220,31 @@ def _good_group(group):
             and _texts(group.get("packages")) and _texts(issues) and all(_CVE.fullmatch(i) for i in issues))
 
 
+def _good_ubuntu(record, cve):
+    """Ubuntu's record of `cve`, in the shape ubuntu_status reads: its own ID, and each package's statuses by release."""
+    packages = record.get("packages") if isinstance(record, dict) else None
+    return (record.get("id") == cve and _dicts(packages)
+            and all(_is_text(p.get("name")) and _dicts(p.get("statuses")) for p in packages)
+            and all(isinstance(s.get("release_codename"), str) and isinstance(s.get("status"), str)
+                    for p in packages for s in p["statuses"]))
+
+
 def _at_floor(count):
     if count < FEED_FLOOR:
         raise NotAnswered("%d entries, under the floor of %d" % (count, FEED_FLOOR))
 
 
-_ABSENT = object()    # OSV's own "no such record"
+_ABSENT = object()    # the feed's own "no such record"
+
+
+def _osv_absent(answer):
+    """OSV's not found: a JSON object with `code` 5 (gRPC's NOT_FOUND, beside the 3 of its 400s)."""
+    return isinstance(answer, dict) and type(answer.get("code")) is int and answer["code"] == 5
+
+
+def _ubuntu_absent(answer):
+    """Ubuntu's no record of that CVE: an object of one key, `message` (its words are never shown)."""
+    return isinstance(answer, dict) and set(answer) == {"message"} and isinstance(answer["message"], str)
 
 
 class Feeds:
@@ -229,8 +253,8 @@ class Feeds:
     may read in all; `left` is what remains of it."""
 
     def __init__(self, osv=OSV_URL, kev=KEV_URL, tracker=TRACKER_URL, timeout=30, tries=3, pause=time.sleep,
-                 budget=None, deadline=ANSWER_S):
-        self.osv_url, self.kev_url, self.tracker_url = osv.rstrip("/"), kev, tracker
+                 budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL):
+        self.osv_url, self.kev_url, self.tracker_url, self.ubuntu_url = osv.rstrip("/"), kev, tracker, ubuntu.rstrip("/")
         self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
         self.left = RUN_MAX if budget is None else budget
         self.control_silent = False    # set once a request had the control canary silent beside some that answered
@@ -257,8 +281,9 @@ class Feeds:
             raise NotAnswered("an answer cut short")
         return body
 
-    def _fetch(self, url, body=None, absent=False, big=_Spent):
-        """The parsed JSON at `url`, posting `body` when there is one. With `absent`, OSV's own 404 is _ABSENT."""
+    def _fetch(self, url, body=None, absent=None, big=_Spent):
+        """The parsed JSON at `url`, posting `body` when there is one. With `absent`, a 404 whose answer it takes for the
+        feed's own "no such record" is _ABSENT."""
         if not self.left:
             raise _Spent("the run's byte budget is spent")
         headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
@@ -283,8 +308,8 @@ class Feeds:
         except (ValueError, RecursionError):    # ValueError holds a bad encoding too
             raise NotAnswered("an answer that isn't JSON")
         if status == 404:
-            if not (isinstance(answer, dict) and type(answer.get("code")) is int and answer["code"] == 5):
-                raise NotAnswered("a 404 that isn't OSV's not found")    # gRPC's NOT_FOUND, beside the 3 of its 400s
+            if not absent(answer):
+                raise NotAnswered("a 404 that isn't the feed's not found")
             return _ABSENT
         return answer
 
@@ -395,10 +420,26 @@ class Feeds:
         url = "%s/v1/vulns/%s" % (self.osv_url, urllib.parse.quote(osv_id, safe=""))
 
         def once():
-            answer = self._fetch(url, absent=True)
+            answer = self._fetch(url, absent=_osv_absent)
             if answer is _ABSENT:
                 return None
             if not _good_record(answer):
+                raise NotAnswered("a record of an unknown shape")
+            return answer
+        return self._tried(once)
+
+    def ubuntu_record(self, cve):
+        """Ubuntu's own record of one CVE (ubuntu_status reads it), or None when Ubuntu says it has none: its 404, in its
+        own shape. Anything else that couldn't be read is NotAnswered."""
+        if not (isinstance(cve, str) and _CVE.fullmatch(cve)):
+            raise ValueError("not a CVE ID: %r" % (cve,))
+        url = "%s/%s.json" % (self.ubuntu_url, cve)
+
+        def once():
+            answer = self._fetch(url, absent=_ubuntu_absent)
+            if answer is _ABSENT:
+                return None
+            if not _good_ubuntu(answer, cve):
                 raise NotAnswered("a record of an unknown shape")
             return answer
         return self._tried(once)
@@ -554,6 +595,34 @@ def parse_dnf_info(text):
                 raise NotAnswered("a CVE line dnf's info doesn't have")
             notices[notice].append(value)
     return notices
+
+
+def ubuntu_status(record, package, codename):
+    """UbuntuStatus of source `package` in release `codename`, by Ubuntu's record (Feeds.ubuntu_record). NotAnswered
+    when the record can't tell: no entry for the package or for the release, entries that disagree, a word not in
+    UBUNTU_STATUSES, a `released` whose version isn't one. Ubuntu keeps a `released`'s version in `description`."""
+    entries = [p for p in record["packages"] if p["name"] == package]
+    if not entries:
+        raise NotAnswered("no entry for the package")
+    found = {(s["status"], s.get("description") if s["status"] == "released" else None)    # elsewhere it's only a note
+             for p in entries for s in p["statuses"] if s["release_codename"] == codename}
+    if not found:
+        raise NotAnswered("no entry for the release")
+    if len(found) > 1:
+        raise NotAnswered("entries that disagree")
+    status, description = found.pop()
+    if status not in UBUNTU_STATUSES:
+        raise NotAnswered("a status we don't know")
+    if status != "released":
+        return UbuntuStatus(status, None)
+    if not (isinstance(description, str) and _DEB_VERSION.fullmatch(description)):
+        raise NotAnswered("a fix with no version")
+    return UbuntuStatus(status, description)
+
+
+def is_version(text):
+    """True for text in the shape of a dpkg version, safe to hand to dpkg as one."""
+    return isinstance(text, str) and bool(_DEB_VERSION.fullmatch(text))
 
 
 def vercmp_open(groups, installed, vercmp):

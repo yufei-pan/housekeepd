@@ -228,7 +228,23 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
   container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's
-  `unimportant` (`cvefeeds.is_unimportant`) is skipped. A record with no vector on an exposed program reads its `CVE-` alias, once a run; what is
+  `unimportant` (`cvefeeds.is_unimportant`) is skipped, on both tiers: it is the Debian tracker's own word that the
+  binary package isn't affected, and OSV's record carries it (a release Debian marks `<not-affected>` has no entry, so no
+  hit at all). `--detail` lists a known-exploited CVE so cleared under "Known exploited, the distribution says not here".
+- **Ubuntu's own status** (`ask_ubuntu`, after `judge_running`). OSV's Ubuntu records lag Ubuntu's tracker and list
+  every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
+  `expected`), in a package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
+  (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
+  `UBUNTU_CODENAME`, one lowercase word). A kept container on the same release shares the subject, so the answer. Four
+  or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run asks again. `not-affected` and `DNE`
+  take the hit off both tiers; `released` does when the host's `dpkg --compare-versions <installed> ge <fixed>` says so
+  (Ubuntu keeps the fixed version in `description`); `needs-triage` takes it off `net` only, since a known-exploited CVE
+  is rare and costly to miss, and the card says `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`,
+  `pending`, `deferred`, `ignored` and a `released` above the installed version change nothing. No answer changes
+  nothing either, and the card says `Ubuntu's status not read (<why>)`: ubuntu.com not answering (that stops the asking
+  for the run), Ubuntu's 404 (`no record of it`), no entry for the package or the release, entries that disagree, a word
+  we don't know, a `released` with no version, dpkg failing, a release with no codename. It is never exit 3: it only
+  ever takes findings away, so its silence can't close one. `--detail` has a section of each answer. A record with no vector on an exposed program reads its `CVE-` alias, once a run; what is
   still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
 - **Groups.** Each tier prints one block per program: `status security known=hide again=warn group`, the head
   `warn [cve:net/<program>] CVEs remote, no login, high impact: <where>`, then a line per CVE under its own key. A CVE on

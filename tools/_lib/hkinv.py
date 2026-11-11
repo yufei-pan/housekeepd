@@ -24,7 +24,7 @@ import hktool
 from hktool import run_cmd
 
 Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
-OsInfo = namedtuple("OsInfo", "id version_id like pretty")
+OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=("",))    # codename: noble, trixie, or ""
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
@@ -165,6 +165,7 @@ def _text(data):
 # -- the OS ----------------------------------------------------------------------------------------------------------
 
 _OS_LINE = re.compile(r"([A-Z_]+)=(.*)")
+_CODENAME = re.compile(r"[a-z]+")    # a release's one word, as its tracker spells it: noble, trixie
 
 
 def os_release(root="/"):
@@ -177,7 +178,9 @@ def os_release(root="/"):
         m = _OS_LINE.fullmatch(line.strip())
         if m:
             values[m.group(1)] = m.group(2).strip().strip("\"'")
-    return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""))
+    codename = values.get("VERSION_CODENAME") or values.get("UBUNTU_CODENAME", "")
+    return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""),
+                  codename if _CODENAME.fullmatch(codename) else "")
 
 
 def ecosystem(info):

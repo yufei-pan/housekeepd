@@ -130,6 +130,31 @@ vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherw
   Multiple Products`), so never match them against a package name. They are for a person to read.
 - **Pitfall:** entries gain fields over time, so read only the keys above and ignore the rest.
 
+## Ubuntu's CVE tracker
+
+Facts in this section were measured on 2026-11-11.
+
+- **What we use:** `GET https://ubuntu.com/security/cves/<CVE>.json`, one record per CVE (5 to 13 KB, 0.6 to 2.6 s),
+  only for the few hits a run would push on an Ubuntu host. Only the CVE ID leaves. We read `id`, and of each entry in
+  `packages` its `name` (the source package) and `statuses`, each `{release_codename, status, description, pocket,
+  component}`; the other top-level keys (`priority`, `notes`, `notices`, `cvss3`, ...) are left alone.
+- **Why not OSV's copy.** OSV's `UBUNTU-CVE-…` records list every release as affected (`introduced 0`, no fix) until
+  Ubuntu triages, and lag its tracker: on 2026-11-10 Ubuntu said `not-affected` for an `openssh` CVE on noble while
+  OSV's record of it, modified that day, still listed noble **[read through a summarizing fetcher, not re-checked]**;
+  OSV's record read on 2026-11-11 no longer did.
+- **Statuses** seen in the 11 records read: `not-affected`, `DNE` (the package isn't in that release), `needs-triage`,
+  `released`, `ignored`; `needed`, `pending` and `deferred` are Ubuntu's words too **[not seen in a record yet]**. Any
+  other word is not answered.
+  `upstream` is a pseudo-release beside the real codenames. One status per package and release in every record read;
+  more than one that disagree is not answered.
+- **A fix's version is in `description`** for `released` (`1:9.6p1-3ubuntu13.3`), in dpkg's form; for other statuses
+  `description` is a note (`see notes`, `end of life`). A fix can name an ESM pocket (`esm-infra`, `+esm1`); the
+  installed version decides either way. Compare with the host's own `dpkg --compare-versions`.
+- **No record is a 404** whose body is `{"message": "CVE with id '…' does not exist"}`: an object with that one key is
+  read as "Ubuntu has no record", never as clear. Any other 404 is not answered.
+- **Pitfall:** a package Ubuntu never looked at has no entry at all, and a release older or newer than its list has none:
+  both are "can't tell", so the hit stays.
+
 ## `dnf`
 
 - **What we use:** `dnf -C -q updateinfo list --security` and `info`, on a host that has it. The format in

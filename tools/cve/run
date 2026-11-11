@@ -15,6 +15,11 @@ and came back shows amber, with no new push:
 Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
 one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
 
+On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release: Ubuntu
+saying `not-affected` or `DNE`, or `released` at or below the installed version (by the host's dpkg), takes it off both
+tiers; `needs-triage` takes it off `net` alone, and the card says it waits on Ubuntu. Debian's `unimportant` (in OSV's
+record) takes a hit off both tiers too. Ubuntu not answering changes nothing, and the card says why.
+
 Exit 3, with the note `cve:not-asked`, when anything didn't answer: an absence counts only when it was asked and
 answered, so nothing closes and no baseline is taken. Only names and versions leave the host (a Go program's
 module path and a local Rust crate's name go to OSV too: docs/limitations.md)."""
@@ -58,6 +63,8 @@ _PSEUDO = re.compile(r"\d{14}-[0-9a-f]{12}")    # a commit's stamp: no release o
 _STDLIB = re.compile(r"go(\d+\.\d+)(\.\d+)?")
 _GROUP_NAME = re.compile(r"[^A-Za-z0-9._+@-]")
 GROUP_NAME_MAX = 40
+UBUNTU_CLEARS = ("not-affected", "DNE")    # Ubuntu's words for "not in this release": the hit is off both tiers
+UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
 
 
 Finding = namedtuple("Finding", "level key text kind group", defaults=(None,))
@@ -76,6 +83,14 @@ class Vuln:
     fix: bool = False
     read: bool = False
     unimportant: bool = False
+    ubuntu: Optional[str] = None    # Ubuntu's status in this release, when it was asked and answered
+    ubuntu_fix: Optional[str] = None    # the version a `released` names
+    fixed_here: bool = False    # `released` at or below the installed version
+    ubuntu_unread: str = ""    # why Ubuntu was asked and its status could not be read
+
+    def cleared(self):
+        """The distribution says this host doesn't have it."""
+        return self.unimportant or self.ubuntu in UBUNTU_CLEARS or self.fixed_here
 
 
 @dataclasses.dataclass
@@ -688,6 +703,67 @@ def judge_running(r, kev, served, maps):
         s.runs = runs(files, running, hkinv.setuid_files(files, r.root))
 
 
+def would_push(subjects, kev, expected):
+    """The CVEs that would print as a finding (judge's rule), less those in `expected`."""
+    listed, net = tiers(subjects, kev)
+    keys = {k for k, found in listed.items() if where_of(found) and "cve:kev:" + k not in expected}
+    return keys | {k for k in net if "cve:net:" + k not in expected}
+
+
+def ask_ubuntu(r, subjects, kev, expected):
+    """Ubuntu's own status, on an Ubuntu host, for each hit that would push in a package of the host's release (a kept
+    container on that release shares it): a few questions a run, so nothing is kept. `released` is compared with the
+    installed version by the host's dpkg. A question not answered leaves the hit as it was and writes why on it. One
+    that failed to read stops the asking: the rest would spend their tries on the same silence."""
+    ecosystem = hkinv.ecosystem(r.info)
+    if r.info.id != "ubuntu" or not ecosystem:
+        return
+    asked = [(key, s) for key in sorted(would_push(subjects, kev, expected)) if key.startswith("CVE-")
+             for s in subjects if s.ecosystem == ecosystem and key in s.vulns]
+    records, failed, compared = {}, "", {}
+
+    def record(key):
+        if key not in records:
+            try:
+                records[key] = r.feeds.ubuntu_record(key)
+            except NotAnswered as e:
+                records[key] = e
+        return records[key]
+
+    def at_or_above(installed, fixed):
+        if (installed, fixed) not in compared:
+            ok = cvefeeds.is_version(installed) and cvefeeds.is_version(fixed)
+            rc = r.run(["dpkg", "--compare-versions", installed, "ge", fixed], hkinv.COMMAND_S)[0] if ok else None
+            compared[installed, fixed] = {0: True, 1: False}.get(rc)
+        return compared[installed, fixed]
+
+    for key, s in asked:
+        v = s.vulns[key]
+        if not r.info.codename:
+            v.ubuntu_unread = "this release's name not known"
+            continue
+        if failed:
+            v.ubuntu_unread = failed
+            continue
+        found = record(key)
+        if isinstance(found, NotAnswered):
+            failed = v.ubuntu_unread = "ubuntu.com did not answer (%s)" % found
+            continue
+        if found is None:
+            v.ubuntu_unread = "Ubuntu has no record of it"
+            continue
+        try:
+            v.ubuntu, v.ubuntu_fix = cvefeeds.ubuntu_status(found, s.name, r.info.codename)
+        except NotAnswered as e:
+            v.ubuntu_unread = "Ubuntu's record has %s" % e
+            continue
+        if v.ubuntu_fix:
+            here = at_or_above(s.version, v.ubuntu_fix)
+            v.fixed_here = bool(here)
+            if here is None:
+                v.ubuntu_unread = "dpkg could not compare the versions"
+
+
 # -- gather ----------------------------------------------------------------------------------------------------------
 
 def replaced_programs(host_procs, maps):
@@ -716,9 +792,9 @@ def not_asked_lines(r):
     return line + r.tails, full
 
 
-def gather(os_info, feeds, run, root="/"):
+def gather(os_info, feeds, run, root="/", expected=()):
     """Facts: what was asked of each family's own source, and what was heard. Every feed's silence is written down and
-    nothing is read from it."""
+    nothing is read from it. `expected` are the items no push is wanted for: Ubuntu isn't asked about them."""
     facts = Facts(now=time.time())
     r = Run(facts, os_info, feeds, run, root)
     silent = []
@@ -787,6 +863,7 @@ def gather(os_info, feeds, run, root="/"):
     served = [p for p in host_procs if p.pid in serving]
     judge_running(r, facts.kev, served, maps)
     judge_loaded(r, facts.kev)
+    ask_ubuntu(r, list(r.subjects.values()), facts.kev, set(expected))    # after judge_loaded: what would push needs it
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
@@ -869,16 +946,54 @@ def fix_words(subjects, key):
     return "; a fix exists" if any(s.vulns[key].fix for s in subjects) else ""
 
 
-def tiers(facts, kev):
-    """({CVE: subjects} on the list, {CVE: subjects} exposed and rated high)."""
+def tiers(subjects, kev):
+    """({CVE: subjects} on the list, {CVE: subjects} exposed and rated high), less what the distribution's own status
+    clears; Ubuntu's `needs-triage` keeps a hit off `net` alone."""
     listed, net = {}, {}
-    for s in facts.subjects:
+    for s in subjects:
         for key, v in s.vulns.items():
+            if v.cleared():
+                continue
             if key in kev:
                 listed.setdefault(key, []).append(s)
-            if s.exposed and v.rating == "high" and not v.unimportant:
+            if s.exposed and v.rating == "high" and v.ubuntu != UBUNTU_WAITS:
                 net.setdefault(key, []).append(s)
     return listed, net
+
+
+def ubuntu_rows(facts):
+    """[(CVE, package, what Ubuntu said)] for each hit Ubuntu was asked about, in order."""
+    rows = []
+    for s in sorted(facts.subjects, key=lambda s: (s.name, s.version)):
+        for key, v in sorted(s.vulns.items()):
+            if v.ubuntu_unread:
+                rows.append((key, s.name, "not read: " + v.ubuntu_unread))
+            elif v.ubuntu:
+                fix = "" if not v.ubuntu_fix else " in %s, %s" % (
+                    v.ubuntu_fix, "at or below the installed %s" % s.version if v.fixed_here else "above the installed %s" % s.version)
+                rows.append((key, s.name, v.ubuntu + fix))
+    return rows
+
+
+def ubuntu_lines(facts):
+    """The card's lines of what Ubuntu's own status did: what it cleared, what waits on its triage, what couldn't be read."""
+    cleared, waits, unread = set(), set(), {}
+    for s in facts.subjects:
+        for key, v in s.vulns.items():
+            if v.ubuntu_unread:
+                unread.setdefault(v.ubuntu_unread, set()).add(key)
+            elif v.ubuntu in UBUNTU_CLEARS or v.fixed_here:
+                cleared.add(key)
+            elif v.ubuntu == UBUNTU_WAITS and s.exposed and v.rating == "high" and not v.unimportant:
+                waits.add(key)
+    lines = []
+    if cleared:
+        lines.append("Ubuntu says not affected or fixed here: " + names_of(cleared))
+    if waits:
+        lines.append("Waiting on Ubuntu's triage, so no push for being exposed: " + names_of(waits))
+    for why, keys in sorted(unread.items()):
+        lines.append("Ubuntu's status not read (%s): %s" % (why, names_of(keys)))
+    return lines
 
 
 def kev_text(key, entry, subjects):
@@ -933,6 +1048,7 @@ def card_lines(facts, kev, listed, live, net, tapped):
                                      else "%d advisories name" % len(facts.advisories)))
     if counts:
         lines.append(", ".join(counts))
+    lines += ubuntu_lines(facts)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
     if facts.not_asked:
@@ -953,6 +1069,10 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
             ["%s (%s): %s" % (k, cell("%s %s" % (kev[k]["vendorProject"], kev[k]["product"]), NAME_MAX),
                               held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
+    section("Ubuntu's own status", ["%s (%s): %s" % (k, cell(name, NAME_MAX), said) for k, name, said in ubuntu_rows(facts)])
+    section("Known exploited, the distribution says not here",
+            sorted({"%s (%s): %s" % (k, cell(s.name, NAME_MAX), "Debian: unimportant" if v.unimportant else "Ubuntu: " + v.ubuntu)
+                    for s in facts.subjects for k, v in s.vulns.items() if k in kev and v.cleared()}))
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,
@@ -975,7 +1095,7 @@ def judge(facts, kev, expected, rows=False):
     """Judged from what was gathered; reads nothing else. An item in `expected` prints no finding and counts. The groups
     are built before that check, so a tapped CVE moves no one's group or words."""
     expected = set(expected)
-    listed, net = tiers(facts, kev)
+    listed, net = tiers(facts.subjects, kev)
     live = {k for k, subjects in listed.items() if where_of(subjects)}
     kev_groups = groups_of("kev", {k: listed[k] for k in live}, live_names, lambda s: "CVEs known exploited: " + where_of(s))
     net_groups = groups_of("net", net, exposed_names, lambda s: "CVEs remote, no login, high impact: " + exposed_where(s))
@@ -1002,9 +1122,9 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
     argv = sys.argv[1:] if argv is None else argv
     hktool.off_limits()    # fails the run without the list, before anything is read
     params = hktool.args(argv)
-    facts = gather(hkinv.os_release(root), feeds or cvefeeds.Feeds(), run, root)
-    judged = judge(facts, facts.kev, hktool.expected_keys(params.get("expected")),
-                   rows=params.get("rows", "").strip().lower() == "all")
+    expected = hktool.expected_keys(params.get("expected"))
+    facts = gather(hkinv.os_release(root), feeds or cvefeeds.Feeds(), run, root, expected)
+    judged = judge(facts, facts.kev, expected, rows=params.get("rows", "").strip().lower() == "all")
     report = Report()
     for line in judged.card:
         report.md(line)

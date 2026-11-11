@@ -36,7 +36,7 @@ def feeds(fake, pauses):
 
 def feeds_of(fake, pauses=None, **options):
     pauses = [] if pauses is None else pauses
-    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, pause=pauses.append, **options)
+    return cvefeeds.Feeds(osv=fake.osv, kev=fake.kev, tracker=fake.tracker, ubuntu=fake.ubuntu, pause=pauses.append, **options)
 
 
 def key(query):
@@ -1117,3 +1117,84 @@ def test_the_client_on_python_39(fake, tmp_path):
     assert r.returncode == 0, r.stderr
     lines = r.stdout.splitlines()
     assert lines[0].startswith("timed") and lines[1:] == ["1000 1000", "[[]]"]
+
+
+# -- Ubuntu's own record -----------------------------------------------------------------------------------------------
+
+UBUNTU_CVE = "CVE-2024-6387"    # a captured record (tests/fixtures/cve/ubuntu-cve.json): two packages, prose and links cut
+
+
+def test_ubuntu_record_reads_the_captured_shape(fake, feeds):
+    fake.ubuntu_records[UBUNTU_CVE] = feed_fixture("ubuntu-cve.json")
+    record = feeds.ubuntu_record(UBUNTU_CVE)
+    assert cvefeeds.ubuntu_status(record, "openssh", "noble") == ("released", "1:9.6p1-3ubuntu13.3")
+    assert cvefeeds.ubuntu_status(record, "openssh", "focal") == ("not-affected", None)
+    assert cvefeeds.ubuntu_status(record, "openssh-ssh1", "noble") == ("not-affected", None)
+    assert fake.requests[-1][1] == "/ubuntu/%s.json" % UBUNTU_CVE
+
+
+def test_ubuntu_record_absent_is_none_and_asked_once(fake, feeds, pauses):
+    assert feeds.ubuntu_record("CVE-2026-1001") is None and not pauses
+
+
+@pytest.mark.parametrize("reply, why", [
+    (("status", 404, '{"error": "gone"}'), "a 404 that isn't the feed's not found"),
+    (("status", 500), "HTTP 500"),
+    (("json", {"id": "CVE-2026-1002", "packages": []}), "a record of an unknown shape"),
+    (("json", {"id": "CVE-2026-1001", "packages": [{"name": "x", "statuses": [{"status": "DNE"}]}]}), "a record of an unknown shape"),
+    (("json", {"id": "CVE-2026-1001"}), "a record of an unknown shape"),
+    (("raw", b"<html>"), "an answer that isn't JSON"),
+])
+def test_ubuntu_record_not_answered(fake, feeds, pauses, reply, why):
+    fake.replies["/ubuntu"] = [reply] * 3
+    with pytest.raises(NotAnswered, match=why):
+        feeds.ubuntu_record("CVE-2026-1001")
+    assert len(pauses) == 2    # tried three times
+
+
+def test_ubuntu_record_takes_only_a_cve_id(feeds):
+    for bad in ("../x", "CVE-2026-1", "USN-1-1", None):
+        with pytest.raises(ValueError):
+            feeds.ubuntu_record(bad)
+
+
+def status_record(*rows):
+    """Ubuntu's record with one row per (package, release, status, description)."""
+    packages = {}
+    for name, release, status, text in rows:
+        packages.setdefault(name, []).append({"release_codename": release, "status": status, "description": text,
+                                              "pocket": "security", "component": None})
+    return {"id": "CVE-2026-1001", "packages": [{"name": n, "statuses": s} for n, s in packages.items()]}
+
+
+@pytest.mark.parametrize("word", sorted(cvefeeds.UBUNTU_STATUSES - {"released"}))
+def test_ubuntu_status_each_word(word):
+    assert cvefeeds.ubuntu_status(status_record(("pkg", "noble", word, "see notes")), "pkg", "noble") == (word, None)
+
+
+@pytest.mark.parametrize("rows, why", [
+    ([("other", "noble", "DNE", "")], "no entry for the package"),
+    ([("pkg", "jammy", "DNE", "")], "no entry for the release"),
+    ([("pkg", "noble", "DNE", ""), ("pkg", "noble", "needed", "")], "entries that disagree"),
+    ([("pkg", "noble", "released", "1.0-1"), ("pkg", "noble", "released", "1.0-2")], "entries that disagree"),
+    ([("pkg", "noble", "Released", "1.0-1")], "a status we don't know"),
+    ([("pkg", "noble", "released", "")], "a fix with no version"),
+    ([("pkg", "noble", "released", "-1.0")], "a fix with no version"),
+    ([("pkg", "noble", "released", "1.0 1")], "a fix with no version"),
+])
+def test_ubuntu_status_that_cannot_tell(rows, why):
+    with pytest.raises(NotAnswered, match=why):
+        cvefeeds.ubuntu_status(status_record(*rows), "pkg", "noble")
+
+
+def test_ubuntu_status_agreeing_rows_and_notes_beside_a_word_are_one():
+    record = status_record(("pkg", "noble", "needs-triage", ""), ("pkg", "noble", "needs-triage", "see notes"),
+                           ("pkg", "noble", "needs-triage", ""))
+    assert cvefeeds.ubuntu_status(record, "pkg", "noble") == ("needs-triage", None)
+    record = status_record(("pkg", "noble", "released", "1:2.0-1ubuntu0.1+esm1"))
+    assert cvefeeds.ubuntu_status(record, "pkg", "noble") == ("released", "1:2.0-1ubuntu0.1+esm1")
+
+
+def test_is_version_is_dpkgs_shape():
+    assert all(map(cvefeeds.is_version, ["1.0", "1:9.6p1-3ubuntu13.3", "2.42-4ubuntu2.10", "1.0~rc1+dfsg-1"]))
+    assert not any(map(cvefeeds.is_version, ["", "-1", "v1.0", "1.0 1", "a1", None, "1.0\n"]))

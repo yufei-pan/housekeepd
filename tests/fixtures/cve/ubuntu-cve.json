@@ -1,0 +1,161 @@
+{
+ "bugs": [],
+ "codename": null,
+ "cvss3": 8.1,
+ "description": "\nA security regression (CVE-2006-5051) was discovered in OpenSSH's server\n(sshd). There is a race condition which can lead sshd to handle some\nsignals in an unsafe manner. An unauthenticated, remote a",
+ "id": "CVE-2024-6387",
+ "impact": {
+  "baseMetricV3": {
+   "cvssV3": {
+    "attackComplexity": "HIGH",
+    "attackVector": "NETWORK",
+    "availabilityImpact": "HIGH",
+    "baseScore": 8.1,
+    "baseSeverity": "HIGH",
+    "confidentialityImpact": "HIGH",
+    "integrityImpact": "HIGH",
+    "privilegesRequired": "NONE",
+    "scope": "UNCHANGED",
+    "userInteraction": "NONE",
+    "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H",
+    "version": "3.1"
+   }
+  }
+ },
+ "mitigation": "(cut)",
+ "notes": [
+  {
+   "author": "",
+   "note": "(cut)"
+  }
+ ],
+ "notices": [],
+ "notices_ids": [],
+ "packages": [
+  {
+   "debian": "https://debian.example/openssh",
+   "name": "openssh",
+   "source": "https://ubuntu.example/security/cve?package=openssh",
+   "statuses": [
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "trusty",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "1:8.9p1-3ubuntu0.10",
+     "pocket": "security",
+     "release_codename": "jammy",
+     "status": "released"
+    },
+    {
+     "component": null,
+     "description": "1:9.3p1-1ubuntu3.6",
+     "pocket": "security",
+     "release_codename": "mantic",
+     "status": "released"
+    },
+    {
+     "component": null,
+     "description": "1:9.6p1-3ubuntu13.3",
+     "pocket": "security",
+     "release_codename": "noble",
+     "status": "released"
+    },
+    {
+     "component": null,
+     "description": "9.8p1",
+     "pocket": "security",
+     "release_codename": "upstream",
+     "status": "released"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "xenial",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "bionic",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "focal",
+     "status": "not-affected"
+    }
+   ],
+   "ubuntu": "https://ubuntu.example/source/openssh"
+  },
+  {
+   "debian": "https://debian.example/openssh-ssh1",
+   "name": "openssh-ssh1",
+   "source": "https://ubuntu.example/security/cve?package=openssh-ssh1",
+   "statuses": [
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "bionic",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "focal",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "jammy",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "mantic",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "introduced in v8.5p1",
+     "pocket": "security",
+     "release_codename": "noble",
+     "status": "not-affected"
+    },
+    {
+     "component": null,
+     "description": "frozen on openssh 7.5p",
+     "pocket": "security",
+     "release_codename": "upstream",
+     "status": "ignored"
+    }
+   ],
+   "ubuntu": "https://ubuntu.example/source/openssh-ssh1"
+  }
+ ],
+ "patches": {
+  "openssh": [],
+  "openssh-ssh1": []
+ },
+ "priority": "high",
+ "published": "2024-07-01T00:00:00",
+ "references": [],
+ "status": "active",
+ "tags": {},
+ "ubuntu_description": "\nIt was discovered that OpenSSH incorrectly handled signal management. A\nremote attacker could use this issue to bypass authentication and remotely\naccess systems without proper credentials.",
+ "updated_at": "2025-08-26T10:54:32.557876+00:00"
+}

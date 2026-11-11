@@ -189,16 +189,24 @@ don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
   run, one a vendor already patched without moving the version, or one whose record needs conditions this host doesn't
-  meet. A program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes)
-  counts as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per
-  host ends each.
+  meet. On an Ubuntu host each hit that would push is first asked of Ubuntu's own record: one Ubuntu says this release
+  doesn't have (`not-affected`, `DNE`), or fixed at or below the installed version, doesn't push; an exposed one Ubuntu
+  hasn't triaged yet (`needs-triage`) waits on the card with no push until Ubuntu decides, while a known-exploited one
+  still pushes; when Ubuntu's status can't be read the hit pushes as before and the card says why. Debian's
+  `unimportant`, which OSV's record carries, keeps a hit from pushing on either tier. A program run by hand with no
+  terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts as running, so it can push
+  too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
-  This trades a rare false push for not missing a real one.
-- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. On
-  2026-11-11 two more came, one per host, for a library on a container's disk that no process of it loaded; "A
-  known-exploited CVE in a container's library pushes only while it is loaded" stops those.
+  This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
+  is asked for the few hits that would push, not for every hit.
+- Revisit when: more than one false push a month. The first day had two, one of which the entry below stops. By
+  2026-11-11 the line was passed: several pushes in a week for CVEs the distribution had already ruled on or not yet
+  triaged, which asking the distribution's own status stops, and others for a listed library on an image's disk that no
+  process loaded, which "A known-exploited CVE in a container's library pushes only while it is loaded" stops. The
+  count starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
-  said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)".
+  said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)"; Ubuntu's
+  own status, 2026-11-11, "Ask Ubuntu's status (Recommended)".
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.

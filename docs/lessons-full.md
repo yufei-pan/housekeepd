@@ -675,3 +675,13 @@ entries go last, in the same commit as the change:
   A tunnel client makes a loopback listener public without binding anything new.
 - Lesson: decide "reachable" from every path in, not from the bind address alone, and read each path once for every
   card that asks.
+
+## 2026-11-11 A distribution's own verdict outranks a feed's copy of it
+- Changed: on an Ubuntu host the CVE watch asks Ubuntu's own record for each hit that would push, and Debian's
+  `unimportant` (already in OSV's record) now keeps a known-exploited hit from pushing too, as it did an exposed one.
+- Why we had to change: five false pushes in a week, each a CVE the distribution had already ruled on or not yet looked
+  at: OSV's copy listed every release as affected until Ubuntu triaged, and lagged Ubuntu's own `not-affected`.
+- Original design was wrong because: it read the distribution through an aggregator and took the aggregator's default
+  (affected) for the distribution's answer.
+- Lesson: when a feed copies another source's verdict, ask the source for the few items that would act, and treat its
+  silence as "can't tell", never as either verdict.
