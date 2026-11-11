@@ -1265,6 +1265,18 @@ def test_the_line_adds_the_subagents_at_work_in_all_never_amber():
     assert render_dashboard(claude_status(old, _agent([123])), 200, False).splitlines()[1] == SIX_LINE
 
 
+def test_while_subagents_are_not_tracked_the_line_says_so_in_the_servers_words_and_the_turns_count_their_own():
+    note = "subagents not tracked: no hook has run since boot"
+    st = claude_status([_session("api", "working", None), _session("web", "idle", None)], _agent([7]))
+    st["claude"]["agents_note"] = note
+    assert render_dashboard(st, 300, False).splitlines()[1] == (
+        "Claude: 2 open · 1 working · 1 idle · " + note + " · housekeepd's agent: 1 turn")
+    item = sessions.agent_item({7: "s7", 9: "s9"}, {9}, {}, {7: 2, 9: 1})    # the server's words for its turns
+    st = claude_status([_session("api", "idle", 1)], item)
+    assert render_dashboard(st, 300, False).splitlines()[1] == (
+        "Claude: 1 open · 1 idle · 1 subagent · housekeepd's agent: 2 turns · 3 subagents · 1 waiting for you (case 9)")
+
+
 def test_none_open_and_what_could_not_be_read_are_said():
     assert render_dashboard(claude_status(), 200, False).splitlines()[1] == "Claude: none open"
     st = claude_status([_session("x", "compacting")], _agent([12, 15], [15]), unreadable=2)

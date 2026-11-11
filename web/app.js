@@ -140,7 +140,8 @@ function sessionEl(c) {
 }
 
 // One turn of housekeepd's own agent, which only this page reaches: a link to its case, with the case's number, its
-// title on one line (cut, the whole title its tooltip) and its state in the server's words, amber when it waits.
+// title on one line (cut, the whole title its tooltip), its state in the server's words, amber when it waits, and the
+// subagents it has working, as a session's.
 function turnEl(t) {
   const title = String(t.title ?? "");
   const waiting = t.state === "waiting";
@@ -148,7 +149,8 @@ function turnEl(t) {
     el("a", { class: "sess-turn", href: `#case/${t.case}` },
       el("span", { class: "sess-case" }, `#${t.case}`),
       title ? el("span", { class: "sess-title" }, title) : null,
-      el("span", { class: waiting ? "sess-state c-warn" : "sess-state dim" }, String(t.words ?? ""))));
+      el("span", { class: waiting ? "sess-state c-warn" : "sess-state dim" }, String(t.words ?? "")),
+      t.agents_words ? el("span", { class: "sess-agents dim" }, `· ${String(t.agents_words)}`) : null));
 }
 
 // The strip's item for `key`: the element drawn last time when `value` is unchanged, so a chip whose session didn't
@@ -167,8 +169,9 @@ const noteEl = (text) => el("li", { class: "sess-note dim" }, text);
 const labelEl = (text) => el("li", { class: "sess-label dim" }, text);    // a line of its own: the chips go under it
 
 // The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
-// read; then, under their own label, housekeepd's agent's turns as sent, oldest first too, one chip each. A folder that
-// could not be read says why, never "no session".
+// read, and the server's words when subagents aren't tracked (no chip's count is then a "none"); then, under their own
+// label, housekeepd's agent's turns as sent, oldest first too, one chip each. A folder that could not be read says
+// why, never "no session".
 function claudeEls(cl, seen) {
   const list = Array.isArray(cl.sessions) ? cl.sessions.filter((c) => c && typeof c === "object") : [];
   const n = Number.isInteger(cl.unreadable) && cl.unreadable > 0 ? cl.unreadable : 0;
@@ -183,6 +186,7 @@ function claudeEls(cl, seen) {
     const text = `${n}${list.length ? " more" : ""} session record${n === 1 ? "" : "s"} could not be read`;
     items.push(claudeItem("unreadable", text, noteEl, seen));
   }
+  if (cl.agents_note) items.push(claudeItem("agents-note", String(cl.agents_note), noteEl, seen));
   const turns = cl.agent && Array.isArray(cl.agent.turns) ? cl.agent.turns.filter((t) => t && caseId(t.case)) : [];
   if (turns.length) items.push(claudeItem("agent", "housekeepd's agent", labelEl, seen));
   for (const t of turns) items.push(claudeItem(`t:${t.case}`, t, turnEl, seen));

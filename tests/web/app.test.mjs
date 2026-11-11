@@ -3724,6 +3724,27 @@ test("a session chip shows the subagents it has working in the server's words, n
   assert.equal(byClass(old, "sess-agents").length, 0);
 });
 
+test("a turn chip of housekeepd's agent shows the subagents its process has working, as a session's", async () => {
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle")],
+    agent: AGENT({ ...TURN(188, "Disk almost full", true), ...AGENTS(2) }, { ...TURN(223, "Restic lock"), ...AGENTS(0) }) }));
+  const [, , busy, calm] = strip.children;    // the session, the label, then the turns
+  assert.deepEqual(byClass(busy, "sess-agents").map((e) => [e.textContent, e.className]), [["· 2 agents", "sess-agents dim"]]);
+  assert.equal(byClass(busy, "sess-agents")[0].parentNode, byClass(busy, "sess-turn")[0]);    // inside the link
+  assert.ok(classes(busy).includes("sess-wait"));    // amber for its prompt, not for its agents
+  assert.equal(byClass(calm, "sess-agents").length, 0);
+});
+
+test("while subagents aren't tracked the strip says so in the server's words, once", async () => {
+  const note = "subagents not tracked: no hook has run since boot";
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle", { agents: null }), SESS("web", "working",
+    { agents: null })], agents_note: note, agent: AGENT_ON(12) }));
+  assert.deepEqual(byClass(strip, "sess-note").map((e) => e.textContent), [note]);
+  assert.equal(byClass(strip, "sess-agents").length, 0);
+  assert.deepEqual(strip.children.map((e) => classes(e)[0]), ["sess", "sess", "sess-note", "sess-label", "sess"]);
+  const tracked = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle")], agents_note: "" }));
+  assert.equal(byClass(tracked, "sess-note").length, 0);
+});
+
 test("what a record says is drawn as text, never as markup", async () => {
   const evil = '<img src=x onerror="alert(1)">';
   const strip = await pollClaude(CLAUDE({ sessions: [SESS(evil, "waiting", { folder: `/srv/${evil}`,

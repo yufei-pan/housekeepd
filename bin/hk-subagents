@@ -1,8 +1,9 @@
 #!/usr/bin/python3
 """hk-subagents: the Claude Code hook that keeps which subagents each session has working, for the strip on housekeepd's
-page and hk's Claude line (hkcore/subagents.py). Claude Code runs it on SubagentStart, SubagentStop, Stop and
-PostToolUse of TaskStop, with the event on stdin (README, "The subagents hook"). It prints nothing and always
-exits 0, so it can never stop or change a session."""
+page and hk's Claude line (hkcore/subagents.py). Claude Code runs it on SubagentStart, SubagentStop, Stop, StopFailure
+and PostToolUse of Bash, Monitor and TaskStop, with the event on stdin (README, "The subagents hook"). Whatever happens
+in it, this catch is what keeps the session safe: it prints nothing and always exits 0, so it can never stop or change
+a session."""
 from pathlib import Path
 import sys
 

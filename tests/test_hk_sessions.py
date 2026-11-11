@@ -88,7 +88,7 @@ def test_only_open_interactive_sessions_show_in_start_order_and_no_key_file_is_o
     waits, busy = part["sessions"]
     assert (waits["state"], waits["words"], waits["link"]) == ("waiting", "waiting for you (input needed)", "")
     assert busy == {"id": "busy-one", "name": "busy-one", "folder": "/srv/busy-one", "state": "working",
-                    "words": "working", "agents": 0, "agents_words": "",
+                    "words": "working", "agents": None, "agents_words": "",    # no counts given: not tracked
                     "link": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv", "shell": ""}
     assert opened and not any(p.endswith(".key") for p in opened)
     assert {Path(p).name for p in opened if "/sessions/" in p} == {"101.json", "102.json", "104.json", "105.json",
@@ -251,12 +251,13 @@ def test_the_agents_turns_are_its_item_and_never_the_users_chips(tmp_path):
     assert [s["name"] for s in part["sessions"]] == ["mine"]
     assert part["agent"] == {"state": "working", "parts": [{"text": "housekeepd's agent: 1 turn"}],
                              "turns": [{"case": 12, "title": "Disk almost full", "state": "working",
-                                        "words": "working"}]}
+                                        "words": "working", "agents": None, "agents_words": ""}]}
     nothing = sessions.status_part(claude, {}, {7}, {}, proc=proc)    # no turn: no item, and the record is the user's
     assert nothing["agent"] is None and [s["name"] for s in nothing["sessions"]] == ["mine", "agent-turn"]
     waits = sessions.status_part(claude, {12: "agent-turn"}, {12, 99}, {}, proc=proc)["agent"]
     assert waits["state"] == "waiting" and waits["turns"] == [{"case": 12, "title": "", "state": "waiting",
-                                                                "words": "waiting for you"}]
+                                                                "words": "waiting for you", "agents": None,
+                                                                "agents_words": ""}]
     assert waits["parts"] == [{"text": "housekeepd's agent: 1 turn"}, {"text": " · "},
                               {"text": "1 waiting for you (case 12)", "state": "waiting"}]
 
@@ -325,8 +326,8 @@ def _timed(fn):
 # -- in the status --------------------------------------------------------------------------------------------------
 
 def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_path):
-    """A real Engine and AgentRunner over the fake claude: a turn waiting on a prompt is the agent's amber item, and
-    its record is never one of the user's sessions."""
+    """A real Engine and AgentRunner over the fake claude: a turn waiting on a prompt is the agent's amber item, its
+    record is never one of the user's sessions, and the subagents its process has working are the turn's."""
     fake = make_fake_claude(tmp_path / "fake", [[{"ask": {"tool": "Bash", "input": {"command": "uptime"},
                                                           "description": "from the test"}, "output": "ok"},
                                                  {"result": "success", "text": "done"}]])
@@ -336,9 +337,13 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
     config.db.parent.mkdir()
     (tmp_path / "tools").mkdir()
     store = Store(config.db)
-    claude, proc = tmp_path / "claude", tmp_path / "proc"
-    engine = Engine(store, config, load_hosts(HOSTS_TOML), {}, claude_dir=claude, proc_root=proc)
+    claude, proc, agents = tmp_path / "claude", tmp_path / "proc", tmp_path / "agents"
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {}, claude_dir=claude, proc_root=proc, agents_dir=agents)
     try:
+        agents.mkdir()
+        for name in ("701.5000.a1d871092e4a7dad9", "702.5000.aedd3826fe825d92d", "702.5000.a5b71b4f2f66c91cb",
+                     "702.5000.a5b71b4f2f66c91cb.b6aqzhbwo"):    # the user's session's; the turn's two and a task
+            (agents / name).write_text("")
         proc_entry(proc, 701)
         record(claude, 701, "mine", status="busy", bridgeSessionId="session_01Mine")
         assert engine.status(time.time())["claude"]["agent"] is None
@@ -353,7 +358,10 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
         assert part["sessions"][0]["link"] == "https://claude.ai/code/session_01Mine"
         title = store.case(cid)["title"]
         assert part["agent"]["state"] == "waiting" and part["agent"]["turns"] == [
-            {"case": cid, "title": title, "state": "waiting", "words": "waiting for you"}]
+            {"case": cid, "title": title, "state": "waiting", "words": "waiting for you", "agents": 2,
+             "agents_words": "2 agents"}]
+        assert part["sessions"][0]["agents_words"] == "1 agent" and part["agents_note"] == ""
+        assert [p["text"] for p in part["agent"]["parts"]][:3] == ["housekeepd's agent: 1 turn", " · ", "2 subagents"]
         assert title and title in [c["title"] for c in engine.status(time.time())["open_cases"]]    # the list's own
         record(claude, 702, "agent-de", status="waiting", sessionId=turn)    # even one Claude Code labelled interactive
         part = engine.status(time.time())["claude"]
@@ -363,7 +371,8 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
         status = engine.status(time.time())
         assert cid not in [c["id"] for c in status["open_cases"]]
         assert status["claude"]["agent"]["turns"] == [{"case": cid, "title": title, "state": "waiting",
-                                                       "words": "waiting for you"}]    # still shown, the store's title
+                                                       "words": "waiting for you", "agents": 2,
+                                                       "agents_words": "2 agents"}]    # still shown, the store's title
     finally:
         engine.agent.close()
         engine.close()

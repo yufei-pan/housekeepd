@@ -1638,17 +1638,26 @@ before zellij's last path part stays; zellij's docs describe opening a session, 
 the page and `hk` show names, folders and words as text.
 
 **A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent
-from a running one, so a hook keeps them: `bin/hk-subagents` (hkcore/subagents.py) on `SubagentStart` creates an empty
-file `<pid>.<start time>.<agent id>` in `/run/housekeepd-subagents` (root; `/run/user/<uid>/housekeepd-subagents` for
-another user), on `SubagentStop` removes it, on TaskStop's PostToolUse removes the agent it names (TaskStop fires no
-`SubagentStop`), and on each `Stop` of the main agent removes the records of agents its `background_tasks` doesn't name,
-all but those written in the last 10 s. The hook finds the session's process as the nearest of its parents with a
-session record, so a record names the process, not the session id: `/clear` changes the id and keeps the process and its
-agents. The file per agent needs no lock, and tmpfs empties at a reboot, when every session ends. `Engine.status` reads
-the folder once (`subagents.counts`) and `open_sessions` gives each live session the count of its own pid and start
-time, with `agents_words` built by the server; a count of a process no longer running is never read. hk adds the counts
-into one `N subagents` part of its line; the page shows each chip's words, dim. What Claude Code does at each event was
-measured on 2.1.322 and is in the module's docstring.
+from a running one, so a hook keeps them: `bin/hk-subagents` (hkcore/subagents.py) keeps an empty file
+`<pid>.<start time>.<agent id>` per working agent, and `<pid>.<start time>.<agent id>.<task id>` per background task an
+agent started (never counted), in `/run/housekeepd-subagents` (root; `/run/user/<uid>/housekeepd-subagents` for another
+user). `SubagentStart` creates the agent's; an agent's Bash or Monitor PostToolUse that names a background task
+(`backgroundTaskId`, `taskId`) creates the task's, which is how a task is known to be that agent's (the session's list
+says only that it runs); TaskStop's PostToolUse and an agent's `StopFailure` (an API error) remove what they name. Every
+`Stop` and `SubagentStop` carries `background_tasks`, all the session has in flight: of the process's records, an
+agent's stays while the list names it or a task of its own, a task's while the list names it, and the rest go, all but
+those written in the last 10 s (the list may predate them); the stopping agent, which its own list still names, stays
+only for a task of its own. So an agent waiting on its own test run counts, and one that ended unseen goes at the next
+list. The hook finds the session's process as the nearest of its parents with a session record, so a record names the
+process, not the session id: `/clear` changes the id and keeps the process and its agents. A file per record needs no
+lock, and tmpfs empties at a reboot, when every session ends. The hook makes the folder on every event, so no folder
+means no hook has run since the boot: `subagents.counts` is then None, each count null and `claude.agents_note` the
+server's words for it, never a count of 0. `Engine.status` reads the folder once and `status_part` gives each live
+session the count of its own pid and start time, and each of housekeepd's turns the count of the process whose record
+has its session id (`-p` writes one, and `--resume` keeps the id), with `agents_words` and the turns' total in `parts`
+built by the server; a count of a process no longer running is never read. hk adds the sessions' counts into one
+`N subagents` part of its line; the page shows each chip's words, dim. What Claude Code does at each event was measured
+on 2.1.322 and is in the module's docstring.
 
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a

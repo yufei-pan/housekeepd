@@ -661,8 +661,8 @@ def claude_line(claude):
     """The dashboard's one line on the Claude Code sessions open on the hub (the status's `claude`, sessions.py), as
     (safe text with its colour marks, style), or None from a daemon that sends none: the counts by state, the names of
     those waiting for you in amber, the subagents they have working in all (never amber: an agent at work waits on no
-    one), then housekeepd's agent in the server's words (`parts`), the part naming the cases that wait for you in
-    amber. A folder that could not be read is a dim line saying why, never "none open", and the agent still follows
+    one), or in its place the server's words saying they aren't tracked, then housekeepd's agent in the server's words
+    (`parts`, its turns' subagents among them), the part naming the cases that wait for you in amber. A folder that could not be read is a dim line saying why, never "none open", and the agent still follows
     it, as on the page. The agent's turns are not listed one by one: each prompt has its own lines under this one."""
     if not isinstance(claude, dict):
         return None
@@ -690,6 +690,8 @@ def claude_line(claude):
     agents = sum(s.get("agents") or 0 for s in open_)    # none from a daemon from before subagents were counted
     if agents:
         parts.append("%d subagent%s" % (agents, "" if agents == 1 else "s"))
+    elif claude.get("agents_note"):    # no hook has run since the boot: none counted is no "none"
+        parts.append(safe(str(claude["agents_note"])))
     if unreadable:
         parts.append("%d record%s unreadable" % (unreadable, "" if unreadable == 1 else "s"))
     if agent:

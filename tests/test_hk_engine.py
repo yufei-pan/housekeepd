@@ -952,7 +952,7 @@ def test_status_shape_verdict_and_order(engine):
     s = engine.status(NOW + 1000)
     assert set(s) == {"verdict", "generated", "findings", "cards", "hosts", "links", "open_cases",
                      "triage_name", "agent", "scout", "tools_off", "tools_off_line", "claude"}
-    assert set(s["claude"]) == {"folder", "error", "sessions", "unreadable", "agent"}    # hkcore/sessions.py
+    assert set(s["claude"]) == {"folder", "error", "sessions", "unreadable", "agents_note", "agent"}    # sessions.py
     assert s["generated"] == NOW + 1000
     assert [(c["id"], c["kind"], c["title"]) for c in s["open_cases"]] == [(2, "capture", "coturn crashed"),
                                                                            (1, "rule", "frps.service failed")]

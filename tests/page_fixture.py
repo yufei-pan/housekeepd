@@ -182,6 +182,26 @@ def seed_sessions(claude, proc):
             (claude.parent / "agents" / ("%d.%s.a%016x" % (pid, record["procStart"], n))).write_text("")
 
 
+TURN_PID, TURN_AGENTS = 4201, 3    # a made-up process for the oldest running turn, and the subagents it has working
+
+
+def seed_turn_agents(engine, claude, proc):
+    """The oldest running turn's process as the hook would see it: its record (a `claude -p` run's, matched by session
+    id) and TURN_AGENTS records, so its chip says it has subagents at work."""
+    deadline = time.time() + 30
+    while not engine.agent.turn_sessions() and time.time() < deadline:
+        time.sleep(0.1)
+    for session in list(engine.agent.turn_sessions().values())[:1]:
+        (proc / str(TURN_PID)).mkdir(parents=True)
+        (proc / str(TURN_PID) / "stat").write_text("%d (x) S 1 %s 7000 0 0\n" % (TURN_PID, " ".join(["0"] * 17)))
+        record = {"pid": TURN_PID, "sessionId": session, "cwd": "/srv/agent", "startedAt": int(time.time() * 1000),
+                  "procStart": "7000", "version": "2.1.322", "kind": "interactive", "entrypoint": "sdk-cli",
+                  "status": "busy"}
+        (claude / "sessions" / ("%d.json" % TURN_PID)).write_text(json.dumps(record))
+        for n in range(TURN_AGENTS):
+            (claude.parent / "agents" / ("%d.7000.a%016x" % (TURN_PID, n))).write_text("")
+
+
 FIXED = None    # the disk check's flag file, set by main()
 
 
@@ -288,6 +308,7 @@ def main():
         config.page_url = args.page_url or url
         engine.agent.start(stop)
         seed(engine)
+        seed_turn_agents(engine, base / "claude", base / "proc")
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
 
         def ticks():

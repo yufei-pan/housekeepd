@@ -1,11 +1,12 @@
 """The subagents hook and its records (hkcore/subagents.py, bin/hk-subagents), and the count the status sends per session
-(hkcore/sessions.py). The events are shaped as Claude Code 2.1.322 sends them; the processes are a made-up /proc, and
-every folder is a temp one."""
+and per turn of housekeepd's agent (hkcore/sessions.py). The events are shaped as Claude Code 2.1.322 sends them (the
+probe logs of 2026-11-11); the processes are a made-up /proc, and every folder is a temp one."""
 import io
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from test_hk_sessions import proc_entry, record
 S1 = "0a3e1f52-6c1d-4b8e-9f3a-2d4c5b6a7e81"    # session ids as Claude Code gives them
 S2 = "7f2b9c40-1e3d-4a5b-8c6d-9e0f1a2b3c4d"
 A1, A2, A3 = "a1d871092e4a7dad9", "aedd3826fe825d92d", "a5b71b4f2f66c91cb"    # agent ids, likewise
+T1, T2, MAIN_SHELL = "b6aqzhbwo", "bqv6eoi6i", "bis5r0msn"    # background task ids, likewise
 CLAUDE, SHELL, OTHER = 5000, 5001, 6000    # a session's process, the shell it runs a hook under, another session's
 
 
@@ -41,17 +43,33 @@ def box(tmp_path):
     b.claude, b.proc, b.root = claude, proc, root
     b.hook = lambda data, under=SHELL, now=None: subagents.hook(data, root, pid=under, proc=proc, claude=claude, now=now)
     b.names = lambda: sorted(os.listdir(root)) if os.path.isdir(root) else []
+    b.count = lambda: subagents.counts(root)
     b.start = lambda agent, under=SHELL: b.hook(event("SubagentStart", agent_id=agent, agent_type="general-purpose"),
                                                 under)
-    b.stop = lambda agent, under=SHELL, session=S1: b.hook(event("SubagentStop", session, agent_id=agent,
-                                                                 agent_type="general-purpose", stop_hook_active=False,
-                                                                 last_assistant_message="done"), under)
+    b.stop = lambda agent, *listed, under=SHELL, session=S1, now=None: b.hook(
+        event("SubagentStop", session, agent_id=agent, agent_type="general-purpose", stop_hook_active=False,
+              last_assistant_message="done", background_tasks=running(*listed)), under, now)
+    b.main_stop = lambda *listed, under=SHELL, now=None: b.hook(
+        event("Stop", stop_hook_active=False, background_tasks=running(*listed), session_crons=[]), under, now)
+    b.background = lambda agent, task, tool="Bash", under=SHELL: b.hook(
+        event("PostToolUse", agent_id=agent, agent_type="general-purpose", tool_name=tool,
+              tool_input={"command": "make test", "run_in_background": True},
+              tool_response={"stdout": "", "stderr": "", "interrupted": False,
+                             **({"backgroundTaskId": task} if tool == "Bash" else {"taskId": task})}), under)
+    b.age = lambda name, by: os.utime(root / name, (time.time() - by, time.time() - by))
     return b
 
 
 def event(name, session=S1, **more):
     return json.dumps({"hook_event_name": name, "session_id": session, "cwd": "/srv/x", "transcript_path": "/x.jsonl",
                        **more}).encode()
+
+
+def running(*ids):
+    """`background_tasks` as Claude Code lists them: an agent id is a subagent, anything else a shell."""
+    return [{"id": i, "type": "subagent", "status": "running", "description": "x", "agent_type": "general-purpose"}
+            if i.startswith("a") else {"id": i, "type": "shell", "status": "running", "description": "x", "command": "x"}
+            for i in ids]
 
 
 def rec(agent, pid=CLAUDE, start="777"):
@@ -65,88 +83,174 @@ def test_a_start_records_the_agent_under_its_sessions_process_and_its_stop_remov
     assert stat.S_IMODE(os.stat(box.root).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(box.root / rec(A1)).st_mode) == 0o600
     assert os.path.getsize(box.root / rec(A1)) == 0    # nothing but its name
-    assert subagents.counts(box.root) == {(CLAUDE, "777"): 2}
-    box.stop(A1)
-    assert subagents.counts(box.root) == {(CLAUDE, "777"): 1}
-    box.stop(A1)    # twice, or a stop with no start: nothing to do
-    box.stop(A3)
+    assert box.count() == {(CLAUDE, "777"): 2}
+    box.stop(A1, A1, A2)    # its own list still names it, as Claude Code's does: its stop removes it
+    assert box.count() == {(CLAUDE, "777"): 1}
+    box.stop(A1, A2)    # twice, or a stop with no start: nothing to do
+    box.stop(A3, A2, A3)
     box.start(A3, under=OTHER + 1)    # another session's
-    assert subagents.counts(box.root) == {(CLAUDE, "777"): 1, (OTHER, "888"): 1}
+    assert box.count() == {(CLAUDE, "777"): 1, (OTHER, "888"): 1}
+    box.hook(event("SubagentStop", agent_id=A2))    # a Claude Code that sends no list: the stop alone
+    assert box.count() == {(OTHER, "888"): 1}
 
 
-def test_a_resumed_agent_counts_again(box):
+def test_an_agent_waiting_on_its_own_background_command_still_counts_until_it_ends(box):
+    """A builder starts its test suite in the background and ends its turn to wait: SubagentStop, while its task runs.
+    The record stays while the session's list names that task; the agent's resume and its last stop end it."""
+    box.start(A1)
+    box.background(A1, T1)
+    assert box.names() == [rec(A1), rec(A1 + "." + T1)] and box.count() == {(CLAUDE, "777"): 1}    # tasks aren't counted
+    box.stop(A1, A1, T1)    # waiting: its own task runs
+    assert box.count() == {(CLAUDE, "777"): 1}
+    box.age(rec(A1), 60)
+    box.age(rec(A1 + "." + T1), 60)
+    box.main_stop(T1)    # the main's list: the agent is gone from it, its task isn't
+    assert box.count() == {(CLAUDE, "777"): 1}
+    box.start(A1)    # the task ended and woke it
+    box.main_stop(A1)
+    assert box.names() == [rec(A1)]    # the ended task's record goes, the agent at work stays
+    box.stop(A1, A1)    # done
+    assert box.names() == [] and box.count() == {}
+
+
+def test_a_monitor_is_a_task_like_a_background_command_and_a_foreground_command_is_none(box):
+    box.start(A1)
+    box.background(A1, T1, tool="Monitor")
+    box.hook(event("PostToolUse", agent_id=A1, tool_name="Bash", tool_input={"command": "ls"},
+                   tool_response={"stdout": "x", "stderr": "", "interrupted": False}))    # in the foreground
+    box.hook(event("PostToolUse", agent_id=A1, tool_name="Bash", tool_response={"backgroundTaskId": "../x"}))
+    box.hook(event("PostToolUse", agent_id=A1, tool_name="Bash", tool_response="x"))
+    box.hook(event("PostToolUse", agent_id=A1, tool_name="Read", tool_response={"backgroundTaskId": T2}))
+    box.hook(event("PostToolUse", tool_name="Bash", tool_response={"backgroundTaskId": T2}))    # the main agent's own
+    assert box.names() == [rec(A1), rec(A1 + "." + T1)]
+    box.stop(A1, A1, T1)
+    assert box.count() == {(CLAUDE, "777"): 1}
+
+
+def test_an_agent_that_ends_while_the_main_agents_command_runs_is_done(box):
+    """The list is the session's: the main agent's shell in it keeps no agent, only an agent's own task keeps it."""
+    box.start(A1)
+    box.start(A2)
+    box.background(A2, T2)
+    box.stop(A1, MAIN_SHELL, A1, A2, T2)
+    assert box.names() == [rec(A2), rec(A2 + "." + T2)]
+    box.stop(A2, MAIN_SHELL, A2)    # its task ended before it did
+    assert box.count() == {}
+
+
+def test_every_list_drops_the_records_of_agents_that_ended_unseen(box):
+    """A Stop's list, and a sibling's SubagentStop's (the list is the session's): an agent it doesn't name, with no
+    task of its own in it, ended unseen (a kill from the task list, a hook that failed)."""
+    for agent in (A1, A2, A3):
+        box.start(agent)
+    box.start(A1, under=OTHER + 1)
+    for name in (rec(A1), rec(A3), rec(A1, OTHER, "888")):
+        box.age(name, 60)
+    box.stop(A2, A2, A3)    # A1 ended unseen; A3 runs; the other session's are its own
+    assert box.names() == sorted([rec(A3), rec(A1, OTHER, "888")])
+    box.start(A1)
+    box.age(rec(A3), 60)
+    box.main_stop(A1)
+    assert box.names() == sorted([rec(A1), rec(A1, OTHER, "888")])
+
+
+def test_a_record_written_in_the_last_ten_seconds_outlives_a_list_that_misses_it(box):
+    """The list may have been made before the agent started (RECENT_S): 5 s old it stays, 11 s old it goes."""
+    assert subagents.RECENT_S == 10
+    box.start(A1)
+    box.start(A2)
+    box.background(A2, T2)
+    now = time.time()
+    for name in (rec(A1), rec(A2), rec(A2 + "." + T2)):
+        os.utime(box.root / name, (now - 5, now - 5))
+    box.main_stop(now=now)
+    assert box.names() == [rec(A1), rec(A2), rec(A2 + "." + T2)]
+    box.main_stop(now=now + 6)
+    assert box.names() == []
+    box.start(A3)
+    box.stop(A3, A3, now=time.time())    # its own stop: no grace, however new
+    assert box.names() == []
+
+
+def test_a_resumed_agent_counts_again_and_its_start_makes_it_new(box):
     """Its own background command ended and woke it, or SendMessage resumed it: SubagentStart again, same id."""
     box.start(A1)
-    box.stop(A1)    # it ended its turn to wait on its own background command: not working
-    assert subagents.counts(box.root) == {}
+    box.stop(A1, A1)
+    assert box.count() == {}
     box.start(A1)
-    assert subagents.counts(box.root) == {(CLAUDE, "777"): 1}
+    assert box.count() == {(CLAUDE, "777"): 1}
+    box.age(rec(A1), 3600)
+    box.start(A1)
+    assert time.time() - (box.root / rec(A1)).stat().st_mtime < 60    # so a list made before it can't take it
 
 
 def test_a_clear_keeps_the_count_the_session_id_changes_but_not_the_process(box):
     """After /clear the agent's SubagentStop carries the session's new id: the record is the process's, so it goes."""
     box.start(A1)
-    box.stop(A1, session=S2)
+    box.stop(A1, A1, session=S2)
     assert box.names() == []
 
 
-def test_a_start_over_a_record_that_stayed_makes_it_new_again(box):
-    box.start(A1)
-    os.utime(box.root / rec(A1), (1, 1))
-    box.start(A1)
-    assert time.time() - (box.root / rec(A1)).stat().st_mtime < 60    # so a Stop's list made before it can't take it
-
-
-def test_task_stop_removes_the_agent_it_names(box):
-    """TaskStop ends an agent with no SubagentStop: its PostToolUse names it."""
+def test_task_stop_removes_the_agent_or_the_task_it_names(box):
+    """TaskStop ends an agent with no SubagentStop: its PostToolUse names it. A task it stops goes too, and with it what
+    kept a waiting agent."""
     box.start(A1)
     box.start(A2)
+    box.background(A2, T2)
+    box.start(A3)
+    box.background(A3, T1)
     box.hook(event("PostToolUse", tool_name="TaskStop", tool_input={"task_id": A2}, tool_response={"task_id": A2}))
-    box.hook(event("PostToolUse", tool_name="TaskStop", tool_input={"task_id": "b1ejxb8s6"}))    # a shell's
-    box.hook(event("PostToolUse", tool_name="Bash", tool_input={"task_id": A1}))    # not TaskStop
+    box.hook(event("PostToolUse", tool_name="TaskStop", tool_input={"task_id": T1}))
+    box.hook(event("PostToolUse", tool_name="TaskStop", tool_input={"task_id": "../" + A1}))
     box.hook(event("PostToolUse", tool_name="TaskStop", tool_input="x"))
-    assert box.names() == [rec(A1)]
+    assert box.names() == [rec(A1), rec(A3)]
 
 
-def test_a_stop_of_the_main_agent_drops_what_its_list_of_running_tasks_does_not_name(box):
-    now = time.time()
-    for agent in (A1, A2, A3):
-        box.start(agent)
-    box.start(A1, under=OTHER + 1)
-    for name in (rec(A1), rec(A2), rec(A1, OTHER, "888")):
-        os.utime(box.root / name, (now - 60, now - 60))    # A3 started just now
-    tasks = [{"id": A2, "type": "subagent", "status": "running", "agent_type": "general-purpose", "description": "x"},
-             {"id": "b1ejxb8s6", "type": "shell", "status": "running", "command": "x", "description": "x"}]
-    box.hook(event("Stop", background_tasks=tasks, stop_hook_active=False), now=now)
-    # A1 ended unseen (a kill from the task list); A2 runs; A3 may have started after the list was made; the other
-    # session's are its own
-    assert box.names() == sorted([rec(A2), rec(A3), rec(A1, OTHER, "888")])
-    box.hook(event("Stop", background_tasks=[], stop_hook_active=False), now=now + subagents.RECENT_S + 1)
-    assert box.names() == [rec(A1, OTHER, "888")]
-
-
-def test_a_stop_says_nothing_without_its_list_and_a_subagents_stop_is_not_the_sessions(box):
+def test_an_agent_an_api_error_ends_goes_at_its_stop_failure(box):
+    """A usage limit, a model that doesn't exist: StopFailure with the agent's id in place of SubagentStop, and the
+    main agent's Stop that follows comes too soon after its start for the list to drop it (RECENT_S)."""
     box.start(A1)
-    os.utime(box.root / rec(A1), (1, 1))
+    box.background(A1, T1)
+    box.start(A2)
+    box.hook(event("StopFailure", agent_id=A1, agent_type="general-purpose", error="rate_limit",
+                   last_assistant_message="API Error"))
+    assert box.names() == [rec(A2)]
+    box.hook(event("StopFailure", error="model_not_found"))    # the main agent's: no list, nothing to go by
+    assert box.names() == [rec(A2)]
+
+
+def test_a_stop_without_a_list_says_nothing_and_any_listed_id_stays_whatever_its_status(box):
+    box.start(A1)
+    box.age(rec(A1), 60)
     box.hook(event("Stop", stop_hook_active=False))    # a Claude Code that sends no list: not "nothing runs"
     box.hook(event("Stop", background_tasks="x"))
-    box.hook(event("Stop", background_tasks=[], agent_id=A2))    # inside a subagent: its list isn't the session's
+    box.hook(event("StopFailure", error="rate_limit"))    # an API error ended the turn: no list either
     assert box.names() == [rec(A1)]
-    box.hook(event("Stop", background_tasks=[{"id": A1, "type": "subagent", "status": "completed"}]))
-    assert box.names() == [rec(A1)]    # named in the list, whatever its status: its own stop removes it
+    box.hook(event("Stop", background_tasks=[{"id": A1, "type": "subagent", "status": "pending"}]))
+    assert box.names() == [rec(A1)]
 
 
 @pytest.mark.parametrize("data", [
     b"", b"not json", b"[]", b'"x"', b"\xff\xfe", event("SubagentStart", agent_id="../x"),
     event("SubagentStart", agent_id="a/b"), event("SubagentStart", agent_id=""), event("SubagentStart", agent_id="a" * 65),
     event("SubagentStart", agent_id=7), event("SubagentStart"), event("Notification", agent_id=A1),
-    event("PreToolUse", tool_name="TaskStop", tool_input={"task_id": A1})])
-def test_what_the_hook_cannot_read_writes_nothing_and_raises_nothing(box, data):
+    event("PreToolUse", tool_name="TaskStop", tool_input={"task_id": A1}),
+    event("PostToolUse", tool_name="Bash", agent_id="a.b", tool_response={"backgroundTaskId": T1})])
+def test_what_the_hook_cannot_use_writes_no_record(box, data):
     box.hook(data)
-    assert not box.root.exists()
+    assert box.names() == []
 
 
-def test_a_hook_under_no_session_writes_nothing(box):
+def test_any_event_makes_the_folder_so_the_status_knows_a_hook_ran(box):
+    assert box.count() is None    # no folder: not tracked, never "none"
+    box.hook(event("UserPromptSubmit", prompt="x"))
+    assert box.root.is_dir() and box.count() == {}
+    shutil.rmtree(box.root)
+    box.main_stop()
+    assert box.count() == {}
+
+
+def test_a_hook_under_no_session_writes_no_record(box):
     proc_entry(box.proc, 7000)    # no record of its own, and none above it
     proc_entry(box.proc, 7001, ppid=7000)
     box.start(A1, under=7001)
@@ -156,7 +260,7 @@ def test_a_hook_under_no_session_writes_nothing(box):
         proc_entry(box.proc, pid, ppid=parent)
     record(box.claude, chain[0], "deep")
     box.start(A1, under=chain[-1])
-    assert not box.root.exists()
+    assert box.names() == []
     box.start(A1, under=chain[subagents.UP])    # UP levels up: found
     assert box.names() == [rec(A1, chain[0], "5000")]
 
@@ -165,14 +269,31 @@ def test_a_folder_that_cannot_be_written_is_no_error(box, tmp_path):
     (tmp_path / "file").write_text("not a folder")
     for root in (tmp_path / "file", tmp_path / "file" / "below"):
         subagents.hook(event("SubagentStart", agent_id=A1), root, pid=SHELL, proc=box.proc, claude=box.claude)
-    assert subagents.counts(tmp_path / "file") == {} and subagents.counts(tmp_path / "none") == {}
+    assert subagents.counts(tmp_path / "file") is None and subagents.counts(tmp_path / "none") is None
 
 
-def test_counts_read_only_record_names(box):
+def test_a_record_another_hook_removes_meanwhile_is_no_error(box, monkeypatch):
+    """Two hooks at once (two agents stopping): a file listed, then unlinked by the other before this one looks."""
+    for agent in (A1, A2, A3):
+        box.start(agent)
+        box.age(rec(agent), 60)
+    real = os.stat
+
+    def raced(path, *a, **kw):
+        if Path(path).name == rec(A2):
+            os.unlink(path)
+        return real(path, *a, **kw)
+    monkeypatch.setattr(os, "stat", raced)
+    box.main_stop()
+    assert box.names() == []
+
+
+def test_counts_read_only_agent_records(box):
     box.start(A1)
     box.start(A2)
+    box.background(A2, T2)
     box.start(A1, under=OTHER + 1)
-    for junk in ("notes.txt", rec(A3) + ".tmp", "." + rec(A3), "%d.777." % CLAUDE, "x.777.%s" % A3):
+    for junk in ("notes.txt", rec(A3) + ".", rec(A3) + ".b.c", "." + rec(A3), "%d.777." % CLAUDE, "x.777.%s" % A3):
         (box.root / junk).write_text("x")
     assert subagents.counts(box.root) == {(CLAUDE, "777"): 2, (OTHER, "888"): 1}
 
@@ -183,15 +304,38 @@ def test_the_folder_is_the_users_own_on_tmpfs():
     assert subagents.folder() == subagents.folder(os.geteuid())
 
 
+# -- the command: whatever happens, no output and exit 0 -----------------------------------------------------------
+
+def _run(command, data):
+    return subprocess.run([sys.executable, str(command)], input=data, capture_output=True, timeout=60,
+                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                               "CLAUDE_CONFIG_DIR": "/nonexistent/hk-tests-claude"})
+
+
 def test_the_hook_command_prints_nothing_and_exits_0_whatever_it_gets():
     """As Claude Code runs it: whatever the input, and under no Claude Code session (as here, so it writes nothing),
-    no output, exit 0."""
+    no output, exit 0. JSON nested deeper than Python's recursion limit makes the parser raise RecursionError, which
+    hook() doesn't catch: the command's own catch is what keeps the session safe."""
     for data in (b"", b"not json", b"\xff", event("Stop", background_tasks=[]), event("SubagentStop", agent_id=A1),
-                 event("SubagentStart", agent_id=A1)):
-        r = subprocess.run([sys.executable, str(HK / "bin" / "hk-subagents")], input=data, capture_output=True,
-                           timeout=60, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                                            "CLAUDE_CONFIG_DIR": "/nonexistent/hk-tests-claude"})
-        assert (r.returncode, r.stdout, r.stderr) == (0, b"", b""), data
+                 event("SubagentStart", agent_id=A1), b"[" * 300000, b'{"a": ' * 300000):
+        r = _run(HK / "bin" / "hk-subagents", data)
+        assert (r.returncode, r.stdout, r.stderr) == (0, b"", b""), data[:40]
+
+
+@pytest.mark.parametrize("module", [
+    'raise RuntimeError("half installed")\n',
+    'def folder():\n    return "/nonexistent"\n\ndef hook(data, root):\n    raise KeyError("a bug")\n',
+    'import sys\ndef folder():\n    return "/nonexistent"\n\ndef hook(data, root):\n    sys.exit(3)\n'])
+def test_the_hook_command_exits_0_and_prints_nothing_when_its_code_fails(tmp_path, module):
+    """The command beside an hkcore whose subagents module fails to import, or whose hook raises or exits: an install
+    caught half done, a bug. It is still silent and exits 0, so Claude Code shows no hook error and blocks nothing."""
+    (tmp_path / "bin").mkdir()
+    shutil.copy(HK / "bin" / "hk-subagents", tmp_path / "bin" / "hk-subagents")
+    (tmp_path / "hkcore").mkdir()
+    (tmp_path / "hkcore" / "__init__.py").write_text("")
+    (tmp_path / "hkcore" / "subagents.py").write_text(module)
+    r = _run(tmp_path / "bin" / "hk-subagents", event("SubagentStart", agent_id=A1))
+    assert (r.returncode, r.stdout, r.stderr) == (0, b"", b"")
 
 
 def test_the_hook_command_writes_its_folder(box, monkeypatch):
@@ -202,7 +346,7 @@ def test_the_hook_command_writes_its_folder(box, monkeypatch):
     real = subagents.hook
     monkeypatch.setattr(subagents, "hook", lambda data, root: real(data, root, proc=box.proc))
     for data in (event("SubagentStart", agent_id=A1), event("SubagentStart", agent_id=A2),
-                 event("SubagentStop", agent_id=A1)):
+                 event("SubagentStop", agent_id=A1, background_tasks=running(A1, A2))):
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
         with pytest.raises(SystemExit) as done:
             runpy.run_path(str(HK / "bin" / "hk-subagents"), run_name="__main__")
@@ -221,6 +365,7 @@ def test_each_open_session_has_its_processes_working_subagents_and_the_words_for
         proc_entry(proc, pid)    # start time 5000, as the records say
     root.mkdir()
     for name in [rec(a, 301, "5000") for a in (A1, A2, A3)] + [rec(A1, 302, "5000"),
+                                                                 rec(A1 + "." + T1, 302, "5000"),    # its task
                                                                  rec(A1, 303, "4999"),    # an earlier process, pid reused
                                                                  rec(A1, 304, "5000")]:    # a process no longer running
         (root / name).write_text("")
@@ -228,9 +373,49 @@ def test_each_open_session_has_its_processes_working_subagents_and_the_words_for
     assert [(s["name"], s["state"], s["agents"], s["agents_words"]) for s in got] == [
         ("three", "idle", 3, "3 agents"), ("one", "waiting", 1, "1 agent"), ("none", "idle", 0, "")]
     (root / rec(A2, 301, "5000")).unlink()
-    got = sessions.status_part(claude, {}, set(), {}, proc=proc, agents=subagents.counts(root))["sessions"]
-    assert [s["agents_words"] for s in got] == ["2 agents", "1 agent", ""]
-    assert [s["agents"] for s in sessions.open_sessions(claude, proc=proc)["sessions"]] == [0, 0, 0]    # none given
+    part = sessions.status_part(claude, {}, set(), {}, proc=proc, agents=subagents.counts(root))
+    assert [s["agents_words"] for s in part["sessions"]] == ["2 agents", "1 agent", ""] and part["agents_note"] == ""
+
+
+def test_with_no_hook_run_since_boot_the_status_says_subagents_are_not_tracked_never_none(tmp_path):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 311, "mine")
+    record(claude, 312, "turn", sessionId=S2, entrypoint="sdk-cli")
+    for pid in (311, 312):
+        proc_entry(proc, pid)
+    untracked = subagents.counts(tmp_path / "agents")
+    part = sessions.status_part(claude, {12: S2}, set(), {}, proc=proc, agents=untracked)
+    assert part["agents_note"] == "subagents not tracked: no hook has run since boot"
+    assert [(s["agents"], s["agents_words"]) for s in part["sessions"]] == [(None, "")]
+    assert [(t["agents"], t["agents_words"]) for t in part["agent"]["turns"]] == [(None, "")]
+    assert [p["text"] for p in part["agent"]["parts"]] == ["housekeepd's agent: 1 turn"]
+    turns_only = sessions.status_part(tmp_path / "empty", {12: S2}, set(), {}, proc=proc, agents=untracked)
+    assert turns_only["agents_note"] == part["agents_note"]
+    nothing = sessions.status_part(tmp_path / "empty", {}, set(), {}, proc=proc, agents=untracked)
+    assert nothing["agents_note"] == ""    # nothing listed: nothing would read as none
+
+
+def test_a_turn_of_housekeepds_agent_has_the_subagents_of_its_own_process(tmp_path):
+    """Its record (a `claude -p` run, matched by session id, which --resume keeps) names its process."""
+    claude, proc, root = tmp_path / "claude", tmp_path / "proc", tmp_path / "agents"
+    record(claude, 321, "mine", startedAt=1)
+    record(claude, 322, "turn-a", sessionId=S1, entrypoint="sdk-cli")
+    record(claude, 323, "turn-b", sessionId=S2, entrypoint="sdk-cli", procStart="5001")    # pid reused: not this one
+    for pid in (321, 322, 323):
+        proc_entry(proc, pid)
+    root.mkdir()
+    for name in (rec(A1, 321, "5000"), rec(A1, 322, "5000"), rec(A2, 322, "5000"), rec(A3, 323, "5000")):
+        (root / name).write_text("")
+    part = sessions.status_part(claude, {7: S1, 9: S2, 4: "not-started-yet"}, {9}, {7: "Disk"}, proc=proc,
+                                agents=subagents.counts(root))
+    assert [(s["name"], s["agents"]) for s in part["sessions"]] == [("mine", 1)]
+    assert [(t["case"], t["agents"], t["agents_words"]) for t in part["agent"]["turns"]] == [
+        (7, 2, "2 agents"), (9, 0, ""), (4, 0, "")]
+    assert [(p["text"], p.get("state")) for p in part["agent"]["parts"]] == [
+        ("housekeepd's agent: 3 turns", None), (" · ", None), ("2 subagents", None), (" · ", None),
+        ("1 waiting for you (case 9)", "waiting")]
+    one = sessions.agent_item({7: S1}, set(), {}, {7: 1})
+    assert [p["text"] for p in one["parts"]] == ["housekeepd's agent: 1 turn", " · ", "1 subagent"]
 
 
 def test_the_engines_status_counts_from_the_folder_it_was_given(tmp_path):
@@ -240,16 +425,19 @@ def test_the_engines_status_counts_from_the_folder_it_was_given(tmp_path):
     claude, proc, root = tmp_path / "claude", tmp_path / "proc", tmp_path / "agents"
     record(claude, 401, "busy", status="busy")
     proc_entry(proc, 401)
-    root.mkdir()
-    for agent in (A1, A2):
-        (root / rec(agent, 401, "5000")).write_text("")
     config = Config(timezone="UTC", db=tmp_path / "h.sqlite", tools_dirs=(tmp_path / "tools",))
     (tmp_path / "tools").mkdir()
     store = Store(config.db)
     engine = Engine(store, config, load_hosts(HOSTS_TOML), {}, claude_dir=claude, proc_root=proc, agents_dir=root)
     try:
-        got = engine.status(time.time())["claude"]["sessions"]
-        assert [(s["name"], s["agents"], s["agents_words"]) for s in got] == [("busy", 2, "2 agents")]
+        part = engine.status(time.time())["claude"]
+        assert part["agents_note"] and [s["agents"] for s in part["sessions"]] == [None]    # no folder yet
+        root.mkdir()
+        for agent in (A1, A2):
+            (root / rec(agent, 401, "5000")).write_text("")
+        part = engine.status(time.time())["claude"]
+        assert [(s["name"], s["agents"], s["agents_words"]) for s in part["sessions"]] == [("busy", 2, "2 agents")]
+        assert part["agents_note"] == ""
     finally:
         engine.close()
         store.close()
