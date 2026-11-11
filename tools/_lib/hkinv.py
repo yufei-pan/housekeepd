@@ -1630,14 +1630,18 @@ def sock_flags(sock, targets, ips):
     tunnel's target at one of this host's addresses `ips` reaches it. A target at another host's address is that host's
     to judge, whatever listens here on the same port."""
     flags = ["exposed:%s/%d" % (sock.proto, sock.port)] if beyond(sock) else []
+    if tunneled(sock, targets, ips):
+        flags.append("exposed:tunnel/%d" % sock.port)
+    return flags
+
+
+def tunneled(sock, targets, ips):
+    """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener."""
     addr = _ip(sock.addr)
     for ip, port in targets:
-        if port != sock.port or not _here(ip, ips):
-            continue
-        if sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr):
-            flags.append("exposed:tunnel/%d" % port)
-            break
-    return flags
+        if port == sock.port and _here(ip, ips) and (sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr)):
+            return True
+    return False
 
 
 def exposed_flags(socks, targets, own):
@@ -1654,12 +1658,20 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, tunnel targets, this host's addresses, the tunnel programs whose targets can't be told). Those are one
-    of the program's, as it was started: no config named, none giving a target, or a root of its own. A config or include
-    that could not be read goes on `silent` instead."""
+    """(sockets, tunnel targets, this host's addresses, the tunnel programs whose targets can't be told): `ss` and
+    read_tunnels."""
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
+    targets, ips, unclear = read_tunnels(host_procs, other_procs, run, root, silent)
+    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear
+
+
+def read_tunnels(host_procs, other_procs, run, root, silent):
+    """(tunnel targets, this host's addresses, the tunnel programs whose targets can't be told), the one reading of the
+    tunnels the CVE watch and the Security card share. A program's targets can't be told when that is how it was
+    started: no config named, none giving a target, or a root of its own. A config or include that could not be read
+    goes on `silent` instead."""
     unread, unclear = [], []
     programs = tunnel_programs()
     targets = tunnel_targets(host_procs, programs, root=root, unread=unread, unclear=unclear)
@@ -1671,7 +1683,7 @@ def read_exposure(host_procs, other_procs, run, root, silent):
         ips, ok = own_ips(run)
         if not ok:
             silent.append("addresses")
-    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear
+    return targets, ips, unclear
 
 
 def unclaimed(socks, procs, taken, targets, ips):

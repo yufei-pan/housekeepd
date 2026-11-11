@@ -136,6 +136,14 @@ it doesn't know:
   would have given rows to aren't named: the card already says `Not answered: packages`.
 - A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1`, `localhost` or this
   host's own name is this host; a value may be quoted either way. Any other name is another host's.
+- The Security card reads tunnels through the same `hkinv.read_tunnels` (and `hkinv.tunneled` for one listener), so a
+  config is parsed by one rule for both. It reads the processes only when the site names a tunnel program. A listener on
+  loopback or the tailnet that a tunnel reaches is reviewed like a `beyond` one: the same key
+  (`listen:<proto>/<port>:<program>`), the same expected list, its text and detail line saying `published by a tunnel`.
+  The key doesn't say how it is reached, so an entry or an Expected tap covers the listener whichever way it is
+  published. A config, an include or the process list that can't be read is exit 3 with `note [tunnels]`, so a published
+  listener's finding never closes because it went unseen; a tunnel program that names no target is a note and the run
+  stays whole, as on the inventory card.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.

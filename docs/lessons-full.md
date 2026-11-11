@@ -664,3 +664,14 @@ entries go last, in the same commit as the change:
 - Why we had to change: one night brought two pushes, one per host, for an XSLT library in a database image. Only an optional extension of the database uses it; every process of the container mapped the XML library and none mapped the XSLT one. The first draft of the fix gave containers a narrower test than the host (exe and maps only, no scripts, setuid files or terminal rule), which review caught; and a JVM reads its `.jar` files through open files and maps none, on either side.
 - Original design was wrong because: "does it run" had two tests. Host packages were judged by what processes have loaded, container packages by what sits on the image's disk, since the package list was already read and the file lists were not. The cheaper test was the looser one, so every unused library in an image could push.
 - Lesson: answer one question by one function wherever its subject sits; a cheaper stand-in for one place (on disk counts as running) turns everything unused there into an alert, and a second copy of the test drifts from the first. Where the real test can't be read, keep the old answer, which errs toward telling.
+## 2026-11-11 Reachable means beyond loopback or published by a tunnel
+- Changed: the Security card reviews every loopback or tailnet listener that a tunnel running on the host reaches, as it
+  reviews a `beyond` one: same key, same expected list, `published by a tunnel` in its words. It reads tunnels through
+  `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule, and it
+  exits 3 when a config or the process list can't be read.
+- Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
+  CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
+- Original design was wrong because: it took "bound beyond loopback and the tailnet" to mean "reachable from outside".
+  A tunnel client makes a loopback listener public without binding anything new.
+- Lesson: decide "reachable" from every path in, not from the bind address alone, and read each path once for every
+  card that asks.

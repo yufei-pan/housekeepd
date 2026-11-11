@@ -81,7 +81,7 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 |---|---|
 | `host` | one card per host: CPU, memory, disks (space and inodes), NVMe and SSD health, network, top processes, failed units, core services |
 | `updates` | each host's daily update: when it last ran, whether it worked, which step failed, a pending reboot |
-| `security` | listening sockets reachable beyond loopback and the tailnet, checked against each host's expected list |
+| `security` | listening sockets reachable beyond loopback and the tailnet, or published by a tunnel, checked against each host's expected list |
 | `gpus` | GPU temperature, power and memory, and a local llama-server style model server |
 | `guests` | Proxmox VMs and containers on a host |
 | `inventory` | what is on each host, every 6 hours: packages, what runs from no package, hand-written units, named folders, containers, and what each exposes; housekeepd keeps the rows as the host's history |
@@ -105,8 +105,11 @@ named by `-c` or `--config`, says which local listeners are reachable from outsi
 `localAddr` and `includes` lines are read. `includes` is a list of quoted strings on one line, each a literal folder and a
 file pattern (`conf.d/*.toml`; a relative one is against the program's working folder); those files are read the same
 way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
-file `inventory` knows of no tunnel. A script run by hand on the distro's own interpreter, with no unit, has no row of
-its own: a port it opens shows on the interpreter's package row (see Known limits).
+file `inventory` knows of no tunnel. `security` reviews each loopback or tailnet listener a tunnel reaches like one
+beyond them, against the same expected list (`tcp 6543 python3` covers it however it is reached); a config it can't read
+makes its run incomplete (exit 3), so nothing it publishes closes unseen. A script run by hand on the distro's own
+interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
+limits).
 
 ## The site layer
 

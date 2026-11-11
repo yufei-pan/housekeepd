@@ -509,3 +509,85 @@ def test_one_command_line_read_per_process_a_run(monkeypatch):
     out = io.StringIO()
     mod.main(["--detail"], run=fake_run(text), expected_dir=EXP, out=out, read_cmdline=read)
     assert reads == [42] and "warn [listen:tcp/11079:python3+http.server]" in out.getvalue()
+
+
+# -- what a tunnel publishes -----------------------------------------------------------------------------------------
+
+from test_hk_tool_inventory import World    # noqa: E402
+import hkinv    # noqa: E402
+
+
+@pytest.fixture
+def tunnel_host(tmp_path, monkeypatch):
+    """A host running `tunneld` (the site's tunnel program here) with a config that publishes loopback port 6543."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])    # off-limits.txt is in a run's tar, not here
+    monkeypatch.setenv("HK_HOST", "web1")
+    world = World(tmp_path)
+    world.put("etc/t.toml", '[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = 6543\n')
+    world.proc(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    return world
+
+
+def tunnel_run(world, ss_text):
+    def run(argv, timeout=10):
+        if argv[0] == "ss":
+            return 0, ss_text, ""
+        if argv[:2] == ["systemctl", "list-sockets"]:
+            return 0, SOCKET_UNITS, ""
+        return world(argv, timeout)
+    return run
+
+
+def tunnel_go(world, ss_text, argv=(), expected_dir=None):
+    out = io.StringIO()
+    rc = mod.main(list(argv), run=tunnel_run(world, ss_text), expected_dir=expected_dir or EXP, out=out,
+                  read_cmdline=lambda pid: None, root=str(world.root))
+    from hkcore import blocks
+    return rc, out.getvalue(), blocks.parse(out.getvalue())
+
+
+LOOPBACK_APP = tcp("127.0.0.1:6543", u("appd"))
+
+
+def test_a_loopback_listener_a_tunnel_publishes_is_reviewed(tunnel_host):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, tcp("127.0.0.1:9999", u("other"))), ["--detail"])
+    assert rc == 0
+    assert [(f.level, f.key, f.text) for f in parsed.findings if f.key.startswith("listen:")] == [
+        ("warn", "listen:tcp/6543:appd", "appd listens on 127.0.0.1 port 6543/tcp, published by a tunnel, not on the expected list")]
+    assert text.splitlines()[0] == "1 listening port beyond loopback and the tailnet or published by a tunnel, {{warn:1 not expected}}"
+    assert "tcp 127.0.0.1:6543  appd  (tunnel)  NOT EXPECTED" in text and "9999" not in text
+
+
+def test_a_published_listener_on_the_list_or_tapped_is_expected(tunnel_host, tmp_path):
+    lists = tmp_path / "lists"
+    lists.mkdir()
+    (lists / "web1.txt").write_text("tcp 6543 appd  # published by the tunnel\n")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists)
+    assert rc == 0 and not parsed.findings and "all expected" in text
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=listen:tcp/6543:appd"])
+    assert not [f for f in parsed.findings if f.key.startswith("listen:")]
+
+
+def test_a_tunnel_config_that_cannot_be_read_is_incomplete(tunnel_host):
+    (tunnel_host.root / "etc/t.toml").unlink()
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 3
+    assert [(f.level, f.key, f.text) for f in parsed.findings] == [("note", "tunnels", "Tunnels not read: tunnel config")]
+
+
+def test_a_tunnel_program_naming_no_config_is_a_note_not_incomplete(tunnel_host):
+    tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and "listen:tcp/6543:appd" in {f.key for f in parsed.findings}
+    assert ("note", "tunnels", "Tunnel targets not known: tunneld") in [(f.level, f.key, f.text) for f in parsed.findings]
+
+
+def test_no_tunnel_program_reads_no_process(tmp_path, monkeypatch):
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: set())
+    monkeypatch.setattr(hkinv, "read_procs", lambda *a: pytest.fail("read the processes"))
+    monkeypatch.setenv("HK_HOST", "web1")
+    out = io.StringIO()
+    rc = mod.main([], run=fake_run(ss(LOOPBACK_APP)), expected_dir=EXP, out=out, read_cmdline=lambda pid: None,
+                  root=str(tmp_path))
+    assert rc == 0 and out.getvalue().startswith("no listening ports")
