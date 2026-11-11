@@ -227,16 +227,6 @@ def _kept(tool, row):
     return bool(tool.keep_detail and row and row.get("detail") and row.get("output") is not None)
 
 
-def _ago(seconds):
-    """An age as the page words one (app.js `ago`, which rounds halves up): "just now", "5 min ago", "3 h ago", "2 d ago"."""
-    s = max(0, int(seconds + 0.5))
-    if s < 45:
-        return "just now"
-    if s < 3600:
-        return "%d min ago" % max(1, (s + 30) // 60)
-    return "%d h ago" % (s // 3600) if s < 86400 else "%d d ago" % (s // 86400)
-
-
 def _color(rank, grey):
     if rank >= LEVEL_ORDER["warn"]:
         return "red" if rank == LEVEL_ORDER["fail"] else "amber"
@@ -573,11 +563,16 @@ class Engine:
                 return
             self.apply(tool, host, run_id, r, self.clock())
         finally:
-            with self._lock:
-                self._running.discard(key)
-                rerun = key in self._rerun
-                self._rerun.discard(key)
-                self.next_due[key] = 0 if rerun else self.clock() + tool.every
+            self._slot_free(tool, key)
+
+    def _slot_free(self, tool, key):
+        """The instance's scheduled run (or its twin) has ended: the next is a whole `every` away, or due at once when
+        it was marked due while this one ran (`_rerun`)."""
+        with self._lock:
+            self._running.discard(key)
+            rerun = key in self._rerun
+            self._rerun.discard(key)
+            self.next_due[key] = 0 if rerun else self.clock() + tool.every
 
     def _tool_env(self, host):
         """The environment for a run: the engine's own `env`, which the daemon builds with the configured paths of its
@@ -698,43 +693,53 @@ class Engine:
     def kept_detail(self, tool_name, host_name):
         """What the detail view of (tool, host) shows at once: `{tool, host, kept}`, and with `kept` the stored whole
         --detail output, its run (`run_id`, and `exit`, kept on the card's row, so it outlives the run's row), when it was
-        stored (`at`) and the server's words for it (`said`): when the run was, how long ago, and why no run since has
-        replaced it while the card is grey.
+        stored (`at`, from which each client words a moving age), the server's words for that time (`said`) and, while
+        the card is grey, why no run since has replaced it (`why`).
         `kept` is False for a tool that doesn't keep its detail, or before its first detail run is stored: the view then
         runs it live. LookupError (ToolOff) as a run of it would raise."""
         tool, host = self._instance(tool_name, host_name)
         row = self.store.latest(tool.name, host.name)
         out = {"tool": tool.name, "host": host.name, "kept": _kept(tool, row)}
         if out["kept"]:
-            grey = self._grey(tool, row, self._find(HOSTS_TOOL, host.name, UNREACHABLE) is not None)
+            down = self._find(HOSTS_TOOL, host.name, UNREACHABLE) is not None
+            grey = self._grey(tool, row, down)    # the card's own: the same rule greys it
             out.update(run_id=row["run_id"], exit=row["exit"], at=row["updated"], output=row["output"],
-                       said=self._run_words(row["updated"]) + ("; runs since then failed: %s" % grey if grey else ""))
+                       said=self._run_words(row["updated"]))
+            if grey:
+                out["why"] = "the host is unreachable now" if down else "runs since then failed: %s" % grey
         return out
 
     def _run_words(self, at):
-        """"From the run at 14:00, 3 h ago", with its date when that isn't today here."""
+        """"From the run at 14:00", with its date when that isn't today here."""
         when = datetime.datetime.fromtimestamp(at, self.zone)
         today = datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
-        return "From the run at %s, %s" % (when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M"),
-                                           _ago(self.clock() - at))
+        return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
         """A manual run: never touches findings or the card's latest output, except the scheduled run's twin: a
         detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs exactly as its scheduled run
         does, so it is applied as one, and the card, its findings and the stored detail all follow it (the page's Run
-        now, `hk read --fresh`), and the next scheduled run moves a whole `every` on. `case` puts the case on the run's
+        now, `hk read --fresh`). The twin takes the instance's run slot as the scheduled run does, so no scheduled run
+        starts beside it, and frees it the same way (`_slot_free`). One that finds the slot taken (its scheduled run, or
+        another twin, is running) is a plain manual run: shown, applied to nothing. `case` puts the case on the run's
         row."""
         tool, host = self._instance(tool_name, host_name)
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
-        run_id, r = self._run(tool, host, args, detail, on_output, False, case)
-        twin = bool(tool.keep_detail and detail and not raw_args)
-        self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
-        if twin:
-            with self._lock:    # it was the scheduled run: the next is a whole `every` away (a running one sets its own)
-                if (tool.name, host.name) not in self._running:
-                    self.next_due[(tool.name, host.name)] = self.clock() + tool.every
+        key = (tool.name, host.name)
+        twin = False
+        if tool.keep_detail and detail and not raw_args:
+            with self._lock:
+                twin = key not in self._running
+                if twin:
+                    self._running.add(key)
+        try:
+            run_id, r = self._run(tool, host, args, detail, on_output, False, case)
+            self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
+        finally:
+            if twin:
+                self._slot_free(tool, key)
         if tool.changes:
             self._mark_due(host.name)
         return r

@@ -844,9 +844,9 @@ function runDetail(box, tool, host, signal) {
 }
 
 // The detail housekeepd kept from the last run of a tool that keeps it (the section's `detail_kept`, GET
-// /api/detail): drawn at once, under the server's words for it (`said`: when the run was, how long ago, why none
-// since replaced it), with Run now, which runs it live in its place (housekeepd keeps that run's in turn, and its card
-// follows). Anything else (no answer, an older housekeepd, nothing kept after all) runs it live, as a tool that keeps
+// /api/detail): drawn at once, under the server's words for when its run was (`said`), its age (moving, as a card's
+// does) and, while the card is grey, why no run since replaced it (`why`), with Run now, which runs it live in its
+// place (housekeepd keeps that run's in turn, and its card follows). Anything else (no answer, an older housekeepd, nothing kept after all) runs it live, as a tool that keeps
 // none does.
 async function showKept(box, tool, host, signal) {
   box.replaceChildren(el("p", { class: "run-foot" }, "Loading…"));
@@ -863,7 +863,9 @@ async function showKept(box, tool, host, signal) {
     runDetail(box, tool, host, signal);
     return;
   }
-  const when = el("p", { class: "kept-when" }, kept.said);
+  const when = el("p", { class: "kept-when" }, kept.said, ", ",
+    el("span", { class: "age", "data-updated": kept.at }, ago(serverNow() - kept.at)),
+    kept.why ? el("span", {}, `; ${kept.why}`) : null);
   const again = el("button", { type: "button", class: "tap-go kept-run" }, "Run now");
   again.addEventListener("click", async () => {
     const done = await runDetail(box, tool, host, signal);

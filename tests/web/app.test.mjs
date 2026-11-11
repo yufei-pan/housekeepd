@@ -3931,7 +3931,7 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
 
 const KEPT_URL = "/api/detail?tool=cve&host=vps";
 const KEPT = { tool: "cve", host: "vps", kept: true, run_id: 9, exit: 0, at: T - 3 * 3600,
-  said: "From the run at 08:00, 3 h ago", output: "Asked 4 of 4\n\n```detail\n**By package**\n\n- openssl: 2\n```\n" };
+  said: "From the run at 08:00", output: "Asked 4 of 4\n\n```detail\n**By package**\n\n- openssl: 2\n```\n" };
 const cveCard = (kept) => ({ id: "cve", tool: "cve", title: "CVE watch", order: 80, color: "green",
   sections: [{ host: "vps", run_id: 9, markdown: "Asked 4 of 4\n", updated: T - 3 * 3600, grey: null, color: "green",
     ...(kept === undefined ? {} : { detail_kept: kept }) }] });
@@ -3949,7 +3949,7 @@ async function openCve(kept) {
   await settle();
 }
 
-test("a card that keeps its detail shows the stored one at once, under the server's words for it", async () => {
+test("a card that keeps its detail shows the stored one at once, with the server's words and its age", async () => {
   gets.keptAnswer = KEPT;
   keptGets = 0;
   posts.length = 0;
@@ -3958,6 +3958,7 @@ test("a card that keeps its detail shows the stored one at once, under the serve
   assert.equal(posts.length, 0);    // nothing ran
   const head = byClass(panelBody(), "kept-head")[0];
   assert.equal(byClass(head, "kept-when")[0].textContent, "From the run at 08:00, 3 h ago");
+  assert.equal(byClass(head, "age")[0].dataset.updated, String(T - 3 * 3600));    // and it keeps moving, as a card's age does
   const md = byClass(panelBody(), "md")[0];
   assert.match(md.html, /By package/);    // the whole output, its detail block drawn in place
   // Run now runs it live in the same place, and the status after it brings the card that run left
@@ -3984,7 +3985,8 @@ test("a card that keeps no detail runs it live at once, as before, and asks for 
 });
 
 test("the server's words say why no run since replaced a grey card's stored detail, as it wrote them", async () => {
-  gets.keptAnswer = { ...KEPT, said: "From the run at 2026-11-09 14:00, 2 d ago; runs since then failed: exit 1" };
+  gets.keptAnswer = { ...KEPT, said: "From the run at 2026-11-09 14:00", at: T - 2 * 86400,
+    why: "runs since then failed: exit 1" };
   posts.length = 0;
   await openCve(true);
   assert.equal(posts.length, 0);

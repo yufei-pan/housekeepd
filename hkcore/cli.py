@@ -771,11 +771,14 @@ def _kept_detail(client, tool, host):
 
 
 def _show_kept(client, kept, raw):
-    """Prints a stored detail as a run's output is printed, the server's words for it first on stderr (when its run
-    was, how long ago, and why none since replaced it; a pipe or a cut result keeps them), and returns the exit its run
+    """Prints a stored detail as a run's output is printed, first on stderr (a pipe or a cut result keeps it) the
+    server's words for when its run was, how long ago, and why none since replaced it, and returns the exit its run
     had."""
+    words = "%s, %s" % (kept["said"], _age_of(kept["at"]))
+    if kept.get("why"):
+        words += "; " + kept["why"]
     again = "hk read %s %s --detail --fresh" % (kept["tool"], kept["host"])
-    say("%s; %s runs it now\n" % (term.safe(kept["said"]), term.safe(again)), sys.stderr)
+    say("%s; %s runs it now\n" % (term.safe(words), term.safe(again)), sys.stderr)
     output = kept["output"]
     tty = sys.stdout.isatty()
     if tty and not raw:

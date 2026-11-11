@@ -1641,23 +1641,29 @@ cards from the markdown with `md.js` and charts with `chart.js`, and streams a t
 A tap on a card opens its detail: per host, a live `--detail` run, except where the status's section says
 `detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's). There the panel shows
 `GET /api/detail?tool=&host=` at once: `{tool, host, kept}`, and with `kept` the stored output whole, its `run_id`,
-its `exit` (kept on the `latest` row, so it outlives the run's row), `at`, and `said`, the server's words for it: "From
-the run at 14:00, 3 h ago", with the date when that isn't today, and while the card is grey, why no run since has
-replaced it ("…; runs since then failed: <the card's grey reason>"). The page draws `said` (as of opening the panel)
-and Run now, which runs it live in the same place and polls when it ends. That run (`--detail`, no arguments, of a
-tool that keeps its detail) is the scheduled run's twin, so `run_now` applies it as one: the card, its findings and the
-stored detail all follow it, its run row stays `scheduled = 0`, and the next scheduled run moves a whole `every` on
-(unless one is running then). Any other manual run is applied to nothing, as before. An answer that isn't `kept`, a refusal, or
+its `exit` (kept on the `latest` row, so it outlives the run's row), `at`, `said`, the server's words for when the run
+was ("From the run at 14:00", with the date when that isn't today), and while the card is grey `why`, why no run since
+has replaced it, in the card's own grey terms ("the host is unreachable now", or "runs since then failed: <reason>").
+The page draws `said`, the age from `at` (`ago`, moving as a card's does), `why`, and Run now, which runs it live in the
+same place and polls when it ends. That run (`--detail`, no arguments, of a tool that keeps its detail) is the
+scheduled run's twin, so `run_now` applies it as one: the card, its findings and the stored detail all follow it, and
+its run row stays `scheduled = 0`. It holds the instance's run slot as the scheduled run does (`_running`), so no
+scheduled run starts beside it, and frees it the same way (`_slot_free`): the next run is a whole `every` on, or at
+once when something marked it due meanwhile (`_rerun`). A Run now that finds the slot taken (the scheduled run is
+running) is a plain manual run: shown, applied to nothing. Any other manual run is applied to nothing, as before. An answer that isn't `kept`, a refusal, or
 no answer runs it live, so an older housekeepd, or a store not yet holding a detail run, still works. The route takes
 what a run takes for its tool and host (`Engine._instance`): 404 for one a run couldn't name (a tool on several hosts
 needs `host`), 409 for a tool that's off; it leaves through the door like every answer. The largest stored detail
 seen is 24 KB (the CVE watch on the largest host), well under the runner's 1 MiB output cap; the poll carries only
 `detail_kept`, never the output.
 The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scroll past its end stops there
-(`overscroll-behavior: contain`); while the panel is open the page under it can't scroll (`html:has(dialog.panel[open])
-{ overflow: hidden }`), so on a phone a drag on the panel's head, or past its body's end, never moves the page, and the
-page is where it was when the panel closes (Safari on a phone moved it, 2026-11-11; checked in WebKit, Chromium and
-Firefox at phone and desktop sizes). The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
+(`overscroll-behavior: contain`, Safari 16 on), so a drag inside a body with something to scroll stays in it. While
+the panel is open the page under it is locked (`html:has(dialog.panel[open]) { overflow: hidden }`), which covers a drag
+on the panel's head and one in a body with nothing to scroll; the page is where it was when the panel closes (Safari
+on a phone moved it, 2026-11-11). Checked in Playwright's WebKit (an iPhone 13 profile with touch), Chromium and
+Firefox, at phone and desktop sizes: the page didn't move. Playwright's WebKit is not iOS Safari: iOS Safari honours an
+`overflow: hidden` root lock against touch only from iOS 26.4 (WebKit bugs 240859 and 236561; Safari 26.4's release
+notes), so on an older iOS, with the page scrolled down, a drag on the head or on a short body can still move it. The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
 desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
 `#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
@@ -1828,8 +1834,9 @@ case`'s two-word form taps, which is what made its prefix unsafe. `hk read` is `
 second bare word as the host; `run_now` refuses a `changes` or `needs_confirm` tool with a 409 whose message is
 `toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> takes a confirm: use hk run"). `hk read <tool>
 [host] --detail` with no parameters first asks `GET /api/detail`, and when it answers `kept` prints the stored output as a
-run's is printed, its exit the stored run's; first, on stderr (a pipe or a cut result keeps it), the server's `said`
-and `hk read <tool> <host> --detail --fresh runs it now`. With `HK_CASE` set it sends no case: there is no run to name
+run's is printed, its exit the stored run's; first, on stderr (a pipe or a cut result keeps it), the server's `said`,
+the age from `at` (`term._age`), the server's `why` when there is one, and `hk read <tool> <host> --detail --fresh runs
+it now`. With `HK_CASE` set it sends no case: there is no run to name
 it, and a Claude turn's evidence is its own tool line in the case's timeline, which holds what `hk read` printed,
 stderr too, kept or run. `--fresh`, any parameter, an answer that isn't
 `kept` or any refusal runs it now as before, so the run says what is wrong; only "not answering" and a refused token
