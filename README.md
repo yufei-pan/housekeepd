@@ -858,8 +858,8 @@ Each is explained in `docs/limitations.md`.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
-  or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like (those
-  push whenever installed); a library loaded per job or on demand stays on the card under "no service runs it", and a
+  or has a setuid or setgid file of as the tool runs (every 6 hours), or that is all scripts, jars or the like, or ships
+  Python, Perl, PHP or Ruby code beside its library (those push whenever installed, unused bindings too); a library loaded per job or on demand stays on the card under "no service runs it", and a
   program reading a package's files then (a backup) can make it count.
 - A process in a kept container still mapping a library that an upgrade inside it replaced makes every known-exploited
   CVE in that container push, marked "counted live, not read", until the container restarts.

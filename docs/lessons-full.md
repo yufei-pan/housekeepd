@@ -667,7 +667,11 @@ entries go last, in the same commit as the change:
 - Second round (the stack's review): both sides still missed code an interpreter reads and never maps, PHP apps, Python and Perl modules, jars that are not held open. A source whose binary packages are all architecture-independent (dpkg `all`, rpm and apk `noarch`, pacman `any`) now counts as live wherever it is held, on the host (`hkinv.machines`) and in a container (`hkinv.container_package_files`, which reads the machines with the files); a source with one machine package is judged by the files as before. `hkinv.mapped_files` reads the whole maps file a line at a time: its 16 MiB cut dropped exactly the libraries loaded at start, which sit at its end. Lesson: a test of "runs" built on one kernel signal (maps) is blind to everything that runs without it; name the ways a file can run, and test each. Architecture-independence is the exception to "seen running": no reading of a process can see such code run, so held counts; the card calls it "held as interpreted code", never "running" (`Subject.held`), and a setuid or setgid file in it counts as running. This rule was added on the agents' own call; later that day the
   user, asked by another agent and not told of it, picked "Accept, write it down" for such packages not pushing. Told of
   the contradiction, and that CISA's list names WordPress and Roundcube, the user picked "Push whenever installed
-  (Recommended)" the same day, so it stays. Lesson: a rule added on our own call that touches a cost the user is deciding is a question for them at once,
+  (Recommended)" the same day, so it stays. Asked then about a pure-script package from a source that also ships compiled code (bindings beside
+  a library), the user picked "Push for script files too (Recommended)": an installed package of the source that ships
+  Python, Perl, PHP or Ruby code counts as held (`hkinv.holds_script`). A first look at the fleet showed the crash
+  reporter's and the debugger's hooks (an apport hook in most Ubuntu sources, gdb helpers) would have made nearly every
+  source held, so those folders are left out. Lesson: a rule added on our own call that touches a cost the user is deciding is a question for them at once,
   not a Call to confirm afterwards.
 
 ## 2026-11-11 Reachable means beyond loopback or published by a tunnel

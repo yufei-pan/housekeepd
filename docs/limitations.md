@@ -307,8 +307,12 @@ don't raise these again.
   hours), and names only the containers where it is live; host packages are judged by the same test. A library a
   container loads per job or on demand (a converter it starts per request, an extension loaded by one query) doesn't
   push unless it happens to be loaded then; it sits on the card under "no service runs it", and `--detail` names the
-  containers that hold it. A package whose source's packages there are all architecture-independent (pure Python, Perl
-  or PHP, jars) pushes wherever it is installed, used or not, and the card calls it "held as interpreted code". A
+  containers that hold it. A source whose packages there are all architecture-independent (pure Python, Perl or PHP,
+  jars), or one of whose installed packages ships Python, Perl, PHP or Ruby code (by its suffix, or an executable
+  whose first line starts one of those interpreters), pushes wherever it is installed, used or not, and the card calls
+  it "held as interpreted code": so unused bindings beside a library push too. Docs and data don't count, nor (ours)
+  the hooks for the crash reporter, the debugger and the packaging checker under `/usr/share/apport`, `/usr/share/gdb`,
+  `/usr/share/gcc*` and `/usr/share/lintian`, which no service runs and which Ubuntu ships for most sources. A
   container counts as having everything it holds live, as before, when that can't be told: its main process unknown (or
   on the host's root), a name both docker and podman use, none of its counted processes' maps read, or its hit
   packages' file lists not read whole (the card names such a container). Two more ways it can push for a package
@@ -338,7 +342,14 @@ don't raise these again.
   contradicts your pick. (2) CISA's known-exploited list does name such packages: WordPress and Roundcube (PHP) are in
   it. (…) Which?", picked "Push whenever installed (Recommended)": "Any installed pure-script package with a
   known-exploited CVE pushes, used or not. No misses. The cost is a push for one installed but unused: rare, since the
-  list seldom names script packages, and you'd want to remove it anyway."
+  list seldom names script packages, and you'd want to remove it anyway." Script code in a mixed source, 2026-11-11:
+  asked "(…) a gap in 'Push whenever installed': it covers a source package that ships only script packages. A
+  pure-Python, Perl or PHP package built from a source that also ships compiled code (e.g. Python bindings shipped with
+  a C library) is still judged by its files, so if a service imports it and closes it, it doesn't push. I had told you
+  'No misses'. Which?", the user picked "Push for script files too (Recommended)": "An installed package of the hit's
+  source that ships Python, Perl, PHP or Ruby files counts as held and pushes, used or not, matching your 'no misses'
+  pick. Data-only packages (docs, locales) don't count. The cost is the occasional push for installed but unused
+  bindings."
 
 ### A file held open when the watch runs counts its package as in use
 - Kind: known limitation.

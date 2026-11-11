@@ -199,7 +199,8 @@ LIBC = "/usr/lib/x86_64-linux-gnu/libc.so.6"    # as a process maps it; Debian 1
 LOCALE = "/usr/lib/locale/C.utf8/LC_CTYPE"    # mapped by most processes, and in no package
 
 
-APP_FILES = ("/usr/bin/app-helper", "/usr/share/app/app.py", "/usr/share/app/app.jar")    # what package `app` lists
+APP_FILES = ("/usr/bin/app-helper", "/usr/share/app/main", "/usr/share/app/app.jar")    # what package `app` lists; its
+#   script has no suffix and isn't executable, so only running it makes it count
 
 
 def kept(host, name, pid, exe="/usr/bin/server", argv=None, maps=(LIBC,), fds=(), tty=0, lists=True, libc="2.36-9"):
@@ -452,7 +453,7 @@ def test_a_container_runs_a_package_by_what_the_host_counts(tool, host, fake, ho
     """Each way alone, with nothing of the package mapped: the host's packages run by the same test."""
     docker(host, [ctr("db", pid=70)])
     exe, argv, fds = {"its exe": ("/usr/bin/app-helper", None, ()),
-                      "its script": ("/usr/bin/python3.11", ["python3", "/usr/share/app/app.py"], ()),
+                      "its script": ("/usr/bin/python3.11", ["python3", "/usr/share/app/main"], ()),
                       "an open file": ("/usr/bin/java", None, ["/usr/share/app/app.jar", "socket:[7]", "pipe:[8]"]),
                       "a setuid file": ("/usr/bin/server", None, ())}[how]
     root = kept(host, "c", 70, exe=exe, argv=argv, maps=(LOCALE,), fds=fds)
@@ -467,7 +468,7 @@ def test_a_container_runs_a_package_by_what_the_host_counts(tool, host, fake, ho
 
 def test_a_container_package_none_of_those_ways_reach_does_not_run(tool, host, fake):
     docker(host, [ctr("db", pid=70)])
-    root = kept(host, "c", 70, argv=["/usr/bin/server", "/usr/share/app/app.py"], maps=(LOCALE,), fds=["/etc/app.conf"])
+    root = kept(host, "c", 70, argv=["/usr/bin/server", "/usr/share/app/main"], maps=(LOCALE,), fds=["/etc/app.conf"])
     (root / "usr/bin").mkdir(parents=True)
     (root / "usr/bin/app-helper").write_text("elf")    # no setuid bit
     app_on_kev(fake)
@@ -1958,6 +1959,23 @@ def test_a_source_with_a_machine_package_held_is_not_live_for_its_independent_on
     assert "cve:kev:" + A not in r.findings and "1 known exploited, no service runs any" in r
 
 
+def test_a_mixed_sources_script_package_installed_and_unused_is_held(tool, host, fake):
+    """The user's pick (2026-11-11, "Push for script files too"): bindings beside a library push, used or not."""
+    image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]),
+                            "python3-foo": ("foo", "amd64", ["/usr/lib/python3/dist-packages/foo/__init__.py"])})
+    foo_on_kev(fake)
+    r = go(tool, host, fake, ["--detail"])
+    assert r.findings["cve:kev:" + A].text.endswith("foo 1.0-1 in container app")
+    assert "held as interpreted code" in r
+
+
+def test_a_source_whose_only_independent_package_is_data_or_docs_is_not_held(tool, host, fake):
+    image(host, "app", 70, {"libfoo1": ("foo", "amd64", ["/usr/lib/libfoo.so.1"]),
+                            "foo-doc": ("foo", "all", ["/usr/share/doc/foo/examples/demo.py", "/usr/share/foo/x"])})
+    foo_on_kev(fake)
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
+
+
 def test_an_alpine_noarch_package_is_live_held_at_all(tool, host, fake):
     root = host.root / "containers/app"
     host.put("containers/app/lib/apk/db/installed", "P:musl\nV:1.2.5-r21\no:musl\nA:x86_64\n\n"
@@ -2106,6 +2124,17 @@ def test_a_host_source_with_a_machine_package_is_not_live_for_its_independent_on
     hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
     fake.add_kev(A, "VendorF", "Foo")
     assert "cve:kev:" + A not in go(tool, host, fake).findings
+
+
+def test_a_host_sources_script_package_installed_and_unused_is_held(tool, host, fake):
+    host_foo(host)
+    host.package("libfoo-perl", "1.0-1", source="foo")
+    host.machines["libfoo-perl"] = "amd64"    # an XS binding: machine code beside its .pm
+    host.files["libfoo-perl"] = ["/usr/lib/x86_64-linux-gnu/perl5/5.40/Foo.pm"]
+    hit(fake, record("DEBIAN-" + A, name="foo"), name="foo", version="1.0-1")
+    fake.add_kev(A, "VendorF", "Foo")
+    r = go(tool, host, fake)
+    assert "cve:kev:" + A in r.findings and "held as interpreted code" in r
 
 
 def test_package_machines_that_do_not_answer_are_exit_3(tool, host, fake):

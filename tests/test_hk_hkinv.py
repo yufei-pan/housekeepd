@@ -1290,3 +1290,22 @@ def test_a_target_host_name_is_read_up_to_the_longest_dns_name(host_len, whole):
     assert len(name) == host_len
     targets, entries, got = hkinv._config_targets('localIP = "%s"\nlocalPort = 6543\n' % name)
     assert got is whole and bool(targets) is whole
+
+
+def test_holds_script_by_name_or_by_an_interpreters_shebang_never_in_docs_or_tooling(tmp_path):
+    def put(rel, text, mode=0o644):
+        f = tmp_path / rel.lstrip("/")
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+        f.chmod(mode)
+        return rel
+    root = str(tmp_path)
+    assert hkinv.holds_script(["/usr/lib/libfoo.so.1", "/usr/share/perl5/Foo.pm"], root)
+    assert not hkinv.holds_script(["/usr/share/doc/foo/examples/demo.py", "/usr/share/apport/package-hooks/source_foo.py",
+                                   "/usr/share/gdb/auto-load/libfoo.so-gdb.py", "/usr/share/gcc-16/python/x/__init__.py"], root)
+    tool = put("/usr/bin/foo-tool", "#!/usr/bin/env python3\nprint(1)\n", 0o755)
+    assert hkinv.holds_script([tool], root)
+    assert hkinv.holds_script([put("/usr/bin/foo-perl", "#! /usr/bin/perl -w\n", 0o755)], root)
+    assert not hkinv.holds_script([put("/usr/bin/foo-sh", "#!/bin/sh\n", 0o755)], root)    # a shell script: not these
+    assert not hkinv.holds_script([put("/usr/bin/foo-ro", "#!/usr/bin/python3\n")], root)    # no one can run it
+    assert not hkinv.holds_script([put("/usr/bin/pythonic", "#!/usr/bin/pythonista\n", 0o755)], root)

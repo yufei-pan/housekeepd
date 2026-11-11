@@ -679,9 +679,10 @@ def container_runs(r, name, wanted):
     interpreted code held. Live is `runs`, as for the host's packages: its processes are those sharing its main process's
     root, and the paths are as the container sees them (`container_programs`). A person's terminal in it (`docker exec
     -it`), one other than its main process's (a container started with `-t` has its console), doesn't count without a
-    listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the host. A package all of whose binary packages there are architecture-independent
-    (scripts, jars, PHP: interpreters read them and never map them) is live held at all. None when that can't be told:
-    its processes not known, none of their maps read, a deleted exe or code mapping no package lists (a library upgraded
+    listener in its own network namespace; a process with no terminal (`docker exec -i`) counts, as on the host. A
+    source all of whose binary packages there are architecture-independent (scripts, jars, PHP: interpreters read them
+    and never map them), or one of whose files there is script code (`hkinv.holds_script`: a binding beside a library),
+    is live held at all. None when that can't be told: its processes not known, none of their maps read, a deleted exe or code mapping no package lists (a library upgraded
     in place), or the packages' file lists not read whole (which goes on `r.lists_unread`)."""
     if r.members[name] is None:
         return None
@@ -704,7 +705,7 @@ def container_runs(r, name, wanted):
         r.lists_unread.append(name)
         return None
     live = {key for key, f in files.items() if runs(f, paths, hkinv.setuid_files(f, root))}
-    held = independent - live
+    held = {key for key, f in files.items() if key not in live and (key in independent or hkinv.holds_script(f, root))}
     return live | held, held
 
 
@@ -732,7 +733,8 @@ def judge_loaded(r, kev):
 def judge_running(r, kev, served, maps):
     """Whether a service runs something of each host package hit by the list: a file of it among what `served`
     processes run (exe or script), map or hold open, or a setuid or setgid one (`runs`); else whether every package of
-    it is architecture-independent, which counts held at all (`held`), as in `container_runs`; else, when its file list
+    it is architecture-independent, or one of its files is script code (`hkinv.holds_script`), which counts held at all
+    (`held`), as in `container_runs`; else, when its file list
     didn't read whole, it counts as live (`untold`, named on the card), as a kept container's does: no exit 3, since the
     fallback pushes. The file test comes first, and reads what part of the list did come back, so what is seen running
     is called running. Read only for those: it costs a question each, and the served processes' open files are read
@@ -748,7 +750,8 @@ def judge_running(r, kev, served, maps):
         files, ok = hkinv.package_files(s.packages, r.info, r.run)
         if runs(files, running, hkinv.setuid_files(files, r.root)):    # a list read in part still shows what runs
             s.runs = True
-        elif all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages):
+        elif all(machines.get(n) and machines[n] <= hkinv.INDEPENDENT for n in s.packages) or \
+                hkinv.holds_script(files, r.root):
             s.runs = True
             s.held.add("")
         elif not ok:

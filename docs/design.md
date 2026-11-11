@@ -224,7 +224,11 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
   hits a host package) of host processes, or a setuid or setgid one; or every package of it is architecture-independent
   (`hkinv.machines`: dpkg's `all`, rpm's and apk's `noarch`, pacman's `any`), which counts held at all, since
-  interpreters read such code (PHP, Python, Perl, jars) and never map it. Maps are read whole, a line at a time: the
+  interpreters read such code (PHP, Python, Perl, jars) and never map it; or one of its files is Python, Perl, PHP or
+  Ruby code (`hkinv.holds_script`: by suffix, or an executable whose first line starts one of those interpreters;
+  docs and the crash reporter's, debugger's and packaging checker's hooks, `SCRIPT_TOOLING`, left out), which counts
+  held the same way, so bindings beside a library push installed and unused (the user's pick, 2026-11-11, "Push for
+  script files too"). Maps are read whole, a line at a time: the
   libraries sit at their end. A process with a controlling terminal and no TCP or UDP listener doesn't count: it is
   nearly always a person's or their editor's, and it serves no one. Only an interpreter (the exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a
   JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
@@ -238,7 +242,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
   console on all its own processes; one with no terminal, such as what `docker exec -i` or a plain `docker exec` runs,
   counts, as a host program with no terminal does) runs, maps or has open a file of it, or a file of it in the container is setuid or
-  setgid, or all its packages there are architecture-independent. Paths are as the container sees them, and the
+  setgid, or all its packages there are architecture-independent or one of its files there is script code, as on the
+  host. Paths are as the container sees them, and the
   package's files and machines come from one read of the container's own database (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
   place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
@@ -272,9 +277,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   runs") only where something is seen to run, map or hold open a file, or a setuid or setgid one is held. A CVE live
   only because what runs it couldn't be read (a kept container's processes or file lists, a host package's file list:
   `Subject.untold`) is "counted live, not read" (section "Known exploited, counted live: what runs it couldn't be
-  read"); one live only because an architecture-independent package is held is "held as interpreted code"
+  read"); one live only because an architecture-independent package or script code is held is "held as interpreted code"
   (`Subject.held`). Each pushes the same. `judge_running` tries the file test first, on whatever part of the list came
-  back (`dpkg-query -L` prints what it read before failing on another package), then architecture-independence, and
+  back (`dpkg-query -L` prints what it read before failing on another package), then architecture-independence or
+  script code, and
   only then counts an unread file list as live: a package that never needs its list is never counted live for want
   of it, and a host package whose list doesn't read is counted live with the card line "File lists not read whole, so all
   they hold counts as live: host packages <names>", as a kept container's is.

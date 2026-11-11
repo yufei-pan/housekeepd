@@ -465,6 +465,42 @@ def setuid_files(paths, root="/"):
     return found
 
 
+
+SCRIPT_SUFFIXES = (".py", ".pl", ".pm", ".php", ".rb")    # Python, Perl, PHP and Ruby code, read by an interpreter
+_SCRIPT_SHEBANG = re.compile(rb"#![ \t]*\S*/(?:env[ \t]+(?:-\S+[ \t]+)*)?(?:python|perl|php|ruby)[0-9.]*(?:[ \t]|$)",
+                             re.M)
+SHEBANG_BYTES = 128    # a shebang is one line, and the kernel reads at most 256 bytes of it; 128 hold every one seen
+SCRIPT_TOOLING = ("/usr/share/doc/", "/usr/share/apport/", "/usr/share/gdb/", "/usr/share/gcc", "/usr/share/lintian/",
+                  "/usr/share/man/", "/usr/lib/debug/")    # code no service runs: examples, the crash reporter's and the
+#   debugger's hooks (Ubuntu ships an apport hook, source_<package>.py, for most sources; gcc's libstdc++ printers sit in
+#   /usr/share/gcc*/python), the packaging checker's. Measured on the fleet, 2026-11-11: with these in, a JDK counted
+#   as held for its apport hook and its gdb helper, and libstdc++ for its printers
+
+
+def holds_script(paths, root="/"):
+    """True when one of a package's files `paths` under `root` is Python, Perl, PHP or Ruby code: named so
+    (SCRIPT_SUFFIXES), or a regular file someone can run whose first line starts that interpreter. Docs and tooling no
+    service runs (SCRIPT_TOOLING) are left out. Names are tried first,
+    so a file is read only when none says so; an off-limits path or one through a link is not read, and under a root
+    not the host's own (a container's) no folder on another device is entered, as in `setuid_files`."""
+    paths = sorted(p for p in paths if not p.startswith(SCRIPT_TOOLING))
+    if any(p.endswith(SCRIPT_SUFFIXES) for p in paths):
+        return True
+    globs = hktool.off_limits()
+    for path in paths:
+        try:
+            fd = _open_contained(root, path, globs, one_fs=root != "/")
+            if fd is None:
+                continue
+            try:
+                if os.fstat(fd).st_mode & 0o111 and _SCRIPT_SHEBANG.match(os.read(fd, SHEBANG_BYTES)):
+                    return True
+            finally:
+                os.close(fd)
+        except (OSError, ValueError):
+            continue
+    return False
+
 DNF_CACHE = "/var/cache/dnf"
 _DNF_REPO = re.compile(r"(.+)-[0-9a-f]{16}")    # a cache folder is the repository's id, a dash and a hash
 _DNF_REPOQUERY = ["dnf", "-C", "-q", "repoquery", "--installed", "--qf", "%{name}\\t%{from_repo}"]
