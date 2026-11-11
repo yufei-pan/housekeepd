@@ -398,13 +398,15 @@ def package_files(names, os_info, run=run_cmd):
 
 
 def setuid_files(paths, root="/"):
-    """Those of the host files `paths` with the setuid or setgid bit. An off-limits path, by name or through a link, or
-    one that isn't a regular file, is not one."""
+    """Those of the files `paths` under `root` with the setuid or setgid bit. An off-limits path, by name or through a
+    link, or one that isn't a regular file, is not one. Under a root that is not the host's own (a container's), a
+    folder on another device is not entered: a setuid program sits in the image, and a bind-mounted volume there can be
+    a host disk, asleep or off limits under a name the globs don't know."""
     globs = hktool.off_limits()
     found = set()
     for path in paths:
         try:
-            fd = _open_contained(root, path, globs)
+            fd = _open_contained(root, path, globs, one_fs=root != "/")
             if fd is None:
                 continue
             try:

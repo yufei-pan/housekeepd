@@ -209,6 +209,34 @@ def test_a_file_is_not_judged_by_its_device(tmp_path, monkeypatch):
     assert hkinv.read_contained(str(tmp_path), "a/b/c") == b"x"
 
 
+def test_a_container_setuid_look_does_not_step_onto_another_device(tmp_path, monkeypatch):
+    """A volume bind-mounted in a container can be a host disk: a setuid look under a container's root stops at a folder
+    on another device, as `read_contained` does; the host's own root crosses. A file on its own device (overlayfs) is
+    still judged."""
+    shm = other_device_dir()
+    name = "hk-setuid-%d" % os.getpid()
+    path = Path(shm) / name
+    path.write_text("elf")
+    try:
+        path.chmod(0o4755)
+        assert hkinv.setuid_files({"/shm/" + name}, "/dev") == set()    # a root that is not the host's own
+        assert hkinv.setuid_files({"/dev/shm/" + name}, "/") == {"/dev/shm/" + name}
+    finally:
+        path.unlink()
+    put(tmp_path, "usr/bin/helper", "elf")
+    (tmp_path / "usr/bin/helper").chmod(0o4755)
+    real = os.fstat
+
+    def other_device(fd):
+        st = real(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return st
+        return os.stat_result((st.st_mode, st.st_ino, st.st_dev + 1, st.st_nlink, st.st_uid, st.st_gid, st.st_size,
+                               int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+    monkeypatch.setattr(os, "fstat", other_device)
+    assert hkinv.setuid_files({"/usr/bin/helper"}, str(tmp_path)) == {"/usr/bin/helper"}
+
+
 def test_a_proc_root_is_followed():
     """F8: /proc/<pid>/root is a magic link: O_NOFOLLOW on it would give ENOTDIR."""
     data = hkinv.read_contained("/proc/self/root", "etc/os-release")
