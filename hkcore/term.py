@@ -696,9 +696,8 @@ def claude_line(claude):
     unknown = len(states) - states.count("working") - len(waiting) - states.count("idle")
     if unknown:
         parts.append("%d in another state" % unknown)
-    agents = sum(s.get("agents") or 0 for s in open_)    # none from a daemon from before subagents were counted
-    if agents:
-        parts.append("%d subagent%s" % (agents, "" if agents == 1 else "s"))
+    if claude.get("agents_words"):    # the server's total: none from a daemon from before it was sent
+        parts.append(safe(str(claude["agents_words"])))
     elif claude.get("agents_note"):    # no hook has run since the boot: none counted is no "none"
         parts.append(safe(str(claude["agents_note"])))
     if unreadable:

@@ -1,4 +1,4 @@
-"""The subagents each Claude Code process has working: kept by a Claude Code hook (`bin/hk-subagents`, README "The
+"""The subagents each Claude Code process has at work: kept by a Claude Code hook (`bin/hk-subagents`, README "The
 subagents hook") and counted into the status (sessions.py), for the user's sessions and housekeepd's own turns alike. A
 session's record says nothing of its subagents, and a transcript can't tell a finished agent from a running one (both
 end on a tool result), so only the hook knows.
@@ -8,17 +8,18 @@ What the hooks do, measured on Claude Code 2.1.322 (2026-11-11, throwaway sessio
   task ends and wakes it, or when SendMessage resumes it.
 - `SubagentStop` fires when its turn ends, also when it ends its turn to wait on its own background command, as a
   builder waits on its test suite. It is still at work then: its Bash call's PostToolUse (`agent_id`, and
-  `tool_response.backgroundTaskId`; a Monitor's: `taskId`) said the task is its own, and while that task is in the
-  session's list of what runs, the agent counts. Claude Code's own record says `shell` meanwhile (the chip: working).
-- Every `SubagentStop` and every `Stop` carries `background_tasks`: the session's background work in flight (each
-  `id`, `type` "subagent", "shell", "monitor" and more, `status`), the stopping agent itself still among it. Claude
-  Code lists only tasks whose status is running or pending (of pending, running, completed, failed, killed, paused),
-  and never one in the foreground: in `claude -p` an agent the main agent waits on is in no list. So a SubagentStop
-  decides only its own agent, and the main agent's Stop (which can't come while it waits on a foreground agent) the
-  rest: a record of an agent its list doesn't name, with no task of its own in it, is of one that ended unseen (a kill
-  from the task list, a hook that failed), and goes. A record no list has named yet is kept if it was written in the
-  last RECENT_S (the agent may have started after the list was made); one a list named goes at once. `StopFailure`
-  carries no list.
+  `tool_response.backgroundTaskId`; a Monitor's: `taskId`) said the task is its own, and while that task runs the
+  agent counts. Claude Code's own record says `shell` meanwhile (the chip: working). A Monitor that ends with no output
+  wakes no one and fires nothing: its PostToolUse also gives `timeoutMs` and `persistent`, and one that isn't
+  persistent ends by that time at the latest, so it counts no longer than that.
+- Every `SubagentStop` and every `Stop` carries `background_tasks`: the session's background work in flight (each `id`,
+  `type` "subagent", "shell", "monitor" and more, `status`), the stopping agent itself still among it: only running and
+  pending tasks (the filter in Claude Code's own code; only running was seen), and never one in the foreground: in
+  `claude -p` an agent the main agent waits on is in no list. So a SubagentStop decides only its own agent, and the main
+  agent's Stop (which can't come while it waits on a foreground agent) the rest: a record its list doesn't name is of an
+  agent or a task that ended unseen (a kill from the task list, a hook that failed), and goes. A record no list has
+  named yet is kept if it was written in the last RECENT_S (the agent may have started after the list was made); one a
+  list named goes at once. `StopFailure` carries no list.
 - TaskStop ends an agent with no `SubagentStop`. Its PostToolUse names it (`tool_input.task_id`): the record goes then.
   An agent whose turn an API error ends (a usage limit, a model that doesn't exist) gets `StopFailure` with its
   `agent_id` in place of `SubagentStop`: the record goes then too. A kill from the task list fires nothing for the
@@ -30,13 +31,16 @@ What the hooks do, measured on Claude Code 2.1.322 (2026-11-11, throwaway sessio
   names too, not by the session id: the count follows the process through a `/clear`, and a record left by a process
   that died is never read again (that pid is gone, or is another process's).
 
-One empty file per working agent, `<pid>.<start time>.<agent id>`, and one per background task an agent started,
-`<pid>.<start time>.<agent id>.<task id>` (never counted), in one folder: an event creates or unlinks files, so nothing
-needs a lock. The folder is on tmpfs under /run, since every session ends at a reboot, and with them all a record
-names. The hook makes it on every event, so a folder that isn't there means no hook has run since the boot: the
-status says the subagents aren't tracked, never that there are none. The hook and the daemon run as the same user (the
-sessions listed are the daemon's user's), so both find the folder from that user alone (`folder`)."""
+One empty file per agent running a turn, `<pid>.<start time>.<agent id>`, and one per background task an agent started,
+`<pid>.<start time>.<agent id>.<task id>` (`.<deadline>` after it for a Monitor that isn't persistent: epoch seconds),
+in one folder: an event creates or unlinks files, so nothing needs a lock. An agent counts while it has either: its own
+goes at its SubagentStop, and a task's while it runs. The folder is on tmpfs under /run, since every session ends at a
+reboot, and with them all a record names. The hook makes it once it has found a Claude Code session above it, so a
+folder that isn't there means no hook has run under one since the boot: the status says the subagents aren't tracked,
+never that there are none. The daemon runs as root and lists root's sessions: the hook in those sessions runs as root
+too, so both use FOLDER."""
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -46,12 +50,13 @@ from hkcore.sessions import PROC, _stat, config_dir
 
 # an agent's or a task's id ("a" and 16 hex digits, "b" and 8 more in 2.1.322): anything else names no file. A record
 # is the pid and start time (/proc/<pid>/stat field 22) of the session's process, then the agent, then for a task the
-# task: one more dot, so the two never match each other's pattern.
+# task and, for a Monitor, when it ends at the latest: more dots, so the two never match each other's pattern.
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 RECORD = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)" % ID.pattern)
-TASK = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)\.(%s)" % (ID.pattern, ID.pattern))
-# The tools whose PostToolUse names a background task the agent running them started, and the field naming it. Bash
-# has it however the command went to the background (run_in_background, a timeout, moved by the user).
+TASK = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)\.(%s)(?:\.([0-9]+))?" % (ID.pattern, ID.pattern))
+# The tools whose PostToolUse names a background task the agent running them started, and the field naming it.
+# Measured with Bash's `run_in_background` and a Monitor (2026-11-11). Claude Code's own code also sets
+# `backgroundTaskId` for a command moved to the background at its timeout or by the user: not measured.
 STARTS = {"Bash": "backgroundTaskId", "Monitor": "taskId"}
 # A record this new, that no list has named yet, is kept by a list that doesn't name it: the agent may have started
 # after the list was made. The hook took 10 ms at load 20, and up to 0.97 s run 64 at once on 32 cores (320 runs,
@@ -61,31 +66,25 @@ RECENT_S = 10.0
 # Claude Code runs a hook under a shell: the session's process is two levels up. 8 leaves room for wrappers (env, nice,
 # timeout) and still stops long before init.
 UP = 8
+FOLDER = Path("/run/housekeepd-subagents")    # root's: the daemon and the sessions it lists run as root
 
 
-def folder(uid=None):
-    """Where the records are, for the user `uid` (this process's): /run/housekeepd-subagents for root, else
-    /run/user/<uid>/housekeepd-subagents (logind's tmpfs for a user, there while the user has a login session, as
-    every interactive session runs in)."""
-    uid = os.geteuid() if uid is None else uid
-    return Path("/run/housekeepd-subagents") if uid == 0 else Path("/run/user/%d/housekeepd-subagents" % uid)
-
-
-def counts(root):
-    """{(pid, start time): how many subagents that Claude Code process has working}, from the records in `root`; None
-    when there is no folder: no hook has run since the boot, so nothing is known. (The hook makes it, as the daemon's
-    user and 0700, so it is never there and unreadable.)"""
+def counts(root, now=None):
+    """{(pid, start time): how many subagents that Claude Code process has at work}, from the records in `root`: an
+    agent counts while it runs a turn (its own record) or waits on a task of its own that still runs (the task's, until
+    its deadline when it has one). None when there is no folder: no hook has run under a session since the boot, so
+    nothing is known. (The hook makes it, as root and 0700, so it is never there and unreadable.)"""
+    now = time.time() if now is None else now
     try:
         names = os.listdir(root)
     except OSError:
         return None
-    out = {}
+    agents = {}
     for name in names:
-        m = RECORD.fullmatch(name)
-        if m:
-            key = (int(m.group(1)), m.group(2))
-            out[key] = out.get(key, 0) + 1
-    return out
+        m = RECORD.fullmatch(name) or TASK.fullmatch(name)
+        if m and not (m.re is TASK and m.group(5) and int(m.group(5)) <= now):
+            agents.setdefault((int(m.group(1)), m.group(2)), set()).add(m.group(3))
+    return {key: len(ids) for key, ids in agents.items()}
 
 
 def session_process(pid, proc=PROC, claude=None):
@@ -105,46 +104,50 @@ def session_process(pid, proc=PROC, claude=None):
 def hook(data, root, *, pid=None, proc=PROC, claude=None, now=None):
     """One hook call, `data` the JSON Claude Code sent on stdin, `pid` the hook's parent (this process's, by default).
     Input it can't use and a folder it can't write are no error here; anything else raises, and the command
-    (bin/hk-subagents) is what keeps a session safe: it catches everything, prints nothing and exits 0."""
+    (bin/hk-subagents) is what keeps a session safe: it catches everything, prints nothing and exits 0. The folder is
+    made only once a Claude Code session is found above the hook, so it means a hook ran under one (a test run as root
+    outside a session leaves none)."""
     try:
         event = json.loads(data)
-        if not isinstance(event, dict):
-            return
-        os.makedirs(root, mode=0o700, exist_ok=True)    # on every event: "not tracked" ends with the first
-    except (OSError, ValueError):
+    except ValueError:
         return
-    name, agent = event.get("hook_event_name"), event.get("agent_id")
+    if not isinstance(event, dict):
+        return
+    name, agent, tool = event.get("hook_event_name"), event.get("agent_id"), event.get("tool_name")
     agent = agent if isinstance(agent, str) and ID.fullmatch(agent) else None
-    tool = event.get("tool_name")
+    now = time.time() if now is None else now
+    tasks = event.get("background_tasks") if isinstance(event.get("background_tasks"), list) else None
     if name == "SubagentStart" and agent:
         what = agent
     elif name == "PostToolUse" and tool in STARTS and agent:    # a task of its own, in the background
-        task = event["tool_response"].get(STARTS[tool]) if isinstance(event.get("tool_response"), dict) else None
+        response = event.get("tool_response") if isinstance(event.get("tool_response"), dict) else {}
+        task, bound = response.get(STARTS[tool]), response.get("timeoutMs")
         if not (isinstance(task, str) and ID.fullmatch(task)):
             return    # in the foreground
         what = agent + "." + task
+        if tool == "Monitor" and response.get("persistent") is not True and type(bound) in (int, float) and bound > 0:
+            what += ".%d" % math.ceil(now + bound / 1000)    # Claude Code's own end for it, at the latest
     elif name == "PostToolUse" and tool == "TaskStop":
         what = event["tool_input"].get("task_id") if isinstance(event.get("tool_input"), dict) else None
         if not (isinstance(what, str) and ID.fullmatch(what)):
             return
-    elif name in ("Stop", "SubagentStop") and isinstance(event.get("background_tasks"), list):
-        what = event["background_tasks"]
-    elif name in ("SubagentStop", "StopFailure") and agent:    # no list: a Claude Code that sends none; an API error
-        what = None
+    elif name == "Stop" and tasks is not None or name == "SubagentStop" and agent or name == "StopFailure" and agent:
+        what = None    # a SubagentStop with no usable agent id decides nothing: it is never the main agent's Stop
     else:
         return
     try:
         owner = session_process(os.getppid() if pid is None else pid, proc, claude)
         if owner is None:
             return
+        os.makedirs(root, mode=0o700, exist_ok=True)    # "not tracked" ends with the first hook under a session
         prefix = "%d.%s." % owner
         if name == "SubagentStart" or name == "PostToolUse" and tool != "TaskStop":
             Path(root, prefix + what).touch(mode=0o600)    # new again on a resume, for a list's RECENT_S
         elif name == "PostToolUse":
             _drop(root, prefix, what)
-        elif what is not None:
-            _settle(root, prefix, what, agent if name == "SubagentStop" else None, time.time() if now is None else now)
-        else:    # the agent's turn ended
+        elif tasks is not None and name != "StopFailure":
+            _settle(root, prefix, tasks, agent if name == "SubagentStop" else None, now)
+        else:    # the agent's turn ended, with no list: a Claude Code that sends none, or an API error
             _drop(root, prefix, agent)
     except OSError:
         pass    # a folder that can't be written: the session shows no subagents, as with no hook
@@ -158,31 +161,30 @@ def _drop(root, prefix, what):
 
 
 def _settle(root, prefix, tasks, stopping, now):
-    """A list of what the session has in flight: of the process's records, an agent's stays while the list names it or
-    a task of its own, a task's while the list names it, and each it keeps is marked as named (its time set to 0). The
-    rest go, but for those written in the last RECENT_S that no list has named yet: the list may have been made before
-    they were. So a record a list once named goes at the first list that misses it, and a resume's touch makes it new
-    again. Only running and pending entries count (all Claude Code lists, but a finished one never keeps a record).
-    `stopping` is the agent whose SubagentStop this is: only its own records are decided then (in `claude -p` its list
-    names no foreground agent, and a sibling may be one, still at work), its own, which its list still names, staying
-    only for a task of its own, however new."""
-    running = {t.get("id") for t in tasks if t.get("status") in ("running", "pending")}
+    """A list of what the session has in flight. At the main agent's Stop (`stopping` None), of the process's records an
+    agent's stays while the list names it, a task's while the list names its task, and each it keeps is marked as named
+    (its time set to 0); the rest go, but for those written in the last RECENT_S that no list has named yet: the list
+    may have been made before they were. So a record a list once named goes at the first list that misses it, and a
+    resume's touch makes it new again. At an agent's SubagentStop (`stopping` its id) only its own records are decided
+    (in `claude -p` its list names no foreground agent, and a sibling may be one, still at work): its own goes, its
+    turn having ended, and its tasks' stay while the list names them, so it counts while it waits on them. A task of
+    its own that the list doesn't name ended before it stopped: it goes too."""
+    running = {t.get("id") for t in tasks}
     names = [n for n in os.listdir(root)
              if n.startswith(prefix) and stopping in (None, n[len(prefix):].split(".")[0])]
-    owners = {m.group(3) for m in map(TASK.fullmatch, names) if m and m.group(4) in running}    # waiting on its own
     for name in names:
         task, agent = TASK.fullmatch(name), RECORD.fullmatch(name)
         if task:
             keep = task.group(4) in running
         elif agent:
-            keep = agent.group(3) in owners or agent.group(3) in running and agent.group(3) != stopping
+            keep = agent.group(3) in running and agent.group(3) != stopping
         else:
             continue
         path = Path(root, name)
         try:
             if keep:
                 os.utime(path, (0, 0))    # named: it was there before this list, so the next that misses it is right
-            elif agent and agent.group(3) == stopping or os.stat(path).st_mtime < now - RECENT_S:
+            elif stopping or os.stat(path).st_mtime < now - RECENT_S:
                 os.unlink(path)
         except FileNotFoundError:
             pass    # unlinked by another hook since the listdir

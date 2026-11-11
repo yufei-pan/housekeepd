@@ -1717,29 +1717,34 @@ the page and `hk` show names, folders and words as text.
 
 **A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent
 from a running one, so a hook keeps them: `bin/hk-subagents` (hkcore/subagents.py) keeps an empty file
-`<pid>.<start time>.<agent id>` per working agent, and `<pid>.<start time>.<agent id>.<task id>` per background task an
-agent started (never counted), in `/run/housekeepd-subagents` (root; `/run/user/<uid>/housekeepd-subagents` for another
-user). `SubagentStart` creates the agent's; an agent's Bash or Monitor PostToolUse that names a background task
-(`backgroundTaskId`, `taskId`) creates the task's, which is how a task is known to be that agent's (the session's list
-says only that it runs); TaskStop's PostToolUse and an agent's `StopFailure` (an API error) remove what they name. Every
-`Stop` and `SubagentStop` carries `background_tasks`: the session's background work, running or pending, and never a
-foreground agent (in `claude -p` the agents the main agent waits on are in no list). So the main agent's `Stop`, which
-can't come while it waits on one, settles the process's records: an agent's stays while the list names it or a task of
-its own, a task's while the list names it, each it keeps is marked as named (its time set to 0), and the rest go, all
-but those no list has named that were written in the last 10 s (the list may predate them). A `SubagentStop` settles
-only its own agent's records the same way, its own staying only for a task of its own. So an agent waiting on its own
-test run counts, one that ended unseen goes at the main agent's next Stop (a task-list kill brings one at once), and
-one a list once named goes at the first list that misses it, while a resume's touch makes it new again. The hook finds
-the session's process as the nearest of its parents with a session record, so a record names the process, not the
-session id: `/clear` changes the id and keeps the process and its agents. A file per record needs no lock, and tmpfs
-empties at a reboot, when every session ends. The hook makes the folder on every event, so no folder means no hook has
-run since the boot: `subagents.counts` is then None, each count null and `claude.agents_note` the server's words for
+`<pid>.<start time>.<agent id>` per agent running a turn, and `<pid>.<start time>.<agent id>.<task id>` per background
+task an agent started (`.<deadline>` after it for a Monitor that isn't persistent), in `/run/housekeepd-subagents`
+(root's: the daemon runs as root and lists root's sessions). An agent counts while it has either. `SubagentStart`
+creates the agent's; an agent's Bash or Monitor PostToolUse that names a background task (`backgroundTaskId`, `taskId`)
+creates the task's, which is how a task is known to be that agent's (the session's list says only that it runs), and a
+Monitor's also says when Claude Code ends it at the latest (`timeoutMs`, unless `persistent`): one that ends with no
+output wakes no one and fires nothing, so `counts` stops counting its task then. TaskStop's PostToolUse and an
+agent's `StopFailure` (an API error) remove what they name. Every `Stop` and `SubagentStop` carries `background_tasks`:
+the session's background work, running or pending, and never a foreground agent (in `claude -p` the agents the main
+agent waits on are in no list). So the main agent's `Stop`, which can't come while it waits on one, settles the
+process's records: an agent's stays while the list names it, a task's while the list names its task, each it keeps is
+marked as named (its time set to 0), and the rest go, all but those no list has named that were written in the last
+10 s (the list may predate them). A `SubagentStop` with a usable agent id settles only that agent's records: its own
+goes, its turn having ended, and its tasks' stay while the list names them, so it counts while it waits on its test
+run; one with no usable id decides nothing. One that ended unseen goes at the main agent's next Stop (a task-list kill
+brings one at once), and one a list once named goes at the first list that misses it, while a resume's touch makes it
+new again. The hook finds the session's process as the nearest of its parents with a session record, so a record
+names the process, not the session id: `/clear` changes the id and keeps the process and its agents. A file per record
+needs no lock, and tmpfs empties at a reboot, when every session ends. The hook makes the folder only once it has
+found a session above it, so no folder means no hook has run under one since the boot (a test run as root outside a
+session makes none): `subagents.counts` is then None, each count null and `claude.agents_note` the server's words for
 it, never a count of 0. `Engine.status` reads the folder once and `status_part` gives each live session the count of
 its own pid and start time, and each of housekeepd's turns the count of the process whose record has its session id
-(`-p` writes one, and `--resume` keeps the id; with none found, null), with `agents_words` and the turns' total in
-`parts` built by the server; a count of a process no longer running is never read. hk adds the sessions' counts into
-one `N subagents` part of its line; the page shows each chip's words, dim. What Claude Code does at each event was
-measured on 2.1.322 and is in the module's docstring.
+(`-p` writes one, and `--resume` keeps the id; with none found, null, and the words `agents not tracked`), with
+`agents_words`, the sessions' total (`claude.agents`, `claude.agents_words`) and the turns' in `parts` built by the
+server; a count of a process no longer running is never read. hk shows the server's total; the page shows each chip's
+words, dim, which stay whole on one line in a turn's chip (its title gives way). What Claude Code does at each event
+was measured on 2.1.322 and is in the module's docstring.
 
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a

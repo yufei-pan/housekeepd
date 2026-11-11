@@ -34,6 +34,7 @@ AGENT = "housekeepd's agent: "
 TURN_WORDS = {"working": "working", "waiting": "waiting for you"}    # a turn's state as the clients show it
 # what the clients show while no subagents hook has run since the boot (subagents.counts is None), in place of a count
 UNTRACKED = "subagents not tracked: no hook has run since boot"
+TURN_UNTRACKED = "agents not tracked"    # a turn whose process isn't found, while the rest are counted
 
 
 def config_dir():
@@ -140,19 +141,15 @@ def _valid(record, pid):
             and number(record.get("startedAt")) and isinstance(record.get("kind"), str))
 
 
-def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC, agents=None):
+def _open(folder, skip, zellij_url, proc, agents):
     """The interactive sessions open now whose records are in `folder`/sessions, oldest first, less those whose
     `sessionId` is in `skip`, and less non-interactive runs (`claude -p`, the SDK's CLI): {"folder", "error",
-    "sessions", "unreadable"}. Each session's `agents` are its working subagents, from `agents` ({(pid, start time):
-    count}, subagents.counts; None when they aren't tracked), so a count of a process no longer running is never read.
-    `error` says why the folder could not be read (then nothing was looked at: never "no sessions"); `unreadable`
-    counts the records that don't parse of processes running now, each a session that may be open. One last written
-    before its process started is a dead session's, its pid reused since: it is skipped."""
-    return _open(folder, skip, zellij_url, proc, agents)[0]
-
-
-def _open(folder, skip, zellij_url, proc, agents):
-    """open_sessions, and {session id: (pid, start time)} of the live processes of the sessions in `skip`."""
+    "sessions", "unreadable"}, and {session id: (pid, start time)} of the live processes of the sessions in `skip`.
+    Each session's `agents` are its working subagents, from `agents` ({(pid, start time): count}, subagents.counts;
+    None when they aren't tracked), so a count of a process no longer running is never read. `error` says why the
+    folder could not be read (then nothing was looked at: never "no sessions"); `unreadable` counts the records that
+    don't parse of processes running now, each a session that may be open. One last written before its process started
+    is a dead session's, its pid reused since: it is skipped."""
     where = Path(folder) / "sessions"
     out, skipped = {"folder": str(folder), "error": "", "sessions": [], "unreadable": 0}, {}
     try:
@@ -219,10 +216,12 @@ def agent_item(turns, waiting, titles, agents=None):
     has one entry per turn, oldest first as the user's sessions are: a turn that starts is added at the end, so no chip
     moves down under a finger. Each has `case`, `title` ("" when there is none), `state` (`working`, or `waiting` with a
     prompt open on its case), `words`, that state as the clients show it, and `agents` and `agents_words` as a session
-    has. `parts` is the one-line form for hk, its words in order: the count, the subagents of all the turns, then the
-    waiting cases named (in case order), that part with `state` `waiting`. The item's `state` is `waiting` when any turn
-    waits. Every word is built here, so each client shows the same (RULES 10). A client from before `turns` existed
-    joins `parts` into one line, amber by the item's `state`: the line it shows is this one."""
+    has; a turn whose count isn't known while others are says "agents not tracked", never a blank that reads as none.
+    `parts` is the one-line form for hk, its words in order: the count, the subagents of all the turns, the turns whose
+    subagents aren't tracked, then the waiting cases named (in case order), that part with `state` `waiting`. The item's
+    `state` is `waiting` when any turn waits. Every word is built here, so each client shows the same (RULES 10). A
+    client from before `turns` existed joins `parts` into one line, amber by the item's `state`: the line it shows is
+    this one."""
     cases = list(turns)
     if not cases:
         return None
@@ -232,6 +231,9 @@ def agent_item(turns, waiting, titles, agents=None):
     total = sum(n or 0 for n in counts.values())
     if total:
         parts += [{"text": " · "}, {"text": "%d subagent%s" % (total, "" if total == 1 else "s")}]
+    unknown = sum(n is None for n in counts.values()) if agents is not None else 0    # untracked: the strip's note says
+    if unknown:
+        parts += [{"text": " · "}, {"text": "subagents of %d turn%s not tracked" % (unknown, "s" * (unknown != 1))}]
     if wait:
         named = ("case " if len(wait) == 1 else "cases ") + ", ".join(str(cid) for cid in wait)
         parts += [{"text": " · "}, {"text": "%d waiting for you (%s)" % (len(wait), named), "state": "waiting"}]
@@ -239,19 +241,23 @@ def agent_item(turns, waiting, titles, agents=None):
     return {"state": "waiting" if wait else "working", "parts": parts,
             "turns": [{"case": cid, "title": titles.get(cid) or "", "state": states[cid],
                        "words": TURN_WORDS[states[cid]], "agents": counts[cid],
-                       "agents_words": agents_words(counts[cid])} for cid in cases]}
+                       "agents_words": TURN_UNTRACKED if counts[cid] is None and agents is not None
+                       else agents_words(counts[cid])} for cid in cases]}
 
 
 def status_part(folder, turns, waiting, titles, *, zellij_url="", proc=PROC, agents=None):
-    """The status's `claude`: the user's open sessions (open_sessions) and housekeepd's agent (agent_item). `turns`
-    maps each running turn's case to its Claude session id, in the order the turns started: those records are the
-    agent's, never the user's, and name each turn's process, whose subagents are its own (a turn whose record isn't
-    found, or names another process than the one running, has them unknown: null, never 0). `agents` is
-    subagents.counts: None while no hook has run since the boot, and then `agents_note` says so in place of the counts
-    (only with something listed, where none would read as no subagents); else it is ""."""
+    """The status's `claude`: the user's open sessions (_open) and housekeepd's agent (agent_item). `turns` maps each
+    running turn's case to its Claude session id, in the order the turns started: those records are the agent's, never
+    the user's, and name each turn's process, whose subagents are its own (a turn whose record isn't found, or names
+    another process than the one running, has them unknown: null, never 0). `agents` is subagents.counts: None while
+    no hook has run since the boot, and then `agents_note` says so in place of the counts (only with something listed,
+    where none would read as no subagents); else it is "". `agents` and `agents_words` are the sessions' subagents in
+    all and hk's words for them ("5 subagents", "" with none or untracked): built here, so no client adds them up."""
     part, skipped = _open(folder, frozenset(turns.values()), zellij_url, proc, agents)
     procs = {cid: skipped.get(session) for cid, session in turns.items()}
     part["agent"] = agent_item(turns, waiting, titles, None if agents is None else {
         cid: None if procs[cid] is None else agents.get(procs[cid], 0) for cid in turns})    # no process found: unknown
     part["agents_note"] = UNTRACKED if agents is None and (part["sessions"] or turns) else ""
+    total = None if agents is None else sum(s["agents"] for s in part["sessions"])
+    part["agents"], part["agents_words"] = total, "%d subagent%s" % (total, "" if total == 1 else "s") if total else ""
     return part

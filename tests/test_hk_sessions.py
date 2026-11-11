@@ -20,6 +20,12 @@ T0 = 1_794_350_000_000    # ms, as startedAt is written
 ZELLIJ = "https://hub.example/main"
 
 
+def open_sessions(folder, **kw):
+    """The user's part of the status's `claude` (sessions.status_part with no turns of housekeepd's agent)."""
+    part = sessions.status_part(folder, {}, set(), {}, **kw)
+    return {k: part[k] for k in ("folder", "error", "sessions", "unreadable")}
+
+
 def proc_entry(proc, pid, ppid=1, start="5000", argv=("claude",), comm="claude", state="S"):
     """A made-up /proc/<pid>: `stat` with the state, parent and start time where the kernel puts them (fields 3, 4 and
     22, after a command name that may hold spaces and parentheses), and `cmdline`, NUL-separated and NUL-ended."""
@@ -82,7 +88,7 @@ def test_only_open_interactive_sessions_show_in_start_order_and_no_key_file_is_o
     for pid in (101, 102):
         (claude / "sessions" / ("%d.key" % pid)).write_text("peer-token-never-read")
     opened.clear()    # what the test wrote: from here on, only what the reader opens
-    part = sessions.open_sessions(claude, proc=proc)
+    part = open_sessions(claude, proc=proc)
     assert part["error"] == "" and part["unreadable"] == 1 and part["folder"] == str(claude)
     assert [s["name"] for s in part["sessions"]] == ["waits", "busy-one"]
     waits, busy = part["sessions"]
@@ -103,7 +109,7 @@ def test_a_state_claude_code_adds_later_and_a_missing_one_are_shown_as_such(tmp_
     record(claude, 204, "shell-word", status="shell")    # Claude idle, a shell command running: Claude Code says working
     for pid in (201, 202, 203, 204):
         proc_entry(proc, pid)
-    got = {s["name"]: (s["state"], s["words"]) for s in sessions.open_sessions(claude, proc=proc)["sessions"]}
+    got = {s["name"]: (s["state"], s["words"]) for s in open_sessions(claude, proc=proc)["sessions"]}
     assert got == {"new-word": ("unknown", 'state "compacting"'), "no-word": ("unknown", "state unknown"),
                    "odd-word": ("unknown", "state unknown"), "shell-word": ("working", "working")}
 
@@ -120,7 +126,7 @@ def test_a_record_missing_what_open_needs_is_unreadable_and_one_without_a_name_u
     (claude / "sessions" / "307.json").write_text("[1, 2]")
     for pid in range(301, 309):
         proc_entry(proc, pid)
-    part = sessions.open_sessions(claude, proc=proc)
+    part = open_sessions(claude, proc=proc)
     assert part["unreadable"] == 6
     assert [(s["name"], s["folder"]) for s in part["sessions"]] == [("web-app", "/srv/web-app/"), ("blank", "")]
 
@@ -140,9 +146,9 @@ def test_a_broken_record_older_than_its_pids_process_is_a_dead_sessions(tmp_path
         path.write_text('{"pid": %d, "sessionId": "torn' % pid)
         os.utime(path, (written, written))
         proc_entry(proc, pid, start=str(start))
-    assert sessions.open_sessions(claude, proc=proc)["unreadable"] == 2    # 402 and 403: written after their start
+    assert open_sessions(claude, proc=proc)["unreadable"] == 2    # 402 and 403: written after their start
     (proc / "stat").write_text("cpu  1 2 3 4\n")    # no btime: can't tell, so it counts
-    assert sessions.open_sessions(claude, proc=proc)["unreadable"] == 3
+    assert open_sessions(claude, proc=proc)["unreadable"] == 3
 
 
 def test_a_record_removed_between_the_listing_and_the_read_is_skipped_not_unreadable(tmp_path, monkeypatch):
@@ -153,7 +159,7 @@ def test_a_record_removed_between_the_listing_and_the_read_is_skipped_not_unread
     proc_entry(proc, 601)    # its process still there for a moment as it exits
     real = os.listdir
     monkeypatch.setattr(sessions.os, "listdir", lambda path: real(path) + ["601.json"])
-    assert sessions.open_sessions(claude, proc=proc) == {"folder": str(claude), "error": "", "sessions": [],
+    assert open_sessions(claude, proc=proc) == {"folder": str(claude), "error": "", "sessions": [],
                                                          "unreadable": 0}
 
 
@@ -162,9 +168,9 @@ def test_an_exited_process_not_yet_reaped_is_not_open(tmp_path, state):
     claude, proc = tmp_path / "claude", tmp_path / "proc"
     record(claude, 501, "exited", status="busy")
     proc_entry(proc, 501, state=state)
-    assert sessions.open_sessions(claude, proc=proc)["sessions"] == []
+    assert open_sessions(claude, proc=proc)["sessions"] == []
     proc_entry(proc, 501, state="R")
-    assert [s["name"] for s in sessions.open_sessions(claude, proc=proc)["sessions"]] == ["exited"]
+    assert [s["name"] for s in open_sessions(claude, proc=proc)["sessions"]] == ["exited"]
 
 
 def test_a_real_process_is_open_while_it_runs_and_not_after(tmp_path):
@@ -174,14 +180,14 @@ def test_a_real_process_is_open_while_it_runs_and_not_after(tmp_path):
     try:
         start = (Path("/proc") / str(child.pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
         record(claude, child.pid, "real-child", procStart=start)
-        assert [s["name"] for s in sessions.open_sessions(claude)["sessions"]] == ["real-child"]
+        assert [s["name"] for s in open_sessions(claude)["sessions"]] == ["real-child"]
         record(claude, child.pid, "real-child", procStart=str(int(start) + 1))
-        assert sessions.open_sessions(claude)["sessions"] == []    # another process with this pid
+        assert open_sessions(claude)["sessions"] == []    # another process with this pid
         record(claude, child.pid, "real-child", procStart=start)
     finally:
         child.kill()
         child.wait()
-    assert sessions.open_sessions(claude)["sessions"] == []
+    assert open_sessions(claude)["sessions"] == []
 
 
 @pytest.mark.parametrize("bridge", [None, ..., "", "session_", "session_01Ab-Cd", "session_01Ab/../x",
@@ -191,7 +197,7 @@ def test_a_bridge_id_that_is_not_one_gives_no_link(tmp_path, bridge):
     claude, proc = tmp_path / "claude", tmp_path / "proc"
     record(claude, 401, "s", bridgeSessionId=bridge)
     proc_entry(proc, 401)
-    (s,) = sessions.open_sessions(claude, proc=proc)["sessions"]
+    (s,) = open_sessions(claude, proc=proc)["sessions"]
     assert s["link"] == ""
 
 
@@ -207,9 +213,9 @@ def test_a_session_in_a_zellij_pane_gets_its_shell_link(tmp_path):
     proc_entry(proc, 504, ppid=905)    # its parent has gone
     for pid in (501, 502, 503, 504):
         record(claude, pid, "s%d" % pid)
-    shells = {s["name"]: s["shell"] for s in sessions.open_sessions(claude, zellij_url=ZELLIJ, proc=proc)["sessions"]}
+    shells = {s["name"]: s["shell"] for s in open_sessions(claude, zellij_url=ZELLIJ, proc=proc)["sessions"]}
     assert shells == {"s501": "https://hub.example/my%20work", "s502": "", "s503": "", "s504": ""}
-    none = sessions.open_sessions(claude, proc=proc)["sessions"]    # no zellij_url: no shell links
+    none = open_sessions(claude, proc=proc)["sessions"]    # no zellij_url: no shell links
     assert [s["shell"] for s in none] == ["", "", "", ""]
 
 
@@ -229,15 +235,15 @@ def test_the_shell_link_replaces_the_last_path_part(base, session, want):
 
 
 def test_a_folder_that_cannot_be_read_says_why_and_never_no_sessions(tmp_path):
-    missing = sessions.open_sessions(tmp_path / "nowhere", proc=tmp_path)
+    missing = open_sessions(tmp_path / "nowhere", proc=tmp_path)
     assert missing["sessions"] == [] and missing["error"] == "can't read %s: No such file or directory" % (
         tmp_path / "nowhere" / "sessions")
     (tmp_path / "file" ).mkdir()
     (tmp_path / "file" / "sessions").write_text("a file, not a folder")
-    assert "Not a directory" in sessions.open_sessions(tmp_path / "file", proc=tmp_path)["error"]
+    assert "Not a directory" in open_sessions(tmp_path / "file", proc=tmp_path)["error"]
     empty = tmp_path / "empty"
     (empty / "sessions").mkdir(parents=True)
-    assert sessions.open_sessions(empty, proc=tmp_path) == {"folder": str(empty), "error": "", "sessions": [],
+    assert open_sessions(empty, proc=tmp_path) == {"folder": str(empty), "error": "", "sessions": [],
                                                             "unreadable": 0}
 
 

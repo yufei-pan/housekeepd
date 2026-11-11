@@ -3839,6 +3839,9 @@ test("a turn chip of housekeepd's agent shows the subagents its process has work
   assert.equal(byClass(busy, "sess-agents")[0].parentNode, byClass(busy, "sess-turn")[0]);    // inside the link
   assert.ok(classes(busy).includes("sess-wait"));    // amber for its prompt, not for its agents
   assert.equal(byClass(calm, "sess-agents").length, 0);
+  const unknown = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle")],    // its process not found: the server's words
+    agent: AGENT({ ...TURN(188, "Disk almost full"), agents: null, agents_words: "agents not tracked" }) }));
+  assert.deepEqual(byClass(unknown.children[2], "sess-agents").map((e) => e.textContent), ["· agents not tracked"]);
 });
 
 test("while subagents aren't tracked the strip says so in the server's words, once", async () => {
@@ -3924,7 +3927,8 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
   assert.match(CSS, /\.sess-case \{ flex: none;/);
   // 36ch: on a wide screen a long title is cut too, so a chip doesn't take a whole line (the reason is beside it)
   assert.match(CSS, /\.sess-title \{ min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
-  assert.match(CSS, /\.sess-turn > \.sess-state \{ flex: none; white-space: nowrap; \}/);
+  // and the state and the subagents stay whole on one line ("· 12 agents", never "agent" / "s"): the title gives way
+  assert.match(CSS, /\.sess-turn > \.sess-state, \.sess-turn > \.sess-agents \{ flex: none; white-space: nowrap; \}/);
 });
 
 // -- a card's detail at once (keep_detail) ---------------------------------------------------------------------------------

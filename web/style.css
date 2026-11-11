@@ -136,7 +136,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
    share even a 1024 px line; a phone cuts sooner, at the chip's max-width */
 .sess-title { min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--blue); font-weight: 500; text-decoration: underline; }    /* a link, as a session's name is */
-.sess-turn > .sess-state { flex: none; white-space: nowrap; }
+.sess-turn > .sess-state, .sess-turn > .sess-agents { flex: none; white-space: nowrap; }    /* the title gives way */
 
 .banner {
   background: var(--red-bg);

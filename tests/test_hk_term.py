@@ -1209,10 +1209,11 @@ OLD_AGENT = {"state": "waiting", "cases": [12, 15], "waiting": [15], "parts": [
     {"text": "15", "case": 15}, {"text": "), 1 waiting for you"}]}
 
 
-def claude_status(sessions=(), agent=None, error="", unreadable=0, base=None):
+def claude_status(sessions=(), agent=None, error="", unreadable=0, base=None, agents_words=""):
+    """The status's `claude` as the server sends it; `agents_words` its words for the sessions' subagents in all."""
     st = base or host_status()
     st["claude"] = {"folder": "/home/op/.claude", "error": error, "sessions": list(sessions), "unreadable": unreadable,
-                    "agent": agent}
+                    "agent": agent, "agents_words": agents_words}
     return st
 
 
@@ -1312,15 +1313,18 @@ def test_a_folder_that_could_not_be_read_is_a_dim_line_saying_why():
     assert line.endswith("\x1b[2;33m1 waiting for you (case 7)\x1b[0m")    # dim, and amber
 
 
-def test_the_line_adds_the_subagents_at_work_in_all_never_amber():
+def test_the_line_shows_the_servers_total_of_subagents_at_work_never_amber():
     st = claude_status([_session("api", "working", 2), _session("web", "idle", 3), _session("shop", "waiting", 1),
-                        _session("cli", "idle")], _agent([7]))
+                        _session("cli", "idle")], _agent([7]), agents_words="6 subagents")
     line = render_dashboard(st, 300, True).splitlines()[1]
     assert plain(line) == ("Claude: 4 open · 1 working · 1 waiting for you (shop) · 2 idle · 6 subagents · "
                            "housekeepd's agent: 1 turn")
     assert line.count("\x1b[33m") == 1    # the waiting name only: an agent at work waits on no one
-    one = render_dashboard(claude_status([_session("api", "idle", 1)]), 200, False).splitlines()[1]
+    one = render_dashboard(claude_status([_session("api", "idle", 1)], agents_words="1 subagent"), 200,
+                           False).splitlines()[1]
     assert one == "Claude: 1 open · 1 idle · 1 subagent"
+    unsent = render_dashboard(claude_status([_session("api", "idle", 2)]), 200, False).splitlines()[1]
+    assert unsent == "Claude: 1 open · 1 idle"    # hk adds nothing up itself (RULES 10): no total sent, none shown
     old = [{k: v for k, v in x.items() if k not in ("agents", "agents_words")} for x in SIX]    # a daemon from before
     assert render_dashboard(claude_status(old, _agent([123])), 200, False).splitlines()[1] == SIX_LINE
 
@@ -1332,7 +1336,7 @@ def test_while_subagents_are_not_tracked_the_line_says_so_in_the_servers_words_a
     assert render_dashboard(st, 300, False).splitlines()[1] == (
         "Claude: 2 open · 1 working · 1 idle · " + note + " · housekeepd's agent: 1 turn")
     item = sessions.agent_item({7: "s7", 9: "s9"}, {9}, {}, {7: 2, 9: 1})    # the server's words for its turns
-    st = claude_status([_session("api", "idle", 1)], item)
+    st = claude_status([_session("api", "idle", 1)], item, agents_words="1 subagent")
     assert render_dashboard(st, 300, False).splitlines()[1] == (
         "Claude: 1 open · 1 idle · 1 subagent · housekeepd's agent: 2 turns · 3 subagents · 1 waiting for you (case 9)")
 

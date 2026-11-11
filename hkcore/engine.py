@@ -299,8 +299,8 @@ class Engine:
         # the Claude Code sessions the status lists (sessions.py): the daemon's user's, where its agent's turns write
         self.claude_dir = Path(claude_dir) if claude_dir else sessions.config_dir()
         self.proc_root = Path(proc_root)    # where processes are looked up: a test passes a made-up one
-        # the hook's records of the sessions' subagents (subagents.py): its folder for this user unless a test gives one
-        self.agents_dir = Path(agents_dir) if agents_dir else subagents.folder()
+        # the hook's records of the sessions' subagents (subagents.py): root's folder unless a test gives one
+        self.agents_dir = Path(agents_dir) if agents_dir else subagents.FOLDER
         self._cpu_samples = collections.deque()    # (monotonic time, own cpu_s), one a minute for the last hour
         self._cpu_lock = threading.Lock()
         self._mono = time.monotonic

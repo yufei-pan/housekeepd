@@ -204,24 +204,27 @@ def seed_sessions(claude, proc):
             (claude.parent / "agents" / ("%d.%s.a%016x" % (pid, record["procStart"], n))).write_text("")
 
 
-TURN_PID, TURN_AGENTS = 4201, 3    # a made-up process for the oldest running turn, and the subagents it has working
+TURN_PID, TURN_AGENTS = 4201, 3    # made-up processes for the running turns from here up; the oldest one's subagents
 
 
 def seed_turn_agents(engine, claude, proc):
-    """The oldest running turn's process as the hook would see it: its record (a `claude -p` run's, matched by session
-    id) and TURN_AGENTS records, so its chip says it has subagents at work."""
+    """Each running turn's process as the hook would see it: its record (a `claude -p` run's, matched by session id),
+    as every real turn writes, and TURN_AGENTS records for the oldest one, so its chip says it has subagents at work and
+    the others none."""
     deadline = time.time() + 30
     while not engine.agent.turn_sessions() and time.time() < deadline:
         time.sleep(0.1)
-    for session in list(engine.agent.turn_sessions().values())[:1]:
-        (proc / str(TURN_PID)).mkdir(parents=True)
-        (proc / str(TURN_PID) / "stat").write_text("%d (x) S 1 %s 7000 0 0\n" % (TURN_PID, " ".join(["0"] * 17)))
-        record = {"pid": TURN_PID, "sessionId": session, "cwd": "/srv/agent", "startedAt": int(time.time() * 1000),
+    for n, session in enumerate(engine.agent.turn_sessions().values()):
+        pid = TURN_PID + n
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "stat").write_text("%d (x) S 1 %s 7000 0 0\n" % (pid, " ".join(["0"] * 17)))
+        record = {"pid": pid, "sessionId": session, "cwd": "/srv/agent", "startedAt": int(time.time() * 1000),
                   "procStart": "7000", "version": "2.1.322", "kind": "interactive", "entrypoint": "sdk-cli",
                   "status": "busy"}
-        (claude / "sessions" / ("%d.json" % TURN_PID)).write_text(json.dumps(record))
-        for n in range(TURN_AGENTS):
-            (claude.parent / "agents" / ("%d.7000.a%016x" % (TURN_PID, n))).write_text("")
+        (claude / "sessions" / ("%d.json" % pid)).write_text(json.dumps(record))
+    first = TURN_PID if engine.agent.turn_sessions() else None
+    for n in range(TURN_AGENTS if first else 0):
+        (claude.parent / "agents" / ("%d.7000.a%016x" % (first, n))).write_text("")
 
 
 FIXED = None    # the disk check's flag file, set by main()

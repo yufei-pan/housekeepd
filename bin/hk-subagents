@@ -12,7 +12,7 @@ sys.path.insert(0, str(here) if (here / "hkcore").is_dir() else "/usr/local/lib/
 
 try:
     from hkcore import subagents    # noqa: E402
-    subagents.hook(sys.stdin.buffer.read(), subagents.folder())
+    subagents.hook(sys.stdin.buffer.read(), subagents.FOLDER)
 except BaseException:    # noqa: BLE001: whatever happens, the session goes on
     pass
 sys.exit(0)
