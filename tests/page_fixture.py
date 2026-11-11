@@ -7,9 +7,19 @@ that goes away on exit. Local fake tools only: no ssh, no model, no push. Not pa
 
 Every request counts as the page's user, from anywhere that reaches the port, and a page user can run a tool and
 approve a proposal. Proposing is refused (403: the seeded proposal and tools are all there is), so a caller reaches
-fake data and `printf` tools only. It still listens on loopback unless told otherwise: for a browser in a container,
---bind the container bridge's address, never a wider one. A browser's POST carries Origin, which must equal the page's
-origin, so pass --page-url with the URL the browser opens. Prints its URL once it is ready; SIGTERM ends it."""
+fake data and `printf` tools only. It listens on loopback unless told otherwise.
+
+For a browser in a container, run the fixture in a container too, never on a host address: a Docker bridge's address
+answers every container on the host, and the security tool warns of it. A one-shot browser container shares the
+fixture's loopback (from the repo's root):
+
+    docker run -d --rm --name hk-fixture -v "$PWD":/hk:ro -w /hk python:3.13 python3 tests/page_fixture.py --port 8877
+    docker run --rm --network container:hk-fixture <browser image> <browser script> http://127.0.0.1:8877/
+
+A browser container that is already running (an MCP server) reaches it by name on its network: start the fixture with
+--network <that network> --bind 0.0.0.0 --page-url http://hk-fixture:8877/ (0.0.0.0 in the fixture's own container,
+which only that network reaches). A browser's POST carries Origin, which must equal the page's origin, so pass
+--page-url with the URL the browser opens. Prints its URL once it is ready; SIGTERM (docker stop) ends it."""
 import argparse
 import datetime
 import json
