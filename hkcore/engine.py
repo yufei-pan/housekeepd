@@ -227,6 +227,16 @@ def _kept(tool, row):
     return bool(tool.keep_detail and row and row.get("detail") and row.get("output") is not None)
 
 
+def _ago(seconds):
+    """An age as the page words one (app.js `ago`, which rounds halves up): "just now", "5 min ago", "3 h ago", "2 d ago"."""
+    s = max(0, int(seconds + 0.5))
+    if s < 45:
+        return "just now"
+    if s < 3600:
+        return "%d min ago" % max(1, (s + 30) // 60)
+    return "%d h ago" % (s // 3600) if s < 86400 else "%d d ago" % (s // 86400)
+
+
 def _color(rank, grey):
     if rank >= LEVEL_ORDER["warn"]:
         return "red" if rank == LEVEL_ORDER["fail"] else "amber"
@@ -687,36 +697,44 @@ class Engine:
 
     def kept_detail(self, tool_name, host_name):
         """What the detail view of (tool, host) shows at once: `{tool, host, kept}`, and with `kept` the stored whole
-        --detail output, its run (`run_id`, `exit`), when it was stored (`at`, and `age` in seconds) and the server's words
-        for it (`said`).
+        --detail output, its run (`run_id`, and `exit`, kept on the card's row, so it outlives the run's row), when it was
+        stored (`at`) and the server's words for it (`said`): when the run was, how long ago, and why no run since has
+        replaced it while the card is grey.
         `kept` is False for a tool that doesn't keep its detail, or before its first detail run is stored: the view then
         runs it live. LookupError (ToolOff) as a run of it would raise."""
         tool, host = self._instance(tool_name, host_name)
         row = self.store.latest(tool.name, host.name)
         out = {"tool": tool.name, "host": host.name, "kept": _kept(tool, row)}
         if out["kept"]:
-            out.update(run_id=row["run_id"], exit=self.store.run_exit(row["run_id"]) if row["run_id"] else None,
-                       at=row["updated"], age=max(0.0, self.clock() - row["updated"]), said=self._run_words(row["updated"]),
-                       output=row["output"])
+            grey = self._grey(tool, row, self._find(HOSTS_TOOL, host.name, UNREACHABLE) is not None)
+            out.update(run_id=row["run_id"], exit=row["exit"], at=row["updated"], output=row["output"],
+                       said=self._run_words(row["updated"]) + ("; runs since then failed: %s" % grey if grey else ""))
         return out
 
     def _run_words(self, at):
-        """"From the run at 14:00", with its date when that isn't today here."""
+        """"From the run at 14:00, 3 h ago", with its date when that isn't today here."""
         when = datetime.datetime.fromtimestamp(at, self.zone)
         today = datetime.datetime.fromtimestamp(self.clock(), self.zone).date()
-        return "From the run at %s" % when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M")
+        return "From the run at %s, %s" % (when.strftime("%H:%M" if when.date() == today else "%Y-%m-%d %H:%M"),
+                                           _ago(self.clock() - at))
 
     def run_now(self, tool_name, host_name, raw_args, detail, on_output, *, confirm=False, case=None):
         """A manual run: never touches findings or the card's latest output, except the scheduled run's twin: a
         detail run, with no arguments, of a tool that keeps its detail (`keep_detail`) runs exactly as its scheduled run
         does, so it is applied as one, and the card, its findings and the stored detail all follow it (the page's Run
-        now, `hk read --fresh`). `case` puts the case on the run's row."""
+        now, `hk read --fresh`), and the next scheduled run moves a whole `every` on. `case` puts the case on the run's
+        row."""
         tool, host = self._instance(tool_name, host_name)
         args = toolspec.resolve_args(tool, raw_args, self._today())
         if (tool.changes or tool.needs_confirm) and not confirm:
             raise PermissionError(toolspec.CONFIRM_REQUIRED)
         run_id, r = self._run(tool, host, args, detail, on_output, False, case)
-        self.apply(tool, host, run_id, r, self.clock(), scheduled=bool(tool.keep_detail and detail and not raw_args))
+        twin = bool(tool.keep_detail and detail and not raw_args)
+        self.apply(tool, host, run_id, r, self.clock(), scheduled=twin)
+        if twin:
+            with self._lock:    # it was the scheduled run: the next is a whole `every` away (a running one sets its own)
+                if (tool.name, host.name) not in self._running:
+                    self.next_due[(tool.name, host.name)] = self.clock() + tool.every
         if tool.changes:
             self._mark_due(host.name)
         return r
@@ -769,7 +787,8 @@ class Engine:
         parsed = parse(r.output)
         if parsed.metrics:
             self.store.add_samples(tool.name, host.name, parsed.metrics, now)
-        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail)
+        self.store.set_latest(tool.name, host.name, run_id, r.output, now, None, None, detail=r.detail,
+                              exit=r.exit)
         if r.rows is not None and tool.name == INVENTORY_TOOL:    # another tool's block can't close the host's rows
             self.store.inventory_apply(host.name, r.rows, r.rows_whole and not r.incomplete and not r.truncated, now)
         current = _printed(parsed)
@@ -908,7 +927,7 @@ class Engine:
         latest = self.store.latest(tool.name, host.name) or {}
         since = latest.get("grey_since") or now
         self.store.set_latest(tool.name, host.name, latest.get("run_id"), latest.get("output"),
-                              latest.get("updated"), since, reason, detail=latest.get("detail"))
+                              latest.get("updated"), since, reason, detail=latest.get("detail"), exit=latest.get("exit"))
         if now - since > GREY_WARN_S and self._find(HOSTS_TOOL, host.name, UNREACHABLE) is None:
             text = "%s: no fresh data for %d min (%s)" % (self._label(tool), (now - since) // 60, reason)
             self._observe(tool.name, host.name, GREY, self._find(tool.name, host.name, GREY), key=GREY,
@@ -1691,16 +1710,21 @@ class Engine:
 
     def _section(self, tool, host, latest, worst, down, secure):
         row = latest.get((tool.name, host.name)) or {}
-        if host.name in down:
-            grey = "unreachable"
-        elif tool.error:
-            grey = tool.error
-        else:
-            grey = row.get("grey_reason") if row.get("grey_since") else None
+        grey = self._grey(tool, row, host.name in down)
         return {"host": host.name, "run_id": row.get("run_id"), "markdown": self._card_text(tool, host, row, secure),
                 "updated": row.get("updated"), "grey": grey,
                 "color": _color(worst.get((tool.name, host.name), 0), grey),
                 "detail_kept": _kept(tool, row)}
+
+    @staticmethod
+    def _grey(tool, row, down):
+        """Why the card of `row` (its latest row, or {}) is grey, or None: its host is unreachable (`down`), its tool
+        is broken, or its runs fail."""
+        if down:
+            return "unreachable"
+        if tool.error:
+            return tool.error
+        return row.get("grey_reason") if row.get("grey_since") else None
 
     def _card_text(self, tool, host, row, secure):
         """The card's markdown: the latest output less its `detail` blocks (the detail view's alone) and less the

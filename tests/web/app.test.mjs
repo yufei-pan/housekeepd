@@ -3930,8 +3930,8 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
 // -- a card's detail at once (keep_detail) ---------------------------------------------------------------------------------
 
 const KEPT_URL = "/api/detail?tool=cve&host=vps";
-const KEPT = { tool: "cve", host: "vps", kept: true, run_id: 9, exit: 0, at: T - 3 * 3600, age: 3 * 3600,
-  said: "From the run at 08:00", output: "Asked 4 of 4\n\n```detail\n**By package**\n\n- openssl: 2\n```\n" };
+const KEPT = { tool: "cve", host: "vps", kept: true, run_id: 9, exit: 0, at: T - 3 * 3600,
+  said: "From the run at 08:00, 3 h ago", output: "Asked 4 of 4\n\n```detail\n**By package**\n\n- openssl: 2\n```\n" };
 const cveCard = (kept) => ({ id: "cve", tool: "cve", title: "CVE watch", order: 80, color: "green",
   sections: [{ host: "vps", run_id: 9, markdown: "Asked 4 of 4\n", updated: T - 3 * 3600, grey: null, color: "green",
     ...(kept === undefined ? {} : { detail_kept: kept }) }] });
@@ -3949,7 +3949,7 @@ async function openCve(kept) {
   await settle();
 }
 
-test("a card that keeps its detail shows the stored one at once, with the server's words and its age", async () => {
+test("a card that keeps its detail shows the stored one at once, under the server's words for it", async () => {
   gets.keptAnswer = KEPT;
   keptGets = 0;
   posts.length = 0;
@@ -3958,7 +3958,6 @@ test("a card that keeps its detail shows the stored one at once, with the server
   assert.equal(posts.length, 0);    // nothing ran
   const head = byClass(panelBody(), "kept-head")[0];
   assert.equal(byClass(head, "kept-when")[0].textContent, "From the run at 08:00, 3 h ago");
-  assert.equal(byClass(head, "age")[0].dataset.updated, String(T - 3 * 3600));    // and it keeps moving, as a card's age does
   const md = byClass(panelBody(), "md")[0];
   assert.match(md.html, /By package/);    // the whole output, its detail block drawn in place
   // Run now runs it live in the same place, and the status after it brings the card that run left
@@ -3984,9 +3983,17 @@ test("a card that keeps no detail runs it live at once, as before, and asks for 
   }
 });
 
+test("the server's words say why no run since replaced a grey card's stored detail, as it wrote them", async () => {
+  gets.keptAnswer = { ...KEPT, said: "From the run at 2026-11-09 14:00, 2 d ago; runs since then failed: exit 1" };
+  posts.length = 0;
+  await openCve(true);
+  assert.equal(posts.length, 0);
+  assert.equal(byClass(panelBody(), "kept-when")[0].textContent,
+    "From the run at 2026-11-09 14:00, 2 d ago; runs since then failed: exit 1");
+});
+
 test("a stored detail that isn't there after all, or a refused fetch, runs it live", async () => {
-  for (const answer of [{ tool: "cve", host: "vps", kept: false }, { fail: 404, body: { error: "not found" } },
-    { ...KEPT, output: 7 }]) {
+  for (const answer of [{ tool: "cve", host: "vps", kept: false }, { fail: 404, body: { error: "not found" } }]) {
     gets.keptAnswer = answer;
     keptGets = 0;
     posts.length = 0;
@@ -4001,6 +4008,7 @@ test("a stored detail that isn't there after all, or a refused fetch, runs it li
 test("the panel's body is its scroll box, and the page under an open panel never scrolls", () => {
   assert.match(CSS, /\.panel-body \{[^}]*overflow-y: auto;[^}]*flex: 1 1 auto;[^}]*min-height: 0;[^}]*overscroll-behavior: contain;/);
   assert.match(CSS, /html:has\(dialog\.panel\[open\]\) \{ overflow: hidden; \}/);
+  assert.match(CSS, /html \{ scrollbar-gutter: stable; \}/);    // a desktop page doesn't shift as its scrollbar hides
   assert.match(CSS, /dialog\.panel\[open\] \{ display: flex; flex-direction: column; \}/);
   const phone = CSS.slice(CSS.indexOf("@media (max-width"));
   assert.match(phone, /dialog\.panel \{[^}]*height: 100dvh;/);

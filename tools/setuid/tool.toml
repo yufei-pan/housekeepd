@@ -5,4 +5,3 @@ every = "24h"    # a full file-system walk: once a day
 timeout = "300s"    # the longest of 205 measured runs took 64 s; its inner walk stops at 280 s (2026-11-07)
 host = "all"
 user = "root"
-keep_detail = true    # 1 to 28 s a run (64 s the longest seen), the walk; --detail only draws its table (2026-11-11, every host)

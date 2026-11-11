@@ -12,7 +12,8 @@ finding, one case and one push, each keeping its own key: the block carries the 
 the head, gives the key and words. Command lines go through mask_cmdline().
 
 A `detail` block (detail(text)) is markdown only the detail view shows: the card leaves it out, and a whole run, the
-stored detail, hk read and a case's timeline draw it in place. A tool that prints its --detail part this way can set
+stored detail, hk read and a case's timeline draw it in place. Findings, metrics and card buttons never come from it;
+an action inside one draws as it does in a live detail view. A tool that prints its --detail part this way can set
 `keep_detail = true` in tool.toml: its scheduled runs then pass --detail, and one run gives both the card and the detail.
 
 An `inventory` block (block("inventory", rows), each row (kind, source, name, version, flags)) is what is on the host:

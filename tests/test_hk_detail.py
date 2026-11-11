@@ -47,17 +47,21 @@ class Clock:
 
 
 class Runner:
-    """A scripted runner: the output a tool prints with and without --detail, and the exit it ends with."""
+    """A scripted runner: the output a tool prints with and without --detail, and the exit it ends with; a host in
+    `down` doesn't answer."""
 
     def __init__(self, clock):
-        self.clock, self.calls, self.exit, self.extra = clock, [], 0, ""
+        self.clock, self.calls, self.exit, self.extra, self.down = clock, [], 0, "", set()
 
     def __call__(self, tool, host, args, detail, *, lib_dirs, env, on_output=None):
         self.calls.append((tool.name, host.name, dict(args), detail))
+        t = self.clock()
+        if host.name in self.down:
+            return RunResult(tool.name, host.name, t - 1, t, None, False, True, "", False, "", None, None,
+                             "unreachable: no route to host")
         text = CARD + (DETAIL if detail else "") + BLOCKS + self.extra
         if on_output:
             on_output(text)
-        t = self.clock()
         return RunResult(tool.name, host.name, t - 1, t, self.exit, False, False, text, False, "", 0.1, 1000,
                          None if self.exit in (0, 3) else "exit %d" % self.exit)
 
@@ -128,13 +132,16 @@ def test_report_detail_fences_what_it_is_given_and_drops_nothing_else():
     assert blocks.drop_detail(text).split() == ["2", "files", "```status", "warn", "[k]", "x", "```"]
 
 
-def test_the_terminal_draws_a_detail_block_in_place_and_one_inside_it_as_code():
-    text = ("card\n\n`````detail\n**By package**\n\n````detail\ninner\n````\n\n```log feeds\nkev: 1412 entries\n```\n\n"
-            "```status\nfail [planted] a finding inside the detail\n```\n`````\n")
+def test_the_terminal_draws_a_detail_block_in_place():
+    text = ("card\n\n`````detail\n**By package**\n\n````detail\n```status\nwarn [in] inner one\n```\n````\n\n"
+            "```log feeds\nkev: 1412 entries\n```\n\n```status\nfail [planted] a finding inside the detail\n```\n"
+            "```action\n{\"label\": \"Look again\", \"tool\": \"cve\", \"args\": {}}\n```\n`````\n")
     assert [s.kind for s in blocks.segments(text)] == ["markdown", "detail"]    # five backticks round four
+    assert blocks.parse(text).findings == [] and blocks.parse(text).actions == []    # none of it is the card's
     lines = [t for t, _ in term.stream_lines(text, 80)]
-    assert lines[:2] == ["card", "By package"] and "kev: 1412 entries" in lines and "inner" in lines
-    assert "● a finding inside the detail" in lines    # drawn as the run shows it: a status block of its text
+    assert lines[:2] == ["card", "By package"] and "kev: 1412 entries" in lines
+    # drawn as a live detail run shows them: status lines, the action's hk line, one inside another in place too
+    assert "● a finding inside the detail" in lines and "● inner one" in lines and "[Look again] hk run cve" in lines
     assert not any("detail" in t for t in lines if t != "● a finding inside the detail")    # no fence line shows
 
 
@@ -162,9 +169,10 @@ def test_kept_detail_says_what_is_stored_and_when(engine):
     got = engine.kept_detail("CVE", "root@VPS")    # named as a run names it
     run_id = engine.store.latest("cve", "vps")["run_id"]
     assert got == {"tool": "cve", "host": "vps", "kept": True, "run_id": run_id, "exit": 0, "at": NOW,
-                   "age": 3 * 3600.0, "said": "From the run at 08:00", "output": CARD + DETAIL + BLOCKS}
-    engine.clock.t += 86400
-    assert engine.kept_detail("cve", "vps")["said"] == "From the run at 2026-11-01 08:00"    # not today: its date
+                   "said": "From the run at 08:00, 3 h ago", "output": CARD + DETAIL + BLOCKS}
+    for later, words in ((27 * 3600, "2026-11-01 08:00, 1 d ago"), (20, "08:00, just now"), (130, "08:00, 2 min ago")):
+        engine.clock.t = NOW + later    # not today: its date; and the age as the page words one
+        assert engine.kept_detail("cve", "vps")["said"] == "From the run at " + words
     assert engine.kept_detail("plain", "vps") == {"tool": "plain", "host": "vps", "kept": False}
     for tool, host in (("cve", None), ("cve", "nowhere"), ("nope", "vps")):
         with pytest.raises(LookupError):
@@ -177,11 +185,13 @@ def test_kept_detail_says_what_is_stored_and_when(engine):
 def test_a_detail_run_with_no_arguments_stands_in_for_the_scheduled_run(engine):
     tick(engine)
     before = engine.store.latest("cve", "hub")
+    assert engine.next_due[("cve", "hub")] == NOW + 6 * 3600
     engine.clock.t += 600
     engine.runner.extra = "```status\nwarn [new] something new\n```\n"
     for detail, args in ((True, {"rows": "all"}), (False, {})):    # another run: shown, stored nowhere
         r = engine.run_now("cve", "hub", args, detail, None)
         assert r.ok and engine.store.latest("cve", "hub") == before and open_keys(engine, "cve", "hub") == ["disk:/var"]
+    assert engine.next_due[("cve", "hub")] == NOW + 6 * 3600    # the schedule stays
     r = engine.run_now("plain", "hub", {}, True, None)    # a tool that keeps none: as before
     assert engine.store.latest("plain", "hub")["run_id"] != r.run_id
     r = engine.run_now("cve", "hub", {}, True, None)    # the page's Run now, hk read --fresh
@@ -191,9 +201,15 @@ def test_a_detail_run_with_no_arguments_stands_in_for_the_scheduled_run(engine):
     assert engine.kept_detail("cve", "hub")["run_id"] == r.run_id
     [row] = engine.store._dicts("SELECT scheduled FROM runs WHERE id = ?", (r.run_id,))
     assert row["scheduled"] == 0    # still a run someone asked for
+    assert engine.next_due[("cve", "hub")] == engine.clock.t + 6 * 3600    # it was the scheduled run: the next waits
+    engine._running.add(("cve", "hub"))    # one is running: it sets its own when it ends
+    engine.clock.t += 60
+    engine.run_now("cve", "hub", {}, True, None)
+    assert engine.next_due[("cve", "hub")] == engine.clock.t - 60 + 6 * 3600
 
 
-def test_a_failed_run_keeps_the_last_detail_and_greys_the_card(engine):
+def test_a_failed_run_keeps_the_last_detail_and_its_exit_and_says_why(engine):
+    engine.runner.exit = 3    # a source did not answer: kept, and so is its exit
     tick(engine)
     engine.runner.exit = 1
     engine.clock.t += 6 * 3600
@@ -201,7 +217,16 @@ def test_a_failed_run_keeps_the_last_detail_and_greys_the_card(engine):
     sec = section(engine, "cve", "vps")
     assert sec["grey"] == "exit 1" and sec["detail_kept"] is True
     got = engine.kept_detail("cve", "vps")
-    assert got["kept"] and got["at"] == NOW and got["output"] == CARD + DETAIL + BLOCKS
+    assert got["kept"] and got["at"] == NOW and got["output"] == CARD + DETAIL + BLOCKS and got["exit"] == 3
+    assert got["said"] == "From the run at 08:00, 6 h ago; runs since then failed: exit 1"    # the card's own words
+    engine.clock.t += 8 * 86400
+    engine.runner.down = {"vps"}
+    tick(engine)
+    engine.store.thin(engine.clock.t)    # the kept run's row is gone (7 days); the card's row keeps its exit
+    assert engine.store.run_exit(got["run_id"]) is None
+    got = engine.kept_detail("cve", "vps")
+    assert got["exit"] == 3 and section(engine, "cve", "vps")["grey"] == "unreachable"
+    assert got["said"] == "From the run at 2026-11-01 08:00, 8 d ago; runs since then failed: unreachable"
 
 
 def test_a_resolve_check_runs_as_the_scheduled_run_does(engine):
@@ -227,10 +252,10 @@ def test_a_row_an_older_housekeepd_wrote_is_no_detail(tmp_path):
     e = Engine(store, Config(timezone="UTC", out_dir=tmp_path / "out", db=db), HOSTS, tools_in(tmp_path / "tools"),
                runner=Runner(clock), clock=clock, env={})
     try:
-        assert store.latest("cve", "vps")["detail"] is None
+        assert store.latest("cve", "vps")["detail"] is None and store.latest("cve", "vps")["exit"] is None
         assert e.kept_detail("cve", "vps")["kept"] is False and section(e, "cve", "vps")["detail_kept"] is False
         store.set_latest("plain", "vps", 2, "x", NOW, None, None)
-        assert store.latest("plain", "vps")["detail"] == 0
+        assert (store.latest("plain", "vps")["detail"], store.latest("plain", "vps")["exit"]) == (0, None)
     finally:
         e.close()
         store.close()
@@ -283,8 +308,8 @@ def get(config, path, method="GET"):
     return status, json.loads(raw)
 
 
-def hk(config, *argv):
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("HK_", "COLUMNS", "NO_COLOR"))}
+def hk(config, *argv, env=None):
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("HK_", "COLUMNS", "NO_COLOR"))}, **(env or {})}
     r = subprocess.run([sys.executable, str(HK / "bin" / "hk"), "--socket", str(config.socket), "--token-file",
                         str(config.cli_token), *argv], capture_output=True, text=True, env=env, timeout=30)
     return r.returncode, r.stdout, r.stderr
@@ -297,7 +322,7 @@ def test_get_detail_answers_through_the_door(srv):
     tick(engine)
     engine.clock.t += 120
     status, got = get(config, "/api/detail?tool=cve&host=vps")
-    assert status == 200 and got["kept"] is True and got["said"] == "From the run at 08:00" and got["age"] == 120
+    assert status == 200 and got["kept"] is True and got["said"] == "From the run at 08:00, 2 min ago"
     assert "By package" in got["output"] and SECRET not in got["output"] and "[redacted" in got["output"]
     assert get(config, "/api/detail?tool=cve")[0] == 404    # on several hosts: name one, as a run must
     assert get(config, "/api/detail?tool=nope&host=vps")[0] == 404
@@ -314,7 +339,10 @@ def test_hk_read_detail_prints_the_kept_detail_with_its_age_first(srv):
     engine.runner.calls.clear()
     code, out, err = hk(config, "read", "cve", "vps", "--detail")
     assert code == 0 and out == CARD + DETAIL + BLOCKS and engine.runner.calls == []    # no run: the stored one
-    assert err == "From the run at 08:00, 3h ago; hk read cve vps --detail --fresh runs it now\n"
+    assert err == "From the run at 08:00, 3 h ago; hk read cve vps --detail --fresh runs it now\n"
+    # a Claude turn on a case reads it the same: its own tool line in the case holds this output and these words
+    assert hk(config, "read", "cve", "vps", "--detail", env={"HK_CASE": "7"}) == (code, out, err)
+    assert engine.runner.calls == []
     code, out, err = hk(config, "read", "cve", "vps", "--detail", "--fresh")    # a run now, which is kept in turn
     assert code == 0 and engine.runner.calls == [("cve", "vps", {"rows": ""}, True)] and err == ""
     assert engine.kept_detail("cve", "vps")["at"] == engine.clock.t
@@ -332,5 +360,25 @@ def test_hk_read_detail_exits_as_the_kept_run_did(srv):
     engine, config = srv
     engine.runner.exit = 3    # a source did not answer: its output is kept, and so is its exit
     tick(engine)
+    engine.runner.exit = 1    # every run since fails, for 8 days
+    engine.clock.t += 8 * 86400
+    tick(engine)
+    engine.store.thin(engine.clock.t)    # the kept run's own row is gone
+    assert engine.store.run_exit(engine.store.latest("cve", "hub")["run_id"]) is None
+    engine.runner.exit = 0    # a run now would exit 0
+    engine.runner.calls.clear()
     code, out, err = hk(config, "read", "cve", "hub", "--detail")
-    assert code == 3 and out == CARD + DETAIL + BLOCKS and err.splitlines()[-1] == "hk: exit 3"
+    assert code == 3 and out == CARD + DETAIL + BLOCKS and engine.runner.calls == []
+    assert err.splitlines() == ["From the run at 2026-11-01 08:00, 8 d ago; runs since then failed: exit 1; "
+                                "hk read cve hub --detail --fresh runs it now", "hk: exit 3"]
+
+
+def test_hk_read_detail_runs_a_keeping_tool_whose_card_came_from_a_plain_run(srv):
+    engine, config = srv
+    engine.store.set_latest("cve", "hub", None, CARD + BLOCKS, NOW, None, None)    # before it kept its detail, say
+    assert section(engine, "cve", "hub")["detail_kept"] is False
+    assert get(config, "/api/detail?tool=cve&host=hub")[1] == {"tool": "cve", "host": "hub", "kept": False}
+    code, out, err = hk(config, "read", "cve", "hub", "--detail")
+    assert code == 0 and out == CARD + DETAIL + BLOCKS and err == ""    # run now, live
+    assert engine.runner.calls == [("cve", "hub", {"rows": ""}, True)]
+    assert engine.kept_detail("cve", "hub")["kept"] is True    # that run was the scheduled one's twin: kept now

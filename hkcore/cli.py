@@ -767,28 +767,22 @@ def _kept_detail(client, tool, host):
         if e.status is None:    # not answering, or the token refused: a run would fail alike
             raise
         return None
-    if not (isinstance(kept, dict) and kept.get("kept") is True and isinstance(kept.get("output"), str)):
-        return None
-    return kept
+    return kept if kept.get("kept") else None
 
 
 def _show_kept(client, kept, raw):
-    """Prints a stored detail as a run's output is printed, its age first on stderr (a pipe or a cut result keeps
-    it), and returns the exit its run had."""
-    age = kept.get("age")
-    words = term.safe(str(kept.get("said") or "From the last run"))
-    if isinstance(age, (int, float)) and not isinstance(age, bool):
-        words += ", " + term._age(age)
-    again = "hk read %s %s --detail --fresh" % (kept.get("tool"), kept.get("host"))
-    say("%s; %s runs it now\n" % (words, term.safe(again)), sys.stderr)
+    """Prints a stored detail as a run's output is printed, the server's words for it first on stderr (when its run
+    was, how long ago, and why none since replaced it; a pipe or a cut result keeps them), and returns the exit its run
+    had."""
+    again = "hk read %s %s --detail --fresh" % (kept["tool"], kept["host"])
+    say("%s; %s runs it now\n" % (term.safe(kept["said"]), term.safe(again)), sys.stderr)
     output = kept["output"]
     tty = sys.stdout.isatty()
     if tty and not raw:
         say(term.render_stream(output, term_width(), want_color("auto"), history_values(client)))
     else:
         say(term.defuse(output) if tty else output)
-    code = kept.get("exit")
-    return _run_exit({"exit": code if isinstance(code, int) and not isinstance(code, bool) else 0})
+    return _run_exit({"exit": kept["exit"]})
 
 
 def _stream_tool(client, payload, host, raw):

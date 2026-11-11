@@ -1,9 +1,10 @@
 """The markdown stream: fenced typed blocks inside plain markdown (docs/design.md, The markdown stream).
 
 segments() splits a text into markdown and fenced blocks with CommonMark fence rules, so text inside a
-`log`, `code` or `detail` fence can never be mistaken for a block. parse() reads the blocks housekeepd acts on: a
-`detail` block is markdown for the detail view alone, so nothing in it is a finding, a metric or a button, and the
-card leaves it out (drop_detail)."""
+`log`, `code` or `detail` fence can never be mistaken for a block. parse() reads the blocks housekeepd acts on. A
+`detail` block is markdown for the detail view alone: parse() reads none of it, so findings, metrics and card buttons
+never come from one, and the card leaves it out (drop_detail); an action inside one draws as it does in a live detail
+view."""
 from dataclasses import dataclass, field
 import json
 import math

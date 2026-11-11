@@ -360,12 +360,12 @@ def _chart(out, spec, width, history, wrap_to):
         _emit(out, line, None, wrap_to, "clip")
 
 
-def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap", _in_detail=False):
+def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, findings="wrap"):
     """The markdown stream as (plain text, style) lines. With `wrap_to`, lines are wrapped (prose) or clipped
     (tables, code, logs) to that many columns; without it they stay whole and the terminal wraps them. Findings are
     wrapped too, or with findings="clip" cut to one line each (the dashboard). Blank lines around markdown are
     dropped, or kept with `keep_blank`. A `detail` block's body is drawn in place (the server leaves it out of a card's
-    markdown); one inside it is code."""
+    markdown)."""
     out = []
     for seg in segments(text, keep_blank=keep_blank):
         kind = seg.kind
@@ -408,10 +408,9 @@ def stream_lines(text, width, history=None, *, wrap_to=None, keep_blank=False, f
                 _emit(out, "[%s] %s" % (a.label, run_command(a.tool, a.host, a.args)), None, wrap_to, "clip")
             for line in p.bad_lines:
                 _emit(out, line, None, wrap_to)
-        elif kind == "detail" and not _in_detail:
-            out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, findings=findings,
-                                    _in_detail=True))
-        elif kind in ("code", "detail"):
+        elif kind == "detail":
+            out.extend(stream_lines(seg.body, width, history, wrap_to=wrap_to, keep_blank=keep_blank, findings=findings))
+        elif kind == "code":
             for line in seg.body.split("\n"):
                 _emit(out, line, None, wrap_to, "clip")
         # metrics: history for charts and agents, nothing to read on a screen

@@ -6,13 +6,13 @@ You change nothing. These are the commands you have, one per call, each written 
 - `hk status`: how the fleet is now.
 - `hk show`, `hk show <id> --detail`: the cases, and one case with its evidence. `hk show --suggestions`: what is waiting for the user.
 - `hk inventory [host] [words…] [--kind k]`, `hk inventory --changes 7d`: what each host runs, and what changed.
-- `hk read <tool> <host> [--detail] [key=val…]`: one read-only tool on one host. `hk read cve <host> --detail` is the CVE watch.
+- `hk read <tool> <host> [--detail] [key=val…]`: one read-only tool on one host. `hk read cve <host> --detail` is the CVE watch: it prints the copy kept from its last scheduled run at once, and says first, on stderr, when that ran; add `--fresh` to run it now.
 - `hk list`: the tools. `hk history`: a metric over time.
 - `hk suggest`: files one idea (below).
 
 `WebSearch` and `WebFetch` read the web. `Read` works on the files your notes name. Anything else is refused or waits for the user's tap; a refusal ends only that call: carry on with what you have, and don't look for a way round it.
 
-Pass `timeout: 600000` on the Bash call for every `hk read cve`: it can take minutes, and with no timeout the call goes to the background at two minutes.
+Pass `timeout: 600000` on the Bash call for every `hk read cve`: a fresh run (`--fresh`, or a host with no kept copy yet) can take minutes, and with no timeout the call goes to the background at two minutes.
 
 ## What to read first
 

@@ -93,8 +93,9 @@ A tool is a folder with a `tool.toml` and an executable `run`. housekeepd ships 
 | `update-retry` | reruns a failed daily update, only its failed steps, on your tap or by a rule you approved |
 
 A tap on a card opens its detail, each host's tool run live with `--detail`. A tool that keeps its detail
-(`keep_detail`: `cve` and `setuid`) shows its last scheduled run's at once instead, saying when it ran and how long ago,
-with Run now for a fresh one; `hk read <tool> <host> --detail` prints it the same way.
+(`keep_detail`: `cve`) shows its last scheduled run's at once instead, saying when it ran and how long ago (and, while
+its card is grey, why no run since replaced it), with Run now for a fresh one; `hk read <tool> <host> --detail` prints
+it the same way.
 
 Some tools read site data from their folder: `host/hosts.txt` (each host's purpose and core units) and
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
@@ -569,8 +570,8 @@ marked seeded and not reviewed.
     hk show [<id>]           the same as hk cases and hk case <id>, and it never taps a case
     hk show --suggestions    the suggestions waiting, then the tasks
     hk read <tool> [host] [k=v ...]   hk run for a tool that only reads; one that takes a confirm is refused; with
-                             --detail, a tool that keeps its detail prints its last run's at once, its age first on
-                             stderr (--fresh, or any k=v, runs it now)
+                             --detail, a tool that keeps its detail prints its last run's at once, when that ran first
+                             on stderr (--fresh, or any k=v, runs it now)
     hk expected HOST TOOL KEY [--undo]   Expected (or its Undo) by item or group
     hk tell ...              a note for the model (see Triage)
     hk notes [HOST] [--set TEXT [--read FILE] | --append TEXT]   the hosts' notes for the model

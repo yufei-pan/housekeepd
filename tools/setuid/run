@@ -201,7 +201,7 @@ def main(argv=None, run=run_cmd, out=None, starts=None, added=()):
         for f in sorted(files, key=lambda f: f.path):
             rows.append("| %s | %s:%s | %s | %s | %s |" % (shown(f.mode, 8), shown(f.user, 32), shown(f.group, 32),
                                                           fmt_bytes(f.size), changed(f.mtime), shown(f.path)))
-        report.detail("\n".join(rows))
+        report.md("\n".join(rows))
     for f in sorted(files, key=lambda f: f.path):
         report.status("warn", "new setuid file %s (owner %s:%s, mode %s, %s, changed %s)"
                       % (shown(f.path), shown(f.user, 32), shown(f.group, 32), shown(f.mode, 8), fmt_bytes(f.size),

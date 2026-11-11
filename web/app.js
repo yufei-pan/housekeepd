@@ -844,9 +844,10 @@ function runDetail(box, tool, host, signal) {
 }
 
 // The detail housekeepd kept from the last run of a tool that keeps it (the section's `detail_kept`, GET
-// /api/detail): drawn at once, under the server's words for the run and its age, with Run now, which runs it live in
-// its place (housekeepd keeps that run's in turn, and its card follows). Anything else (no answer, an older
-// housekeepd, nothing kept after all) runs it live, as a tool that keeps none does.
+// /api/detail): drawn at once, under the server's words for it (`said`: when the run was, how long ago, why none
+// since replaced it), with Run now, which runs it live in its place (housekeepd keeps that run's in turn, and its card
+// follows). Anything else (no answer, an older housekeepd, nothing kept after all) runs it live, as a tool that keeps
+// none does.
 async function showKept(box, tool, host, signal) {
   box.replaceChildren(el("p", { class: "run-foot" }, "Loading…"));
   let kept = null;
@@ -858,20 +859,18 @@ async function showKept(box, tool, host, signal) {
     kept = null;
   }
   if (signal.aborted) return;
-  if (!kept || kept.kept !== true || typeof kept.output !== "string") {
+  if (!kept || !kept.kept) {
     runDetail(box, tool, host, signal);
     return;
   }
-  const at = typeof kept.at === "number" && Number.isFinite(kept.at) ? kept.at : null;
-  const when = el("p", { class: "kept-when" }, String(kept.said || "From the last run"),
-    at === null ? null : ", ", at === null ? null : el("span", { class: "age", "data-updated": at }, ago(serverNow() - at)));
+  const when = el("p", { class: "kept-when" }, kept.said);
   const again = el("button", { type: "button", class: "tap-go kept-run" }, "Run now");
   again.addEventListener("click", async () => {
     const done = await runDetail(box, tool, host, signal);
     if (done) poll();    // that run is the card's now too
   });
   const out = el("div", { class: "md" });
-  out.innerHTML = renderMarkdown(kept.output, { runId: Number.isInteger(kept.run_id) ? kept.run_id : null, host });
+  out.innerHTML = renderMarkdown(kept.output, { runId: kept.run_id, host });
   box.replaceChildren(el("div", { class: "kept-head" }, when, again), out);
   fillCharts(out);
 }

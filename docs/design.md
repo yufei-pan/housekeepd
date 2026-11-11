@@ -61,10 +61,12 @@ nothing since 2026-11-07: its one user, the scout's web reader, is gone.
   detail and a card's detail view shows it at once (The page and the API). The tool prints what only `--detail` adds
   as a `detail` block (`Report.detail`), which the card leaves out, so one run gives the card, its findings and the
   detail. It needs a schedule (`every`, or a card's default). A run of it applied as a scheduled run (the Resolve check,
-  and the scheduled run's twin below) passes `--detail` too. On: `cve` (3 to 42 s a run, nearly all of it the feeds) and
-  `setuid` (1 to 64 s, the walk), whose `--detail` was measured to cost nothing more (2026-11-11, every host). Off:
-  `inventory`, whose `--detail` prints a table instead of its `inventory` block (a scheduled detail run would stop its
-  rows), and whose live detail takes 0.4 to 7 s; and the 60 s to 10 min cards, whose live detail takes under 2 s.
+  and the scheduled run's twin below) passes `--detail` too. On: `cve` (3 to 42 s a run, nearly all of it the feeds),
+  whose `--detail` was measured to cost nothing more (2026-11-11, every host). Off: `setuid` (1 to 64 s, the walk): it
+  has no card, so only `hk read` and Claude would read a kept copy, and for a security list a fresh walk matters more
+  than the wait; `inventory`, whose `--detail` prints a table instead of its `inventory` block (a scheduled detail run
+  would stop its rows), and whose live detail takes 0.4 to 7 s; and the 60 s to 10 min cards, whose live detail takes
+  under 2 s.
 - A bad value in any of the four (`triage`, `needs_confirm`, `events`, `keep_detail`) makes a broken tool naming the key, and so does `needs_confirm` with a card or an
   `every`: a confirm can't be scheduled, and a card tool goes on triage's belt, which can't give one.
 - A tool on the local host gets `HK_AGENT_COMMAND` (the `[agent] command`) and `HK_AGENT_PATH` (the `[agent] path` folders joined by `:`) when they are set; a remote host never does.
@@ -254,8 +256,9 @@ A tool prints markdown. Fenced blocks with these info words are data (`blocks.py
   in its place, so the base64 never reaches the store or the API.
 - `detail`: markdown for the detail view alone (`Report.detail`). A card leaves it out (`blocks.drop_detail`, in
   `Engine._card_text`; `md.js` drops it from a card too); a run, the stored detail, `hk read` and a timeline fold draw its
-  body in place, and a `detail` block inside one is plain code. Nothing in it is a finding, a metric or a button: to
-  `parse()` it is one fence, as a `log` is. Its fence is longer than any backtick run in it, so a `log` or a table
+  body in place, as they draw the rest of the output. Findings, metrics and card buttons never come from it: to
+  `parse()` it is one fence, as a `log` is. An `action` inside one draws as it does in a live detail view (a button on
+  the page, its `hk run` line in a terminal). Its fence is longer than any backtick run in it, so a `log` or a table
   inside stays inside.
 - `inventory`: what is on the host, one row a line, five tab-separated fields: `<kind>`, `<source>`, `<name>`,
   `<version>`, `<flags>` (`hktool`'s `Report.block`). `inventory.py` takes the rows out on the way through, ahead of
@@ -1637,12 +1640,14 @@ that's off shows `off` and has no Run form. `tools_off_line` is one line under t
 cards from the markdown with `md.js` and charts with `chart.js`, and streams a tool run's output from `/api/run`.
 A tap on a card opens its detail: per host, a live `--detail` run, except where the status's section says
 `detail_kept` (the tool keeps its detail, and the stored output is a whole `--detail` run's). There the panel shows
-`GET /api/detail?tool=&host=` at once: `{tool, host, kept}`, and with `kept` the stored output whole, its `run_id` and
-`exit`, `at` and `age`, and `said`, the server's words for the run ("From the run at 14:00", with its date when that
-isn't today). The page draws `said`, the age (`ago`, moving as a card's does) and Run now, which runs it live in the
-same place and polls when it ends. That run (`--detail`, no arguments, of a tool that keeps its detail) is the scheduled
-run's twin, so `run_now` applies it as one: the card, its findings and the stored detail all follow it, and its run row
-stays `scheduled = 0`. Any other manual run is applied to nothing, as before. An answer that isn't `kept`, a refusal, or
+`GET /api/detail?tool=&host=` at once: `{tool, host, kept}`, and with `kept` the stored output whole, its `run_id`,
+its `exit` (kept on the `latest` row, so it outlives the run's row), `at`, and `said`, the server's words for it: "From
+the run at 14:00, 3 h ago", with the date when that isn't today, and while the card is grey, why no run since has
+replaced it ("…; runs since then failed: <the card's grey reason>"). The page draws `said` (as of opening the panel)
+and Run now, which runs it live in the same place and polls when it ends. That run (`--detail`, no arguments, of a
+tool that keeps its detail) is the scheduled run's twin, so `run_now` applies it as one: the card, its findings and the
+stored detail all follow it, its run row stays `scheduled = 0`, and the next scheduled run moves a whole `every` on
+(unless one is running then). Any other manual run is applied to nothing, as before. An answer that isn't `kept`, a refusal, or
 no answer runs it live, so an older housekeepd, or a store not yet holding a detail run, still works. The route takes
 what a run takes for its tool and host (`Engine._instance`): 404 for one a run couldn't name (a tool on several hosts
 needs `host`), 409 for a tool that's off; it leaves through the door like every answer. The largest stored detail
@@ -1652,7 +1657,8 @@ The panel's body is its scroll box (`flex: 1 1 auto; min-height: 0`), and a scro
 (`overscroll-behavior: contain`); while the panel is open the page under it can't scroll (`html:has(dialog.panel[open])
 { overflow: hidden }`), so on a phone a drag on the panel's head, or past its body's end, never moves the page, and the
 page is where it was when the panel closes (Safari on a phone moved it, 2026-11-11; checked in WebKit, Chromium and
-Firefox at phone and desktop sizes).
+Firefox at phone and desktop sizes). The page keeps its scrollbar's room (`html { scrollbar-gutter: stable }`), so a
+desktop page with classic scrollbars doesn't shift sideways when the panel hides its scrollbar.
 `#case/<id>` opens a case and `#cases` lists them. A finding the status marks `look` has Look into it on its row, which
 posts `/api/ask {finding}` and sets `#case/<id>`. `#safe` opens the safe list (`GET /api/safe`): each entry with
 Pause or Resume and Remove (Remove asks once), then the open offers with Approve (`via: "list"`). A finding's fix
@@ -1823,7 +1829,9 @@ second bare word as the host; `run_now` refuses a `changes` or `needs_confirm` t
 `toolspec.CONFIRM_REQUIRED`, and `hk read` rewords exactly that ("<tool> takes a confirm: use hk run"). `hk read <tool>
 [host] --detail` with no parameters first asks `GET /api/detail`, and when it answers `kept` prints the stored output as a
 run's is printed, its exit the stored run's; first, on stderr (a pipe or a cut result keeps it), the server's `said`
-and the age, and `hk read <tool> <host> --detail --fresh runs it now`. `--fresh`, any parameter, an answer that isn't
+and `hk read <tool> <host> --detail --fresh runs it now`. With `HK_CASE` set it sends no case: there is no run to name
+it, and a Claude turn's evidence is its own tool line in the case's timeline, which holds what `hk read` printed,
+stderr too, kept or run. `--fresh`, any parameter, an answer that isn't
 `kept` or any refusal runs it now as before, so the run says what is wrong; only "not answering" and a refused token
 stop there. `hk run` always runs now, and takes `--fresh` and ignores it. `hk settle` needs
 `HK_CASE`; the server decides the rest.
@@ -1908,7 +1916,7 @@ Code's rule, not `hk`'s. `env -u HK_AGENT` gets past this; docs/limitations.md s
 One SQLite file (`paths.db`), one connection behind one lock. Tables: `samples` (raw metrics, 14 days) and
 `rollup` (5-minute buckets, a year), `runs`, `latest` (each card's last output, raw as every stored output is, and the
 door redacts it on the way out; `detail` is 1 when it is a whole `--detail` run's, 0 when not, NULL on a row an older
-housekeepd wrote), `findings`, `events`, `pushes`,
+housekeepd wrote; `exit` is the exit of the run that printed it, which outlives that run's row), `findings`, `events`, `pushes`,
 `cases` and `timeline`, `host_notes`, `items` (baseline and Expected), `fix_codes`, `agent_prompts` (what Claude Code
 waits on; an answered one is kept 30 days, an open one until it is answered), `agent_tools` (the approved digests),
 `tool_states` (the tools turned off), `proposals` (every tool proposed and what became of it; the rows stay),

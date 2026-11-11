@@ -239,12 +239,3 @@ def test_added_filesystems_are_named_in_the_text():
     p = blocks.parse(text)
     assert {f.key for f in p.findings} == {"setuid:/usr/bin/su", "setuid:/var/opt/x", "setuid:/opt/bin/y"}
     assert {f.level for f in p.findings} == {"warn"} and "baseline=" not in text
-
-
-def test_one_detail_run_gives_the_card_and_the_detail():
-    """keep_detail: the table is the setuid tool's `detail` block, so a scheduled --detail run is the plain run plus it."""
-    fake = Find(rec("/usr/bin/su") + rec("/usr/bin/wall", mode="2755", group="tty", size=35000))
-    (rc, text, p), (rc0, plain, p0) = go(fake, ["--detail"]), go(fake)
-    assert (rc, p) == (rc0, p0) and "| Mode |" in text
-    assert [s.kind for s in blocks.segments(text)].count("detail") == 1
-    assert blocks.segments(blocks.drop_detail(text)) == blocks.segments(plain)

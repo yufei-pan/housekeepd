@@ -348,10 +348,12 @@ dialog.panel::backdrop { background: rgba(0, 0, 0, 0.45); }
 .panel-head h2 { font-size: 1.1em; margin: 0; flex: 1; min-width: 0; overflow-wrap: anywhere; }
 /* The body is the panel's scroll box, and a scroll that runs past its end stops there. While the panel is open the page
    under it can't scroll at all, so a drag on the panel's head, or one past the body's end, never moves the page (Safari
-   on a phone moved it, 2026-11-11); closing the panel leaves the page where it was. */
+   on a phone moved it, 2026-11-11); closing the panel leaves the page where it was. The page keeps its scrollbar's
+   room while its scrollbar is hidden, so a desktop page under the panel doesn't shift sideways as it opens. */
 .panel-body { padding: 4px 16px 16px; overflow-y: auto; flex: 1 1 auto; min-height: 0; overscroll-behavior: contain; }
+html { scrollbar-gutter: stable; }
 html:has(dialog.panel[open]) { overflow: hidden; }
-/* A kept detail's head: the server's words for its run and its age, then Run now. */
+/* A kept detail's head: the server's words for its run, then Run now. */
 .kept-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 10px 0 6px; }
 .kept-when { margin: 0; flex: 1 1 14em; color: var(--muted); font-size: 13px; }
 .prun h3 { margin: 14px 0 0; font-size: 1em; }
