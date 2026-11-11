@@ -1359,8 +1359,10 @@ only its `[redacted N`: the tag is scanned like any text, so a secret typed wher
 ## The page and the API
 
 `web.py` serves HTTP/1.1 on a unix socket that only root can reach (folder 0700, socket 0600). `tailscale serve`
-proxies to it. An optional loopback TCP listener serves only `/api/health` and `/api/events`, with no cap on
-connections at once (its one client sends about ten events a day; `IDLE_S` frees a silent one).
+proxies to it. A connection silent for `IDLE_S` (120 s) is closed: longer than the proxy's 90 s idle keep-alive, so the
+proxy, not this server, closes the connections it keeps spare. An optional loopback TCP listener serves only
+`/api/health` and `/api/events`, with no cap on connections at once (its one client sends about ten events a day;
+`IDLE_S` frees a silent one).
 
 **Who may act as the user:**
 

@@ -64,8 +64,9 @@ LISTEN_BACKLOG = 128    # socketserver's 5 overflows on a burst of hk or page ca
 POLLED = ("/api/status", "/api/self")    # answers a client polls: their door keeps the last answer's strings (scrub.Door)
 QUIET = ("/api/health", "/api/status", "/api/self")    # their successful GETs are polls: not logged, whatever the query
 _DEFAULT_PORTS = {"http": 80, "https": 443}
-IDLE_S = 60    # a connection that sends nothing for this long is closed: every real request sends at once, and a
-# minute frees a client that connected and went quiet (320 such in a week, one a minute, all harmless)
+IDLE_S = 120    # a connection that sends nothing for this long is closed. Longer than `tailscale serve`'s 90 s idle
+# keep-alive (its IdleConnTimeout), so the proxy closes its spare connections first: at 60 s this server closed them,
+# about 800 "Request timed out" lines a day, and a request sent as one closed could fail
 CSP = ("default-src 'self'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
        "frame-ancestors 'none'; base-uri 'none'")
 TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8", "css": "text/css; charset=utf-8",
