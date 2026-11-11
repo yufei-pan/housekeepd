@@ -215,18 +215,23 @@ don't raise these again.
 ### A known-exploited CVE in a container's library pushes only while it is loaded
 - Kind: known limitation.
 - What the operator sees: a known-exploited CVE in a kept running container's OS package pushes only when one of that
-  container's processes runs or maps a file of the package as the tool runs (every 6 hours), and names only the
-  containers that do. A library a container loads per job or on demand (a converter it starts per request, an
-  extension loaded by one query) doesn't push unless it happens to be loaded then; it sits on the card under "no service
-  runs it", and `--detail` names the containers that hold it. Host packages already work this way. A container whose
-  processes, maps or file lists can't be read counts as loading everything it holds, as before.
+  container's processes runs, maps, has open, or has a setuid file of the package as the tool runs (every 6 hours), and
+  names only the containers that do; host packages are judged by the same test. A library a container loads per job or
+  on demand (a converter it starts per request, an extension loaded by one query) doesn't push unless it happens to be
+  loaded then; it sits on the card under "no service runs it", and `--detail` names the containers that hold it. The
+  other way, a program that happens to be reading a package's file as the tool runs (a backup going through `/usr`)
+  makes that package count as running, on the host or in a container, which can cause a rare false push. A container
+  whose processes, maps or file lists can't be read counts as running everything it holds, as before.
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
-  mapped.
-- Revisit when: a real attack path through a container library loaded only per job, or a missed push for one.
+  mapped. Open files count because a JVM reads its `.jar` files through them and maps none.
+- Revisit when: a real attack path through a container library loaded only per job, a missed push for one, or a false
+  push from a reader such as a backup.
 - Approved: 2026-11-11, the user's pick "Draft it for review (Recommended)", whose text named this cost: "a library that
   a container loads only per job (a converter it starts per request) would stop pushing unless it happens to be loaded
-  when the tool runs. Host packages already work this way."
+  when the tool runs. Host packages already work this way." Open files, 2026-11-11, the user's pick "Count open files too
+  (Recommended)", whose text named this cost: "a program that happens to be reading a package's file when the tool runs
+  (a backup going through /usr) makes that package count as running, which can cause a rare false push."
 
 ### A push spent on one program silences a later one on the same CVE
 - Kind: deferred.

@@ -55,6 +55,28 @@ def write_maps(world, pid, paths):
     (world.root / "proc" / str(pid) / "maps").write_text(text)
 
 
+def write_fds(world, pid, targets):
+    """/proc/<pid>/fd, each of `targets` a descriptor's link: a path, or `socket:[inode]` and the like."""
+    base = world.root / "proc" / str(pid) / "fd"
+    base.mkdir()
+    for n, target in enumerate(targets):
+        os.symlink(target, str(base / str(n + 3)))
+
+
+def write_tty(world, pid, tty):
+    """Field 7 of /proc/<pid>/stat, its controlling terminal."""
+    (world.root / "proc" / str(pid) / "stat").write_text("%d (x) S 1 1 1 %d %s\n" % (pid, tty, " ".join(["1"] * 15)))
+
+
+def write_listener(world, pid, inode, port=5432):
+    """A TCP socket listening in the process's own network namespace, held by it."""
+    net = world.root / "proc" / str(pid) / "net"
+    net.mkdir()
+    (net / "tcp").write_text("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                             "   0: 00000000:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
+                             % (port, inode))
+
+
 class Host(World):
     """A Debian host: `sources` gives a package's source, `files` what it lists, `kernel` the package with the running
     kernel. `feeds` are read through the FakeFeeds of the test."""
@@ -75,14 +97,16 @@ class Host(World):
         self.packages.append((name, version, origin))
         self.sources[name] = (source or name, source_version or version)
 
-    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0):
+    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0, fds=()):
         self.proc(pid, exe, argv=argv)
-        if tty:    # field 7, its controlling terminal
-            (self.root / "proc" / str(pid) / "stat").write_text("%d (x) S 1 1 1 %d %s\n" % (pid, tty, " ".join(["1"] * 15)))
+        if tty:
+            write_tty(self, pid, tty)
         if package:
             self.owned[exe] = package
         if maps:
             write_maps(self, pid, maps)
+        if fds:
+            write_fds(self, pid, fds)
 
     def __call__(self, argv, timeout=10, errors="replace"):
         if argv[:2] == ["dpkg-query", "-W"]:
@@ -160,23 +184,44 @@ LIBC = "/usr/lib/x86_64-linux-gnu/libc.so.6"    # as a process maps it; Debian 1
 LOCALE = "/usr/lib/locale/C.utf8/LC_CTYPE"    # mapped by most processes, and in no package
 
 
-def kept(host, name, pid, maps=(LIBC,), lists=True):
-    """A kept container's root (Debian 12, libc6 2.36-9) and its main process `pid`, running /usr/sbin/app, which no
-    package lists, with `maps` mapped. `lists=False` leaves out libc6's .list, so its file lists don't read whole."""
+APP_FILES = ("/usr/bin/app-helper", "/usr/share/app/app.py", "/usr/share/app/app.jar")    # what package `app` lists
+
+
+def kept(host, name, pid, exe="/usr/bin/server", argv=None, maps=(LIBC,), fds=(), tty=0, lists=True, libc="2.36-9"):
+    """A kept container's root (Debian 12: libc6 at `libc`, and app 1.0-1) and its main process `pid` running `exe`,
+    which no package lists, with `maps` mapped and `fds` open. `lists=False` leaves out libc6's .list, so its file lists
+    don't read whole."""
     root = host.container_root(name)
+    (root / "var/lib/dpkg/status").write_text("Package: libc6\nStatus: install ok installed\nVersion: %s\n\n"
+                                              "Package: app\nStatus: install ok installed\nVersion: 1.0-1\n\n" % libc)
+    (root / "var/lib/dpkg/info").mkdir()
+    (root / "var/lib/dpkg/info/app.list").write_text("".join(f + "\n" for f in ("/.", "/usr/share/app") + APP_FILES))
     if lists:
-        (root / "var/lib/dpkg/info").mkdir()
         (root / "var/lib/dpkg/info/libc6.list").write_text("/.\n/lib\n/lib/x86_64-linux-gnu/libc.so.6\n/usr/share/doc/libc6\n")
-    host.proc(pid, "/usr/sbin/app", root=root)
+    member(host, root, pid, exe, argv, maps, fds, tty)
+    return root
+
+
+def member(host, root, pid, exe="/usr/bin/worker", argv=None, maps=(LOCALE,), fds=(), tty=0):
+    """A process of the container at `root`."""
+    host.proc(pid, exe, argv=argv, root=root)
     if maps:
         write_maps(host, pid, maps)
-    return root
+    if fds:
+        write_fds(host, pid, fds)
+    if tty:
+        write_tty(host, pid, tty)
 
 
 def libc_on_kev(fake, cve=A):
     """libc6 2.36-9 of Debian 12, the containers' release, on the known-exploited list."""
     hit(fake, record("DEBIAN-" + cve, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
     fake.add_kev(cve, "GNU", "glibc")
+
+
+def app_on_kev(fake, cve=A):
+    hit(fake, record("DEBIAN-" + cve, eco="Debian:12", name="app"), name="app", version="1.0-1", eco="Debian:12")
+    fake.add_kev(cve, "Vendor", "App")
 
 
 # -- the known-exploited tier ----------------------------------------------------------------------------------------
@@ -246,6 +291,25 @@ def test_a_service_beside_a_terminal_program_still_runs(tool, host, fake):
     assert "cve:kev:" + A in go(tool, host, fake).findings
 
 
+def test_an_open_file_counts_as_running(tool, host, fake):
+    openssl_on_kev(host, fake)
+    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/locale/C.utf8/LC_CTYPE"],
+                 fds=["/usr/lib/libssl.so.3", "socket:[9]", "/dev/null"])
+    assert "cve:kev:" + A in go(tool, host, fake).findings
+
+
+def test_open_files_are_paths_and_a_listener_is_of_its_own_namespace(tool, host):
+    host.proc(80, "/usr/bin/server")
+    write_fds(host, 80, ["/srv/a (deleted)", "/srv/b", "socket:[11]", "pipe:[12]", "anon_inode:[eventfd]", "/dev/pts/1",
+                         "/memfd:x (deleted)"])
+    assert hkinv.open_files(80, str(host.root / "proc")) == {"/srv/a": True, "/srv/b": False}
+    assert not hkinv.listens(80, str(host.root / "proc"))    # no table read
+    write_listener(host, 80, 12)    # a pipe's inode number is no socket's
+    assert not hkinv.listens(80, str(host.root / "proc"))
+    (host.root / "proc/80/net/tcp6").write_text("header\n   0: 0:1F90 0:0 0A 0:0 0:0 0 0 0 11 1\n")
+    assert hkinv.listens(80, str(host.root / "proc"))
+
+
 def test_setuid_file_counts_as_running(tool, host, fake):
     openssl_on_kev(host, fake)
     helper = host.put("usr/lib/ssl-helper", "elf")
@@ -276,9 +340,7 @@ def test_kev_in_a_kept_container_is_a_warn_naming_it(tool, host, fake):
 
 def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, host, fake):
     docker(host, [ctr("db", pid=70)])
-    kept(host, "c", 70, maps=(LOCALE,))
-    host.proc(71, "/usr/bin/worker", root=host.root / "containers/c")    # a second process of it, mapping the same
-    write_maps(host, 71, [LOCALE])
+    member(host, kept(host, "c", 70, maps=(LOCALE,)), 71)    # a second process of it, mapping the same
     libc_on_kev(fake)
     r = go(tool, host, fake, ["--detail"])
     assert "cve:kev:" + A not in r.findings and r.rc == 0
@@ -289,9 +351,7 @@ def test_a_kev_a_kept_container_holds_and_nothing_in_it_loads_is_no_warn(tool, h
 
 def test_a_kev_a_kept_container_loads_through_another_of_its_processes_is_a_warn(tool, host, fake):
     docker(host, [ctr("db", pid=70)])
-    kept(host, "c", 70, maps=(LOCALE,))
-    host.proc(71, "/usr/bin/worker", root=host.root / "containers/c")
-    write_maps(host, 71, [LOCALE, LIBC])
+    member(host, kept(host, "c", 70, maps=(LOCALE,)), 71, maps=(LOCALE, LIBC))
     libc_on_kev(fake)
     assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
 
@@ -317,12 +377,93 @@ def test_a_container_whose_loads_cannot_be_told_counts_as_loading_what_it_holds(
 
 def test_a_container_with_no_hit_on_the_list_has_its_loads_left_unread(tool, host, fake, monkeypatch):
     docker(host, [ctr("db", pid=70)])
-    kept(host, "c", 70)
+    kept(host, "c", 70, fds=["/usr/share/app/app.jar"])
     hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
     fake.add_kev(B)
     read = []
-    monkeypatch.setattr(hkinv, "container_file_owners", lambda root, paths: read.append(root) or ({}, True))
+    for name in ("container_package_files", "container_file_owners", "open_files", "listens"):
+        monkeypatch.setattr(hkinv, name, lambda *a, name=name: read.append(name))
     assert not go(tool, host, fake).findings and read == []
+
+
+@pytest.mark.parametrize("how", ["not known", "on the host's root"])
+def test_a_container_whose_main_process_cannot_be_told_counts_as_running_what_it_holds(tool, host, fake, how):
+    docker(host, [ctr("db", pid=70)])
+    if how == "not known":    # gone from the process list: its exe can't be read
+        kept(host, "c", 70, maps=(LOCALE,))
+        os.unlink(str(host.root / "proc/70/exe"))
+        libc_on_kev(fake)
+    else:
+        host.put("var/lib/dpkg/status", "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9\n\n")
+        host.proc(70, "/usr/bin/server")
+        hit(fake, record("DEBIAN-" + A, name="libc6"), name="libc6", version="2.36-9")
+        fake.add_kev(A, "GNU", "glibc")
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
+
+
+@pytest.mark.parametrize("how", ["its exe", "its script", "an open file", "a setuid file"])
+def test_a_container_runs_a_package_by_what_the_host_counts(tool, host, fake, how):
+    """Each way alone, with nothing of the package mapped: the host's packages run by the same test."""
+    docker(host, [ctr("db", pid=70)])
+    exe, argv, fds = {"its exe": ("/usr/bin/app-helper", None, ()),
+                      "its script": ("/usr/bin/python3.11", ["python3", "/usr/share/app/app.py"], ()),
+                      "an open file": ("/usr/bin/java", None, ["/usr/share/app/app.jar", "socket:[7]", "pipe:[8]"]),
+                      "a setuid file": ("/usr/bin/server", None, ())}[how]
+    root = kept(host, "c", 70, exe=exe, argv=argv, maps=(LOCALE,), fds=fds)
+    if how == "a setuid file":
+        helper = root / "usr/bin/app-helper"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("elf")
+        helper.chmod(0o4755)
+    app_on_kev(fake)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
+
+
+def test_a_container_package_none_of_those_ways_reach_does_not_run(tool, host, fake):
+    docker(host, [ctr("db", pid=70)])
+    root = kept(host, "c", 70, argv=["/usr/bin/server", "/usr/share/app/app.py"], maps=(LOCALE,), fds=["/etc/app.conf"])
+    (root / "usr/bin").mkdir(parents=True)
+    (root / "usr/bin/app-helper").write_text("elf")    # no setuid bit
+    app_on_kev(fake)
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
+
+
+@pytest.mark.parametrize("listening", [False, True])
+def test_a_container_process_with_a_terminal_counts_only_when_it_listens(tool, host, fake, listening):
+    docker(host, [ctr("db", pid=70)])
+    member(host, kept(host, "c", 70, maps=(LOCALE,)), 71, exe="/bin/sh", maps=(LOCALE, LIBC), tty=34816,
+           fds=["/dev/pts/0"] + (["socket:[4242]"] if listening else []))    # a `docker exec -it db sh`
+    if listening:
+        write_listener(host, 71, 4242)
+    libc_on_kev(fake)
+    assert ("cve:kev:" + A in go(tool, host, fake).findings) == listening
+
+
+def test_a_container_name_two_engines_share_counts_as_running_what_it_holds(tool, host, fake):
+    docker(host, [ctr("db", pid=70), ctr("db", pid=71, digest="sha256:" + "cd" * 32)])
+    for pid in (70, 71):
+        kept(host, "c%d" % pid, pid, maps=(LOCALE,))
+    libc_on_kev(fake)
+    assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
+
+
+@pytest.mark.parametrize("gone, warns", [("/usr/lib/x86_64-linux-gnu/libz.so.1.2.13", True),    # upgraded in place
+                                         ("/usr/share/app/app.jar", False)])    # a package still lists it
+def test_a_deleted_mapping_no_package_lists_counts_as_running_what_it_holds(tool, host, fake, gone, warns):
+    docker(host, [ctr("db", pid=70)])
+    kept(host, "c", 70, maps=(LOCALE, gone + " (deleted)"))
+    libc_on_kev(fake)
+    assert ("cve:kev:" + A in go(tool, host, fake).findings) == warns
+
+
+def test_a_container_patched_in_place_is_judged_by_its_own_list(tool, host, fake):
+    docker(host, [ctr("db", pid=70), ctr("db2", pid=71)])    # one image
+    kept(host, "c70", 70)
+    kept(host, "c71", 71, libc="2.36-10")
+    libc_on_kev(fake)
+    r = go(tool, host, fake)
+    assert r.findings["cve:kev:" + A].text.endswith("containers db")
+    assert {("Debian:12", "libc6", "2.36-9"), ("Debian:12", "libc6", "2.36-10")} <= asked(fake)
 
 
 def test_a_throwaway_container_is_not_asked_and_counted(tool, host, fake):
@@ -340,16 +481,14 @@ def test_a_unit_labelled_container_is_asked(tool, host, fake):
     assert ("Debian:12", "libc6", "2.36-9") in asked(fake) and "throwaway" not in r
 
 
-def test_same_digest_is_asked_once(tool, host, fake, monkeypatch):
+def test_same_digest_is_one_question(tool, host, fake):
     docker(host, [ctr("one", pid=70), ctr("two", pid=71)])
     for pid in (70, 71):
         kept(host, "c%d" % pid, pid)
-    read = []
-    real = hkinv.container_packages
-    monkeypatch.setattr(hkinv, "container_packages", lambda root: read.append(root) or real(root))
     libc_on_kev(fake)
     r = go(tool, host, fake)
-    assert len(read) == 1 and "containers one, two" in r.findings["cve:kev:" + A].text
+    sent = [q for b in fake.batches() for q in b if q["package"]["name"] == "libc6"]
+    assert len(sent) == 1 and "containers one, two" in r.findings["cve:kev:" + A].text
 
 
 def test_a_stopped_or_unread_container_is_counted_never_clear(tool, host, fake):

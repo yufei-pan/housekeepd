@@ -659,6 +659,28 @@ def container_file_owners(root, paths):
     return owners, ok
 
 
+def container_package_files(root, wanted):
+    """({(source, source_version): {path}}, ok): every path the packages of each of `wanted` in the container list. ok
+    False when the database or one of their .list files couldn't be read; what they list then says nothing."""
+    recs = _database(root, os_release(root))
+    if recs is None:
+        return {}, False
+    found, ok = {}, True
+    for rec in recs:
+        if (rec.source, rec.version) not in wanted:
+            continue
+        if rec.block is not None:
+            paths = set(_apk_files(rec.block))
+        else:
+            text = _list_text(root, rec)
+            if text is None:
+                ok = False
+                continue
+            paths = {m.group().rstrip("/") for m in _LIST_LINE.finditer(text)}
+        found.setdefault((rec.source, rec.version), set()).update(paths)
+    return found, ok
+
+
 # -- containers ------------------------------------------------------------------------------------------------------
 
 _DATE = re.compile(r"\d{4}-\d\d-\d\d")
@@ -1277,6 +1299,51 @@ def mapped_files(pid, proc="/proc"):
         deleted = f[5].endswith(_DELETED)
         found[f[5][:-len(_DELETED)] if deleted else f[5]] = deleted
     return found
+
+
+def _fd_targets(pid, proc):
+    """What each of a process's open file descriptors points to: a path, `socket:[inode]`, `pipe:[inode]` and the like.
+    [] when they can't be read."""
+    base = "%s/%s/fd" % (proc, pid)
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        try:
+            found.append(os.readlink("%s/%s" % (base, name)))
+        except OSError:    # closed meanwhile
+            continue
+    return found
+
+
+def open_files(pid, proc="/proc"):
+    """{path: deleted} for the files a process has open, as mapped_files has its maps: a JVM reads its .jar files so,
+    with none mapped. Sockets, pipes, devices and shared memory are not files."""
+    found = {}
+    for target in _fd_targets(pid, proc):
+        if target.startswith("/") and not target.startswith(_NOT_FILES):
+            deleted = target.endswith(_DELETED)
+            found[target[:-len(_DELETED)] if deleted else target] = deleted
+    return found
+
+
+_LISTENING = {"tcp": "0A", "tcp6": "0A", "udp": "07", "udp6": "07"}    # TCP_LISTEN; an unconnected UDP socket, as `ss -l`
+SOCKETS_LIMIT = 16 << 20
+#   about 100,000 sockets at 150 bytes a line: a busy server's namespace holds a few thousand
+
+
+def listens(pid, proc="/proc"):
+    """Whether a process holds a listening TCP or a bound UDP socket in its own network namespace, which a container's
+    is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets, its fds name its own."""
+    inodes = {t[8:-1] for t in _fd_targets(pid, proc) if t.startswith("socket:[")}
+    for name, state in _LISTENING.items() if inodes else ():
+        for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:
+            f = line.split()
+            if len(f) > 9 and f[3] == state and f[9] in inodes:
+                return True
+    return False
 
 
 def cut_path(path):

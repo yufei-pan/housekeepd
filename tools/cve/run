@@ -9,8 +9,8 @@ from a repository no feed covers is not asked, and the card says so.
 
 What prints as a finding, `known=hide again=warn`, so the first whole run is a silent baseline and an item that closed
 and came back shows amber, with no new push:
-- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service runs it or a kept running container's process has it
-  loaded;
+- `cve:kev:<CVE>`: on CISA's known-exploited list, and a service or a kept running container's process runs, maps or has
+  open a file of it, or one of its files is setuid;
 - `cve:net:<CVE>`: remote, no login, high impact, on a program exposed beyond loopback and the tailnet, or by a tunnel.
 Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
 one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
@@ -176,8 +176,9 @@ def best(a, b):
 
 
 def runs(pkg_files, procs, setuid):
-    """Something of a package runs: a file of it is among `procs`, the paths of what runs and what it has mapped, or
-    `setuid` holds one, since a setuid program is reachable while nothing runs it. /bin/x and /usr/bin/x are one file."""
+    """Something of a package runs: a file of it is among `procs`, the paths of what runs and what it has mapped or open
+    (`in_use`), or `setuid` holds one, since a setuid program is reachable while nothing runs it. /bin/x and /usr/bin/x
+    are one file. The host's packages and a container's are judged by this one test."""
     files = {hkinv.usr_merged(f) for f in pkg_files}
     return bool(files & {hkinv.usr_merged(p) for p in procs} or files & {hkinv.usr_merged(s) for s in setuid})
 
@@ -460,42 +461,41 @@ def container_exposure(c, members, by_pid, targets, ips):
 
 
 def container_subjects(r, ctrs, procs, host_key, by_pid, targets, ips, taken):
-    """Each kept running container's OS packages, once per image. Those of the programs it exposes enter the `net` test;
-    the rest of the image doesn't. Returns the running containers whose exposure can't be told."""
+    """Each kept running container's OS packages, from its own database: one patched in place differs from its image.
+    Containers holding the same package at the same version share its subject, so OSV is asked once. Those of the
+    programs it exposes enter the `net` test; the rest of the image doesn't. Returns the running containers whose
+    exposure can't be told."""
     known = {p.pid: p for p in procs}
     throwaway = sum(c.throwaway for c in ctrs)
     stopped = sum(not c.throwaway and not c.pid for c in ctrs)
-    images, unknown, no_list, no_feed = {}, [], [], []
+    unknown, no_list, no_feed = [], [], []
     for c in ctrs:
-        if c.pid and not c.throwaway:
-            images.setdefault(c.digest or c.name, []).append(c)
-    for group in images.values():
-        names = [c.name for c in group]
-        root = at(r.root, "/proc/%d/root" % group[0].pid)
-        read = hkinv.container_packages(root)
+        if not c.pid or c.throwaway:
+            continue
+        read = hkinv.container_packages(at(r.root, "/proc/%d/root" % c.pid))
         if read is None or not read[0]:
-            (no_list if read is None else no_feed).extend(names)
+            (no_list if read is None else no_feed).append(c.name)
             continue
         ecosystem, packages = read
         if "language packages inside containers" not in r.tails:
             r.tails.append("language packages inside containers")
         for source, version in packages:
             if source != "linux":    # the image's headers: it runs on the host's kernel, which is asked as the host's
-                r.subject(ecosystem, source, version).containers.update(names)
-        for c in group:
-            main = known.get(c.pid)
-            if main is None or main.root_key == host_key:
-                r.members[c.name] = None
-                if c.network.lower() == "host" or c.ports:
-                    unknown.append(c.name)
-                continue
-            members = [p for p in procs if p.root_key == main.root_key]
-            r.members[c.name] = (c.pid, members)
-            if c.network.lower() == "host":
-                taken.update(p.pid for p in members)
-            how = container_exposure(c, members, by_pid, targets, ips)
-            if how:
-                container_programs(r, c, ecosystem, members, how)
+                r.subject(ecosystem, source, version).containers.add(c.name)
+        main = known.get(c.pid)
+        twice = c.name in r.members    # docker's and podman's: the name can't say whose processes load what
+        if main is None or main.root_key == host_key:
+            r.members[c.name] = None
+            if c.network.lower() == "host" or c.ports:
+                unknown.append(c.name)
+            continue
+        members = [p for p in procs if p.root_key == main.root_key]
+        r.members[c.name] = None if twice else (c.pid, members)
+        if c.network.lower() == "host":
+            taken.update(p.pid for p in members)
+        how = container_exposure(c, members, by_pid, targets, ips)
+        if how:
+            container_programs(r, c, ecosystem, members, how)
     if throwaway:
         r.named.append(plural(throwaway, "throwaway container"))
     if stopped:
@@ -623,41 +623,69 @@ def rate_exposed(r):
                     r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
 
 
-def container_loads(r, name):
-    """{(source, version)} of the packages with a file that one of container `name`'s processes runs or has mapped, or
-    None when that can't be told: its processes not known, none of their maps read, or its file lists not read whole.
-    The paths are as the container sees them, as in `container_programs`."""
+def in_use(procs, proc):
+    """(paths, gone, read) of `procs`: what they run, an interpreter's script, and the files they have mapped or open;
+    those of their exes and maps whose file was deleted since; and whether any of their maps read."""
+    paths, gone, read = set(), set(), False
+    for p in procs:
+        maps = hkinv.mapped_files(p.pid, proc)
+        read = read or bool(maps)
+        paths.update([p.exe, hkinv.script_path(p.exe, p.argv)], maps, hkinv.open_files(p.pid, proc))
+        gone.update([p.exe] if p.deleted else (), (path for path, deleted in maps.items() if deleted))
+    paths.discard("")
+    return paths, gone, read
+
+
+def container_runs(r, name, wanted):
+    """Those of `wanted`, (source, version), that container `name` runs, by `runs` as the host's packages: its processes
+    are those sharing its main process's root, and the paths are as the container sees them (`container_programs`). A
+    process with a terminal and no listener in its own network namespace (`docker exec -it`) doesn't count. None when
+    that can't be told: its processes not known, none of their maps read, a deleted exe or mapping no package lists
+    (a library upgraded in place), or the packages' file lists not read whole."""
     if r.members[name] is None:
         return None
     pid, members = r.members[name]
-    maps = [hkinv.mapped_files(p.pid, r.proc) for p in members]
-    if not any(maps):
+    root = at(r.root, "/proc/%d/root" % pid)
+    counted = [p for p in members if not p.tty or hkinv.listens(p.pid, r.proc)]
+    paths, gone, read = in_use(counted, r.proc)
+    if counted and not read:
         return None
-    paths = {p.exe for p in members} | {path for m in maps for path in m}
-    owners, ok = hkinv.container_file_owners(at(r.root, "/proc/%d/root" % pid), sorted(paths))
-    return set(owners.values()) if ok else None
+    if gone:
+        owners, ok = hkinv.container_file_owners(root, sorted(gone))
+        if not ok or gone - set(owners):
+            return None
+    files, ok = hkinv.container_package_files(root, wanted)
+    if not ok:
+        return None
+    return {key for key, f in files.items() if runs(f, paths, hkinv.setuid_files(f, root))}
 
 
 def judge_loaded(r, kev):
-    """Which of the kept containers that hold each package hit by the list load it; one that can't be told counts as
-    loading it. Read only for those: each container costs a pass over its file lists."""
-    loads = {}
+    """Which of the kept containers that hold each package hit by the list run it; one that can't be told counts as
+    running it. Read only for those."""
+    hits = {}
     for s in r.subjects.values():
         if s.containers and any(k in kev for k in s.vulns):
-            for c in s.containers - set(loads):
-                loads[c] = container_loads(r, c)
-            s.loaded = {c for c in s.containers if loads[c] is None or (s.name, s.version) in loads[c]}
+            for c in s.containers:
+                hits.setdefault(c, []).append(s)
+    for c, subjects in hits.items():
+        found = container_runs(r, c, {(s.name, s.version) for s in subjects})
+        for s in subjects:
+            if found is None or (s.name, s.version) in found:
+                s.loaded.add(c)
 
 
-def judge_running(r, kev, running):
-    """Whether a service runs something of each host package hit by the list. Read only for those: it costs a question each."""
-    for s in r.subjects.values():
-        if s.packages and not s.runs and any(k in kev for k in s.vulns):
-            files, ok = hkinv.package_files(s.packages, r.info, r.run)
-            if not ok:
-                r.facts.miss("package files")
-                continue
-            s.runs = runs(files, running, hkinv.setuid_files(files, r.root))
+def judge_running(r, kev, served):
+    """Whether a service runs something of each host package hit by the list. Read only for those: it costs a question
+    each, and the served processes' files are read only then."""
+    hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
+    running = in_use(served, r.proc)[0] if hits else set()
+    for s in hits:
+        files, ok = hkinv.package_files(s.packages, r.info, r.run)
+        if not ok:
+            r.facts.miss("package files")
+            continue
+        s.runs = runs(files, running, hkinv.setuid_files(files, r.root))
 
 
 # -- gather ----------------------------------------------------------------------------------------------------------
@@ -757,8 +785,7 @@ def gather(os_info, feeds, run, root="/"):
 
     maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in host_procs}
     served = [p for p in host_procs if p.pid in serving]
-    judge_running(r, facts.kev, {p.exe for p in served} | {scripts[p.pid] for p in served if p.pid in scripts}
-                  | {path for p in served for path in maps[p.pid]})
+    judge_running(r, facts.kev, served)
     judge_loaded(r, facts.kev)
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
@@ -794,16 +821,15 @@ def live_names(subjects):
 
 def held_of(subjects):
     """`libxslt (containers db, db2), openssl`: each package, and the kept containers that hold it; `the host, containers
-    db` when the host's own package is the same question."""
-    on_host, containers = set(), {}
+    img-a` when the host's own package is the same question."""
+    containers, on_host = {}, {s.name for s in subjects if s.packages}
     for s in subjects:
         containers.setdefault(s.name, set()).update(s.containers)
-        if s.packages:
-            on_host.add(s.name)
     words = []
     for name in sorted(containers):
-        where = (["the host"] if name in on_host else []) + ["containers " + names_of(containers[name])]
-        words.append(cell(name, NAME_MAX) + (" (%s)" % ", ".join(where) if containers[name] else ""))
+        words.append(cell(name, NAME_MAX))
+        if containers[name]:
+            words[-1] += " (%scontainers %s)" % ("the host, " if name in on_host else "", names_of(containers[name]))
     return ", ".join(words[:LINE_MAX]) + (" and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
 
 

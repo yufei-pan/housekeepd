@@ -850,8 +850,9 @@ Each is explained in `docs/limitations.md`.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
-- A known-exploited CVE in a container's library pushes only when one of the container's processes has it loaded as the
-  tool runs (every 6 hours); one loaded per job or on demand stays on the card under "no service runs it".
+- A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
+  or has a setuid file of as the tool runs (every 6 hours); a library loaded per job or on demand stays on the card under
+  "no service runs it", and a program reading a package's files then (a backup) can make it count.
 - A CVE that pushed for one program and cleared comes back amber, with no push, for a later program on the same CVE.
 - A word typed as a turn ends, or as Claude Code hits the usage limit, followed by a crash in that moment, leaves no trace.
 - After a crash, your last words go with your next message behind a note to check first, so they can reach Claude twice.
