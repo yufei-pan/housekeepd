@@ -3595,7 +3595,8 @@ test("the main action is filled, and on a phone it is alone at full width, under
 
 const SESS = (name, state, more = {}) => ({ id: `id-${name}`, name, folder: `/srv/${name}`, state,
   words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
-  link: "", shell: "", ...more });
+  agents: 0, agents_words: "", link: "", shell: "", ...more });
+const AGENTS = (n) => ({ agents: n, agents_words: n ? `${n} agent${n === 1 ? "" : "s"}` : "" });    // as sessions.py words it
 // `claude.agent` as hkcore/sessions.py builds it: one entry per turn, oldest first, and hk's line as `parts`
 const TURN = (cid, title, waiting = false) => ({ case: cid, title, state: waiting ? "waiting" : "working",
   words: waiting ? "waiting for you" : "working" });
@@ -3702,6 +3703,27 @@ test("an agent value of another shape draws no turn and breaks nothing", async (
   }
 });
 
+test("a session chip shows the subagents it has working in the server's words, never amber", async () => {
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle", AGENTS(3)), SESS("web", "waiting", AGENTS(1)),
+    SESS("cli", "working")] }));
+  const [api, web, cli] = strip.children;
+  assert.deepEqual(byClass(api, "sess-agents").map((e) => [e.textContent, e.className]), [["· 3 agents", "sess-agents dim"]]);
+  assert.deepEqual(byClass(web, "sess-agents").map((e) => [e.textContent, e.className]), [["· 1 agent", "sess-agents dim"]]);
+  assert.ok(classes(web).includes("sess-wait"));    // amber for the waiting state, not for its agent
+  assert.equal(byClass(cli, "sess-agents").length, 0);    // none working: nothing said
+  const chip = api;
+  let again = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle", AGENTS(3)), SESS("web", "waiting", AGENTS(1)),
+    SESS("cli", "working")] }));
+  assert.equal(again.children[0], chip);    // the same count: the same element through the poll
+  again = await pollClaude(CLAUDE({ sessions: [SESS("api", "idle", AGENTS(2)), SESS("web", "waiting", AGENTS(1)),
+    SESS("cli", "working")] }));
+  assert.notEqual(again.children[0], chip);    // one stopped: drawn anew
+  assert.equal(byClass(again.children[0], "sess-agents")[0].textContent, "· 2 agents");
+  const old = await pollClaude(CLAUDE({ sessions: [{ id: "id-x", name: "x", folder: "/srv/x", state: "idle", words: "idle",
+    link: "", shell: "" }] }));    // a daemon from before subagents were counted
+  assert.equal(byClass(old, "sess-agents").length, 0);
+});
+
 test("what a record says is drawn as text, never as markup", async () => {
   const evil = '<img src=x onerror="alert(1)">';
   const strip = await pollClaude(CLAUDE({ sessions: [SESS(evil, "waiting", { folder: `/srv/${evil}`,
@@ -3764,6 +3786,7 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
   assert.match(CSS, /\.sessions \{\n  display: flex;\n  flex-wrap: wrap;/);
   assert.match(CSS, /\.sess \{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
   assert.match(CSS, /\.sess-wait \{ border-color: var\(--amber\); background: var\(--amber-bg\); \}/);
+  assert.match(CSS, /\.sess-state, \.sess-agents, \.sess-shell, \.sess-folder \{ font-size: 13px; \}/);
   // a turn's chip is all link: the padding is the link's, so a tap on the chip's rim opens the case too
   assert.match(CSS, /\.sess-agent \{ border-style: dashed; padding: 0; \}/);
   assert.match(CSS, /\.sess-label \{ flex-basis: 100%;/);    // the agent's label on a line of its own, its chips under it

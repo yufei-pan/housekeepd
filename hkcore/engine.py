@@ -22,7 +22,7 @@ import time
 import traceback
 import urllib.parse
 
-from hkcore import scrub, sessions, toolspec
+from hkcore import scrub, sessions, subagents, toolspec
 from hkcore.agent import AgentOff, AgentRunner
 from hkcore.blocks import LEVEL_ORDER, buttons_for, drop_status_lines, group_face, one_line, parse, verdict_text
 from hkcore.cases import (ACCEPT_WORDS, CHECK_LINE, EXCERPT_MAX, FINDING_CASE, FIX_CHANGED, FIX_GONE, HOG_AGAIN_S,
@@ -249,13 +249,15 @@ def tree_bytes(path):
 class Engine:
     def __init__(self, store, config, hosts, tools, *, runner=run_tool, notifier=None, clock=time.time,
                  pool_size=None, slow_pool_size=None, env=None, cases=None, claude_dir=None,
-                 proc_root=sessions.PROC):
+                 proc_root=sessions.PROC, agents_dir=None):
         self.store, self.config, self.hosts, self.tools = store, config, list(hosts), tools
         self.runner, self.notifier, self.clock = runner, notifier, clock
         self.env = dict(env or {})
         # the Claude Code sessions the status lists (sessions.py): the daemon's user's, where its agent's turns write
         self.claude_dir = Path(claude_dir) if claude_dir else sessions.config_dir()
         self.proc_root = Path(proc_root)    # where processes are looked up: a test passes a made-up one
+        # the hook's records of the sessions' subagents (subagents.py): its folder for this user unless a test gives one
+        self.agents_dir = Path(agents_dir) if agents_dir else subagents.folder()
         self._cpu_samples = collections.deque()    # (monotonic time, own cpu_s), one a minute for the last hour
         self._cpu_lock = threading.Lock()
         self._mono = time.monotonic
@@ -1535,7 +1537,8 @@ class Engine:
                 "triage_name": self.cases.triage_name,
                 "agent": agent, "scout": self.agent.scout_status(),
                 "claude": sessions.status_part(self.claude_dir, turns, {p["case"] for p in agent["prompts"]}, titles,
-                                               zellij_url=self.config.zellij_url, proc=self.proc_root)}
+                                               zellij_url=self.config.zellij_url, proc=self.proc_root,
+                                               agents=subagents.counts(self.agents_dir))}
 
     def _quiet(self, row):
         """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""

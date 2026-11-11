@@ -1132,10 +1132,10 @@ def test_a_cut_box_keeps_its_header_lines_and_a_line_more():
 
 # -- the Claude Code sessions line (the status's `claude`, hkcore/sessions.py) ----------------------------------------
 
-def _session(name, state, **more):
+def _session(name, state, agents=0, **more):
     words = {"working": "working", "idle": "idle", "waiting": "waiting for you (input needed)"}.get(state, "state unknown")
-    return {"id": "id-" + name, "name": name, "folder": "/srv/" + name, "state": state, "words": words, "link": "",
-            "shell": "", **more}
+    return {"id": "id-" + name, "name": name, "folder": "/srv/" + name, "state": state, "words": words,
+            "agents": agents, "agents_words": sessions.agents_words(agents), "link": "", "shell": "", **more}
 
 
 def _agent(cases, waiting=()):
@@ -1250,6 +1250,19 @@ def test_a_folder_that_could_not_be_read_is_a_dim_line_saying_why():
         "you (case 7)")
     line = render_dashboard(st, 200, True).splitlines()[1]
     assert line.endswith("\x1b[2;33m1 waiting for you (case 7)\x1b[0m")    # dim, and amber
+
+
+def test_the_line_adds_the_subagents_at_work_in_all_never_amber():
+    st = claude_status([_session("api", "working", 2), _session("web", "idle", 3), _session("shop", "waiting", 1),
+                        _session("cli", "idle")], _agent([7]))
+    line = render_dashboard(st, 300, True).splitlines()[1]
+    assert plain(line) == ("Claude: 4 open · 1 working · 1 waiting for you (shop) · 2 idle · 6 subagents · "
+                           "housekeepd's agent: 1 turn")
+    assert line.count("\x1b[33m") == 1    # the waiting name only: an agent at work waits on no one
+    one = render_dashboard(claude_status([_session("api", "idle", 1)]), 200, False).splitlines()[1]
+    assert one == "Claude: 1 open · 1 idle · 1 subagent"
+    old = [{k: v for k, v in x.items() if k not in ("agents", "agents_words")} for x in SIX]    # a daemon from before
+    assert render_dashboard(claude_status(old, _agent([123])), 200, False).splitlines()[1] == SIX_LINE
 
 
 def test_none_open_and_what_could_not_be_read_are_said():

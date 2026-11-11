@@ -159,6 +159,7 @@ SESSIONS = [(4101, "web-app", "busy", None, "session_01FixtureWebApp", True),
             (4104, "infra", "busy", None, None, True),
             (4105, "a <b>planted</b> name", "idle", None, "session_01Fixture\"><b>", False)]
 ZELLIJ_SERVER = 4000
+AGENTS = {4101: 2, 4103: 4}    # the subagents the hook has recorded working, by session (hkcore/subagents.py)
 
 
 def seed_sessions(claude, proc):
@@ -176,6 +177,9 @@ def seed_sessions(claude, proc):
                   "status": status, **({"waitingFor": waiting_for} if waiting_for else {}),
                   **({"bridgeSessionId": bridge} if bridge else {})}
         (claude / "sessions" / ("%d.json" % pid)).write_text(json.dumps(record))
+        for n in range(AGENTS.get(pid, 0)):
+            (claude.parent / "agents").mkdir(exist_ok=True)
+            (claude.parent / "agents" / ("%d.%s.a%016x" % (pid, record["procStart"], n))).write_text("")
 
 
 FIXED = None    # the disk check's flag file, set by main()
@@ -278,7 +282,7 @@ def main():
         seed_sessions(base / "claude", base / "proc")
         engine = Engine(store, config, hosts, tools, env={"HK_SOCKET": str(config.socket), "PATH": "/usr/bin:/bin",
                                                           "HK_TOKEN_FILE": str(config.cli_token), "HOME": str(base)},
-                        claude_dir=base / "claude", proc_root=base / "proc")
+                        claude_dir=base / "claude", proc_root=base / "proc", agents_dir=base / "agents")
         server = _Server((args.bind, args.port), engine, config, time.time)
         url = "http://%s:%d/" % (args.bind, server.server_address[1])
         config.page_url = args.page_url or url

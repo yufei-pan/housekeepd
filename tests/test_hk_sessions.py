@@ -88,7 +88,8 @@ def test_only_open_interactive_sessions_show_in_start_order_and_no_key_file_is_o
     waits, busy = part["sessions"]
     assert (waits["state"], waits["words"], waits["link"]) == ("waiting", "waiting for you (input needed)", "")
     assert busy == {"id": "busy-one", "name": "busy-one", "folder": "/srv/busy-one", "state": "working",
-                    "words": "working", "link": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv", "shell": ""}
+                    "words": "working", "agents": 0, "agents_words": "",
+                    "link": "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv", "shell": ""}
     assert opened and not any(p.endswith(".key") for p in opened)
     assert {Path(p).name for p in opened if "/sessions/" in p} == {"101.json", "102.json", "104.json", "105.json",
                                                                   "106.json", "108.json"}    # a gone pid's isn't read

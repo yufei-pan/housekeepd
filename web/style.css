@@ -125,7 +125,7 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 .sess-wait { border-color: var(--amber); background: var(--amber-bg); }
 .sess-agent { border-style: dashed; padding: 0; }    /* its link has the padding: a tap anywhere opens the case */
 .sess-name { font-weight: 500; }
-.sess-state, .sess-shell, .sess-folder { font-size: 13px; }
+.sess-state, .sess-agents, .sess-shell, .sess-folder { font-size: 13px; }
 .sess-note { padding: 3px 0; font-size: 14px; }
 .sess-label { flex-basis: 100%; padding-top: 2px; font-size: 13px; }    /* a line of its own: the chips go under it */
 /* a turn's chip is one link on one line: the title gives way (an ellipsis), never the number or the state */

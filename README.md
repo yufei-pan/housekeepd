@@ -392,28 +392,53 @@ a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to
 
 **Your Claude Code sessions.** The strip under the page's header lists the Claude Code sessions open on the hub, oldest
 first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
-Control is on), its state (`working`, `idle`, or `waiting for you` in amber, with what it waits for), `shell` (its
-zellij session on the web, when it runs in one and `zellij_url` is set) and its folder's last part (the whole path is
-the chip's tooltip). `shell` opens the zellij session its Claude runs in, not that session's tab (zellij's docs describe
-opening a session, not a tab), so sessions that are tabs of one zellij session share one `shell` link
-(docs/limitations.md). housekeepd's own turns are never among them: they follow under the label `housekeepd's agent`,
-one dashed chip per running turn, oldest first, since the page is where they are reached. Each is a link to its case
-(where its prompt is answered): the case's number, its title on one line (cut, the whole title its tooltip) and
-`working` or `waiting for you`, amber while it waits on a prompt. With none open the strip says so. The hub's own
-dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working · 1 waiting for you (web) · 1
-idle · housekeepd's agent: 7 turns · 1 waiting for you (case 223)`, the waiting names and cases in amber; each prompt
-has its own lines under it. `hk <host>` has none. Nothing here opens a case or pushes. The list comes from Claude Code's
-own records of the daemon's user (`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call:
-a record counts while its process runs (not exited and waiting to be reaped) with the start time it names; only
-interactive sessions are listed (no `claude --bg` sessions, no `claude -p` runs, no subagents); a session running a
-shell command while Claude waits reads as working, as in Claude Code; and only `<pid>.json` files are read there, never
-the `.key` files beside them. A folder that can't be read says why, and a record that doesn't parse, of a process
-running now and written since it started, is counted as unreadable: neither reads as "none open". `/api/status` has it
-as `claude`: `folder`, `error`, `unreadable`, `sessions` (each `id`, `name`, `folder`, `state` (one of `working`,
-`idle`, `waiting`, `unknown`), `words`, `link`, `shell`) and `agent` (null while no turn runs, or `state`: `waiting`
-when any turn waits, else `working`; `turns`, one per running turn in the order they started, each `case`, `title`,
-`state` (`working` or `waiting`) and `words`; and `parts`, hk's words for the line in order, the part naming the waiting
-cases with `state` `waiting`).
+Control is on), its state (`working`, `idle`, or `waiting for you` in amber, with what it waits for), the subagents it
+has working (`· 3 agents`, never amber: with the hook below), `shell` (its zellij session on the web, when it runs in
+one and `zellij_url` is set) and its folder's last part (the whole path is the chip's tooltip). `shell` opens the zellij
+session its Claude runs in, not that session's tab (zellij's docs describe opening a session, not a tab), so sessions
+that are tabs of one zellij session share one `shell` link (docs/limitations.md). housekeepd's own turns are never among
+them: they follow under the label `housekeepd's agent`, one dashed chip per running turn, oldest first, since the page
+is where they are reached. Each is a link to its case (where its prompt is answered): the case's number, its title on
+one line (cut, the whole title its tooltip) and `working` or `waiting for you`, amber while it waits on a prompt. With
+none open the strip says so. The hub's own dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open
+· 4 working · 1 waiting for you (web) · 1 idle · 5 subagents · housekeepd's agent: 7 turns · 1 waiting for you (case
+223)`, the waiting names and cases in amber; each prompt has its own lines under it. `hk <host>` has none. Nothing here
+opens a case or pushes. The list comes from Claude Code's own records of the daemon's user
+(`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call: a record counts while its process
+runs (not exited and waiting to be reaped) with the start time it names; only interactive sessions are listed (no
+`claude --bg` sessions, no `claude -p` runs, no subagents); a session running a shell command while Claude waits reads
+as working, as in Claude Code; and only `<pid>.json` files are read there, never the `.key` files beside them. A folder
+that can't be read says why, and a record that doesn't parse, of a process running now and written since it started, is
+counted as unreadable: neither reads as "none open". `/api/status` has it as `claude`: `folder`, `error`, `unreadable`,
+`sessions` (each `id`, `name`, `folder`, `state` (one of `working`, `idle`, `waiting`, `unknown`), `words`, `agents`
+(its working subagents, 0 without the hook) and `agents_words` (`3 agents`, or "" with none), `link`, `shell`) and
+`agent` (null while no turn runs, or `state`: `waiting` when any turn waits, else `working`; `turns`, one per running
+turn in the order they started, each `case`, `title`, `state` (`working` or `waiting`) and `words`; and `parts`, hk's
+words for the line in order, the part naming the waiting cases with `state` `waiting`).
+
+**The subagents hook.** A session's subagents are known only to Claude Code: its session record doesn't name them, and
+a transcript can't tell a finished agent from a running one. `hk-subagents` is the Claude Code hook that tells
+housekeepd. Add it to the settings of the user whose sessions are listed (`~/.claude/settings.json`, beside any hooks
+there; the path is where `make install` puts it):
+
+    "hooks": {
+      "SubagentStart": [{"hooks": [{"type": "command", "command": "/usr/local/lib/housekeepd/bin/hk-subagents", "timeout": 10}]}],
+      "SubagentStop": [{"hooks": [{"type": "command", "command": "/usr/local/lib/housekeepd/bin/hk-subagents", "timeout": 10}]}],
+      "Stop": [{"hooks": [{"type": "command", "command": "/usr/local/lib/housekeepd/bin/hk-subagents", "timeout": 10}]}],
+      "PostToolUse": [{"matcher": "TaskStop",
+                       "hooks": [{"type": "command", "command": "/usr/local/lib/housekeepd/bin/hk-subagents", "timeout": 10}]}]
+    }
+
+A session started before then counts its agents from their next start. The hook prints nothing and always exits 0, so it
+can't stop or change a session; it took 10 ms, and under a second with 64 run at once on 32 cores, so the 10 s
+`timeout` only stops a hung one. It keeps one empty file per working agent, named by the session's process and the
+agent, in `/run/housekeepd-subagents` (root) or `/run/user/<uid>/housekeepd-subagents` (another user, which needs a
+login session or `loginctl enable-linger`): a start creates it, a stop removes it. The rest is what Claude Code does
+(measured on 2.1.322, hkcore/subagents.py): an agent that ends its turn to wait on its own background command isn't
+counted until that command wakes it; an agent resumed (by its command, or SendMessage) counts again; one that TaskStop
+ends goes at TaskStop's PostToolUse, which is why that entry is there; and each Stop of the main agent lists what still
+runs, so an agent that ended unseen (a kill from the task list) goes then. The count follows a session through `/clear`
+(a new session id, same process); a record a dead process left is never read, and the folder empties at a reboot.
 
 ### Tools Claude writes
 

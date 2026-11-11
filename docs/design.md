@@ -1637,6 +1637,19 @@ before zellij's last path part stays; zellij's docs describe opening a session, 
 (docs/limitations.md). The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
 the page and `hk` show names, folders and words as text.
 
+**A session's subagents.** Claude Code's session record doesn't name them, and a transcript can't tell a finished agent
+from a running one, so a hook keeps them: `bin/hk-subagents` (hkcore/subagents.py) on `SubagentStart` creates an empty
+file `<pid>.<start time>.<agent id>` in `/run/housekeepd-subagents` (root; `/run/user/<uid>/housekeepd-subagents` for
+another user), on `SubagentStop` removes it, on TaskStop's PostToolUse removes the agent it names (TaskStop fires no
+`SubagentStop`), and on each `Stop` of the main agent removes the records of agents its `background_tasks` doesn't name,
+all but those written in the last 10 s. The hook finds the session's process as the nearest of its parents with a
+session record, so a record names the process, not the session id: `/clear` changes the id and keeps the process and its
+agents. The file per agent needs no lock, and tmpfs empties at a reboot, when every session ends. `Engine.status` reads
+the folder once (`subagents.counts`) and `open_sessions` gives each live session the count of its own pid and start
+time, with `agents_words` built by the server; a count of a process no longer running is never read. hk adds the counts
+into one `N subagents` part of its line; the page shows each chip's words, dim. What Claude Code does at each event was
+measured on 2.1.322 and is in the module's docstring.
+
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a
 normal case row. `#suggestions` shows while either holds one, or the agent is on (`Look now`), or the scout has an `at`, a look

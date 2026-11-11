@@ -103,8 +103,13 @@ def shell_url(zellij_url, session):
     return urljoin(zellij_url, quote(session, safe=""))
 
 
-def _session(record, live, zellij_url, proc):
-    """The session as the status sends it."""
+def agents_words(n):
+    """A session's working subagents as the clients show them; "" with none."""
+    return "%d agent%s" % (n, "" if n == 1 else "s") if n else ""
+
+
+def _session(record, live, zellij_url, proc, agents):
+    """The session as the status sends it, `agents` the subagents its process has working (subagents.py)."""
     status = record.get("status")
     state = STATES.get(status, "unknown") if isinstance(status, str) else "unknown"
     waiting_for = record["waitingFor"] if isinstance(record.get("waitingFor"), str) else ""
@@ -117,6 +122,7 @@ def _session(record, live, zellij_url, proc):
     bridge = record.get("bridgeSessionId")
     return {"id": record["sessionId"], "name": name or os.path.basename(folder.rstrip("/")) or record["sessionId"][:8],
             "folder": folder, "state": state, "words": words,
+            "agents": agents, "agents_words": agents_words(agents),
             "link": REMOTE_PAGE + bridge if isinstance(bridge, str) and BRIDGE_ID.fullmatch(bridge) else "",
             "shell": shell_url(zellij_url, _zellij(proc, live[0])) if zellij_url else ""}
 
@@ -131,12 +137,14 @@ def _valid(record, pid):
             and number(record.get("startedAt")) and isinstance(record.get("kind"), str))
 
 
-def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC):
+def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC, agents=None):
     """The interactive sessions open now whose records are in `folder`/sessions, oldest first, less those whose
     `sessionId` is in `skip`, and less non-interactive runs (`claude -p`, the SDK's CLI): {"folder", "error",
-    "sessions", "unreadable"}. `error` says why the folder could not be read (then nothing was looked at: never "no
-    sessions"); `unreadable` counts the records that don't parse of processes running now, each a session that may be
-    open. One last written before its process started is a dead session's, its pid reused since: it is skipped."""
+    "sessions", "unreadable"}. Each session's `agents` are its working subagents, from `agents` ({(pid, start time):
+    count}, subagents.counts), so a count of a process no longer running is never read. `error` says why the folder
+    could not be read (then nothing was looked at: never "no sessions"); `unreadable` counts the records that don't
+    parse of processes running now, each a session that may be open. One last written before its process started is a
+    dead session's, its pid reused since: it is skipped."""
     where = Path(folder) / "sessions"
     out = {"folder": str(folder), "error": "", "sessions": [], "unreadable": 0}
     try:
@@ -145,6 +153,7 @@ def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC):
         out["error"] = "can't read %s: %s" % (where, e.strerror or e)
         return out
     found, boot = [], []    # boot: /proc/stat's btime, read once and only for a record that doesn't parse
+    agents = agents or {}
     for entry in names:
         m = RECORD.fullmatch(entry)
         if not m:
@@ -168,7 +177,8 @@ def open_sessions(folder, *, skip=frozenset(), zellij_url="", proc=PROC):
         if (record["procStart"] != live[1] or record["kind"] != "interactive" or record.get("entrypoint") == "sdk-cli"
                 or record["sessionId"] in skip):
             continue    # another process has its pid now; a background session; a print run; housekeepd's own turn
-        found.append(((record["startedAt"], pid), _session(record, live, zellij_url, proc)))
+        found.append(((record["startedAt"], pid), _session(record, live, zellij_url, proc,
+                                                           agents.get((pid, live[1]), 0))))
     out["sessions"] = [s for _, s in sorted(found, key=lambda f: f[0])]    # a chip never moves under a finger
     return out
 
@@ -210,10 +220,10 @@ def agent_item(turns, waiting, titles):
                        "words": TURN_WORDS[states[cid]]} for cid in cases]}
 
 
-def status_part(folder, turns, waiting, titles, *, zellij_url="", proc=PROC):
+def status_part(folder, turns, waiting, titles, *, zellij_url="", proc=PROC, agents=None):
     """The status's `claude`: the user's open sessions (open_sessions) and housekeepd's agent (agent_item). `turns`
     maps each running turn's case to its Claude session id, in the order the turns started: those records are the
     agent's, never the user's."""
-    part = open_sessions(folder, skip=frozenset(turns.values()), zellij_url=zellij_url, proc=proc)
+    part = open_sessions(folder, skip=frozenset(turns.values()), zellij_url=zellij_url, proc=proc, agents=agents)
     part["agent"] = agent_item(turns, waiting, titles)
     return part
