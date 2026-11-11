@@ -1624,13 +1624,17 @@ a print run inherits `sdk-cli` and is left out, and a print run started with ano
 `sdk-py`) shows. The `shell` status (Claude idle, a shell command running) reads as working, as Claude Code's own list
 words it. housekeepd's own turns are told apart by Claude session id first: `AgentRunner.turn_sessions` is read after
 the `agent` part, so a turn that starts in between is still left out of the user's list (`--resume` keeps the id: only
-`--fork-session` makes a new one). The agent's item is built from its turns, not from records, and amber when one of
-them has a prompt open; its words come as `parts`, each client showing the same words and linking a part with `case`,
-and `hk` shows it after the folder's error too, as the page does. A Remote Control link is made only from an id of the
-shape `session_` and letters and digits. `shell` walks the parents up to a `zellij --server <socket dir>/<name>` and
-joins `<name>`, URL-encoded, onto `zellij_url` relatively, so a prefix before zellij's last path part stays; zellij's
-docs describe opening a session, not a tab, so it opens the session (docs/limitations.md). The words a client shows
-(`words`, `parts`, `error`) are built by the server; the page and `hk` show names, folders and words as text.
+`--fork-session` makes a new one). The agent's item is built from its turns, not from records: `turns` has one entry per
+running turn in case order (the page reaches them nowhere else, so each is a chip of its own, keyed by case id in
+`claudeItem`), each with its case's title (`open_cases`'s, or the store's for a turn whose case closed under it), its
+state (`waiting` with a prompt open on its case) and its `words`; `parts` is `hk`'s one line, the count then the waiting
+cases named, that part marked `waiting` for amber. `hk` shows it after the folder's error too, as the page does. A
+client from before `turns` joins `parts` into one item, amber by the item's `state`, and so shows this line. A Remote
+Control link is made only from an id of the shape `session_` and letters and digits. `shell` walks the parents up to a
+`zellij --server <socket dir>/<name>` and joins `<name>`, URL-encoded, onto `zellij_url` relatively, so a prefix before
+zellij's last path part stays; zellij's docs describe opening a session, not a tab, so it opens the session
+(docs/limitations.md). The words a client shows (`words`, a turn's `words`, `parts`, `error`) are built by the server;
+the page and `hk` show names, folders and words as text.
 
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a

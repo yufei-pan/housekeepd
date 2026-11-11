@@ -4,6 +4,7 @@ import unicodedata
 
 import pytest
 
+from hkcore import sessions
 from hkcore.cases import needs_you
 from hkcore.term import render_dashboard, render_status, render_stream, safe, sparkline, stream_lines, unmark
 
@@ -1138,15 +1139,14 @@ def _session(name, state, **more):
 
 
 def _agent(cases, waiting=()):
-    if len(cases) == 1:
-        parts = [{"text": "housekeepd's agent: " + ("waiting for you on " if waiting else "working on ")},
-                 {"text": "case %d" % cases[0], "case": cases[0]}]
-    else:
-        parts = [{"text": "housekeepd's agent: %d turns (cases " % len(cases)}]
-        for i, c in enumerate(cases):
-            parts += ([{"text": ", "}] if i else []) + [{"text": str(c), "case": c}]
-        parts.append({"text": ")" + (", %d waiting for you" % len(waiting) if waiting else "")})
-    return {"state": "waiting" if waiting else "working", "cases": list(cases), "waiting": list(waiting), "parts": parts}
+    """The status's `claude.agent` as the server builds it (sessions.agent_item): hk shows its words as sent."""
+    return sessions.agent_item({c: "s%d" % c for c in cases}, set(waiting), {c: "case %d's title" % c for c in cases})
+
+
+# `claude.agent` as a daemon from before the per-turn entries sent it: one sentence with case links
+OLD_AGENT = {"state": "waiting", "cases": [12, 15], "waiting": [15], "parts": [
+    {"text": "housekeepd's agent: 2 turns (cases "}, {"text": "12", "case": 12}, {"text": ", "},
+    {"text": "15", "case": 15}, {"text": "), 1 waiting for you"}]}
 
 
 def claude_status(sessions=(), agent=None, error="", unreadable=0, base=None):
@@ -1158,8 +1158,7 @@ def claude_status(sessions=(), agent=None, error="", unreadable=0, base=None):
 
 SIX = [_session("api", "working"), _session("web", "working"), _session("shop", "waiting"),
        _session("docs", "working"), _session("infra", "idle"), _session("cli", "working")]
-SIX_LINE = ("Claude: 6 open · 4 working · 1 waiting for you (shop) · 1 idle · housekeepd's agent: working on "
-            "case 123")
+SIX_LINE = "Claude: 6 open · 4 working · 1 waiting for you (shop) · 1 idle · housekeepd's agent: 1 turn"
 
 
 def test_the_claude_line_sits_right_under_the_verdict_with_the_counts():
@@ -1172,9 +1171,32 @@ def test_waiting_names_and_a_waiting_agent_are_amber():
     out = render_dashboard(claude_status(SIX, _agent([12, 15], [15])), 300, True)
     line = next(l for l in out.splitlines() if "Claude:" in plain(l))
     assert line.startswith("Claude: 6 open · 4 working · \x1b[33m1 waiting for you (shop)\x1b[0m · 1 idle · ")
-    assert line.endswith("\x1b[33mhousekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you\x1b[0m")
+    assert line.endswith(" · housekeepd's agent: 2 turns · \x1b[33m1 waiting for you (case 15)\x1b[0m")
     calm = render_dashboard(claude_status(SIX[:2], _agent([7])), 300, True)
     assert "\x1b[33m" not in next(l for l in calm.splitlines() if "Claude:" in plain(l))
+
+
+def test_the_agents_part_names_the_cases_waiting_for_you_and_lists_no_turn():
+    """The user's 7 turns, 1 waiting: the line says which case waits, short, and no turn gets a line of its own (hk
+    lists each prompt under the line)."""
+    seven = _agent([188, 189, 190, 223, 224, 225, 303], [223])
+    out = [plain(l) for l in render_dashboard(claude_status(SIX[:1], seven), 200, True).splitlines()]
+    assert out[1] == "Claude: 1 open · 1 working · housekeepd's agent: 7 turns · 1 waiting for you (case 223)"
+    assert not any("188" in l or "case 223's title" in l for l in out)
+    two = render_dashboard(claude_status((), _agent([188, 223, 303], [303, 223])), 200, False).splitlines()
+    assert two[1] == "Claude: none open · housekeepd's agent: 3 turns · 2 waiting for you (cases 223, 303)"
+
+
+@pytest.mark.parametrize("agent", [OLD_AGENT, {"parts": "not a list"}, {"parts": [None, 7, {"text": 7}]}, {}, [1, 2],
+                                   "housekeepd's agent", {"state": "waiting", "turns": [{"case": 1}]}])
+def test_an_agent_value_of_another_shape_never_breaks_the_line(agent):
+    """A daemon from before the per-turn entries sends its sentence: shown as sent, without amber; anything else odd
+    shows what it can, never a traceback."""
+    for color in (False, True):
+        line = render_dashboard(claude_status(SIX[:1], agent), 200, color).splitlines()[1]
+        assert plain(line).startswith("Claude: 1 open · 1 working")
+    old = render_dashboard(claude_status(SIX[:1], OLD_AGENT), 200, False).splitlines()[1]
+    assert old == "Claude: 1 open · 1 working · housekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you"
 
 
 def _claude_block(lines):
@@ -1191,7 +1213,7 @@ def test_the_claude_line_wraps_whole_and_never_passes_the_width(width):
     for color in (False, True):
         assert all(vwidth(l) <= width for l in render_dashboard(st, width, color).splitlines())
     first, block = _claude_block(render_dashboard(st, width, False).splitlines())
-    want = ("Claude: 3 open · 3 waiting for you (%s) · housekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you"
+    want = ("Claude: 3 open · 3 waiting for you (%s) · housekeepd's agent: 2 turns · 1 waiting for you (case 12)"
             % ", ".join(names))
     assert len(block) > 1 and "".join(block).replace(" ", "") == want.replace(" ", "")    # nothing lost
 
@@ -1224,17 +1246,18 @@ def test_a_folder_that_could_not_be_read_is_a_dim_line_saying_why():
     assert "none open" not in render_dashboard(st, 200, False)
     st = claude_status(error="can't read /home/op/.claude/sessions: Permission denied", agent=_agent([7], [7]))
     assert render_dashboard(st, 200, False).splitlines()[1] == (    # the agent still shows, as on the page
-        "Claude: can't read /home/op/.claude/sessions: Permission denied · housekeepd's agent: waiting for you on case 7")
+        "Claude: can't read /home/op/.claude/sessions: Permission denied · housekeepd's agent: 1 turn · 1 waiting for "
+        "you (case 7)")
     line = render_dashboard(st, 200, True).splitlines()[1]
-    assert line.endswith("\x1b[2;33mhousekeepd's agent: waiting for you on case 7\x1b[0m")    # dim, and amber
+    assert line.endswith("\x1b[2;33m1 waiting for you (case 7)\x1b[0m")    # dim, and amber
 
 
 def test_none_open_and_what_could_not_be_read_are_said():
     assert render_dashboard(claude_status(), 200, False).splitlines()[1] == "Claude: none open"
     st = claude_status([_session("x", "compacting")], _agent([12, 15], [15]), unreadable=2)
     assert render_dashboard(st, 200, False).splitlines()[1] == (
-        "Claude: 1 open · 1 in another state · 2 records unreadable · housekeepd's agent: 2 turns (cases 12, 15), 1 "
-        "waiting for you")
+        "Claude: 1 open · 1 in another state · 2 records unreadable · housekeepd's agent: 2 turns · 1 waiting for you "
+        "(case 15)")
     st = claude_status(unreadable=1)    # one that may be open: never "none open"
     assert render_dashboard(st, 200, False).splitlines()[1] == "Claude: 1 record unreadable"
 

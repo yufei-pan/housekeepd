@@ -137,13 +137,16 @@ function sessionEl(c) {
     short && short !== name ? el("span", { class: "sess-folder dim" }, short) : null);
 }
 
-// housekeepd's own agent, apart from the user's sessions: the server's words, a part naming a case a link to it.
-function agentItemEl(a) {
-  const parts = (Array.isArray(a.parts) ? a.parts : []).map((p) => {
-    const text = String((p && p.text) ?? "");
-    return p && caseId(p.case) ? el("a", { href: `#case/${p.case}` }, text) : text;
-  });
-  return el("li", { class: `sess sess-agent${a.state === "waiting" ? " sess-wait" : ""}` }, parts);
+// One turn of housekeepd's own agent, which only this page reaches: a link to its case, with the case's number, its
+// title on one line (cut, the whole title its tooltip) and its state in the server's words, amber when it waits.
+function turnEl(t) {
+  const title = String(t.title ?? "");
+  const waiting = t.state === "waiting";
+  return el("li", { class: `sess sess-agent${waiting ? " sess-wait" : ""}`, title: title || null },
+    el("a", { class: "sess-turn", href: `#case/${t.case}` },
+      el("span", { class: "sess-case" }, `#${t.case}`),
+      title ? el("span", { class: "sess-title" }, title) : null,
+      el("span", { class: waiting ? "sess-state c-warn" : "sess-state dim" }, String(t.words ?? ""))));
 }
 
 // The strip's item for `key`: the element drawn last time when `value` is unchanged, so a chip whose session didn't
@@ -159,9 +162,11 @@ function claudeItem(key, value, make, seen) {
 }
 
 const noteEl = (text) => el("li", { class: "sess-note dim" }, text);
+const labelEl = (text) => el("li", { class: "sess-label dim" }, text);    // a line of its own: the chips go under it
 
 // The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
-// read; then the agent. A folder that could not be read says why, never "no session".
+// read; then, under their own label, housekeepd's agent's turns in case order, one chip each. A folder that could not
+// be read says why, never "no session".
 function claudeEls(cl, seen) {
   const list = Array.isArray(cl.sessions) ? cl.sessions.filter((c) => c && typeof c === "object") : [];
   const n = Number.isInteger(cl.unreadable) && cl.unreadable > 0 ? cl.unreadable : 0;
@@ -176,7 +181,9 @@ function claudeEls(cl, seen) {
     const text = `${n}${list.length ? " more" : ""} session record${n === 1 ? "" : "s"} could not be read`;
     items.push(claudeItem("unreadable", text, noteEl, seen));
   }
-  if (cl.agent && typeof cl.agent === "object") items.push(claudeItem("agent", cl.agent, agentItemEl, seen));
+  const turns = cl.agent && Array.isArray(cl.agent.turns) ? cl.agent.turns.filter((t) => t && caseId(t.case)) : [];
+  if (turns.length) items.push(claudeItem("agent", "housekeepd's agent", labelEl, seen));
+  for (const t of turns) items.push(claudeItem(`t:${t.case}`, t, turnEl, seen));
   return items;
 }
 

@@ -3596,9 +3596,17 @@ test("the main action is filled, and on a phone it is alone at full width, under
 const SESS = (name, state, more = {}) => ({ id: `id-${name}`, name, folder: `/srv/${name}`, state,
   words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
   link: "", shell: "", ...more });
-const AGENT_ON = (cid, waiting = false) => ({ state: waiting ? "waiting" : "working", cases: [cid],
-  waiting: waiting ? [cid] : [],
-  parts: [{ text: `housekeepd's agent: ${waiting ? "waiting for you on " : "working on "}` }, { text: `case ${cid}`, case: cid }] });
+// `claude.agent` as hkcore/sessions.py builds it: one entry per turn, in case order, and hk's line as `parts`
+const TURN = (cid, title, waiting = false) => ({ case: cid, title, state: waiting ? "waiting" : "working",
+  words: waiting ? "waiting for you" : "working" });
+const AGENT = (...turns) => ({ state: turns.some((t) => t.state === "waiting") ? "waiting" : "working",
+  parts: [{ text: `housekeepd's agent: ${turns.length} turn${turns.length === 1 ? "" : "s"}` }], turns });
+const AGENT_ON = (cid, waiting = false) => AGENT(TURN(cid, `case ${cid}'s title`, waiting));
+// as a daemon from before the per-turn entries sent it: one sentence with case links
+const OLD_AGENT = { state: "waiting", cases: [12, 15], waiting: [15], parts: [{ text: "housekeepd's agent: 2 turns (cases " },
+  { text: "12", case: 12 }, { text: ", " }, { text: "15", case: 15 }, { text: "), 1 waiting for you" }] };
+const classes = (e) => e.className.split(" ");
+const same = (got, want) => got.length === want.length && got.every((e, i) => e === want[i]);    // the very elements
 const CLAUDE = (more) => ({ folder: "/home/op/.claude", error: "", unreadable: 0, sessions: [], agent: null, ...more });
 const linksIn = (li) => li.descendants().filter((e) => e.tagName === "A");
 
@@ -3618,8 +3626,8 @@ test("the strip shows each open session with its links, state and folder, and ho
     SESS("web", "waiting", { folder: "/srv/web-app" }),
     SESS("odd", "idle", { link: "javascript:alert(1)", shell: "data:text/html,x" })], agent: AGENT_ON(12) }));
   assert.equal(strip.hidden, false);
-  assert.equal(strip.children.length, 4);
-  const [api, web, odd, agent] = strip.children;
+  assert.equal(strip.children.length, 5);
+  const [api, web, odd, label, turn] = strip.children;
   const [name, shell] = linksIn(api);
   assert.deepEqual([name.textContent, name.attrs.href, name.attrs.target, name.attrs.rel],
     ["api", "https://claude.ai/code/session_01Ab", "_blank", "noopener noreferrer"]);
@@ -3635,32 +3643,77 @@ test("the strip shows each open session with its links, state and folder, and ho
   assert.equal(linksIn(web).length, 0);    // no Remote Control: the name is text
   assert.equal(byClass(web, "sess-name")[0].tagName, "SPAN");
   assert.equal(linksIn(odd).length, 0);    // a link that isn't http(s) is no link
-  assert.ok(agent.className.split(" ").includes("sess-agent") && !agent.className.includes("sess-wait"));
-  assert.equal(agent.textContent, "housekeepd's agent: working on case 12");
-  assert.deepEqual(linksIn(agent).map((a) => [a.textContent, a.attrs.href, a.attrs.target]),
-    [["case 12", "#case/12", undefined]]);    // a case on this page: same tab
+  assert.deepEqual([label.textContent, label.className], ["housekeepd's agent", "sess-label dim"]);
+  assert.ok(classes(turn).includes("sess-agent") && !classes(turn).includes("sess-wait"));
+  assert.deepEqual(linksIn(turn).map((a) => [a.textContent, a.attrs.href, a.attrs.target]),
+    [["#12case 12's titleworking", "#case/12", undefined]]);    // the whole chip: a case on this page, same tab
 });
 
-test("a waiting agent is amber, and several turns link each case", async () => {
-  let strip = await pollClaude(CLAUDE({ agent: AGENT_ON(7, true) }));
-  assert.ok(strip.children[strip.children.length - 1].className.split(" ").includes("sess-wait"));
-  strip = await pollClaude(CLAUDE({ agent: { state: "working", cases: [12, 15], waiting: [], parts: [
-    { text: "housekeepd's agent: 2 turns (cases " }, { text: "12", case: 12 }, { text: ", " }, { text: "15", case: 15 },
-    { text: ")" }] } }));
-  const agent = strip.children[strip.children.length - 1];
-  assert.deepEqual(linksIn(agent).map((a) => a.attrs.href), ["#case/12", "#case/15"]);
+test("each turn of the agent is a chip of its own: its case, its title, its state, amber only when it waits", async () => {
+  const titles = ["Disk almost full on hub", "smbd.service failed", "Restic could not lock the repository on the hub "
+    + "while the nightly backup ran, and the retry failed too", "", "Rotate the app's log"];
+  const turns = [TURN(188, titles[0]), TURN(189, titles[1]), TURN(223, titles[2], true), TURN(225, titles[3]),
+    TURN(303, titles[4], true)];
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: AGENT(...turns) }));
+  const [, label, ...chips] = strip.children;
+  assert.equal(label.textContent, "housekeepd's agent");
+  assert.equal(chips.length, 5);    // one per turn, in the order sent (case order)
+  chips.forEach((chip, i) => {
+    const t = turns[i];
+    const [link] = linksIn(chip);
+    assert.equal(link.attrs.href, `#case/${t.case}`);    // where its prompt is answered
+    assert.equal(byClass(chip, "sess-case")[0].textContent, `#${t.case}`);
+    assert.deepEqual(byClass(chip, "sess-title").map((e) => e.textContent), t.title ? [t.title] : []);
+    assert.equal(chip.attrs.title, t.title || undefined);    // the whole title as its tooltip; none when empty
+    const waits = t.state === "waiting";
+    assert.equal(classes(chip).includes("sess-wait"), waits, t.case);    // amber only while it waits for you
+    assert.deepEqual(byClass(chip, "sess-state").map((e) => [e.textContent, e.className]),
+      [[waits ? "waiting for you" : "working", waits ? "sess-state c-warn" : "sess-state dim"]]);
+  });
+});
+
+test("a turn's chip keeps its element through a poll with the same data, and only a changed one is drawn anew", async () => {
+  const before = AGENT(TURN(188, "Disk almost full"), TURN(223, "Restic lock"), TURN(303, "Rotate the log"));
+  let strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: before }));
+  const [api, label, a, b, c] = strip.children;
+  linksIn(b)[0].focus();
+  strip = await pollClaude(JSON.parse(JSON.stringify(CLAUDE({ sessions: [SESS("api", "working")], agent: before }))));
+  assert.ok(same(strip.children, [api, label, a, b, c]));    // the same elements: a tap that spans the poll lands
+  assert.equal(document.activeElement, linksIn(b)[0]);
+  strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")],
+    agent: AGENT(TURN(188, "Disk almost full"), TURN(223, "Restic lock", true), TURN(303, "Rotate the log")) }));
+  assert.ok(same([strip.children[1], strip.children[2], strip.children[4]], [label, a, c]));
+  assert.notEqual(strip.children[3], b);    // 223 now waits: drawn anew, amber
+  assert.ok(classes(strip.children[3]).includes("sess-wait"));
+  strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")],
+    agent: AGENT(TURN(223, "Restic lock", true), TURN(303, "Rotate the log")) }));    // 188's turn ended
+  assert.equal(strip.children.length, 4);
+  assert.equal(strip.children[3], c);
+  strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent: null }));    // no turn: no label either
+  assert.ok(same(strip.children, [api]));
+});
+
+test("an agent value of another shape draws no turn and breaks nothing", async () => {
+  for (const agent of [OLD_AGENT, { turns: "x" }, { turns: [null, 7, { case: "12" }, { case: -1 }, { case: 1.5 }] },
+    [TURN(1, "a")], "housekeepd's agent", 7]) {
+    const strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "working")], agent }));
+    assert.deepEqual(strip.children.map((e) => classes(e)[0]), ["sess"], JSON.stringify(agent));    // the session only
+    assert.equal(byClass(strip, "sess-label").length, 0);
+  }
 });
 
 test("what a record says is drawn as text, never as markup", async () => {
   const evil = '<img src=x onerror="alert(1)">';
   const strip = await pollClaude(CLAUDE({ sessions: [SESS(evil, "waiting", { folder: `/srv/${evil}`,
-    words: `waiting for you (${evil})`, link: `https://claude.ai/code/"><b>` })], agent: { state: "working", parts: [
-    { text: evil }, { text: evil, case: "7" }] } }));
+    words: `waiting for you (${evil})`, link: `https://claude.ai/code/"><b>` })],
+    agent: AGENT({ case: 7, title: evil, state: "waiting", words: evil }, { case: "8", title: evil, state: "working" }) }));
   assert.ok(strip.descendants().every((e) => e.html === undefined));    // nothing was handed the browser as markup
   assert.ok(!strip.descendants().some((e) => e.tagName === "IMG" || e.tagName === "B"));
   assert.equal(byClass(strip, "sess-name")[0].textContent, evil);
   assert.equal(linksIn(strip.children[0]).length, 0);    // quotes and brackets: no link
-  assert.equal(linksIn(strip.children[1]).length, 0);    // a case that isn't a number is no link
+  assert.equal(strip.children.length, 3);    // the session, the label, case 7: a case that isn't a number is no chip
+  assert.deepEqual(byClass(strip.children[2], "sess-title").map((e) => e.textContent), [evil]);
+  assert.equal(strip.children[2].attrs.title, evil);
 });
 
 test("no session open is one dim line, an unreadable folder says why, and an unreadable record is never 'none'", async () => {
@@ -3692,7 +3745,7 @@ test("a chip whose session didn't change keeps its element and the focus when an
   const api = SESS("api", "working", { link: "https://claude.ai/code/session_01Ab" });
   let strip = await pollClaude(CLAUDE({ sessions: [api, SESS("web", "working"), SESS("cli", "idle")],
     agent: AGENT_ON(12) }));
-  const [chip, web, cli, agent] = strip.children;
+  const [chip, web, cli, label, turn] = strip.children;
   const link = linksIn(chip)[0];
   link.focus();
   strip = await pollClaude(CLAUDE({ sessions: [api, SESS("web", "waiting"), SESS("cli", "idle")],
@@ -3702,7 +3755,7 @@ test("a chip whose session didn't change keeps its element and the focus when an
   assert.notEqual(strip.children[1], web);    // the one that changed is drawn anew
   assert.ok(strip.children[1].className.includes("sess-wait"));
   assert.equal(strip.children[2], cli);
-  assert.equal(strip.children[3], agent);
+  assert.ok(same(strip.children.slice(3), [label, turn]));
   strip = await pollClaude(CLAUDE({ sessions: [SESS("cli", "idle")], agent: null }));    // two closed, the agent done
   assert.deepEqual(strip.children, [cli]);
 });
@@ -3711,5 +3764,12 @@ test("the strip wraps on a phone: chips wrap, and so does a long name inside one
   assert.match(CSS, /\.sessions \{\n  display: flex;\n  flex-wrap: wrap;/);
   assert.match(CSS, /\.sess \{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
   assert.match(CSS, /\.sess-wait \{ border-color: var\(--amber\); background: var\(--amber-bg\); \}/);
-  assert.match(CSS, /\.sess-agent \{ display: block; border-style: dashed; \}/);    // one sentence, not flex items
+  assert.match(CSS, /\.sess-agent \{ border-style: dashed; \}/);
+  assert.match(CSS, /\.sess-label \{ flex-basis: 100%;/);    // the agent's label on a line of its own, its chips under it
+  // a turn's chip: one line, the title cut with an ellipsis, never the number or the state; the chip never wider than
+  // the strip (.sess's max-width), so nothing scrolls sideways on a phone
+  assert.match(CSS, /\.sess-turn \{ display: flex;[^}]*min-width: 0;/);
+  assert.match(CSS, /\.sess-case \{ flex: none;/);
+  assert.match(CSS, /\.sess-title \{ min-width: 0;[^}]*overflow: hidden; text-overflow: ellipsis; white-space: nowrap;/);
+  assert.match(CSS, /\.sess-turn > \.sess-state \{ flex: none; white-space: nowrap; \}/);
 });

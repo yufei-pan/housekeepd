@@ -31,6 +31,7 @@ REMOTE_PAGE = "https://claude.ai/code/"    # where a Remote Control session open
 STATES = {"busy": "working", "shell": "working", "idle": "idle", "waiting": "waiting"}
 HZ = os.sysconf("SC_CLK_TCK")    # the unit of /proc/<pid>/stat's start time: clock ticks since boot
 AGENT = "housekeepd's agent: "
+TURN_WORDS = {"working": "working", "waiting": "waiting for you"}    # a turn's state as the clients show it
 
 
 def config_dir():
@@ -185,29 +186,32 @@ def _written_before(path, start, boot):
         return False
 
 
-def agent_item(turns, waiting):
-    """housekeepd's own agent as one item, from the cases its turns run on and those of them with a prompt open; None
-    with no turn running. `parts` are its words in order, a part with `case` a link to that case, so each client
-    shows the same words (RULES 10)."""
+def agent_item(turns, waiting, titles):
+    """housekeepd's own agent, from the cases its turns run on, those of them with a prompt open, and {case id: title};
+    None with no turn running. Its turns can be reached only from the page, so `turns` has one entry per turn, in case
+    order (a chip never moves under a finger): `case`, `title` ("" when there is none), `state` (`working`, or
+    `waiting` with a prompt open on its case) and `words`, that state as the clients show it. `parts` is the one-line
+    form for hk, its words in order: the count, then the waiting cases named, that part with `state` `waiting`. The
+    item's `state` is `waiting` when any turn waits. Every word is built here, so each client shows the same (RULES 10).
+    A client from before `turns` existed joins `parts` into one line, amber by the item's `state`: the line it shows
+    is this one."""
     cases = sorted(set(turns))
     if not cases:
         return None
-    wait = sorted(set(waiting) & set(cases))
-    if len(cases) == 1:
-        parts = [{"text": AGENT + ("waiting for you on " if wait else "working on ")},
-                 {"text": "case %d" % cases[0], "case": cases[0]}]
-    else:
-        parts = [{"text": "%s%d turns (cases " % (AGENT, len(cases))}]
-        for i, cid in enumerate(cases):
-            parts += [{"text": ", "}] if i else []
-            parts.append({"text": str(cid), "case": cid})
-        parts.append({"text": ")" + (", %d waiting for you" % len(wait) if wait else "")})
-    return {"state": "waiting" if wait else "working", "cases": cases, "waiting": wait, "parts": parts}
+    wait = [cid for cid in cases if cid in waiting]
+    parts = [{"text": "%s%d turn%s" % (AGENT, len(cases), "" if len(cases) == 1 else "s")}]
+    if wait:
+        named = ("case " if len(wait) == 1 else "cases ") + ", ".join(str(cid) for cid in wait)
+        parts += [{"text": " · "}, {"text": "%d waiting for you (%s)" % (len(wait), named), "state": "waiting"}]
+    states = {cid: "waiting" if cid in wait else "working" for cid in cases}
+    return {"state": "waiting" if wait else "working", "parts": parts,
+            "turns": [{"case": cid, "title": titles.get(cid) or "", "state": states[cid],
+                       "words": TURN_WORDS[states[cid]]} for cid in cases]}
 
 
-def status_part(folder, turns, waiting, *, zellij_url="", proc=PROC):
+def status_part(folder, turns, waiting, titles, *, zellij_url="", proc=PROC):
     """The status's `claude`: the user's open sessions (open_sessions) and housekeepd's agent (agent_item). `turns`
     maps each running turn's case to its Claude session id: those records are the agent's, never the user's."""
     part = open_sessions(folder, skip=frozenset(turns.values()), zellij_url=zellij_url, proc=proc)
-    part["agent"] = agent_item(turns, waiting)
+    part["agent"] = agent_item(turns, waiting, titles)
     return part

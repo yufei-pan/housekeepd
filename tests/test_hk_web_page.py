@@ -350,7 +350,10 @@ def test_page_fixture_starts_and_serves_its_cases():
                                                            "a <b>planted</b> name"]
         assert [bool(s["link"]) for s in claude["sessions"]] == [True, True, False, False, False]
         assert [s["shell"] for s in claude["sessions"]][:2] == ["https://zellij.example/work"] * 2
-        assert claude["agent"]["state"] == "waiting" and len(claude["agent"]["cases"]) > 1
+        turns = claude["agent"]["turns"]
+        assert claude["agent"]["state"] == "waiting" and len(turns) > 1 and all(t["title"] for t in turns)
+        assert [t["case"] for t in turns] == sorted(t["case"] for t in turns)
+        assert {t["state"] for t in turns} == {"working", "waiting"}
 
         kinds = {c["kind"] for c in status["open_cases"]}
         assert {"ask", "tool"} <= kinds and any(c["kind"] not in ("ask", "tool") for c in status["open_cases"])

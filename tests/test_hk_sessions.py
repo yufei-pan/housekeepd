@@ -246,18 +246,40 @@ def test_the_agents_turns_are_its_item_and_never_the_users_chips(tmp_path):
     record(claude, 602, "agent-turn")    # a turn of housekeepd's agent: matched by sessionId
     for pid in (601, 602):
         proc_entry(proc, pid)
-    part = sessions.status_part(claude, {12: "agent-turn"}, set(), proc=proc)
+    part = sessions.status_part(claude, {12: "agent-turn"}, set(), {12: "Disk almost full"}, proc=proc)
     assert [s["name"] for s in part["sessions"]] == ["mine"]
-    assert part["agent"] == {"state": "working", "cases": [12], "waiting": [],
-                             "parts": [{"text": "housekeepd's agent: working on "}, {"text": "case 12", "case": 12}]}
-    nothing = sessions.status_part(claude, {}, {7}, proc=proc)    # no turn: no item, and the record is the user's
+    assert part["agent"] == {"state": "working", "parts": [{"text": "housekeepd's agent: 1 turn"}],
+                             "turns": [{"case": 12, "title": "Disk almost full", "state": "working",
+                                        "words": "working"}]}
+    nothing = sessions.status_part(claude, {}, {7}, {}, proc=proc)    # no turn: no item, and the record is the user's
     assert nothing["agent"] is None and [s["name"] for s in nothing["sessions"]] == ["mine", "agent-turn"]
-    waits = sessions.status_part(claude, {12: "agent-turn"}, {12, 99}, proc=proc)["agent"]
-    assert waits["state"] == "waiting" and waits["waiting"] == [12]
-    assert "".join(p["text"] for p in waits["parts"]) == "housekeepd's agent: waiting for you on case 12"
-    two = sessions.status_part(claude, {15: "x", 12: "agent-turn"}, {15}, proc=proc)["agent"]
-    assert "".join(p["text"] for p in two["parts"]) == "housekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you"
-    assert [p["case"] for p in two["parts"] if "case" in p] == [12, 15] and two["state"] == "waiting"
+    waits = sessions.status_part(claude, {12: "agent-turn"}, {12, 99}, {}, proc=proc)["agent"]
+    assert waits["state"] == "waiting" and waits["turns"] == [{"case": 12, "title": "", "state": "waiting",
+                                                                "words": "waiting for you"}]
+    assert waits["parts"] == [{"text": "housekeepd's agent: 1 turn"}, {"text": " · "},
+                              {"text": "1 waiting for you (case 12)", "state": "waiting"}]
+
+
+def test_the_agent_has_one_entry_per_turn_in_case_order_and_names_the_waiting_ones():
+    """The page's chips and hk's line come from here (RULES 10): one entry per turn, by case id whatever order the
+    runner holds them in, each with its case's title; a turn on a case that closed keeps whatever title it was given."""
+    turns = {303: "c", 188: "a", 225: "b", 223: "d", 189: "e"}
+    titles = {188: "Disk almost full on hub", 189: "smbd failed", 223: "A closed case's title", 225: "",
+              303: "Rotate the app's log"}    # 223 closed: the engine gives the store's title
+    item = sessions.agent_item(turns, {223, 303, 999}, titles)    # 999: a prompt on no running turn
+    assert [t["case"] for t in item["turns"]] == [188, 189, 223, 225, 303]
+    assert [(t["title"], t["state"], t["words"]) for t in item["turns"]] == [
+        ("Disk almost full on hub", "working", "working"), ("smbd failed", "working", "working"),
+        ("A closed case's title", "waiting", "waiting for you"), ("", "working", "working"),
+        ("Rotate the app's log", "waiting", "waiting for you")]
+    assert item["state"] == "waiting"
+    assert "".join(p["text"] for p in item["parts"]) == ("housekeepd's agent: 5 turns · 2 waiting for you "
+                                                         "(cases 223, 303)")
+    assert [p["text"] for p in item["parts"] if p.get("state") == "waiting"] == ["2 waiting for you (cases 223, 303)"]
+    calm = sessions.agent_item({7: "x", 4: "y"}, set(), {})
+    assert calm["state"] == "working" and calm["parts"] == [{"text": "housekeepd's agent: 2 turns"}]
+    assert [(t["case"], t["title"]) for t in calm["turns"]] == [(4, ""), (7, "")]    # no title known: "", not a guess
+    assert sessions.agent_item({}, {1}, {1: "x"}) is None
 
 
 def test_config_dir_follows_the_daemons_environment(monkeypatch, tmp_path):
@@ -279,8 +301,9 @@ def test_one_status_call_costs_a_few_milliseconds_on_a_hundred_records(tmp_path)
         record(claude, 1000 + i, "s%d" % i, status=("busy", "idle", "waiting")[i % 3])
         (claude / "sessions" / ("%d.key" % (1000 + i))).write_text("never read")
     turns = {i: "s%d" % i for i in range(5)}
-    best = min(_timed(lambda: sessions.status_part(claude, turns, {1}, zellij_url=ZELLIJ, proc=proc)) for _ in range(5))
-    part = sessions.status_part(claude, turns, {1}, zellij_url=ZELLIJ, proc=proc)
+    best = min(_timed(lambda: sessions.status_part(claude, turns, {1}, {}, zellij_url=ZELLIJ, proc=proc))
+               for _ in range(5))
+    part = sessions.status_part(claude, turns, {1}, {}, zellij_url=ZELLIJ, proc=proc)
     assert len(part["sessions"]) == 95 and all(s["shell"].endswith("/work") for s in part["sessions"])
     assert best < 0.1, best
 
@@ -320,11 +343,19 @@ def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_pa
         part = engine.status(time.time())["claude"]
         assert [s["name"] for s in part["sessions"]] == ["mine"] and part["unreadable"] == 0    # skipped, not broken
         assert part["sessions"][0]["link"] == "https://claude.ai/code/session_01Mine"
-        assert part["agent"]["state"] == "waiting" and part["agent"]["cases"] == [cid] and part["agent"]["waiting"] == [cid]
+        title = store.case(cid)["title"]
+        assert part["agent"]["state"] == "waiting" and part["agent"]["turns"] == [
+            {"case": cid, "title": title, "state": "waiting", "words": "waiting for you"}]
+        assert title and title in [c["title"] for c in engine.status(time.time())["open_cases"]]    # the list's own
         record(claude, 702, "agent-de", status="waiting", sessionId=turn)    # even one Claude Code labelled interactive
         part = engine.status(time.time())["claude"]
         assert [s["name"] for s in part["sessions"]] == ["mine"] and part["unreadable"] == 0
         assert part["folder"] == str(claude) and part["error"] == ""
+        store.update_case(cid, closed=time.time(), close_reason="fixed")    # a fix can close it while a prompt waits
+        status = engine.status(time.time())
+        assert cid not in [c["id"] for c in status["open_cases"]]
+        assert status["claude"]["agent"]["turns"] == [{"case": cid, "title": title, "state": "waiting",
+                                                       "words": "waiting for you"}]    # still shown, the store's title
     finally:
         engine.agent.close()
         engine.close()

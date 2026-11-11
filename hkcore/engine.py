@@ -1518,6 +1518,11 @@ class Engine:
                               "sections": sections})
         off = [{"name": r["name"], "why": self._off_text(r), "since": r["at"]} for r in self.store.tool_states()]
         waiting = self.cases.suggestion_counts(now)["waiting"]    # never in `need`: a suggestion is no problem
+        # read after `agent`: a turn that starts in between is still left out of the user's sessions
+        turns = self.agent.turn_sessions()
+        titles = {c["id"]: c["title"] for c in open_cases}
+        # a turn can outlive its case's close (a fix closes it while Claude's next prompt waits): the store's title
+        titles.update({cid: (self.store.case(cid) or {}).get("title") for cid in turns if cid not in titles})
         return {"verdict": {"text": verdict_text(need, notes, waiting), "need_you": need, "notes": notes,
                             "suggestions": waiting},
                 "generated": now, "findings": findings, "cards": cards,
@@ -1528,10 +1533,8 @@ class Engine:
                 "links": {"page": self.config.page_url, "zellij": self.config.zellij_url},
                 "triage_name": self.cases.triage_name,
                 "agent": agent, "scout": self.agent.scout_status(),
-                # read after `agent`: a turn that starts in between is still left out of the user's sessions
-                "claude": sessions.status_part(self.claude_dir, self.agent.turn_sessions(),
-                                               {p["case"] for p in agent["prompts"]}, zellij_url=self.config.zellij_url,
-                                               proc=self.proc_root)}
+                "claude": sessions.status_part(self.claude_dir, turns, {p["case"] for p in agent["prompts"]}, titles,
+                                               zellij_url=self.config.zellij_url, proc=self.proc_root)}
 
     def _quiet(self, row):
         """True for a finding whose case triage kept quiet: a hog (it stays a note) or a capture's event note."""

@@ -98,7 +98,8 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 
 main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
-/* the Claude Code sessions open on the hub, one chip each, wrapping on a phone; housekeepd's agent is the dashed one */
+/* the Claude Code sessions open on the hub, one chip each, wrapping on a phone; then housekeepd's agent's turns, one
+   dashed chip each, under their own label */
 .sessions {
   display: flex;
   flex-wrap: wrap;
@@ -122,10 +123,19 @@ main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
   overflow-wrap: anywhere;
 }
 .sess-wait { border-color: var(--amber); background: var(--amber-bg); }
-.sess-agent { display: block; border-style: dashed; }    /* its words and case links flow as one sentence */
+.sess-agent { border-style: dashed; }
 .sess-name { font-weight: 500; }
 .sess-state, .sess-shell, .sess-folder { font-size: 13px; }
 .sess-note { padding: 3px 0; font-size: 14px; }
+.sess-label { flex-basis: 100%; padding-top: 2px; font-size: 13px; }    /* a line of its own: the chips go under it */
+/* a turn's chip is one link on one line: the title gives way (an ellipsis), never the number or the state */
+.sess-turn { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: inherit; text-decoration: none; }
+.sess-case { flex: none; color: var(--muted); font-size: 13px; }
+/* 36ch: the fixture's titles (up to 30 characters) show whole, and a waiting chip at the cap measured 445 px, so two
+   share even a 1024 px line; a phone cuts sooner, at the chip's max-width */
+.sess-title { min-width: 0; max-width: 36ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--blue); font-weight: 500; text-decoration: underline; }    /* a link, as a session's name is */
+.sess-turn > .sess-state { flex: none; white-space: nowrap; }
 
 .banner {
   background: var(--red-bg);

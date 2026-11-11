@@ -167,7 +167,7 @@ def test_dashboard_has_the_claude_line_and_status_json_carries_the_list(srv):
     assert "Claude:" not in run_hk(["ops@gpu1"], srv, env={"COLUMNS": "200"})[1]    # another host's dashboard
     code, out, _ = run_hk(["status", "--json"], srv)
     claude = json.loads(out)["claude"]
-    assert claude["sessions"] == SIX and claude["agent"]["cases"] == [123]
+    assert claude["sessions"] == SIX and claude["agent"] == _agent([123])
 
 
 def test_dashboard_host_filter_and_hide_flags(srv):

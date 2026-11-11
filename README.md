@@ -396,20 +396,23 @@ Control is on), its state (`working`, `idle`, or `waiting for you` in amber, wit
 zellij session on the web, when it runs in one and `zellij_url` is set) and its folder's last part (the whole path is
 the chip's tooltip). `shell` opens the zellij session its Claude runs in, not that session's tab (zellij's docs describe
 opening a session, not a tab), so sessions that are tabs of one zellij session share one `shell` link
-(docs/limitations.md). housekeepd's own turns are never among them: they are one dashed item at the end while a turn
-runs, `housekeepd's agent: working on case 123` with the case a link, amber while one waits on a prompt. With none open
-the strip says so. The hub's own dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4
-working · 1 waiting for you (web) · 1 idle · housekeepd's agent: working on case 123`, the waiting names in amber; `hk
-<host>` has none. Nothing here opens a case or pushes. The list comes from Claude Code's own records of the daemon's
-user (`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call: a record counts while its
-process runs (not exited and waiting to be reaped) with the start time it names; only interactive sessions are listed
-(no `claude --bg` sessions, no `claude -p` runs, no subagents); a session running a shell command while Claude waits
-reads as working, as in Claude Code; and only `<pid>.json` files are read there, never the `.key` files beside them. A
-folder that can't be read says why, and a record that doesn't parse, of a process running now and written since it
-started, is counted as unreadable: neither reads as "none open". `/api/status` has it as `claude`: `folder`, `error`,
-`unreadable`, `sessions` (each `id`, `name`, `folder`, `state` (one of `working`, `idle`, `waiting`, `unknown`),
-`words`, `link`, `shell`) and `agent` (null, or `state`, `cases`, `waiting` and `parts`: its words in order, a part with
-`case` naming that case).
+(docs/limitations.md). housekeepd's own turns are never among them: they follow under the label `housekeepd's agent`,
+one dashed chip per running turn in case order, since the page is where they are reached. Each is a link to its case
+(where its prompt is answered): the case's number, its title on one line (cut, the whole title its tooltip) and
+`working` or `waiting for you`, amber while it waits on a prompt. With none open the strip says so. The hub's own
+dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working · 1 waiting for you (web) · 1
+idle · housekeepd's agent: 7 turns · 1 waiting for you (case 223)`, the waiting names and cases in amber; each prompt
+has its own lines under it. `hk <host>` has none. Nothing here opens a case or pushes. The list comes from Claude Code's
+own records of the daemon's user (`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call:
+a record counts while its process runs (not exited and waiting to be reaped) with the start time it names; only
+interactive sessions are listed (no `claude --bg` sessions, no `claude -p` runs, no subagents); a session running a
+shell command while Claude waits reads as working, as in Claude Code; and only `<pid>.json` files are read there, never
+the `.key` files beside them. A folder that can't be read says why, and a record that doesn't parse, of a process
+running now and written since it started, is counted as unreadable: neither reads as "none open". `/api/status` has it
+as `claude`: `folder`, `error`, `unreadable`, `sessions` (each `id`, `name`, `folder`, `state` (one of `working`,
+`idle`, `waiting`, `unknown`), `words`, `link`, `shell`) and `agent` (null while no turn runs, or `state`, `waiting`
+when any turn waits; `turns`, one per running turn in case order, each `case`, `title`, `state` (`working` or `waiting`)
+and `words`; and `parts`, hk's words for the line in order, the part naming the waiting cases with `state` `waiting`).
 
 ### Tools Claude writes
 
