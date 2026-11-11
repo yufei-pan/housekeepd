@@ -144,6 +144,18 @@ def test_a_broken_record_older_than_its_pids_process_is_a_dead_sessions(tmp_path
     assert sessions.open_sessions(claude, proc=proc)["unreadable"] == 3
 
 
+def test_a_record_removed_between_the_listing_and_the_read_is_skipped_not_unreadable(tmp_path, monkeypatch):
+    """Claude Code removes its record as the session ends: one listed and gone by the read is a session that ended,
+    never "a record that could not be read" (which would also stop "none open")."""
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    (claude / "sessions").mkdir(parents=True)
+    proc_entry(proc, 601)    # its process still there for a moment as it exits
+    real = os.listdir
+    monkeypatch.setattr(sessions.os, "listdir", lambda path: real(path) + ["601.json"])
+    assert sessions.open_sessions(claude, proc=proc) == {"folder": str(claude), "error": "", "sessions": [],
+                                                         "unreadable": 0}
+
+
 @pytest.mark.parametrize("state", ["Z", "X", "x"])
 def test_an_exited_process_not_yet_reaped_is_not_open(tmp_path, state):
     claude, proc = tmp_path / "claude", tmp_path / "proc"
