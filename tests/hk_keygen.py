@@ -254,27 +254,49 @@ def _entry(rnd, message):
     return dict(items)
 
 
-def _entries(text):
+# The largest real entry as `-o json` (above). A test of the journal gap's reach takes every entry this large, so the
+# gaps between a key's lines are the largest real ones and not what a seed's draw of sizes happens to give (with the
+# fixed seed below, the whole-key test passed at a reach of 4,096 that real entries in two JSON layers exceed).
+LARGEST_JSON = 1606
+
+
+def _largest(e):
+    """The entry with its SYSLOG_RAW sized so that its `-o json` form is LARGEST_JSON characters, whatever its MESSAGE."""
+    e = {k: v for k, v in e.items() if k != "SYSLOG_RAW"}
+    n = LARGEST_JSON - len(json.dumps(e, separators=(",", ":"))) - len(',"SYSLOG_RAW":""')
+    e["SYSLOG_RAW"] = ("request done in ms for user session opened " * 40)[:max(n, 0)]
+    return e
+
+
+def _entries(text, largest=False):
     # The same entries in every run, whatever the key (any fixed seed): the gaps between a key's lines, which decide
     # what the journal gap reaches, don't change from run to run with the throwaway keys
     rnd = random.Random(5)
     lines = text.split("\n")
     if lines[-1] == "":
         lines.pop()
-    return [_entry(rnd, x) for x in lines]
+    return [_largest(_entry(rnd, x)) if largest else _entry(rnd, x) for x in lines]
 
 
-def _jverbose(text):
+def _jjson(text, largest=False):
+    return "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in _entries(text, largest))
+
+
+def _jpretty(text, largest=False):    # journalctl -o json-pretty's own layout: a tab per level, `"FIELD" : value`
+    return "".join(json.dumps(e, indent="\t", separators=(",", " : ")) + "\n" for e in _entries(text, largest))
+
+
+def _jverbose(text, largest=False):
     out = []
-    for e in _entries(text):
+    for e in _entries(text, largest):
         out.append("Sat 2026-11-08 10:00:00.000000 UTC [%s]" % e["__CURSOR"])
         out += ["    %s=%s" % (k, v) for k, v in e.items() if not k.startswith("__")]
     return "\n".join(out) + "\n"
 
 
-def _jexport(text):
+def _jexport(text, largest=False):
     out = []
-    for e in _entries(text):
+    for e in _entries(text, largest):
         out += ["%s=%s" % (k, v) for k, v in e.items()] + [""]
     return "\n".join(out) + "\n"
 
@@ -296,13 +318,14 @@ SHAPES = {
     "git-diff-color": _tool(["git", "diff", "--no-index", "--color=always", "/dev/null", "{}"]),
     "bat-numbers": _tool([BAT, "--color=always", "--style=numbers", "--paging=never", "{}"]),
     "grep-color-n": _tool(["grep", "--color=always", "-n", "", "{}"]),
-    "journal-json": lambda t: "".join(json.dumps(e, separators=(",", ":")) + "\n" for e in _entries(t)),
-    # journalctl -o json-pretty's own layout: a tab per level, `"FIELD" : value`
-    "journal-json-pretty": lambda t: "".join(json.dumps(e, indent="\t", separators=(",", " : ")) + "\n"
-                                             for e in _entries(t)),
+    "journal-json": _jjson,
+    "journal-json-pretty": _jpretty,
     "journal-verbose": _jverbose,
     "journal-export": _jexport,
 }
+# journalctl's four forms with every entry as large as the largest real one
+JOURNAL_LARGEST = {n: (lambda f: lambda t: f(t, largest=True))(SHAPES[n])
+                   for n in ("journal-json", "journal-json-pretty", "journal-verbose", "journal-export")}
 # Every line cut narrower than a key line by another tool: `diff -y`'s 61 columns, a journal line cut to 100 columns
 # (`cut -c1-100`), a `> ` quote cut at 56 characters of key, a fold at 56 under a journal prefix, and plain folds at 56
 # and 40

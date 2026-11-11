@@ -388,11 +388,96 @@ don't raise these again.
 ### A key's journal lines with other services' records between them (Q-A)
 - Kind: known limitation.
 - What the operator sees: a key outside `secret_paths`, printed to the journal line by line while other services log
-  in between, shows most of its lines when the journal is read back. In JSON, two records (4,444 characters) between
-  key lines show 25 of 26 lines; in short-iso, four other 250-character lines do the same.
-- Why: a journal gap of 8,192 hid ordinary text in 14 of 25 chunks.
+  in between, shows its lines when the journal is read back with enough records between them. Of 3,054 key lines (40
+  keys of 4 types; the rule's revision 7): in journalctl's JSON form, with one or two records between key lines none
+  shows, with four 21, with eight 854, with sixteen 3,014; in short-iso, four other lines between key lines (about 700
+  characters) show 915 and eight show 3,013.
+- Why: the gap between two key lines reaches 1,024 characters in plain journal lines and 12,288 in journalctl's JSON,
+  verbose and export forms (to the next MESSAGE field). A longer reach makes a key with no END line take more of the
+  journal after it (at 12,288 a mean of 694 characters and at most 10,971 in a busy host's journal; at 16,384, 763 and
+  14,353) and costs more on worst-case text (a cut key start on every line: 19 s/MB at 4,096, 50 at 12,288). The old
+  why ("a journal gap of 8,192 hid ordinary text in 14 of 25 chunks") did not reproduce on the built rule: 0 of 800
+  chunks at every reach to 32,768.
 - Revisit when: a key is seen logged that way on a busy host.
-- Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)".
+- Approved: 2026-11-09, the maintainer picked "Accept as a known limitation (Recommended)". Its figures and why
+  updated 2026-11-10, the maintainer picked "Update it (Recommended)".
+
+### A `head -c` cut inside a later line of a key behind a prefix, glued to more output, shows the cut piece
+- Kind: known limitation.
+- What the operator sees: a private key outside `secret_paths` printed line by line behind a prefix (journal lines),
+  cut by bytes inside a line after the first, with more output glued to the cut and more than 1 KB after it
+  (`journalctl ... | head -c N; echo ---; ...`): the cut piece of that one line shows, up to 47 characters; every whole
+  line is hidden. 56,313 of 56,661 cut points in the measurement. With no prefix, with a line break after the cut, or
+  with under 1 KB after it, nothing shows. A key in `secret_paths`: its lines are known values, and a cut of one glued
+  to output is the glued-cut entry below.
+- Why: the piece stands behind the next line's prefix, and nothing marks where that prefix ends: a rule taking "the
+  first base64 run somewhere in the next line" would hide a word in the line after every key that has no END line.
+  The key's last line is taken when the piece ends its line; that line end is the evidence, and a glued cut has none.
+- Revisit when: such a cut of a real key is seen, or cutting journal output by bytes becomes a habit.
+- Approved: 2026-11-10, the maintainer picked "Accept both (Recommended)".
+
+### A short-format private key with no END line shows its line
+- Kind: known limitation.
+- What the operator sees: a private key outside `secret_paths` of a format whose first body line starts like none the
+  rule knows (OpenSSH's, DER's, GnuPG's) and is under 64 characters, such as one 44-character line of 32 random bytes,
+  shows that line when its END line is missing or the line itself is cut: 35,064 of 35,400 texts of a made-up key so
+  (no END line, at the text's end or before 2 KB of text; the line cut 24 characters in). With its END line it is
+  hidden.
+- Why: with no END line and no known start, "a head and then a both-case word" is all there is, and a sentence naming
+  a head looks the same. Taking it only at the text's end was built: it fails two of this repo's tests
+  (test_the_view_passes_the_door_unchanged_under_every_rule, test_a_window_that_ends_before_the_text_is_not_its_end),
+  which pin that the notes view hides the same text whatever is added after it.
+- Revisit when: a key of such a format is used on a host we run; its first line's start, read from a real key of the
+  format, then goes into the rule's FIRST. None was at hand (the review's example was from memory).
+- Approved: 2026-11-10, the maintainer picked "Accept both (Recommended)".
+
+### A double-spaced key block under 48 columns shows
+- Kind: known limitation.
+- What the operator sees: a private key outside `secret_paths` wrapped again at 40 columns and printed with a blank
+  line between its lines: its `tail -n 10` shows in 3,400 of 4,600 texts (17 of 23 types, every line), and the whole
+  block shows for the passphrase-encrypted traditional type (201 of 4,600, as is and with CRLF). Double-spaced at 64
+  columns, or at 40 columns single-spaced, nothing shows.
+- Why: no tool or habit that does both at once was found. The mirror's short last line stands directly above the END
+  line, so a double-spaced tail has no first step, and after a `DEK-Info` line the doubled blank line is four line
+  breaks, more than a plain line's two. Letting the short last line cross a blank line as a plain line does would
+  close the tail; it was not built or measured.
+- Revisit when: such a block is seen.
+- Approved: 2026-11-10, the maintainer picked "Accept both (Recommended)".
+
+### A `tail -c` cut glued to output on its own line shows the cut line
+- Kind: known limitation.
+- What the operator sees: `printf "sum: "; tail -c N key` of a private key outside `secret_paths`: the cut top line
+  stands behind a word on its line and shows, up to 47 characters (11,155 of 20,100 cut points). Every whole line is
+  hidden, and after a line end of any kind nothing shows. A key in `secret_paths`: at most 7 characters showed in the
+  reviews' shapes (14 in one, probably public header); the glued-cut entry below covers the rest.
+- Why: the mirror takes the line above a key's top line only when all of that line is base64. Taking "the base64 run
+  that ends the line above" instead would hide the last word of the line above every key's tail ("... the last lines
+  of the file").
+- Revisit when: such a cut of a real key is seen.
+- Approved: 2026-11-10, the maintainer picked "Accept both (Recommended)".
+
+### Text between a long base64 run and a key's END line named after it is hidden
+- Kind: known limitation.
+- What the operator sees: text that holds a 48-character base64 run with both cases (a URL with a long path) and,
+  within 1 KB after it, names a private key's END line in a sentence: everything from the run to the END line is
+  hidden as a key, 112 to 123 characters in the measured plants (800 of 800). No key shows; text is lost.
+- Why: of the tests measured that tell a mention from a key's end, two made a printed END line show a key's tail (one
+  followed by a blank and a word, or by a tab and text). The narrowest, "an END line between two words on its line is
+  a mention", showed no key in the rows measured and hid the plants in 0 and 2 of 400 chunks, but it is one more part
+  in the mirror, a headless key whose END line stands between two words would show (not measured), and no test
+  covers a mention in backticks or quotes.
+- Revisit when: this hides text someone needed.
+- Approved: 2026-11-10, the maintainer picked "Accept (Recommended)".
+
+### A PKCS#7 certificate bundle in `secret_paths` is hidden wherever it shows
+- Kind: known limitation.
+- What the operator sees: a certificate bundle (`.p7b`, `.p7s`, PKCS#7) under `secret_paths` stays a known value,
+  even when it holds only public certificates, so its body lines are hidden wherever they show (as before this
+  version: over-hiding only).
+- Why: a PKCS#7 (CMS) SignedData can carry signed content, which may be secret, and telling a contentless one apart
+  needs a nested DER parse, in this copy and in claude-scrub's.
+- Revisit when: a hidden bundle gets in the operator's way.
+- Approved: 2026-11-10, the maintainer picked "Keep hiding (Recommended)".
 
 ### A `secret_paths` value cut by `head -c` or `tail -c` with more output glued on shows the cut piece
 - Kind: deferred.
@@ -403,9 +488,13 @@ don't raise these again.
   `head -c 20 f; echo` is hidden.
 - Why: a cut piece counts only where the run of token characters ends (or starts) with it, and glued output continues
   the run. The rest of this entry (private keys under prefixes, cut, without a BEGIN line or in journalctl's JSON forms)
-  was closed by the one private-key rule and its mirror; what that rule doesn't take is in the three entries above.
-- Revisit when: the next version: a glued piece counts once it runs 8 characters past the value's shared header
-  (claude-scrub's design §2.1), in claude-scrub too.
+  was closed by the one private-key rule and its mirror and the rule's revision 7; what they leave of those keys is in
+  the entries above: no anchor, lines cut under 48 behind a prefix, journal records between key lines, a `head -c` cut
+  behind a prefix glued to output, a short format with no END line, a double-spaced block under 48 columns and a
+  `tail -c` cut glued to output.
+- Revisit when: not planned. The cut pieces' change that was to close it (every glued piece counting once it runs 8
+  characters past the value's shared header) was dropped from this version by the maintainer on 2026-11-10; a known
+  limitation's entry replaces this one.
 
 ### A whole-value base64 or hex copy of a known value shows
 - Kind: deferred.

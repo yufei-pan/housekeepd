@@ -1440,8 +1440,9 @@ def test_a_prefixed_key_is_one_hidden_value_in_the_notes_view():
 
 
 def test_the_key_rule_and_its_mirror_cost_linear_time_and_flat_memory():
-    """Each bound is ten times or more what a linear scan took (measured 2026-11-08 on a loaded host, the third rule
-    before the one rule) and far under what a quadratic one would."""
+    """Each bound is about ten times or more what a linear scan took and far under what a quadratic one would. Measured
+    on this build's rule (revision 7; Docker as nobody, process_time, best of 3, load 30 to 100, 2026-11-10): the chain
+    0.037 s, the mirror on it 0.048 s, the heads 0.21 s."""
     import time
     import tracemalloc
     rule = re.compile(scrub.PRIVATE_KEY)
@@ -1449,16 +1450,16 @@ def test_the_key_rule_and_its_mirror_cost_linear_time_and_flat_memory():
     chain = PK_HEAD + (" " * 1000 + run) * ((1 << 20) // 1064)    # 1 MiB, each run just within reach of the last
     start = time.process_time()
     assert len(list(rule.finditer(chain))) == 1
-    assert time.process_time() - start < 1    # 64 ms measured; a re-scan per run would be ~1,000 times that
+    assert time.process_time() - start < 1    # 0.037 s measured; a re-scan per run would be ~1,000 times that
     ended = (run + " " * 1000) * ((1 << 20) // 1064) + PK_TAIL    # the mirror on the same chain, from an END line
     start = time.process_time()
     assert scrub.MIRROR_RX.search(ended[::-1]).end() == len(ended)
-    assert time.process_time() - start < 1
+    assert time.process_time() - start < 1    # 0.048 s measured
     short = _runs(16, 52, 63)    # one short of a run: every line is gap, each head looks ahead its whole reach
     heads = (PK_HEAD + "\n" + "\n".join(short) + "\n") * ((256 << 10) // 1100)
     start = time.process_time()
     redact(heads)
-    assert time.process_time() - start < 2    # 0.17 s measured
+    assert time.process_time() - start < 2    # 0.21 s measured
     lines = ("\n" + run) * ((4 << 20) // 65)    # a 4 MiB chain of body lines, after a head, and before an END line
     for rx, text in ((rule, PK_HEAD + lines), (scrub.MIRROR_RX, (lines + "\n" + PK_TAIL)[::-1])):    # the mirror reversed
         tracemalloc.start()
@@ -1468,6 +1469,37 @@ def test_the_key_rule_and_its_mirror_cost_linear_time_and_flat_memory():
         finally:
             tracemalloc.stop()
         assert peak < 8 << 20    # 0 measured with the possessive loop; 125 MB with a plain `+` (a frame per line)
+
+
+def test_one_case_runs_end_lines_and_narrow_blocks_cost_linear_time():
+    """1 MiB each, the rule and its mirror alone (the mirror on the text reversed, as _hits_once runs it): a one-case run
+    (hex, digits, upper case) after a command line and before a key's tail; END lines each after a 1,000-character
+    one-case run; a block of 40-column lines under a head. The rule's revision 6 took 11.4 to 12.0 s, 5.2 s and 2.5 s
+    on these: its mirror ended in "a base64 run that starts the text", with no edge, retried at each of up to 1,024
+    places in a one-case run, and its STEP tried the lazy gap before PLAIN at every place of a narrow block. This build
+    (revision 7; Docker as nobody, process_time, best of 3, load 30 to 100, 2026-11-10): 0.072 to 0.076 s, 0.138 s and
+    0.007 s. 1 s is about 7 times the slowest of these, under half of revision 6's fastest."""
+    import time
+    rule = re.compile(scrub.PRIVATE_KEY)
+
+    def cpu(text):    # the best of 3 CPU times of the rule and its mirror on text
+        times = []
+        for _ in range(3):
+            start = time.process_time()
+            list(rule.finditer(text))
+            list(scrub.MIRROR_RX.finditer(text[::-1]))
+            times.append(time.process_time() - start)
+        return min(times)
+    runs = _runs(10, 46)
+    tail = "".join(x + "\n" for x in runs[:8]) + runs[8][:42] + "==\n" + PK_TAIL + "\n"
+    for name, run in (("hex", "0123456789abcdef"), ("digits", "0123456789"), ("upper case", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")):
+        took = cpu("$ cmd\n" + (run * (1 << 20))[:1 << 20] + "\n" + tail)
+        assert took < 1, (name, took)
+    took = cpu(("x" * 1000 + "\n" + runs[9] + "\n" + PK_TAIL + "\n") * ((1 << 20) // 1092))
+    assert took < 1, ("END lines after one-case runs", took)
+    lines = _runs((1 << 20) // 41, 47, 40)
+    took = cpu(PK_HEAD + "\n" + "MIIEvQ" + "IBADAN" + "BgkqhkiG9w0B" + "\n" + "".join(x + "\n" for x in lines))
+    assert took < 1, ("a block of 40-column lines", took)
 
 
 def test_a_window_that_ends_before_the_text_is_not_its_end():
@@ -2690,6 +2722,14 @@ def _p1_keys(t):
         _shutil.rmtree(d, True)
 
 
+def _failed(missed):
+    """A failing fresh-key test's message: how many cases failed, the first five, and the first one's key in full. Each
+    case ends with its key's text, a throwaway made for this run whose temp folder went at once, so the message is the
+    only way to run the case again."""
+    return "%d failed, the first %s\nthe first one's key, a throwaway made for this run:\n%s" % (
+        len(missed), [m[:-1] for m in missed[:5]], missed[0][-1])
+
+
 def _shown_lines(out, lines, w=12):
     """The lines of which some w-character window is in out, its terminal codes removed (the design's count)."""
     out = _CODES.sub("", out)
@@ -2728,8 +2768,9 @@ def test_a_whole_key_is_hidden_in_every_shape(t):
         lines = hk_keygen.body_lines(key)
         for sn, sf in shapes.items():
             shaped = sf(key)
-            missed += [(i, sn, vn) for vn, vf in hk_keygen.VARIANTS.items() if _shown_lines(redact(vf(shaped)), lines)]
-    assert not missed, missed[:5]
+            missed += [(i, sn, vn, key) for vn, vf in hk_keygen.VARIANTS.items()
+                       if _shown_lines(redact(vf(shaped)), lines)]
+    assert not missed, _failed(missed)
 
 
 @pytest.mark.parametrize("t", P1_TYPES)
@@ -2747,7 +2788,7 @@ def test_a_key_cut_or_without_its_end_line_shows_nothing_private(t):
                 if vn != "as-is" and (sn.startswith("journal-") or i % 2):
                     continue
                 if _shown_lines(redact(vf(sf(ne) + hk_keygen.journal_text(rnd, 2048))), lines):
-                    missed.append(("no END, then 2 KB", i, sn, vn))
+                    missed.append(("no END, then 2 KB", i, sn, vn, key))
             for k in (8, 12, 15, 24, 40, 56):
                 cut = hk_keygen.cuts(key, k)["first-line"]
                 line, pub = hk_keygen.split_lines(cut)[-1], P1_PUB.get(t, 70)
@@ -2756,21 +2797,21 @@ def test_a_key_cut_or_without_its_end_line_shows_nothing_private(t):
                     at = text.index(line)
                     most = _shown_run(scrub.hidden_spans(text), at + pub, at + k)
                     if most > 3:
-                        missed.append(("cut %d, then text" % k, i, sn, most))
+                        missed.append(("cut %d, then text" % k, i, sn, most, key))
         for nn, nf in hk_keygen.NARROW.items():
             if _shown_lines(redact(nf(key)), lines):
-                missed.append(("narrower", i, nn))
+                missed.append(("narrower", i, nn, key))
         kl = hk_keygen.split_lines(key, True)
         for what, text in (("tail -n 10", "".join(kl[-10:])), ("tail -c 300", key[-300:])):
             if _shown_lines(redact(text), lines):
-                missed.append((what, i))
-    assert not missed, missed[:5]
+                missed.append((what, i, key))
+    assert not missed, _failed(missed)
 
 
 def test_strict_alone_and_small_encrypted_keys_are_taken(tmp_path):
-    """With no head, a DER or OpenSSH key's body lines (STRICT: its first line and one more), and a one-line DER key
-    alone (ALONE), each among text; and the small encrypted PKCS#8 keys (claude-scrub's R35) both ways: nothing
-    shows."""
+    """With no head, a DER or OpenSSH key's body lines (STRICT: its first line and one more), and a one-line DER or
+    OpenSSH key alone (ALONE), each among text; and the small encrypted PKCS#8 keys (claude-scrub's R35) both ways:
+    nothing shows."""
     _ready()
     small = hk_keygen.small_encrypted(tmp_path / "small")
     assert len(small) == 9, sorted(small)
@@ -2781,12 +2822,11 @@ def test_strict_alone_and_small_encrypted_keys_are_taken(tmp_path):
                            ("crlf", "$ sed 1d key\r\n" + "\r\n".join(_body(key)) + "\r\n$ done\r\n"),
                            ("json", json.dumps({"output": "\n".join(_body(key)) + "\n"}))):
             if _shown_lines(redact(text), lines):
-                missed.append((what, t))
-        if t in DER_TYPES or t in small:
-            one = hk_keygen.one_line(key)
-            missed += [("one line alone", t, x[:2]) for x in ("KEY=" + one + "\n", "x " + one + " y", one)
-                       if _shown_lines(redact(x), [one])]
-    assert not missed, missed[:5]
+                missed.append((what, t, key))
+        one = hk_keygen.one_line(key)    # every type: the rule takes an OpenSSH body on one line too
+        missed += [("one line alone", t, x[:2], key) for x in ("KEY=" + one + "\n", "x " + one + " y", one)
+                   if _shown_lines(redact(x), [one])]
+    assert not missed, _failed(missed)
 
 
 def _private_key_hits(text):    # the private-key rule's spans and its mirror's in text
@@ -2819,14 +2859,17 @@ def test_a_headless_glued_cut_shows_no_private_character(t):
     the next output: no private character shows, but for RSA, whose 95%-shared prefix is short only because its length
     bytes vary (13 characters at most: DER header and the public modulus)."""
     _ready()
-    worst = 0
+    missed = []
     for key in _p1_keys(t):
         src = hk_keygen.one_line(key)
+        most = 0
         for n in range(DER_PREFIX[t] + 8, 78):
             for after in ("\n---", "---\nok\n"):
                 out = redact("$ cmd\n" + hk_keygen.cuts(key, n)["headless"] + after)
-                worst = max(worst, _shown_chars(out, src[DER_PREFIX[t]:n]))
-    assert worst <= (13 if "rsa" in t and "enc" not in t else 0), worst
+                most = max(most, _shown_chars(out, src[DER_PREFIX[t]:n]))
+        if most > (13 if "rsa" in t and "enc" not in t else 0):
+            missed.append((most, key))
+    assert not missed, _failed(missed)
 
 
 def _guard_texts(key, rnd, code=True):
@@ -2860,4 +2903,299 @@ def test_the_window_guard_reads_no_window_start_as_the_text_start():
         for code in (True, False):
             for text, a, b in _guard_texts(_p1_keys(t)[0], _random.Random(99), code):
                 spans = [(x, y) for x, y in scrub.hidden_spans(text) if y > a - 200 and x < b + 200]
-                assert spans == [(a, b)], (t, code, spans, (a, b))
+                assert spans == [(a, b)], _failed([(t, code, spans, (a, b), _p1_keys(t)[0])])
+
+
+# ---- the private-key rule's revision 7 (claude-scrub's R252): the shapes its B1 reviews found, closed ----
+SSH_TYPES = [t for t in P1_TYPES if t.startswith("ssh_")]
+_PER_LINE = ("journal", "quote", "kubectl", "cat-A")    # shapes with something on every line, cut by `tail -c`
+# The shapes whose `tail -n 10` is read per line: every shape but the lists and journalctl's four forms
+_LISTS_AND_FORMS = ("repr-list", "json-list", "json-list-pretty", "journal-json", "journal-json-pretty",
+                    "journal-verbose", "journal-export")
+
+
+def _shown_piece(text, piece, spans=None):
+    """The longest run of piece's characters that no span covers where piece stands in text; where it stands more than
+    once, the place with the least showing counts. By position: a chance match elsewhere is no leak."""
+    spans = scrub.hidden_spans(text) if spans is None else spans
+    best, at = None, text.find(piece)
+    while at >= 0:
+        most = _shown_run(spans, at, at + len(piece))
+        best = most if best is None else min(best, most)
+        at = text.find(piece, at + 1)
+    return len(piece) if best is None else best
+
+
+def _shown_whole(text, lines, spans=None):
+    """The lines of which a 12-character window shows where the line stands in text (the design's count, by
+    position)."""
+    spans = scrub.hidden_spans(text) if spans is None else spans
+    return [x for x in lines if _shown_piece(text, x, spans) >= 12]
+
+
+def _kept(text, part):
+    """Whether part (ordinary text) is left whole where it first stands in text."""
+    at = text.index(part)
+    return not any(x < at + len(part) and y > at for x, y in scrub.hidden_spans(text))
+
+
+def _is_b64(s):
+    return bool(s) and all(c in _string.ascii_letters + _string.digits + "+/=" for c in s)
+
+
+def _tail_cut(text, n, lines):
+    """`tail -c n` of text: the cut, the piece of a body line its top line holds (or None), and the body lines in it
+    whole."""
+    cut = text[-n:]
+    top, _, rest = cut.partition("\n")
+    piece = top if _is_b64(top) and any(x.endswith(top) and x != top for x in lines) else None
+    return cut, piece, [x for x in lines if x in rest.split("\n")]
+
+
+def _short_key(i):
+    """A made-up key of a short format (the review's example): a head, 32 random bytes as one 44-character line, the END
+    line. The label is made up: no real format's banner was checked."""
+    label = "NEBULA X25519 " "PRIVATE KEY"
+    line = _base64.b64encode(_random.Random(300 + i).randbytes(32)).decode()
+    return "-----BEGIN " + label + "-----\n" + line + "\n-----END " + label + "-----\n"
+
+
+def test_a_short_closed_block_is_hidden():
+    """A head, one 44-character line and its END line (the rule's CLOSED start), in every shape and variant, alone and
+    with text before and after it: the line shows in none. Stored on one line it is a key with its armour (_pem_value),
+    so its armour is no piece. A head and an END line named in one sentence stay, and so do a head line, a note line
+    and an END line (a head and a piece that starts like no first line: test_a_window_that_ends_before_the_text_is_not_
+    its_end)."""
+    _ready()
+    shapes, rnd, missed = hk_keygen.shapes(), _random.Random(3), []
+    for i in range(3):
+        key = _short_key(i)
+        lines = hk_keygen.body_lines(key)
+        for sn, sf in shapes.items():
+            shaped = sf(key)
+            for vn, vf in hk_keygen.VARIANTS.items():
+                around = hk_keygen.journal_text(rnd, 600) + shaped + hk_keygen.journal_text(rnd, 600)
+                missed += [(i, sn, vn, what, key) for what, text in (("alone", vf(shaped)),
+                                                                     ("with text around", vf(around)))
+                           if _shown_lines(redact(text), lines)]
+        missed += [("not a PEM value", i, one) for one in (key.replace("\n", ""), key.replace("\n", " ").strip(),
+                                                           key.replace("\n", "\\n")) if not scrub._pem_value(one)]
+    assert not missed, _failed(missed)
+    for text, part in (("A key file starts with " + PK_HEAD + " and ends with " + PK_TAIL + ".\n", " and ends with "),
+                       (PK_HEAD + "\n(the key body goes here: base64, 64 columns)\n" + PK_TAIL + "\n",
+                        "(the key body goes here: base64, 64 columns)")):
+        assert _kept(text, part), part
+
+
+@pytest.mark.parametrize("t", SSH_TYPES)
+def test_an_openssh_body_on_one_line_is_hidden(t):
+    """An OpenSSH key's body joined on one line with no BEGIN or END line (`sed '1d;$d' key | tr -d '\\n'`; ALONE takes
+    OpenSSH's magic in a run of 71 or more), whole and cut to 71, 100, 131, 140 and 200; alone, after a command line,
+    with 2 KB after it and in one JSON layer: nothing past its public start shows. A wrapped key's first line alone (70
+    characters, public) stays; with its second line it is hidden."""
+    _ready()
+    rnd, missed = _random.Random(71), []
+    for key in _p1_keys(t):
+        one = hk_keygen.one_line(key)
+        for k in (71, 100, 131, 140, 200, len(one)):
+            cut = one[:k]
+            for what, text in (("alone", cut + "\n"),
+                               ("after a command line", "$ sed '1d;$d' key | tr -d '\\n'\n" + cut + "\n---\n"),
+                               ("then 2 KB", "$ x\n" + cut + "\n" + hk_keygen.journal_text(rnd, 2048)),
+                               ("one JSON layer", json.dumps({"output": cut + "\n"}))):
+                most = _shown_piece(text, cut[P1_PUB.get(t, 70):])
+                if most > 3:
+                    missed.append((k, what, most, key))
+        if not _kept("$ sed -n 2p key\n" + one[:70] + "\nnext line\n", one[:70]):
+            missed.append(("a first line alone is hidden", key))
+        if _shown_piece("$ x\n" + one[:70] + "\n" + one[70:140] + "\nnext line\n", one[70:140]) > 3:
+            missed.append(("a first and a second line show", key))
+    assert not missed, _failed(missed)
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_a_tail_c_cut_after_other_text_shows_no_private_line(t):
+    """`tail -c N` of a key (the mirror's cut top line, TOP_R, is the line directly above its top run), N from 150 to
+    600 and one per key, after nothing, `---`, a command line or 2 KB of log lines; after a command line with CRLF and
+    in one and two JSON layers; in a repr; and of the journal, quote, kubectl and cat -A shapes: no whole line shows,
+    and the cut top line at most 3 characters. `tail -c` of 60, 80, 100 and 130 after a command line: a cut line, the
+    short last line, the END line."""
+    _ready()
+    rnd, missed = _random.Random(1), []
+    for i, key in enumerate(_p1_keys(t)):
+        lines = hk_keygen.body_lines(key)
+        cases = []
+        for c in (150, 220, 300, 430, 600, 100 + (i * 37 + len(key)) % 500):
+            cut, piece, whole = _tail_cut(key, c, lines)
+            if piece is not None:
+                cmd = "$ tail -c %d key\n" % c
+                cases += [(c, what, text, piece, whole) for what, text in (
+                    ("alone", cut), ("after ---", "---\n" + cut), ("after a command line", cmd + cut),
+                    ("after 2 KB of log lines", hk_keygen.journal_text(rnd, 2048) + cut),
+                    ("CRLF", hk_keygen.VARIANTS["crlf"](cmd + cut)),
+                    ("one JSON layer", hk_keygen.VARIANTS["json"](cmd + cut)),
+                    ("two JSON layers", hk_keygen.VARIANTS["json2"](cmd + cut)), ("repr", repr("$ x\n" + cut)))]
+            for sn in _PER_LINE:
+                cut = hk_keygen.SHAPES[sn](key)[-(c + 300):]
+                top, _, rest = cut.partition("\n")
+                top = top[:-1] if sn == "cat-A" else top
+                if _is_b64(top) and any(x.endswith(top) and x != top for x in lines):
+                    cases.append((c, sn, "$ cmd\n" + cut, top, [x for x in lines if x in rest]))
+        last = [x for x in hk_keygen.split_lines(key) if x and not x.startswith("-----")][-1]
+        for c in (60, 80, 100, 130):
+            cut, piece, whole = _tail_cut(key, c, lines)
+            piece = piece or (last if len(last) >= 4 and last in hk_keygen.split_lines(cut) else None)
+            cases.append((c, "a short tail", "$ tail -c %d key\n" % c + cut, piece, whole))
+        for c, what, text, piece, whole in cases:
+            spans = scrub.hidden_spans(text)
+            most = _shown_piece(text, piece, spans) if piece else 0
+            if most > 3 or _shown_whole(text, whole, spans):
+                missed.append((c, what, most, key))
+    assert not missed, _failed(missed)
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_the_tail_of_a_key_wrapped_at_40_or_56_columns_and_its_last_lines_are_hidden(t):
+    """`tail -n 10` of a key wrapped again at 40 and 56 columns (the mirror reads plain lines backwards, PLAIN_R),
+    alone, after a command line or 2 KB of log lines, as is, CRLF and in one and two JSON layers: no line shows (an
+    OpenPGP block's tail holds its checksum line above the END line). And `tail -n 2` and `tail -n 3` (the short last
+    line, LAST_R) alone, after a command line and in one JSON layer."""
+    _ready()
+    rnd, missed = _random.Random(6), []
+    for key in _p1_keys(t):
+        for w in (40, 56):
+            folded = hk_keygen.split_lines(hk_keygen.NARROW["plain-fold%d" % w](key), True)
+            if len(folded) < 12:
+                continue
+            tl = "".join(folded[-10:])
+            lines = [x for x in hk_keygen.split_lines(tl) if not x.startswith("-----") and len(x) > 12]
+            for what, front in (("alone", ""), ("after a command line", "$ fold -w %d key | tail\n" % w),
+                                ("after 2 KB of log lines", hk_keygen.journal_text(rnd, 2048))):
+                missed += [(w, what, vn, key) for vn, vf in hk_keygen.VARIANTS.items()
+                           if _shown_whole(vf(front + tl), lines)]
+        kl = hk_keygen.split_lines(key, True)
+        for k in (2, 3):
+            tl = "".join(kl[-k:])
+            lines = [x for x in hk_keygen.split_lines(tl) if not x.startswith("-----") and ":" not in x and len(x) > 12]
+            for what, text in (("alone", tl), ("after a command line", "$ tail -n %d key\n" % k + tl),
+                               ("one JSON layer", json.dumps({"output": "$ tail -n %d key\n" % k + tl}))):
+                if lines and _shown_whole(text, lines):
+                    missed.append(("tail -n %d" % k, what, key))
+    assert not missed, _failed(missed)
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_the_mirror_leaves_the_text_before_a_tail_and_reads_every_shape(t):
+    """Before a key with no BEGIN line, a prose line, 970 characters of log lines and a 64-digit hash on the line above
+    stay. An END line ends a key whatever follows it on its line: blanks, a tag or a prompt glued to it, a blank and a
+    word, a tab and text (`paste`), `diff -y`'s columns. `tail -n 10` in every per-line shape and variant, and in
+    journalctl's four forms with entries as large as the largest real one, as is and in two JSON layers: no line
+    shows."""
+    _ready()
+    import subprocess
+    shapes, rnd, missed = hk_keygen.shapes(), _random.Random(5), []
+    for i, key in enumerate(_p1_keys(t)):
+        kl = hk_keygen.split_lines(key, True)
+        if len(kl) < 12:
+            continue
+        tail = "".join(kl[-10:])
+        lines = [x for x in hk_keygen.body_lines(key) if x in hk_keygen.split_lines(tail)]
+        hexline = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
+        log = hk_keygen.journal_text(rnd, 970)
+        for front, part in (("Here are the last lines of the file:\n", "Here are the last lines of the file:"),
+                            (log, log[:-1]), ("$ sha256sum key; tail key\n" + hexline + "\n", hexline)):
+            if not _kept(front + tail, part):
+                missed.append(("hidden before a tail", part[:24], key))
+        ended = tail.rstrip("\r\n")
+        for what, text in (("blanks", ended + "   \n"), ("a tag glued to it", ended + "</pre>\n"),
+                           ("a prompt glued to it", ended + "root@host:~# "), ("a blank and a word", ended + " done\n"),
+                           ("a tab and text", ended + "\tnotes for the next step\n")):
+            if _shown_whole("$ cmd\n" + text, lines):
+                missed.append(("the END line, then " + what, key))
+        diff = hk_keygen.split_lines(subprocess.run(["diff", "-y", "-", "/dev/null"], input=key, capture_output=True,
+                                                    text=True).stdout, True)
+        text = "$ diff -y key /dev/null | tail\n" + "".join(diff[-10:])
+        if _shown_lines(redact(text), [x for x in hk_keygen.body_lines(key) if _shown_lines(text, [x])]):
+            missed.append(("diff -y, the key on the left", key))
+        for sn, sf in shapes.items():
+            if sn in _LISTS_AND_FORMS or (sn in hk_keygen.SHAPE_TOOLS and i):    # the tools' shapes on one key
+                continue
+            tl = "".join(hk_keygen.split_lines(sf(key), True)[-10:])
+            shown = [x for x in hk_keygen.body_lines(key) if _shown_lines(tl, [x])]
+            missed += [("tail -n 10", sn, vn, key) for vn, vf in hk_keygen.VARIANTS.items()
+                       if _shown_lines(redact(vf("$ cmd | tail\n" + tl)), shown)]
+        last = hk_keygen.split_lines(key)[-10:]
+        for sn in _LISTS_AND_FORMS[:3]:
+            tl = repr(last) if sn == "repr-list" else json.dumps(last, indent=2 if sn.endswith("pretty") else None)
+            if _shown_lines(redact(tl), [x for x in lines if x in last]):
+                missed.append(("tail -n 10", sn, key))
+        if i == 0:    # journalctl's forms on one key: each text is 16 to 60 KB
+            missed += [("tail -n 10", sn, vn, key) for sn, sf in hk_keygen.JOURNAL_LARGEST.items()
+                       for vn in ("as-is", "json2") if _shown_lines(redact(hk_keygen.VARIANTS[vn](sf(tail))), lines)]
+    assert not missed, _failed(missed)
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_a_head_c_cut_inside_a_later_line_shows_no_piece(t):
+    """`head -c N` of a key cut 4, 8, 20, 40 or 47 characters into a body line after the first (its second, its middle
+    and its last but one; the rule's NEXT end), then `---` or ` ok` glued on or a line break, then 1.5 KB of output,
+    plain and in one JSON layer: the piece shows at most 3 characters. After a key with no END line the next line keeps
+    all but its first word, and a 64-digit hash on that line stays."""
+    _ready()
+    rnd, missed = _random.Random(2), []
+    for key in _p1_keys(t):
+        kl = hk_keygen.split_lines(key, True)
+        at = [j for j, x in enumerate(kl) if x.strip() and not x.startswith("-----") and ":" not in x]
+        for j in sorted({at[1], at[len(at) // 2], at[-2]}) if len(at) >= 3 else ():
+            for k in (4, 8, 20, 40, 47):
+                if len(kl[j].rstrip("\r\n")) <= k:
+                    continue
+                piece = kl[j][:k]
+                head = "".join(kl[:j]) + piece
+                more = hk_keygen.journal_text(rnd, 1500)
+                for what, text in (("`---`", head + "---\n" + more), ("` ok`", head + " ok\n" + more),
+                                   ("a line break", head + "\n" + more),
+                                   ("`---`, one JSON layer", json.dumps({"output": head + "---\n" + more}))):
+                    most = _shown_piece(text, piece)
+                    if most > 3:
+                        missed.append((j, k, what, most, key))
+        ne, more = hk_keygen.no_end(key), hk_keygen.journal_text(rnd, 1500)
+        hexline = "".join(rnd.choice("0123456789abcdef") for _ in range(64))
+        if not _kept(ne + "total 24 files\n" + more, " 24 files\n" + more[:40]):
+            missed.append(("the line after a key with no END line", key))
+        if not _kept(ne + hexline + "  key.pem\n" + more, hexline):
+            missed.append(("a hash on the line after a key with no END line", key))
+    assert not missed, _failed(missed)
+
+
+def _entry(message, pad):
+    """One journal entry as `journalctl -o json` prints it, `pad` characters longer than its message: made-up fields,
+    one sized to fill."""
+    base = json.dumps({"__CURSOR": "s=0", "MESSAGE": message, "_COMM": ""}, separators=(",", ":")) + "\n"
+    fill = pad - (len(base) - len(message))
+    return json.dumps({"__CURSOR": "s=0", "MESSAGE": message, "_COMM": "x" * fill}, separators=(",", ":")) + "\n"
+
+
+@pytest.mark.parametrize("t", P1_TYPES)
+def test_a_key_in_journal_entries_is_hidden_within_the_journal_reach(t):
+    """A key in journalctl's four forms with every entry as large as the largest real one, as is, with CRLF and in one
+    and two JSON layers: no body line shows (JOURNAL_REACH, 12,288; at 4,096 DEK-encrypted keys showed in two layers).
+    For a DEK-encrypted key the number is pinned, with entries `pad` characters longer than their message: with no END
+    line, its head two entries from its first body line, it is hidden in entries of 4,800 and 6,000 characters and
+    shows in entries of 6,200 (gaps of about 9,600, 12,000 and 12,400); its body lines and END line with no head, one
+    entry between two lines (the mirror's journal step), are hidden in entries of 12,000 and show in entries of
+    12,400."""
+    _ready()
+    keys, missed = _p1_keys(t), []
+    lines = hk_keygen.body_lines(keys[0])
+    missed += [(sn, vn, keys[0]) for sn, sf in hk_keygen.JOURNAL_LARGEST.items()
+               for vn, vf in hk_keygen.VARIANTS.items() if _shown_lines(redact(vf(sf(keys[0]))), lines)]
+    for key in keys if t == "trad_rsa2048_enc" else ():
+        lines = hk_keygen.body_lines(key)
+        head = hk_keygen.split_lines(hk_keygen.no_end(key))
+        tail = [x for x in lines if len(x) >= 48] + [hk_keygen.split_lines(key)[-1]]
+        for pad, parts, want in ((4800, head, True), (6000, head, True), (6200, head, False), (12000, tail, True),
+                                 (12400, tail, False)):
+            if (not _shown_whole("".join(_entry(x, pad) for x in parts), lines)) != want:
+                missed.append(("entries of %d characters" % pad, "hidden" if want else "out of reach", key))
+    assert not missed, _failed(missed)

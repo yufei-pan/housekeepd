@@ -641,3 +641,7 @@ entries go last, in the same commit as the change:
   rule takes a piece's edge for the text's. The live stream (`web._LineDoor`) is the same lesson's other half: it
   hands its rules the output so far, so it must not split where the mirror can still reach back to the start; its
   rewrite holds an output's first 4,096 characters whole.
+- Later (2026-11-10, the rule's revision 7): the mirror reads the line directly above a key's top line instead of a
+  run that starts the text, so no rule reads the text's start as more than a line start, which a window's start is.
+  The pair before a window stays, by this lesson; the clip at the window's start went, since no rule starts a match
+  inside the pair.

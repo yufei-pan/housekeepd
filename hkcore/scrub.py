@@ -32,11 +32,14 @@ BACKSLASH_RUN_START allows; a value's first token reads an escape's letters behi
 pieces' backward growth too; and a character's longer forms come before itself (R238). Its rn-b branch (2026-11-09, P1,
 K19) replaced the three private-key rules by one, PRIVATE_KEY, and its mirror, MIRROR, which _hits_once runs on the
 text reversed when it holds an END line (MIRROR_TRIGGERS), so a key with no BEGIN line is hidden from its END line up.
-A key is a start (a head and its first body line's start: FIRST, FIRST_PGP, or ciphertext after DEK_INFO; with no head,
-a DER or OpenSSH start, STRICT, or a DER start alone on its line, ALONE), body lines each within a gap of the one
-before (PEM_GAP; JOURNAL_GAP, to the next journal entry's MESSAGE field), and an optional end (the END line, the
-text's end or a cut END line, a MESSAGE run, or the key's short last line, LAST_LINE). _pem_value asks for a head as
-well, and the colour round's window is guarded at both ends (_window_hits, R99). PEM_BODY and PEM_CUT, the old rules'
+A key is a start (a head and its first body line's start: FIRST, FIRST_PGP, or ciphertext after DEK_INFO; a head, a
+base64 run and its END line, CLOSED; with no head, a DER or OpenSSH start, STRICT, or a key alone on its line, ALONE),
+body lines each within a gap of the one before (PLAIN; PEM_GAP; JOURNAL_GAP, to the next journal entry's MESSAGE
+field), and an optional end (the END line, the text's end or a cut END line, a MESSAGE run, the key's short last line,
+LAST_LINE, or a piece that starts the next line, NEXT); the mirror reads the same chain backwards, up to the line
+above a key's top line (TOP_R). Revision 7 of the rule (2026-11-10) added CLOSED, NEXT, ALONE's OpenSSH run and the
+mirror's full chain, and took JOURNAL_REACH to 12,288. _pem_value asks for a head as well, and the colour round's
+window is guarded at both ends (_window_hits, R99). PEM_BODY and PEM_CUT, the old rules'
 body class and cut branch, stay for web.py's stream hold only, until the stream is rewritten. The copies match but for
 one difference, on purpose: claude-scrub's key gap (key_gap) also crosses its own `[REDACTED:label]` whole, so its
 hourly scrub can repair a block an older version of it split; housekeepd never writes that marker (its own markers are
@@ -125,17 +128,19 @@ KEYWORD = (r'''(?:(?:(?<![A-Za-z])|(?<=\\[nrt]))(?<!--- )(?i:pass|pwd|pw)|(?i:pa
 QUOTED_KEY = KEYWORD + r'''["']?[ \t]*(?:=>|:=|[:=])[ \t]*'''  # then a value in quotes, taken whole
 PEM_HEAD = r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
 PEM_TAIL = r'-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----'
-# ---- the private-key rule (P1, K19): one rule, and its mirror on the reversed text ----
+# ---- the private-key rule (P1, K19; revision 7, R252): one rule, and its mirror on the reversed text ----
 # A key is a chain: a start, then body lines (steps), each within a gap of the one before, then an end. In words:
-# - a start: a head (BEGIN line) and the first body line's start; or, with no head, the bytes every DER or OpenSSH
-#   private key starts with (STRICT, which needs one more body line: OpenSSH's first line alone is public), or a DER
-#   start alone on its line (ALONE: `base64 -w0` of a key, an env value, a one-line key cut short);
-# - steps: a run of PEM_RUN within a gap, or a whole plain line of base64 right after a line break (PLAIN);
+# - a start: a head (BEGIN line) and the first body line's start; a head with its END line within a gap and a base64
+#   run with both cases between them (CLOSED); or, with no head, the bytes every DER or OpenSSH private key starts with
+#   (STRICT, which needs one more body line: OpenSSH's first line alone is public), or a key alone on its line (ALONE:
+#   a DER start, or OpenSSH's magic in a run longer than its first line; `base64 -w0` of a key, an env value, a one-line
+#   key cut short);
+# - steps: a whole plain line of base64 right after one or two line breaks (PLAIN), or a run of PEM_RUN within a gap;
 # - an end, optional: the END line, the end of the text or a cut END line within a gap; a journal entry's MESSAGE run;
-#   or the key's short last line (LAST_LINE).
+#   the key's short last line (LAST_LINE); or the piece that starts the next line (NEXT: a line cut by `head -c`).
 # The mirror (MIRROR) is the same chain read backwards from an END line, on the text reversed, so a key with no BEGIN
 # line (`tail -n 10`, `tail -c 300` of a key file) is hidden from its END line up. Every loop is possessive, so a long
-# chain keeps no backtracking frame per line. Copied from claude-scrub (its rn-b branch, P1).
+# chain keeps no backtracking frame per line. Copied from claude-scrub (its rn-b branch, P1 and its revision 7).
 B64C = r'[A-Za-z0-9+/]'  # a base64 character
 BOTH = r'(?=[A-Za-z0-9+/]*?[a-z])(?=[A-Za-z0-9+/]*?[A-Z])'  # the run ahead holds both cases, as every key line does
 # Where a start may begin: no base64 character before it, or a JSON escape's letter (a key in a JSON string)
@@ -157,13 +162,19 @@ DER = ('M[A-P][AEIMQUYcgkosw048]CAQ[A-H]|MI[E-H]' + B64C + 'AgE[AB]|MI[I-L]' + B
        + B64C + B64C + '[DTjz][A-D]' + B64C + 'Bg[ko]qhkiG9w0B(?:BQ|DAE)'
        + '|MI[GH]' + B64C + 'M' + B64C + B64C + 'GC(?:SqGSIb3DQEF|iqGSIb3DQEM)|M[A-H]' + B64C + 'w' + B64C
        + 'AYKKoZIhvcNAQwB')
-# A headless start: OpenSSH's magic (`openssh-key-v1` and its NUL) or a DER start, then the rest of its run
-STRICT = EDGE + r'\+?' + '(?:b3BlbnNzaC1r' + 'ZXktdjEA|' + DER + ')' + B64C + '*+'
-# A DER start standing alone (R2, R34): the DER prefix and 8 more characters (PIECE_MIN, as FIRST's 8). Measured
-# against floors of 64, 48, 32, 24 and 16: it takes every one-line DER key (2,684 of 2,684), no public material, no
-# random run (200,000 of 80 characters), and in headless cuts it leaves only RSA's DER header and public modulus
-# (13 characters at most) where a floor of 24 left up to 14 private characters of EC and Ed keys.
-ALONE = EDGE + r'\+?(?:' + DER + ')' + B64C + '{8,}+={0,2}+'
+MAGIC = 'b3BlbnNzaC1r' + 'ZXktdjEA'  # OpenSSH's magic, `openssh-key-v1` and its NUL: every OpenSSH key's body starts so
+# A headless start: OpenSSH's magic or a DER start, then the rest of its run
+STRICT = EDGE + r'\+?' + '(?:' + MAGIC + '|' + DER + ')' + B64C + '*+'
+# A key standing alone on its line, with no second line:
+# - a DER start and 8 more characters (R2, R34; PIECE_MIN, as FIRST's 8). Measured against floors of 64, 48, 32, 24
+#   and 16: it takes every one-line DER key (2,684 of 2,684), no public material, no random run (200,000 of 80
+#   characters), and in headless cuts it leaves only RSA's DER header and public modulus (13 characters at most) where
+#   a floor of 24 left up to 14 private characters of EC and Ed keys;
+# - OpenSSH's magic at the start of a run of 71 or more (Haiku F1): one more than the 70 columns OpenSSH wraps a key's
+#   body at. A wrapped key's first line alone is public (the format's name, cipher, KDF and the public key's start) and
+#   stays; a run of 71 or more is no wrapped first line but the body joined (`sed '1d;$d' key | tr -d '\n'`).
+ALONE = (EDGE + r'\+?(?:(?:' + DER + ')' + B64C + '{8,}+|(?=' + B64C + '{71})(?:' + MAGIC + ')' + B64C
+         + '++)={0,2}+')
 # journalctl -o json, json-pretty, json-seq, json-sse, verbose and export: a key's next line is the next entry's
 # MESSAGE, a whole entry of other fields away
 MESSAGE = r'MESSAGE(?:\\*"[ \t]*:[ \t]*\\*"|=)'
@@ -180,18 +191,31 @@ def body_run(floor):
 # a prefix: `diff -y` 61, a journal's `cut -c1-100` 51 to 56, a fold or a quote 56. A floor of 40 chained runs through
 # a busy host's journal and hid 36 KB of ordinary text.
 PEM_RUN = body_run(48)
+# A cut piece of a body line, or a key's short last line: 1 to 47 base64 characters, PEM_RUN's 48 less one. A longer
+# line with both cases is a step by itself, and a longer one with one case (a 64-digit hash, a hex dump's line) is no
+# key line: without the bound NEXT would take such a line after a key with no END line, and the mirror one above a
+# key's tail.
+PIECE = B64C + '{1,%d}+' % (48 - 1)
 # The furthest apart two body lines can be, and the furthest the END line can be from the last one. It covers the
 # short journal and log formats: the widest gap measured in them is 743 characters (a head to its first line in an
 # encrypted traditional PEM, its two headers and blank line, under delta's line numbers and 24-bit colour,
-# JSON-escaped twice), and journal prefixes measured on a busy host reach 64 (300,000 lines). 1024 leaves a third over that. A
-# longer reach hides more ordinary text: a lone head took text with it in 4 of 25 log chunks at 1024, 10 at 2048 and
-# 14 at 8192, and at 8192 a key with no END line hid the rest of its text in 138 of 150 samples.
+# JSON-escaped twice), and journal prefixes measured on a busy host reach 64 (300,000 lines). 1024 leaves a third over
+# that. A longer reach hides more ordinary text: at 8192 a key with no END line hid the rest of its text in 138 of 150
+# samples.
 PEM_REACH = 1024
-# The journal gap's reach (journalctl's JSON, verbose and export forms): a key's next line is one entry away, so the gap
-# is at most the tail of one entry and the head of the next. 4,096: the next power of two above twice the largest real
-# entry (1,973 characters in `-o json-pretty`, over 20,000 entries of a busy host's journal). It counts only when it
-# ends at a MESSAGE field.
-JOURNAL_REACH = 4096
+# The journal gap's reach (journalctl's JSON, verbose and export forms). A key's next line is up to three entries away:
+# after a head come header lines (`Proc-Type`, `DEK-Info`, a blank line; OpenPGP's blank line), each its own entry, so
+# the gap is the tail of one entry, a whole entry and the head of the next; and each JSON layer lengthens every entry
+# (a transcript stores a tool result in one). The longest such gap measured on a busy host is 9,616 characters (a
+# DEK-encrypted key's head over three `-o json-pretty` entries inside two JSON layers, the worst of every placement in
+# the last 100,000 journal entries; 7,728 in a 2,984-entry sample: the worst grew 24% from the one to the other).
+# 12,288 is 28% above it, and the smallest of the reaches measured (4,096, 5,120, 6,144, 7,168, 8,192, 10,240, 12,288,
+# 16,384, 32,768) that leaves that much; 10,240 is 6% above. It counts only when it ends at a MESSAGE field. (4,096,
+# before revision 7, counted one entry as printed: up to 23 of 200 DEK-encrypted keys showed a body line in two JSON
+# layers.)
+JOURNAL_REACH = 12288
+
+
 def key_gap(reach, refused=r'\[redacted'):
     """What can sit between a key's lines, up to `reach` characters: anything but PEM armour and `refused`. Armour is
     five dashes and no sixth: a key deleted in a diff reads `------END`, whose first dash is gap; _window_hits' guards
@@ -212,31 +236,73 @@ GAP = '(?:' + PEM_GAP + '|' + JOURNAL_GAP + ')'
 PEM_ARMOUR_CUT = r'-----[A-Z0-9 ]*+-{0,4}+'
 # A whole line of base64 with both cases right after one or two line breaks: a block wrapped narrower than PEM_RUN.
 # 16: KEY_SHAPE's floor (R16); leaks and false hides were the same without the step, which keeps a list of short
-# lines splittable for housekeepd's stream.
+# lines splittable for housekeepd's stream. One line break, or two: a blank line between two lines, as a key shows up
+# when a tool turns a CRLF file's CR into a line break or mail or a web page doubles the breaks. Measured (revision 7):
+# with one break allowed, 1,881 of 3,680 double-spaced whole keys at 40 columns show, against 80 with two; at 64
+# columns neither shows any.
 PLAIN = ('(?:' + LINE_BREAK + '){1,2}' + BOTH + B64C + '{16,}+={0,2}+' + r'(?=\\+[rn]|[\r\n]|\Z|[\'"])')
-STEP = '(?:' + GAP + PEM_RUN + '|' + PLAIN + ')'
+# PLAIN first: it is anchored at the line break, so it fails at once where it doesn't apply, while the lazy gap was
+# tried at every position of a block of narrow lines before PLAIN got its turn (a 1 MB block of 40-column lines under
+# a head: 5.0 s for the rule alone, now 0.007 s; the same texts are hidden).
+STEP = '(?:' + PLAIN + '|' + GAP + PEM_RUN + ')'
+# A head, base64 and its END line are a key whatever the first line starts with (Opus 3: a short format's one 44-
+# character line): the END line stands within a gap of the head, and between them is a base64 run with both cases of
+# PLAIN's 16 or more, which asks what PLAIN asks of a body line. Its price: a head, a both-case word of 16 or more and
+# an END line within 1 KB of each other, with no armour or marker between, are hidden as a key.
+CLOSED = '(?=' + GAP + PEM_TAIL + ')' + GAP + EDGE + BOTH + B64C + '{16,}+'
 # A start after a head: the first body line's start; a DEK-Info header, then 8 or more characters of ciphertext
-# (it starts anywhere; 8 as FIRST's); or a whole line of 64 that is no public-key blob (`AAAA`), for a format whose
-# first line we don't know. 64: RFC 7468's line width, an uncut first line; the start is what turns a head into a key,
-# so it must be a whole line.
-START = ('(?:' + PGP_HEAD + GAP + FIRST_PGP + '|' + PEM_HEAD + GAP + '(?:' + FIRST + '|' + DEK_INFO + GAP + EDGE + B64C
-         + '{8,}+|(?!AAAA)' + body_run(64) + '))')
-# The key's short last line, when no END line comes: the rest of the last run's line, a line break (raw, escaped, or a
-# repr or JSON list's `', '`), and that line up to a base64 run at its end with both cases or `=` padding (an ordinary
-# line's last word has one case), maybe then `$` (cat -A) or a colour reset. 2: the last line's shortest base64 end.
-LAST_LINE = (r'(?:(?!-----|\\+[rn]|[\r\n]|\\*[\'"],)[\s\S]){0,%d}+' % PEM_REACH
-             + r'(?:\r?\n|\\+r\\+n|\\+[rn]|\\*[\'"],[ \t]*(?:(?:\r?\n|\\+n)[ \t]*)?\\*[\'"])'
-             + r'(?:(?!-----|\\+[rn]|[\r\n]|\\*[\'"],)[\s\S]){0,%d}?' % PEM_REACH + EDGE
-             + '(?:' + BOTH + B64C + '{2,}+={0,2}|' + B64C + r'++={1,2})'
-             + r'(?=(?:\$|(?:\x1b|\\+u001[bB])\[[0-9;]*m)*(?:\\+[rn]|[\r\n]|\Z|\\*[\'"]))')
+# (it starts anywhere; 8 as FIRST's); a whole line of 64 that is no public-key blob (`AAAA`), for a format whose
+# first line we don't know (64: RFC 7468's line width, an uncut first line; the start is what turns a head into a key,
+# so it must be a whole line); or a closed block (CLOSED).
+START = ('(?:' + PGP_HEAD + GAP + FIRST_PGP + '|' + PEM_HEAD + '(?:' + GAP + '(?:' + FIRST + '|' + DEK_INFO + GAP + EDGE
+         + B64C + '{8,}+|(?!AAAA)' + body_run(64) + ')|' + CLOSED + '))')
+# The key's short last line, when no END line comes: the rest of the last run's line (LREST: no armour, line break or
+# list separator), a line break (LBREAK: raw, escaped, or a repr or JSON list's `', '`), and that line up to a base64
+# run at its end with both cases or `=` padding (an ordinary line's last word has one case), maybe then `$` (cat -A)
+# or a colour reset (LINE_END).
+LREST = r'(?:(?!-----|\\+[rn]|[\r\n]|\\*[\'"],)[\s\S])'
+LBREAK = r'(?:\r?\n|\\+r\\+n|\\+[rn]|\\*[\'"],[ \t]*(?:(?:\r?\n|\\+n)[ \t]*)?\\*[\'"])'
+LINE_END = r'(?=(?:\$|(?:\x1b|\\+u001[bB])\[[0-9;]*m)*(?:\\+[rn]|[\r\n]|\Z|\\*[\'"]))'
+LAST_LINE = (LREST + '{0,%d}+' % PEM_REACH + LBREAK + LREST + '{0,%d}?' % PEM_REACH + EDGE
+             + '(?:' + BOTH + B64C + r'++={0,2}|' + B64C + r'++={1,2})' + LINE_END)
+# A body line cut by `head -c` with more output glued to the cut (`head -c N key; echo ---`, Opus 2) has no line end
+# after its piece for LAST_LINE: what marks it is where it stands, at the start of the line right after the last run.
+# Tried last, when no END line, text end or last line is in reach.
+NEXT = LBREAK + PIECE + r'(?![A-Za-z0-9+/])'
 END = ('(?:' + GAP + '(?:' + PEM_TAIL + r'|\Z|' + PEM_ARMOUR_CUT + GAP + r'\Z)'
-       + '|' + JOURNAL_GAP + B64C + '++={0,2}+' + '|' + LAST_LINE + ')?')
+       + '|' + JOURNAL_GAP + B64C + '++={0,2}+' + '|' + LAST_LINE + '|' + NEXT + ')?')
 PRIVATE_KEY = '(?:' + START + STEP + '*+|' + STRICT + STEP + '++|' + ALONE + STEP + '*+)' + END
-# The mirror: from an END line (read reversed), one or more body runs, each within PEM_REACH of the one before; then,
-# within reach, a base64 run that starts the text (a first line cut by `tail -c`). On the reversed text the gap refuses
-# our marker reversed. It runs only when the text holds one of MIRROR_TRIGGERS (_hits_once).
+# The mirror: the forward chain read backwards from an END line, on the text reversed, each part its forward part
+# written backwards (revision 7: Opus 1, 4, 5 and 6, Haiku F4). From the END line, the key's short last line (LAST_R) or
+# a body run within a gap; then steps, any number (STEP_R: PLAIN_R, or RUN_R, a run within a gap or a MESSAGE field's
+# run within a journal gap); then, optional, the cut top line (TOP_R): the line directly above the top line when all
+# of it is base64 and under 48 (a line cut by `tail -c`). It reads no text's start: revision 6's "a base64 run that
+# starts the text" hid everything before a key's tail when the text started with a word, and had no edge (a 128 KB hex
+# run before a tail cost 2.64 s). On the reversed text the gap refuses our marker reversed. It runs only when the text
+# holds one of MIRROR_TRIGGERS (_hits_once).
+# A line break read backwards: `\n` then a CR, or an escaped break's letter and backslashes (`n\`, `n\\r\\`). The letter
+# may be missing: the base64 run before it (read backwards) has taken it, `n` and `r` being base64 characters.
+LB_R = r'(?:\n\r?|[rn]?\\+(?:r\\+)?)'
+# Where a line starts, read backwards: a line break (an escaped one's backslash when the run took its letter, or its
+# letter and backslash), a quote, the text's start
+LS_R = r'(?=[\r\n\\\'"]|[rn]\\|\Z)'
+LISTSEP_R = r'[\'"]\\*(?:[ \t]*(?:\n\r?|n\\+))?[ \t]*,[\'"]\\*'  # LBREAK's list separator, read backwards
+LREST_R = r'(?:(?!-----|[\r\n]|[rn]\\|[\'"])[\s\S])'  # one character of the top line's prefix, read backwards
+SUFFIX_R = r'(?:\$|m[0-9;]*\[(?:\x1b|[bB]100u\\+))*+'  # LINE_END's `$` and colour codes, read backwards
+MESSAGE_R = r'(?:"\\*[ \t]*:[ \t]*"\\*|=)EGASSEM'  # MESSAGE read backwards (the run is the field's value)
 MIRROR_GAP = key_gap(PEM_REACH, r'detcader\[')
-MIRROR = TAIL_R + '(?:' + MIRROR_GAP + PEM_RUN + ')++' + r'(?:' + MIRROR_GAP + r'[A-Za-z0-9+/=]+[ \t\r\n]*\Z)?'
+MIRROR_JOURNAL_GAP = key_gap(JOURNAL_REACH, r'detcader\[')  # the journal gap read backwards: JOURNAL_REACH's reach
+PLAIN_R = '(?:' + LB_R + '){1,2}={0,2}+' + BOTH + B64C + '{16,}+' + LS_R  # PLAIN read backwards
+RUN_R = ('(?:' + MIRROR_GAP + PEM_RUN + '|' + MIRROR_JOURNAL_GAP + PEM_RUN + '(?=' + MESSAGE_R + '))')
+STEP_R = '(?:' + PLAIN_R + '|' + RUN_R + ')'  # STEP read backwards
+# The key's short last line directly above the END line: any all-base64 line under 48, with OpenPGP's checksum line
+# between them or not (`=` and 4 characters: its 24-bit CRC, RFC 4880 6.1)
+LAST_R = '(?:' + LB_R + B64C + '{4}=' + LS_R + ')?' + LB_R + '={0,2}+' + PIECE + LS_R
+# The cut top line: the line directly above the top line, all base64 and under 48 (LAST_LINE read backwards: the top
+# run's own line prefix within PEM_REACH, as LAST_LINE's, a line break, `$` or colour codes, the piece)
+TOP_R = ('(?:' + r'\\+(?:r\\+)?|' + LREST_R + '{0,%d}?' % PEM_REACH + r'(?:\n\r?|n\\+r\\+|[rn]\\+|' + LISTSEP_R + '))'
+         + SUFFIX_R + PIECE + LS_R)
+MIRROR = TAIL_R + '(?:' + LAST_R + '|' + RUN_R + ')' + STEP_R + '*+(?:' + TOP_R + ')?'
 MIRROR_TRIGGERS = ('-----END ',)
 MIRROR_RX = re.compile(MIRROR)
 # web.py's old stream only (its hold reads them); B10 removes them with that stream. PEM_BODY: one character of the
@@ -1279,10 +1345,13 @@ def _window_hits(text, groups, char, hits):
     takes the window's end for the text's (the private-key rule's `\\Z`, a key cut short, or cut inside its END line):
     key_gap stops at five dashes, so of two armour lines in a row the first can be a cut END line but the second blocks
     the way to `\\Z`, and no other rule's match crosses a newline into `-----`. A window that starts after the text's
-    start gets the same pair before it (R99): the private-key rule's mirror reads the text's start as a first line cut by
-    `tail -c` and hides back to it, so the window's start must not pass for the text's; its hits move back by the pair's
-    length and are clipped at the window's start. The map is a bisect over the groups, so the cost is the lines
-    rescanned, not a list as long as the text (a 1 MiB run with one hit rescans one line)."""
+    start gets the same pair before it (R99, R105), so no rule takes the window's start for the text's (revision 6's
+    mirror read the text's start as a first line cut by `tail -c`; revision 7's reads a line start, which a window's
+    start is, with the pair or without, and the pair stays by R105's lesson). Its hits move back by the pair's length;
+    none starts inside the pair: no rule starts a match on its dashes or line breaks (the head's armour needs `BEGIN`,
+    the mirror's top line is base64, a value rule's value follows its label) but a known value, and one of 6 characters
+    or more with no line break doesn't fit in five dashes. The map is a bisect over the groups, so the cost is the
+    lines rescanned, not a list as long as the text (a 1 MiB run with one hit rescans one line)."""
     windows = []    # [start, end) of the lines that hold a group, merged
     for x, y in groups:
         ws, we = text.rfind("\n", 0, x) + 1, text.find("\n", y)
@@ -1313,8 +1382,8 @@ def _window_hits(text, groups, char, hits):
                 return spans[i][1] if end else spans[i][0]
             o = ws + p if i < 0 else spans[i][1] + p - marks[i] - 1
             return o + 1 if end else o
-        found += [(back(max(x - len(lead), 0), False), back(y - len(lead) - 1, True))
-                  for x, y in hits(lead + "".join(parts)) if y > x and y > len(lead)]
+        found += [(back(x - len(lead), False), back(y - len(lead) - 1, True)) for x, y in hits(lead + "".join(parts))
+                  if y > x]
     return found
 
 
