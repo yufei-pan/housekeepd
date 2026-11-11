@@ -1,17 +1,19 @@
 import base64
 import dataclasses
+import datetime
 import json
 import os
 from pathlib import Path
 import shutil
 import threading
+import zoneinfo
 
 import pytest
 
 from hk_testlib import HOSTS_TOML, make_tool, wait_until
 from hkcore.cases import HOG_AGAIN_S, WAIT_S
 from hkcore.config import AgentConfig, Config, find_host, load_hosts
-from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine
+from hkcore.engine import DEBOUNCE_RUNS, EVENT_KEEP_S, GREY_WARN_S, UNREACHABLE, UNREACHABLE_AFTER_S, Engine, fold_notes
 from hkcore.notify import digest_text
 from hkcore.runner import RunResult
 from hkcore.store import Store
@@ -1078,6 +1080,23 @@ def test_a_folds_mark_says_when_its_first_note_came_and_yesterday_when_it_was(en
     engine.clock.t = NOW + 20 * 3600    # 04:00 the next day: the first came yesterday
     [row] = findings(engine)
     assert row["text"] == "Call Trace ×2 since yesterday 07:00"
+
+
+def test_a_folds_mark_says_yesterday_only_for_the_day_before_today():
+    """A note lives 24 h, and across the night the clocks go forward two local dates fall inside it: America/New_York,
+    the first note at 23:30 EST on 2026-03-07 and the status at 00:29 EDT on 2026-03-09, 23 h 59 min later."""
+    zone = zoneinfo.ZoneInfo("America/New_York")
+
+    def mark(first, now):
+        at = lambda *t: datetime.datetime(*t, tzinfo=zone).timestamp()
+        notes = [{"dismiss": True, "tool": "firewatcher", "host": "vps", "text": "Call Trace", "case": n, "cases": [n],
+                  "since": at(*first) + n} for n in (1, 2)]
+        [row] = fold_notes(notes, zone, at(*now))
+        return row["text"]
+    assert mark((2026, 3, 7, 23, 30), (2026, 3, 9, 0, 29)) == "Call Trace ×2 since 2026-03-07 23:30"    # 23 h 59 min
+    assert mark((2026, 3, 8, 23, 30), (2026, 3, 9, 0, 29)) == "Call Trace ×2 since yesterday 23:30"    # the night after
+    assert mark((2026, 3, 9, 0, 5), (2026, 3, 9, 0, 29)) == "Call Trace ×2 since 00:05"    # today
+    assert mark((2026, 11, 1, 23, 30), (2026, 11, 3, 0, 29)) == "Call Trace ×2 since 2026-11-01 23:30"    # no DST at all
 
 
 def test_old_sender_push_true_counts_as_always_notify(engine):

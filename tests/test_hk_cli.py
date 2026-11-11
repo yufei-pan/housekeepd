@@ -3166,6 +3166,29 @@ def test_hk_case_dismisses_a_fold_by_the_list_hk_prints(srv, book):
     assert len(srv.engine.calls) == before    # nothing was sent
 
 
+def test_hk_case_takes_its_own_single_note_tag(srv, book):
+    """`[case 41]` is what hk status prints after a note that is no fold: the tag, and its words, work as the id does."""
+    a, b, c, d, e = [_rule_case(book, source="event", kind="capture", title="disk stall", ident="event:solo%d" % i)
+                     for i in range(5)]
+    for cid, argv in ((a, ["case", "[case %d]" % a, "dismiss"]),    # hk's tag, quoted
+                      (b, ["case", "[case", "%d]" % b, "dismiss"]),    # pasted unquoted: two words
+                      (c, ["case", "case %d" % c, "dismiss", "seen", "it"]),    # the word and the id, then a reason
+                      (d, ["case", "dismiss", "[case %d]" % d])):    # the id last, as a bare one may be
+        assert run_hk(argv, srv) == (0, "case %d: dismissed\n" % cid, ""), argv
+    assert [book.case(x)["closed"] is not None for x in (a, b, c, d, e)] == [True, True, True, True, False]
+    assert book.case(c)["close_reason"] == "dismissed: seen it"
+    assert run_hk(["case", "[case %d]" % a, "dismiss"], srv)[1].startswith("case %d: closed already" % a)    # a repeat
+    assert run_hk(["case", "%d" % e, "dismiss"], srv)[1] == "case %d: dismissed\n" % e    # a bare number, as it was
+    for argv in (["case", "[case %d]" % a], ["case", "[case", "%d]" % a]):    # shown, not tapped
+        code, out, err = run_hk(argv, srv)
+        assert code == 0 and err == "" and out.startswith("case %d" % a), argv
+    before = len(srv.engine.calls)
+    for typo in ("[cas 41]", "[case 41x]", "[case]", "[case 41 42]", "kase 41", "[case 1234567890123]"):
+        code, out, err = run_hk(["case", typo, "dismiss"], srv)
+        assert code == 2 and out == "" and err.splitlines()[-1].startswith("Usage: hk case"), typo
+    assert len(srv.engine.calls) == before    # nothing was sent
+
+
 def test_a_huge_typed_range_is_refused_without_building_it():
     from hkcore import cli
     with pytest.raises(cli.UsageError, match="names 999999999999 cases"):

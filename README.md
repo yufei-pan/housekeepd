@@ -273,10 +273,12 @@ line to that host's notes, which the model reads in every triage. You can also e
 closes by itself once the model has judged it. **Dismiss** on the note (or `hk case <id> dismiss`, with the case
 `hk status` names beside the note) takes it off the page and out of the count at once, with no push, whether its case
 is still open or has closed. Notes that read the same (one source, one host, the same text) are one row, ending in
-`×N since 14:05` (how many, and when the first came; its age is the newest one's), and one Dismiss takes them all:
-`hk status` prints the row's own command under it (`hk case 264-265,267-273 dismiss`). A list you type must be one such
-fold, or nothing is dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would
-otherwise take another note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
+`×N since 14:05` (how many, and when the first came: `yesterday 14:05` when that was the day before, and its date,
+`2026-03-07 23:30`, for any day further back; its age is the newest one's), and one Dismiss takes them all: `hk status`
+prints the row's own command under it (`hk case 264-265,267-273 dismiss`; the tag after a row, `[case 41]` or
+`[cases 264-265, 267-273]`, pastes back as it is, quoted or not). A list you type must be one such fold, or nothing is
+dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would otherwise take another
+note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
 Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
 waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
 case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
@@ -563,7 +565,8 @@ marked seeded and not reviewed.
                              and dismiss, so a number in it is no second id (accept: also accepted; task: also
                              make-it-a-task; resolve: also resolved, fixed); dismiss on a capture also takes its note
                              off, even once the case has closed; hk case 264-265,267-273 dismiss takes a fold of
-                             notes at once (one fold: hk status prints its command under its row)
+                             notes at once (one fold: hk status prints its command under its row); an id is also
+                             #12, case 12 or the tag hk prints, [case 12]
     hk resolve <id> [reason] you or Claude fixed it (also: resolved, fixed): a finding's case runs its check now and
                              closes only if the finding is gone (exit 1 if still there or the check can't tell);
                              another case closes as resolved by you, never as dismissed

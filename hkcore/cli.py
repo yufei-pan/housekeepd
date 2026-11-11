@@ -1122,10 +1122,14 @@ def _stamp(ts, fmt="%Y-%m-%d %H:%M"):
     return time.strftime(fmt, time.localtime(ts)) if isinstance(ts, (int, float)) else "?"
 
 
+# one case: `12`, `#12`, `case/12`, or its tag as hk prints it (`[case 12]`), one word: quoted when it holds spaces
+CASE_ID = re.compile(r"\s*\[?\s*(?:#|cases?[\s/#:]*)?(\d+)\s*\]?\s*", re.I)
+
+
 def _case_id(text, usage=CASE_USAGE):
-    """The id in `12`, `#12` or `case/12`; UsageError otherwise."""
-    m = re.fullmatch(r"\s*(?:#|case[/#:]?)?(\d{1,12})\s*", text, re.I)
-    if not m:
+    """The id in `12`, `#12`, `case/12`, `case 12` or the tag hk prints after a note, `[case 12]`; UsageError otherwise."""
+    m = CASE_ID.fullmatch(text)
+    if not m or len(m.group(1)) > 12:
         raise UsageError("a case id is a number (got: %s)" % text, usage)
     return int(m.group(1))
 
@@ -1136,6 +1140,7 @@ def cmd_cases(client, argv):
     if found.get("--help"):
         say(CASES_HELP % CASES_USAGE + "\n")
         return 0
+    positional = _joined(positional)    # hk's tag pasted unquoted, `[case 41]`, is one word here
     if len(positional) > 1:
         return _tap_case(client, positional, "--json" in found)
     return _show_cases(client, found, positional)
@@ -1247,7 +1252,6 @@ TAP_WORDS = {"dismiss": "dismiss", "dismissed": "dismiss", "close": "dismiss", "
              **{word: "resolve" for word in RESOLVE_WORDS}}
 TAP_DONE = {"dismiss": "dismissed", "expected": "marked expected", "accept": "accepted", "task": "kept as a task"}
 REASON_TAPS = ("resolve", "dismiss", "accept", "task")    # with the id first, the words after one of these are its reason
-CASE_ID = re.compile(r"\s*(?:#|case[/#:]?)?\d+\s*", re.I)
 # a fold's cases as hk prints them (`[cases 264-265, 267-273, 277]`), one word: quoted when it holds spaces
 _ONE = r"#?\d{1,12}(?:-\d{1,12})?"
 CASE_LIST = re.compile(r"\s*\[?\s*(?:cases?[\s/#:]*)?(%s(?:\s*,\s*%s)*)\s*,?\s*\]?\s*" % (_ONE, _ONE), re.I)
@@ -1307,7 +1311,6 @@ def _tap_case(client, positional, as_json):
     """hk case <id> <verb>, the id and the verb in either order, and with the id first the reason of a verb that has
     one: every later word, so a number in it is no second id."""
     reason = ""
-    positional = _joined(positional)
     if _reason_started(positional):
         positional, reason = positional[:2], _utf8(" ".join(positional[2:]))
     ids = [i for i, p in enumerate(positional) if _case_ref(p)]

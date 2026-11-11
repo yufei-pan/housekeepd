@@ -1583,11 +1583,12 @@ a closed one would open again at the next run.
 
 A fold: `engine.fold_notes` makes the notes that take Dismiss and read the same (tool, host and the text as shown, which
 holds what became of each push) one row at the first one's place, its text ending ` ×N since 14:05` (the first note's
-local time, `yesterday` before it when that was another day: words that never go stale between polls), its `since` the
+local time, `yesterday` before it when that was the day before today and its date (`2026-03-07 23:30`) for any other day,
+since a night the clocks go forward holds two dates in a note's 24 h: words that never go stale between polls), its `since` the
 newest note's (so a repeat a minute ago reads as now) and its `cases` listing every note's case; every finding carries `cases` (`[case]`, or `[]` with none). The verdict still counts each note. The page's
 Dismiss posts `/api/cases/<id>,<id>,.../dismiss`, and `hk status` prints each fold's own `hk case 264-265,267-273
 dismiss` under its row (hk folds nothing itself: it shows the server's rows). hk expands the list it prints (joined
-from every piece when pasted unquoted, and refused before anything is built when it names more ids than one request
+from every piece when pasted unquoted, and a single note's tag, `[case 41]`, is the id as it is, for every command that takes one, and refused before anything is built when it names more ids than one request
 line carries, http.server's 65,536 bytes). That route is `Engine.dismiss_cases`, which checks every case
 first under the engine's lock (it exists; `CaseBook.dismiss_refused`; and in a list of several, it is a note of the first
 one's fold, `_fold_of`: a capture with the same source, host and title, so a range typed across a fold's gaps can't take

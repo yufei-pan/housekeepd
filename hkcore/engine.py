@@ -262,8 +262,9 @@ def fold_notes(findings, zone, now):
     and that Dismiss takes are one row, at the first one's place, so a capture that repeats is one line and one tap: its
     `cases` lists every note's case, oldest first; its `since` is the newest note's, so a repeat a minute ago reads as now;
     and its text ends with FOLD_MARK, how many and the first one's local time ("yesterday" before it when that was
-    another day), words that never go stale between polls. The verdict still counts each note. Every other finding stays
-    as it is. One fold, at the source, for the page, hk and the digest alike."""
+    the day before today, its date when that was any other day: a note lives 24 h, but a night the clocks go forward
+    holds two dates in 24 h), words that never go stale between polls. The verdict still counts each note. Every other
+    finding stays as it is. One fold, at the source, for the page, hk and the digest alike."""
     out, at, first = [], {}, {}
     for f in findings:
         if f["dismiss"] is not True:
@@ -282,8 +283,9 @@ def fold_notes(findings, zone, now):
     for key, f in at.items():
         if len(f["cases"]) > 1:
             start = datetime.datetime.fromtimestamp(first[key], zone)
-            f["text"] += FOLD_MARK % (len(f["cases"]), ("" if start.date() == today else "yesterday ")
-                                      + start.strftime("%H:%M"))
+            days = (today - start.date()).days    # dates, not 24 h spans: a night the clocks go forward has two in 24 h
+            form = {0: "%H:%M", 1: "yesterday %H:%M"}.get(days, "%Y-%m-%d %H:%M")
+            f["text"] += FOLD_MARK % (len(f["cases"]), start.strftime(form))
     return out
 
 
