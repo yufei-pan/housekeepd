@@ -50,7 +50,6 @@ LINE_MAX = 8    # what one card line lists before it sums the rest
 NAME_MAX = 60
 ORIGINS_NOT_READ = "package origins not read"    # the split of packages by repository failed: every package went to the question
 UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
-LD_CACHE = "/etc/ld.so.cache"    # replaced by every package update, and no program's code
 
 _KERNEL_BINARY = re.compile(r"linux-(image|modules|headers|tools|buildinfo|libc-dev)(-|$)")
 _SIGNED_CPU = re.compile(r"-(amd64|arm64|armhf|i386|ppc64el|riscv64|s390x)$")
@@ -623,33 +622,34 @@ def rate_exposed(r):
                     r.facts.unrated[program] = r.facts.unrated.get(program, 0) + 1
 
 
-def in_use(procs, proc):
-    """(paths, gone, read) of `procs`: what they run, an interpreter's script, and the files they have mapped or open;
-    those of their exes and maps whose file was deleted since; and whether any of their maps read."""
-    paths, gone, read = set(), set(), False
+def in_use(procs, maps, proc):
+    """(paths, gone) of `procs`, whose `maps` (`hkinv.mapped_files`, by pid) were read: what they run, an interpreter's
+    script, and the files they have mapped or open; and the exes and code mappings of those whose file was deleted."""
+    paths, gone = set(), set()
     for p in procs:
-        maps = hkinv.mapped_files(p.pid, proc)
-        read = read or bool(maps)
-        paths.update([p.exe, hkinv.script_path(p.exe, p.argv)], maps, hkinv.open_files(p.pid, proc))
-        gone.update([p.exe] if p.deleted else (), (path for path, deleted in maps.items() if deleted))
+        paths.update([p.exe, hkinv.script_path(p.exe, p.argv)], maps[p.pid], hkinv.open_files(p.pid, proc))
+        gone.update([p.exe] if p.deleted else (), (path for path, deleted in maps[p.pid].items() if deleted))
     paths.discard("")
-    return paths, gone, read
+    return paths, gone
 
 
 def container_runs(r, name, wanted):
     """Those of `wanted`, (source, version), that container `name` runs, by `runs` as the host's packages: its processes
     are those sharing its main process's root, and the paths are as the container sees them (`container_programs`). A
-    process with a terminal and no listener in its own network namespace (`docker exec -it`) doesn't count. None when
-    that can't be told: its processes not known, none of their maps read, a deleted exe or mapping no package lists
-    (a library upgraded in place), or the packages' file lists not read whole."""
+    person's terminal in it (`docker exec -it`), one other than its main process's (a container started with `-t` has
+    its console), doesn't count without a listener in its own network namespace. None when that can't be told: its
+    processes not known, none of their maps read, a deleted exe or code mapping no package lists (a library upgraded in
+    place), or the packages' file lists not read whole."""
     if r.members[name] is None:
         return None
     pid, members = r.members[name]
     root = at(r.root, "/proc/%d/root" % pid)
-    counted = [p for p in members if not p.tty or hkinv.listens(p.pid, r.proc)]
-    paths, gone, read = in_use(counted, r.proc)
-    if counted and not read:
+    console = next(p.tty for p in members if p.pid == pid)
+    counted = [p for p in members if p.tty in (0, console) or hkinv.listens(p.pid, r.proc)]
+    maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in counted}
+    if counted and not any(maps.values()):
         return None
+    paths, gone = in_use(counted, maps, r.proc)
     if gone:
         owners, ok = hkinv.container_file_owners(root, sorted(gone))
         if not ok or gone - set(owners):
@@ -675,11 +675,11 @@ def judge_loaded(r, kev):
                 s.loaded.add(c)
 
 
-def judge_running(r, kev, served):
+def judge_running(r, kev, served, maps):
     """Whether a service runs something of each host package hit by the list. Read only for those: it costs a question
-    each, and the served processes' files are read only then."""
+    each, and the served processes' open files are read only then."""
     hits = [s for s in r.subjects.values() if s.packages and not s.runs and any(k in kev for k in s.vulns)]
-    running = in_use(served, r.proc)[0] if hits else set()
+    running = in_use(served, maps, r.proc)[0] if hits else set()
     for s in hits:
         files, ok = hkinv.package_files(s.packages, r.info, r.run)
         if not ok:
@@ -693,7 +693,7 @@ def judge_running(r, kev, served):
 def replaced_programs(host_procs, maps):
     names = set()
     for p in host_procs:
-        if p.deleted or any(gone and path != LD_CACHE for path, gone in maps[p.pid].items()):
+        if p.deleted or any(maps[p.pid].values()):
             names.add(hkinv.clean_name(p.comm or os.path.basename(p.exe), NAME_MAX))
     return sorted(names)
 
@@ -785,7 +785,7 @@ def gather(os_info, feeds, run, root="/"):
 
     maps = {p.pid: hkinv.mapped_files(p.pid, r.proc) for p in host_procs}
     served = [p for p in host_procs if p.pid in serving]
-    judge_running(r, facts.kev, served)
+    judge_running(r, facts.kev, served, maps)
     judge_loaded(r, facts.kev)
     facts.replaced = replaced_programs(host_procs, maps)
     facts.exposure_unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))

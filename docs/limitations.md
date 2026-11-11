@@ -204,7 +204,8 @@ don't raise these again.
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,
   so a known-exploited CVE only it uses stays on the card under "no service runs it", with no push. A server left running
-  in a terminal counts once it listens on one. One behind a Unix socket, or one that only calls out, doesn't. Nor does a
+  in a terminal counts once it listens on one, and so does one holding an unconnected UDP socket, which `ss -l` lists. One
+  behind a Unix socket, or one that only calls out over TCP or connected UDP, doesn't. Nor does a
   browser started from a terminal, though the same browser from a menu should count (not tested).
 - Why: the first day's pushes showed what the wider rule costs: an editor's language server loaded a listed library and
   the phone buzzed about a program that serves nothing.
@@ -220,8 +221,13 @@ don't raise these again.
   on demand (a converter it starts per request, an extension loaded by one query) doesn't push unless it happens to be
   loaded then; it sits on the card under "no service runs it", and `--detail` names the containers that hold it. The
   other way, a program that happens to be reading a package's file as the tool runs (a backup going through `/usr`)
-  makes that package count as running, on the host or in a container, which can cause a rare false push. A container
-  whose processes, maps or file lists can't be read counts as running everything it holds, as before.
+  makes that package count as running, on the host or in a container, which can cause a rare false push. A module an
+  interpreter (Python, Perl, PHP) imported and closed is neither mapped nor open, so it doesn't count, on the host as
+  before and now in containers: "loaded" is narrower than "in use". In a container, a person's terminal (a `docker exec
+  -it` shell, on a terminal other than the container's console) counts only with a listener, as on the host. A
+  container counts as running everything it holds, as before, when that can't be told: its main process unknown (or on
+  the host's root), a name both docker and podman use, none of its counted processes' maps read, its hit packages' file
+  lists not read whole, or a deleted exe or code mapping no package of it lists (a library upgraded in place).
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
   mapped. Open files count because a JVM reads its `.jar` files through them and maps none.
@@ -232,6 +238,16 @@ don't raise these again.
   when the tool runs. Host packages already work this way." Open files, 2026-11-11, the user's pick "Count open files too
   (Recommended)", whose text named this cost: "a program that happens to be reading a package's file when the tool runs
   (a backup going through /usr) makes that package count as running, which can cause a rare false push."
+
+### A process in a root of its own that no container claims runs nothing for the CVE watch
+- Kind: deferred.
+- What the operator sees: a process whose root differs from the host's (pid 1's) and that no kept container's main
+  process shares (a sandboxed daemon such as rtkit-daemon, a chrooted mail helper such as postfix's pickup) is judged by
+  nothing: it is not the host's, so its files don't make a host package run, and it is in no container. A
+  known-exploited CVE only it uses stays on the card under "no service runs it". This predates the container test.
+- Why: `read_procs` takes only pid 1's root as the host's, and nothing else feeds the judgment.
+- Revisit when: the next change to the CVE watch: a process belongs to a container only when it shares a kept
+  container's main root, and anything else is the host's.
 
 ### A push spent on one program silences a later one on the same CVE
 - Kind: deferred.

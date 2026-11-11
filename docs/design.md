@@ -142,6 +142,9 @@ it doesn't know:
   A path with a control character is never passed to a package manager, and nor is an off-limits one: it stays unowned
   and gets a `binary` row, or none.
 - `mapped_files` leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
+  A file counts as deleted only when a segment of it mapped executable is: replaced code, which a library upgraded in
+  place leaves. A deleted data mapping (a database's file, a native AIO ring, `ld.so.cache` after an update) is not.
+  `open_files` leaves out the same, and folders.
 - Flags stay within the 400-character field, the rest counted as `exposed:+N`.
 - A source that didn't answer goes on the card as `Not answered: <names>`, and the run exits 3, so nothing it would have
   listed goes gone. Its metric (`packages`, `containers`, `running_unowned`) isn't printed, rather than printed as 0.
@@ -202,14 +205,15 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   owner beside the interpreter's. A file another program was handed is no script: `less README` or `find /usr` runs
   nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a tool
   by its process), or a kept running container runs it by the same `runs` test: one of its processes (those sharing the
-  main process's root; one with a terminal and no TCP or UDP listener in its own network namespace, `hkinv.listens`,
-  doesn't count) runs, maps or has open a file of it, or a file of it in the container is setuid or setgid. Paths are as
+  main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
+  UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
+  console on all its own processes) runs, maps or has open a file of it, or a file of it in the container is setuid or setgid. Paths are as
   the container sees them, and the package's files come from the container's own database
   (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched
   in place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
   told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none
-  of its counted processes' maps read, a deleted exe or mapping no package of it lists (a library upgraded in place), or
+  of its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place), or
   the hit packages' file lists not read whole. On the list with no service running it and no container running it is a
   card count, and `--detail` names the containers that hold it.
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or

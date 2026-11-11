@@ -50,8 +50,9 @@ def record(osv_id, eco=DEBIAN, name="openssl", aliases=(), upstream=(), vector=N
 
 
 def write_maps(world, pid, paths):
-    """/proc/<pid>/maps with each of `paths` mapped, in the kernel's shape."""
-    text = "".join("7f0000-7f1000 r-xp 00000000 08:01 %d %s\n" % (n + 1, path) for n, path in enumerate(paths))
+    """/proc/<pid>/maps with each of `paths` mapped, in the kernel's shape: as code, or `(path, permissions)`."""
+    lines = [(path, "r-xp") if isinstance(path, str) else path for path in paths]
+    text = "".join("7f0000-7f1000 %s 00000000 08:01 %d %s\n" % (perms, n + 1, path) for n, (path, perms) in enumerate(lines))
     (world.root / "proc" / str(pid) / "maps").write_text(text)
 
 
@@ -68,13 +69,16 @@ def write_tty(world, pid, tty):
     (world.root / "proc" / str(pid) / "stat").write_text("%d (x) S 1 1 1 %d %s\n" % (pid, tty, " ".join(["1"] * 15)))
 
 
-def write_listener(world, pid, inode, port=5432):
-    """A TCP socket listening in the process's own network namespace, held by it."""
+def write_socket(world, pid, inode, table="tcp", state="0A", port=5432):
+    """A socket in /proc/<pid>/net/<table>, the table of the process's own network namespace: `0A` TCP's LISTEN, `01`
+    ESTABLISHED (UDP's for a connected socket), `07` an unconnected UDP socket."""
     net = world.root / "proc" / str(pid) / "net"
-    net.mkdir()
-    (net / "tcp").write_text("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
-                             "   0: 00000000:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
-                             % (port, inode))
+    net.mkdir(exist_ok=True)
+    with (net / table).open("a") as f:
+        if not f.tell():
+            f.write("  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n")
+        f.write("   0: 00000000:%04X 00000000:0000 %s 00000000:00000000 00:00000000 00000000   999        0 %d 1\n"
+                % (port, state, inode))
 
 
 class Host(World):
@@ -298,16 +302,46 @@ def test_an_open_file_counts_as_running(tool, host, fake):
     assert "cve:kev:" + A in go(tool, host, fake).findings
 
 
-def test_open_files_are_paths_and_a_listener_is_of_its_own_namespace(tool, host):
+def test_open_files_are_files_not_sockets_devices_or_folders(tool, host):
     host.proc(80, "/usr/bin/server")
+    folder = host.put("usr/lib/x86_64-linux-gnu/libz.so.1").parent    # a real folder: a descriptor's stat follows it
     write_fds(host, 80, ["/srv/a (deleted)", "/srv/b", "socket:[11]", "pipe:[12]", "anon_inode:[eventfd]", "/dev/pts/1",
-                         "/memfd:x (deleted)"])
+                         "/memfd:x (deleted)", str(folder)])
     assert hkinv.open_files(80, str(host.root / "proc")) == {"/srv/a": True, "/srv/b": False}
-    assert not hkinv.listens(80, str(host.root / "proc"))    # no table read
-    write_listener(host, 80, 12)    # a pipe's inode number is no socket's
-    assert not hkinv.listens(80, str(host.root / "proc"))
-    (host.root / "proc/80/net/tcp6").write_text("header\n   0: 0:1F90 0:0 0A 0:0 0:0 0 0 0 11 1\n")
-    assert hkinv.listens(80, str(host.root / "proc"))
+
+
+@pytest.mark.parametrize("table, state, listens", [("tcp", "0A", True), ("tcp6", "0A", True), ("tcp", "01", False),
+                                                   ("udp", "07", True), ("udp6", "07", True), ("udp", "01", False)],
+                         ids=["tcp listen", "tcp6 listen", "tcp established", "udp unconnected", "udp6 unconnected",
+                              "udp connected"])
+def test_a_listener_is_a_listening_tcp_or_unconnected_udp_socket_of_its_own(tool, host, table, state, listens):
+    proc = str(host.root / "proc")
+    host.proc(80, "/usr/bin/server")
+    write_fds(host, 80, ["socket:[11]", "pipe:[12]"])
+    assert not hkinv.listens(80, proc)    # no table read
+    write_socket(host, 80, 12)    # a pipe's inode number is no socket's
+    write_socket(host, 80, 11, table, state)
+    assert hkinv.listens(80, proc) == listens
+
+
+def test_a_listener_is_read_from_the_processs_own_namespace(tool, host):
+    """/proc/<pid>/net is that process's namespace: the host's table (pid 1's) listing the same inode says nothing."""
+    proc = str(host.root / "proc")
+    host.proc(80, "/usr/bin/server")
+    write_fds(host, 80, ["socket:[11]"])
+    write_socket(host, 1, 11)
+    write_socket(host, 80, 11, state="01")
+    assert not hkinv.listens(80, proc)
+    write_socket(host, 80, 11)
+    assert hkinv.listens(80, proc)
+
+
+def test_an_open_folder_is_not_a_file_of_its_package(tool, host, fake):
+    openssl_on_kev(host, fake)
+    folder = host.put("usr/lib/ssl/x").parent
+    host.files["libssl3"].append(str(folder))    # a package list names its folders
+    host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=[str(folder)])
+    assert "cve:kev:" + A not in go(tool, host, fake).findings
 
 
 def test_setuid_file_counts_as_running(tool, host, fake):
@@ -428,30 +462,49 @@ def test_a_container_package_none_of_those_ways_reach_does_not_run(tool, host, f
     assert "cve:kev:" + A not in go(tool, host, fake).findings
 
 
-@pytest.mark.parametrize("listening", [False, True])
-def test_a_container_process_with_a_terminal_counts_only_when_it_listens(tool, host, fake, listening):
+@pytest.mark.parametrize("console, shell, state, warns", [
+    (0, 34816, None, False),    # a `docker exec -it db sh` in a container with no terminal
+    (34816, 34817, None, False),    # the same, beside a container started with `-t`, on its own pts
+    (34816, 34817, "0A", True),    # a server started from that shell
+    (34816, 34816, "01", True)])    # a `-t` container's own process, which only calls out
+def test_a_terminal_counts_in_a_container_only_as_its_console_or_with_a_listener(tool, host, fake, console, shell,
+                                                                                    state, warns):
     docker(host, [ctr("db", pid=70)])
-    member(host, kept(host, "c", 70, maps=(LOCALE,)), 71, exe="/bin/sh", maps=(LOCALE, LIBC), tty=34816,
-           fds=["/dev/pts/0"] + (["socket:[4242]"] if listening else []))    # a `docker exec -it db sh`
-    if listening:
-        write_listener(host, 71, 4242)
+    root = kept(host, "c", 70, maps=(LOCALE,), tty=console)
+    member(host, root, 71, exe="/bin/sh", maps=(LOCALE, LIBC), tty=shell,
+           fds=["/dev/pts/%d" % (shell - 34816)] + (["socket:[4242]"] if state else []))
+    if state:
+        write_socket(host, 71, 4242, state=state)
     libc_on_kev(fake)
-    assert ("cve:kev:" + A in go(tool, host, fake).findings) == listening
+    assert ("cve:kev:" + A in go(tool, host, fake).findings) == warns
+
+
+def podman(world, items):
+    """`podman ps` and `podman inspect` answering with `items`, in podman's shape: its image is an ID, the digest beside."""
+    for item in items:
+        item["Image"], item["ImageDigest"] = "abc123", "sha256:" + "ef" * 32
+    world.answers[("podman", "ps")] = (0, "".join("pid%d\n" % n for n in range(len(items))), "")
+    world.answers[("podman", "inspect")] = (0, json.dumps(items), "")
+    world.answers[("podman", "image", "inspect")] = (0, json.dumps([{"Id": "abc123", "Created": "2025-01-02T00:00:00Z"}]), "")
 
 
 def test_a_container_name_two_engines_share_counts_as_running_what_it_holds(tool, host, fake):
-    docker(host, [ctr("db", pid=70), ctr("db", pid=71, digest="sha256:" + "cd" * 32)])
+    docker(host, [ctr("db", pid=70)])
+    podman(host, [ctr("db", pid=71)])
     for pid in (70, 71):
         kept(host, "c%d" % pid, pid, maps=(LOCALE,))
     libc_on_kev(fake)
     assert go(tool, host, fake).findings["cve:kev:" + A].text.endswith("containers db")
 
 
-@pytest.mark.parametrize("gone, warns", [("/usr/lib/x86_64-linux-gnu/libz.so.1.2.13", True),    # upgraded in place
-                                         ("/usr/share/app/app.jar", False)])    # a package still lists it
-def test_a_deleted_mapping_no_package_lists_counts_as_running_what_it_holds(tool, host, fake, gone, warns):
+@pytest.mark.parametrize("gone, perms, warns", [
+    ("/usr/lib/x86_64-linux-gnu/libz.so.1.2.13", "r-xp", True),    # upgraded in place
+    ("/usr/share/app/app.jar", "r-xp", False),    # a package still lists it
+    ("/var/lib/db/metrics/data", "r--s", False),    # data, no code
+    ("/[aio]", "rw-s", False)])    # native AIO's ring
+def test_a_deleted_code_mapping_no_package_lists_counts_as_running_what_it_holds(tool, host, fake, gone, perms, warns):
     docker(host, [ctr("db", pid=70)])
-    kept(host, "c", 70, maps=(LOCALE, gone + " (deleted)"))
+    kept(host, "c", 70, maps=(LOCALE, (gone + " (deleted)", "r--p"), (gone + " (deleted)", perms)))
     libc_on_kev(fake)
     assert ("cve:kev:" + A in go(tool, host, fake).findings) == warns
 
@@ -1105,9 +1158,9 @@ def test_snaps_and_unowned_programs_are_labelled(tool, host, fake):
     assert "2 snaps" in r and "/usr/local/bin/noded" in r
 
 
-def test_deleted_files_are_a_card_line_skipping_ld_so_cache(tool, host, fake):
-    host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libz.so.1 (deleted)"])
-    host.running(51, "/usr/sbin/quiet", "quiet", maps=["/etc/ld.so.cache (deleted)"])
+def test_deleted_code_is_a_card_line_and_deleted_data_is_not(tool, host, fake):
+    host.running(50, "/usr/sbin/webd", "webd", maps=[("/usr/lib/libz.so.1 (deleted)", "r--p"), "/usr/lib/libz.so.1 (deleted)"])
+    host.running(51, "/usr/sbin/quiet", "quiet", maps=[("/etc/ld.so.cache (deleted)", "r--p"), ("/[aio] (deleted)", "rw-s")])
     host.package("webd", "1.0-1")
     host.package("quiet", "1.0-1")
     r = go(tool, host, fake)

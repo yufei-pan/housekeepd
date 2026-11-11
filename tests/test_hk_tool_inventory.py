@@ -228,6 +228,10 @@ def test_mapped_files_says_which_are_deleted(world):
     (world.root / "proc/80/maps").write_text(
         "55d-55e r-xp 00000000 fd:00 1001 /opt/a\n"
         "7f0-7f1 r--p 00000000 fd:00 1002 /usr/lib/libz.so.1 (deleted)\n"
+        "7f0-7f1 r-xp 00001000 fd:00 1002 /usr/lib/libz.so.1 (deleted)\n"    # code in any segment marks the file
+        "7f0-7f1 r--p 00003000 fd:00 1002 /usr/lib/libz.so.1 (deleted)\n"
+        "7f0-7f1 r--s 00000000 fd:00 1003 /srv/metrics/data (deleted)\n"    # data: no code was replaced
+        "7f0-7f1 rw-s 00000000 00:10 1004 /[aio] (deleted)\n"
         "7f1-7f2 rw-p 00000000 00:00 0 \n"
         "7f2-7f3 rw-p 00000000 00:00 0 [heap]\n"
         "7f3-7f4 r--p 00000000 00:05 0 /dev/zero (deleted)\n"
@@ -235,7 +239,8 @@ def test_mapped_files_says_which_are_deleted(world):
         "7f5-7f6 rw-s 00000000 00:01 4097 /memfd:probe (deleted)\n"
         "7f6-7f7 rw-s 00000000 00:01 4098 /SYSV00000000 (deleted)\n"
         "7f7-7f8 rw-p 00000000 00:01 4099 /anon_hugepage (deleted)\n")
-    assert hkinv.mapped_files(80, str(world.root / "proc")) == {"/opt/a": False, "/usr/lib/libz.so.1": True}
+    assert hkinv.mapped_files(80, str(world.root / "proc")) == {
+        "/opt/a": False, "/usr/lib/libz.so.1": True, "/srv/metrics/data": False, "/[aio]": False}
     assert hkinv.mapped_files(81, str(world.root / "proc")) == {}
 
 

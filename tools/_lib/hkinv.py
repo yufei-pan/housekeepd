@@ -31,7 +31,7 @@ Pkg = namedtuple("Pkg", "name version source source_version origin")
 # 0 a port the engine picks
 Ctr = namedtuple("Ctr", "engine name image digest built restart auto_remove ports network pid throwaway")
 GoInfo = namedtuple("GoInfo", "module version go")
-Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, False))    # deleted: of the exe alone; start: since boot, 0 unknown
+Proc = namedtuple("Proc", "pid exe comm argv unit deleted root_key start tty", defaults=(0, 0))    # deleted: of the exe alone; start: since boot, 0 unknown; tty: its number, 0 none
 
 READ_LIMIT = 32 << 20
 #   13 times the largest package database measured (2.5 MB dpkg status, 2,693 packages)
@@ -1248,11 +1248,13 @@ def _start_time(stat_text):
     return int(fields[19]) if len(fields) > 19 and fields[19].isdecimal() else 0
 
 
-def _has_tty(stat_text):
-    """Field 7 of /proc/<pid>/stat: the process has a controlling terminal. Most programs a person or their editor starts
-    do, and a getty does too; `setsid`, a closed session and a tool with no terminal leave none."""
+def _tty(stat_text):
+    """Field 7 of /proc/<pid>/stat: the number of the process's controlling terminal, 0 for none. Most programs a person
+    or their editor starts have one, and a getty does too; `setsid`, a closed session and a tool with no terminal have
+    none. Two processes on one terminal have one number: a container started with `-t` and its children share its
+    console's, and a `docker exec -it` gets another."""
     fields = stat_text.rpartition(")")[2].split()
-    return len(fields) > 4 and fields[4] not in ("0", "-1")
+    return int(fields[4]) if len(fields) > 4 and fields[4].isdecimal() else 0
 
 
 def processes(proc="/proc"):
@@ -1272,7 +1274,7 @@ def processes(proc="/proc"):
         stat = _text(_proc_text(base + "/stat"))
         found.append(Proc(int(name), exe[:-len(_DELETED)] if deleted else exe, _text(_proc_text(base + "/comm")).strip(),
                           argv, _cgroup_unit(_text(_proc_text(base + "/cgroup"))), deleted, root_key,
-                          _start_time(stat), _has_tty(stat)))
+                          _start_time(stat), _tty(stat)))
     return found
 
 
@@ -1289,21 +1291,24 @@ def read_procs(proc, silent):
 
 
 def mapped_files(pid, proc="/proc"):
-    """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. Shared memory
-    and the like have no inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files."""
+    """{path: deleted} for the files a process has mapped, from /proc/<pid>/maps; {} when it can't be read. `deleted` is
+    of code: a segment mapped executable whose file is gone, which a library upgraded in place leaves; a deleted data
+    file (a database's, an AIO ring's, ld.so.cache after an update) runs no code. Shared memory and the like have no
+    inode of a file, or sit in /dev, /memfd:, /SYSV or /anon: they are not files."""
     found = {}
     for line in _text(_proc_text("%s/%s/maps" % (proc, pid), MAPS_LIMIT)).splitlines():
         f = line.split(None, 5)
         if len(f) < 6 or f[4] == "0" or not f[5].startswith("/") or f[5].startswith(_NOT_FILES):
             continue
         deleted = f[5].endswith(_DELETED)
-        found[f[5][:-len(_DELETED)] if deleted else f[5]] = deleted
+        path = f[5][:-len(_DELETED)] if deleted else f[5]
+        found[path] = found.get(path, False) or (deleted and "x" in f[1])    # a file maps in several segments
     return found
 
 
 def _fd_targets(pid, proc):
-    """What each of a process's open file descriptors points to: a path, `socket:[inode]`, `pipe:[inode]` and the like.
-    [] when they can't be read."""
+    """[(the descriptor's link, what it points to)] for a process's open file descriptors: a path, `socket:[inode]`,
+    `pipe:[inode]` and the like. [] when they can't be read."""
     base = "%s/%s/fd" % (proc, pid)
     try:
         names = os.listdir(base)
@@ -1311,19 +1316,29 @@ def _fd_targets(pid, proc):
         return []
     found = []
     for name in names:
+        link = "%s/%s" % (base, name)
         try:
-            found.append(os.readlink("%s/%s" % (base, name)))
+            found.append((link, os.readlink(link)))
         except OSError:    # closed meanwhile
             continue
     return found
 
 
+def _folder(link):
+    """The descriptor is open on a folder. One that can't be asked (closed meanwhile) is taken as a file."""
+    try:
+        return stat.S_ISDIR(os.stat(link).st_mode)
+    except OSError:
+        return False
+
+
 def open_files(pid, proc="/proc"):
     """{path: deleted} for the files a process has open, as mapped_files has its maps: a JVM reads its .jar files so,
-    with none mapped. Sockets, pipes, devices and shared memory are not files."""
+    with none mapped. Sockets, pipes, devices and shared memory are not files, and nor is a folder: package lists name
+    folders, and a process holding `/proc` or a library folder open runs nothing of the packages in it."""
     found = {}
-    for target in _fd_targets(pid, proc):
-        if target.startswith("/") and not target.startswith(_NOT_FILES):
+    for link, target in _fd_targets(pid, proc):
+        if target.startswith("/") and not target.startswith(_NOT_FILES) and not _folder(link):
             deleted = target.endswith(_DELETED)
             found[target[:-len(_DELETED)] if deleted else target] = deleted
     return found
@@ -1335,9 +1350,10 @@ SOCKETS_LIMIT = 16 << 20
 
 
 def listens(pid, proc="/proc"):
-    """Whether a process holds a listening TCP or a bound UDP socket in its own network namespace, which a container's
-    is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets, its fds name its own."""
-    inodes = {t[8:-1] for t in _fd_targets(pid, proc) if t.startswith("socket:[")}
+    """Whether a process holds a listening TCP or an unconnected UDP socket, which `ss -l` lists too, in its own network
+    namespace, which a container's is and `ss` on the host doesn't see: /proc/<pid>/net lists that namespace's sockets,
+    its fds name its own. One that calls out over TCP or connected UDP doesn't listen."""
+    inodes = {t[8:-1] for _, t in _fd_targets(pid, proc) if t.startswith("socket:[")}
     for name, state in _LISTENING.items() if inodes else ():
         for line in _text(_proc_text("%s/%s/net/%s" % (proc, pid, name), SOCKETS_LIMIT)).splitlines()[1:]:
             f = line.split()
