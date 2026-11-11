@@ -210,6 +210,17 @@ don't raise these again.
   own status, 2026-11-11, "Ask Ubuntu's status (Recommended)"; Debian's `unimportant` on the known-exploited tier,
   2026-11-11, "keeping it as a --detail line for the scout but with no finding or push".
 
+### A CVE is matched by source package, not by the part that holds the flaw
+- Kind: known limitation.
+- What the operator sees: a kept container is flagged for a CVE when one of its processes runs or maps a file of any
+  binary package of the affected source (or always, when its processes can't be read), and on a host any running part
+  of that source counts as running it. A container that runs only the `ssh` client from Alpine's `openssh` is flagged
+  for a known-exploited flaw in `sshd`. One Expected tap on the CVE ends it.
+- Why: the feeds (OSV, Debian, Alpine) name the source package and the version that fixes it, not which of its binary
+  packages holds the flaw, so nothing automatic can tell the parts apart.
+- Revisit when: the feeds name binary packages.
+- Approved: 2026-11-11, "Yes, record it (Recommended)".
+
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
 - What the operator sees: a program started from a terminal that listens on no TCP or UDP port doesn't count as running,
