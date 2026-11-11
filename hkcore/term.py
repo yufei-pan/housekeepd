@@ -662,8 +662,9 @@ def claude_line(claude):
     (safe text with its colour marks, style), or None from a daemon that sends none: the counts by state, the names of
     those waiting for you in amber, the subagents they have working in all (never amber: an agent at work waits on no
     one), or in its place the server's words saying they aren't tracked, then housekeepd's agent in the server's words
-    (`parts`, its turns' subagents among them), the part naming the cases that wait for you in amber. A folder that could not be read is a dim line saying why, never "none open", and the agent still follows
-    it, as on the page. The agent's turns are not listed one by one: each prompt has its own lines under this one."""
+    (`parts`, its turns' subagents among them), the part naming the cases that wait for you in amber. A folder that
+    could not be read is a dim line saying why, never "none open", and the agent still follows it, as on the page. The
+    agent's turns are not listed one by one: each prompt has its own lines under this one."""
     if not isinstance(claude, dict):
         return None
     agent = claude.get("agent") if isinstance(claude.get("agent"), dict) else None

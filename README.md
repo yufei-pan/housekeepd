@@ -416,7 +416,8 @@ counted as unreadable: neither reads as "none open". `/api/status` has it as `cl
 (its working subagents, null while they aren't tracked) and `agents_words` (`3 agents`, or "" with none), `link`,
 `shell`), `agents_note` (the words above while subagents aren't tracked and something is listed, else "") and `agent`
 (null while no turn runs, or `state`: `waiting` when any turn waits, else `working`; `turns`, one per running turn in
-the order they started, each `case`, `title`, `state` (`working` or `waiting`), `words`, `agents` and `agents_words`;
+the order they started, each `case`, `title`, `state` (`working` or `waiting`), `words`, `agents` (null too while its
+process isn't found) and `agents_words`;
 and `parts`, hk's words for the line in order, the part naming the waiting cases with `state` `waiting`).
 
 **The subagents hook.** A session's subagents are known only to Claude Code: its session record doesn't name them, and
@@ -443,9 +444,11 @@ has). The rest is what Claude Code does (measured on 2.1.322, hkcore/subagents.p
   session reading `working` meanwhile; Claude Code itself calls it waiting on its own background work.
 - An agent resumed (when its command ends, or by SendMessage) counts again.
 - One that TaskStop ends goes at TaskStop's PostToolUse, and one an API error ends (a usage limit) at its StopFailure.
-  Without those two entries each would stay until the session's next list (below), as neither gets a SubagentStop.
-- Every Stop and SubagentStop lists what the whole session has running, so an agent that ended unseen (a kill from
-  the task list) goes at the next one: the main agent's notice of the kill brings one at once.
+  Without those two entries each would stay until the main agent's next Stop (below), as neither gets a SubagentStop.
+- Each Stop of the main agent lists what the session has running in the background, so an agent that ended unseen (a
+  kill from the task list) goes at the next one: the main agent's notice of the kill brings one at once. A
+  SubagentStop's list is no such guide to its siblings: in `claude -p` (housekeepd's turns) an agent the main agent
+  waits on is in no list, so a SubagentStop decides only its own agent.
 - The count follows a session through `/clear` (a new session id, same process); a record a dead process left is never
   read, and the folder empties at a reboot.
 

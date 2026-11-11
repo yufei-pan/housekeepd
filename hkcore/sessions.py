@@ -214,15 +214,15 @@ def _written_before(path, start, boot):
 
 def agent_item(turns, waiting, titles, agents=None):
     """housekeepd's own agent, from {case id: Claude session id} of its running turns in the order they started (the
-    runner's), the cases with a prompt open, {case id: title} and {case id: its working subagents} (None when they
-    aren't tracked); None with no turn running. Its turns can be reached only from the page, so `turns` has one entry
-    per turn, oldest first as the user's sessions are: a turn that starts is added at the end, so no chip moves down
-    under a finger. Each has `case`, `title` ("" when there is none), `state` (`working`, or `waiting` with a prompt
-    open on its case), `words`, that state as the clients show it, and `agents` and `agents_words` as a session has.
-    `parts` is the one-line form for hk, its words in order: the count, the subagents of all the turns, then the
-    waiting cases named (in case order), that part with `state` `waiting`. The item's `state` is `waiting` when any
-    turn waits. Every word is built here, so each client shows the same (RULES 10). A client from before `turns`
-    existed joins `parts` into one line, amber by the item's `state`: the line it shows is this one."""
+    runner's), the cases with a prompt open, {case id: title} and {case id: its working subagents, None when not known}
+    (None when they aren't tracked); None with no turn running. Its turns can be reached only from the page, so `turns`
+    has one entry per turn, oldest first as the user's sessions are: a turn that starts is added at the end, so no chip
+    moves down under a finger. Each has `case`, `title` ("" when there is none), `state` (`working`, or `waiting` with a
+    prompt open on its case), `words`, that state as the clients show it, and `agents` and `agents_words` as a session
+    has. `parts` is the one-line form for hk, its words in order: the count, the subagents of all the turns, then the
+    waiting cases named (in case order), that part with `state` `waiting`. The item's `state` is `waiting` when any turn
+    waits. Every word is built here, so each client shows the same (RULES 10). A client from before `turns` existed
+    joins `parts` into one line, amber by the item's `state`: the line it shows is this one."""
     cases = list(turns)
     if not cases:
         return None
@@ -245,12 +245,13 @@ def agent_item(turns, waiting, titles, agents=None):
 def status_part(folder, turns, waiting, titles, *, zellij_url="", proc=PROC, agents=None):
     """The status's `claude`: the user's open sessions (open_sessions) and housekeepd's agent (agent_item). `turns`
     maps each running turn's case to its Claude session id, in the order the turns started: those records are the
-    agent's, never the user's, and name each turn's process, whose subagents are its own. `agents` is
+    agent's, never the user's, and name each turn's process, whose subagents are its own (a turn whose record isn't
+    found, or names another process than the one running, has them unknown: null, never 0). `agents` is
     subagents.counts: None while no hook has run since the boot, and then `agents_note` says so in place of the counts
     (only with something listed, where none would read as no subagents); else it is ""."""
     part, skipped = _open(folder, frozenset(turns.values()), zellij_url, proc, agents)
     procs = {cid: skipped.get(session) for cid, session in turns.items()}
-    part["agent"] = agent_item(turns, waiting, titles,
-                               None if agents is None else {cid: agents.get(procs[cid], 0) for cid in turns})
+    part["agent"] = agent_item(turns, waiting, titles, None if agents is None else {
+        cid: None if procs[cid] is None else agents.get(procs[cid], 0) for cid in turns})    # no process found: unknown
     part["agents_note"] = UNTRACKED if agents is None and (part["sessions"] or turns) else ""
     return part

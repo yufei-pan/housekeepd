@@ -10,11 +10,15 @@ What the hooks do, measured on Claude Code 2.1.322 (2026-11-11, throwaway sessio
   builder waits on its test suite. It is still at work then: its Bash call's PostToolUse (`agent_id`, and
   `tool_response.backgroundTaskId`; a Monitor's: `taskId`) said the task is its own, and while that task is in the
   session's list of what runs, the agent counts. Claude Code's own record says `shell` meanwhile (the chip: working).
-- Every `SubagentStop` and every `Stop` carries `background_tasks`, the whole session's work in flight (each `id`,
-  `type` "subagent", "shell", "monitor" and more, `status` running or pending), the stopping agent itself still among
-  it. A record of an agent the list doesn't name, with no task of its own in it, is of one that ended unseen (a kill
-  from the task list, a hook that failed): it goes, unless it was written in the last RECENT_S (an agent that started
-  after that list was made). `StopFailure` carries no list.
+- Every `SubagentStop` and every `Stop` carries `background_tasks`: the session's background work in flight (each
+  `id`, `type` "subagent", "shell", "monitor" and more, `status`), the stopping agent itself still among it. Claude
+  Code lists only tasks whose status is running or pending (of pending, running, completed, failed, killed, paused),
+  and never one in the foreground: in `claude -p` an agent the main agent waits on is in no list. So a SubagentStop
+  decides only its own agent, and the main agent's Stop (which can't come while it waits on a foreground agent) the
+  rest: a record of an agent its list doesn't name, with no task of its own in it, is of one that ended unseen (a kill
+  from the task list, a hook that failed), and goes. A record no list has named yet is kept if it was written in the
+  last RECENT_S (the agent may have started after the list was made); one a list named goes at once. `StopFailure`
+  carries no list.
 - TaskStop ends an agent with no `SubagentStop`. Its PostToolUse names it (`tool_input.task_id`): the record goes then.
   An agent whose turn an API error ends (a usage limit, a model that doesn't exist) gets `StopFailure` with its
   `agent_id` in place of `SubagentStop`: the record goes then too. A kill from the task list fires nothing for the
@@ -49,9 +53,10 @@ TASK = re.compile(r"([0-9]+)\.([0-9]+)\.(%s)\.(%s)" % (ID.pattern, ID.pattern))
 # The tools whose PostToolUse names a background task the agent running them started, and the field naming it. Bash
 # has it however the command went to the background (run_in_background, a timeout, moved by the user).
 STARTS = {"Bash": "backgroundTaskId", "Monitor": "taskId"}
-# A record this new is kept by a list that doesn't name it: the agent may have started after the list was made.
-# The hook took 10 ms at load 20, and up to 0.97 s run 64 at once on 32 cores (320 runs, 2026-11-11): 10 s is 10x that.
-# All it costs: an agent that started in those 10 s and ended unseen keeps its record until the next list.
+# A record this new, that no list has named yet, is kept by a list that doesn't name it: the agent may have started
+# after the list was made. The hook took 10 ms at load 20, and up to 0.97 s run 64 at once on 32 cores (320 runs,
+# 2026-11-11): 10 s is 10x that. All it costs: an agent that ended unseen before any list named it, in its first 10 s,
+# keeps its record until the next list.
 RECENT_S = 10.0
 # Claude Code runs a hook under a shell: the session's process is two levels up. 8 leaves room for wrappers (env, nice,
 # timeout) and still stops long before init.
@@ -153,12 +158,17 @@ def _drop(root, prefix, what):
 
 
 def _settle(root, prefix, tasks, stopping, now):
-    """A list of what the session has in flight (a Stop's or a SubagentStop's): of the process's records, an agent's
-    stays while the list names it or one of its tasks, a task's while the list names it; the rest go, but for those
-    written in the last RECENT_S. `stopping` is the agent whose SubagentStop this is: the list still names it, so its
-    record stays only for a task of its own, however new."""
-    running = {t.get("id") for t in tasks}
-    names = [n for n in os.listdir(root) if n.startswith(prefix)]
+    """A list of what the session has in flight: of the process's records, an agent's stays while the list names it or
+    a task of its own, a task's while the list names it, and each it keeps is marked as named (its time set to 0). The
+    rest go, but for those written in the last RECENT_S that no list has named yet: the list may have been made before
+    they were. So a record a list once named goes at the first list that misses it, and a resume's touch makes it new
+    again. Only running and pending entries count (all Claude Code lists, but a finished one never keeps a record).
+    `stopping` is the agent whose SubagentStop this is: only its own records are decided then (in `claude -p` its list
+    names no foreground agent, and a sibling may be one, still at work), its own, which its list still names, staying
+    only for a task of its own, however new."""
+    running = {t.get("id") for t in tasks if t.get("status") in ("running", "pending")}
+    names = [n for n in os.listdir(root)
+             if n.startswith(prefix) and stopping in (None, n[len(prefix):].split(".")[0])]
     owners = {m.group(3) for m in map(TASK.fullmatch, names) if m and m.group(4) in running}    # waiting on its own
     for name in names:
         task, agent = TASK.fullmatch(name), RECORD.fullmatch(name)
@@ -168,10 +178,11 @@ def _settle(root, prefix, tasks, stopping, now):
             keep = agent.group(3) in owners or agent.group(3) in running and agent.group(3) != stopping
         else:
             continue
-        if keep:
-            continue
+        path = Path(root, name)
         try:
-            if agent and agent.group(3) == stopping or os.stat(Path(root, name)).st_mtime < now - RECENT_S:
-                os.unlink(Path(root, name))
+            if keep:
+                os.utime(path, (0, 0))    # named: it was there before this list, so the next that misses it is right
+            elif agent and agent.group(3) == stopping or os.stat(path).st_mtime < now - RECENT_S:
+                os.unlink(path)
         except FileNotFoundError:
             pass    # unlinked by another hook since the listdir

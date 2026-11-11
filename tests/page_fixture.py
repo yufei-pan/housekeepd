@@ -208,9 +208,12 @@ FIXED = None    # the disk check's flag file, set by main()
 def seed(engine):
     now = time.time()
     agent, cases, store = engine.agent, engine.cases, engine.store
-    for later in (0, 3601):    # a fail opens its case on its second run
-        for future in engine.tick(now + later):
-            future.result()
+    for future in engine.tick(now):
+        future.result()
+    # a fail opens its case on its second run: tick when every tool is due again, which the engine counts from when its
+    # run ended (the real clock), so a slow first run (a loaded host) can't leave the second undue
+    for future in engine.tick(max(engine.next_due.values()) + 1):
+        future.result()
     engine.set_tool_off("retired", "the fixture turned it off", "page", now)
 
     finding = next(c for c in cases.briefs(open_only=True) if c["source"] == "finding" and "app" in c["title"])
