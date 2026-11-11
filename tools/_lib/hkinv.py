@@ -25,6 +25,7 @@ from hktool import run_cmd
 
 Sock = namedtuple("Sock", "proto addr iface port names pids", defaults=((),))    # addr as ss prints it: *, 0.0.0.0, ...
 OsInfo = namedtuple("OsInfo", "id version_id like pretty codename", defaults=("",))    # codename: noble, trixie, or ""
+#   only ever compared with a tracker's release names, so it is kept as written
 # origin: the repository's name; "" in no repository; None when the host didn't say (always, for rpm)
 Pkg = namedtuple("Pkg", "name version source source_version origin")
 # ports: (proto, host address, host port) each, no repeats: "" is any address (the engine's 0.0.0.0, :: and unset), and
@@ -165,7 +166,6 @@ def _text(data):
 # -- the OS ----------------------------------------------------------------------------------------------------------
 
 _OS_LINE = re.compile(r"([A-Z_]+)=(.*)")
-_CODENAME = re.compile(r"[a-z]+")    # a release's one word, as its tracker spells it: noble, trixie
 
 
 def os_release(root="/"):
@@ -180,7 +180,7 @@ def os_release(root="/"):
             values[m.group(1)] = m.group(2).strip().strip("\"'")
     codename = values.get("VERSION_CODENAME") or values.get("UBUNTU_CODENAME", "")
     return OsInfo(values.get("ID", ""), values.get("VERSION_ID", ""), values.get("ID_LIKE", ""), values.get("PRETTY_NAME", ""),
-                  codename if _CODENAME.fullmatch(codename) else "")
+                  codename)
 
 
 def ecosystem(info):
@@ -1405,6 +1405,8 @@ _INCLUDE_STRING = r"""(?:"[^"\\\n]*"|'[^'\n]*')"""
 _TUNNEL_LINE = re.compile(
     r'^\s*(?:(localPort|localIP|localAddr)\s*=\s*["\']?([^"\'\s#]+)["\']?\s*(?:#.*)?'
     r'|(includes)\s*=\s*(?:(\[\s*(?:S\s*(?:,\s*S\s*)*(?:,\s*)?)?\])\s*(?:#.*)?|(.*)))$'.replace("S", _INCLUDE_STRING))
+_TARGET_WORD = re.compile(r"local_?(port|ip|addr)", re.I)    # any spelling of a target key: a line holding one the
+#   regex didn't take (an inline table, an old .ini's local_port) makes the file unread, never "no target"
 _INCLUDE_ENTRY = re.compile(r"""\"([^"\\\n]*)\"|'([^'\n]*)'""")
 _IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
 
@@ -1508,7 +1510,8 @@ def _pair(values, targets):
 def _config_targets(text):
     """({(ip, port)}, [`includes` entries], whole) from a tunnel config. Those files hold tokens: a line is either read by
     the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
-    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line."""
+    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line, or a line that
+    isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`)."""
     targets, values, entries, whole = set(), {}, [], True
     for line in text.splitlines():
         if line.lstrip().startswith("["):
@@ -1516,6 +1519,8 @@ def _config_targets(text):
             continue
         m = _TUNNEL_LINE.match(line)
         if not m:
+            if _TARGET_WORD.search(line) and not line.lstrip().startswith(("#", ";")):
+                whole = False
             continue
         if m.group(3):
             if m.group(4) is None:
@@ -1550,15 +1555,16 @@ def _include_files(entry, names):
     return [os.path.join(folder, n) for n in listing if match(n)]
 
 
-def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None, unclear=None):
+def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None, unclear=None, empty=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
     `includes` name, one level deep: an included file's own `includes` is not followed, and each file is read once.
     `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them, through the walker, never
     an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker, which
     refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
     process's /proc/<pid>/cwd. A file or folder that gave nothing goes on `unread`, if given: what it names is then
-    unknown. A tunnel program that names no config, or whose configs and includes give it no target, goes on `unclear`
-    by program name, if given: that is how it was started, not a file that failed, so it isn't `unread`."""
+    unknown. A tunnel program that names no config goes on `unclear` by program name, if given: that is how it was
+    started, not a file that failed, so it isn't `unread`. One whose configs and includes were all read whole and give it
+    no target goes on `empty`, if given, else on `unclear`."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1623,8 +1629,10 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
                     else:
                         reached |= got
         targets |= reached
-        if unclear is not None and not reached and (unread is None or len(unread) == lost_before):
-            unclear.append(os.path.basename(p.exe))
+        if not reached and (unread is None or len(unread) == lost_before):
+            into = unclear if not _config_paths(p.argv) or empty is None else empty
+            if into is not None:
+                into.append(os.path.basename(p.exe))
     return targets
 
 
@@ -1666,18 +1674,18 @@ def read_exposure(host_procs, other_procs, run, root, silent):
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
-    targets, ips, unclear = read_tunnels(host_procs, other_procs, run, root, silent)
-    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear
+    targets, ips, unclear, empty = read_tunnels(host_procs, other_procs, run, root, silent)
+    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unclear + empty
 
 
 def read_tunnels(host_procs, other_procs, run, root, silent):
-    """(tunnel targets, this host's addresses, the tunnel programs whose targets can't be told), the one reading of the
-    tunnels the CVE watch and the Security card share. A program's targets can't be told when that is how it was
-    started: no config named, none giving a target, or a root of its own. A config or include that could not be read
-    goes on `silent` instead."""
-    unread, unclear = [], []
+    """(tunnel targets, this host's addresses, the tunnel programs whose targets can't be told, those whose configs
+    were read whole and name no target), the one reading of the tunnels the CVE watch and the Security card share. A
+    program's targets can't be told when that is how it was started: no config named, or a root of its own. A config
+    or include that could not be read, or not whole, goes on `silent` instead."""
+    unread, unclear, empty = [], [], []
     programs = tunnel_programs()
-    targets = tunnel_targets(host_procs, programs, root=root, unread=unread, unclear=unclear)
+    targets = tunnel_targets(host_procs, programs, root=root, unread=unread, unclear=unclear, empty=empty)
     unclear += [os.path.basename(p.exe) for p in other_procs if os.path.basename(p.exe) in programs]
     if unread:
         silent.append("tunnel config")
@@ -1686,7 +1694,7 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
         ips, ok = own_ips(run)
         if not ok:
             silent.append("addresses")
-    return targets, ips, unclear
+    return targets, ips, unclear, empty
 
 
 def unclaimed(socks, procs, taken, targets, ips):

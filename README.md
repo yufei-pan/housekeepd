@@ -105,11 +105,11 @@ named by `-c` or `--config`, says which local listeners are reachable from outsi
 `localAddr` and `includes` lines are read. `includes` is a list of quoted strings on one line, each a literal folder and a
 file pattern (`conf.d/*.toml`; a relative one is against the program's working folder); those files are read the same
 way, one level deep. A config or folder that can't be read is reported as `Not answered: tunnel config`. With no such
-file `inventory` knows of no tunnel. `security` reviews each loopback or tailnet listener a tunnel reaches like one
-beyond them, against the same expected list (`tcp 6543 python3` covers it however it is reached); a config it can't read
-makes its run incomplete (exit 3), so nothing it publishes closes unseen. A script run by hand on the distro's own
-interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
-limits).
+file `inventory` knows of no tunnel. `security` reviews each listener a tunnel reaches as published to the internet,
+key `listen:tunnel/<port>:<program>`, covered by a list line `tunnel 6543 python3` (a `tcp` line for its bind doesn't
+cover it); a tunnel whose targets it can't tell makes its run incomplete (exit 3), so nothing it publishes closes
+unseen. A script run by hand on the distro's own interpreter, with no unit, has no row of its own: a port it opens
+shows on the interpreter's package row (see Known limits).
 
 ## The site layer
 

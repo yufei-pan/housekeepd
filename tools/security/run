@@ -3,17 +3,21 @@
 beyond loopback and the tailnet, or published by a tunnel, checked against the host's expected list
 (expected/<host>.txt).
 
-A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored
-unless a tunnel running here reaches it (the site's tunnel programs and their configs, read as the CVE watch reads them:
-hkinv.read_tunnels); every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges) must match a
-line of the list or it is a warn. Firewalls are ignored on purpose. A tunnel config that can't be read, or no process
-list, is exit 3 (hktool.INCOMPLETE), so nothing it publishes closes for being unseen; a tunnel program whose targets its
-command line doesn't name is a note. The readers and the judge take text, so the tests feed them
-`ss -Hltnup` fixtures; process names are untrusted (they appear in the warn text and the detail log only).
+A socket on 127.0.0.0/8, ::1 or lo, or on the tailnet (100.64.0.0/10, fd7a:115c:a1e0::/48, tailscale0), is ignored;
+every other one ("beyond": *, 0.0.0.0, [::], LAN, public, link-local, docker bridges) must match a `tcp` or `udp` line
+of the list or it is a warn. Firewalls are ignored on purpose. Apart from that, every socket a tunnel running here
+reaches (the site's tunnel programs and their configs, read as the CVE watch reads them: hkinv.read_tunnels) must match
+a `tunnel <port> <process>` line: a tunnel publishes it to the internet, which a line for its bind doesn't cover, so a
+socket both beyond and published needs both. A tunnel whose targets can't be told (a config, include, the process list
+or the addresses not read, or a tunnel program started with no config or in a root of its own) is exit 3
+(hktool.INCOMPLETE) with `note [tunnels]`, so nothing it publishes closes for being unseen; one whose configs were read
+whole and name no target is a note. The readers and the judge take text, so the tests feed them `ss -Hltnup`
+fixtures; process names are untrusted (they appear in the warn text and the detail log only).
 
-The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>` (the socket
-unit, or the first process's name, plus `+<script>` for an interpreter: python3+http.server): housekeepd pushes a new one once and keeps a known one amber, so a different
-program on a known port is new. Each names its first process's command line, masked (hktool.mask_cmdline). The `expected`
+The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>`, or
+`listen:tunnel/<port>:<program>` for what a tunnel publishes (the socket unit, or the first process's name, plus
+`+<script>` for an interpreter: python3+http.server): housekeepd pushes a new one once and keeps a known one amber, so a
+different program on a known port is new. Each names its first process's command line, masked (hktool.mask_cmdline). The `expected`
 parameter holds the keys housekeepd's Expected taps cover (the engine fills it on every run): they print no
 finding and count as expected on the card, like a line of the list."""
 from collections import namedtuple
@@ -27,8 +31,9 @@ import hktool
 from hktool import Report, color, expected_keys, run_cmd
 
 Finding = namedtuple("Finding", "level key text")
-Entry = namedtuple("Entry", "proto port process comment")    # port: int or "*"; process: "-" = any
-Match = namedtuple("Match", "sock unit entry prog tunnel")    # prog: the key's program part (program()); tunnel: one publishes it
+Entry = namedtuple("Entry", "proto port process comment")    # proto: tcp, udp or tunnel; port: int or "*"; process: "-" = any
+Match = namedtuple("Match", "sock unit entry prog path")    # prog: the key's program part (program()); path: tcp, udp or tunnel
+TUNNEL = "tunnel"    # the path, the list's word and the key's, of what a tunnel publishes
 
 CMDLINE_MAX = 100
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
@@ -63,13 +68,13 @@ def entry_lines(text):
 
 
 def parse_expected(text):
-    """[Entry] from `proto port process  # comment`. Tolerant: case, spacing; no process means any; lines that
-    are not an entry are skipped."""
+    """[Entry] from `proto port process  # comment`, proto `tcp`, `udp` or `tunnel`. Tolerant: case, spacing; no
+    process means any; lines that are not an entry are skipped."""
     entries = []
     for line in entry_lines(text):
         body, _, comment = line.partition("#")
         f = body.split(None, 2)
-        if len(f) < 2 or f[0].lower() not in ("tcp", "udp") or not (f[1] == "*" or f[1].isdigit()):
+        if len(f) < 2 or f[0].lower() not in ("tcp", "udp", TUNNEL) or not (f[1] == "*" or f[1].isdigit()):
             continue
         entries.append(Entry(f[0].lower(), f[1] if f[1] == "*" else int(f[1]), f[2].strip() if len(f) > 2 else "-", comment.strip()))
     return entries
@@ -86,9 +91,10 @@ def load_expected(path):
 
 # -- judge -----------------------------------------------------------------------------------------------
 
-def entry_matches(entry, sock, unit="", prog=""):
-    """A process name covers every script of it (python3); the key's program part names one (python3+http.server)."""
-    if entry.proto != sock.proto or entry.port not in ("*", sock.port):
+def entry_matches(entry, sock, unit="", prog="", path=None):
+    """A process name covers every script of it (python3); the key's program part names one (python3+http.server).
+    `path` is how the socket is reached: its proto (beyond), or TUNNEL."""
+    if entry.proto != (path or sock.proto) or entry.port not in ("*", sock.port):
         return False
     if entry.process == "-" or (prog and entry.process == prog):
         return True
@@ -110,9 +116,10 @@ def program(sock, unit, cmdline=lambda pid: None):
 
 
 def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, tunnels=(set(), set())):
-    """[Match] for every distinct socket beyond loopback and the tailnet or published by a tunnel; entry is None when it
-    is not expected. `cmdline(pid)` gives a process's argv or None (for an interpreter's script in the key); `tunnels` is
-    (tunnel targets, this host's addresses), as hkinv.read_tunnels gives them."""
+    """[Match] for every distinct socket beyond loopback and the tailnet (path: its proto) and for every one a tunnel
+    publishes (path: TUNNEL), so a socket can have both; entry is None when it is not expected. `cmdline(pid)` gives a
+    process's argv or None (for an interpreter's script in the key); `tunnels` is (tunnel targets, this host's
+    addresses), as hkinv.read_tunnels gives them."""
     units = parse_socket_units(sockets_text or "")
     merged = {}    # one socket per (proto, address, port), the users of all its lines together
     for s in socks:
@@ -129,8 +136,10 @@ def classify(socks, expected, sockets_text="", cmdline=lambda pid: None, tunnels
     for s in merged.values():
         unit = socket_unit(s, units) if s.names == ["systemd"] else ""
         prog = program(s, unit, cmdline)
-        entry = next((e for e in expected or [] if entry_matches(e, s, unit, prog)), None)
-        matches.append(Match(s, unit, entry, prog, hkinv.tunneled(s, *tunnels)))
+        paths = ([s.proto] if beyond(s) else []) + ([TUNNEL] if hkinv.tunneled(s, *tunnels) else [])
+        for path in paths:
+            entry = next((e for e in expected or [] if entry_matches(e, s, unit, prog, path)), None)
+            matches.append(Match(s, unit, entry, prog, path))
     return matches
 
 
@@ -144,7 +153,7 @@ def listen_key(proto, port, prog):
 
 
 def match_key(m):
-    return listen_key(m.sock.proto, m.sock.port, m.prog)
+    return listen_key(m.path, m.sock.port, m.prog)
 
 
 def unexpected(m, tapped):
@@ -153,14 +162,14 @@ def unexpected(m, tapped):
 
 
 def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid: None, tunnels=(set(), set())):
-    """Findings: a warn per unexpected (proto, port, program), and a note when the host has no list (expected is None).
+    """Findings: a warn per unexpected (path, port, program), and a note when the host has no list (expected is None).
     `tapped` holds housekeepd's Expected keys; `cmdline(pid)` gives a process's argv or None; `tunnels` as classify."""
     findings = []
     groups = {}
     for m in classify(socks, expected, sockets, cmdline, tunnels):
         if unexpected(m, tapped):
-            groups.setdefault((m.sock.proto, m.sock.port, m.prog), []).append(m)
-    for (proto, port, prog), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])):
+            groups.setdefault((m.path, m.sock.port, m.prog), []).append(m)
+    for (path, port, prog), ms in sorted(groups.items(), key=lambda kv: (kv[0][1], kv[0][0], kv[0][2])):
         names = []
         for m in ms:
             for n in m.sock.names:
@@ -177,9 +186,10 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
             if argv:
                 cmd = " (%s)" % hktool.mask_cmdline(argv, CMDLINE_MAX)
         addrs = sorted(set(addr_text(m.sock) for m in ms))
-        how = ", published by a tunnel" if any(m.tunnel for m in ms) else ""
-        findings.append(Finding("warn", listen_key(proto, port, prog), "%s listens on %s port %d/%s%s, not on the expected list%s"
-                                % (who, ", ".join(addrs), port, proto, how, cmd)))
+        protos = "/".join(sorted(set(m.sock.proto for m in ms)))
+        how = ", published by a tunnel" if path == TUNNEL else ""
+        findings.append(Finding("warn", listen_key(path, port, prog), "%s listens on %s port %d/%s%s, not on the expected list%s"
+                                % (who, ", ".join(addrs), port, protos, how, cmd)))
     if expected is None:
         findings.append(Finding("note", "no-list", "no expected list for %s" % host_name))
     return findings
@@ -187,14 +197,14 @@ def judge(socks, expected, host_name, sockets="", tapped=(), cmdline=lambda pid:
 
 def card_line(matches, tapped=()):
     """The card line, without the host name (the card heads each host's section). Counts are per listener key
-    (proto, port, program), the same unit as the warns, so `N not expected` equals the number of warns."""
+    (path, port, program), the same unit as the warns, so `N not expected` equals the number of warns."""
     ports = set(match_key(m) for m in matches)
     bad = set(match_key(m) for m in matches if unexpected(m, tapped))
     n = len(ports)
     if not n:
         return "no listening ports beyond loopback and the tailnet"
     head = "%d listening port%s beyond loopback and the tailnet" % (n, "" if n == 1 else "s")
-    if any(m.tunnel and not beyond(m.sock) for m in matches):
+    if any(m.path == TUNNEL for m in matches):
         head += " or published by a tunnel"
     if bad:
         return "%s, %s" % (head, color("warn", "%d not expected" % len(bad)))    # one warn each
@@ -205,7 +215,7 @@ def card_line(matches, tapped=()):
 
 def detail_lines(matches, tapped=()):
     lines = []
-    for m in sorted(matches, key=lambda m: (m.sock.proto, m.sock.port, addr_text(m.sock))):
+    for m in sorted(matches, key=lambda m: (m.path, m.sock.port, addr_text(m.sock))):
         s = m.sock
         who = ",".join(clean_name(n) for n in s.names) + (" (%s)" % m.unit if m.unit else "")
         if unexpected(m, tapped):
@@ -215,20 +225,22 @@ def detail_lines(matches, tapped=()):
         else:
             e = m.entry
             verdict = "= %s %s %s%s" % (e.proto, e.port, e.process, "  # " + e.comment if e.comment else "")
-        lines.append("%s %s:%d  %s%s  %s" % (s.proto, addr_text(s), s.port, who, "  (tunnel)" if m.tunnel else "", verdict))
+        lines.append("%s %s:%d  %s%s  %s" % (m.path, addr_text(s), s.port, who, "" if m.path == s.proto else "  (%s)" % s.proto,
+                                            verdict))
     return lines
 
 
-def read_tunnels(run, root):
-    """((tunnel targets, this host's addresses), the tunnel programs whose targets can't be told, what didn't answer):
-    hkinv's reading, which the CVE watch shares. No process is read when the site names no tunnel program."""
+def published(run, root):
+    """((tunnel targets, this host's addresses), the tunnel programs whose targets can't be told, those whose configs
+    name no target, what didn't answer): hkinv's reading, which the CVE watch shares. No process is read when the site
+    names no tunnel program."""
     if not hkinv.tunnel_programs():
-        return (set(), set()), [], []
+        return (set(), set()), [], [], []
     silent = []
     procs, host_procs, _ = hkinv.read_procs(at(root, "/proc"), silent)
     host = {p.pid for p in host_procs}
-    targets, ips, unclear = hkinv.read_tunnels(host_procs, [p for p in procs if p.pid not in host], run, root, silent)
-    return (targets, ips), unclear, silent
+    targets, ips, unclear, empty = hkinv.read_tunnels(host_procs, [p for p in procs if p.pid not in host], run, root, silent)
+    return (targets, ips), unclear, empty, silent
 
 
 # -- main ------------------------------------------------------------------------------------------------
@@ -243,7 +255,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     _, sockets_text, _ = run(["systemctl", "list-sockets", "--all", "--no-legend", "--plain"], 10)
     expected = load_expected(Path(expected_dir or Path(__file__).resolve().parent / "expected") / (name + ".txt"))
     socks = parse_ss(ss_text)
-    tunnels, unclear, silent = read_tunnels(run, root)
+    tunnels, unclear, empty, silent = published(run, root)
     argvs = {}
 
     def cmdline(pid):    # read once a run, so the card and the warns key a process alike
@@ -255,8 +267,11 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     tapped = expected_keys(hktool.args(argv).get("expected"))
     report = Report()
     report.md(card_line(matches, tapped))
+    def programs(names):
+        return ", ".join(sorted(set(clean_name(n) for n in names)))
     notes = (["Tunnels not read: " + ", ".join(silent)] if silent else []) + \
-        (["Tunnel targets not known: " + ", ".join(sorted(set(clean_name(u) for u in unclear)))] if unclear else [])
+        (["Tunnel targets not known (no config named, or in a root of its own): " + programs(unclear)] if unclear else []) + \
+        (["Tunnel config names no target: " + programs(empty)] if empty else [])
     if notes:
         report.md("; ".join(notes))
     for f in judge(socks, expected, name, sockets_text, tapped, cmdline, tunnels):
@@ -265,11 +280,11 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
         else:
             report.status(f.level, f.text, f.key)
     if hktool.detail(argv):
-        report.log(detail_lines(matches, tapped), "listeners beyond loopback and the tailnet")
+        report.log(detail_lines(matches, tapped), "listeners beyond loopback and the tailnet or published by a tunnel")
     if notes:
         report.status("note", "; ".join(notes), "tunnels")
     report.emit(out)
-    return hktool.INCOMPLETE if silent else 0
+    return hktool.INCOMPLETE if silent or unclear else 0
 
 
 if __name__ == "__main__":

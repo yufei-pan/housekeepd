@@ -220,21 +220,13 @@ def _good_group(group):
             and _texts(group.get("packages")) and _texts(issues) and all(_CVE.fullmatch(i) for i in issues))
 
 
-def _good_ubuntu(record, cve):
-    """Ubuntu's record of `cve`, in the shape ubuntu_status reads: its own ID, and each package's statuses by release."""
-    packages = record.get("packages") if isinstance(record, dict) else None
-    return (record.get("id") == cve and _dicts(packages)
-            and all(_is_text(p.get("name")) and _dicts(p.get("statuses")) for p in packages)
-            and all(isinstance(s.get("release_codename"), str) and isinstance(s.get("status"), str)
-                    for p in packages for s in p["statuses"]))
-
-
 def _at_floor(count):
     if count < FEED_FLOOR:
         raise NotAnswered("%d entries, under the floor of %d" % (count, FEED_FLOOR))
 
 
 _ABSENT = object()    # the feed's own "no such record"
+NO_RECORD = _ABSENT    # Feeds.ubuntu_record's answer for Ubuntu's own 404: apart from any JSON, `null` included
 
 
 def _osv_absent(answer):
@@ -429,19 +421,15 @@ class Feeds:
         return self._tried(once)
 
     def ubuntu_record(self, cve):
-        """Ubuntu's own record of one CVE (ubuntu_status reads it), or None when Ubuntu says it has none: its 404, in its
-        own shape. Anything else that couldn't be read is NotAnswered."""
-        if not (isinstance(cve, str) and _CVE.fullmatch(cve)):
+        """Ubuntu's own answer for one CVE, parsed JSON of any shape (ubuntu_status judges it, so a record of a shape we
+        don't know costs that CVE alone and is never asked again), or NO_RECORD when Ubuntu says it has none: its 404,
+        in its own shape. NotAnswered is ubuntu.com not answering: no reply, a timeout, any other status, text that isn't JSON."""
+        if not is_cve(cve):
             raise ValueError("not a CVE ID: %r" % (cve,))
         url = "%s/%s.json" % (self.ubuntu_url, cve)
 
         def once():
-            answer = self._fetch(url, absent=_ubuntu_absent)
-            if answer is _ABSENT:
-                return None
-            if not _good_ubuntu(answer, cve):
-                raise NotAnswered("a record of an unknown shape")
-            return answer
+            return self._fetch(url, absent=_ubuntu_absent)
         return self._tried(once)
 
     def _kev_once(self):
@@ -597,15 +585,28 @@ def parse_dnf_info(text):
     return notices
 
 
-def ubuntu_status(record, package, codename):
-    """UbuntuStatus of source `package` in release `codename`, by Ubuntu's record (Feeds.ubuntu_record). NotAnswered
-    when the record can't tell: no entry for the package or for the release, entries that disagree, a word not in
-    UBUNTU_STATUSES, a `released` whose version isn't one. Ubuntu keeps a `released`'s version in `description`."""
-    entries = [p for p in record["packages"] if p["name"] == package]
+def ubuntu_status(record, cve, package, codename):
+    """UbuntuStatus of source `package` in release `codename`, by Ubuntu's record of `cve` (Feeds.ubuntu_record, any
+    shape). NotAnswered, and nothing else, when the record can't tell: a shape we don't know (anything but an object of
+    its own `id` and a `packages` list of objects with a text `name`, and, for this package, `statuses` of objects with
+    a text `release_codename` and `status` and a text or null `description`), no entry for the package or for the
+    release, entries that disagree, a word not in UBUNTU_STATUSES, a `released` whose version isn't one. Ubuntu keeps a
+    `released`'s version in `description`."""
+    packages = record.get("packages") if isinstance(record, dict) else None
+    if not (isinstance(record, dict) and record.get("id") == cve and _dicts(packages)
+            and all(_is_text(p.get("name")) for p in packages)):
+        raise NotAnswered("an unknown shape")
+    entries = [p for p in packages if p["name"] == package]
     if not entries:
         raise NotAnswered("no entry for the package")
+    if not all(_dicts(p.get("statuses")) for p in entries):
+        raise NotAnswered("an unknown shape")
+    rows = [s for p in entries for s in p["statuses"]]
+    if not all(isinstance(s.get("release_codename"), str) and isinstance(s.get("status"), str)
+               and (s.get("description") is None or isinstance(s.get("description"), str)) for s in rows):
+        raise NotAnswered("an unknown shape")
     found = {(s["status"], s.get("description") if s["status"] == "released" else None)    # elsewhere it's only a note
-             for p in entries for s in p["statuses"] if s["release_codename"] == codename}
+             for s in rows if s["release_codename"] == codename}
     if not found:
         raise NotAnswered("no entry for the release")
     if len(found) > 1:
@@ -615,9 +616,14 @@ def ubuntu_status(record, package, codename):
         raise NotAnswered("a status we don't know")
     if status != "released":
         return UbuntuStatus(status, None)
-    if not (isinstance(description, str) and _DEB_VERSION.fullmatch(description)):
+    if not is_version(description):
         raise NotAnswered("a fix with no version")
     return UbuntuStatus(status, description)
+
+
+def is_cve(text):
+    """True for a CVE ID, by its own pattern (an OSV ID can start `CVE-` and be none)."""
+    return isinstance(text, str) and bool(_CVE.fullmatch(text))
 
 
 def is_version(text):

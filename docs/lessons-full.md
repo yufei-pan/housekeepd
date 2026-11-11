@@ -665,20 +665,23 @@ entries go last, in the same commit as the change:
 - Original design was wrong because: "does it run" had two tests. Host packages were judged by what processes have loaded, container packages by what sits on the image's disk, since the package list was already read and the file lists were not. The cheaper test was the looser one, so every unused library in an image could push.
 - Lesson: answer one question by one function wherever its subject sits; a cheaper stand-in for one place (on disk counts as running) turns everything unused there into an alert, and a second copy of the test drifts from the first. Where the real test can't be read, keep the old answer, which errs toward telling.
 ## 2026-11-11 Reachable means beyond loopback or published by a tunnel
-- Changed: the Security card reviews every loopback or tailnet listener that a tunnel running on the host reaches, as it
-  reviews a `beyond` one: same key, same expected list, `published by a tunnel` in its words. It reads tunnels through
+- Changed: the Security card reviews every listener that a tunnel running on the host reaches as a path of its own,
+  key `listen:tunnel/<port>:<program>` and list line `tunnel <port> <process>`, beside the bind's `listen:<proto>/...`:
+  a line or tap for a LAN bind doesn't cover a publication to the internet. It reads tunnels through
   `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule, and it
-  exits 3 when a config or the process list can't be read.
+  exits 3 when a tunnel's targets can't be told (a config not read or not whole, the process list, the addresses, a
+  tunnel program started with no config or in a root of its own).
 - Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
   CVE watch already counted it as exposed; the triage model, reading the card, wrote that nothing listened there.
 - Original design was wrong because: it took "bound beyond loopback and the tailnet" to mean "reachable from outside".
   A tunnel client makes a loopback listener public without binding anything new.
-- Lesson: decide "reachable" from every path in, not from the bind address alone, and read each path once for every
-  card that asks.
+- Lesson: decide "reachable" from every path in, not from the bind address alone, key each path apart so a decision
+  about one never covers another, and read each path once for every card that asks.
 
 ## 2026-11-11 A distribution's own verdict outranks a feed's copy of it
-- Changed: on an Ubuntu host the CVE watch asks Ubuntu's own record for each hit that would push, and Debian's
-  `unimportant` (already in OSV's record) now keeps a known-exploited hit from pushing too, as it did an exposed one.
+- Changed: on an Ubuntu host the CVE watch asks Ubuntu's own record for each hit that would push. Separately, a
+  known-exploited hit Debian rates `unimportant` (Debian's urgency, already in OSV's record) is now a `--detail` line
+  with no push, by the user's pick; Debian's word is a rating, not "not affected", and the card says so.
 - Why we had to change: five false pushes in a week, each a CVE the distribution had already ruled on or not yet looked
   at: OSV's copy listed every release as affected until Ubuntu triaged, and lagged Ubuntu's own `not-affected`.
 - Original design was wrong because: it read the distribution through an aggregator and took the aggregator's default

@@ -15,14 +15,16 @@ and came back shows amber, with no new push:
 Each tier prints one `group` block per program, `cve:kev/<program>` and `cve:net/<program>`: a program's CVEs in a tier are
 one finding, one case and one push, and each CVE keeps its own key. Everything else is a count on the card and a line per package in --detail; `rows=all` prints every ID.
 
-On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release: Ubuntu
-saying `not-affected` or `DNE`, or `released` at or below the installed version (by the host's dpkg), takes it off both
-tiers; `needs-triage` takes it off `net` alone, and the card says it waits on Ubuntu. Debian's `unimportant` (in OSV's
-record) takes a hit off both tiers too. Ubuntu not answering changes nothing, and the card says why.
+On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's own record for this release, so the IDs
+of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `released` at or below the installed
+version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and the card says it
+waits on Ubuntu. Debian rating a hit `unimportant` (in OSV's record) takes it off both tiers, and --detail lists the
+known-exploited ones. Any other answer, or none, changes nothing, and the card says why.
 
 Exit 3, with the note `cve:not-asked`, when anything didn't answer: an absence counts only when it was asked and
-answered, so nothing closes and no baseline is taken. Only names and versions leave the host (a Go program's
-module path and a local Rust crate's name go to OSV too: docs/limitations.md)."""
+answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
+module path and a local Rust crate's name go too: docs/limitations.md), and on Ubuntu the IDs of the CVEs that would
+push go to ubuntu.com."""
 from collections import Counter, namedtuple
 import dataclasses
 import datetime
@@ -63,7 +65,8 @@ _PSEUDO = re.compile(r"\d{14}-[0-9a-f]{12}")    # a commit's stamp: no release o
 _STDLIB = re.compile(r"go(\d+\.\d+)(\.\d+)?")
 _GROUP_NAME = re.compile(r"[^A-Za-z0-9._+@-]")
 GROUP_NAME_MAX = 40
-UBUNTU_CLEARS = ("not-affected", "DNE")    # Ubuntu's words for "not in this release": the hit is off both tiers
+UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": the hit is off both tiers
+UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
 UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
 
 
@@ -89,7 +92,7 @@ class Vuln:
     ubuntu_unread: str = ""    # why Ubuntu was asked and its status could not be read
 
     def cleared(self):
-        """The distribution says this host doesn't have it."""
+        """Off both tiers: Debian rates it unimportant, or Ubuntu says this release doesn't have it."""
         return self.unimportant or self.ubuntu in UBUNTU_CLEARS or self.fixed_here
 
 
@@ -713,22 +716,15 @@ def would_push(subjects, kev, expected):
 def ask_ubuntu(r, subjects, kev, expected):
     """Ubuntu's own status, on an Ubuntu host, for each hit that would push in a package of the host's release (a kept
     container on that release shares it): a few questions a run, so nothing is kept. `released` is compared with the
-    installed version by the host's dpkg. A question not answered leaves the hit as it was and writes why on it. One
-    that failed to read stops the asking: the rest would spend their tries on the same silence."""
+    installed version by the host's dpkg. A question not answered leaves the hit as it was and writes why on it. Each
+    CVE's record is fetched once; one of a shape we don't know costs that CVE alone, and ubuntu.com not answering stops
+    the asking: the rest would spend their tries on the same silence."""
     ecosystem = hkinv.ecosystem(r.info)
     if r.info.id != "ubuntu" or not ecosystem:
         return
-    asked = [(key, s) for key in sorted(would_push(subjects, kev, expected)) if key.startswith("CVE-")
+    asked = [(key, s) for key in sorted(would_push(subjects, kev, expected))
              for s in subjects if s.ecosystem == ecosystem and key in s.vulns]
     records, failed, compared = {}, "", {}
-
-    def record(key):
-        if key not in records:
-            try:
-                records[key] = r.feeds.ubuntu_record(key)
-            except NotAnswered as e:
-                records[key] = e
-        return records[key]
 
     def at_or_above(installed, fixed):
         if (installed, fixed) not in compared:
@@ -739,24 +735,31 @@ def ask_ubuntu(r, subjects, kev, expected):
 
     for key, s in asked:
         v = s.vulns[key]
+        if not cvefeeds.is_cve(key):
+            v.ubuntu_unread = "its ID names no CVE"
+            continue
         if not r.info.codename:
             v.ubuntu_unread = "this release's name not known"
             continue
         if failed:
             v.ubuntu_unread = failed
             continue
-        found = record(key)
-        if isinstance(found, NotAnswered):
-            failed = v.ubuntu_unread = "ubuntu.com did not answer (%s)" % found
-            continue
-        if found is None:
+        if key not in records:
+            try:
+                records[key] = r.feeds.ubuntu_record(key)
+            except NotAnswered as e:
+                failed = v.ubuntu_unread = "ubuntu.com did not answer (%s)" % e
+                continue
+        if records[key] is cvefeeds.NO_RECORD:
             v.ubuntu_unread = "Ubuntu has no record of it"
             continue
         try:
-            v.ubuntu, v.ubuntu_fix = cvefeeds.ubuntu_status(found, s.name, r.info.codename)
+            v.ubuntu, v.ubuntu_fix = cvefeeds.ubuntu_status(records[key], key, s.name, r.info.codename)
         except NotAnswered as e:
             v.ubuntu_unread = "Ubuntu's record has %s" % e
             continue
+        if v.ubuntu == UBUNTU_NO_PACKAGE:
+            v.ubuntu_unread = "Ubuntu has no such package in this release"
         if v.ubuntu_fix:
             here = at_or_above(s.version, v.ubuntu_fix)
             v.fixed_here = bool(here)
@@ -962,37 +965,40 @@ def tiers(subjects, kev):
 
 
 def ubuntu_rows(facts):
-    """[(CVE, package, what Ubuntu said)] for each hit Ubuntu was asked about, in order."""
+    """[(CVE, package, what Ubuntu said, and why it didn't clear the hit)] for each hit Ubuntu was asked about."""
     rows = []
     for s in sorted(facts.subjects, key=lambda s: (s.name, s.version)):
         for key, v in sorted(s.vulns.items()):
-            if v.ubuntu_unread:
-                rows.append((key, s.name, "not read: " + v.ubuntu_unread))
-            elif v.ubuntu:
-                fix = "" if not v.ubuntu_fix else " in %s, %s" % (
-                    v.ubuntu_fix, "at or below the installed %s" % s.version if v.fixed_here else "above the installed %s" % s.version)
-                rows.append((key, s.name, v.ubuntu + fix))
+            if not (v.ubuntu or v.ubuntu_unread):
+                continue
+            said = v.ubuntu or "no status"
+            if v.ubuntu_fix:
+                where = "at or below" if v.fixed_here else "above" if not v.ubuntu_unread else "beside"
+                said += " in %s, %s the installed %s" % (v.ubuntu_fix, where, s.version)
+            rows.append((key, s.name, said + (" (%s)" % v.ubuntu_unread if v.ubuntu_unread else "")))
     return rows
 
 
 def ubuntu_lines(facts):
-    """The card's lines of what Ubuntu's own status did: what it cleared, what waits on its triage, what couldn't be read."""
+    """The card's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
+    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why."""
     cleared, waits, unread = set(), set(), {}
     for s in facts.subjects:
         for key, v in s.vulns.items():
+            name = "%s (%s)" % (key, s.name)
             if v.ubuntu_unread:
-                unread.setdefault(v.ubuntu_unread, set()).add(key)
+                unread.setdefault(v.ubuntu_unread, set()).add(name)
             elif v.ubuntu in UBUNTU_CLEARS or v.fixed_here:
-                cleared.add(key)
+                cleared.add(name)
             elif v.ubuntu == UBUNTU_WAITS and s.exposed and v.rating == "high" and not v.unimportant:
-                waits.add(key)
+                waits.add(name)
     lines = []
     if cleared:
-        lines.append("Ubuntu says not affected or fixed here: " + names_of(cleared))
+        lines.append("Ubuntu says not affected or fixed in this release: " + names_of(cleared))
     if waits:
         lines.append("Waiting on Ubuntu's triage, so no push for being exposed: " + names_of(waits))
-    for why, keys in sorted(unread.items()):
-        lines.append("Ubuntu's status not read (%s): %s" % (why, names_of(keys)))
+    for why, names in sorted(unread.items()):
+        lines.append("Ubuntu's status didn't clear it (%s): %s" % (why, names_of(names)))
     return lines
 
 
@@ -1007,16 +1013,22 @@ def net_text(key, subjects):
 
 def head_line(facts, kev, listed, live, net, tapped):
     words = ["Asked %d of %d" % (facts.asked, facts.packages)]
+    unimportant = {k for s in facts.subjects for k, v in s.vulns.items() if k in kev and v.unimportant} - set(listed)
+    rated = "Debian rates %s unimportant" % ("it" if len(unimportant) == 1 else "them")
     if not kev:
         words.append("the known-exploited list not read")
     elif live:
         words.append("%d known exploited, %d of them running" % (len(listed), len(live)))
     elif listed:
         words.append("%d known exploited, no service runs any" % len(listed))
+    elif unimportant:
+        words.append("%d known exploited, %s" % (len(unimportant), rated))
     elif not facts.asked:
         words.append("no package asked")
     else:
         words.append("none known exploited")
+    if kev and listed and unimportant:
+        words.append("%d more known exploited, %s" % (len(unimportant), rated))
     if net:
         words.append("%d exposed and rated high" % len(net))
     known = {k for s in facts.subjects for k in s.vulns}
@@ -1070,9 +1082,9 @@ def detail_lines(facts, kev, listed, live, net, tapped_keys, all_rows):
                               held_of(listed[k])) for k in sorted(set(listed) - set(live))])
     section("Expected", sorted(tapped_keys))
     section("Ubuntu's own status", ["%s (%s): %s" % (k, cell(name, NAME_MAX), said) for k, name, said in ubuntu_rows(facts)])
-    section("Known exploited, the distribution says not here",
-            sorted({"%s (%s): %s" % (k, cell(s.name, NAME_MAX), "Debian: unimportant" if v.unimportant else "Ubuntu: " + v.ubuntu)
-                    for s in facts.subjects for k, v in s.vulns.items() if k in kev and v.cleared()}))
+    section("Known exploited, Debian rates it unimportant (no push)",
+            sorted({"%s (%s)" % (k, cell(s.name, NAME_MAX)) for s in facts.subjects for k, v in s.vulns.items()
+                    if k in kev and v.unimportant}))
     since = (datetime.date.fromtimestamp(facts.now) - datetime.timedelta(days=RECENT_DAYS)).isoformat()
     recent = sorted((e for e in kev.values() if e["dateAdded"] >= since), key=lambda e: e["dateAdded"], reverse=True)
     section("Added to the list in the last %d days" % RECENT_DAYS,

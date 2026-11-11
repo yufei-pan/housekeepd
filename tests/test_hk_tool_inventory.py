@@ -1196,11 +1196,19 @@ def test_a_tunnel_program_with_no_config_named_says_exposure_is_not_known(tool, 
 
 
 def test_a_tunnel_program_whose_config_gives_no_target_says_so(tool, world, monkeypatch):
-    world.put("run/t.toml", "localPort: 41013\n")
+    world.put("run/t.toml", 'serverAddr = "203.0.113.5"\n')
     world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text
+
+
+def test_a_tunnel_config_naming_a_target_in_a_form_not_read_is_not_answered(tool, world, monkeypatch):
+    world.put("run/t.toml", "localPort: 41013\n")    # YAML: a target the one regex doesn't take
+    world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 3 and "Not answered: tunnel config" in r.text
 
 
 def test_a_tunnel_program_in_a_root_of_its_own_says_so(tool, world, monkeypatch):

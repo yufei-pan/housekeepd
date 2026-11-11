@@ -131,19 +131,24 @@ it doesn't know:
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program that names no config, whose configs give no target, or that runs off the host's
-  root (by program name). These are how things were started, not a source that failed, so the run stays whole. The
+  root (by program name). These are how things were started, not a source that failed, so the run stays whole. A config
+  line that names a target key (`localPort`, `local_port`, ...) in a form the regex doesn't take (an inline table, YAML,
+  an old `.ini`) makes the file unread, never "no target". The
   card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
   would have given rows to aren't named: the card already says `Not answered: packages`.
 - A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1`, `localhost` or this
   host's own name is this host; a value may be quoted either way. Any other name is another host's.
 - The Security card reads tunnels through the same `hkinv.read_tunnels` (and `hkinv.tunneled` for one listener), so a
-  config is parsed by one rule for both. It reads the processes only when the site names a tunnel program. A listener on
-  loopback or the tailnet that a tunnel reaches is reviewed like a `beyond` one: the same key
-  (`listen:<proto>/<port>:<program>`), the same expected list, its text and detail line saying `published by a tunnel`.
-  The key doesn't say how it is reached, so an entry or an Expected tap covers the listener whichever way it is
-  published. A config, an include or the process list that can't be read is exit 3 with `note [tunnels]`, so a published
-  listener's finding never closes because it went unseen; a tunnel program that names no target is a note and the run
-  stays whole, as on the inventory card.
+  config is parsed by one rule for both. It reads the processes only when the site names a tunnel program. Every
+  listener a tunnel reaches, wherever it is bound, is reviewed as a path of its own: key
+  `listen:tunnel/<port>:<program>` (beside the bind's `listen:<proto>/<port>:<program>`, as the inventory's
+  `exposed:tunnel/<port>` sits beside `exposed:<proto>/<port>`), list line `tunnel <port> <process>`, text `published by
+  a tunnel`. A line or an Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet,
+  so a listener both beyond and published needs both. A tunnel whose targets can't be told is exit 3 with
+  `note [tunnels]`, so a published listener's finding never closes because it went unseen: a config, an include, the
+  process list or the addresses not read, a config read but not whole, or a tunnel program started with no config or in
+  a root of its own (its config and its address space aren't the host's). A program whose configs were read whole and
+  name no target is a note, and the run stays whole.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -227,25 +232,37 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   a card count, and `--detail` names the containers that hold it.
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
-  container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's
-  `unimportant` (`cvefeeds.is_unimportant`) is skipped, on both tiers: it is the Debian tracker's own word that the
-  binary package isn't affected, and OSV's record carries it (a release Debian marks `<not-affected>` has no entry, so no
-  hit at all). `--detail` lists a known-exploited CVE so cleared under "Known exploited, the distribution says not here".
+  container counts the programs in it, each looked up in its own file lists, never the whole image. A record with no
+  vector on an exposed program reads its `CVE-` alias, once a run; what is still unrated is `<program>: N unrated`, an
+  `Unknown` tracker group with no fix `N undecided`, neither clear.
+- **Debian's `unimportant`** (`cvefeeds.is_unimportant`, the urgency OSV's record carries from Debian's tracker) keeps a
+  hit off both tiers. Debian uses it for code not built into the binary package, for non-issues in practice, and for
+  packages outside security support, so it is not "not affected": it is Debian's rating, followed on the
+  known-exploited tier by the user's pick (2026-11-11, case 291: a `--detail` line for the scout, no finding or push).
+  The card's head counts such CVEs (`N known exploited, Debian rates them unimportant`) and `--detail` lists them under
+  "Known exploited, Debian rates it unimportant (no push)". A release Debian marks `<not-affected>` has no entry in OSV,
+  so no hit at all.
 - **Ubuntu's own status** (`ask_ubuntu`, after `judge_running`). OSV's Ubuntu records lag Ubuntu's tracker and list
   every release as affected until it triages, so on an Ubuntu host each CVE that would print as a finding (and isn't in
   `expected`), in a package of the host's own release, is asked of `https://ubuntu.com/security/cves/<CVE>.json`
   (`Feeds.ubuntu_record`), for the subject's source package and the release's codename (`VERSION_CODENAME`, else
-  `UBUNTU_CODENAME`, one lowercase word). A kept container on the same release shares the subject, so the answer. Four
-  or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run asks again. `not-affected` and `DNE`
-  take the hit off both tiers; `released` does when the host's `dpkg --compare-versions <installed> ge <fixed>` says so
-  (Ubuntu keeps the fixed version in `description`); `needs-triage` takes it off `net` only, since a known-exploited CVE
-  is rare and costly to miss, and the card says `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`,
-  `pending`, `deferred`, `ignored` and a `released` above the installed version change nothing. No answer changes
-  nothing either, and the card says `Ubuntu's status not read (<why>)`: ubuntu.com not answering (that stops the asking
-  for the run), Ubuntu's 404 (`no record of it`), no entry for the package or the release, entries that disagree, a word
-  we don't know, a `released` with no version, dpkg failing, a release with no codename. It is never exit 3: it only
-  ever takes findings away, so its silence can't close one. `--detail` has a section of each answer. A record with no vector on an exposed program reads its `CVE-` alias, once a run; what is
-  still unrated is `<program>: N unrated`, an `Unknown` tracker group with no fix `N undecided`, neither clear.
+  `UBUNTU_CODENAME`, as written: it is only compared). The IDs of those CVEs leave the host for ubuntu.com, from the
+  host's own address. A kept container on the same release shares the subject, so the answer; one on another release or
+  distribution is never asked. Four or five a run on the fleet (measured 2026-11-11), so nothing is kept: every run
+  asks again. `not-affected` takes the hit off both tiers; `released` does when the host's
+  `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`);
+  `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, and the card says
+  `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`, `pending`, `deferred`, `ignored` and a
+  `released` above the installed version change nothing. `DNE` (no such package in this release) changes nothing
+  either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
+  release lacks is a mismatch to see. Those and no answer change nothing, and the card says
+  `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,
+  ubuntu.com not answering (no reply, a timeout, any status but 200 or its own 404, text that isn't JSON: that stops the
+  asking for the run), Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
+  again), no entry for the package or the release, entries that disagree, a word we don't know, a `released` with no
+  version, dpkg failing, a release with no codename, an ID that names no CVE. `ubuntu_status` takes the record in any
+  shape and answers only an UbuntuStatus or NotAnswered. It is never exit 3: it only ever takes findings away, so its
+  silence can't close one. `--detail` has a section of each answer.
 - **Groups.** Each tier prints one block per program: `status security known=hide again=warn group`, the head
   `warn [cve:net/<program>] CVEs remote, no login, high impact: <where>`, then a line per CVE under its own key. A CVE on
   several programs sits in the first name's group. A KEV group names a program that runs, else a container that runs it.
@@ -265,7 +282,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   When the split of packages by repository failed, every package went to the question and `Not asked` says `package
   origins not read`, also in `--detail`. A running kernel with no IDs is Not asked as `the running kernel`, not clear.
 - `--detail` is the tiers, the list's last 14 days, what runs replaced files, then a line per package with its count;
-  `rows=all` prints the IDs there. Only names and versions leave: `cvefeeds._wire` builds every question.
+  `rows=all` prints the IDs there. Only names and versions leave for OSV: `cvefeeds._wire` builds every question. On
+  an Ubuntu host the IDs of the CVEs that would push go to ubuntu.com too.
 - Cards are per host; metrics are `kev`, `exposed` and `known`.
 
 **Retrying a failed update** (`update-retry`, README "Retrying a failed update"). The Updates card's `update:<unit>`

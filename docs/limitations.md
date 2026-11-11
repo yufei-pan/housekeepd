@@ -190,12 +190,13 @@ don't raise these again.
 - What the operator sees: a push can be about a CVE whose list entry names another product, though the package does
   run, one a vendor already patched without moving the version, or one whose record needs conditions this host doesn't
   meet. On an Ubuntu host each hit that would push is first asked of Ubuntu's own record: one Ubuntu says this release
-  doesn't have (`not-affected`, `DNE`), or fixed at or below the installed version, doesn't push; an exposed one Ubuntu
-  hasn't triaged yet (`needs-triage`) waits on the card with no push until Ubuntu decides, while a known-exploited one
-  still pushes; when Ubuntu's status can't be read the hit pushes as before and the card says why. Debian's
-  `unimportant`, which OSV's record carries, keeps a hit from pushing on either tier. A program run by hand with no
-  terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts as running, so it can push
-  too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host ends each.
+  doesn't have (`not-affected`), or fixed at or below the installed version, doesn't push; an exposed one Ubuntu hasn't
+  triaged yet (`needs-triage`) waits on the card with no push until Ubuntu decides, while a known-exploited one still
+  pushes; any other answer, or none, pushes as before and the card says why. A hit Debian rates `unimportant` (OSV's
+  record carries Debian's urgency) doesn't push on either tier, and a known-exploited one is a `--detail` line. A
+  program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
+  as running, so it can push too. One CVE on three hosts is three pushes. One Expected tap per program and tier per host
+  ends each.
 - Why: telling whether a CVE truly reaches this use takes reading the code, and Ask Claude is one tap on the push.
   This trades a rare false push for not missing a real one. The distribution's own triage is what the feeds lag, so it
   is asked for the few hits that would push, not for every hit.
@@ -206,7 +207,8 @@ don't raise these again.
   count starts again on 2026-11-11.
 - Approved: 2026-11-05, "Accept, write it down (Recommended)"; a record's conditions, 2026-11-06, the pick below, which
   said such pushes stay possible; a program with no terminal, 2026-11-06, "Accept, write it down (Recommended)"; Ubuntu's
-  own status, 2026-11-11, "Ask Ubuntu's status (Recommended)".
+  own status, 2026-11-11, "Ask Ubuntu's status (Recommended)"; Debian's `unimportant` on the known-exploited tier,
+  2026-11-11, "keeping it as a --detail line for the scout but with no finding or push".
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.

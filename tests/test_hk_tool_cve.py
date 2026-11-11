@@ -1903,9 +1903,6 @@ def test_one_detail_run_gives_the_card_and_the_detail(tool, host, fake):
 
 # -- Ubuntu's own status ---------------------------------------------------------------------------------------------
 
-UBUNTU_PRIORITY = {"needs-triage": "medium", "not-affected": "negligible"}
-
-
 def ubuntu_says(fake, cve, status, package="webd", codename="noble", fixed="", more=()):
     """Ubuntu's record of `cve` in its real shape (every top-level key, a package's statuses by release, `upstream`
     beside the releases): `status` for `package` in `codename`, `fixed` in `description` as Ubuntu keeps a fix. `more` are
@@ -1965,19 +1962,30 @@ def test_ubuntu_not_affected_clears_the_exposed_tier(tool, uhost, fake):
     ubuntu_says(fake, A, "not-affected")
     r = go(tool, uhost, fake, ["--detail"])
     assert not r.findings and r.rc == 0 and r.metrics["exposed"] == 0
-    assert "Ubuntu says not affected or fixed here: " + A in r
+    assert "Ubuntu says not affected or fixed in this release: %s (webd)" % A in r
     assert "%s (webd): not-affected" % A in r
     assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
 
 
-@pytest.mark.parametrize("word", ["not-affected", "DNE"])
-def test_ubuntu_not_in_this_release_clears_the_known_exploited_tier(tool, uhost, fake, word):
+def test_ubuntu_not_affected_clears_the_known_exploited_tier(tool, uhost, fake):
     ubuntu_daemon(uhost, fake, A, vector=LOW, addr="127.0.0.1")
     fake.add_kev(A)
-    ubuntu_says(fake, A, word)
+    ubuntu_says(fake, A, "not-affected")
     r = go(tool, uhost, fake, ["--detail"])
     assert not r.findings and r.metrics["kev"] == 0
-    assert "%s (webd): Ubuntu: %s" % (A, word) in r    # under "Known exploited, the distribution says not here"
+    assert "%s (webd): not-affected" % A in r
+
+
+@pytest.mark.parametrize("vector, kev", [(HIGH, False), (LOW, True)])
+def test_ubuntu_no_such_package_in_this_release_pushes_and_says_so(tool, uhost, fake, vector, kev):
+    ubuntu_daemon(uhost, fake, A, vector=vector)
+    if kev:
+        fake.add_kev(A)
+    ubuntu_says(fake, A, "DNE")
+    r = go(tool, uhost, fake, ["--detail"])
+    assert ("cve:kev:" if kev else "cve:net:") + A in r.findings
+    assert "Ubuntu's status didn't clear it (Ubuntu has no such package in this release): %s (webd)" % A in r
+    assert "%s (webd): DNE (Ubuntu has no such package in this release)" % A in r
 
 
 def test_ubuntu_needs_triage_keeps_an_exposed_hit_on_the_card_with_no_push(tool, uhost, fake):
@@ -1985,7 +1993,7 @@ def test_ubuntu_needs_triage_keeps_an_exposed_hit_on_the_card_with_no_push(tool,
     ubuntu_says(fake, A, "needs-triage")
     r = go(tool, uhost, fake)
     assert not r.findings and r.rc == 0
-    assert "Waiting on Ubuntu's triage, so no push for being exposed: " + A in r
+    assert "Waiting on Ubuntu's triage, so no push for being exposed: %s (webd)" % A in r
 
 
 def test_ubuntu_needs_triage_on_a_known_exploited_hit_still_pushes(tool, uhost, fake):
@@ -2008,8 +2016,10 @@ def test_ubuntu_needs_triage_on_the_list_alone_says_no_wait(tool, uhost, fake):
 def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)
-    r = go(tool, uhost, fake)
-    assert "cve:net:" + A in r.findings and "Ubuntu says" not in r and "Waiting" not in r
+    r = go(tool, uhost, fake, ["--detail"])
+    assert "cve:net:" + A in r.findings
+    assert "Ubuntu says" not in r and "Waiting" not in r and "didn't clear" not in r    # an answer, not a failed read
+    assert "%s (webd): %s\n" % (A, word) in r.text
 
 
 def test_ubuntu_released_at_or_below_the_installed_version_clears(tool, uhost, fake):
@@ -2037,7 +2047,7 @@ def test_dpkg_that_cannot_compare_pushes_and_says_why(tool, uhost, fake):
     uhost.dpkg_fails = True
     r = go(tool, uhost, fake)
     assert "cve:net:" + A in r.findings
-    assert "Ubuntu's status not read (dpkg could not compare the versions): " + A in r
+    assert "Ubuntu's status didn't clear it (dpkg could not compare the versions): %s (webd)" % A in r
 
 
 def test_ubuntu_not_answering_pushes_as_before_and_says_why(tool, uhost, fake):
@@ -2045,8 +2055,18 @@ def test_ubuntu_not_answering_pushes_as_before_and_says_why(tool, uhost, fake):
     fake.replies["/ubuntu"] = [("status", 503)] * 3
     r = go(tool, uhost, fake)
     assert {"cve:net:" + A, "cve:net:" + B} <= set(r.findings) and r.rc == 0
-    assert "Ubuntu's status not read (ubuntu.com did not answer (HTTP 503)): %s, %s" % (A, B) in r
+    assert "Ubuntu's status didn't clear it (ubuntu.com did not answer (HTTP 503)): %s (webd), %s (webd)" % (A, B) in r
     assert len(ubuntu_asked(fake)) == 3    # its tries for the first; the second isn't asked into the same silence
+
+
+def test_a_record_of_an_unknown_shape_costs_that_cve_alone(tool, uhost, fake):
+    ubuntu_daemon(uhost, fake, A, B)
+    fake.replies["/ubuntu"] = [("json", [])]    # A's answer: a list
+    ubuntu_says(fake, B, "not-affected")
+    r = go(tool, uhost, fake)
+    assert "cve:net:" + A in r.findings and "cve:net:" + B not in r.findings and r.rc == 0
+    assert "Ubuntu's status didn't clear it (Ubuntu's record has an unknown shape): %s (webd)" % A in r
+    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A, "/ubuntu/%s.json" % B]    # once each, no tries again
 
 
 @pytest.mark.parametrize("setup, why", [
@@ -2055,6 +2075,7 @@ def test_ubuntu_not_answering_pushes_as_before_and_says_why(tool, uhost, fake):
     (lambda fake: ubuntu_says(fake, A, "not-affected", codename="jammy"), "Ubuntu's record has no entry for the release"),
     (lambda fake: ubuntu_says(fake, A, "maybe-later"), "Ubuntu's record has a status we don't know"),
     (lambda fake: ubuntu_says(fake, A, "released", fixed="see notes"), "Ubuntu's record has a fix with no version"),
+    (lambda fake: ubuntu_says(fake, A, "released", fixed=["1.0-1"]), "Ubuntu's record has an unknown shape"),
     (lambda fake: ubuntu_says(fake, A, "not-affected", more=[("webd", "noble", "needed", "")]),
      "Ubuntu's record has entries that disagree"),
 ])
@@ -2063,7 +2084,23 @@ def test_ubuntu_record_that_cannot_tell_pushes_and_says_why(tool, uhost, fake, s
     setup(fake)
     r = go(tool, uhost, fake)
     assert "cve:net:" + A in r.findings
-    assert "Ubuntu's status not read (%s): %s" % (why, A) in r
+    assert "Ubuntu's status didn't clear it (%s): %s (webd)" % (why, A) in r
+
+
+@pytest.mark.parametrize("body", [[], None, "x"])
+def test_a_body_that_is_no_record_never_crashes_the_run(tool, uhost, fake, body):
+    ubuntu_daemon(uhost, fake, A)
+    fake.replies["/ubuntu"] = [("json", body)]
+    r = go(tool, uhost, fake)
+    assert r.rc == 0 and "cve:net:" + A in r.findings and "Ubuntu's record has an unknown shape" in r
+
+
+def test_an_id_that_starts_cve_but_is_none_is_not_asked_and_says_so(tool, uhost, fake):
+    ubuntu_daemon(uhost, fake)
+    hit(fake, record("CVE-2026-1", eco=UBUNTU, name="webd", vector=HIGH), name="webd", version="1.0-1", eco=UBUNTU)
+    r = go(tool, uhost, fake)
+    assert r.rc == 0 and "cve:net:CVE-2026-1" in r.findings and not ubuntu_asked(fake)
+    assert "Ubuntu's status didn't clear it (its ID names no CVE): CVE-2026-1 (webd)" in r
 
 
 def test_ubuntu_is_asked_only_for_what_would_push(tool, uhost, fake):
@@ -2071,7 +2108,29 @@ def test_ubuntu_is_asked_only_for_what_would_push(tool, uhost, fake):
     fake.records[(UBUNTU, "webd", "1.0-1")][2]["severity"] = [{"type": "CVSS_V3", "score": LOW}]    # C: exposed, rated low
     r = go(tool, uhost, fake, ["expected=cve:net:" + B])
     assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]    # B is tapped, C would not push
-    assert "Ubuntu's status not read (Ubuntu has no record of it): " + A in r
+    assert "Ubuntu's status didn't clear it (Ubuntu has no record of it): %s (webd)" % A in r
+
+
+def test_a_known_exploited_tap_skips_the_question(tool, uhost, fake):
+    ubuntu_daemon(uhost, fake, A, vector=LOW)
+    fake.add_kev(A)
+    r = go(tool, uhost, fake, ["expected=cve:kev:" + A])
+    assert not r.findings and not ubuntu_asked(fake)
+
+
+def test_a_kept_container_on_another_release_is_not_cleared_by_the_hosts(tool, uhost, fake):
+    """The host's libc6 and a kept Debian 12 container's: Ubuntu's answer for this release is the host's alone."""
+    uhost.package("libc6", "2.39-0ubuntu8", "Ubuntu")
+    docker(uhost, [ctr("webapp", pid=70)])
+    uhost.proc(70, "/usr/sbin/app", root=uhost.container_root("c70"))
+    hit(fake, record("UBUNTU-" + A, eco=UBUNTU, name="libc6"), name="libc6", version="2.39-0ubuntu8", eco=UBUNTU)
+    hit(fake, record("DEBIAN-" + A, eco="Debian:12", name="libc6"), name="libc6", version="2.36-9", eco="Debian:12")
+    fake.add_kev(A, "GNU", "glibc")
+    ubuntu_says(fake, A, "not-affected", package="libc6")
+    r = go(tool, uhost, fake)
+    assert r.findings["cve:kev:" + A].text == "%s known exploited (GNU glibc): containers webapp" % A
+    assert "Ubuntu says not affected or fixed in this release: %s (libc6)" % A in r
+    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % A]
 
 
 def test_ubuntu_with_no_release_name_is_not_asked_and_says_so(tool, host, fake):
@@ -2080,17 +2139,22 @@ def test_ubuntu_with_no_release_name_is_not_asked_and_says_so(tool, host, fake):
     ubuntu_daemon(host, fake, A)
     r = go(tool, host, fake)
     assert "cve:net:" + A in r.findings and not ubuntu_asked(fake)
-    assert "Ubuntu's status not read (this release's name not known): " + A in r
+    assert "Ubuntu's status didn't clear it (this release's name not known): %s (webd)" % A in r
 
 
 def test_a_debian_host_never_asks_ubuntu(tool, host, fake):
+    host.put("etc/os-release", 'ID=debian\nVERSION_ID=13\nVERSION_CODENAME=trixie\nPRETTY_NAME="Debian GNU/Linux 13 (trixie)"\n')
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH))
-    assert "cve:net:" + A in go(tool, host, fake).findings and not ubuntu_asked(fake)
+    fake.ubuntu_records[A] = {"id": A, "packages": [{"name": "webd", "statuses": [
+        {"release_codename": "trixie", "status": "not-affected", "description": ""}]}]}
+    r = go(tool, host, fake)
+    assert "cve:net:" + A in r.findings and not ubuntu_asked(fake) and "Ubuntu" not in r
 
 
-def test_debian_unimportant_clears_the_known_exploited_tier(tool, host, fake):
+def test_debian_unimportant_on_the_list_is_a_detail_line_with_no_push(tool, host, fake):
     openssl_on_kev(host, fake, urgency="unimportant")
     host.running(50, "/usr/sbin/webd", "webd", maps=["/usr/lib/libssl.so.3"])
     r = go(tool, host, fake, ["--detail"])
     assert not r.findings and r.metrics["kev"] == 0
-    assert "%s (openssl): Debian: unimportant" % A in r
+    assert "1 known exploited, Debian rates it unimportant" in r and "none known exploited" not in r
+    assert "**Known exploited, Debian rates it unimportant (no push)**\n\n- %s (openssl)" % A in r
