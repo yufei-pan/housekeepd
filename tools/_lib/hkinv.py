@@ -1499,6 +1499,22 @@ def _port(text):
     return port if port is not None and port <= 65535 else None
 
 
+_TARGET_HOST = re.compile(r"[A-Za-z0-9._:\[\]-]{1,253}")    # a name or an address; a template (`{{.Envs.X}}`) is neither
+#   253: the longest DNS name
+
+
+def _readable(key, value):
+    """Whether a target key's value is one we read: a port for `localPort`, a name or an address for `localIP`, both
+    for `localAddr`. A value only the tunnel program can read (a template, an environment variable) names a target we
+    can't."""
+    if key == "localPort":
+        return _port(value) is not None
+    if key == "localIP":
+        return bool(_TARGET_HOST.fullmatch(value))
+    host, _, port = value.rpartition(":")
+    return _port(port) is not None and (not host or bool(_TARGET_HOST.fullmatch(host)))
+
+
 def _pair(values, targets):
     """Adds the target of one section's `localIP` and `localPort`, whichever came first."""
     port = _port(values.get("localPort", ""))
@@ -1510,8 +1526,9 @@ def _pair(values, targets):
 def _config_targets(text):
     """({(ip, port)}, [`includes` entries], whole) from a tunnel config. Those files hold tokens: a line is either read by
     the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
-    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line, or a line that
-    isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`)."""
+    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line, a line that
+    isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`), or a
+    target key's value is not one we read (`_readable`: a template the tunnel program fills from its environment)."""
     targets, values, entries, whole = set(), {}, [], True
     for line in text.splitlines():
         if line.lstrip().startswith("["):
@@ -1527,10 +1544,11 @@ def _config_targets(text):
                 whole = False
             else:
                 entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(m.group(4)) if a or b)
+        elif not _readable(m.group(1), m.group(2)):
+            whole = False
         elif m.group(1) == "localAddr":
             host, _, port = m.group(2).rpartition(":")
-            if _port(port) is not None:
-                targets.add((_target_ip(host or TUNNEL_DEFAULT_IP), _port(port)))
+            targets.add((_target_ip(host or TUNNEL_DEFAULT_IP), _port(port)))
         else:
             values[m.group(1)] = m.group(2)
     _pair(values, targets)

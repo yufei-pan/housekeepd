@@ -133,7 +133,8 @@ it doesn't know:
   `name:port`), and for a tunnel program that names no config, whose configs give no target, or that runs off the host's
   root (by program name). These are how things were started, not a source that failed, so the run stays whole. A config
   line that names a target key (`localPort`, `local_port`, ...) in a form the regex doesn't take (an inline table, YAML,
-  an old `.ini`) makes the file unread, never "no target". The
+  an old `.ini`), or a value we can't read (a template the tunnel program fills from its environment, a port that is no
+  port, an address that is neither a name nor an address), makes the file unread, never "no target". The
   card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
   would have given rows to aren't named: the card already says `Not answered: packages`.
 - A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1`, `localhost` or this

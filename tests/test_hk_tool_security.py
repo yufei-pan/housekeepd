@@ -609,6 +609,18 @@ def test_a_config_in_a_form_the_reader_does_not_take_is_incomplete(tunnel_host):
     assert rc == 3
 
 
+@pytest.mark.parametrize("lines", ['localIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"',
+                                   "localIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}",
+                                   'localIP = "{{.Envs.IP}}"\nlocalPort = 6543',
+                                   'localAddr = "127.0.0.1:{{.Envs.APP_PORT}}"', 'localAddr = "${HOST}:6543"'],
+                         ids=["quoted port", "bare port", "address beside a port", "addr port", "addr host"])
+def test_a_target_value_the_reader_cannot_read_is_incomplete_never_no_target(tunnel_host, lines):
+    """The tunnel program fills a template from its environment; we can't, so the target is unread, not absent."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "app"\n%s\n' % lines)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 3 and notes(parsed) == [("note", "tunnels", "Tunnels not read: tunnel config")]
+
+
 def test_a_tunnel_program_naming_no_config_is_incomplete(tunnel_host):
     tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
