@@ -231,13 +231,17 @@ don't raise these again.
 - Why: every package on an image's disk counted as running, so any listed CVE in a library nothing loads pushed: on
   2026-11-11, two pushes for a database image's XSLT library, which only an optional extension uses and no process had
   mapped. Open files count because a JVM reads its `.jar` files through them and maps none.
-- Revisit when: a real attack path through a container library loaded only per job, a missed push for one, or a false
-  push from a reader such as a backup.
+- Revisit when: a real attack path through a container library loaded only per job, a missed push for one, a false
+  push from a reader such as a backup, or a known-exploited CVE missed in a pure-Python, Perl or PHP OS package that a
+  service imports and closes.
 - Approved: 2026-11-11, the user's pick "Draft it for review (Recommended)", whose text named this cost: "a library that
   a container loads only per job (a converter it starts per request) would stop pushing unless it happens to be loaded
   when the tool runs. Host packages already work this way." Open files, 2026-11-11, the user's pick "Count open files too
   (Recommended)", whose text named this cost: "a program that happens to be reading a package's file when the tool runs
-  (a backup going through /usr) makes that package count as running, which can cause a rare false push."
+  (a backup going through /usr) makes that package count as running, which can cause a rare false push." A module an
+  interpreter imported and closed, 2026-11-11, the user's pick "Accept, write it down (Recommended)", whose text read:
+  "Same as the host already. CISA's list rarely names a pure-Python, Perl or PHP distro package. The entry records your
+  OK and says to revisit if such a CVE is ever missed."
 
 ### A process in a root of its own that no container claims runs nothing for the CVE watch
 - Kind: deferred.

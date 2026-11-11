@@ -194,28 +194,29 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
   counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
   of its records. `fixed_in` says only that a fix exists, so a text never gives a version.
-- `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of its
-  packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list hits a
-  host package) of host processes, or a setuid one. A process with a controlling
-  terminal and no TCP or UDP listener doesn't count: it is nearly always a person's or their editor's, and it serves no one. Only an interpreter (the
-  exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
+- `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of
+  its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
+  hits a host package) of host processes, or a setuid one. A process with a controlling terminal and no TCP or UDP
+  listener doesn't count: it is nearly always a person's or their editor's, and it serves no one. Only an interpreter
+  (the exe's name is python, perl, ruby, node, php, lua, tclsh, sh, bash, dash, zsh or java, with any version suffix; a
+  JVM started with `-jar` holds its jar in an open file, not a mapping, so the jar is its script) has a script: its
   first argument that is no option (`-W ignore` and `-X utf8` take their value), when that is an absolute path
   (`python3 -u /usr/bin/x` is `/usr/bin/x`, `python3 -m foo` has none), without a closing slash, which the package
   managers don't spell. A daemon that is a script runs as its interpreter, and `owned_exposure` credits the script's
   owner beside the interpreter's. A file another program was handed is no script: `less README` or `find /usr` runs
-  nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a tool
-  by its process), or a kept running container runs it by the same `runs` test: one of its processes (those sharing the
-  main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
+  nothing, and `nginx -c nginx.conf` doesn't credit `nginx-common`. The running kernel always counts; a Go binary or a
+  tool by its process), or a kept running container runs it by the same `runs` test: one of its processes (those sharing
+  the main process's root; one on a terminal other than the main process's, a person's `docker exec -it`, with no TCP or
   UDP listener in its own network namespace, `hkinv.listens`, doesn't count; a container started with `-t` has its
-  console on all its own processes) runs, maps or has open a file of it, or a file of it in the container is setuid or setgid. Paths are as
-  the container sees them, and the package's files come from the container's own database
-  (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched
-  in place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
+  console on all its own processes) runs, maps or has open a file of it, or a file of it in the container is setuid or
+  setgid. Paths are as the container sees them, and the package's files come from the container's own database
+  (`hkinv.container_package_files`). Each kept container's packages are read from its own database, since one patched in
+  place differs from its image; containers at the same version share a subject, so OSV is asked once. Read only for a
   container package hit by the list (`judge_loaded`). A container counts as running all it holds when that can't be
-  told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none
-  of its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place), or
-  the hit packages' file lists not read whole. On the list with no service running it and no container running it is a
-  card count, and `--detail` names the containers that hold it.
+  told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
+  its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place),
+  or the hit packages' file lists not read whole. On the list with no service running it and no container running it is
+  a card count, and `--detail` names the containers that hold it.
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
   container counts the programs in it, each looked up in its own file lists, never the whole image. Debian's

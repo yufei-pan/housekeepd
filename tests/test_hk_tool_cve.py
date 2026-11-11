@@ -56,12 +56,16 @@ def write_maps(world, pid, paths):
     (world.root / "proc" / str(pid) / "maps").write_text(text)
 
 
-def write_fds(world, pid, targets):
-    """/proc/<pid>/fd, each of `targets` a descriptor's link: a path, or `socket:[inode]` and the like."""
-    base = world.root / "proc" / str(pid) / "fd"
+def write_fds(world, pid, targets, folders=()):
+    """/proc/<pid>/fd, each of `targets` a descriptor's link: a path, or `socket:[inode]` and the like; and its
+    /proc/<pid>/fdinfo, those in `folders` opened with O_DIRECTORY. The flags are octal, as the kernel writes them."""
+    base, info = world.root / "proc" / str(pid) / "fd", world.root / "proc" / str(pid) / "fdinfo"
     base.mkdir()
+    info.mkdir()
     for n, target in enumerate(targets):
         os.symlink(target, str(base / str(n + 3)))
+        flags = 0o100000 | (os.O_DIRECTORY if target in folders else 0)    # O_LARGEFILE, as for every open on 64 bits
+        (info / str(n + 3)).write_text("pos:\t0\nflags:\t0%o\nmnt_id:\t29\nino:\t%d\n" % (flags, n + 100))
 
 
 def write_tty(world, pid, tty):
@@ -101,7 +105,7 @@ class Host(World):
         self.packages.append((name, version, origin))
         self.sources[name] = (source or name, source_version or version)
 
-    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0, fds=()):
+    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0, fds=(), folders=()):
         self.proc(pid, exe, argv=argv)
         if tty:
             write_tty(self, pid, tty)
@@ -110,7 +114,7 @@ class Host(World):
         if maps:
             write_maps(self, pid, maps)
         if fds:
-            write_fds(self, pid, fds)
+            write_fds(self, pid, fds, folders)
 
     def __call__(self, argv, timeout=10, errors="replace"):
         if argv[:2] == ["dpkg-query", "-W"]:
@@ -303,11 +307,12 @@ def test_an_open_file_counts_as_running(tool, host, fake):
 
 
 def test_open_files_are_files_not_sockets_devices_or_folders(tool, host):
+    """A folder is told by its descriptor's flags, never by following the link: the files named here don't exist."""
     host.proc(80, "/usr/bin/server")
-    folder = host.put("usr/lib/x86_64-linux-gnu/libz.so.1").parent    # a real folder: a descriptor's stat follows it
     write_fds(host, 80, ["/srv/a (deleted)", "/srv/b", "socket:[11]", "pipe:[12]", "anon_inode:[eventfd]", "/dev/pts/1",
-                         "/memfd:x (deleted)", str(folder)])
-    assert hkinv.open_files(80, str(host.root / "proc")) == {"/srv/a": True, "/srv/b": False}
+                         "/memfd:x (deleted)", "/usr/lib/x86_64-linux-gnu", "/srv/c"], folders=["/usr/lib/x86_64-linux-gnu"])
+    (host.root / "proc/80/fdinfo/11").unlink()    # /srv/c's: closed after its link was read, so taken as a file
+    assert hkinv.open_files(80, str(host.root / "proc")) == {"/srv/a", "/srv/b", "/srv/c"}
 
 
 @pytest.mark.parametrize("table, state, listens", [("tcp", "0A", True), ("tcp6", "0A", True), ("tcp", "01", False),
@@ -338,9 +343,8 @@ def test_a_listener_is_read_from_the_processs_own_namespace(tool, host):
 
 def test_an_open_folder_is_not_a_file_of_its_package(tool, host, fake):
     openssl_on_kev(host, fake)
-    folder = host.put("usr/lib/ssl/x").parent
-    host.files["libssl3"].append(str(folder))    # a package list names its folders
-    host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=[str(folder)])
+    host.files["libssl3"].append("/usr/lib/ssl")    # a package list names its folders
+    host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=["/usr/lib/ssl"], folders=["/usr/lib/ssl"])
     assert "cve:kev:" + A not in go(tool, host, fake).findings
 
 

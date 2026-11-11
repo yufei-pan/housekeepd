@@ -1307,7 +1307,7 @@ def mapped_files(pid, proc="/proc"):
 
 
 def _fd_targets(pid, proc):
-    """[(the descriptor's link, what it points to)] for a process's open file descriptors: a path, `socket:[inode]`,
+    """[(the descriptor's number, what it points to)] for a process's open file descriptors: a path, `socket:[inode]`,
     `pipe:[inode]` and the like. [] when they can't be read."""
     base = "%s/%s/fd" % (proc, pid)
     try:
@@ -1316,31 +1316,32 @@ def _fd_targets(pid, proc):
         return []
     found = []
     for name in names:
-        link = "%s/%s" % (base, name)
         try:
-            found.append((link, os.readlink(link)))
+            found.append((name, os.readlink("%s/%s" % (base, name))))
         except OSError:    # closed meanwhile
             continue
     return found
 
 
-def _folder(link):
-    """The descriptor is open on a folder. One that can't be asked (closed meanwhile) is taken as a file."""
-    try:
-        return stat.S_ISDIR(os.stat(link).st_mode)
-    except OSError:
-        return False
+_FD_FLAGS = re.compile(r"^flags:\s*([0-7]+)\s*$", re.M)
+
+
+def _folder(pid, fd, proc):
+    """The descriptor is open on a folder, by the flags it was opened with (/proc/<pid>/fdinfo/<fd>): a stat through
+    /proc/<pid>/fd would reach the file itself, which can hang on a dead mount or touch an off-limits path. One whose
+    flags can't be read (closed meanwhile) is taken as a file."""
+    m = _FD_FLAGS.search(_text(_proc_text("%s/%s/fdinfo/%s" % (proc, pid, fd))))
+    return bool(m and int(m.group(1), 8) & os.O_DIRECTORY)
 
 
 def open_files(pid, proc="/proc"):
-    """{path: deleted} for the files a process has open, as mapped_files has its maps: a JVM reads its .jar files so,
-    with none mapped. Sockets, pipes, devices and shared memory are not files, and nor is a folder: package lists name
-    folders, and a process holding `/proc` or a library folder open runs nothing of the packages in it."""
-    found = {}
-    for link, target in _fd_targets(pid, proc):
-        if target.startswith("/") and not target.startswith(_NOT_FILES) and not _folder(link):
-            deleted = target.endswith(_DELETED)
-            found[target[:-len(_DELETED)] if deleted else target] = deleted
+    """The paths of the files a process has open, beside mapped_files' maps: a JVM reads its .jar files so, with none
+    mapped. Sockets, pipes, devices and shared memory are not files, and nor is a folder: package lists name folders,
+    and a process holding `/proc` or a library folder open runs nothing of the packages in it."""
+    found = set()
+    for fd, target in _fd_targets(pid, proc):
+        if target.startswith("/") and not target.startswith(_NOT_FILES) and not _folder(pid, fd, proc):
+            found.add(target[:-len(_DELETED)] if target.endswith(_DELETED) else target)
     return found
 
 
