@@ -605,28 +605,30 @@ def listen_tunnel_keys(parsed):
     return sorted(f.key for f in parsed.findings if f.key.startswith("listen:tunnel/"))
 
 
-def test_a_tunnel_config_that_cannot_be_read_is_one_finding_naming_every_listener(tunnel_host):
-    """Its targets can't be told, so it may publish any listener: one finding of its own for the state, one push, and
-    exit 3, so no published listener's finding closes meanwhile."""
+def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole_run(tunnel_host):
+    """Its targets can't be told, so what it publishes isn't reviewed: one finding of its own for the state, one push,
+    and exit 0 (the user's pick, 2026-11-11, "One finding, whole runs")."""
+    from hkcore import blocks
     (tunnel_host.root / "etc/t.toml").unlink()
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK, WIDE, tcp("100.64.0.7:41901", u("tailapp"))))
-    assert rc == 3 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and listen_tunnel_keys(parsed) == []
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and listen_tunnel_keys(parsed) == []
     f = next(f for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
-    assert f.level == "warn" and f.text.startswith("tunneld's tunnel targets aren't known (config missing), so it may "
-                                                  "publish any of the 4 listeners here: appd 127.0.0.1:6543")
-    assert all(w in f.text for w in ("other 127.0.0.1:9999", "wide *:41902", "tailapp 100.64.0.7:41901"))
-    assert "```status security known=warn" in text
-    assert "Tunnel targets not known, so what it publishes can't be told and nothing published closes: " \
-           "tunneld (config missing)" in text
+    assert (f.level, f.kind, f.known) == ("warn", "security", "warn")
+    assert f.text == "tunneld's tunnel targets aren't known (config missing), so what it publishes here isn't reviewed"
+    line = "Tunnel targets not known, so what it publishes isn't reviewed: tunneld (config missing)"
+    assert [seg.kind for seg in blocks.segments(text) if line in seg.body] == ["markdown"]    # on the card, not a log
 
 
-def test_many_listeners_are_named_up_to_eight_and_counted(tunnel_host):
+def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
     tunnel_host.put("etc/t.toml", 'localPort = "{{.Envs.P}}"\n')
-    many = [tcp("127.0.0.1:%d" % (41000 + n), u("svc%d" % n)) for n in range(52)]
-    rc, text, parsed = tunnel_go(tunnel_host, ss(*many))
-    found = [f for f in parsed.findings if f.key.startswith(("tunnel:", "listen:tunnel/"))]
-    assert [f.key for f in found] == ["tunnel:unknown:tunneld"]    # one finding, not 52
-    assert "any of the 52 listeners here" in found[0].text and found[0].text.endswith(" and 44 more")
+    texts = []
+    for count in (52, 3):
+        many = [tcp("127.0.0.1:%d" % (41000 + n), u("svc%d" % n)) for n in range(count)]
+        rc, text, parsed = tunnel_go(tunnel_host, ss(*many))
+        found = [f for f in parsed.findings if f.key.startswith(("tunnel:", "listen:tunnel/"))]
+        assert rc == 0 and [f.key for f in found] == ["tunnel:unknown:tunneld"]    # one finding, not 52
+        texts.append(found[0].text)
+    assert texts[0] == texts[1]    # no listener list, so its words don't change from run to run
 
 
 @pytest.mark.parametrize("config, why", [
@@ -642,7 +644,7 @@ def test_many_listeners_are_named_up_to_eight_and_counted(tunnel_host):
 def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert rc == 3 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
     assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
@@ -654,28 +656,30 @@ def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunn
 def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tunnel_host, make, why):
     make(tunnel_host)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
-    assert rc == 3 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
     assert listen_tunnel_keys(parsed) == ["listen:tunnel/6543:appd"]    # the read config's real target still reviewed
     assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
-def test_a_tap_on_the_state_covers_the_state_alone(tunnel_host):
+def test_a_tap_on_the_state_covers_that_programs_state_alone(tunnel_host):
+    """For any reason: the key names the program, not why."""
     tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=tunnel:unknown:tunneld"])
-    assert rc == 3 and unknown_keys(parsed) == []
+    assert rc == 0 and unknown_keys(parsed) == []
     assert listen_tunnel_keys(parsed) == ["listen:tunnel/6543:appd"]    # a real publication still shows
 
 
-def test_while_targets_are_unknown_a_published_listener_s_finding_does_not_close(tmp_path, tunnel_host):
-    """A wildcard-bound real target loses its tunnel key when its config stops reading; exit 3 keeps its open
-    finding: an incomplete run closes nothing (hkcore/engine.py, _apply_ok)."""
+def test_while_targets_are_unknown_a_published_listeners_finding_is_not_made_and_the_run_is_whole(tunnel_host):
+    """A wildcard-bound real target loses its tunnel key when its config stops reading, and the run is whole: its open
+    finding closes after two runs (docs/limitations.md, "An open tunnel finding closes when the tunnel's targets stop
+    being readable"); the state's own finding is what pushes."""
     tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "speed"\nlocalPort = 41903\n')
     wide = tcp("*:41903", u("speedy"))
     rc, text, parsed = tunnel_go(tunnel_host, ss(wide))
     assert rc == 0 and "listen:tunnel/41903:speedy" in listen_tunnel_keys(parsed)
     tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "speed"\nlocalPort = "{{.Envs.SPEED_PORT}}"\n')
     rc, text, parsed = tunnel_go(tunnel_host, ss(wide))
-    assert rc == 3 and listen_tunnel_keys(parsed) == [] and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert rc == 0 and listen_tunnel_keys(parsed) == [] and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
 
 
 def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):

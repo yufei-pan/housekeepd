@@ -148,16 +148,17 @@ it doesn't know:
   so a listener both beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
   program's targets aren't known, and why: started with no config named, or in a root of its own (its config and
   address space aren't the host's), or a config missing, not read or not whole, or an include not read
-  (`TUNNEL_FILE_WHYS`). Nothing stands in for the targets. The user's pick (2026-11-11, "Treat as published
-  (Recommended)") is kept as it fails toward a push: the program may publish any listener here, so the card raises one
-  security warn of its own per program, `tunnel:unknown:<program>`, naming why and the listeners (loopback, wildcard,
-  LAN and tailnet alike; the first 8, the rest counted). One finding, one push, however many listeners; an Expected tap
-  on it covers that state alone, never a real `listen:tunnel/...` key, so a later real publication still pushes. The run
-  is exit 3, the engine's one "not answered" mechanism, so no `listen:tunnel/...` finding closes while what is
-  published can't be told (a wildcard-bound real target loses its key when its config stops reading). Exit 3 still lets
-  a new finding push on a host whose baseline is taken; a brand-new host takes none until a whole run, so there the
-  state's finding is a known item and doesn't push. The process list or the addresses not read is exit 3 with `note
-  [tunnels]`. A program whose configs were read whole and name no target is a note, and the run stays whole.
+  (`TUNNEL_FILE_WHYS`). Nothing stands in for the targets on this card. By the user's pick (2026-11-11, "One finding,
+  whole runs (Recommended)"), what such a program publishes isn't reviewed, so the card raises one security warn of its
+  own per program, `tunnel:unknown:<program>`, naming the program and why, with no listener list: the tool can't say
+  which listener is published, so one finding says what one per listener would, and its words don't change from run to
+  run. One finding, one push. An Expected tap on it covers that program's state for any reason (a different why later
+  is the same key), never a real `listen:tunnel/...` key, so a later real publication still pushes. The run stays
+  whole: a new host takes its baseline as usual, and a `listen:tunnel/...` finding still open when the state starts
+  (a wildcard-bound real target loses its tunnel key when its config stops reading) closes after two runs and comes
+  back amber, with no push, when the config reads again (docs/limitations.md, "An open tunnel finding closes when the
+  tunnel's targets stop being readable"). The process list or the addresses not read is exit 3 with `note [tunnels]`.
+  A program whose configs were read whole and name no target is a note, and the run stays whole.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -307,10 +308,13 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   (`snaps not counted`), a container or host package whose file lists didn't read whole counts as live, with the card
   line "File lists not read whole, so all they hold counts as live: container <name>; host packages <names>" (the
   fallback pushes, so nothing closes on it), and the image dates are never asked for. A tunnel whose targets aren't
-  known is not answered, "tunnel targets not known, so exposed findings stay open: <program> (<why>)": a loopback-only
-  program's exposed CVEs can't be ruled out, but aren't made one finding each, and exit 3 keeps open the exposed
-  findings already there. An `osv_detail` answer over its size is that package's alone: its
-  IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
+  known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
+  (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
+  CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
+  counts as exposed through it: <program> (<why>)". A tunnel program whose configs were read whole and name no target
+  has no exposure through it, so it isn't on "Exposure not known". An `osv_detail` answer over its size is that
+  package's alone: its IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not
+  answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
   the card's counts read `So far:`.
 - The card says `K known CVEs, M read, N with a fix`: OSV gives a fix only in a whole record, and most aren't read, so the

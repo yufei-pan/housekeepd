@@ -146,6 +146,7 @@ class Facts:
     advisories: set = dataclasses.field(default_factory=set)    # IDs of records that name no CVE
     replaced: list = dataclasses.field(default_factory=list)    # programs running a deleted file
     exposure_unknown: list = dataclasses.field(default_factory=list)
+    tunnels_unknown: str = ""    # hkinv.unknown_text of the tunnel programs whose targets aren't known, or ""
     lists_unread: list = dataclasses.field(default_factory=list)    # kept containers counted as having all they hold live
     packages_unread: list = dataclasses.field(default_factory=list)    # host packages counted live: their file lists not read
     now: float = 0.0
@@ -873,11 +874,11 @@ def gather(os_info, feeds, run, root="/", expected=()):
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
     unseen = []
-    socks, targets, ips, unknown_tunnels, empty = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
-    if unknown_tunnels:    # what a tunnel publishes can't be told: exposed findings stay open (exit 3), and no CVE is
-        #   made one per stand-in listener
-        facts.not_answered.append("tunnel targets not known, so exposed findings stay open: "
-                                  + hkinv.unknown_text(unknown_tunnels))
+    socks, targets, ips, unknown_tunnels, _ = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
+    if unknown_tunnels:    # it may publish any listener here, so every one counts as exposed through it, and the run is
+        #   whole (the user's pick, 2026-11-11, "One finding, whole runs")
+        targets = targets | {hkinv.EVERY_LISTENER}
+        facts.tunnels_unknown = hkinv.unknown_text(unknown_tunnels)
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)
     listening = {pid for sock in socks for pid in sock.pids}
@@ -920,7 +921,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     judge_loaded(r, facts.kev)
     ask_ubuntu(r, list(r.subjects.values()), facts.kev, set(expected))    # after judge_loaded: what would push needs it
     facts.replaced = replaced_programs(host_procs, maps)
-    facts.exposure_unknown = sorted(set(unknown) | set(empty) | hkinv.unclaimed(socks, procs, taken, targets, ips))
+    facts.exposure_unknown = sorted(set(unknown) | hkinv.unclaimed(socks, procs, taken, targets, ips))
     facts.subjects = list(r.subjects.values())
     facts.lists_unread = sorted(set(r.lists_unread))
     facts.packages_unread = sorted(r.packages_unread)
@@ -1173,6 +1174,9 @@ def card_lines(facts, kev, listed, live, net, tapped):
         (["host packages " + names_of(facts.packages_unread)] if facts.packages_unread else [])
     if unread:    # the fallback pushes, so nothing closes on it: no exit 3
         lines.append("File lists not read whole, so all they hold counts as live: " + "; ".join(unread))
+    if facts.tunnels_unknown:
+        lines.append("Tunnel targets not known, so every listener here counts as exposed through it: "
+                     + facts.tunnels_unknown)
     if facts.exposure_unknown:
         lines.append("Exposure not known: " + names_of(facts.exposure_unknown))
     if facts.not_asked:

@@ -856,10 +856,10 @@ def test_a_large_or_off_limits_tunnel_config_is_not_read_and_says_so(tool, world
     world.proc(308, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/big.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: ["/srv/pool*"])
-    unread = []
+    unknown = []
     procs = [p for p in hkinv.processes(str(world.root / "proc")) if p.pid in (307, 308)]
-    assert hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unread=unread) == set()
-    assert sorted(unread) == ["/run/big.toml", "/srv/pool/c.toml"]
+    assert hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(world.root), unknown=unknown) == set()
+    assert unknown == [("tunnelc", hkinv.TUNNEL_UNREAD)] * 2    # one a process: both files are there, neither read
     r = world.go(tool)
     assert r.rc == 3 and "Not answered: tunnel config" in r.text
 
@@ -917,10 +917,10 @@ def test_a_wildcard_in_the_folder_is_unread_and_never_expanded(tool, including):
     procs = [p for p in hkinv.processes(str(including.root / "proc")) if p.pid == 320]
     for entry in ("/srv/tun/x*/a.toml", "/srv/tun/x?/a.toml", "/srv/tun/x[1]/a.toml"):
         including.put("srv/tun/main.toml", 'includes = ["%s"]\n' % entry)
-        unread = []
-        got = hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(including.root), unread=unread,
+        unknown = []
+        got = hkinv.tunnel_targets(procs, {"tunnelc"}, root=str(including.root), unknown=unknown,
                                    names=lambda folder: asked.append(folder))
-        assert got == set() and len(unread) == 1 and asked == []
+        assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)] and asked == []
         r = including.run('includes = ["%s"]\n' % entry, tool)
         assert r.rc == 3 and "Not answered: tunnel config" in r.text
         assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
@@ -1246,10 +1246,29 @@ def test_an_includes_line_followed_by_a_long_run_of_spaces_is_not_quadratic():
     assert time.monotonic() - start < 10 and not whole and entries == []
 
 
-def test_a_tunnel_program_that_gives_a_target_is_not_unclear():
-    unclear = []
-    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read=lambda path: b"localPort = 41700\n", unclear=unclear)
-    assert got == {("127.0.0.1", 41700)} and unclear == []
+def test_a_tunnel_program_that_gives_a_target_is_neither_unknown_nor_empty():
+    unknown, empty = [], []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read=lambda path: b"localPort = 41700\n",
+                               unknown=unknown, empty=empty)
+    assert got == {("127.0.0.1", 41700)} and unknown == [] and empty == []
+
+
+def test_an_include_that_cannot_be_read_makes_the_targets_unknown():
+    """A file the include names that reads as nothing (over the size limit, or off-limits) never reads as no target."""
+    configs = {"/etc/t/main.toml": b'includes = ["/etc/t/*.toml"]\n', "/etc/t/b.toml": None}
+    unknown = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/main.toml"])], {"tunnelc"}, read=configs.get,
+                               names=lambda folder: ["b.toml"], unknown=unknown)
+    assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)]
+
+
+def test_one_programs_why_never_carries_to_the_next():
+    procs = [proc_of(["t", "-c", "/nowhere-hk/a.toml"], pid=300, exe="/opt/tun/tunnela"),
+             proc_of(["t", "-c", "/etc/b.toml"], pid=301, exe="/opt/tun/tunnelb")]
+    configs = {"/etc/b.toml": b"localPort = 41700\n"}
+    unknown = []
+    got = hkinv.tunnel_targets(procs, {"tunnela", "tunnelb"}, read=configs.get, unknown=unknown)
+    assert got == {("127.0.0.1", 41700)} and unknown == [("tunnela", hkinv.TUNNEL_MISSING)]
 
 
 # -- how a target names this host ------------------------------------------------------------------------------------

@@ -10,12 +10,12 @@ reaches (the site's tunnel programs and their configs, read as the CVE watch rea
 a `tunnel <port> <process>` line: a tunnel publishes it to the internet, which a line for its bind doesn't cover, so a
 socket both beyond and published needs both. When a tunnel program's targets aren't known (hkinv.read_tunnels decides:
 a config or include missing, not read or not whole, or the program started with no config or in a root of its own),
-it may publish any listener here, so it is one security finding of its own, `tunnel:unknown:<program>`, naming why and
-the listeners it may publish: one push for the state, and an Expected tap on it covers that state alone, never a real
-`listen:tunnel/...` key. That run is exit 3 (hktool.INCOMPLETE), so no published listener's finding closes while what
-the tunnel publishes can't be told; on a host whose baseline is taken (exit 3 doesn't take one) the state's finding
-still pushes. The process list or the addresses not read is exit 3 with `note [tunnels]`. A tunnel whose configs were
-read whole and name no target is a note. The readers and the judge take text, so the tests feed them `ss -Hltnup`
+what it publishes isn't reviewed, so that is one security finding of its own a program, `tunnel:unknown:<program>`,
+naming why: one push for the state, and an Expected tap on it covers that program's state for any reason, never a real
+`listen:tunnel/...` key. The run stays whole (the user's pick, 2026-11-11, "One finding, whole runs"), so a
+`listen:tunnel/...` finding still open when the state starts closes after two runs (docs/limitations.md). The process
+list or the addresses not read is exit 3 with `note [tunnels]`. A tunnel whose configs were read whole and name no
+target is a note. The readers and the judge take text, so the tests feed them `ss -Hltnup`
 fixtures; process names are untrusted (they appear in the warn text and the detail log only).
 
 The warns are security findings (`status security known=warn`), keyed `listen:<proto>/<port>:<program>`, or
@@ -40,7 +40,6 @@ Match = namedtuple("Match", "sock unit entry prog path")    # prog: the key's pr
 TUNNEL = "tunnel"    # the path, the list's word and the key's, of what a tunnel publishes
 
 CMDLINE_MAX = 100
-LISTED_MAX = 8    # listeners an unknown tunnel's finding names, as many as the CVE card names on a line; the rest counted
 UNREVIEWED = re.compile(r"seeded (\d{4}-\d\d-\d\d), not reviewed")
 KEY_ODD = re.compile(r"[^\w.@+-]")
 
@@ -248,13 +247,10 @@ def published(run, root):
     return (targets, ips), unknown, empty, silent
 
 
-def unknown_findings(socks, unknown, tapped=()):
-    """One security warn per tunnel program whose targets aren't known, keyed `tunnel:unknown:<program>`: it may publish
-    any listener here, loopback, wildcard, LAN or tailnet alike, since its targets can't be told. Its key is apart from
-    every `listen:tunnel/...`, so a decision on the state never covers a real publication."""
-    listeners = sorted({"%s %s:%d" % (clean_name(s.names[0]), addr_text(s), s.port) for s in socks},
-                       key=lambda w: (int(w.rsplit(":", 1)[1]), w))
-    named = ", ".join(listeners[:LISTED_MAX]) + (" and %d more" % len(listeners[LISTED_MAX:]) if listeners[LISTED_MAX:] else "")
+def unknown_findings(unknown, tapped=()):
+    """One security warn per tunnel program whose targets aren't known, keyed `tunnel:unknown:<program>`, naming the
+    program and why: what it publishes here isn't reviewed. Its key is apart from every `listen:tunnel/...`, so a
+    decision on the state never covers a real publication."""
     whys = {}
     for program, why in unknown:
         whys.setdefault(KEY_ODD.sub("_", clean_name(program)), []).append(why)
@@ -262,9 +258,8 @@ def unknown_findings(socks, unknown, tapped=()):
     for program, reasons in sorted(whys.items()):
         key = "tunnel:unknown:" + program
         if key not in tapped:
-            findings.append(Finding("warn", key, "%s's tunnel targets aren't known (%s), so it may publish any of the %d "
-                                    "listeners here%s" % (program, ", ".join(reasons), len(listeners),
-                                                           ": " + named if listeners else "")))
+            findings.append(Finding("warn", key, "%s's tunnel targets aren't known (%s), so what it publishes here isn't "
+                                    "reviewed" % (program, ", ".join(reasons))))
     return findings
 
 
@@ -297,11 +292,10 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     notes = (["Tunnels not read: " + ", ".join(silent)] if silent else []) + \
         (["Tunnel config names no target: " + programs(empty)] if empty else [])
     if unknown:
-        report.md("Tunnel targets not known, so what it publishes can't be told and nothing published closes: "
-                  + hkinv.unknown_text(unknown))
+        report.md("Tunnel targets not known, so what it publishes isn't reviewed: " + hkinv.unknown_text(unknown))
     if notes:
         report.md("; ".join(notes))
-    for f in unknown_findings(socks, unknown, tapped) + judge(socks, expected, name, sockets_text, tapped, cmdline, tunnels):
+    for f in unknown_findings(unknown, tapped) + judge(socks, expected, name, sockets_text, tapped, cmdline, tunnels):
         if f.key.startswith(("listen:", "tunnel:unknown:")):
             report.status(f.level, f.text, f.key, kind="security", known="warn")
         else:
@@ -311,7 +305,7 @@ def main(argv=None, run=run_cmd, expected_dir=None, out=None, read_cmdline=hktoo
     if notes:
         report.status("note", "; ".join(notes), "tunnels")
     report.emit(out)
-    return hktool.INCOMPLETE if silent or unknown else 0
+    return hktool.INCOMPLETE if silent else 0
 
 
 if __name__ == "__main__":

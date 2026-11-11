@@ -239,6 +239,21 @@ don't raise these again.
 - Revisit when: the feeds name binary packages.
 - Approved: 2026-11-11, "Yes, record it (Recommended)".
 
+### An open tunnel finding closes when the tunnel's targets stop being readable
+- Kind: known limitation.
+- What the operator sees: when a tunnel program's targets stop being readable (its config missing, not read or not
+  whole, an include not read, the program started with no config or moved into a container), the Security card raises
+  one `tunnel:unknown:<program>` finding and its runs stay whole. A `listen:tunnel/...` finding still open when that
+  starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later, saying it cleared.
+  When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
+  Expected taps and list lines are untouched: they are stored, not findings.
+- Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
+  so a state that lasts would have held every finding on the card, and a new host's first baseline, for as long as it
+  lasted. One finding for the state and whole runs keep every other answer working.
+- Revisit when: the engine gets a per-key "not answered" for another reason, such as the inventory's deferred entry
+  below.
+- Approved: 2026-11-11, "Accept (Recommended)".
+
 ### The inventory answers an unread tunnel config and an unclear tunnel program differently
 - Kind: deferred.
 - What the operator sees: `inventory` gives a tunnel config it couldn't read (missing, not whole, a template) "Not

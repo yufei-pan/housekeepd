@@ -1647,17 +1647,15 @@ TUNNEL_INCLUDE = "an include not read"
 TUNNEL_FILE_WHYS = (TUNNEL_MISSING, TUNNEL_UNREAD, TUNNEL_NOT_WHOLE, TUNNEL_INCLUDE)
 
 
-def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None, unclear=None, empty=None, unknown=None):
+def tunnel_targets(procs, programs, read=None, root="/", names=None, empty=None, unknown=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
     `includes` name, one level deep: an included file's own `includes` is not followed, and each file is read once.
     `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them, through the walker, never
     an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker, which
     refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
-    process's /proc/<pid>/cwd. A file or folder that gave nothing goes on `unread`, if given: what it names is then
-    unknown. A tunnel program that names no config goes on `unclear` by program name, if given: that is how it was
-    started, not a file that failed, so it isn't `unread`. One whose configs and includes were all read whole and give it
-    no target goes on `empty`, if given, else on `unclear`. `unknown`, if given, gets (program, why) for each reason a
-    program's targets aren't known: TUNNEL_NO_CONFIG or one of TUNNEL_FILE_WHYS."""
+    process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
+    known: TUNNEL_NO_CONFIG, or one of TUNNEL_FILE_WHYS for a file or folder that gave nothing. A program that names a
+    config, and whose configs and includes were all read whole and give it no target, goes on `empty`, if given."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1668,13 +1666,6 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
             modes = folder_modes(folder, root)
             return None if modes is None else [n for n, mode in modes.items() if mode is None or not stat.S_ISDIR(mode)]
     targets, files, folders = set(), {}, {}
-
-    whys = []    # this program's
-
-    def lost(path, why):
-        whys.append(why)
-        if unread is not None:
-            unread.append(path)
 
     def listed(folder):
         if folder not in folders:
@@ -1698,8 +1689,7 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
         def absolute(path):
             return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
 
-        whys.clear()
-        reached = set()
+        whys, reached = [], set()    # this program's
         for path in _config_paths(p.argv):
             path = absolute(path) or path
             try:
@@ -1708,29 +1698,27 @@ def tunnel_targets(procs, programs, read=None, root="/", unread=None, names=None
                 data = None
             if data is None:
                 gone = path.startswith("/") and not os.path.lexists(at(root, path))
-                lost(path, TUNNEL_MISSING if gone else TUNNEL_UNREAD)
+                whys.append(TUNNEL_MISSING if gone else TUNNEL_UNREAD)
                 continue
             found, entries, whole = _config_targets(_text(data))
             reached |= found
             if not whole:
-                lost(path, TUNNEL_NOT_WHOLE)
+                whys.append(TUNNEL_NOT_WHOLE)
             for entry in entries:
                 entry = absolute(entry)
                 matches = _include_files(entry, listed) if entry else None
                 if matches is None:
-                    lost(entry or "includes", TUNNEL_INCLUDE)
+                    whys.append(TUNNEL_INCLUDE)
                 for match in matches or ():
                     got = included(match)
                     if got is None:
-                        lost(match, TUNNEL_INCLUDE)
+                        whys.append(TUNNEL_INCLUDE)
                     else:
                         reached |= got
         targets |= reached
         program = os.path.basename(p.exe)
-        if not reached and not whys:
-            into = unclear if not _config_paths(p.argv) or empty is None else empty
-            if into is not None:
-                into.append(program)
+        if not reached and not whys and _config_paths(p.argv) and empty is not None:
+            empty.append(program)
         if unknown is not None:
             unknown.extend((program, why) for why in sorted(set(whys)))
             if not _config_paths(p.argv):
@@ -1748,8 +1736,15 @@ def sock_flags(sock, targets, ips):
     return flags
 
 
+EVERY_LISTENER = ("*", 0)    # a target that reaches every listener here: the CVE watch's reading of a tunnel whose
+#   targets aren't known (the user's pick, 2026-11-11: such a tunnel may publish any of them)
+
+
 def tunneled(sock, targets, ips):
-    """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener."""
+    """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener,
+    or `targets` holds EVERY_LISTENER."""
+    if EVERY_LISTENER in targets:
+        return True
     addr = _ip(sock.addr)
     for ip, port in targets:
         if port == sock.port and _here(ip, ips) and (sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr)):
@@ -1785,7 +1780,8 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
     configs were read whole and name no target): the one reading of the tunnels the CVE watch, the Security card and the
     inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config
     named, or in a root of its own, or a config or include failed (TUNNEL_FILE_WHYS). Nothing stands in for the
-    targets not known: each tool says what that state means for it (`unknown_text`)."""
+    targets not known here: each tool says what that state means for it (`unknown_text`; the CVE watch adds
+    EVERY_LISTENER, the Security card raises one finding a program)."""
     unknown, empty = [], []
     programs = tunnel_programs()
     targets = tunnel_targets(host_procs, programs, root=root, empty=empty, unknown=unknown)

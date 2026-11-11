@@ -671,8 +671,8 @@ entries go last, in the same commit as the change:
   a line or tap for a LAN bind doesn't cover a publication to the internet. It reads tunnels through
   `hkinv.read_tunnels`, split out of `read_exposure` so the CVE watch and the card parse a config by one rule, and
   which alone decides that a tunnel's targets aren't known, and why. In that state the card raises one finding of its
-  own per tunnel program, `tunnel:unknown:<program>`, naming the listeners it may publish, and exits 3 so no published
-  listener's finding closes. A first build counted every loopback listener as published under the real
+  own per tunnel program, `tunnel:unknown:<program>`, naming the program and why, and the CVE watch counts every
+  listener as exposed through it; both runs stay whole. A first build counted every loopback listener as published under the real
   `listen:tunnel/...` key: 32 cases at once on the largest host, and a tap on a stand-in would have hidden a later real
   publication. Keying the state apart keeps the user's "Treat as published" (it pushes) as one push.
 - Why we had to change: a loopback service a tunnel published was never checked against the expected list, while the
@@ -681,6 +681,17 @@ entries go last, in the same commit as the change:
   A tunnel client makes a loopback listener public without binding anything new.
 - Lesson: decide "reachable" from every path in, not from the bind address alone, key each path apart so a decision
   about one never covers another, and read each path once for every card that asks.
+- Later the same day (the stack's fix rounds 1 to 3, then a design check): the state "a tunnel's targets aren't known"
+  went through three designs, each giving up one of three things: nothing closes wrongly, nothing is silent, no flood.
+  Exit 3 kept findings open but took no baseline on a new host, so a lasting state there pushed nothing; a stand-in
+  listener set flooded; a per-listener finding repeated one fact 46 times. The engine's only "not answered" is the whole
+  run, which is built for a source that fails for a run or two, not for a state that lasts until someone changes a
+  config. The user's pick, "One finding, whole runs": the Security card raises one `tunnel:unknown:<program>` finding,
+  naming the program and why and no listeners, and the CVE watch counts every listener as exposed; both exit 0. The cost,
+  approved as a limitation, is that a `listen:tunnel/...` finding open when the state starts closes after two runs.
+  Lesson: a tool's "could not look" that can last belongs in a finding of its own, not in exit 3, whose whole-run
+  "not answered" holds every other answer hostage; and when three rounds trade the same three goods, check the design,
+  not the patch.
 
 ## 2026-11-11 A distribution's own verdict outranks a feed's copy of it
 - Changed: on an Ubuntu host the CVE watch asks Ubuntu's own record for each hit that would push. Separately, a

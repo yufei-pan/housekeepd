@@ -1445,10 +1445,10 @@ def test_snap_failing_is_a_label_not_exit_3(tool, host, fake):
 
 @pytest.mark.parametrize("argv, why", [(["/usr/bin/tunneld", "-c", "/etc/gone.toml"], "config missing"),
                                        (["/usr/bin/tunneld"], "no config named")], ids=["missing", "no config"])
-def test_a_tunnel_whose_targets_cannot_be_read_is_one_card_line_and_keeps_exposed_findings_open(tool, host, fake,
-                                                                                                monkeypatch, argv, why):
-    """A loopback-only program's exposed CVEs can't be ruled out, nor made one finding each: the card says so in one
-    line, and exit 3 keeps the exposed findings already open."""
+def test_a_tunnel_whose_targets_cannot_be_read_counts_every_listener_exposed_in_a_whole_run(tool, host, fake,
+                                                                                         monkeypatch, argv, why):
+    """It may publish any listener here (the user's pick, 2026-11-11, "One finding, whole runs"): a loopback-only
+    program's exposed CVE is a finding of its program's group, the card says why in one line, and the run is whole."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.running(60, "/usr/bin/tunneld", argv=argv)
     host.package("webd", "1.0-1")
@@ -1456,9 +1456,37 @@ def test_a_tunnel_whose_targets_cannot_be_read_is_one_card_line_and_keeps_expose
     host.ss = listener("127.0.0.1", 6543, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     r = go(tool, host, fake)
-    assert r.rc == 3 and not [k for k in r.findings if k.startswith("cve:net")]
-    assert r.text.splitlines()[0] == ("Not answered: tunnel targets not known, so exposed findings stay open: tunneld (%s)"
-                                      % why)
+    f = r.findings["cve:net:" + A]
+    assert r.rc == 0 and "webd (exposed tunnel/6543)" in f.text and f.group == "cve:net/webd"
+    assert "Not answered" not in r
+    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % why
+            in r.text.splitlines())
+
+
+def test_unknown_targets_give_the_same_exposed_findings_as_a_config_naming_every_listener(tool, host, fake, monkeypatch):
+    """The measured case in small: what a readable config publishes, the unknown state counts too, and more."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.package("webd", "1.0-1")
+    host.running(50, "/usr/sbin/webd", "webd")
+    host.ss = listener("127.0.0.1", 6543, "webd", 50)
+    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
+    host.put("etc/t.toml", "localPort = 6543\n")
+    readable = go(tool, host, fake)
+    host.put("etc/t.toml", 'localPort = "{{.Envs.P}}"\n')
+    unknown = go(tool, host, fake)
+    assert readable.rc == unknown.rc == 0
+    assert {k: f.text for k, f in readable.findings.items()} == {k: f.text for k, f in unknown.findings.items()}
+    assert "Tunnel targets not known" in unknown and "Tunnel targets not known" not in readable
+
+
+def test_a_tunnel_config_read_whole_that_names_no_target_is_no_unknown_exposure(tool, host, fake, monkeypatch):
+    """Its exposure is known: none."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.put("etc/t.toml", 'serverAddr = "203.0.113.5"\n')
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Exposure not known" not in r and "Tunnel targets not known" not in r
 
 
 def test_an_image_whose_date_is_gone_does_not_stop_the_run(tool, host, fake):
