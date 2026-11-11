@@ -218,12 +218,13 @@ def test_dashboard_colour_on_a_tty_and_under_watch(srv, tmp_path):
         assert "\x1b[" in outfile.read_text()
 
 
-def tty_run(args, env, *, stdin_input=None, timeout=20):
-    return tty_run_cmd([sys.executable, str(HK / "bin" / "hk"), *args], env, timeout=timeout)
+def tty_run(args, env, *, stdin_input=None, timeout=20, until=None):
+    return tty_run_cmd([sys.executable, str(HK / "bin" / "hk"), *args], env, timeout=timeout, until=until)
 
 
-def tty_run_cmd(cmd, env, *, timeout=20, wait_for=None):
-    """Runs cmd with a pty as stdout/stdin; returns what it printed (kills it if wait_for appears)."""
+def tty_run_cmd(cmd, env, *, timeout=20, wait_for=None, until=None):
+    """Runs cmd with a pty as stdout/stdin; returns what it printed (kills it if wait_for appears, or once `until` is
+    true of what it printed so far)."""
     master, slave = pty.openpty()
     p = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, env=base_env(env), close_fds=True)
     os.close(slave)
@@ -242,6 +243,8 @@ def tty_run_cmd(cmd, env, *, timeout=20, wait_for=None):
                 if not chunk:
                     break
                 data += chunk
+                if until is not None and until(data.decode(errors="replace")):
+                    break
             elif p.poll() is not None:
                 break
     finally:
@@ -252,7 +255,10 @@ def tty_run_cmd(cmd, env, *, timeout=20, wait_for=None):
 
 
 def test_watch_redraws_and_hides_the_cursor_on_a_tty(srv):
-    out = tty_run(["--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.2"], {"COLUMNS": "100"}, timeout=2)
+    """It reads until the third frame is drawn, not for a fixed 2 s: a loaded host can spend that on Python's start
+    and the first status call. The deadline only stops a hung hk."""
+    out = tty_run(["--socket", srv.sock, "--token-file", srv.token_file, "-n", "0.2"], {"COLUMNS": "100"}, timeout=60,
+                  until=lambda out: out.count("2 things need you") >= 3)
     assert out.count("\x1b[H\x1b[2J") >= 3 and "\x1b[?25l" in out and out.count("2 things need you") >= 3
 
 

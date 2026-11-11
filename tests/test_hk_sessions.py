@@ -308,13 +308,17 @@ def test_one_status_call_costs_a_few_milliseconds_on_a_hundred_records(tmp_path)
                for _ in range(5))
     part = sessions.status_part(claude, turns, {1}, {}, zellij_url=ZELLIJ, proc=proc)
     assert len(part["sessions"]) == 95 and all(s["shell"].endswith("/work") for s in part["sessions"])
+    # 100 ms of CPU: 12x the 8.2 ms median in sessions.py's docstring, and 6x the slowest of 128 calls run 64 at a time
+    # on a host at load 230 (15.4 ms; 2026-11-11). A read per poll grown out of all proportion still fails it
     assert best < 0.1, best
 
 
 def _timed(fn):
-    t = time.perf_counter()
+    """The CPU time `fn` takes in this thread (where status_part does all its work), not the wall clock: on a loaded
+    host the wall clock counts the wait for a CPU too, which made 228 ms of a 10 ms call under a full -n 32 run."""
+    t = time.thread_time()
     fn()
-    return time.perf_counter() - t
+    return time.thread_time() - t
 
 
 # -- in the status --------------------------------------------------------------------------------------------------
