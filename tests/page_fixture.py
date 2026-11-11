@@ -12,6 +12,7 @@ fake data and `printf` tools only. It still listens on loopback unless told othe
 origin, so pass --page-url with the URL the browser opens. Prints its URL once it is ready; SIGTERM ends it."""
 import argparse
 import datetime
+import json
 from pathlib import Path
 import secrets
 import shutil
@@ -149,6 +150,34 @@ def scripts():
             *[[{"text": "You said something: this is the fake."}, {"result": "success", "text": "done"}]] * SPARE_TURNS]
 
 
+# The Claude Code sessions the strip under the header shows: (pid, name, status, waitingFor, Remote Control id, in zellij)
+# under a made-up /proc, as Claude Code 2.1.322 writes their records (hkcore/sessions.py). The long name has nowhere to
+# wrap, for the 375 px check.
+SESSIONS = [(4101, "web-app", "busy", None, "session_01FixtureWebApp", True),
+            (4102, "docs", "waiting", "input needed", "session_01FixtureDocs", True),
+            (4103, "unbroken" * 6, "idle", None, None, False),
+            (4104, "infra", "busy", None, None, True),
+            (4105, "a <b>planted</b> name", "idle", None, "session_01Fixture\"><b>", False)]
+ZELLIJ_SERVER = 4000
+
+
+def seed_sessions(claude, proc):
+    def entry(pid, ppid, argv):
+        (proc / str(pid)).mkdir(parents=True)
+        (proc / str(pid) / "stat").write_text("%d (x) S %d %s 7000 0 0\n" % (pid, ppid, " ".join(["0"] * 17)))
+        (proc / str(pid) / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+    entry(ZELLIJ_SERVER, 1, ("/usr/bin/zellij", "--server", "/run/zellij/contract_version_1/work"))
+    (claude / "sessions").mkdir(parents=True)
+    for n, (pid, name, status, waiting_for, bridge, zellij) in enumerate(SESSIONS):
+        entry(pid, ZELLIJ_SERVER if zellij else 1, ("claude",))
+        record = {"pid": pid, "sessionId": "00000000-0000-4000-8000-%012d" % pid, "cwd": "/srv/%s" % name,
+                  "startedAt": int(time.time() * 1000) - 60000 * (len(SESSIONS) - n), "procStart": "7000",
+                  "version": "2.1.322", "kind": "interactive", "entrypoint": "cli", "name": name, "nameSource": "user",
+                  "status": status, **({"waitingFor": waiting_for} if waiting_for else {}),
+                  **({"bridgeSessionId": bridge} if bridge else {})}
+        (claude / "sessions" / ("%d.json" % pid)).write_text(json.dumps(record))
+
+
 FIXED = None    # the disk check's flag file, set by main()
 
 
@@ -240,13 +269,16 @@ def main():
         config = Config(timezone="UTC", db=base / "db" / "h.sqlite", socket=base / "web.sock",
                         cli_token=base / "cli.token", web_dir=HK / "web", out_dir=base / "out", events_listen=None,
                         tools_dirs=(base / "tools",), tokens={"vps": TEST_TOKEN},
+                        zellij_url="https://zellij.example/main",
                         agent=AgentConfig(command=fake.path, typed_mode="auto", max_running=32),
                         scout=ScoutConfig(at=datetime.time(6, 0), max_new=10))    # only the daemon's loop looks at `at`
         config.db.parent.mkdir()
         config.out_dir.mkdir()
         store = Store(config.db)
+        seed_sessions(base / "claude", base / "proc")
         engine = Engine(store, config, hosts, tools, env={"HK_SOCKET": str(config.socket), "PATH": "/usr/bin:/bin",
-                                                          "HK_TOKEN_FILE": str(config.cli_token), "HOME": str(base)})
+                                                          "HK_TOKEN_FILE": str(config.cli_token), "HOME": str(base)},
+                        claude_dir=base / "claude", proc_root=base / "proc")
         server = _Server((args.bind, args.port), engine, config, time.time)
         url = "http://%s:%d/" % (args.bind, server.server_address[1])
         config.page_url = args.page_url or url

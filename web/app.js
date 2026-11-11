@@ -112,6 +112,67 @@ function syncChildren(parent, els) {
   }
 }
 
+// -- the Claude Code sessions ----------------------------------------------------------------------------------
+
+let claudeDrawn = "";    // the status's `claude` as last drawn: a poll redraws the strip only when it changed
+
+// A link out of the page, opened in its own tab; a link the server sent that isn't plainly http(s) is no link.
+function outLink(url, cls, text) {
+  const href = safeHref(url);
+  return href && /^https?:\/\//i.test(href)
+    ? el("a", { class: cls, href, target: "_blank", rel: "noopener noreferrer" }, text) : null;
+}
+
+// One open session: its name (its Remote Control page when it has one), its state in the server's words (amber when it
+// waits for you), `shell` into the zellij session it runs in, and its folder's last part, the whole path its tooltip.
+function sessionEl(c) {
+  const name = String(c.name ?? "");
+  const folder = String(c.folder ?? "");
+  const short = folder.replace(/\/+$/, "").split("/").pop();
+  const waiting = c.state === "waiting";
+  return el("li", { class: `sess${waiting ? " sess-wait" : ""}`, title: folder || null },
+    outLink(c.link, "sess-name", name) || el("span", { class: "sess-name" }, name),
+    el("span", { class: waiting ? "sess-state c-warn" : "sess-state dim" }, String(c.words ?? "")),
+    outLink(c.shell, "sess-shell", "shell"),
+    short && short !== name ? el("span", { class: "sess-folder dim" }, short) : null);
+}
+
+// housekeepd's own agent, apart from the user's sessions: the server's words, a part naming a case a link to it.
+function agentItemEl(a) {
+  const parts = (Array.isArray(a.parts) ? a.parts : []).map((p) => {
+    const text = String((p && p.text) ?? "");
+    return p && caseId(p.case) ? el("a", { href: `#case/${p.case}` }, text) : text;
+  });
+  return el("li", { class: `sess sess-agent${a.state === "waiting" ? " sess-wait" : ""}` }, parts);
+}
+
+// The strip under the header: the sessions oldest first, so a chip never moves under a finger; then what could not be
+// read; then the agent. A folder that could not be read says why, never "no session".
+function claudeEls(cl) {
+  const list = Array.isArray(cl.sessions) ? cl.sessions.filter((c) => c && typeof c === "object") : [];
+  const n = Number.isInteger(cl.unreadable) && cl.unreadable > 0 ? cl.unreadable : 0;
+  const items = [];
+  if (cl.error) items.push(el("li", { class: "sess-note dim" }, `Claude Code sessions: ${String(cl.error)}`));
+  else if (!list.length && !n) items.push(el("li", { class: "sess-note dim" }, "No Claude Code session is open."));
+  items.push(...list.map(sessionEl));
+  if (n) {    // each may be a session that is open: never "none open" then
+    items.push(el("li", { class: "sess-note dim" },
+      `${n}${list.length ? " more" : ""} session record${n === 1 ? "" : "s"} could not be read`));
+  }
+  if (cl.agent && typeof cl.agent === "object") items.push(agentItemEl(cl.agent));
+  return items;
+}
+
+function renderClaude(s) {
+  const box = $("claude");
+  const cl = s.claude && typeof s.claude === "object" ? s.claude : null;
+  box.hidden = !cl;    // a daemon that sends none
+  const sig = cl ? JSON.stringify(cl) : "";
+  if (!cl || sig === claudeDrawn) return;
+  claudeDrawn = sig;
+  box.replaceChildren(...claudeEls(cl));
+}
+
 // -- the verdict and the findings ------------------------------------------------------------------------------
 
 // A fix button. On a finding's line it names that finding (`of`), so the run can lead to a safe-list offer.
@@ -2316,6 +2377,7 @@ async function poll() {
     openIds = ids;
     banner("");
     const now = serverNow();
+    renderClaude(s);
     renderAsk(s);
     renderSummary(s, now);
     renderCards(s);

@@ -1127,3 +1127,115 @@ def test_a_cut_box_keeps_its_header_lines_and_a_line_more():
         assert len(box) == 5 and box[-1].startswith("╰")    # the borders, two lines, the "more" line
         hidden = int(re.match(r"│ … (\d+) more lines: run without -n", box[3]).group(1))
         assert hidden + 2 == len(_box_of(whole, 80, name)) - 2    # the whole box's body: 2 shown and the count
+
+
+# -- the Claude Code sessions line (the status's `claude`, hkcore/sessions.py) ----------------------------------------
+
+def _session(name, state, **more):
+    words = {"working": "working", "idle": "idle", "waiting": "waiting for you (input needed)"}.get(state, "state unknown")
+    return {"id": "id-" + name, "pid": 100, "name": name, "folder": "/srv/" + name, "started": NOW, "state": state,
+            "words": words, "waiting_for": "", "link": "", "shell": "", **more}
+
+
+def _agent(cases, waiting=()):
+    if len(cases) == 1:
+        parts = [{"text": "housekeepd's agent: " + ("waiting for you on " if waiting else "working on ")},
+                 {"text": "case %d" % cases[0], "case": cases[0]}]
+    else:
+        parts = [{"text": "housekeepd's agent: %d turns (cases " % len(cases)}]
+        for i, c in enumerate(cases):
+            parts += ([{"text": ", "}] if i else []) + [{"text": str(c), "case": c}]
+        parts.append({"text": ")" + (", %d waiting for you" % len(waiting) if waiting else "")})
+    return {"state": "waiting" if waiting else "working", "cases": list(cases), "waiting": list(waiting), "parts": parts}
+
+
+def claude_status(sessions=(), agent=None, error="", unreadable=0, base=None):
+    st = base or host_status()
+    st["claude"] = {"folder": "/home/op/.claude", "error": error, "sessions": list(sessions), "unreadable": unreadable,
+                    "agent": agent}
+    return st
+
+
+SIX = [_session("api", "working"), _session("web", "working"), _session("shop", "waiting"),
+       _session("docs", "working"), _session("infra", "idle"), _session("cli", "working")]
+SIX_LINE = ("Claude: 6 open · 4 working · 1 waiting for you (shop) · 1 idle · housekeepd's agent: working on "
+            "case 123")
+
+
+def test_the_claude_line_sits_right_under_the_verdict_with_the_counts():
+    out = render_dashboard(claude_status(SIX, _agent([123])), 200, False).splitlines()
+    assert out[0] == "2 things need you · 1 note" and out[1] == SIX_LINE
+    assert out[2] == "● hub: smbd.service failed"
+
+
+def test_waiting_names_and_a_waiting_agent_are_amber():
+    out = render_dashboard(claude_status(SIX, _agent([12, 15], [15])), 300, True)
+    line = next(l for l in out.splitlines() if "Claude:" in plain(l))
+    assert line.startswith("Claude: 6 open · 4 working · \x1b[33m1 waiting for you (shop)\x1b[0m · 1 idle · ")
+    assert line.endswith("\x1b[33mhousekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you\x1b[0m")
+    calm = render_dashboard(claude_status(SIX[:2], _agent([7])), 300, True)
+    assert "\x1b[33m" not in next(l for l in calm.splitlines() if "Claude:" in plain(l))
+
+
+def _claude_block(lines):
+    """The Claude line as drawn: from its first line to the line before the first finding."""
+    first = next(i for i, l in enumerate(lines) if l.startswith("Claude:"))
+    end = next(i for i, l in enumerate(lines) if l.startswith("● "))
+    return first, lines[first:end]
+
+
+@pytest.mark.parametrize("width", [20, 40, 60])
+def test_the_claude_line_wraps_whole_and_never_passes_the_width(width):
+    names = ["a-rather-long-session-name-%d" % i for i in range(3)]
+    st = claude_status([_session(n, "waiting") for n in names], _agent([12, 15], [12]))
+    for color in (False, True):
+        assert all(vwidth(l) <= width for l in render_dashboard(st, width, color).splitlines())
+    first, block = _claude_block(render_dashboard(st, width, False).splitlines())
+    want = ("Claude: 3 open · 3 waiting for you (%s) · housekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you"
+            % ", ".join(names))
+    assert len(block) > 1 and "".join(block).replace(" ", "") == want.replace(" ", "")    # nothing lost
+
+
+def test_the_claude_line_is_never_cut_by_the_head_fitting():
+    st = claude_status([_session("session-%d" % i, "waiting") for i in range(12)], _agent([1, 2, 3]),
+                       base=busy_status())
+    whole = render_dashboard(st, 80, False).splitlines()
+    first, block = _claude_block(whole)
+    assert first == 1 and len(block) == 3 and block[0].startswith("Claude: 12 open · 12 waiting for you (session-0")
+    for rows in (24, 30, 40):
+        out = render_dashboard(st, 80, False, rows=rows).splitlines()
+        assert len(out) <= rows - 1
+        assert _claude_block(out) == (first, block), rows    # whole, where it was
+        assert "+43 more (hk status)" in out    # the findings stay too; the notes and cases gave way
+
+
+def test_no_claude_line_for_another_hosts_dashboard_or_from_a_daemon_that_sends_none():
+    st = claude_status(SIX, _agent([123]))
+    assert "Claude:" not in render_dashboard(st, 200, False, host="gpu1")
+    assert "Claude:" not in render_dashboard(st, 200, False, host="hub")    # `hk hub` is a host's view too
+    assert "Claude:" not in render_dashboard(host_status(), 200, False)
+    assert "Claude:" not in render_status(st, 200, False)    # `hk status` is the verdict and the findings
+
+
+def test_a_folder_that_could_not_be_read_is_a_dim_line_saying_why():
+    st = claude_status(error="can't read /home/op/.claude/sessions: Permission denied")
+    out = render_dashboard(st, 200, True).splitlines()
+    assert out[1] == "\x1b[2mClaude: can't read /home/op/.claude/sessions: Permission denied\x1b[0m"
+    assert "none open" not in render_dashboard(st, 200, False)
+
+
+def test_none_open_and_what_could_not_be_read_are_said():
+    assert render_dashboard(claude_status(), 200, False).splitlines()[1] == "Claude: none open"
+    st = claude_status([_session("x", "compacting")], _agent([12, 15], [15]), unreadable=2)
+    assert render_dashboard(st, 200, False).splitlines()[1] == (
+        "Claude: 1 open · 1 in another state · 2 records unreadable · housekeepd's agent: 2 turns (cases 12, 15), 1 "
+        "waiting for you")
+    st = claude_status(unreadable=1)    # one that may be open: never "none open"
+    assert render_dashboard(st, 200, False).splitlines()[1] == "Claude: 1 record unreadable"
+
+
+def test_session_names_are_drawn_safe():
+    st = claude_status([_session("evil\x1b]0;owned\x07‮", "waiting")])
+    out = render_dashboard(st, 200, True)
+    assert "\x1b]" not in out and "\x07" not in out and "‮" not in out
+    assert "evil�]0;owned��" in plain(out)

@@ -26,7 +26,7 @@ from hkcore.config import AgentConfig, Config, ScoutConfig, load_hosts
 from hkcore.engine import Engine
 from hkcore.store import MODEL, Store
 from hkcore.toolspec import ArgError, load_tools
-from test_hk_term import NOW, host_status
+from test_hk_term import NOW, SIX, SIX_LINE, _agent, claude_status, host_status
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 TOKEN = "cli-test-token"
@@ -157,6 +157,17 @@ def test_dashboard_shows_verdict_findings_cards(srv):
     assert "→ hk run unit-restart --host hub unit=smbd" in out
     assert run_hk(["dashboard"], srv, env={"COLUMNS": "120"})[1] == out == run_hk([], srv, prog="hwstat",
                                                                                    env={"COLUMNS": "120"})[1]
+
+
+def test_dashboard_has_the_claude_line_and_status_json_carries_the_list(srv):
+    srv.engine.status_result = claude_status(SIX, _agent([123]))
+    out = run_hk([], srv, env={"COLUMNS": "200"})[1].splitlines()
+    assert out[0].startswith("2 things need you") and out[1] == SIX_LINE
+    assert run_hk([], srv, prog="hwstat", env={"COLUMNS": "200"})[1].splitlines()[1] == SIX_LINE
+    assert "Claude:" not in run_hk(["ops@gpu1"], srv, env={"COLUMNS": "200"})[1]    # another host's dashboard
+    code, out, _ = run_hk(["status", "--json"], srv)
+    claude = json.loads(out)["claude"]
+    assert claude["sessions"] == SIX and claude["agent"]["cases"] == [123]
 
 
 def test_dashboard_host_filter_and_hide_flags(srv):

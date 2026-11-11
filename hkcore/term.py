@@ -651,6 +651,44 @@ def _limit_lines(status):
     return [safe(agent["limit_text"])] if agent.get("limit_text") else []
 
 
+def _amber(text):
+    """`text` (already safe) as an amber colour span."""
+    i = SPAN_LEVELS.index("warn")
+    return chr(_MARK_OPEN + i) + text + chr(_MARK_CLOSE + i)
+
+
+def claude_line(claude):
+    """The dashboard's one line on the Claude Code sessions open on the hub (the status's `claude`, sessions.py), as
+    (safe text with its colour marks, style), or None from a daemon that sends none: the counts by state, the names of
+    those waiting for you in amber, then housekeepd's agent in the server's words. A folder that could not be read is a
+    dim line saying why, never "none open"."""
+    if not isinstance(claude, dict):
+        return None
+    if claude.get("error"):
+        return "Claude: " + safe(claude["error"]), "dim"
+    open_ = [s for s in claude.get("sessions") or [] if isinstance(s, dict)]
+    states = [s.get("state") for s in open_]
+    waiting = [safe(s.get("name") or "?") for s in open_ if s.get("state") == "waiting"]
+    unreadable = claude.get("unreadable") if isinstance(claude.get("unreadable"), int) else 0
+    parts = ["%d open" % len(open_)] if open_ else [] if unreadable else ["none open"]    # an unreadable one may be open
+    if states.count("working"):
+        parts.append("%d working" % states.count("working"))
+    if waiting:
+        parts.append(_amber("%d waiting for you (%s)" % (len(waiting), ", ".join(waiting))))
+    if states.count("idle"):
+        parts.append("%d idle" % states.count("idle"))
+    unknown = len(states) - states.count("working") - len(waiting) - states.count("idle")
+    if unknown:
+        parts.append("%d in another state" % unknown)
+    if unreadable:
+        parts.append("%d record%s unreadable" % (unreadable, "" if unreadable == 1 else "s"))
+    agent = claude.get("agent") if isinstance(claude.get("agent"), dict) else None
+    if agent:
+        words = safe("".join(str(p.get("text") or "") for p in agent.get("parts") or [] if isinstance(p, dict)))
+        parts.append(_amber(words) if agent.get("state") == "waiting" else words)
+    return "Claude: " + " · ".join(parts), None
+
+
 def _compact_prompt(p, width):
     """One line. The way to answer shows only when all of what it answers does; otherwise it says where to read it."""
     if p.get("kind") == "question":
@@ -673,8 +711,8 @@ def _head(status, host, width, compact=False, room=None):
     per finding cut to the width, at most NEED_SHOWN of them, then the notes packed into dim lines (the same note on
     several cases folded into one). `room` (compact only, the watch view short of rows): while the head has more
     lines, the findings' "→" button lines go, then the notes become one count line (when they take more than one),
-    then the cases list is cut, ending with its "+N more" line. The verdict, the findings, the prompts and the
-    suggestions line are never cut, so the head can still have more."""
+    then the cases list is cut, ending with its "+N more" line. The verdict, the Claude line (claude_line), the
+    findings, the prompts and the suggestions line are never cut, so the head can still have more."""
     findings = [f for f in status.get("findings") or [] if host is None or f.get("host") == host]
     need = [f for f in findings if f["level"] in ("warn", "fail")]
     notes = [f for f in findings if f["level"] == "note"]
@@ -691,6 +729,9 @@ def _head(status, host, width, compact=False, room=None):
            else "yellow" if need or cases or prompts else "blue" if notes else "green")
     lines = []
     _emit(lines, verdict, "bold " + top, width)
+    claude = claude_line(status.get("claude")) if compact and host is None else None
+    if claude:    # one logical line, wrapped: never cut by the fitting below
+        _emit(lines, claude[0], claude[1], width, ready=True)
     if host is None and status.get("tools_off_line"):
         _emit(lines, status["tools_off_line"], "dim", width, "clip" if compact else "wrap")
     if compact:

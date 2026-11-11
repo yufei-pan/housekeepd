@@ -98,6 +98,35 @@ code, pre { font-family: var(--mono); font-size: max(13px, 0.86em); }
 
 main { max-width: 1600px; margin: 0 auto; padding: 0 16px 48px; }
 
+/* the Claude Code sessions open on the hub, one chip each, wrapping on a phone; housekeepd's agent is the dashed one */
+.sessions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+}
+.sess {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.sess-wait { border-color: var(--amber); background: var(--amber-bg); }
+.sess-agent { display: block; border-style: dashed; }    /* its words and case links flow as one sentence */
+.sess-name { font-weight: 500; }
+.sess-state, .sess-shell, .sess-folder { font-size: 13px; }
+.sess-note { padding: 3px 0; font-size: 14px; }
+
 .banner {
   background: var(--red-bg);
   color: var(--text);

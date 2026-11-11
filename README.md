@@ -390,6 +390,23 @@ that didn't work: its code is one look at that case, for 24 hours, even after th
 its result when the turn ends, and so does a typed turn of 2 minutes or more; a restart in between doesn't lose this, and
 a Stop cancels it. With `fix_buttons = "view"` all of these buttons are links to the case.
 
+**Your Claude Code sessions.** The strip under the page's header lists the Claude Code sessions open on the hub, oldest
+first, so a chip never moves under your finger: its name (a link to its Remote Control page on claude.ai, when Remote
+Control is on), its state (`working`, `idle`, or `waiting for you` in amber, with what it waits for), `shell` (its
+zellij session on the web, when it runs in one and `zellij_url` is set) and its folder's last part (the whole path is
+the chip's tooltip). housekeepd's own turns are never among them: they are one dashed item at the end while a turn runs,
+`housekeepd's agent: working on case 123` with the case a link, amber while one waits on a prompt. With none open the
+strip says so. The hub's own dashboard in `hk` has the same as one line under the verdict, `Claude: 6 open · 4 working ·
+1 waiting for you (web) · 1 idle · housekeepd's agent: working on case 123`, the waiting names in amber; `hk <host>` has
+none. Nothing here opens a case or pushes. The list comes from Claude Code's own records of the daemon's user
+(`$CLAUDE_CONFIG_DIR/sessions`, else `~/.claude/sessions`), read on every status call: a record counts while its process
+runs with the start time it names, only interactive sessions are listed (no `claude --bg` sessions, no subagents), and
+only `<pid>.json` files are read there, never the `.key` files beside them. A folder that can't be read says why, and a
+record that doesn't parse while its process runs is counted as unreadable: neither reads as "none open". `/api/status`
+has it as `claude`: `folder`, `error`, `unreadable`, `sessions` (each `id`, `pid`, `name`, `folder`, `started`, `state`
+(one of `working`, `idle`, `waiting`, `unknown`), `words`, `waiting_for`, `link`, `shell`) and `agent` (null, or
+`state`, `cases`, `waiting` and `parts`: its words in order, a part with `case` naming that case).
+
 ### Tools Claude writes
 
 Claude can write a tool, and nothing it writes runs until you have read it. In a conversation it runs `hk tool propose
@@ -502,9 +519,9 @@ marked seeded and not reviewed.
 fitted to the terminal's width; with `--watch` or `-n` it fits the height too, so the verdict and what needs you stay at
 the top. When it doesn't fit, the head gives way to the cards, but is not shortened below half the rows: the `→` button
 lines go first, then the notes become a count (only when they take more than one line), then the cases list is cut to
-`+N more cases`. The verdict, the findings, the prompts and the suggestions line are never cut that way, so the head can
-be longer. The tallest boxes are cut first, each keeping at least its header lines and one more, and ending `… N more
-lines: run without -n`. A terminal too short for the verdict and the findings shows their top and a last line saying how
+`+N more cases`. The verdict, the Claude line (see Claude Code), the findings, the prompts and the suggestions line are
+never cut that way, so the head can be longer. The tallest boxes are cut first, each keeping at least its header lines
+and one more, and ending `… N more lines: run without -n`. A terminal too short for the verdict and the findings shows their top and a last line saying how
 many lines are cut. The same note on several cases is one entry naming them all, wrapped onto more lines when it is
 long. `hk` talks to the daemon over its root-only socket, so it runs as root on the hub. Most commands take `--json`.
 

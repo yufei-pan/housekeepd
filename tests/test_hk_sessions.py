@@ -1,0 +1,296 @@
+"""The Claude Code sessions in the status (hkcore/sessions.py): made-up records in a temp config folder, and a made-up
+/proc beside them (one test uses the real one), shaped as Claude Code 2.1.322 writes them. No real session is read."""
+import builtins
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+import pytest
+
+from hkcore import sessions
+from hkcore.config import AgentConfig, Config, load_hosts
+from hkcore.engine import Engine
+from hkcore.store import Store
+from hk_testlib import HOSTS_TOML, make_fake_claude, wait_until
+
+T0 = 1_794_350_000_000    # ms, as startedAt is written
+ZELLIJ = "https://hub.example/main"
+
+
+def proc_entry(proc, pid, ppid=1, start="5000", argv=("claude",), comm="claude"):
+    """A made-up /proc/<pid>: `stat` with the parent and start time where the kernel puts them (fields 4 and 22,
+    after a command name that may hold spaces and parentheses), and `cmdline`, NUL-separated and NUL-ended."""
+    d = Path(proc) / str(pid)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "stat").write_text("%d (%s) S %d %s %s 0 0 0\n" % (pid, comm, ppid, " ".join(["0"] * 17), start))
+    (d / "cmdline").write_bytes(b"".join(a.encode() + b"\0" for a in argv))
+
+
+def record(folder, at, sid, **fields):
+    """<folder>/sessions/<at>.json with every field the real records carry, the ones a test names replaced."""
+    rec = {"pid": at, "sessionId": sid, "cwd": "/srv/%s" % sid, "startedAt": T0 + at, "procStart": "5000",
+           "version": "2.1.322", "peerProtocol": 1, "peerFeatures": ["notify_idle"], "kind": "interactive",
+           "entrypoint": "cli", "pidDomain": "linux:0123:pid:[4026531836]", "asksForConvertedSkills": False,
+           "messagingSocketPath": "/tmp/made-up/%d.sock" % at, "name": sid, "nameSource": "user",
+           "nameSince": T0, "updatedAt": T0 + 9, "status": "idle", "statusUpdatedAt": T0 + 9}
+    rec.update(fields)
+    for k in [k for k, v in rec.items() if v is ...]:
+        del rec[k]    # `field=...`: the record doesn't have it
+    path = Path(folder) / "sessions" / ("%d.json" % at)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(rec))
+    return path
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Every path opened while the test runs, through os.open or open()."""
+    seen = []
+    real_os_open, real_open = os.open, io.open
+
+    def os_open(path, *a, **kw):
+        seen.append(str(path))
+        return real_os_open(path, *a, **kw)
+
+    def py_open(path, *a, **kw):
+        seen.append(str(path))
+        return real_open(path, *a, **kw)
+    monkeypatch.setattr(os, "open", os_open)
+    monkeypatch.setattr(builtins, "open", py_open)
+    monkeypatch.setattr(io, "open", py_open)
+    return seen
+
+
+def test_only_open_interactive_sessions_show_in_start_order_and_no_key_file_is_opened(tmp_path, opened):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 101, "busy-one", status="busy", bridgeSessionId="session_01AbCdEfGhIjKlMnOpQrStUv",
+           startedAt=T0 + 50)
+    record(claude, 102, "waits", status="waiting", waitingFor="input needed", startedAt=T0 + 10)    # started first
+    record(claude, 103, "dead")    # no /proc/103: the record outlived its process
+    record(claude, 104, "reused", procStart="1234")    # /proc/104 is another process, started at 5000
+    record(claude, 105, "bg", kind="background")
+    (claude / "sessions" / "106.json").write_text('{"pid": 106, "sessionId": "torn"')    # cut short
+    (claude / "sessions" / "107.json").write_text("not json")    # its process is gone too: nothing to count
+    for pid in (101, 102, 104, 105, 106):
+        proc_entry(proc, pid)
+    for pid in (101, 102):
+        (claude / "sessions" / ("%d.key" % pid)).write_text("peer-token-never-read")
+    opened.clear()    # what the test wrote: from here on, only what the reader opens
+    part = sessions.open_sessions(claude, proc=proc)
+    assert part["error"] == "" and part["unreadable"] == 1 and part["folder"] == str(claude)
+    assert [s["name"] for s in part["sessions"]] == ["waits", "busy-one"]
+    waits, busy = part["sessions"]
+    assert (waits["state"], waits["words"], waits["waiting_for"], waits["link"]) == (
+        "waiting", "waiting for you (input needed)", "input needed", "")
+    assert (busy["state"], busy["words"], busy["link"]) == (
+        "working", "working", "https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv")
+    assert busy["id"] == "busy-one" and busy["pid"] == 101 and busy["folder"] == "/srv/busy-one"
+    assert busy["started"] == (T0 + 50) / 1000 and busy["shell"] == ""
+    assert opened and not any(p.endswith(".key") for p in opened)
+    assert {Path(p).name for p in opened if "/sessions/" in p} == {"101.json", "102.json", "104.json", "105.json",
+                                                                  "106.json"}    # a dead pid's record isn't even read
+
+
+def test_a_state_claude_code_adds_later_and_a_missing_one_are_shown_as_such(tmp_path):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 201, "new-word", status="compacting")
+    record(claude, 202, "no-word", status=...)
+    record(claude, 203, "odd-word", status=7)
+    for pid in (201, 202, 203):
+        proc_entry(proc, pid)
+    got = {s["name"]: (s["state"], s["words"]) for s in sessions.open_sessions(claude, proc=proc)["sessions"]}
+    assert got == {"new-word": ("unknown", 'state "compacting"'), "no-word": ("unknown", "state unknown"),
+                   "odd-word": ("unknown", "state unknown")}
+
+
+def test_a_record_missing_what_open_needs_is_unreadable_and_one_without_a_name_uses_its_folder(tmp_path):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 301, "no-start", procStart=...)
+    record(claude, 302, "no-kind", kind=...)
+    record(claude, 303, "wrong-pid", pid=999)
+    record(claude, 304, "bool-pid", pid=True)
+    record(claude, 305, "nameless", name=..., cwd="/srv/web-app/")
+    record(claude, 306, "blank", name="  ", cwd=...)
+    (claude / "sessions" / "307.json").write_text("[1, 2]")
+    for pid in range(301, 308):
+        proc_entry(proc, pid)
+    part = sessions.open_sessions(claude, proc=proc)
+    assert part["unreadable"] == 5
+    assert [(s["name"], s["folder"]) for s in part["sessions"]] == [("web-app", "/srv/web-app/"), ("blank"[:8], "")]
+
+
+def test_a_real_process_is_open_while_it_runs_and_not_after(tmp_path):
+    """The real /proc, with a real child: its start time is what Claude Code writes as procStart."""
+    claude = tmp_path / "claude"
+    child = subprocess.Popen(["sleep", "60"])
+    try:
+        start = (Path("/proc") / str(child.pid) / "stat").read_text().rsplit(")", 1)[1].split()[19]
+        record(claude, child.pid, "real-child", procStart=start)
+        assert [s["name"] for s in sessions.open_sessions(claude)["sessions"]] == ["real-child"]
+        record(claude, child.pid, "real-child", procStart=str(int(start) + 1))
+        assert sessions.open_sessions(claude)["sessions"] == []    # another process with this pid
+        record(claude, child.pid, "real-child", procStart=start)
+    finally:
+        child.kill()
+        child.wait()
+    assert sessions.open_sessions(claude)["sessions"] == []
+
+
+@pytest.mark.parametrize("bridge", [None, ..., "", "session_", "session_01Ab-Cd", "session_01Ab/../x",
+                                    "https://claude.ai/code/session_01Ab", "SESSION_01Ab", "session_01Ab\n", 12,
+                                    ["session_01Ab"]])
+def test_a_bridge_id_that_is_not_one_gives_no_link(tmp_path, bridge):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 401, "s", bridgeSessionId=bridge)
+    proc_entry(proc, 401)
+    (s,) = sessions.open_sessions(claude, proc=proc)["sessions"]
+    assert s["link"] == ""
+
+
+def test_a_session_in_a_zellij_pane_gets_its_shell_link(tmp_path):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    proc_entry(proc, 900, ppid=1, argv=("/opt/bin/zellij", "--server", "/run/zellij/contract_version_1/my work"),
+               comm="zellij")
+    proc_entry(proc, 901, ppid=900, argv=("/bin/bash",), comm="bash")
+    proc_entry(proc, 501, ppid=901)    # claude, under bash, under the server
+    proc_entry(proc, 502, ppid=1)    # started outside zellij
+    proc_entry(proc, 910, ppid=1, argv=("/opt/bin/zellij", "attach", "work"), comm="zellij")    # a client, not a server
+    proc_entry(proc, 503, ppid=910)
+    proc_entry(proc, 504, ppid=905)    # its parent has gone
+    for pid in (501, 502, 503, 504):
+        record(claude, pid, "s%d" % pid)
+    shells = {s["name"]: s["shell"] for s in sessions.open_sessions(claude, zellij_url=ZELLIJ, proc=proc)["sessions"]}
+    assert shells == {"s501": "https://hub.example/my%20work", "s502": "", "s503": "", "s504": ""}
+    none = sessions.open_sessions(claude, proc=proc)["sessions"]    # no zellij_url: no shell links
+    assert [s["shell"] for s in none] == ["", "", "", ""]
+
+
+@pytest.mark.parametrize("base, session, want", [
+    ("https://hub.example/", "work", "https://hub.example/work"),
+    ("https://hub.example", "work", "https://hub.example/work"),
+    ("https://hub.example/main", "work", "https://hub.example/work"),
+    ("https://hub.example/main?x=1#y", "work", "https://hub.example/work"),
+    ("https://hub.example/zellij/main", "work", "https://hub.example/zellij/work"),    # a base_url prefix stays
+    ("https://hub.example/zellij/", "a/b?c#d:e", "https://hub.example/zellij/a%2Fb%3Fc%23d%3Ae"),
+    ("https://hub.example/zellij/", "..", ""),
+    ("https://hub.example/zellij/", "", ""),
+    ("", "work", ""),
+])
+def test_the_shell_link_replaces_the_last_path_part(base, session, want):
+    assert sessions.shell_url(base, session) == want
+
+
+def test_a_folder_that_cannot_be_read_says_why_and_never_no_sessions(tmp_path):
+    missing = sessions.open_sessions(tmp_path / "nowhere", proc=tmp_path)
+    assert missing["sessions"] == [] and missing["error"] == "can't read %s: No such file or directory" % (
+        tmp_path / "nowhere" / "sessions")
+    (tmp_path / "file" ).mkdir()
+    (tmp_path / "file" / "sessions").write_text("a file, not a folder")
+    assert "Not a directory" in sessions.open_sessions(tmp_path / "file", proc=tmp_path)["error"]
+    empty = tmp_path / "empty"
+    (empty / "sessions").mkdir(parents=True)
+    assert sessions.open_sessions(empty, proc=tmp_path) == {"folder": str(empty), "error": "", "sessions": [],
+                                                            "unreadable": 0}
+
+
+def test_the_agents_turns_are_its_item_and_never_the_users_chips(tmp_path):
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    record(claude, 601, "mine", startedAt=T0)
+    record(claude, 602, "agent-turn")    # a turn of housekeepd's agent: matched by sessionId
+    for pid in (601, 602):
+        proc_entry(proc, pid)
+    part = sessions.status_part(claude, {12: "agent-turn"}, set(), proc=proc)
+    assert [s["name"] for s in part["sessions"]] == ["mine"]
+    assert part["agent"] == {"state": "working", "cases": [12], "waiting": [],
+                             "parts": [{"text": "housekeepd's agent: working on "}, {"text": "case 12", "case": 12}]}
+    nothing = sessions.status_part(claude, {}, {7}, proc=proc)    # no turn: no item, and the record is the user's
+    assert nothing["agent"] is None and [s["name"] for s in nothing["sessions"]] == ["mine", "agent-turn"]
+    waits = sessions.status_part(claude, {12: "agent-turn"}, {12, 99}, proc=proc)["agent"]
+    assert waits["state"] == "waiting" and waits["waiting"] == [12]
+    assert "".join(p["text"] for p in waits["parts"]) == "housekeepd's agent: waiting for you on case 12"
+    two = sessions.status_part(claude, {15: "x", 12: "agent-turn"}, {15}, proc=proc)["agent"]
+    assert "".join(p["text"] for p in two["parts"]) == "housekeepd's agent: 2 turns (cases 12, 15), 1 waiting for you"
+    assert [p["case"] for p in two["parts"] if "case" in p] == [12, 15] and two["state"] == "waiting"
+
+
+def test_config_dir_follows_the_daemons_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    assert sessions.config_dir() == tmp_path / "cc"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert sessions.config_dir() == tmp_path / "home" / ".claude"
+
+
+def test_one_status_call_costs_a_few_milliseconds_on_a_hundred_records(tmp_path):
+    """The figure in sessions.py's docstring, kept honest: 100 live records, each in a zellij pane two levels down. The
+    bound is loose (a loaded host): what it catches is a read per poll growing out of all proportion."""
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    proc_entry(proc, 2, ppid=1, argv=("/usr/bin/zellij", "--server", "/run/zellij/work"), comm="zellij")
+    for i in range(100):
+        proc_entry(proc, 1000 + i, ppid=3000 + i)
+        proc_entry(proc, 3000 + i, ppid=2, argv=("bash",), comm="bash")
+        record(claude, 1000 + i, "s%d" % i, status=("busy", "idle", "waiting")[i % 3])
+        (claude / "sessions" / ("%d.key" % (1000 + i))).write_text("never read")
+    turns = {i: "s%d" % i for i in range(5)}
+    best = min(_timed(lambda: sessions.status_part(claude, turns, {1}, zellij_url=ZELLIJ, proc=proc)) for _ in range(5))
+    part = sessions.status_part(claude, turns, {1}, zellij_url=ZELLIJ, proc=proc)
+    assert len(part["sessions"]) == 95 and all(s["shell"].endswith("/work") for s in part["sessions"])
+    assert best < 0.1, best
+
+
+def _timed(fn):
+    t = time.perf_counter()
+    fn()
+    return time.perf_counter() - t
+
+
+# -- in the status --------------------------------------------------------------------------------------------------
+
+def test_the_status_lists_the_sessions_and_the_running_turn_as_the_agents(tmp_path):
+    """A real Engine and AgentRunner over the fake claude: a turn waiting on a prompt is the agent's amber item, and
+    its record is never one of the user's sessions."""
+    fake = make_fake_claude(tmp_path / "fake", [[{"ask": {"tool": "Bash", "input": {"command": "uptime"},
+                                                          "description": "from the test"}, "output": "ok"},
+                                                 {"result": "success", "text": "done"}]])
+    config = Config(timezone="UTC", db=tmp_path / "db" / "h.sqlite", socket=tmp_path / "web.sock",
+                    cli_token=tmp_path / "cli.token", tools_dirs=(tmp_path / "tools",), zellij_url=ZELLIJ,
+                    agent=AgentConfig(command=fake.path, typed_mode="auto"))
+    config.db.parent.mkdir()
+    (tmp_path / "tools").mkdir()
+    store = Store(config.db)
+    claude, proc = tmp_path / "claude", tmp_path / "proc"
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {}, claude_dir=claude, proc_root=proc)
+    try:
+        proc_entry(proc, 701)
+        record(claude, 701, "mine", status="busy", bridgeSessionId="session_01Mine")
+        assert engine.status(time.time())["claude"]["agent"] is None
+        cid = engine.agent.ask(None, "what is the uptime?", time.time())
+        wait_until(lambda: store.open_prompts(cid), timeout=30)
+        proc_entry(proc, 702)
+        record(claude, 702, "agent-de", status="waiting", sessionId=engine.agent.turn_sessions()[cid])
+        part = engine.status(time.time())["claude"]
+        assert [s["name"] for s in part["sessions"]] == ["mine"]
+        assert part["sessions"][0]["link"] == "https://claude.ai/code/session_01Mine"
+        assert part["agent"]["state"] == "waiting" and part["agent"]["cases"] == [cid]
+        assert part["folder"] == str(claude) and part["error"] == ""
+    finally:
+        engine.agent.close()
+        engine.close()
+        store.close()
+
+
+def test_an_engine_made_without_a_folder_reads_the_daemons_own(monkeypatch, tmp_path):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "cc"))
+    config = Config(timezone="UTC", db=tmp_path / "h.sqlite", tools_dirs=(tmp_path / "tools",))
+    (tmp_path / "tools").mkdir()
+    store = Store(config.db)
+    engine = Engine(store, config, load_hosts(HOSTS_TOML), {})
+    try:
+        part = engine.status(time.time())["claude"]
+        assert part["folder"] == str(tmp_path / "cc") and part["error"].startswith("can't read ")
+    finally:
+        engine.close()
+        store.close()

@@ -81,6 +81,13 @@ def test_ask_section_is_hidden_until_the_first_status_and_above_the_summary():
     assert ask < html.index('class="summary"')
 
 
+def test_the_sessions_strip_is_right_under_the_header_and_hidden_until_the_first_status():
+    html = (WEB / "index.html").read_text()
+    strip = html.index('<ul id="claude" class="sessions" aria-label="Claude Code sessions" hidden></ul>')
+    assert html.index("</header>") < strip < html.index('id="banner"') < html.index('id="ask"') < html.index('id="verdict"')
+    assert html.index("<main>") < strip
+
+
 def test_page_references_only_local_files():
     for name in FILES:
         text = _without_comments(name, (WEB / name).read_text())
@@ -337,6 +344,13 @@ def test_page_fixture_starts_and_serves_its_cases():
         code, body = _fixture_call(port, "GET", "/api/cases/%d" % long[0]["case"])
         whole = json.loads(body)["agent"]["prompts"][0]
         assert code == 200 and len(whole["shown"]) == 2000 and " " not in whole["shown"] and "raw" not in whole
+
+        claude = status["claude"]    # the strip under the header: made-up sessions, and the seeded turns as the agent's
+        assert [s["name"] for s in claude["sessions"]] == ["web-app", "docs", "unbroken" * 6, "infra",
+                                                           "a <b>planted</b> name"]
+        assert [bool(s["link"]) for s in claude["sessions"]] == [True, True, False, False, False]
+        assert [s["shell"] for s in claude["sessions"]][:2] == ["https://zellij.example/work"] * 2
+        assert claude["agent"]["state"] == "waiting" and len(claude["agent"]["cases"]) > 1
 
         kinds = {c["kind"] for c in status["open_cases"]}
         assert {"ask", "tool"} <= kinds and any(c["kind"] not in ("ask", "tool") for c in status["open_cases"])

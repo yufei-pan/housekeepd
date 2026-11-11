@@ -3590,3 +3590,107 @@ test("the main action is filled, and on a phone it is alone at full width, under
   assert.match(CSS, /li\.tl-log \{ font-size: 14px; color: var\(--muted\); \}/);
   assert.match(CSS, /details\.tl-call\[open\] > summary \.call-arg \{ white-space: pre-wrap;/);
 });
+
+// -- the Claude Code sessions under the header (the status's `claude`, hkcore/sessions.py) ----------------------------
+
+const SESS = (name, state, more = {}) => ({ id: `id-${name}`, pid: 100, name, folder: `/srv/${name}`, started: T, state,
+  words: { working: "working", idle: "idle", waiting: "waiting for you (input needed)" }[state] || "state unknown",
+  waiting_for: state === "waiting" ? "input needed" : "", link: "", shell: "", ...more });
+const AGENT_ON = (cid, waiting = false) => ({ state: waiting ? "waiting" : "working", cases: [cid],
+  waiting: waiting ? [cid] : [],
+  parts: [{ text: `housekeepd's agent: ${waiting ? "waiting for you on " : "working on "}` }, { text: `case ${cid}`, case: cid }] });
+const CLAUDE = (more) => ({ folder: "/home/op/.claude", error: "", unreadable: 0, sessions: [], agent: null, ...more });
+const linksIn = (li) => li.descendants().filter((e) => e.tagName === "A");
+
+async function pollClaude(claude) {
+  const poll = intervals.find((i) => i.ms === 15000).fn;
+  const s = status(T + 9000, []);
+  if (claude !== undefined) s.claude = claude;
+  statuses.push(s);
+  poll();
+  await settle();
+  return document.getElementById("claude");
+}
+
+test("the strip shows each open session with its links, state and folder, and housekeepd's agent apart", async () => {
+  const strip = await pollClaude(CLAUDE({ sessions: [
+    SESS("api", "working", { link: "https://claude.ai/code/session_01Ab", shell: "https://hub.example/work" }),
+    SESS("web", "waiting", { folder: "/srv/web-app" }),
+    SESS("odd", "idle", { link: "javascript:alert(1)", shell: "data:text/html,x" })], agent: AGENT_ON(12) }));
+  assert.equal(strip.hidden, false);
+  assert.equal(strip.children.length, 4);
+  const [api, web, odd, agent] = strip.children;
+  const [name, shell] = linksIn(api);
+  assert.deepEqual([name.textContent, name.attrs.href, name.attrs.target, name.attrs.rel],
+    ["api", "https://claude.ai/code/session_01Ab", "_blank", "noopener noreferrer"]);
+  assert.deepEqual([shell.textContent, shell.attrs.href, shell.attrs.target, shell.attrs.rel],
+    ["shell", "https://hub.example/work", "_blank", "noopener noreferrer"]);
+  assert.equal(api.attrs.title, "/srv/api");    // the whole folder as its tooltip
+  assert.equal(byClass(api, "sess-folder").length, 0);    // its last part is the name: not said twice
+  assert.ok(!api.className.split(" ").includes("sess-wait") && byClass(api, "sess-state")[0].className.includes("dim"));
+  assert.ok(web.className.split(" ").includes("sess-wait"));    // waiting for you: amber
+  assert.deepEqual(byClass(web, "sess-state").map((e) => [e.textContent, e.className]),
+    [["waiting for you (input needed)", "sess-state c-warn"]]);
+  assert.equal(byClass(web, "sess-folder")[0].textContent, "web-app");
+  assert.equal(linksIn(web).length, 0);    // no Remote Control: the name is text
+  assert.equal(byClass(web, "sess-name")[0].tagName, "SPAN");
+  assert.equal(linksIn(odd).length, 0);    // a link that isn't http(s) is no link
+  assert.ok(agent.className.split(" ").includes("sess-agent") && !agent.className.includes("sess-wait"));
+  assert.equal(agent.textContent, "housekeepd's agent: working on case 12");
+  assert.deepEqual(linksIn(agent).map((a) => [a.textContent, a.attrs.href, a.attrs.target]),
+    [["case 12", "#case/12", undefined]]);    // a case on this page: same tab
+});
+
+test("a waiting agent is amber, and several turns link each case", async () => {
+  let strip = await pollClaude(CLAUDE({ agent: AGENT_ON(7, true) }));
+  assert.ok(strip.children[strip.children.length - 1].className.split(" ").includes("sess-wait"));
+  strip = await pollClaude(CLAUDE({ agent: { state: "working", cases: [12, 15], waiting: [], parts: [
+    { text: "housekeepd's agent: 2 turns (cases " }, { text: "12", case: 12 }, { text: ", " }, { text: "15", case: 15 },
+    { text: ")" }] } }));
+  const agent = strip.children[strip.children.length - 1];
+  assert.deepEqual(linksIn(agent).map((a) => a.attrs.href), ["#case/12", "#case/15"]);
+});
+
+test("what a record says is drawn as text, never as markup", async () => {
+  const evil = '<img src=x onerror="alert(1)">';
+  const strip = await pollClaude(CLAUDE({ sessions: [SESS(evil, "waiting", { folder: `/srv/${evil}`,
+    words: `waiting for you (${evil})`, link: `https://claude.ai/code/"><b>` })], agent: { state: "working", parts: [
+    { text: evil }, { text: evil, case: "7" }] } }));
+  assert.ok(strip.descendants().every((e) => e.html === undefined));    // nothing was handed the browser as markup
+  assert.ok(!strip.descendants().some((e) => e.tagName === "IMG" || e.tagName === "B"));
+  assert.equal(byClass(strip, "sess-name")[0].textContent, evil);
+  assert.equal(linksIn(strip.children[0]).length, 0);    // quotes and brackets: no link
+  assert.equal(linksIn(strip.children[1]).length, 0);    // a case that isn't a number is no link
+});
+
+test("no session open is one dim line, an unreadable folder says why, and an unreadable record is never 'none'", async () => {
+  let strip = await pollClaude(CLAUDE({}));
+  assert.deepEqual(strip.children.map((c) => [c.textContent, c.className]),
+    [["No Claude Code session is open.", "sess-note dim"]]);
+  strip = await pollClaude(CLAUDE({ error: "can't read /home/op/.claude/sessions: Permission denied" }));
+  assert.deepEqual(strip.children.map((c) => [c.textContent, c.className]),
+    [["Claude Code sessions: can't read /home/op/.claude/sessions: Permission denied", "sess-note dim"]]);
+  strip = await pollClaude(CLAUDE({ unreadable: 2 }));
+  assert.deepEqual(strip.children.map((c) => c.textContent), ["2 session records could not be read"]);
+  strip = await pollClaude(CLAUDE({ unreadable: 1, sessions: [SESS("api", "idle")] }));
+  assert.deepEqual(strip.children.map((c) => c.textContent).slice(1), ["1 more session record could not be read"]);
+});
+
+test("a poll with the same sessions keeps the strip's elements, and a daemon that sends none hides it", async () => {
+  const claude = CLAUDE({ sessions: [SESS("api", "working", { link: "https://claude.ai/code/session_01Ab" })] });
+  let strip = await pollClaude(claude);
+  const chip = strip.children[0];
+  strip = await pollClaude(JSON.parse(JSON.stringify(claude)));
+  assert.equal(strip.children[0], chip);    // a tap on its link lands
+  strip = await pollClaude(CLAUDE({ sessions: [SESS("api", "waiting")] }));
+  assert.notEqual(strip.children[0], chip);
+  strip = await pollClaude(undefined);
+  assert.equal(strip.hidden, true);
+});
+
+test("the strip wraps on a phone: chips wrap, and so does a long name inside one", () => {
+  assert.match(CSS, /\.sessions \{\n  display: flex;\n  flex-wrap: wrap;/);
+  assert.match(CSS, /\.sess \{[^}]*flex-wrap: wrap;[^}]*max-width: 100%;[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/);
+  assert.match(CSS, /\.sess-wait \{ border-color: var\(--amber\); background: var\(--amber-bg\); \}/);
+  assert.match(CSS, /\.sess-agent \{ display: block; border-style: dashed; \}/);    // one sentence, not flex items
+});

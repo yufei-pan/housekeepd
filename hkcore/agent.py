@@ -2008,6 +2008,12 @@ class AgentRunner:
                 "limit": limit, "limit_text": limit_text, "resume_at": case.get("agent_resume_at"),
                 "last": case.get("agent_last") or ""}
 
+    def turn_sessions(self):
+        """{case id: Claude session id} of every process the runner has: the sessions the status's list of the user's
+        Claude Code sessions leaves out, as housekeepd's own (sessions.status_part)."""
+        with self._lock:
+            return {cid: proc.session for cid, proc in self._procs.items()}
+
     def status_part(self):
         """The `agent` part of the status, which every client polls: its prompts' `shown` is cut."""
         why = self.off_reason()

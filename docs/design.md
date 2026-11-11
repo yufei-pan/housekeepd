@@ -1604,6 +1604,22 @@ Otherwise a reply box from the start (typed words may say what to do, and start 
 be a second way to start Claude that doesn't accept the idea; the reply box covers asking first); Stop in
 `queued`, `running`, `waiting`, `closing` and `limited`; `limit_text`; and `resume_cmd`, shown as the server built it.
 
+**The Claude Code sessions.** `Engine.status` adds `claude` from `sessions.status_part`, read on every call: one source
+for the page's strip (`renderClaude`, drawn again only when the part changed) and `hk`'s line (`term.claude_line`), as
+fresh as the poll, so there is no interval and no memo (measured in `hkcore/sessions.py`: 0.4 ms for 6 real sessions, 8
+ms for 100). The folder is the daemon's user's, `$CLAUDE_CONFIG_DIR` or `~/.claude`, fixed when the engine is made. A
+record is `<pid>.json`, and nothing else in that folder is opened (the `.key` files beside them hold peer tokens). A
+record whose pid is gone is skipped unread; one that lives but doesn't parse counts in `unreadable`; one whose
+`procStart` isn't the process's start time (field 22 of `/proc/<pid>/stat`) belongs to an earlier process and is
+skipped. Only `kind: interactive` is listed. housekeepd's own turns are told apart by Claude session id:
+`AgentRunner.turn_sessions` is read after the `agent` part, so a turn that starts in between is still left out of the
+user's list (`--resume` keeps the id: only `--fork-session` makes a new one). The agent's item is built from its turns,
+not from records, and amber when one of them has a prompt open; its words come as `parts`, each client showing the same
+words and linking a part with `case`. A Remote Control link is made only from an id of the shape `session_` and letters
+and digits. `shell` walks the parents up to a `zellij --server <socket dir>/<name>` and joins `<name>`, URL-encoded,
+onto `zellij_url` relatively, so a prefix before zellij's last path part stays. The words a client shows (`words`,
+`parts`, `error`) are built by the server; the page and `hk` show names, folders and words as text.
+
 **Suggestions on the page.** `renderSummary` picks them from `open_cases`, and `hk` does the same: `idea` `new` goes in
 `#suggestion-list` under the notes, `task` in the folded `#tasks`, and neither reaches `renderCases`; an `accepted` one is a
 normal case row. `#suggestions` shows while either holds one, or the agent is on (`Look now`), or the scout has an `at`, a look
