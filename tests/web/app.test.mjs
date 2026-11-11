@@ -2852,6 +2852,20 @@ test("a fold's one Dismiss sends every case of it in one request, and the row go
   assert.equal(rowOf(), undefined);    // no wait for the next timer's poll
 }));
 
+test("a fold's open captures are its row, never listed again under Cases", () => withQueues(async () => {
+  const cap = (id) => ({ ...CASE, id, kind: "capture", source: "event", title: "Call Trace", level: "note",
+    needs_you: false, decided: null });
+  const fold = { ...NOTE, id: 16, tool: "firewatcher", key: "event:11", case: 430, cases: [430, 431, 433], look: false,
+    dismiss: true, text: "Call Trace ×3 since 14:05" };
+  const other = cap(432);    // a capture between them, of another note with no row here: listed
+  statuses.push({ ...status(T, [fold]), run_code: "code-9", open_cases: [cap(430), cap(431), other, cap(433)] });
+  await poll();
+  await settle();
+  const listed = document.getElementById("cases-open").children.map((li) =>
+    li.descendants().find((e) => e.tagName === "A").attrs.href);
+  assert.deepEqual(listed, ["#case/432"]);
+}));
+
 test("a refused note Dismiss stays on its row and can be tried again", () => withQueues(async () => {
   const note = { ...NOTE, id: 14, tool: "firewatcher", key: "event:8", case: 411, cases: [411], look: false, dismiss: true,
     text: "a late stall" };

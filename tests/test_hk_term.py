@@ -1126,6 +1126,31 @@ def test_the_head_keeps_what_the_cards_leave():
     assert out.count("case 405 hub: something on hub 5") == 1 and "+2 more cases (hk cases --open)" in out
 
 
+def test_the_watch_views_note_count_counts_a_folds_notes():
+    st = tall_status()    # one short note
+    st["findings"] += [_note("hub", "a longer note that does not fit the line %d" % i) for i in range(3)]
+    st["findings"] += [_fold("hub", "Call Trace in the nfs client", (41, 42, 44))]    # one row, three notes
+    out = render_dashboard(st, 80, False, rows=14).splitlines()
+    assert "7 notes: hk status" in out    # 4 plain notes and the fold's 3, not 5 rows
+
+
+def test_hk_host_view_counts_a_folds_notes():
+    st = host_status()
+    st.update(findings=[_fold("vps", "Call Trace", (41, 42, 44)), _note("vps", "reboot pending")],
+              verdict={"text": "All good · 4 notes", "need_you": 0, "notes": 4})
+    assert render_status(st, 120, False, host="vps").splitlines()[0] == "All good · 4 notes"    # its own count, by notes
+
+
+def test_a_command_under_a_row_is_one_line_however_long():
+    st = host_status()
+    cases = tuple(range(100, 400, 2))    # 150 cases with gaps: a list far wider than the terminal
+    st.update(findings=[_fold("vps", "Call Trace", cases)], verdict={"text": "All good · 150 notes"})
+    out = render_status(st, 60, False).splitlines()
+    [line] = [l for l in out if "→ hk case" in l]
+    assert line == "  → hk case %s dismiss" % ",".join(str(c) for c in cases)    # whole, never wrapped or clipped
+    assert len(line) > 600
+
+
 def test_notes_that_fit_one_line_are_never_folded_to_a_count():
     st = tall_status()    # one short note
     out = render_dashboard(st, 80, False, rows=8).splitlines()    # a head over its room of 3

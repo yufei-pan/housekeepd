@@ -271,10 +271,10 @@ is still open or has closed. Notes that read the same (one source, one host, the
 `×N since 14:05` (how many, and when the first came; its age is the newest one's), and one Dismiss takes them all:
 `hk status` prints the row's own command under it (`hk case 264-265,267-273 dismiss`). A list you type must be one such
 fold, or nothing is dismissed and hk names the case that doesn't belong: a range typed across a fold's gaps would
-otherwise take another note, and the push it was waiting for. Dismiss and Resolve on its case take it away too. A Claude
-turn you started on a capture that has closed goes on, and so does an Ask still waiting there: only a Dismiss that closes
-an open case stops its turn. Dismiss can't be taken back, but the event, its case and its evidence stay
-under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
+otherwise take another note, and the push it was waiting for. Dismiss on its case takes it away too, and so does
+Resolve, while its case is open. A Claude turn you started on a capture that has closed goes on, and so does an Ask still
+waiting there: only a Dismiss that closes an open case stops its turn. Dismiss can't be taken back, but the event, its
+case and its evidence stay under Closed. Noise and Should have pushed only teach the model, so the note stays. A tool's note (a reboot pending, a
 stopped guest) has no Dismiss: it goes when its tool stops reporting it, and a dismissed one would come back at the next
 run.
 

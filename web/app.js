@@ -342,8 +342,9 @@ function renderSummary(s, now) {
   // One with a prompt waiting is that prompt's row, as any case is: not in its list as well.
   renderSuggestions(s, ideas.filter((c) => !asking.has(c.id)), tasks.filter((c) => !asking.has(c.id)), now, caseSeen,
     ideas.length);
-  const shown = new Set([...findings.map((f) => f.case), ...own.map((c) => c.id), ...ideas.map((c) => c.id),
-    ...tasks.map((c) => c.id)]);
+  // a fold's row stands for every case in its `cases`: none of them is listed again under Cases
+  const rowCases = findings.flatMap((f) => (Array.isArray(f.cases) && f.cases.length ? f.cases : [f.case]));
+  const shown = new Set([...rowCases, ...own.map((c) => c.id), ...ideas.map((c) => c.id), ...tasks.map((c) => c.id)]);
   renderCases(open.filter((c) => !shown.has(c.id)), now, caseSeen);    // each open case is listed once
   for (const id of [...caseRowCache.keys()]) if (!caseSeen.has(id)) caseRowCache.delete(id);
   document.title = (s.verdict && s.verdict.text ? s.verdict.text + " · " : "") + "Housekeeping";
