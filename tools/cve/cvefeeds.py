@@ -193,7 +193,7 @@ def _good_affected(entry):
 
 
 def _good_record(record):
-    """A record whose fields rating, cves_of and fixed_in read have the shape they expect."""
+    """A record whose fields rating, cves_of and fix_of read have the shape they expect."""
     if not (isinstance(record, dict) and _good_id(record.get("id"))):
         return False
     severity, affected = record.get("severity", []), record.get("affected", [])
@@ -514,20 +514,22 @@ def cves_of(record):
     return found
 
 
-def fixed_in(record, ecosystem, name):
-    """A version that fixes `name` in exactly `ecosystem`, or None: other releases' `affected` entries say nothing about
-    this one. Only "a fix exists" is certain. With several `fixed` events (one per branch) it's the last listed, which
-    isn't always the newest nor this host's branch, so no push may print it as the version to install. A GIT range's
-    fix is a commit, no version."""
-    fixed = None
+def fix_of(record, ecosystem, name):
+    """(whether a version fixes `name` in exactly `ecosystem`, that version or None): other releases' `affected` entries
+    say nothing about this one, and a GIT range's fix is a commit, no version. The version is given only when the record
+    leaves no doubt: its ranges hold one `introduced` and then one `fixed`, so the one span OSV found this version in
+    ends there. With several (one per branch) the last listed isn't always the newest nor this host's branch, and which
+    is this host's needs the ecosystem's own version order, so only "a fix exists" is certain."""
+    events = []
     for entry in record.get("affected", []):
         if entry.get("package", {}).get("ecosystem") != ecosystem or entry.get("package", {}).get("name") != name:
             continue
         for rng in entry.get("ranges", []):
             if rng.get("type") in ("ECOSYSTEM", "SEMVER"):
-                for event in rng.get("events", []):
-                    fixed = event.get("fixed", fixed)
-    return fixed
+                events += rng.get("events", [])
+    fixed = [e["fixed"] for e in events if "fixed" in e]
+    sure = [kind for e in events for kind in ("introduced", "fixed") if kind in e] == ["introduced", "fixed"]
+    return bool(fixed), fixed[0] if sure else None
 
 
 def is_unimportant(record, ecosystem, name):

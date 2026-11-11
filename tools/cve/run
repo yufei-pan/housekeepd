@@ -60,7 +60,9 @@ UNCAPPED = 1 << 16    # a cell's limit when nothing is to be cut
 
 _KERNEL_BINARY = re.compile(r"linux-(image|modules|headers|tools|buildinfo|libc-dev)(-|$)")
 _SIGNED_CPU = re.compile(r"-(amd64|arm64|armhf|i386|ppc64el|riscv64|s390x)$")
-_RPM_NAME = re.compile(r"(.+)-[^-]+-[^-]+")    # name-version-release.machine
+_RPM = re.compile(r"(.+)-([^-]+-[^-]+?)(\.(?:noarch|x86_64|i686|aarch64|ppc64le|s390x|riscv64))?")
+#   name-[epoch:]version-release.machine, as dnf prints an update. Its version-release is read only when a machine RHEL,
+#   Rocky or Fedora builds for ends it, so a line of another shape names the package and no version
 _PSEUDO = re.compile(r"\d{14}-[0-9a-f]{12}")    # a commit's stamp: no release of the module has it
 _STDLIB = re.compile(r"go(\d+\.\d+)(\.\d+)?")
 _GROUP_NAME = re.compile(r"[^A-Za-z0-9._+@-]")
@@ -84,6 +86,7 @@ class Vuln:
     key: str
     rating: Optional[str] = None    # high, low, or None when nothing rated it
     fix: bool = False
+    fixed: set = dataclasses.field(default_factory=set)    # the versions its sources name as its fix; a text names only one
     read: bool = False
     unimportant: bool = False
     ubuntu: Optional[str] = None    # Ubuntu's status in this release, when it was asked and answered
@@ -299,6 +302,8 @@ def tracker_subjects(r, pkgs):
         for key in hit.cve_ids or [hit.group]:
             v = s.vuln(key)
             v.read, v.rating, v.fix = True, best(v.rating, rating), v.fix or hit.fixed is not None
+            if hit.fixed:
+                v.fixed.add(hit.fixed)
         if not hit.cve_ids:
             r.facts.advisories.add(hit.group)
 
@@ -360,10 +365,15 @@ def dnf_subjects(r, pkgs):
             asked.append(p)
     r.facts.asked = len(asked)
     r.facts.no_repository = sum(p.name in orphans for p in asked)
+    installed = {}    # name: its versions as dnf spells them, an epoch of 0 left out
+    for p in pkgs:
+        installed.setdefault(p.name, set()).add(re.sub(r"^0:", "", p.version))
     for notice, severity, package in notices:
-        m = _RPM_NAME.fullmatch(package)
+        m = _RPM.fullmatch(package)
         name = m.group(1) if m else package
-        s = r.subject("", name, "")
+        fixed = m.group(2) if m and m.group(3) else None
+        versions = installed.get(name, ())
+        s = r.subject("", name, min(versions) if len(versions) == 1 else "")    # kernels side by side: no one version
         s.packages.add(name)
         if name in orphans:
             s.orphans.add(name)
@@ -373,6 +383,8 @@ def dnf_subjects(r, pkgs):
         for key in cves.get(notice) or [notice]:
             v = s.vuln(key)
             v.read, v.rating, v.fix = True, best(v.rating, rating), True
+            if fixed:
+                v.fixed.add(fixed)
 
 
 def host_subjects(r, pkgs, kernel):
@@ -541,12 +553,14 @@ def read_records(r, s, records):
     of one CVE rates it; a CVE's rating is the best of its records."""
     for record in records:
         keys = cvefeeds.cves_of(record)
+        fix, version = cvefeeds.fix_of(record, s.ecosystem, s.name)
         if not keys:
             r.facts.advisories.add(record["id"])
         for key in keys or [record["id"]]:
             v = s.vuln(key)
-            v.read = True
-            v.fix = v.fix or cvefeeds.fixed_in(record, s.ecosystem, s.name) is not None
+            v.read, v.fix = True, v.fix or fix
+            if version:
+                v.fixed.add(version)
             if len(keys) <= 1:
                 v.rating = best(v.rating, cvefeeds.rating(record))
                 v.unimportant = v.unimportant or cvefeeds.is_unimportant(record, s.ecosystem, s.name)
@@ -884,14 +898,46 @@ def names_of(names):
     return text + (" and %d more" % len(names[LINE_MAX:]) if names[LINE_MAX:] else "")
 
 
+def containers_of(names):
+    return ("container " if len(names) == 1 else "containers ") + names_of(names)
+
+
 def where_of(subjects):
     """Where a CVE is live: the programs that run it, then the kept containers that load it."""
     programs = {p for s in subjects if s.runs for p in (s.programs or {s.name})}
     containers = {c for s in subjects for c in s.loaded}
     parts = [names_of(programs)] if programs else []
     if containers:
-        parts.append("containers " + names_of(containers))
+        parts.append(containers_of(containers))
     return ", ".join(parts)
+
+
+def fix_text(v):
+    """`fixed in <version>` when the sources name one, `a fix exists` when they name none or several, or ""."""
+    return "fixed in " + cell(min(v.fixed), NAME_MAX) if len(v.fixed) == 1 else "a fix exists" if v.fix else ""
+
+
+def kev_where(subjects, key):
+    """Each package a CVE is live in, with its version, where it is and its fix, `·` between them. First what the host
+    runs (`openssl 3.0-1; fixed in 3.0-2`, or a program no package owns as its module then the program, `stdlib 1.22.1
+    in server`), which the host's own update fixes; then what kept containers run (`libfoo 1.2-r3 in container db;
+    fixed in 1.2-r4, needs a rebuilt image`), which only a new image fixes. Those alike in all but where print once."""
+    parts = {}
+    for s in subjects:
+        fix = fix_text(s.vulns[key])
+        if s.runs:
+            parts.setdefault((False, s.name, s.version, fix), set()).update(s.programs - {s.name})
+        if s.loaded:
+            parts.setdefault((True, s.name, s.version, fix), set()).update(s.loaded)
+    words = []
+    for (contained, name, version, fix), places in sorted(parts.items()):
+        text = cell(" ".join(w for w in (name, version) if w), NAME_MAX * 2)
+        if places:
+            text += " in " + (containers_of(places) if contained else names_of(places))
+        if fix:
+            text += "; " + fix + (", needs a rebuilt image" if contained else "")
+        words.append(text)
+    return " · ".join(words[:LINE_MAX]) + (" · and %d more" % len(words[LINE_MAX:]) if words[LINE_MAX:] else "")
 
 
 def live_names(subjects):
@@ -1004,7 +1050,7 @@ def ubuntu_lines(facts):
 
 def kev_text(key, entry, subjects):
     product = cell("%s %s" % (entry["vendorProject"], entry["product"]), NAME_MAX)
-    return "%s known exploited (%s): %s%s" % (key, product, where_of(subjects), fix_words(subjects, key))
+    return "%s known exploited (%s): %s" % (key, product, kev_where(subjects, key))
 
 
 def net_text(key, subjects):

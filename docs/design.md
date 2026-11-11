@@ -206,7 +206,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   serves a run, with KEV and the tracker asked first, so a spent budget can't take the small answers. `cves_of` keys
   the records, `upstream` counted, so `GHSA-` and `GO-` of one CVE are one item. An ID naming no CVE keys by itself and is
   counted on the card. Only a record of one CVE rates it; a CVE's rating is the best
-  of its records. `fixed_in` says only that a fix exists, so a text never gives a version.
+  of its records. `fix_of` says whether a fix exists, and its version only when the record has one span for the package
+  (deps.md); the tracker's group and dnf's update line name theirs.
 - `cve:kev:<CVE>`, `warn`, `security`, `known=hide again=warn`: on the list and something of it runs (`runs`: a file of
   its packages among the exes, the scripts, and the mapped and open files (`hkinv.open_files`, read only when the list
   hits a host package) of host processes, or a setuid one. A process with a controlling terminal and no TCP or UDP
@@ -229,7 +230,14 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   told: its main process unknown or on the host's root, its name used by two containers (docker's and podman's), none of
   its counted processes' maps read, a deleted exe or code mapping no package of it lists (a library upgraded in place),
   or the hit packages' file lists not read whole. On the list with no service running it and no container running it is
-  a card count, and `--detail` names the containers that hold it.
+  a card count, and `--detail` names the containers that hold it. Its text
+  names each package with its version, where it is and its fix, `·` between them, the host's first:
+  `openssl 3.0-1; fixed in 3.0-2` for one the host runs, which the host's own update fixes (a program no package owns
+  gives its module, then the program: `stdlib 1.22.1 in server`); for one kept containers run, which only a new image
+  fixes, `libfoo 1.2-r3 in container db; fixed in 1.2-r4, needs a rebuilt image` (only the containers that run it are
+  named). With no one version named, `a fix exists` stands in; with no fix, no words. Those alike in name, version and
+  fix print once, and past 8 the rest are counted. A dnf host's package shows the version rpm lists, none when several
+  sit side by side (kernels).
 - `cve:net:<CVE>`, the same shape: rated high (a CVSS vector remote, no login, no user, high impact; tracker `Critical` or
   `High`; dnf `Critical` or `Important`) on a program exposed as the inventory's flags say (`hkinv.read_exposure`). A
   container counts the programs in it, each looked up in its own file lists, never the whole image. A record with no

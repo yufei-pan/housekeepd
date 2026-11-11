@@ -77,8 +77,9 @@ vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherw
   `openssl` record). Read only the entry for your ecosystem and name, spelled exactly: `Ubuntu:22.04:LTS` isn't
   `Ubuntu:Pro:22.04:LTS`. A `GIT` range's `fixed` is a commit, not a version. A range may hold several `fixed` events,
   and one package may have several `affected` entries, one per branch: 4 of the 6 multi-fix `urllib3` records read the
-  older branch's fix when the last listed is taken. So `fixed_in` gives *a* fix, not the newest nor this branch's:
-  only "a fix exists" may reach a push, never the version.
+  older branch's fix when the last listed is taken. So `fix_of` names a version only when the package's ranges hold one
+  `introduced` and then one `fixed`, one span ending in it (as in the Debian and Ubuntu records captured, one entry per
+  release; an Alpine record **[not captured]**); otherwise only "a fix exists" may reach a push.
 - **What a read may cost.** An answer over `BODY_MAX` (32 MiB; `cvefeeds.TooBig` for a `/v1/query` one, which costs that package alone: the tool reads
   its IDs one by one and says `ratings of <name>`) or past `ANSWER_S` (120 s, however slowly it trickles),
   and a run past `RUN_MAX` (320 MiB, all reads of one `Feeds`), are not answered. Sizes seen on 2026-11-06: the largest
@@ -159,7 +160,10 @@ Facts in this section were measured on 2026-11-11.
 ## `dnf`
 
 - **What we use:** `dnf -C -q updateinfo list --security` and `info`, on a host that has it. The format in
-  `tests/fixtures/cve/dnf-*.txt` are cuts of real output.
+  `tests/fixtures/cve/dnf-*.txt` are cuts of real output. A list line's last word is the update,
+  `name-[epoch:]version-release.machine`; its version-release is the fix, read only when a machine RHEL, Rocky or Fedora
+  builds for ends it. dnf leaves out an epoch of 0 (the captured `kernel` lines), which `rpm -qa`'s `%{EPOCHNUM}`
+  spells `0:`, so the installed version drops that `0:` to match.
 - **Which repositories have notices.** A repository's cache folder is `/var/cache/dnf/<id>-<16 hex>/repodata`; with an
   `updateinfo` file there it can have notices, without one it can't (captured on a Rocky host: appstream, baseos, crb,
   docker-ce-stable and epel have one; extras, a VPN's and a monitoring agent's repositories, and the OpenH264 one don't).

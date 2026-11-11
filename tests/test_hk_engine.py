@@ -2725,6 +2725,28 @@ def test_a_fix_shipping_while_the_real_tool_was_off_is_no_news(watch, tmp_path, 
     assert kinds(watch) == ["security"] and lines_of(watch, case, "joined") == []
 
 
+@pytest.mark.parametrize("members", [1, 2])
+def test_a_tool_update_rewording_a_known_exploited_line_is_no_news(watch, members):
+    """The first run after an update of tools/cve/run rewords every open KEV line and its group's head (now the package,
+    its version and its fix) on the same keys: the open case takes the new words, and nothing opens or pushes again."""
+    def run(head, where):
+        cves = range(1001, 1001 + members)
+        cve_run(watch, ["warn [cve:kev/db] CVEs known exploited: " + head] + [
+            "warn [cve:kev:CVE-2026-%d] CVE-2026-%d known exploited (VendorA Widget): %s" % (n, n, where) for n in cves],
+            info=GROUP)
+        wait(watch)
+    cve_run(watch)
+    run("containers db", "containers db; a fix exists")
+    [case] = sec_cases(watch)
+    new = "libfoo 1.2-r3 in container db; fixed in 1.2-r4, needs a rebuilt image"
+    for _ in range(2):
+        run("container db", new)
+    assert kinds(watch) == ["security"] and lines_of(watch, case, "joined") == []
+    assert [c["id"] for c in sec_cases(watch) if c["closed"] is None] == [case["id"]]
+    assert watch.store.case(case["id"])["title"] == (
+        "CVE-2026-1001 known exploited (VendorA Widget): " + new if members == 1 else "2 CVEs known exploited: container db")
+
+
 def test_a_second_port_while_the_tool_was_off_is_no_news(watch):
     case = pushed_group(watch, 1, 2, 3)
     off_and_on(watch)

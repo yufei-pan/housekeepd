@@ -950,28 +950,38 @@ def test_cves_of_each_captured_record():
     assert all(isinstance(c, str) for found in got.values() for c in found)
 
 
-def test_fixed_in_ignores_other_releases():
+def test_fix_of_ignores_other_releases():
     record = feed_fixture("osv-record-other-releases.json")
-    assert cvefeeds.fixed_in(record, "Debian:12", "curl") == "7.88.1-10+deb12u3"
-    assert cvefeeds.fixed_in(record, "Debian:13", "curl") == "8.3.0-1"
-    assert cvefeeds.fixed_in(record, "Debian:11", "curl") is None
-    assert cvefeeds.fixed_in(record, "Debian:12", "wget") is None
+    assert cvefeeds.fix_of(record, "Debian:12", "curl") == (True, "7.88.1-10+deb12u3")
+    assert cvefeeds.fix_of(record, "Debian:13", "curl") == (True, "8.3.0-1")
+    assert cvefeeds.fix_of(record, "Debian:11", "curl") == (False, None)
+    assert cvefeeds.fix_of(record, "Debian:12", "wget") == (False, None)
     ubuntu = feed_fixture("osv-record-ubuntu.json")
-    assert cvefeeds.fixed_in(ubuntu, "Ubuntu:24.04:LTS", "openssl") == "3.0.10-1ubuntu2.1"
-    assert cvefeeds.fixed_in(ubuntu, "Ubuntu:Pro:22.04:LTS", "nodejs") is None    # open there
+    assert cvefeeds.fix_of(ubuntu, "Ubuntu:24.04:LTS", "openssl") == (True, "3.0.10-1ubuntu2.1")
+    assert cvefeeds.fix_of(ubuntu, "Ubuntu:Pro:22.04:LTS", "nodejs") == (False, None)    # open there
 
 
-def test_fixed_in_reads_a_fix_of_several_and_no_commit():
+def pypi(*ranges):
+    return {"id": "X-1", "affected": [{"package": {"name": "a", "ecosystem": "PyPI"}, "ranges": [
+        {"type": kind, "events": events} for kind, events in ranges]}]}
+
+
+def test_fix_of_names_a_version_only_when_one_span_ends_in_it():
     go = feed_fixture("osv-record-no-severity.json")
-    assert cvefeeds.fixed_in(go, "Go", "stdlib") == "1.20.1"
-    record = {"id": "X-1", "affected": [{"package": {"name": "a", "ecosystem": "PyPI"}, "ranges": [
-        {"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"fixed": "2.0"}]},
-        {"type": "GIT", "events": [{"introduced": "0"}, {"fixed": "0123abcd"}]}]}]}
-    assert cvefeeds.fixed_in(record, "PyPI", "a") == "2.0"
+    assert cvefeeds.fix_of(go, "Go", "stdlib") == (True, None)    # 1.19.6 and 1.20.1: which branch is ours isn't known
+    commit = ("GIT", [{"introduced": "0"}, {"fixed": "0123abcd"}])
+    assert cvefeeds.fix_of(pypi(("ECOSYSTEM", [{"introduced": "0"}, {"fixed": "2.0"}]), commit), "PyPI", "a") == (True, "2.0")
+    assert cvefeeds.fix_of(pypi(commit), "PyPI", "a") == (False, None)    # a commit is no version
+    two_ranges = pypi(("ECOSYSTEM", [{"introduced": "0"}, {"fixed": "1.5"}]), ("SEMVER", [{"introduced": "2.0"}, {"fixed": "2.1"}]))
+    assert cvefeeds.fix_of(two_ranges, "PyPI", "a") == (True, None)
+    reopened = pypi(("ECOSYSTEM", [{"introduced": "0"}, {"fixed": "1.5"}, {"introduced": "2.0"}]))
+    assert cvefeeds.fix_of(reopened, "PyPI", "a") == (True, None)    # 2.x has no fix: 1.5 is not ours
+    backwards = pypi(("ECOSYSTEM", [{"fixed": "1.5"}, {"introduced": "2.0"}]))
+    assert cvefeeds.fix_of(backwards, "PyPI", "a") == (True, None)
 
 
-def test_fixed_in_a_record_with_no_affected():
-    assert cvefeeds.fixed_in({"id": "X-1"}, "PyPI", "a") is None
+def test_fix_of_a_record_with_no_affected():
+    assert cvefeeds.fix_of({"id": "X-1"}, "PyPI", "a") == (False, None)
 
 
 # dnf
