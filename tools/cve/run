@@ -936,7 +936,7 @@ def main(argv=None, run=run_cmd, feeds=None, out=None, root="/"):
     for line in judged.card:
         report.md(line)
     if hktool.detail(argv) and judged.detail:
-        report.md("\n".join(judged.detail).strip())
+        report.detail("\n".join(judged.detail).strip())
     for f in judged.findings:
         if f.kind:
             report.status(f.level, f.text, key=f.key, kind=f.kind, known="hide", again="warn", group=f.group)

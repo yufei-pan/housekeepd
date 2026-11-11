@@ -1602,3 +1602,15 @@ def test_a_kernel_nobody_owns_is_an_answer():
     said = "dpkg-query: no path found matching pattern /boot/vmlinuz-r1\n"
     assert hkinv.kernel_package("r1", DEB, lambda a, t=10, errors="replace": (1, "", said)) == ("", True)
     assert hkinv.kernel_package("r1", DEB, lambda a, t=10, errors="replace": (127, "", ""))[1] is False
+
+
+def test_one_detail_run_gives_the_card_and_the_detail(tool, host, fake):
+    """keep_detail: a scheduled run passes --detail, and the card is that run less its `detail` block. So the card and
+    everything housekeepd reads from it are the plain run's, and the detail is only in the detail block."""
+    busy_host(host, fake)
+    plain, detail = go(tool, host, fake), go(tool, host, fake, ["--detail"])
+    assert plain.rc == detail.rc and [s.kind for s in blocks.segments(detail.text)].count("detail") == 1
+    card = blocks.drop_detail(detail.text)
+    assert blocks.segments(card) == blocks.segments(plain.text) and blocks.parse(card) == blocks.parse(plain.text)
+    assert blocks.parse(detail.text) == blocks.parse(plain.text)
+    assert "By package" in detail.text and "By package" not in card
