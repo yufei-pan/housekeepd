@@ -55,6 +55,12 @@ DISK_READ_S = 20
 # the builder's call, not measured.
 HOG_CPU_PCT, HOG_CPU_HOLD = 90, "30m"
 HOG_MEM_PCT, HOG_MEM_HOLD = 30, "10m"
+# A virtual machine's QEMU process is no memory hog: it holds the guest's RAM, which the VM's config sizes. On the
+# largest watched host one VM at its configured 20 GiB opened a memory hog case on most days from 2026-11-06 to 11-10,
+# each judged "by design". A VM is told by its binary (/proc/<pid>/exe), never by its name, which any process can set:
+# QEMU in a directory only root writes. Its CPU still counts.
+VM_DIRS = ("/usr/bin", "/usr/libexec")    # Debian, Proxmox and Arch; RHEL's /usr/libexec/qemu-kvm
+VM_BINARY = re.compile(r"(?:qemu-kvm|qemu-system-[a-z0-9_]+)(?: \(deleted\))?\Z")    # deleted: upgraded under a running VM
 CLK_TCK = os.sysconf("SC_CLK_TCK") if hasattr(os, "sysconf") else 100
 PAGE_SIZE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
 MSR_RAPL_PWR_UNIT = 0xC0010299      # AMD Zen: the energy status unit
@@ -208,10 +214,21 @@ def command(argv, comm, limit=120):
     return mask_cmdline(argv, limit) if argv else "[%s]" % cell(comm, 30)
 
 
-def judge_hogs(by_cpu, by_mem, mem_total, cmdline):
+def is_vm(pid, root):
+    """True when the process runs a system QEMU (VM_DIRS, VM_BINARY); False when it doesn't, or has gone."""
+    try:
+        exe = os.readlink(os.path.join(str(root), "proc", str(int(pid)), "exe"))
+    except (OSError, ValueError):
+        return False
+    folder, _, name = exe.rpartition("/")
+    return folder in VM_DIRS and VM_BINARY.match(name) is not None
+
+
+def judge_hogs(by_cpu, by_mem, mem_total, cmdline, vm):
     """Hog findings [(level, key, text, hold)] from every process of the sample, sorted busiest and biggest first: per
-    command name (comm) its highest process, at or over HOG_CPU_PCT of a core or HOG_MEM_PCT of MemTotal. The key is
-    the command name, never the pid, so a restarted hog is the same finding. cmdline(pid) gives argv or None."""
+    command name (comm) its highest process, at or over HOG_CPU_PCT of a core or HOG_MEM_PCT of MemTotal, leaving a VM
+    (vm(pid) true) out of memory. The key is the command name, never the pid, so a restarted hog is the same finding.
+    cmdline(pid) gives argv or None."""
     out, seen = [], set()
     for pct, pid, comm in by_cpu:
         if pct < HOG_CPU_PCT:
@@ -226,6 +243,8 @@ def judge_hogs(by_cpu, by_mem, mem_total, cmdline):
         pct = rss / mem_total * 100.0
         if pct < HOG_MEM_PCT:
             break
+        if vm(pid):
+            continue
         name = cell(comm, 30)
         if name not in seen:
             seen.add(name)
@@ -1115,7 +1134,8 @@ def main(argv=None, root=Path("/"), run=run_cmd, interval=0.5, out=None, statvfs
               judge_units(name, failed or [], states or {}, core, cont)):
         judged.extend(j)
     apply(report, judged)
-    for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root)):
+    for level, key, text, hold in judge_hogs(by_cpu, by_mem, mem_total, lambda pid: hktool.read_cmdline(pid, root),
+                                             lambda pid: is_vm(pid, root)):
         report.status(level, text, key, kind="hog", hold=hold)
     report.metric("cpu_pct", round(d["cpu_pct"], 2))
     load1 = d["load"][0] if d["load"] else None

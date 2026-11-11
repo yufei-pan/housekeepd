@@ -1,6 +1,7 @@
 """The host card tool (housekeepd/tools/host/run): readers on fixtures, judges directly, one whole run."""
 import io
 import json
+import os
 import re
 import struct
 import subprocess
@@ -1143,7 +1144,7 @@ def test_cpu_and_memory_hogs_grouped_by_command(tmp_path, monkeypatch):
 
 def test_hog_command_line_is_cut_at_80():
     by_cpu = [(95.0, 7, "py")]
-    (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200])
+    (_, _, text, hold), = host.judge_hogs(by_cpu, [], 0, lambda pid: ["python3", "-c", "y" * 200], lambda pid: False)
     assert hold == "30m" and text.endswith(")") and len(text.split("pid 7: ", 1)[1]) == 81
 
 
@@ -1152,7 +1153,27 @@ def test_no_hog_below_thresholds(tmp_path, monkeypatch):
     procs = {1: ("busy", 89, int(10.7 * gib), ["busy"]), 2: ("idle", 1, 10, ["idle"])}
     text = busy_run(tmp_path, monkeypatch, procs, mem_kb=36 * 1024 * 1024, argv=())    # 89 %, 29.7 %
     assert "status hog" not in text
-    assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None) == []    # no MemTotal: no mem hog
+    assert host.judge_hogs([(89.99, 1, "a")], [(10, 1, "a")], 0, lambda pid: None, lambda pid: False) == []    # no MemTotal: no mem hog
+
+
+def test_vm_is_no_memory_hog_but_still_a_cpu_hog(tmp_path, monkeypatch):
+    gib = 1024 ** 3 // 4096
+    procs = {100: ("kvm", 300, 20 * gib, ["/usr/bin/kvm", "-id", "100"]),           # Proxmox: kvm runs qemu-system-x86_64
+             101: ("qemu-kvm", 1, 20 * gib, ["/usr/libexec/qemu-kvm"]),              # RHEL
+             102: ("kvm", 1, 20 * gib, ["/usr/bin/kvm", "-id", "102"]),              # upgraded under the running VM
+             200: ("kvm", 1, 13 * gib, ["./kvm"]),                                  # only named like one: its binary isn't QEMU
+             201: ("qemu-system-x86", 1, int(12.5 * gib), ["./qemu-system-x86_64"])}    # QEMU, not where only root writes
+    exe = {100: "/usr/bin/qemu-system-x86_64", 101: "/usr/libexec/qemu-kvm",
+           102: "/usr/bin/qemu-system-x86_64 (deleted)", 200: "/home/u/kvm", 201: "/home/u/qemu-system-x86_64"}
+    for pid, target in exe.items():
+        (tmp_path / "proc" / str(pid)).mkdir(parents=True)
+        os.symlink(target, str(tmp_path / "proc" / str(pid) / "exe"))
+    text = busy_run(tmp_path, monkeypatch, procs, mem_kb=40 * 1024 * 1024, argv=())    # the VMs at 50 %
+    assert hog_block(text, 600) == ["note [mem:kvm] kvm uses 32% of memory (13.0 GiB, pid 200: ./kvm)",
+                                    "note [mem:qemu-system-x86] qemu-system-x86 uses 31% of memory "
+                                    "(12.5 GiB, pid 201: ./qemu-system-x86_64)"]
+    assert hog_block(text, 1800) == ["note [cpu:kvm] kvm at 300% of a core (pid 100: /usr/bin/kvm -id 100)"]
+    assert not host.is_vm(999, tmp_path)    # gone: no exe link
 
 
 def test_mem_pressure_reads_full_avg60_or_none(tmp_path):
