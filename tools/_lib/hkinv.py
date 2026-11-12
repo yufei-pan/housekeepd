@@ -1511,8 +1511,10 @@ def _ip(text):
     return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
 
 
-LOCALHOST = "localhost"    # the one name `dialled` gives addresses for: loopback's two, as /etc/hosts gives it
+LOCALHOST = "localhost"    # the one name `dialled` gives addresses for: both loopbacks (/etc/hosts may give only one of
+#   them, or another address: hosts files A and C in tests/test_hk_tunnel_reach.py)
 BOTH_LOOPBACKS = (ipaddress.ip_address(TUNNEL_DEFAULT_IP), ipaddress.ip_address("::1"))
+LOOPBACK_TEXT = frozenset(str(a) for a in BOTH_LOOPBACKS)    # `own_ips` spells them as text
 
 
 def target_address(text):
@@ -1546,7 +1548,7 @@ def here(ip, ips):
 def own_ips(run=run_cmd):
     """(this host's addresses with loopback's, ok) from `ip -o addr`."""
     rc, out, _ = run(["ip", "-o", "addr"], COMMAND_S)
-    return {TUNNEL_DEFAULT_IP, "::1"} | {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
+    return set(LOOPBACK_TEXT) | {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
 
 
 def tunnel_programs(path=None):
@@ -1862,9 +1864,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
 
 
 def sock_flags(sock, targets, ips):
-    """The exposed:* words of one listener: `exposed:<proto>/<port>` when `beyond`, and `exposed:tunnel/<port>` when a
-    tunnel's target at one of this host's addresses `ips` reaches it. A target at another host's address is that host's
-    to judge, whatever listens here on the same port."""
+    """The exposed:* words of one listener: `exposed:<proto>/<port>` when `beyond`, and `exposed:tunnel/<port>` when
+    `tunneled`: a tunnel's target on this host (its addresses `ips`) reaches it, or reaches every listener. A target at
+    another host's address is that host's to judge, whatever listens here on the same port."""
     flags = ["exposed:%s/%d" % (sock.proto, sock.port)] if beyond(sock) else []
     if tunneled(sock, targets, ips):
         flags.append("exposed:tunnel/%d" % sock.port)
@@ -1932,7 +1934,7 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
     unknown = []
     targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
     unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
-    ips = {"127.0.0.1", "::1"}
+    ips = set(LOOPBACK_TEXT)
     if targets:
         ips, ok = own_ips(run)
         if not ok:

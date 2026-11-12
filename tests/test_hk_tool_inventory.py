@@ -1755,17 +1755,33 @@ def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, mo
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
 
 
-@pytest.mark.parametrize("listening", ["127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]", "[::ffff:0.0.0.0]"])
+@pytest.mark.parametrize("listening", ["127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]"])
 def test_a_localhost_target_reaches_a_listener_on_either_loopback_and_on_a_wildcard(tool, world, monkeypatch, listening):
     """`localhost` is a name, not 127.0.0.1: /etc/hosts can give ::1 as well, and frp's dial falls back to the other
     address when the first is refused, so it counts as both (a service on [::1] alone is reached where the hosts file
-    gives ::1, measured). An IPv4 written in IPv6 is that IPv4, the any-address one too."""
+    gives ::1, measured). It dials both families, so it can't tell the IPv4 any-address `[::ffff:0.0.0.0]` from an IPv6
+    one: that listener is pinned by the next test, with targets that dial one family."""
     world.put("run/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 41013\n')
     world.proc(344, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     world.proc(345, "/opt/web/server")
     world.ss = listener(listening, 41013, "server", 345)
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
+
+
+@pytest.mark.parametrize("target, listening, reached", [
+    ("127.0.0.1", "[::ffff:0.0.0.0]", True), ("::1", "[::ffff:0.0.0.0]", False),
+    ("127.0.0.1", "[::ffff:127.0.0.1]", True), ("::1", "[::ffff:127.0.0.1]", False)])
+def test_an_ipv4_written_in_ipv6_is_that_ipv4_for_a_target_that_dials_one_family(tool, world, monkeypatch, target,
+                                                                                listening, reached):
+    """`[::ffff:0.0.0.0]` is IPv4's any address and `[::ffff:127.0.0.1]` is 127.0.0.1 (measured with frp 0.72.0): a target
+    on 127.0.0.1 reaches them and one on ::1 doesn't. Read as IPv6, the first would be any IPv6 address and reach ::1."""
+    world.put("run/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 41013\n' % target)
+    world.proc(344, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.proc(345, "/opt/web/server")
+    world.ss = listener(listening, 41013, "server", 345)
+    assert ("exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")) is reached
 
 
 def test_a_localhost_target_does_not_reach_a_listener_on_this_hosts_lan_address(tool, world, monkeypatch):
@@ -1791,12 +1807,20 @@ def test_localhost_is_both_loopbacks_and_any_other_name_is_every_listener_on_its
     def flagged(listening, target):
         sock = Sock("tcp", listening, "", 41013, ["a"], [1])
         return "exposed:tunnel/41013" in hkinv.exposed_flags([sock], {(target, 41013)}, own).get(1, [])
-    for listening in ("127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]", "[::ffff:0.0.0.0]"):
+    for listening in ("127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]"):
         assert flagged(listening, "localhost"), listening
     for listening in ("127.0.0.2", "127.255.255.254", "[::ffff:127.0.0.2]", "192.0.2.7", "100.64.0.1", "[2001:db8::7]"):
         assert not flagged(listening, "localhost"), listening    # frp dials 127.0.0.1 and ::1, no other (measured)
         assert flagged(listening, "box.example"), listening    # a name we can't place: every listener on its port
     assert flagged("127.0.0.1", "box.example") and flagged("[::1]", "box.example") and flagged("127.0.1.1", "box.example")
+
+
+def test_a_hosts_addresses_always_hold_both_loopbacks():
+    """`own_ips` and `read_tunnels` spell the loopback pair once (hkinv.BOTH_LOOPBACKS), whatever `ip` answers."""
+    assert hkinv.own_ips(lambda argv, timeout: (1, "", "")) == ({"127.0.0.1", "::1"}, False)
+    ips, ok = hkinv.own_ips(lambda argv, timeout: (0, "2: eth0    inet 192.0.2.7/24 scope global eth0\\\n", ""))
+    assert ips == {"127.0.0.1", "::1", "192.0.2.7"} and ok
+    assert hkinv.read_tunnels([], [], lambda argv, timeout: (0, "", ""), "/", [])[1] == {"127.0.0.1", "::1"}
 
 
 def test_a_listener_takes_its_own_address_and_any_address_of_its_ip_version_only():

@@ -3,11 +3,16 @@
   "What frp 0.72.0 reaches, measured (design check 5, 2026-11-12): frpc and frps ran real tcp tunnels in a throwaway",
   "network namespace, one localIP spelling a service (`reached`'s first column; null is no localIP) against one",
   "listener a port, each pair on a port of its own. A row's mark j is listener j: 1 is reached through the tunnel.",
-  "The namespace: lo, a LAN device and a tailscale0 device holding `addresses` (link-local ones left out),",
-  "`hosts: files dns` and a nameserver that refuses. Hosts file A gives localhost 127.0.0.1 only, B gives it",
-  "127.0.0.1 and ::1.",
-  "The LAN addresses and the tailnet's IPv4 are moved from the ones measured to the documentation ranges and",
-  "the test fleet's tailnet range: the rule reads an address's kind (loopback, tailnet, other), and each keeps it."
+  "The namespace: lo, a LAN device and a tailscale0 device holding `addresses`, `hosts: files dns` and a nameserver",
+  "that refuses. `hosts` is the file's lines, for the reader; the test doesn't read them. Five hosts files:",
+  "A gives localhost 127.0.0.1 only, B gives it 127.0.0.1 and ::1, C maps it to the LAN address, D has no localhost",
+  "line, E names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 and is run on 13 odd spellings, not the 24 of A to D.",
+  "The 1,925 pairs measured are these 1,853 tcp pairs and 72 tcp-against-udp pairs, which are not here.",
+  "The LAN addresses and the tailnet's IPv4 are moved from the ones measured to the documentation ranges and to the",
+  "test fleet's tailnet range (inside 100.64.0.0/10, the tailnet's own range). Each moved address keeps what the",
+  "rule reads of it: loopback, tailnet or other; its IP version; and being equal to the address of the same device,",
+  "target or listener that names it. The four link-local addresses of the devices are left out: no target or",
+  "listener names one."
  ],
  "listeners": [
   {"label": "127.0.0.1", "ss": "127.0.0.1"},
@@ -87,6 +92,85 @@
     ["-", "................."],
     ["127.1", "................."],
     ["_", "................."]
+   ]
+  },
+  "C": {
+   "hosts": ["192.0.2.50 localhost", "::1 ip6-localhost ip6-loopback", "127.0.1.1 box", "192.0.2.50 myself", "192.0.2.99 nas"],
+   "addresses": ["127.0.0.1", "::1", "192.0.2.50", "2001:db8::50", "100.64.0.2", "fd7a:115c:a1e0::2"],
+   "reached": [
+    [null, "1....11.1.1.....1"],
+    ["", "1....11.1.1.....1"],
+    ["127.0.0.1", "1....11.1.1.....1"],
+    ["127.0.0.2", ".1...11..11.....1"],
+    ["0.0.0.0", "1....11.1.1.....1"],
+    ["::", "1...11111.1.....1"],
+    ["::1", "....1.11........."],
+    ["[::1]", "................."],
+    ["::ffff:127.0.0.1", "1....11.1.1.....1"],
+    ["localhost", ".....11...111...."],
+    ["LOCALHOST", ".....11...111...."],
+    ["localhost.", "................."],
+    ["192.0.2.50", ".....11...111...."],
+    ["2001:db8::50", "......11.....1..."],
+    ["100.64.0.2", ".....11...1...1.."],
+    ["192.0.2.99", "................."],
+    ["ip6-localhost", "....1.11........."],
+    ["myself", ".....11...111...."],
+    ["nas", "................."],
+    ["box", "...1.11...1.....1"],
+    ["nohost.invalid", "................."],
+    ["-", "................."],
+    ["127.1", "................."],
+    ["_", "................."]
+   ]
+  },
+  "D": {
+   "hosts": ["::1 ip6-localhost ip6-loopback", "127.0.1.1 box", "192.0.2.50 myself", "192.0.2.99 nas"],
+   "addresses": ["127.0.0.1", "::1", "192.0.2.50", "2001:db8::50", "100.64.0.2", "fd7a:115c:a1e0::2"],
+   "reached": [
+    [null, "1....11.1.1.....1"],
+    ["", "1....11.1.1.....1"],
+    ["127.0.0.1", "1....11.1.1.....1"],
+    ["127.0.0.2", ".1...11..11.....1"],
+    ["0.0.0.0", "1....11.1.1.....1"],
+    ["::", "1...11111.1.....1"],
+    ["::1", "....1.11........."],
+    ["[::1]", "................."],
+    ["::ffff:127.0.0.1", "1....11.1.1.....1"],
+    ["localhost", "................."],
+    ["LOCALHOST", "................."],
+    ["localhost.", "................."],
+    ["192.0.2.50", ".....11...111...."],
+    ["2001:db8::50", "......11.....1..."],
+    ["100.64.0.2", ".....11...1...1.."],
+    ["192.0.2.99", "................."],
+    ["ip6-localhost", "....1.11........."],
+    ["myself", ".....11...111...."],
+    ["nas", "................."],
+    ["box", "...1.11...1.....1"],
+    ["nohost.invalid", "................."],
+    ["-", "................."],
+    ["127.1", "................."],
+    ["_", "................."]
+   ]
+  },
+  "E": {
+   "hosts": ["127.0.0.1 localhost - _ 127.1 my_box", "::1 ip6-localhost"],
+   "addresses": ["127.0.0.1", "::1", "192.0.2.50", "2001:db8::50", "100.64.0.2", "fd7a:115c:a1e0::2"],
+   "reached": [
+    ["-", "1....11.1.1.....1"],
+    [":", "................."],
+    ["_", "1....11.1.1.....1"],
+    ["127.1", "1....11.1.1.....1"],
+    ["my_box", "1....11.1.1.....1"],
+    ["::22", "................."],
+    ["*", "................."],
+    ["a b", "................."],
+    ["x%y", "................."],
+    ["localhost.", "................."],
+    ["[::]", "................."],
+    ["0", "................."],
+    ["[127.0.0.1]", "1....11.1.1.....1"]
    ]
   }
  }

@@ -1,14 +1,19 @@
 """What a frp tunnel reaches, as frp 0.72.0 really reached it: the measured table (tests/fixtures/tunnel-reach.json, design
-check 5, 2026-11-12: real tunnels in a throwaway namespace, one config spelling of `localIP` against one listener a port)
-run through the reader and the match the tools use (hkinv.tunnel_targets, own_ips, parse_ss, sock_flags).
+check 5, 2026-11-12: real tunnels in a throwaway namespace, one config spelling of `localIP` against one listener a port,
+under five hosts files) run through the reader and the match the tools use (hkinv.tunnel_targets, own_ips, parse_ss,
+sock_flags).
 
 A rule about what another program reaches is measured against that program and pinned as a table. The rule before this
 one was reasoned from frp's source and Go's, and the measurement found it wrong where nobody had looked: `localhost` as
 127.0.0.0/8, `::` as ::1 only, a name as "one of this host's addresses" (127.0.1.1 isn't one), `[::]` taking IPv4 and
 `[::ffff:0.0.0.0]` not read as any address. Each of those is a pair here.
-- No miss: a listener frp reaches is always flagged `exposed:tunnel`. A miss is the costly direction: a push not sent.
-- Each over-count (flagged, though frp doesn't reach it) is one of ACCEPTED, with its reason, and each reason still has
-  a pair: an over-count fails toward a push."""
+- No miss: a listener frp reaches is flagged `exposed:tunnel`, but for OPEN_MISSES. A miss is the costly direction: a push
+  not sent, or the card silent.
+- Each over-count (flagged, though frp doesn't reach it) is exactly one named kind, with its pinned count per hosts file:
+  NOT_AN_ISSUE, which design check 5 or the user's pick settled, or OPEN, which waits for the user's answer (design check 5,
+  Question 2). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
+  only when it is beyond them. Nothing in OPEN is approved: a fix that removes one makes this test fail, and the entry
+  goes."""
 import json
 
 import pytest
@@ -24,25 +29,49 @@ SS = 'tcp LISTEN 0 4096 %s:%d 0.0.0.0:* users:(("svc",pid=7,fd=3))\n'
 
 # Names: the targets that are no address. frp resolves them through /etc/hosts (or fails); the reader never does, so a
 # name reaches every listener on its port here.
-NAMES = {"ip6-localhost", "myself", "nas", "box", "localhost.", "nohost.invalid", "127.1"}
-# Each over-count we accept: (why, which pairs, how many pairs in hosts file A, in B). Design check 5 weighed each one.
-ACCEPTED = {
-    "name": ("a name we can't place reaches every listener on its port: 3 frp can't resolve and 4 /etc/hosts gives",
-             lambda f, target, listener: target in NAMES, 106, 106),
-    "no target": ("`-` and `_` are no target the reader takes (no letter, no digit, no address): targets not known, so "
-                  "every listener, as for any config the reader doesn't fully read",
-                  lambda f, target, listener: target in ("-", "_"), 34, 34),
-    "brackets": ("`[::1]` in brackets: frp can't dial it (\"missing port in address\"), so that config publishes a dead "
-                 "port; the reader takes it as ::1",
-                 lambda f, target, listener: target == "[::1]", 3, 3),
-    "hosts A": ("`localhost` is both loopbacks, and a hosts file like A gives it 127.0.0.1 only: a listener on [::1] or [::] "
-                "alone is counted",
-                lambda f, target, listener: f == "A" and target in ("localhost", "LOCALHOST") and listener in ("::1", ":: v6only"),
-                4, 0),
-    "device lo": ("an any-address listener bound to device lo is counted for a LAN or tailnet target: nobody binds so",
+NAMES = {"ip6-localhost", "myself", "nas", "box", "localhost.", "nohost.invalid", "127.1", "my_box", "0"}
+# Spellings the reader doesn't take as a host (hkinv.is_target_host): targets not known.
+UNREADABLE = {"-", "_", ":", "*", "a b", "x%y"}
+LOCALHOSTS = ("localhost", "LOCALHOST")
+
+# Over-counts that are not an issue. Each is (why, which pairs, how many pairs under each hosts file; none is 0).
+NOT_AN_ISSUE = {
+    "unreadable": ("a spelling the reader doesn't take as a host is targets not known, so every listener counts, as for "
+                   "any config the reader doesn't fully read (design check 5, Call 3; the user's pick, \"Only what it "
+                   "fully reads\"): frp may resolve `-` and `_` through /etc/hosts, so it must not be harmless",
+                   lambda f, target, listener: target in UNREADABLE, {"A": 34, "B": 34, "C": 34, "D": 34, "E": 90}),
+    "brackets": ("`[::1]` and `[::]` in brackets: frp can't dial either (\"missing port in address\"), so that config "
+                 "publishes a dead port; the reader takes them as ::1 and ::. Design check 5, Not an issue",
+                 lambda f, target, listener: target in ("[::1]", "[::]"), {"A": 3, "B": 3, "C": 3, "D": 3, "E": 8}),
+    "device lo": ("an any-address listener bound to device lo is counted for a LAN or tailnet target: nobody binds so. "
+                  "Design check 5, Not an issue",
                   lambda f, target, listener: listener == "0.0.0.0 on device lo" and target in ("192.0.2.50", "100.64.0.2"),
-                  2, 2),
+                  {"A": 2, "B": 2, "C": 2, "D": 2}),
+    "no localhost line": ("`localhost` with no hosts line (and no DNS answer): frp reaches nothing, the rule counts the "
+                          "pair. Design check 5, Not an issue",
+                          lambda f, target, listener: f == "D" and target in LOCALHOSTS, {"D": 16}),
 }
+
+# Over-counts measured and still open: they wait for the user's answer to design check 5's Question 2 (whether to read
+# /etc/hosts, or to write them down as known limitations). None of them is approved, and none is written down.
+OPEN = {
+    "names": ("a name we can't place reaches every listener on its port: frp resolves it through /etc/hosts or not at "
+              "all (3 it can't resolve, 4 that /etc/hosts gives in A to D), the reader never does",
+              lambda f, target, listener: target in NAMES, {"A": 106, "B": 106, "C": 106, "D": 106, "E": 56}),
+    "localhost, hosts A": ("/etc/hosts gives `localhost` 127.0.0.1 only and the rule counts both loopbacks: a listener on "
+                           "[::1] or [::] alone is counted",
+                           lambda f, target, listener: f == "A" and target in LOCALHOSTS, {"A": 4}),
+    "localhost, hosts C": ("/etc/hosts maps `localhost` to the host's LAN address: frp reaches that address's listeners, "
+                           "the rule counts both loopbacks",
+                           lambda f, target, listener: f == "C" and target in LOCALHOSTS, {"C": 10}),
+}
+
+# The misses that are open for the same reason: under hosts file C, frp's `localhost` reaches the listener on the LAN
+# address and on its IPv4-in-IPv6 form, and the rule doesn't name it for the tunnel. Words only: a LAN address is beyond
+# loopback, so the listener is exposed whatever the tunnel does. A hosts file that maps `localhost` to a tailnet address
+# was not measured; by the rule it would be a silent miss that decides a push.
+OPEN_MISSES = {("C", "localhost", "LAN 192.0.2.50"), ("C", "localhost", "::ffff:192.0.2.50"),
+               ("C", "LOCALHOST", "LAN 192.0.2.50"), ("C", "LOCALHOST", "::ffff:192.0.2.50")}
 
 
 def config(target):
@@ -83,32 +112,32 @@ def pairs():
 PAIRS = pairs()
 
 
-def test_the_table_is_the_measured_one():
-    assert len(LISTENERS) == 17 and sorted(TABLE["files"]) == ["A", "B"]
+def test_the_table_has_every_pair_of_the_five_hosts_files():
+    assert len(LISTENERS) == 17 and sorted(TABLE["files"]) == list("ABCDE")
     assert all(len(marks) == len(LISTENERS) for m in TABLE["files"].values() for _, marks in m["reached"])
-    assert len(PAIRS) == 2 * 24 * 17
+    assert len(PAIRS) == 4 * 24 * 17 + 13 * 17    # A to D: 24 spellings; E: 13 odd ones
 
 
-def test_no_listener_frp_reaches_is_missed():
-    misses = [(f, t, l) for f, t, l, truth, got in PAIRS if truth and not got]
-    assert misses == []
+def test_no_listener_frp_reaches_is_missed_but_the_open_ones():
+    misses = {(f, t, l) for f, t, l, truth, got in PAIRS if truth and not got}
+    assert misses == OPEN_MISSES
 
 
-def test_each_over_count_is_one_we_accept_and_no_more():
+def test_each_over_count_is_one_named_kind_and_no_more():
     over = [(f, t, l) for f, t, l, truth, got in PAIRS if got and not truth]
-    why = {p: [name for name, (_, rule, _a, _b) in ACCEPTED.items() if rule(*p)] for p in over}
+    kinds = {**NOT_AN_ISSUE, **OPEN}
+    why = {p: [name for name, (_, rule, _c) in kinds.items() if rule(*p)] for p in over}
     assert [p for p, names in why.items() if len(names) != 1] == []    # unexplained, or explained twice
-    counts = {(f, name): 0 for name in ACCEPTED for f in "AB"}
+    counts = {(f, name): 0 for name in kinds for f in "ABCDE"}
     for p, [name] in why.items():
         counts[p[0], name] += 1
-    assert counts == {(f, name): ACCEPTED[name][2 if f == "A" else 3] for name in ACCEPTED for f in "AB"}
+    assert counts == {(f, name): kinds[name][2].get(f, 0) for name in kinds for f in "ABCDE"}
 
 
 @pytest.mark.parametrize("target, listener", [
-    ("localhost", "::ffff:127.0.0.1"), ("localhost", "::ffff:0.0.0.0"), ("127.0.0.1", "::ffff:0.0.0.0"),
-    ("::", "127.0.0.1"), ("::", "::1"), ("::", "::ffff:127.0.0.1"), ("box", "127.0.1.1"), ("::1", ":: dual-stack"),
-    ("::1", ":: v6only")])
-def test_the_pairs_the_reviews_named_are_reached_in_both_files(target, listener):
+    ("localhost", "::ffff:127.0.0.1"), ("127.0.0.1", "::ffff:0.0.0.0"), ("::", "127.0.0.1"), ("::", "::1"),
+    ("::", "::ffff:127.0.0.1"), ("box", "127.0.1.1"), ("::1", ":: dual-stack"), ("::1", ":: v6only")])
+def test_the_pairs_the_reviews_named_are_reached_under_hosts_files_a_and_b(target, listener):
     for f in "AB":
         assert [(t, l, truth, got) for g, t, l, truth, got in PAIRS if (g, t, l) == (f, target, listener)] == \
             [(target, listener, True, True)]
@@ -116,7 +145,8 @@ def test_the_pairs_the_reviews_named_are_reached_in_both_files(target, listener)
 
 @pytest.mark.parametrize("target, listener", [
     ("localhost", "127.0.0.2"), ("localhost", "127.0.0.53"), ("localhost", "LAN 192.0.2.50"), ("::1", "0.0.0.0"),
-    ("2001:db8::50", "0.0.0.0"), ("127.0.0.1", ":: v6only"), ("192.0.2.50", ":: v6only"), ("127.0.0.2", "127.0.0.1")])
-def test_the_pairs_the_reviews_named_are_not_reached_in_both_files(target, listener):
+    ("::1", "::ffff:0.0.0.0"), ("2001:db8::50", "0.0.0.0"), ("127.0.0.1", ":: v6only"), ("192.0.2.50", ":: v6only"),
+    ("127.0.0.2", "127.0.0.1")])
+def test_the_pairs_the_reviews_named_are_not_reached_under_hosts_files_a_and_b(target, listener):
     for f in "AB":
         assert [(truth, got) for g, t, l, truth, got in PAIRS if (g, t, l) == (f, target, listener)] == [(False, False)]
