@@ -9,8 +9,8 @@ from hkcore.config import load_hosts
 TESTS = HK / "tests"
 FIXTURES = TESTS / "fixtures"
 
-# loopback and "any" are no one's address, nor is `::22` (::/112: no host has an address there, and a target spelling
-# can); the rest are the documentation ranges and the tailnet ones the test
+# loopback and "any" are no one's address, nor is `::22` (::/112: reserved, no host holds an address there, and a target
+# spelling can); the rest are the documentation ranges and the tailnet ones the test
 # fleet uses (100.64.0.0/24, fd7a:115c:a1e0::/48 with a short host part), and link-local with a short host part. An
 # IPv6 address may end in a dotted IPv4 (`::ffff:127.0.0.1`, `3fff:0:1::127.0.0.1`): RE_V6 takes the tail with it,
 # so the whole address is judged, and one that is IPv4 written in IPv6 is judged as that IPv4 (`v6_ok`)
@@ -24,7 +24,8 @@ RE_V6 = re.compile(r"(?<![0-9A-Fa-f:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7
 
 
 def fixture_files():
-    files = [p for d in ("sockets", "journal", "expected") for p in sorted((FIXTURES / d).glob("*")) if p.is_file()]
+    files = [p for d in ("sockets", "journal", "expected", "cve", "inv") for p in sorted((FIXTURES / d).glob("*"))
+             if p.is_file()]
     return files + [FIXTURES / "hosts.txt", FIXTURES / "tunnel-reach.json"]
 
 
@@ -48,6 +49,9 @@ def bad_addresses(text):
         if ip is None or not any(ip in n for n in V4_OK):
             bad.append(a)
     for a in RE_V6.findall(text):
+        # a colon glued to an address (`...::5678:`, `ip:3fff:0:1::5`) is punctuation; a `::` at its end is the address
+        a = a[1:] if a[:1] == ":" and a[1:2] != ":" else a
+        a = a[:-1] if a[-1:] == ":" and a[-2:-1] != ":" else a
         if a.count(":") >= 2 and not v6_ok(a):
             bad.append(a)
     return bad
@@ -55,7 +59,7 @@ def bad_addresses(text):
 
 def test_fixture_addresses_are_documentation_ranges():
     files = fixture_files()
-    assert len(files) >= 17    # 7 captures, 2 journals, 7 lists and hosts.txt
+    assert len(files) >= 43    # 7 captures, 2 journals, 7 lists, 15 cve files, 10 inv files, hosts.txt, tunnel-reach.json
     assert [(p.name, a) for p in files for a in bad_addresses(p.read_text())] == []
 
 
@@ -74,6 +78,10 @@ def test_the_leak_check_sees_an_ipv6_address_whatever_follows_it():
     assert bad_addresses("2001:db8::5.") == []
     assert bad_addresses("[::ffff:192.0.2.7] [::ffff:127.0.0.1] [::ffff:0.0.0.0]") == []
     assert sorted(bad_addresses("[::ffff:198.18.0.5]")) == ["198.18.0.5", "::ffff:198.18.0.5"]
+    # a colon glued to the address is not part of it
+    assert bad_addresses("connect 3fff:0:1::1234:5678: refused") == ["3fff:0:1::1234:5678"]
+    assert bad_addresses("ip:3fff:0:1::1234:5678") == ["3fff:0:1::1234:5678"]
+    assert bad_addresses("at 04:00:21: ok, fd7a:115c:a1e0::12: ok, ::1: ok, [::]: ok") == []
 
 
 # this file names the patterns it looks for
