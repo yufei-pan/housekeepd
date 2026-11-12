@@ -102,15 +102,17 @@ Some tools read site data from their folder: `host/hosts.txt` (each host's purpo
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line. A running one's config,
 named by `-c` or `--config`, says which local listeners are reachable from outside, and only its `localPort`, `localIP`,
-`localAddr` and `includes` lines are read. `includes` is a list of quoted strings on one line, each a literal folder and a
+`localAddr` and `includes` lines are read (and whether the file carries frp's own `serverAddr`, `visitors` or `proxies`, which tells a frp file with no target from one we can't place). `includes` is a list of quoted strings on one line, each a literal folder and a
 file pattern (`conf.d/*.toml`; a relative one is against the program's working folder); those files are read the same
 way, one level deep. `inventory` reports a config or folder that can't be read as `Not answered: tunnel config` (the
 Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel. `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
-for a socket's bind doesn't cover it) or an Expected tap. When a tunnel program's targets can't be read (a config not
+for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6543 appd`, is no entry and a note says so)
+or an Expected tap. When a tunnel program's targets can't be read (a config not
 read or not whole, a template, a `[[proxies]]` block with no `localPort` or plugin `localAddr`, configs that name no
-target, no `-c`, or the program in a container), `security` raises one finding of its own for it,
+target and aren't frp's own (a frp config with only `[[visitors]]` publishes nothing: that is known), no `-c`, or the
+program in a container), `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why, and `cve` counts every listener as exposed through it; both runs stay whole. A
 target named by a host name is not resolved: the CVE watch counts it as this host's. A script run by hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
@@ -859,7 +861,8 @@ Each is explained in `docs/limitations.md`.
 - When a tunnel's config stops reading, a still-open `tunnel:<address>/<port>` finding closes after two runs and comes
   back amber when it reads again; the tunnel's own `tunnel:unknown` finding pushes instead.
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
-  port); a socket bound beyond loopback still pushes by its own key.
+  port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
+  tunnel, so its high-rated remote CVEs push.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,

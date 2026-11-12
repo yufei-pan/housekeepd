@@ -198,9 +198,10 @@ don't raise these again.
   When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
   they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
-  hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, the hit pushes and
-  the card says why: Ubuntu has no record of the CVE, its record has a shape not read, Ubuntu has no such package in this
-  release, the ID names no CVE, the release's name isn't known, or dpkg couldn't compare the versions. A hit Debian
+  hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
+  asked about at all, the hit pushes and the card says why: Ubuntu has no record of the CVE, its record has a shape not
+  read, Ubuntu has no such package in this release, dpkg couldn't compare the versions, the ID names no CVE (not sent to
+  ubuntu.com), or the release's name isn't known (not sent either). A hit Debian
   rates `unimportant` (OSV's
   record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
   says "Known exploited, Debian rates it unimportant". A
@@ -270,9 +271,11 @@ don't raise these again.
 ### An open tunnel finding closes when the tunnel's targets stop being readable
 - Kind: known limitation.
 - What the operator sees: when a tunnel program's targets stop being readable (its config not read or not
-  whole, an include not read, the program started with no config or moved into a container), the Security card raises
-  one `tunnel:unknown:<program>` finding, the CVE watch counts every listener as exposed, and both cards' runs stay
-  whole (the inventory's own exit 3 for an unread config stays: the deferred entry below). A `tunnel:<address>/<port>`
+  whole, an include not read, the program started with no config or moved into a container, or its configs naming no
+  target we read and not being frp's own: frp's own file with no target, a visitors-only one, publishes nothing, and that
+  is known), the Security card raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the
+  host as exposed through the tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only
+  program there pushes as exposed), and both cards' runs stay whole (the inventory's own exit 3 for an unread config stays: the deferred entry below). A `tunnel:<address>/<port>`
   finding still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two
   runs) later, saying it cleared.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
@@ -293,9 +296,11 @@ don't raise these again.
 ### A different program on a published port doesn't push by its tunnel key
 - Kind: known limitation.
 - What the operator sees: a service behind an approved tunnel target is replaced by another program on the same
-  loopback port, and nothing pushes for it: the Security card's finding for a published target is keyed by its address and
-  port, not by what listens there. The finding's words change if it is still open. A socket bound beyond loopback still
-  pushes by its own `listen:` key, and a container's port shows as `docker-proxy` whatever runs behind it either way.
+  loopback port. What doesn't push is the Security card's tunnel finding: it is keyed by its address and port, not by
+  what listens there, so the new program raises no new one (the words of the finding change if it is still open). What
+  still pushes: a socket bound beyond loopback, by its own `listen:` key; and on the CVE watch the other program counts as
+  exposed through the tunnel (`exposed:tunnel/<port>`), so its high-rated remote CVEs push as `cve:net` as for any exposed
+  program. A container's port shows as `docker-proxy` whatever runs behind it either way.
 - Why: putting the program in the key brings back the matching of targets to listeners, and with it a published target
   that shows nowhere when no listener matches (a service not running, one on another machine).
 - Revisit when: a program change behind a published port goes unnoticed and mattered.
@@ -304,7 +309,8 @@ don't raise these again.
   pushes for that (a port bound beyond loopback still pushes by its own key, and container ports show as docker-proxy
   either way). Fixing it would bring back the matching that hides services with no listener. Revisit if a program change
   behind a published port ever goes unnoticed and mattered. Accept as a known limitation?", beside "Each named service
-  (Recommended)" for what the card reviews.
+  (Recommended)" for what the card reviews. Words corrected 2026-11-11 after review: the CVE watch still pushes; only the
+  Security card's tunnel key stays quiet.
 
 ### An Ubuntu host that never reaches ubuntu.com keeps its CVE runs incomplete
 - Kind: known limitation.
@@ -326,8 +332,8 @@ don't raise these again.
 - Kind: deferred.
 - What the operator sees: `inventory` gives a tunnel config it couldn't read (missing, not whole, a template) "Not
   answered: tunnel config" and exit 3, so packages removed on that host stay in `hk inventory` while it lasts; but a
-  tunnel program started with no `-c`, or in a root of its own, gives "Exposure not known: <program>" and exit 0, so its
-  stored `exposed:tunnel` flags clear. Neither pushes: the inventory has no findings.
+  tunnel program started with no `-c`, or in a root of its own, or whose configs name no target we read and aren't frp's
+  own, gives "Exposure not known: <program>" and exit 0, so its stored `exposed:tunnel` flags clear. Neither pushes: the inventory has no findings.
 - Why: the split predates the CVE and Security cards' one reading of the state; the inventory is a record, so it takes
   no stand-in flags, and choosing one answer for it is its own change.
 - Revisit when: the next inventory change; both states should keep the stored flags and leave the rest of the run
@@ -428,8 +434,10 @@ don't raise these again.
 - Kind: known limitation.
 - What the operator sees: any process holding a package's file open when the watch runs (every 6 hours), a backup or an
   indexer going through `/usr` for example, makes that package count as in use, on the host or in a container. So a
-  known-exploited package nothing uses can push. The push names the program holding the file. A folder held open
-  doesn't count: the package lists leave their folders out.
+  known-exploited package nothing uses can push. The push names the program holding the file. A folder held open counts
+  like a file when its package lists it with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all
+  sit deeper): a dpkg or rpm list can't tell such a folder from a file. A folder with anything of the package under it
+  doesn't count.
 - Why: a JVM reads its `.jar` files through open files and maps none, so open files must count, and a reader can't be
   told from a user by its open files alone.
 - Revisit when: it pushes falsely.

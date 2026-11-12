@@ -710,6 +710,7 @@ entries go last, in the same commit as the change:
   (affected) for the distribution's answer.
 - Lesson: when a feed copies another source's verdict, ask the source for the few items that would act, and treat its
   silence as "can't tell", never as either verdict.
+
 ## 2026-11-11 Review what a tunnel publishes, not what happens to listen
 - Changed: the Security card makes one finding per target a tunnel's config names, keyed by address and port,
   `tunnel:<address>/<port>`, with list line `tunnel <address>:<port>` (`tunnel <port>` for any address), whether or not something
@@ -718,7 +719,10 @@ entries go last, in the same commit as the change:
   `Match.path` and `entry_matches`, which are sockets only again; the CVE watch and the inventory keep `hkinv.tunneled`,
   which flags programs. A target named by a host name we can't place counts as this host's on the CVE watch (`_own_names`
   went), and a config now needs a target in every `[[proxies]]` block and in its includes (one rule, one loop) to be
-  whole; a program whose configs name no target at all is in the unknown state, `names no target we read`.
+  whole; a program whose configs name no target at all is in the unknown state, `names no target we read`, unless every
+  file carries frp's own markers (`serverAddr`, `[[visitors]]` or `[[proxies]]`, as TOML, INI, YAML or JSON spell them):
+  a visitors-only frpc publishes nothing, which is known. A `tunnel` list line in any form but the two is an error note,
+  not an entry, and a key holds a long name whole.
 - Why we had to change: the final review found that a published service showed on the card only when something on the
   same machine was listening at that port right now. On a real host 5 of 20 named targets never showed (three on another
   machine on the LAN, one at the host's LAN address, one on loopback with nothing listening), and on another 2 of 7.
@@ -730,6 +734,7 @@ entries go last, in the same commit as the change:
 - Lesson: ask what a card is for before reusing the reading built for another question. A target is a fact of the config
   and is reviewed as itself; what listens there is words. The cost, approved as a limitation: a different program on an
   approved published port doesn't push by the tunnel key.
+
 ## 2026-11-11 A silent source waits, whichever way its answer would have moved a finding
 - Changed: ubuntu.com not answering (after its tries) goes on `not_answered` as OSV or KEV does: the hits it was to be
   asked about wait (`Vuln.waits`) and print nothing, `ubuntu.com did not answer (<why>)` is on the card's "Not answered"

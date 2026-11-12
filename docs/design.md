@@ -135,9 +135,15 @@ it doesn't know:
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program that names no config or that runs off the host's root (by program name). These
   are how things were started, not a source that failed, so the run stays whole. So is a tunnel program whose configs
-  were read whole and name no target we read (`names no target we read`): frp's `static_file`, `socks5` and
-  `http_proxy` plugins publish with no local port, so "no target" can't be told from "a publication in a form we
-  don't read", and a program with nothing to publish and one we can't read look alike. A config
+  were read whole and name no target we read, with a file that isn't frp's own (`names no target we read`): another
+  tool's file may publish in words we don't read, and so may frp's `static_file`, `socks5` and `http_proxy` plugins,
+  which have no local port. A file is frp's own when it carries one of frp's markers: a `serverAddr` key (`server_addr`
+  in the old INI), or `visitors` or `proxies` as a key or a `[[...]]` header, in TOML, INI, YAML or JSON. frp's own file
+  that is read whole and names no target publishes nothing, which is known, not unknown: a visitors-only frpc, or an
+  `includes` that matches no file, since every `[[proxies]]` block must give a target to be whole, and `proxies` as a
+  key (YAML, JSON, an inline array), or an INI section that isn't `[common]` or `role = visitor`, makes the file not
+  whole. A table header is read as TOML reads it, so `[["proxies"]]` and `[[ proxies ]]` are `[[proxies]]`. Every file
+  read must carry a marker: an included file with none leaves the program unknown. A config
   line that names a target key (`localPort`, `local_port`, ...) in a form the regex doesn't take (an inline table, YAML,
   an old `.ini`), or a value we can't read (a template the tunnel program fills from its environment, a port that is no
   port, an address that is neither a name nor an address), or a `[[proxies]]` block that gives no target at all (a
@@ -154,19 +160,25 @@ it doesn't know:
   2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>` (the address cleaned as a key part is, so
   `::1` is `__1`; a name stays a name, in lower case), text `a tunnel publishes <address>:<port> (<what listens there>),
   not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address; an address is read as
-  a target's is, so `localhost` and `0.0.0.0` are loopback). A target is a fact of the config; "is something listening
+  a target's is, so `localhost` and `0.0.0.0` are loopback; a `tunnel` line in any other form, the first design's
+  `tunnel <port> <process>` too, is no entry: it would cover every address, so a note names it and says the two forms).
+  The key holds the address or name whole, with odd characters escaped, never cut, so two long names on one port have
+  two keys. A target is a fact of the config; "is something listening
   here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
-  the brackets (a program's name, `nothing listens there now`, or `at another machine's address`). The first design keyed
+  the brackets (a program's name, `nothing listens there now`, `at another machine's address`, or, for a host name,
+  `a name, not resolved`). The first design keyed
   each listener a tunnel reached, `listen:tunnel/<port>:<program>`, which hid every target with no listener here (a
   service not running, one on another machine) and made one question answer two; the tunnel path left `classify`, `judge`
   and `entry_matches`, which are sockets only again. The CVE watch and the inventory keep `hkinv.tunneled`: they flag
   programs, which needs a listener. The cost: a different program taking over an approved published port doesn't push
-  through the tunnel key (docs/limitations.md; a socket bound beyond loopback still pushes by its own key). A line or an
+  through the Security card's tunnel key (docs/limitations.md; a socket bound beyond loopback still pushes by its own key,
+  and the CVE watch still counts the program exposed through the tunnel, so its high-rated remote CVEs push). A line or an
   Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet, so a listener both
   beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
   program's targets aren't known, and why: started with no config named, or in a root of its own (its config and
   address space aren't the host's), or a config not read (missing, refused or too big) or not whole, or an include not read
-  (`TUNNEL_FILE_WHYS`), or configs that name no target we read. Nothing stands in for the targets on this card. By the
+  (`TUNNEL_FILE_WHYS`), or configs that name no target we read and aren't frp's own. Nothing stands in for the targets on
+  this card. By the
   user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
   card raises one security warn of its own per program, `tunnel:unknown:<program>`, naming the program and why, with no
   listener list: the tool can't say which listener is published, so one finding says what one per listener would, and its
@@ -185,9 +197,11 @@ it doesn't know:
   A file counts as deleted only when a segment of it mapped executable is: replaced code, which a library upgraded in
   place leaves. A deleted data mapping (a database's file, a native AIO ring, `ld.so.cache` after an update) is not.
   `open_files` leaves out the same. A folder held open is listed as a path (a plain open of one, Go's `os.Open`, carries
-  no `O_DIRECTORY` in its fdinfo), and the package lists leave their folders out where each is read (`files_only`): in a
-  dpkg or rpm list a folder is the parent of another line, pacman marks one with a trailing `/`, and apk lists files
-  only, so it matches nothing.
+  no `O_DIRECTORY` in its fdinfo), and the package lists leave their folders out where each is read (`files_only`) when
+  they can say so: in a dpkg or rpm list a folder with anything of the package under it is the parent of another line,
+  pacman marks one with a trailing `/`, and apk lists files only, so those match nothing. A folder a dpkg or rpm list
+  names with nothing under it (an empty `conf.d`, or `/etc` for a package whose files all sit deeper) can't be told from
+  a file, so it counts like one when held open (about 1,200 such folders survive on one host's dpkg lists).
 - Flags stay within the 400-character field, the rest counted as `exposed:+N`.
 - A source that didn't answer goes on the card as `Not answered: <names>`, and the run exits 3, so nothing it would have
   listed goes gone. Its metric (`packages`, `containers`, `running_unowned`) isn't printed, rather than printed as 0.
@@ -346,8 +360,9 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
   (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
   CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
-  counts as exposed through it: <program> (<why>)". A tunnel program whose configs name no target we read is in that
-  state too (`names no target we read`). An `osv_detail` answer over its size is that
+  counts as exposed through it: <program> (<why>)". A tunnel program whose configs name no target we read, and aren't
+  frp's own (a frp file with none publishes nothing), is in that state too (`names no target we read`), and so every
+  listener on the host counts as exposed while it lasts. An `osv_detail` answer over its size is that
   package's alone: its IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not
   answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
