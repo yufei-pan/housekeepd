@@ -596,9 +596,9 @@ def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
     ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543",
      "192.0.2.50:6543"),
     ('[[proxies]]\nlocalIP = "other-box"\nlocalPort = 6543\n', "tunnel:other-box/6543", "other-box:6543"),
-    ('[[proxies]]\nlocalIP = "::1"\nlocalPort = 6543\n', "tunnel:__1/6543", "[::1]:6543"),
+    ('[[proxies]]\nlocalIP = "::1"\nlocalPort = 6543\n', "tunnel:::1/6543", "[::1]:6543"),
     ('[[proxies]]\nlocalIP = "localhost"\nlocalPort = 6543\n', "tunnel:localhost/6543", "localhost:6543"),
-    ('[[proxies]]\nlocalIP = "my_box"\nlocalPort = 6543\n', "tunnel:my@ubox/6543", "my_box:6543"),
+    ('[[proxies]]\nlocalIP = "my_box"\nlocalPort = 6543\n', "tunnel:my_box/6543", "my_box:6543"),
 ], ids=["address", "plugin address", "host name", "ipv6", "localhost", "name with an underscore"])
 def test_a_target_on_another_machine_or_a_name_is_reviewed_by_where_it_is(tunnel_host, target, key, shown):
     tunnel_host.put("etc/t.toml", target)
@@ -685,24 +685,48 @@ def test_two_long_host_names_on_one_port_have_two_keys_and_a_tap_covers_one(tunn
     assert target_keys(parsed) == [keys[1]]    # the second is still reviewed once the first is tapped
 
 
-def test_a_target_key_has_one_address_for_every_address_the_reader_gives():
-    """The key escaped `_`, `:`, `[` and `]` alike to `_`, so two targets on one port whose addresses differed only by those
-    shared a key, and a tap on one covered the other. Now every string over the reader's alphabet has a key of its own,
-    and the key can be read back."""
+def test_a_target_key_names_one_address_and_one_port_for_every_address_the_reader_gives():
+    """The key had made `_`, `:`, `[` and `]` alike a `_`, so two targets on one port whose addresses differed only by those
+    shared a key, and a tap on one covered the other. Over every address the reader can produce (hkinv.is_target_host's
+    characters, one of each kind, up to 5 long, in the one spelling target_address gives them): no two targets share a key;
+    a key goes out through Report.status and in through hkcore's status-line parse as it was, so the tap an operator types
+    from the card is the key; it is one Expected word; and it reads back to its one address and port."""
     import itertools
-    alphabet = "a0.-_:[]"    # hkinv._TARGET_HOST's characters, one of each kind (it takes lower case: target_address)
-    decode = {"@u": "_", "@l": "[", "@r": "]", "_": ":"}
+    import hktool
+    from hkcore import blocks
+    alphabet = "a0.-_:[]"
+    strings = ("".join(chars) for n in range(1, 6) for chars in itertools.product(alphabet, repeat=n))
+    addresses = sorted({hkinv.target_address(t) for t in strings if hkinv.is_target_host(t)})
+    assert len(addresses) > 20000    # 21,034 measured: the 37,448 strings, once target_address has merged `[::1]` and `::1`
+    keys = {}
+    for address in addresses:
+        key = mod.target_key(address, 6543)
+        assert key not in keys, (address, keys[key])
+        keys[key] = address
+    report = hktool.Report()
+    for key in keys:
+        report.status("warn", "a tunnel publishes it", key, kind="security", known="warn")
+    out = io.StringIO()
+    report.emit(out)
+    parsed = [f.key for f in blocks.parse(out.getvalue()).findings]
+    assert parsed == list(keys)    # one finding each, and its key as it went in
+    for key, address in keys.items():
+        assert hktool.expected_keys(key) == {key} and key.startswith("tunnel:") and not key.startswith("tunnel:unknown:")
+        host, _, port = key[len("tunnel:"):].rpartition("/")
+        assert (host.replace(")", "]"), port) == (address, "6543"), (address, key)
 
-    def back(part):
-        return re.sub(r"@[ulr]|_", lambda m: decode[m.group()], part)
-    seen = {}
-    for n in range(1, 6):
-        for chars in itertools.product(alphabet, repeat=n):
-            address = "".join(chars)
-            part = mod.key_address(address)
-            assert part not in seen, (address, seen[part])
-            assert not set(part) & set(":[]/ ") and back(part) == address, (address, part)    # a key has none of these
-            seen[part] = address
+
+@pytest.mark.parametrize("program", ["tunneld", "unknown:tunneld", "a/6543", "tunneld/6543", "x y", "[a]"])
+def test_no_target_key_is_a_tunnel_programs_unknown_key(program):
+    """`tunnel:unknown:<program>` is for a program whose targets aren't known, and a target's key must never be one: a tap on
+    one would cover the other. A program's part has no `/` (KEY_ODD cleans it), a target's key always has one (before its
+    port), and no address holds one."""
+    [unknown] = mod.unknown_findings([(program, "why")])
+    part = unknown.key[len("tunnel:unknown:"):]
+    assert "/" not in part
+    for address in ("unknown:" + part, "unknown:" + program):
+        assert all(mod.target_key(address, port) != unknown.key for port in (1, 6543, 65535))
+    assert not hkinv.is_target_host("unknown:a/6543")
 
 
 @pytest.mark.parametrize("a, b", [("my_box", "my:box"), ("my_box", "my[box"), ("a]b", "a_b"), ("x[y", "x]y")])
@@ -717,14 +741,38 @@ def test_two_targets_on_one_port_that_differ_only_by_an_underscore_or_a_bracket_
     assert target_keys(parsed) == [keys[1]]    # a tap on one covers one
 
 
-@pytest.mark.parametrize("line", ["tunnel :6543", "tunnel [] :6543", "tunnel []:6543", "tunnel :6543  # any? no"])
-def test_a_tunnel_line_with_a_colon_and_no_address_is_no_entry_and_says_so(tunnel_host, tmp_path, line):
-    """`tunnel :6543` was stored as "any address" and hid every target on the port."""
+@pytest.mark.parametrize("line", ["tunnel :6543", "tunnel [] :6543", "tunnel []:6543", "tunnel :6543  # any? no",
+                                  "tunnel *:6543", "tunnel x%y:6543", "tunnel 127.0.0.1%lo:6543", "tunnel a/b:6543",
+                                  "tunnel {{.Envs.X}}:6543"])
+def test_a_tunnel_line_whose_address_the_reader_would_not_take_is_no_entry_and_says_so(tunnel_host, tmp_path, line):
+    """`tunnel :6543` was stored as "any address" and hid every target on the port. The address of a line counts only
+    when the reader takes it as a target's (hkinv.is_target_host): `*` and a `%zone` are none, and a target at one never
+    exists, so a line for it covered nothing, with no word why."""
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
     assert rc == 0 and target_keys(parsed) == [TARGET] and "1 not expected" in text
     [(level, key, note)] = notes(parsed)
     assert (level, key) == ("note", "list-lines") and "a tunnel line is `tunnel <address>:<port>` or `tunnel <port>`" in note
     assert mod.parse_expected(line) == []
+
+
+@pytest.mark.parametrize("line", ["tunnel -:6543", "Tunnel [-]:6543", "tunnel -:6543  # any address"])
+def test_no_tunnel_line_spells_any_address_so_a_dash_is_a_name_and_covers_only_that(tunnel_host, tmp_path, line):
+    """`-` was the in-band word for "any address": `tunnel -:6543` hid every target on the port. Any address is None now,
+    which no line can spell; `-` passes the reader's check as a name, so it covers a target named `-` and no other."""
+    assert [e.process for e in mod.parse_expected(line)] == ["-"]
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and target_keys(parsed) == [TARGET] and "1 not expected" in text
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "-"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and target_keys(parsed) == [] and "all expected" in text
+
+
+def test_a_bare_port_line_is_the_one_line_for_any_address(tunnel_host, tmp_path):
+    assert [(e.port, e.process) for e in mod.parse_expected("tunnel 6543\ntunnel 127.0.0.1:6544\n")] == \
+        [(6543, None), (6544, "127.0.0.1")]
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "192.0.2.9"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(), ["--detail"], expected_dir=lists(tmp_path, "tunnel 6543  # any\n"))
+    assert target_keys(parsed) == [] and "= tunnel 6543  # any" in text
 
 
 @pytest.mark.parametrize("config", [
@@ -901,5 +949,5 @@ def test_no_tunnel_program_reads_no_process(tmp_path, monkeypatch):
 
 def test_the_list_takes_a_tunnel_line():
     assert expect("Tunnel 6543  # why", "tunnel 127.0.0.1:6543", "tunnel [::1]:80", "tunnel localhost:81", "tunnel x", "tunnel 1:x") == [
-        mod.Entry("tunnel", 6543, "-", "why"), mod.Entry("tunnel", 6543, "127.0.0.1", ""), mod.Entry("tunnel", 80, "::1", ""),
-        mod.Entry("tunnel", 81, "localhost", "")]    # a name, like any other: not 127.0.0.1
+        mod.Entry("tunnel", 6543, None, "why"), mod.Entry("tunnel", 6543, "127.0.0.1", ""), mod.Entry("tunnel", 80, "::1", ""),
+        mod.Entry("tunnel", 81, "localhost", "")]    # no address is any (None, which no line spells); `localhost` a name, not 127.0.0.1

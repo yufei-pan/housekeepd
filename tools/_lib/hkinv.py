@@ -1504,9 +1504,13 @@ def _ip(text):
     return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
 
 
+LOCALHOST = "localhost"    # the one name we place: frp dials it, and Go resolves it to 127.0.0.1 and ::1 (loopback only)
+
+
 def placed(ip):
-    """True when `ip` is an address; anything else is a name we can't place, `localhost` too: Go's resolver may give it
-    ::1 as well as 127.0.0.1, and its dialer falls back to the other when the first is refused."""
+    """True when `ip` is an address; anything else is a name we can't place. `localhost` is one too: Go's resolver may give
+    it ::1 as well as 127.0.0.1, and its dialer falls back to the other when the first is refused (`tunneled` reads it as
+    loopback, and no further)."""
     try:
         ipaddress.ip_address(ip)
     except ValueError:
@@ -1584,6 +1588,12 @@ def _config_port(value):
 
 _TARGET_HOST = re.compile(r"[A-Za-z0-9._:\[\]-]{1,253}")    # a name or an address; a template (`{{.Envs.X}}`) is neither
 #   253: the longest DNS name
+
+
+def is_target_host(text):
+    """True when `text` is a name or an address a tunnel target can have: the reader's own check of `localIP` and of a
+    plugin's `localAddr` host, and the Security card's of a list line's. `*`, `%zone` and a template are none."""
+    return _TARGET_HOST.fullmatch(text) is not None
 
 
 # frp 0.72.0's top-level config names, folded (`_fold`), because frp matches a name without case (`frpc verify` takes
@@ -1670,7 +1680,7 @@ def _service_target(service):
             ip = TUNNEL_DEFAULT_IP
     else:
         return SHAPE_NO_TARGET
-    if port is None or not isinstance(ip, str) or not _TARGET_HOST.fullmatch(ip):
+    if port is None or not isinstance(ip, str) or not is_target_host(ip):
         return SHAPE_TARGET
     return target_address(ip), port
 
@@ -1739,7 +1749,7 @@ def _include_files(entry, names):
     `filepath.Base`, which both ignore a trailing slash: `/etc/t/conf.d/` is the file `conf.d` in the folder
     `/etc/t/conf.d` (frp loads a file named like its folder), where `os.path.split` would give an empty pattern."""
     folder = entry[:entry.rfind("/") + 1]    # filepath.Dir; normpath cleans it, as Go's Clean does
-    pattern = entry.rstrip("/").rpartition("/")[2] or "/"    # filepath.Base
+    pattern = entry.rstrip("/").rpartition("/")[2]    # filepath.Base; slashes only give "" here and "/" in Go: no file either way
     if any(c in folder for c in "*?[\\") or any(c in pattern for c in "[\\"):
         return None
     folder = os.path.normpath(folder)
@@ -1761,10 +1771,12 @@ TUNNEL_INCLUDE = "an include not read"
 def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
     `includes` name, one level deep: frp reads `includes` from the main config only and takes only proxies from an
-    included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. Each file is
-    read once (its result is kept, never its bytes), and a config and an include go through the one reader
-    (`_config_targets`). `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them,
-    through the walker, never an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker,
+    included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. A file is read
+    once as each role it has (a main config, an include): its result is kept, never its bytes, and one that is both
+    (a main config its own `includes` match, or another program's include) is read twice. A config and an include go
+    through the one reader (`_config_targets`). `read(path)` gives a file's bytes or None; by default at most
+    TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
+    names, its sub-folders left out, or None; by default through the walker,
     which refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
     process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
     known: TUNNEL_NO_CONFIG or TUNNEL_ARGS (how it was started: with no argument, or with more than the one config flag,
@@ -1851,15 +1863,27 @@ EVERY_LISTENER = ("*", 0)    # a target that reaches every listener here: what r
 #   them, and the inventory's rows say so as the CVE watch counts them)
 
 
+def _on_loopback(addr):
+    """True when `addr` (a listener's, as _ip spells it) is on loopback: anywhere in 127.0.0.0/8, or ::1."""
+    try:
+        return ipaddress.ip_address(addr).is_loopback
+    except ValueError:
+        return False
+
+
 def tunneled(sock, targets, ips):
     """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener,
-    or `targets` holds EVERY_LISTENER."""
+    or `targets` holds EVERY_LISTENER. A target that is an address reaches the listener at it; `localhost` one on
+    loopback (127.0.0.0/8, ::1), since frp's dial resolves it to those and no other address (a listener on the host's LAN
+    or tailnet address doesn't answer it); any other name, which we can't place, one at any of this host's addresses. All
+    of them reach a wildcard listener."""
     if EVERY_LISTENER in targets:
         return True
     addr = _ip(sock.addr)
     for ip, port in targets:
-        if port == sock.port and here(ip, ips) and (
-                sock.addr in WILDCARDS or (ip == addr if placed(ip) else addr in ips)):    # a name: any of our addresses
+        if port != sock.port or not here(ip, ips):
+            continue
+        if sock.addr in WILDCARDS or (ip == addr if placed(ip) else _on_loopback(addr) if ip == LOCALHOST else addr in ips):
             return True
     return False
 

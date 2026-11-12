@@ -1002,7 +1002,8 @@ def test_a_class_pattern_is_an_unread_include_on_every_python_and_not_a_crash(to
         r = including.run('includes = ["%s"]\n' % pattern.replace("\\", "\\\\"), tool)
         assert_exposure_not_known(r)
         assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
-    r = including.run('includes = ["*.toml"]\n', tool)    # an ordinary pattern still reads
+    r = including.run('includes = ["a*.toml"]\n', tool)    # an ordinary pattern still reads; `*.toml` would match the main config,
+    #   main.toml, and an include that follows its own includes would then read it for ever instead of failing
     assert "exposed:tunnel/41020" in r.flags("binary", "proc", "/opt/web/server")
 
 
@@ -1101,8 +1102,10 @@ def test_an_included_file_is_read_once_however_many_configs_include_it(including
 
 def test_a_folder_of_big_included_files_is_never_held_whole():
     """The cache kept every file's bytes until the read ended: 600 files of a megabyte took the reader from 23 to 593 MB,
-    in a process that runs as root, for anyone who can write a tunnel config. It keeps each file's result now, so one file is
-    held at a time. 100 included files of exactly the size limit, each read from nothing and let go (the test holds none)."""
+    in a process that runs as root, for anyone who can write a tunnel config. It keeps each file's result now, and its bytes
+    only while the file is read. 100 included files of exactly the size limit, each read from nothing and let go (the test
+    holds none); each result is empty here, so this bounds the bytes, not the results (a file that names targets makes a
+    result of its own, and those stay until the call ends)."""
     import tracemalloc
     size = hkinv.TUNNEL_CONFIG_LIMIT
     names = ["f%d.toml" % i for i in range(100)]
@@ -1122,8 +1125,12 @@ def test_a_folder_of_big_included_files_is_never_held_whole():
         tracemalloc.stop()
     assert got == APP and unknown == []
     assert peak < 10, peak
-    #   10 MiB: measured 3.0 to 3.1 MiB with 20 files and with 100 (a file is held as its bytes, its text and its parse, a
-    #   few times its own size, one at a time: 2026-11-11, Python 3.13); holding every file's bytes is 100 MiB here
+    #   10 MiB: measured 2026-11-11 with tracemalloc, which counts this process's Python allocations and so doesn't move
+    #   with the host's load: 3.0 to 3.1 MiB with 20 files and with 100 on each of Python 3.9.25, 3.11.18 and 3.13.18, and
+    #   3.06 to 3.39 MiB from 100 to 600 files (the results of empty files). The one file being read is held as its
+    #   bytes, its text and its parse, about three times its own size, and let go before the next. Holding every file's
+    #   bytes is 22 MiB at 20 files and 102 MiB at 100. So the bound is about 3 times the measurement and a tenth of what
+    #   the failure it guards against costs.
 
 
 def test_an_include_keeps_no_includes_of_its_own_and_a_config_and_an_include_of_one_path_are_each_read_as_what_they_are():
@@ -1143,7 +1150,7 @@ def test_an_empty_includes_entry_names_no_file_though_a_file_is_named_like_the_w
     read as the file named like that folder (verified with frpc 0.72.0: `""`, `.`, `./` and `..` load nothing)."""
     (tmp_path / "proc/300").mkdir(parents=True)
     os.symlink("/etc/t", str(tmp_path / "proc/300/cwd"))
-    configs = {"/etc/t/frpc.toml": b'includes = ["%s"]\n' % b"", "/etc/t/t": b"[[proxies]]\nlocalPort = 8081\n"}
+    configs = {"/etc/t/t": b"[[proxies]]\nlocalPort = 8081\n"}
     for entry in ("", ".", "./", ".."):
         configs["/etc/t/frpc.toml"] = ('includes = ["%s"]\n' % entry).encode() + SERVICE.encode()
         unknown = []
@@ -1748,8 +1755,8 @@ def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, mo
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
 
 
-@pytest.mark.parametrize("listening", ["127.0.0.1", "[::1]"])
-def test_a_localhost_target_reaches_a_listener_on_either_loopback(tool, world, monkeypatch, listening):
+@pytest.mark.parametrize("listening", ["127.0.0.1", "127.0.0.2", "[::1]", "0.0.0.0", "[::]"])
+def test_a_localhost_target_reaches_a_listener_on_either_loopback_and_on_a_wildcard(tool, world, monkeypatch, listening):
     """`localhost` is a name, not 127.0.0.1: Go's resolver can give ::1 as well, and its dialer falls back to the other
     address when the first is refused, so a service on [::1] alone is reached through the tunnel too."""
     world.put("run/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 41013\n')
@@ -1758,6 +1765,37 @@ def test_a_localhost_target_reaches_a_listener_on_either_loopback(tool, world, m
     world.proc(345, "/opt/web/server")
     world.ss = listener(listening, 41013, "server", 345)
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
+
+
+def test_a_localhost_target_does_not_reach_a_listener_on_this_hosts_lan_address(tool, world, monkeypatch):
+    """frp dials `localhost`, which Go resolves to 127.0.0.1 and ::1 only: a listener on the host's LAN address on the same
+    port doesn't answer it, so flagging that one as exposed through the tunnel was a false exposure and a false push."""
+    world.put("run/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 41013\n')
+    world.proc(346, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.answers[("ip",)] = (0, "2: eth0    inet 192.0.2.7/24 brd 192.0.2.255 scope global eth0\\\n", "")
+    for pid, exe in ((347, "lan"), (348, "loop4"), (349, "loop6")):
+        world.proc(pid, "/opt/web/" + exe)
+    world.ss = listener("192.0.2.7", 41013, "lan", 347) + listener("127.0.0.1", 41013, "loop4", 348) + \
+        listener("[::1]", 41013, "loop6", 349)
+    r = world.go(tool)
+    assert "exposed:tunnel/41013" not in r.flags("binary", "proc", "/opt/web/lan")
+    assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/loop4")
+    assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/loop6")
+
+
+def test_localhost_is_loopback_and_a_wildcard_and_any_other_name_is_every_address_of_this_host():
+    own = {"127.0.0.1", "::1", "192.0.2.7", "100.64.0.1", "2001:db8::7"}
+
+    def flagged(listening, target):
+        sock = Sock("tcp", listening, "", 41013, ["a"], [1])
+        return "exposed:tunnel/41013" in hkinv.exposed_flags([sock], {(target, 41013)}, own).get(1, [])
+    for listening in ("127.0.0.1", "127.0.0.2", "127.255.255.254", "[::1]", "0.0.0.0", "[::]", "*"):
+        assert flagged(listening, "localhost"), listening
+    for listening in ("192.0.2.7", "100.64.0.1", "[2001:db8::7]"):
+        assert not flagged(listening, "localhost"), listening
+        assert flagged(listening, "box.example"), listening    # a name we can't place: any address of this host
+    assert flagged("127.0.0.1", "box.example") and flagged("[::1]", "box.example")
 
 
 def test_a_name_we_cannot_place_counts_as_this_hosts_and_another_address_does_not(tool, world, monkeypatch):
