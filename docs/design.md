@@ -190,37 +190,44 @@ it doesn't know:
   finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
   go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
   `Not answered: packages`.
-- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8` or `::1` is this host; a
-  value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so a listener
-  on its port at any address of this host is flagged (failing toward a push), and the Security card reviews it by the
-  name. `localhost` is such a name, not 127.0.0.1, but one we can place as far as loopback: frp dials it, and Go
-  resolves it to `127.0.0.1` and `::1` and falls back to the other when the first is refused, so a listener on either
-  (anywhere in `127.0.0.0/8`, or `::1`) or on a wildcard (`0.0.0.0`, `::`, as for any address on loopback) is reached,
-  and one on the host's LAN or tailnet address is not (counting it would be a false exposure and a false push; the
-  reviews of 2026-11-11). An address of another machine is that machine's to judge, for the CVE watch and the
-  inventory.
+- What a tunnel target reaches is one rule, measured with frp 0.72.0 itself (design check 5, 2026-11-12: real tunnels
+  in a throwaway namespace, 1,925 pairs of a `localIP` spelling and a listener) and pinned as a table
+  (tests/fixtures/tunnel-reach.json, tests/test_hk_tunnel_reach.py). A target is the addresses frp dials for it
+  (`hkinv.dialled`): an address is itself (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are
+  127.0.0.1 and ::1 (/etc/hosts gives `localhost` one or both, and Go dials `::` and then 0.0.0.0); any other name
+  can't be placed, so it reaches every listener on its port here (failing toward a push), and the Security card
+  reviews it by the name. A connection to an address is taken by the listener at that address or at any address of
+  the same IP version (`hkinv.listening`, the one reading of a listener's address, which `beyond` shares): `0.0.0.0`
+  takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6 socket that takes both as `*`), and an IPv4 written in IPv6
+  (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. So `localhost` reaches neither 127.0.0.2 nor the host's LAN
+  or tailnet address. The rule before this one was reasoned from frp's and Go's source, and the measurement found it
+  wrong for `::` (it missed 127.0.0.1), for a name /etc/hosts puts at 127.0.1.1 (missed), for `[::]` (taken as IPv4 too),
+  for `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A target is this host's
+  when an address frp dials is one of its addresses or on loopback, or it is a name; an address of another machine is
+  that machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,
   2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>`, the address as `hkinv.target_address`
-  spells it (a name stays a name, in lower case; `::1` is `tunnel:::1/22`, `localhost` is `tunnel:localhost/22`, a name's
-  `_` stays), with the one change the status line makes to any key: `]` is written `)` (`hktool.Report.status`). That
-  is one-to-one: no address holds a `)` or a `/`, so a key reads back to its one address and port, two targets never
-  share a key, and none is `tunnel:unknown:<program>` (a program's part has no `/`, and a target's key has one before the
+  spells it (a name stays a name, in lower case; `::1` is `tunnel:::1/22`, `::` is `tunnel:::/22`, `localhost` is
+  `tunnel:localhost/22`, a name's `_` stays), with the one change the status line makes to any key: `]` is written `)`
+  (`hktool.Report.status`). That is one-to-one: no address holds a `)` or a `/`, so a key reads back to its one
+  address and port, two targets never share a key, and none is `tunnel:unknown:<program>` (a program's part has no `/`, and a target's key has one before the
   port). The first design made every odd character a `_`, and the second escaped them as `@u`, `@l` and `@r`: both
   answered what `Report.status` already answers, with parts a reader had to decode. Text `a tunnel publishes
   <address>:<port> (<what listens there>),
   not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address, which no line can
   spell otherwise: it is `None` in the list's entry; an address counts only when the reader would take it as a target's,
-  `hkinv.is_target_host` and not empty once cleaned, and is read as a target's is, so `0.0.0.0` is loopback and
-  `localhost` a name that only a `localhost` line covers; a `tunnel` line in any other form, the first design's
-  `tunnel <port> <process>`, `tunnel :22` (a colon, no address) and `tunnel *:22` (an address no target has) too, is no
-  entry: it would cover every address or nothing, so a note names it and says the two forms; `-` was the in-band word
-  for any address once and now is a name like another).
+  `hkinv.is_target_host`: an address, or a name with a letter or a digit, and is read as a target's is, so `0.0.0.0`
+  is 127.0.0.1 and `localhost` a name that only a `localhost` line covers; a `tunnel` line in any other form, the first
+  design's `tunnel <port> <process>`, `tunnel :22` (a colon, no address), `tunnel -:22` and `tunnel *:22` (an address no
+  target has) too, is no entry: it would cover every address or nothing, so a note names it and says the two forms; `-`
+  was the in-band word for any address once, and a config's `localIP = "-"` is a target the reader can't read, as
+  frp may resolve it through /etc/hosts).
   The key holds the address or name whole, never cut, so two long names on one port have two keys. A target is a fact of the config; "is something listening
   here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
-  the brackets (a program's name, `nothing listens there now`, `at another machine's address`, or, for a host name,
-  `a name, not resolved`). The first design keyed
+  the brackets (a program's name, `nothing listens there now`, `at another machine's address`, or, for a host name
+  other than `localhost`, `a name, not resolved`). The first design keyed
   each listener a tunnel reached, `listen:tunnel/<port>:<program>`, which hid every target with no listener here (a
   service not running, one on another machine) and made one question answer two; the tunnel path left `classify`, `judge`
   and `entry_matches`, which are sockets only again. The CVE watch and the inventory keep `hkinv.tunneled`: they flag
@@ -386,7 +393,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed` (a kept container
   on another release isn't asked and can still push the same CVE); `needed`, `pending`, `deferred` and `ignored` change
   nothing, and the card says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
-  `released` above the installed version changes nothing either (the push names the fix). `DNE` (no such package in this
+  `released` above the installed version changes nothing either (the push says a fix exists, and `--detail` gives the
+  version). `DNE` (no such package in this
   release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
   release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, and the card says
   `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,

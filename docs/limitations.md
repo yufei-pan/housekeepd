@@ -194,7 +194,7 @@ don't raise these again.
   that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
   at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
   the card with no push until Ubuntu decides, while a known-exploited one still pushes. A fix above the installed
-  version (`released`) pushes as before, and the push names the fix (`--detail` the version).
+  version (`released`) pushes as before: the push says a fix exists, and `--detail` gives the version.
   When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
   they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
@@ -365,9 +365,7 @@ don't raise these again.
 - Kind: deferred.
 - What the operator sees: the watch reads frp's config files, not what frpc is running. A service taken out of a config,
   or a target changed, with no restart or reload: frp keeps publishing the old one while the card stops showing it
-  (since the CVE watch first read frp configs, so on master too). One tunnel program on the fleet is in this state today:
-  it started on one day and its config was edited 27 hours later, with no reload in its log since; it runs the same
-  service names the file holds, and whether a target differs can't be told from outside.
+  (since the CVE watch first read frp configs, so on master too).
 - Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its config.
   A card line is the cheap sign: when a config file is newer than its frpc, the card says the config changed since the
   tunnel started and what runs may differ, with no push. Its flaw: after a hot reload through frp's API the line stays

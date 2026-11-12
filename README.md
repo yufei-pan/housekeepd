@@ -129,9 +129,12 @@ or an Expected tap. When a tunnel program's targets can't be read (a config not 
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
 more than it, or the program in a container), `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
-`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. A
-target named by a host name is not resolved: the CVE watch counts it as this host's. `localhost` it counts as loopback
-(frp dials 127.0.0.1 and ::1), so a service on the host's LAN address isn't counted for it. A script run by
+`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
+target reaches is as frp 0.72.0 reached it, measured: a listener at the address it dials, or at any address of the same
+IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::` count
+as 127.0.0.1 and ::1, so a service on 127.0.0.2 or the host's LAN address isn't counted for them. A target named by any
+other host name is not resolved: it reaches every listener on its port on that host. A target that is neither an
+address nor a name with a letter or digit (`localIP = "-"`) is a target the reader can't read. A script run by
 hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
 limits).

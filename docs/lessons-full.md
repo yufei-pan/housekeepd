@@ -844,3 +844,32 @@ entries go last, in the same commit as the change:
   `]` to `)`, which no input holds), never a display clean-up that makes two inputs one. Test it over everything the reader
   can produce, by enumerating a small alphabet: no two share a key, a key comes through the door unchanged, and it reads
   back to its one input.
+
+## 2026-11-12 Measure another program's reach as a table
+- Changed: which listeners a frp tunnel's target reaches is one rule in `hkinv`. `listening(sock)` is the one reading of a
+  listener's address, which `beyond` and `tunneled` share: its address, or any address, and the IP versions it takes
+  (`0.0.0.0` IPv4, `[::]` IPv6 only, `*` both, an IPv4 written in IPv6 as that IPv4, `[::ffff:0.0.0.0]` too).
+  `dialled(ip)` is the addresses frp tries: an address is itself, `localhost` and `::` are 127.0.0.1 and ::1, any other
+  name can't be placed and so reaches every listener on its port. `tunneled` is then one test: a listener at a tried
+  address, or at any address of its version. Gone: `_on_loopback`, `placed`, both raw `WILDCARDS` tests in hkinv, the
+  three-way condition, a name's "at one of this host's addresses" test, and `target_address`'s `::` as `::1` (a `::`
+  target is keyed `tunnel:::/<port>`). `is_target_host` takes an address or a name with a letter or a digit, so
+  `tunnel -:22` gets the list-lines note and `localIP = "-"` is a target the reader can't read. The card says "nothing
+  listens there now" for a `localhost` target with nothing on loopback. The measurement is a fixture
+  (tests/fixtures/tunnel-reach.json: 816 pairs of a `localIP` spelling and a listener, each with frp's answer, under two
+  hosts files), and a test runs the reader and the match over it: no miss, and each over-count one of five named kinds,
+  with its count.
+- Why we had to change: the re-review of the eleventh fix round still found the match wrong for `localhost` (127.0.0.2
+  counted; `[::1]` counted on a host whose /etc/hosts gives `localhost` 127.0.0.1 only), for `[::ffff:0.0.0.0]` and for
+  `0.0.0.0` against an IPv6 target, all toward a push or in the words. Design check 5 ran frpc and frps 0.72.0 in a
+  throwaway namespace, 1,925 pairs under five hosts files, and found two silent misses no review had: `localIP = "::"`
+  reaches a service on 127.0.0.1 (Go dials `::`, then 0.0.0.0), and a name /etc/hosts maps to 127.0.1.1 reaches a
+  listener there, which "one of this host's addresses" left out. It also found `[::]` in `ss` takes no IPv4.
+- Original design was wrong because: the match was reasoned from frp's and Go's source, a rule at a time, and each round
+  patched the last reasoning: `localhost` had four rules in three rounds. Two readings of a listener's address (the raw
+  `ss` text and the parsed one) disagreed at their edges, and a branch per kind of name carried its own guess. Nothing
+  checked any of it against frp.
+- Lesson: a rule about what another program reaches is measured against that program and pinned as a table: run it on
+  every spelling and listener that matters, keep each pair's answer as a fixture, and test the rule over every pair,
+  allowing no miss and naming each over-count it accepts. Reasoning from the other program's source is a hypothesis
+  until then. A table also shows which parts of the rule are needed: here three went, and the rule became one test.
