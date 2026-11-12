@@ -656,9 +656,6 @@ entries go last, in the same commit as the change:
 - Why we had to change: the triage model asked one host for `unit=kernel` over four hours and got "0 lines from `kernel`", which read as a quiet kernel. That host had logged kernel lines in the window (firewall blocks), and the case was about a stall, where kernel lines are the first evidence to look at.
 - Original design was wrong because: it passed every word but `all` to `-u` and reported whatever came back. journalctl answers "-- No entries --" both for a unit that was quiet and for a name no unit carries, so a word the filter cannot select looked like an answer.
 - Lesson: a word that names something the filter cannot select gets its own selector or a refusal; a filter that can match nothing never answers "none". This is the 2026-11-01 exit-3 lesson again, for a filter.
-## 2026-11-11 A container's package runs only when one of its processes loads it
-- Changed: a `cve:kev:<CVE>` finding on a kept running container's OS package is made only for the containers where one of the container's processes runs or maps a file of the package as the tool runs (`judge_loaded`, read only for packages hit by the list); its text and group name only those. A hit no container loads goes under `--detail`'s "Known exploited, no service runs it", which now names the containers that hold each package. A container whose processes, maps or file lists can't be read counts as loading all it holds, as before. The keys, the `net` tier and host packages are unchanged.
-- Why we had to change: one night brought two pushes, one per host, for an XSLT library in a database image. Only an optional extension of the database uses it; every process of the container mapped the XML library and none mapped the XSLT one.
 ## 2026-11-11 One test for what runs
 - Changed: a `cve:kev:<CVE>` finding on a kept running container's OS package is made only for the containers that run it by the host's own test, `runs`: one of the container's processes (those sharing its main process's root; one on a terminal other than the main process's, with no listener in its own network namespace, doesn't count) runs, maps or has open a file of the package, or a file of it in the container is setuid or setgid. The package's files come from the container's own database, and each container's packages from its own database, not its image sibling's. Its text and group name only those containers. A hit no container runs goes under `--detail`'s "Known exploited, no service runs it", which now names the containers that hold each package. Open files, not folders, now count on the host too. A mapping counts as deleted only when it is code, so the host's "runs replaced files" line no longer names a program for a deleted data mapping, and its `ld.so.cache` exception went. A container whose processes, maps or file lists can't be read, whose name two engines share, or which has a deleted exe or code mapping no package lists counts as running all it holds, as before. The keys, the `net` tier and Expected are unchanged.
 - Why we had to change: one night brought two pushes, one per host, for an XSLT library in a database image. Only an optional extension of the database uses it; every process of the container mapped the XML library and none mapped the XSLT one. The first draft of the fix gave containers a narrower test than the host (exe and maps only, no scripts, setuid files or terminal rule), which review caught; and a JVM reads its `.jar` files through open files and maps none, on either side.
@@ -713,3 +710,37 @@ entries go last, in the same commit as the change:
   (affected) for the distribution's answer.
 - Lesson: when a feed copies another source's verdict, ask the source for the few items that would act, and treat its
   silence as "can't tell", never as either verdict.
+## 2026-11-11 Review what a tunnel publishes, not what happens to listen
+- Changed: the Security card makes one finding per target a tunnel's config names, keyed by address and port,
+  `tunnel:<address>/<port>`, with list line `tunnel <address>:<port>` (`tunnel <port>` for any address), whether or not something
+  listens there, here or on another machine. The finding's words may say what listens (a program's name, "nothing
+  listens there now", "at another machine's address"); the key never does. The tunnel path left `classify`, `judge`,
+  `Match.path` and `entry_matches`, which are sockets only again; the CVE watch and the inventory keep `hkinv.tunneled`,
+  which flags programs. A target named by a host name we can't place counts as this host's on the CVE watch (`_own_names`
+  went), and a config now needs a target in every `[[proxies]]` block and in its includes (one rule, one loop) to be
+  whole; a program whose configs name no target at all is in the unknown state, `names no target we read`.
+- Why we had to change: the final review found that a published service showed on the card only when something on the
+  same machine was listening at that port right now. On a real host 5 of 20 named targets never showed (three on another
+  machine on the LAN, one at the host's LAN address, one on loopback with nothing listening), and on another 2 of 7.
+  Each is a standing publication: the moment that machine or service starts, it is on the internet.
+- Original design was wrong because: the user's pick was "use the CVE watch's frp reading", and the CVE watch needs
+  listeners, because it rates programs. The card took the same listener-shaped answer, and every target with no matching
+  listener became a silent gap, then a rule to patch it, three rounds. Two questions ("which program does a tunnel
+  expose" and "what does a tunnel publish") were given one answer.
+- Lesson: ask what a card is for before reusing the reading built for another question. A target is a fact of the config
+  and is reviewed as itself; what listens there is words. The cost, approved as a limitation: a different program on an
+  approved published port doesn't push by the tunnel key.
+## 2026-11-11 A silent source waits, whichever way its answer would have moved a finding
+- Changed: ubuntu.com not answering (after its tries) goes on `not_answered` as OSV or KEV does: the hits it was to be
+  asked about wait (`Vuln.waits`) and print nothing, `ubuntu.com did not answer (<why>)` is on the card's "Not answered"
+  line, and the run is exit 3. The branch that wrote the why on each hit and let it push, its card reason and the sentence
+  "it is never exit 3" are gone. An answer that doesn't settle the hit (a 404, no entry for the package or release, a
+  word we don't know, dpkg that can't compare) still pushes with the reason.
+- Why we had to change: a hit Ubuntu holds back (`needs-triage` lasts months) or has cleared pushed once, on the first
+  run in which ubuntu.com failed, so the false pushes the check was built to stop came back, later.
+- Original design was wrong because: it reasoned that Ubuntu "only ever takes findings away, so its silence can't close
+  one". True for closing; it missed opening: its silence adds a finding. A second rule ("push as before and say why") for
+  a state every other feed already answered with exit 3.
+- Lesson: "I could not look" is exit 3 for every source, whichever way its answer would have moved a finding; the
+  2026-11-01 lesson again. A rule that treats one source's silence differently is a state to remove. The cost, approved as
+  a limitation: a host that never reaches the source keeps its runs incomplete.

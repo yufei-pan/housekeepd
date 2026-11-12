@@ -105,11 +105,14 @@ named by `-c` or `--config`, says which local listeners are reachable from outsi
 `localAddr` and `includes` lines are read. `includes` is a list of quoted strings on one line, each a literal folder and a
 file pattern (`conf.d/*.toml`; a relative one is against the program's working folder); those files are read the same
 way, one level deep. `inventory` reports a config or folder that can't be read as `Not answered: tunnel config` (the
-Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel. `security` reviews each listener a tunnel reaches as published to the internet,
-key `listen:tunnel/<port>:<program>`, covered by a list line `tunnel 6543 python3` (a `tcp` line for its bind doesn't
-cover it); when a tunnel program's targets can't be read (a config not read or not whole, a template, no `-c`,
-or the program in a container), `security` raises one finding of its own for it, `tunnel:unknown:<program>`, naming
-why, and `cve` counts every listener as exposed through it; both runs stay whole. A script run by hand on the distro's
+Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel. `security` reviews each target a tunnel's config names as published to the internet, one finding per
+address and port whether or not something listens there, on this machine or another: key
+`tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
+for a socket's bind doesn't cover it) or an Expected tap. When a tunnel program's targets can't be read (a config not
+read or not whole, a template, a `[[proxies]]` block with no `localPort` or plugin `localAddr`, configs that name no
+target, no `-c`, or the program in a container), `security` raises one finding of its own for it,
+`tunnel:unknown:<program>`, naming why, and `cve` counts every listener as exposed through it; both runs stay whole. A
+target named by a host name is not resolved: the CVE watch counts it as this host's. A script run by hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
 limits).
 
@@ -853,8 +856,10 @@ Each is explained in `docs/limitations.md`.
 - The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
-- When a tunnel's config stops reading, a still-open `listen:tunnel` finding closes after two runs and comes back
-  amber when it reads again; the tunnel's own `tunnel:unknown` finding pushes instead.
+- When a tunnel's config stops reading, a still-open `tunnel:<address>/<port>` finding closes after two runs and comes
+  back amber when it reads again; the tunnel's own `tunnel:unknown` finding pushes instead.
+- A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
+  port); a socket bound beyond loopback still pushes by its own key.
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
@@ -876,6 +881,10 @@ Each is explained in `docs/limitations.md`.
   no automatic match can push for these.
 - A CVE push can be off target, or stale after a vendor patch, and one CVE on three hosts pushes three times; one
   Expected tap per program and tier per host ends each.
+- When ubuntu.com doesn't answer, an Ubuntu host's hits it was to be asked about print nothing that run (the card says
+  "Not answered: ubuntu.com did not answer", the run is exit 3, nothing closes), so a real new hit first seen during an
+  outage waits for the next run that gets an answer, 6 hours later. A host that never reaches ubuntu.com keeps its CVE
+  runs incomplete.
 - The CVE watch sends package names and versions to OSV, and a Go program's module path and a local Rust crate's name
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the

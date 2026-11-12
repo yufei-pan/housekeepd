@@ -139,8 +139,12 @@ Facts in this section were measured on 2026-11-11.
   would push on an Ubuntu host. Only the CVE ID leaves, from the host's own address. We read `id`, and of each entry in
   `packages` its `name` (the source package) and, for the asked package, `statuses`, each `{release_codename, status,
   description, pocket, component}`; the other top-level keys (`priority`, `notes`, `notices`, `cvss3`, ...) are left
-  alone. Most records are 5 to 13 KB and take 0.6 to 2.6 s; a kernel CVE's lists every kernel flavour (CVE-2024-1086:
-  179 packages, 980 KB), well under `BODY_MAX`.
+  alone. Most records are 5 to 13 KB; a kernel CVE's lists every kernel flavour (CVE-2024-1086:
+  179 packages, 980 KB), well under `BODY_MAX`. Time to read one: 22 records of real hits, 14 under 2.5 s and the slowest
+  26.7 s, whose second ask took 0.5 to 3.6 s; 45 more cold records by public ID, median 0.8 s, p95 3.4 s, max 4.6 s,
+  none failed (67 reads, 2026-11-11). The slow tail is a large record on a cold cache, and the next try is fast. That is
+  why `Feeds` keeps `timeout=30` (urllib's wait on one socket step; `ANSWER_S` is only checked between reads) with three
+  tries: one 30 s try covered all 67.
 - **Why not OSV's copy.** OSV's `UBUNTU-CVE-…` records list every release as affected (`introduced 0`, no fix) until
   Ubuntu triages, and lag its tracker: a release Ubuntu had ruled `not-affected` was still listed in OSV's record a
   day later.

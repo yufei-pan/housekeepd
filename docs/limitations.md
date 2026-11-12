@@ -195,9 +195,13 @@ don't raise these again.
   at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
   the card with no push until Ubuntu decides, while a known-exploited one still pushes. Any other status (`needed`,
   `pending`, `deferred`, `ignored`, a fix above the installed version) pushes as before and shows only in `--detail`.
-  When the status can't be read, the hit pushes and the card says why: ubuntu.com didn't answer, Ubuntu has no record
-  of the CVE, its record has a shape not read, Ubuntu has no such package in this release, the ID names no CVE, the
-  release's name isn't known, or dpkg couldn't compare the versions. A hit Debian rates `unimportant` (OSV's
+  When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
+  they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
+  the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
+  hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, the hit pushes and
+  the card says why: Ubuntu has no record of the CVE, its record has a shape not read, Ubuntu has no such package in this
+  release, the ID names no CVE, the release's name isn't known, or dpkg couldn't compare the versions. A hit Debian
+  rates `unimportant` (OSV's
   record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
   says "Known exploited, Debian rates it unimportant". A
   program run by hand with no terminal (what an agent's shell starts, `setsid`, `nohup` after its session closes) counts
@@ -222,9 +226,18 @@ don't raise these again.
   same day: asked "The reviewer read Debian's definition: 'unimportant' also covers packages outside Debian's security
   support, which can be affected and never fixed, so a real exploited CVE could go quiet. (…) Keep it as you picked, or
   push them anyway?", picked "Push, with a note (Recommended)": "A known-exploited CVE still pushes even when Debian
-  rates it unimportant. The card adds 'Debian rates it unimportant', so one Expected tap ends it." (Ours: the list of
-  other statuses that push and the reasons the card gives were not in either question; they are how the pick was
-  built.)
+  rates it unimportant. The card adds 'Debian rates it unimportant', so one Expected tap ends it." ubuntu.com silent,
+  2026-11-11: asked "The CVE watch now asks ubuntu.com before a hit pushes. When ubuntu.com doesn't answer for a run, the
+  branch pushes the hit 'as before'. The final review showed what that means: a hit Ubuntu was holding back
+  ('needs-triage', which lasts months) or had cleared pushes once, on the first run ubuntu.com fails. So those false
+  pushes come later instead of never. None would push today; it starts with the next new hit Ubuntu holds. I never asked
+  you about this case: 'no answer pushes' was my call in the first brief. What should a hit do when ubuntu.com doesn't
+  answer?", the user picked "Wait for the answer (Recommended)": "The hit prints nothing that run, the card says 'Not
+  answered: ubuntu.com did not answer', and nothing pushes or closes: the same as when OSV doesn't answer. The cost: a
+  real new hit first seen during an outage waits for the next run that gets an answer (runs are 6 hours apart), a
+  known-exploited one too." That pick replaced our own call that a hit pushes when ubuntu.com is silent. (Ours: the list
+  of other statuses that push and the reasons the card gives were not in any of the questions; they are how the picks
+  were built.)
 
 ### A container on another release is judged by the feeds alone
 - Kind: known limitation.
@@ -259,8 +272,9 @@ don't raise these again.
 - What the operator sees: when a tunnel program's targets stop being readable (its config not read or not
   whole, an include not read, the program started with no config or moved into a container), the Security card raises
   one `tunnel:unknown:<program>` finding, the CVE watch counts every listener as exposed, and both cards' runs stay
-  whole (the inventory's own exit 3 for an unread config stays: the deferred entry below). A `listen:tunnel/...` finding still open when that
-  starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later, saying it cleared.
+  whole (the inventory's own exit 3 for an unread config stays: the deferred entry below). A `tunnel:<address>/<port>`
+  finding still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two
+  runs) later, saying it cleared.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
   Expected taps and list lines are untouched: they are stored, not findings.
 - Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
@@ -276,6 +290,38 @@ don't raise these again.
   "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
   design; the design it was about is gone, so it is not written here.
 
+### A different program on a published port doesn't push by its tunnel key
+- Kind: known limitation.
+- What the operator sees: a service behind an approved tunnel target is replaced by another program on the same
+  loopback port, and nothing pushes for it: the Security card's finding for a published target is keyed by its address and
+  port, not by what listens there. The finding's words change if it is still open. A socket bound beyond loopback still
+  pushes by its own `listen:` key, and a container's port shows as `docker-proxy` whatever runs behind it either way.
+- Why: putting the program in the key brings back the matching of targets to listeners, and with it a published target
+  that shows nowhere when no listener matches (a service not running, one on another machine).
+- Revisit when: a program change behind a published port goes unnoticed and mattered.
+- Approved: 2026-11-11, "Accept (Recommended)": asked "With one finding per published address and port, the finding no
+  longer names the program in its key. If another program later listens on an approved published loopback port, nothing
+  pushes for that (a port bound beyond loopback still pushes by its own key, and container ports show as docker-proxy
+  either way). Fixing it would bring back the matching that hides services with no listener. Revisit if a program change
+  behind a published port ever goes unnoticed and mattered. Accept as a known limitation?", beside "Each named service
+  (Recommended)" for what the card reviews.
+
+### An Ubuntu host that never reaches ubuntu.com keeps its CVE runs incomplete
+- Kind: known limitation.
+- What the operator sees: while an Ubuntu host has a hit to ask ubuntu.com about and can reach the other feeds but never
+  ubuntu.com (an egress rule that leaves it out), every CVE run there says "Not answered: ubuntu.com did not answer".
+  Nothing closes there, the metrics stop, and a brand-new host takes no baseline, so it pushes nothing. No host is in this
+  state.
+- Why: the tool holds no state, so it can't tell an outage from a block; the same already holds for OSV, the
+  known-exploited list and the Debian tracker.
+- Revisit when: a host is in that state for more than a day, or the engine learns to say a tool has been incomplete for
+  long.
+- Approved: 2026-11-11, "Accept (Recommended)": asked "If an Ubuntu host can reach the other feeds but never ubuntu.com (an
+  egress rule that leaves it out), then while that host has a hit to ask about, every CVE run there is incomplete: the
+  card says why each run, nothing closes, and a brand-new host takes no baseline and pushes nothing. The same is already
+  true for OSV, the known-exploited list and the Debian tracker. No host is in this state. Revisit if one is for more than
+  a day. Accept as a known limitation?", beside "Wait for the answer (Recommended)" for the silent case itself.
+
 ### The inventory answers an unread tunnel config and an unclear tunnel program differently
 - Kind: deferred.
 - What the operator sees: `inventory` gives a tunnel config it couldn't read (missing, not whole, a template) "Not
@@ -286,6 +332,33 @@ don't raise these again.
   no stand-in flags, and choosing one answer for it is its own change.
 - Revisit when: the next inventory change; both states should keep the stored flags and leave the rest of the run
   whole.
+
+### Two readers of a container's package database
+- Kind: deferred.
+- What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and
+  `hkinv.container_package_files` (every file a hit's packages list) each read a container's database and its `.list`
+  files, in two shapes, so a fix to the reading has to be made in both.
+- Why: they were built one after the other for two questions; one reader that answers both is its own change, and
+  neither has a fault today.
+- Revisit when: the next change to either, or a fault in one that the other didn't have.
+
+### A tunnel file's three whys could be one
+- Kind: deferred.
+- What the operator sees: the card words differ for one thing, a tunnel file that didn't give its targets: "config not
+  read", "config not read whole" or "an include not read" (`hkinv.TUNNEL_FILE_WHYS`). Every tool treats the three alike,
+  and the inventory's split (an unread file is exit 3, how a program was started is "Exposure not known") is the entry
+  above.
+- Why: one why would do, and settling it belongs with the inventory entry above, since it changes what the inventory
+  answers; doing it here would widen this change.
+- Revisit when: the inventory entry above is done.
+
+### The tunnel state's plumbing has two small tangles
+- Kind: deferred.
+- What the operator sees: nothing. `Facts.tunnels_unknown` holds text built in `gather` that `card_lines` only prints (it
+  would be built in `card_lines`), and the Security card's `published()` returns a nested tuple, `((targets, ips), unknown,
+  silent)`, that `main` unpacks. Both work.
+- Why: tidying them is unrelated to what the cards say.
+- Revisit when: the next change to either tool's tunnel code.
 
 ### A known-exploited CVE in a program run from a terminal doesn't push
 - Kind: known limitation.
@@ -355,7 +428,8 @@ don't raise these again.
 - Kind: known limitation.
 - What the operator sees: any process holding a package's file open when the watch runs (every 6 hours), a backup or an
   indexer going through `/usr` for example, makes that package count as in use, on the host or in a container. So a
-  known-exploited package nothing uses can push. The push names the program holding the file.
+  known-exploited package nothing uses can push. The push names the program holding the file. A folder held open
+  doesn't count: the package lists leave their folders out.
 - Why: a JVM reads its `.jar` files through open files and maps none, so open files must count, and a reader can't be
   told from a user by its open files alone.
 - Revisit when: it pushes falsely.

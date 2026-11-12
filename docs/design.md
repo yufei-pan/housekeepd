@@ -125,42 +125,57 @@ it doesn't know:
   line (another shape is unread); each entry is a literal folder and a file pattern matched on the base name, a relative
   one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is listed, a
   wildcard in the folder is unread and never expanded, and each match is read by the rule a config is. It goes one
-  level: an included file's own `includes` is not followed. Each file is read once per run; one that can't be read is
-  `Not answered: tunnel config`, and a pattern that matches nothing adds nothing; a match that is a folder is passed over.
+  level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main config
+  only, and takes only proxies from an included file: `pkg/config/load.go`, v0.72.0). A config and its includes go through one
+  loop and one rule, so an included file that isn't whole counts as a config that isn't. Each file is read once per run;
+  one that can't be read is `Not answered: tunnel config`, and a pattern that matches nothing adds nothing; a match that
+  is a folder is passed over.
 - A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program that names no config or that runs off the host's root (by program name). These
-  are how things were started, not a source that failed, so the run stays whole. A tunnel program whose configs were
-  read whole and give no target publishes nothing here: its exposure is known, so it isn't on that line, as on the CVE
-  card. A config
+  are how things were started, not a source that failed, so the run stays whole. So is a tunnel program whose configs
+  were read whole and name no target we read (`names no target we read`): frp's `static_file`, `socks5` and
+  `http_proxy` plugins publish with no local port, so "no target" can't be told from "a publication in a form we
+  don't read", and a program with nothing to publish and one we can't read look alike. A config
   line that names a target key (`localPort`, `local_port`, ...) in a form the regex doesn't take (an inline table, YAML,
   an old `.ini`), or a value we can't read (a template the tunnel program fills from its environment, a port that is no
-  port, an address that is neither a name nor an address), makes the file unread, never "no target". The
+  port, an address that is neither a name nor an address), or a `[[proxies]]` block that gives no target at all (a
+  `localPort`, or a plugin's `localAddr`), makes the file unread, never "no target". The
   card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
   would have given rows to aren't named: the card already says `Not answered: packages`.
-- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1`, `localhost` or this
-  host's own name is this host; a value may be quoted either way. Any other name is another host's.
-- The Security card reads tunnels through the same `hkinv.read_tunnels` (and `hkinv.tunneled` for one listener), so a
-  config is parsed by one rule for both. It reads the processes only when the site names a tunnel program. Every
-  listener a tunnel reaches, wherever it is bound, is reviewed as a path of its own: key
-  `listen:tunnel/<port>:<program>` (beside the bind's `listen:<proto>/<port>:<program>`, as the inventory's
-  `exposed:tunnel/<port>` sits beside `exposed:<proto>/<port>`), list line `tunnel <port> <process>`, text `published by
-  a tunnel`. A line or an Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet,
-  so a listener both beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
+- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1` or `localhost` is
+  this host; a value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so
+  a listener on its port is flagged (failing toward a push), and the Security card reviews it by the name. An address of
+  another machine is that machine's to judge, for the CVE watch and the inventory.
+- The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
+  reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
+  finding per address and port whether or not something listens there, on this machine or another (the user's pick,
+  2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>` (the address cleaned as a key part is, so
+  `::1` is `__1`; a name stays a name, in lower case), text `a tunnel publishes <address>:<port> (<what listens there>),
+  not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address; an address is read as
+  a target's is, so `localhost` and `0.0.0.0` are loopback). A target is a fact of the config; "is something listening
+  here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
+  the brackets (a program's name, `nothing listens there now`, or `at another machine's address`). The first design keyed
+  each listener a tunnel reached, `listen:tunnel/<port>:<program>`, which hid every target with no listener here (a
+  service not running, one on another machine) and made one question answer two; the tunnel path left `classify`, `judge`
+  and `entry_matches`, which are sockets only again. The CVE watch and the inventory keep `hkinv.tunneled`: they flag
+  programs, which needs a listener. The cost: a different program taking over an approved published port doesn't push
+  through the tunnel key (docs/limitations.md; a socket bound beyond loopback still pushes by its own key). A line or an
+  Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet, so a listener both
+  beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
   program's targets aren't known, and why: started with no config named, or in a root of its own (its config and
   address space aren't the host's), or a config not read (missing, refused or too big) or not whole, or an include not read
-  (`TUNNEL_FILE_WHYS`). Nothing stands in for the targets on this card. By the user's pick (2026-11-11, "One finding,
-  whole runs (Recommended)"), what such a program publishes isn't reviewed, so the card raises one security warn of its
-  own per program, `tunnel:unknown:<program>`, naming the program and why, with no listener list: the tool can't say
-  which listener is published, so one finding says what one per listener would, and its words don't change from run to
-  run. One finding, one push. An Expected tap on it covers that program's state for any reason (a different why later
-  is the same key), never a real `listen:tunnel/...` key, so a later real publication still pushes. The run stays
-  whole: a new host takes its baseline as usual, and a `listen:tunnel/...` finding still open when the state starts
-  (a wildcard-bound real target loses its tunnel key when its config stops reading) closes after two runs and comes
-  back amber, with no push, when the config reads again (docs/limitations.md, "An open tunnel finding closes when the
-  tunnel's targets stop being readable"). The process list or the addresses not read is exit 3 with `note [tunnels]`.
-  A program whose configs were read whole and name no target is a note, and the run stays whole.
+  (`TUNNEL_FILE_WHYS`), or configs that name no target we read. Nothing stands in for the targets on this card. By the
+  user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
+  card raises one security warn of its own per program, `tunnel:unknown:<program>`, naming the program and why, with no
+  listener list: the tool can't say which listener is published, so one finding says what one per listener would, and its
+  words don't change from run to run. One finding, one push. An Expected tap on it covers that program's state for any
+  reason (a different why later is the same key), never a real target's key, so a later real publication still pushes.
+  The run stays whole: a new host takes its baseline as usual, and a `tunnel:<address>/<port>` finding still open when
+  the state starts (its config stops reading) closes after two runs and comes back amber, with no push, when the config
+  reads again (docs/limitations.md, "An open tunnel finding closes when the tunnel's targets stop being readable"). The
+  process list or the addresses not read is exit 3 with `note [tunnels]`.
 - A process name is anyone's text: `parse_ss` reads a pid only from `",pid=N,fd=N)` followed by `,(` or `)`, joins a line
   to the one before when that one's `users:(` list is not finished (it doesn't end in `)`) or when it doesn't look like a
   socket, and a crafted name can add a pid, never take the real one away.
@@ -169,7 +184,10 @@ it doesn't know:
 - `mapped_files` leaves out `/dev/`, `/memfd:`, `/SYSV` and `/anon`: they have inodes and `(deleted)` but are not files.
   A file counts as deleted only when a segment of it mapped executable is: replaced code, which a library upgraded in
   place leaves. A deleted data mapping (a database's file, a native AIO ring, `ld.so.cache` after an update) is not.
-  `open_files` leaves out the same, and folders.
+  `open_files` leaves out the same. A folder held open is listed as a path (a plain open of one, Go's `os.Open`, carries
+  no `O_DIRECTORY` in its fdinfo), and the package lists leave their folders out where each is read (`files_only`): in a
+  dpkg or rpm list a folder is the parent of another line, pacman marks one with a trailing `/`, and apk lists files
+  only, so it matches nothing.
 - Flags stay within the 400-character field, the rest counted as `exposed:+N`.
 - A source that didn't answer goes on the card as `Not answered: <names>`, and the run exits 3, so nothing it would have
   listed goes gone. Its metric (`packages`, `containers`, `running_unowned`) isn't printed, rather than printed as 0.
@@ -299,14 +317,22 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`, `pending`, `deferred`, `ignored` and a
   `released` above the installed version change nothing. `DNE` (no such package in this release) changes nothing
   either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
-  release lacks is a mismatch to see. Those and no answer change nothing, and the card says
+  release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, and the card says
   `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,
-  ubuntu.com not answering (no reply, a timeout, any status but 200 or its own 404, text that isn't JSON: that stops the
-  asking for the run), Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
+  Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
   again), no entry for the package or the release, entries that disagree, a word we don't know, a `released` with no
-  version, dpkg failing, a release with no codename, an ID that names no CVE. `ubuntu_status` takes the record in any
-  shape and answers only an UbuntuStatus or NotAnswered. It is never exit 3: it only ever takes findings away, so its
-  silence can't close one. `--detail` has a section of each answer.
+  version, dpkg failing, a release with no codename, an ID that names no CVE. These push: Ubuntu answered, and what it
+  said doesn't clear the hit. `ubuntu_status` takes the record in any shape and answers only an UbuntuStatus or
+  NotAnswered. **ubuntu.com not answering** (no reply, a timeout, any status but 200 or its own 404, text that isn't
+  JSON, after its tries; it stops the asking for the run) is a source not answered, as OSV or KEV is: the hits it was to
+  be asked about wait (`Vuln.waits`), so they print nothing that run, `ubuntu.com did not answer (<why>)` goes on
+  `not_answered` (the card's `Not answered:` line, `note [cve:not-asked]`), and the run is exit 3, so nothing closes and no
+  baseline is taken. The user's pick, 2026-11-11, "Wait for the answer (Recommended)". The first design had the hit push
+  "as before" with the reason written on it, on the reasoning that Ubuntu only ever takes findings away, so its silence
+  can't close one; but its silence also adds a finding: a hit Ubuntu holds back (`needs-triage` lasts months) or has
+  cleared pushed once, on the first run ubuntu.com failed. A hit that was open stays open, one a run didn't print is
+  left as it is, and what the run did print still counts. A real hit first seen during an outage waits for the next run
+  that gets an answer (6 hours), a known-exploited one too. `--detail` has a section of each answer.
 - **Groups.** Each tier prints one block per program: `status security known=hide again=warn group`, the head
   `warn [cve:net/<program>] CVEs remote, no login, high impact: <where>`, then a line per CVE under its own key. A CVE on
   several programs sits in the first name's group. A KEV group names a program that runs, else a container that runs it.
@@ -320,8 +346,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
   (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
   CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
-  counts as exposed through it: <program> (<why>)". A tunnel program whose configs were read whole and name no target
-  has no exposure through it, so it isn't on "Exposure not known". An `osv_detail` answer over its size is that
+  counts as exposed through it: <program> (<why>)". A tunnel program whose configs name no target we read is in that
+  state too (`names no target we read`). An `osv_detail` answer over its size is that
   package's alone: its IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not
   answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and
