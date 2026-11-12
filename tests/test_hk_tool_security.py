@@ -749,14 +749,30 @@ def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
     ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', hkinv.SHAPE_NO_TARGET),
     ('[store]\npath = "/var/lib/frp/store.json"\n' + '[[proxies]]\nlocalPort = 6543\n', hkinv.SHAPE_NAME),
     ("", hkinv.SHAPE_EMPTY),
+    ('[[proxies]]\nname = "sock"\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n', hkinv.SHAPE_NO_TARGET),
+    ('[[proxies]]\nname = "app"\nlocalPort = 6543\nLocalPort = 6544\n', hkinv.SHAPE_TWICE),
+    ("[common]\nserver_addr = 203.0.113.5\n[app]\ntype = tcp\nlocal_port = 6543\n", hkinv.SHAPE_INI),
+    ("localPort = 6543\n", hkinv.SHAPE_STRAY),
+    ('includes = ["/etc/conf.d/[^a]*.toml"]\n', "an include not read"),
 ], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include",
-        "not frp's", "a proxy with no target", "a store", "an empty file"])
+        "not frp's", "a proxy with no target", "a store", "an empty file", "a plugin beside a localPort", "a key twice",
+        "ini", "a target outside a service", "a class pattern in includes"])
 def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
     assert why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")    # the shape, no line
     assert notes(parsed) == []    # no separate note for a config the reader can't read: it is the state
+
+
+@pytest.mark.parametrize("config", ['version = "v1"\nvisitors = []\n[[proxies]]\nlocalPort = 6543\n',
+                                    'serverAddr = "203.0.113.5"\nincludes = ["/etc/conf.d/*.toml"]\n[[proxies]]\nlocalPort = 6543\n'],
+                         ids=["version and an empty visitors list", "includes with a star"])
+def test_frps_own_names_and_an_empty_list_read_whole_and_the_target_is_reviewed(tunnel_host, config):
+    tunnel_host.put("etc/t.toml", config)
+    tunnel_host.put("etc/conf.d/none.txt", "")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == [] and target_keys(parsed) == [TARGET]
 
 
 def test_the_states_words_never_carry_a_word_of_the_file(tunnel_host):
@@ -782,7 +798,9 @@ def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
     (lambda h: h.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"]), "no config named"),
     (lambda h: h.proc(62, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"],
                       root=h.container_root("c62", database=False)), "in a root of its own"),
-], ids=["no -c", "a container"])
+    (lambda h: h.proc(63, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "--config-dir", "/etc/t.d", "-c", "/etc/t.toml"]),
+     hkinv.TUNNEL_ARGS),
+], ids=["no -c", "a container", "options"])
 def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tunnel_host, make, why):
     make(tunnel_host)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))

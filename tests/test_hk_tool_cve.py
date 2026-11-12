@@ -1445,7 +1445,9 @@ def test_snap_failing_is_a_label_not_exit_3(tool, host, fake):
 
 
 @pytest.mark.parametrize("argv, why", [(["/usr/bin/tunneld", "-c", "/etc/gone.toml"], "config not read"),
-                                       (["/usr/bin/tunneld"], "no config named")], ids=["missing", "no config"])
+                                       (["/usr/bin/tunneld"], "no config named"),
+                                       (["/usr/bin/tunneld", "--config-dir", "/etc/t.d", "-c", "/etc/t.toml"],
+                                        hkinv.TUNNEL_ARGS)], ids=["missing", "no config", "options"])
 def test_a_tunnel_whose_targets_cannot_be_read_counts_every_listener_exposed_in_a_whole_run(tool, host, fake,
                                                                                          monkeypatch, argv, why):
     """It may publish any listener here (the user's pick, 2026-11-11, "One finding, whole runs"): a loopback-only
@@ -1511,10 +1513,14 @@ def test_a_tunnel_config_that_names_no_target_and_is_not_frps_is_the_state_too(t
             in r.text.splitlines())
 
 
-def test_a_frp_config_with_visitors_only_publishes_nothing_so_no_listener_counts_as_exposed(tool, host, fake, monkeypatch):
-    """Its markers are frp's own and it names no `[[proxies]]`: known, not unknown (which would flag every listener)."""
+@pytest.mark.parametrize("config", ['serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n',
+                                    'version = "v1"\nproxies = []\n[[visitors]]\nname = "v"\ntype = "stcp"\n'],
+                         ids=["visitors", "version and an empty proxies list"])
+def test_a_frp_config_with_visitors_only_publishes_nothing_so_no_listener_counts_as_exposed(tool, host, fake, monkeypatch,
+                                                                                          config):
+    """It reads whole and names no `[[proxies]]`: known, not unknown (which would flag every listener)."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.put("etc/t.toml", 'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n')
+    host.put("etc/t.toml", config)
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
     host.package("webd", "1.0-1")
     host.running(50, "/usr/sbin/webd", "webd")
@@ -1522,6 +1528,22 @@ def test_a_frp_config_with_visitors_only_publishes_nothing_so_no_listener_counts
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     r = go(tool, host, fake)
     assert r.rc == 0 and "Tunnel targets not known" not in r and "cve:net:" + A not in r.findings
+
+
+def test_a_plugin_beside_a_leftover_local_port_counts_every_listener_exposed(tool, host, fake, monkeypatch):
+    """frp hands every connection to a socks5 plugin and never dials the block's localPort, so the config names no target
+    and the plugin reaches the whole host: a program on another port counts as exposed, not only the leftover port."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.put("etc/t.toml", '[[proxies]]\nname = "sock"\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n')
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.package("webd", "1.0-1")
+    host.running(50, "/usr/sbin/webd", "webd")
+    host.ss = listener("127.0.0.1", 6544, "webd", 50)
+    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
+    r = go(tool, host, fake)
+    assert "cve:net:" + A in r.findings
+    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_NO_TARGET
+            in r.text.splitlines())
 
 
 def test_a_target_named_by_a_host_name_we_cannot_place_counts_as_this_hosts(tool, host, fake, monkeypatch):

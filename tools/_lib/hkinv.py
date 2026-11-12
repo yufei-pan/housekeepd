@@ -1299,7 +1299,8 @@ def script_path(exe, argv):
 
 _DELETED = " (deleted)"
 _NOT_FILES = ("/dev/", "/memfd:", "/SYSV", "/anon")    # shared memory and devices, which have inodes and "(deleted)" too
-_CONFIG_FLAGS = ("-c", "--config", "-config")
+_CONFIG_FLAGS = ("-c", "--config")    # frp's config flag (cmd/frpc/sub/root.go). Not read: `-c/path` (the value glued on)
+#   and `-config`, which frp takes as `-c onfig`
 
 
 def _cgroup_unit(text):
@@ -1551,19 +1552,19 @@ def tunnel_programs(path=None):
     return {line.split("#", 1)[0].strip() for line in text.splitlines()} - {""}
 
 
-def _config_paths(argv):
-    """The config files on a command line: -c x, --config x, -config x, each also as flag=x, and a path glued to -c, which
-    must start `/`, `.` or `=` (`-cpuprofile` is another flag)."""
-    found = []
-    for word, after in zip(argv, argv[1:] + [""]):
-        flag, sep, value = word.partition("=")
-        if flag in _CONFIG_FLAGS and (value if sep else after):
-            found.append(value if sep else after)
-        else:
-            glued = word[2:] if word.startswith("-c") and not word.startswith("--") else ""
-            if glued[:1] in ("/", ".", "=") and glued.lstrip("="):
-                found.append(glued.lstrip("="))
-    return found
+def _config_file(argv):
+    """The one config file a program was started with, and why not when there isn't one: (path, "") for exactly `-c x`,
+    `-c=x`, `--config x` or `--config=x` after the program's name and nothing else; (None, TUNNEL_NO_CONFIG) for no
+    argument at all; (None, TUNNEL_ARGS) for anything else. The same allow rule as the file's: frp changes what it runs
+    with other words (`--config-dir d` runs the files of `d` and ignores `-c`; a subcommand ignores it too), so a line
+    that holds more than the one flag is not read, never guessed at."""
+    args = argv[1:]
+    if len(args) == 2 and args[0] in _CONFIG_FLAGS and args[1]:
+        return args[1], ""
+    flag, sep, value = args[0].partition("=") if len(args) == 1 else ("", "", "")
+    if sep and flag in _CONFIG_FLAGS and value:
+        return value, ""
+    return None, TUNNEL_ARGS if args else TUNNEL_NO_CONFIG
 
 
 _ASCII_DIGITS = re.compile(r"[0-9]{1,5}")
@@ -1592,29 +1593,35 @@ def _readable(key, value):
     return _port(port) is not None and (not host or bool(_TARGET_HOST.fullmatch(host)))
 
 
-# frp 0.72.0's top-level config names: the json tags of ClientConfig and ClientCommonConfig in frp's pkg/config/v1/client.go
-# (v0.72.0), in lower case, because frp matches a name without case (`frpc verify` takes `SERVERADDR` and `clientid`).
-# That file has 21; `store` is left out on purpose: set, it makes frp take services from a store its admin API fills,
-# which we don't read, so a file that sets it is not one we read whole. frp refuses a name it doesn't have (`json: unknown
-# field`), so a name that is not here is a newer frp's or another program's: never harmless.
+# frp 0.72.0's top-level config names, in lower case, because frp matches a name without case (`frpc verify` takes
+# `SERVERADDR` and `clientid`): the json tags of ClientConfig and ClientCommonConfig in frp's pkg/config/v1/client.go
+# (v0.72.0), 21 of them, and `version`, the one tag of APIMetadata (pkg/config/v1/api.go), which ClientCommonConfig
+# embeds, so frp reads it at the top level: 22 names. `store` is left out on purpose: set, it makes frp take services
+# from a store its admin API fills, which we don't read, so a file that sets it is not one we read whole. frp refuses a
+# name it doesn't have (`json: unknown field`), so a name that is not here is a newer frp's or another program's: never
+# harmless.
 FRP_TOP_NAMES = frozenset((
     "proxies", "visitors", "auth", "user", "clientid", "serveraddr", "serverport", "natholestunserver", "dnsserver",
     "loginfailexit", "start", "log", "webserver", "metricsserver", "transport", "virtualnet", "featuregates",
-    "udppacketsize", "metadatas", "includes"))
+    "udppacketsize", "metadatas", "includes", "version"))
 
-# The shapes that make a tunnel config not read whole. Each is a why on the card: a fixed phrase, never a word of the file
-# (those files hold tokens, and a key's name is outside text).
+# The shapes that make a tunnel config not read whole. Each is a why on the card: a fixed phrase that says what it is
+# about, with no comma (the card joins whys with one) and never a word of the file (those files hold tokens).
 SHAPE_TEMPLATE = "a template"    # frp fills `{{ ... }}` from its environment before it reads the file
-SHAPE_LINE = "a line that is no table header or key = value"    # YAML, JSON, INI, a quoted or odd key
-SHAPE_VALUE = "a value not on one line, or an inline table"
-SHAPE_NAME = "a top-level name we don't read (a store, or a key from a newer frp)"
-SHAPE_PROXIES = "proxies in a form we don't read"    # a key, `[proxies]`, or a table of a service outside its block
+SHAPE_LINE = "a line that is no table header or key = value"    # YAML, JSON, a quoted or odd key
+SHAPE_VALUE = "a value not on one line or an inline table"
+SHAPE_NAME = "a top-level name we don't read"    # a store, a key from a newer frp, another program's table
+SHAPE_INI = "an INI config"    # frp's old format: it starts with a `[common]` section
+SHAPE_STRAY = "a target key outside a service"    # `localPort` and the like at the top level or in another table
+SHAPE_TWICE = "a key twice in one table"    # in two cases frp takes one of them and the reader must not guess which
+SHAPE_PROXIES = "proxies or visitors in a form we don't read"    # a key that is not `= []`, `[proxies]`, or a table of a
+#   service outside its block
 SHAPE_NO_TARGET = "a service with no target"    # frp publishes a plugin with no local port (static_file, socks5)
-SHAPE_TARGET = "a target we can't read"    # a value frp fills from its environment, a port that is no port, a stray key
+SHAPE_TARGET = "a target we can't read"    # a value frp fills from its environment, a port that is no port
 SHAPE_INCLUDES = "includes in a form we don't read"
-SHAPE_EMPTY = "nothing in it we read"    # empty or only comments: it may not be frp's file
-TUNNEL_SHAPES = (SHAPE_TEMPLATE, SHAPE_LINE, SHAPE_VALUE, SHAPE_NAME, SHAPE_PROXIES, SHAPE_NO_TARGET, SHAPE_TARGET,
-                 SHAPE_INCLUDES, SHAPE_EMPTY)
+SHAPE_EMPTY = "nothing in it we read"    # empty or only comments: the main config may not be frp's file
+TUNNEL_SHAPES = (SHAPE_TEMPLATE, SHAPE_LINE, SHAPE_VALUE, SHAPE_NAME, SHAPE_INI, SHAPE_STRAY, SHAPE_TWICE, SHAPE_PROXIES,
+                 SHAPE_NO_TARGET, SHAPE_TARGET, SHAPE_INCLUDES, SHAPE_EMPTY)
 
 _BARE = r"[A-Za-z0-9_-]+"    # a TOML bare key: the only key we read
 _DOTTED = r"%s(?:[ \t]*\.[ \t]*%s)*" % (_BARE, _BARE)
@@ -1632,6 +1639,7 @@ _ONE_LINE = re.compile(r"""(?:%s|%s|\[[^\[\]"'{}#]*\]|[^\s"'\[\]{}#]+)[ \t]*(?:#
 #   a string, a list of strings, a list of bare words (numbers), or a bare word: never an inline table, a wrapped list or
 #   a multi-line string, whose first line is none of these
 _INCLUDES = re.compile(r"(%s)[ \t]*(?:#.*)?" % _list_of(_INCLUDE_STRING))
+_EMPTY_LIST = re.compile(r"\[[ \t]*\][ \t]*(?:#.*)?")    # `proxies = []`: an inline table in the list could hold a service
 _SCALAR = re.compile(r"""\"((?:[^"\\]|\\.)*)\"|'([^']*)'|([^\s"'\[\]{}#]+)""")
 _TARGET_KEYS = ("localport", "localip", "localaddr")
 
@@ -1641,31 +1649,36 @@ def _config_targets(text):
     files hold tokens: a line is read by a rule or it is a shape (TUNNEL_SHAPES), and nothing of it is kept. A file is
     whole only when every line is one of: blank, a `#` comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`, bare keys),
     or one `key = value` whose value ends on its line (a string, a list of strings, a number or a word); every top-level
-    name is one of FRP_TOP_NAMES (compared without case, as frp does); and the file has a line we read. Anything else is
-    a shape: YAML, JSON, INI, a quoted key, a list wrapped over lines, a template, a name frp 0.72.0's reader doesn't
-    take, `proxies` as a key. Each `[[proxies]]` block gives a target (`localIP` and `localPort`, or `localAddr`, in the
-    block or a table of it) or is a shape: frp publishes a plugin with no local port. `includes` is a list of quoted
-    strings, for the caller to follow. A whole file that names no service publishes nothing (a visitors-only frpc); an
-    empty or comment-only file is a shape, since it names nothing we read and the program may not be frp."""
+    name is one of FRP_TOP_NAMES (compared without case, as frp does); no key stands twice in one table; and the file has
+    a line we read. Anything else is a shape: YAML, JSON, INI, a quoted key, a list wrapped over lines, a template, a name
+    frp 0.72.0's reader doesn't take, `proxies` or `visitors` as a key but `= []`. Each `[[proxies]]` block gives a target
+    (`localIP` and `localPort`, or `localAddr`, in the block or a table of it) or is a shape: frp publishes a plugin with
+    no local port, and with a plugin it never dials the block's `localPort` (`client/proxy/proxy.go`), so only the
+    plugin's `localAddr` is a target then. `includes` is a list of quoted strings, for the caller to follow. A whole file
+    that names no service publishes nothing (a visitors-only frpc); an empty or comment-only file is a shape (SHAPE_EMPTY),
+    since it names nothing we read and the program may not be frp: the caller drops it for an included file."""
     targets, entries, shapes, values = set(), [], set(), {}
     block = None    # None outside a [[proxies]] block; inside one, whether it has given a target
+    plugin = False    # whether the block has a plugin, whose `localAddr` is the only target frp dials
     section = []    # the keys of the last table header
+    seen = set()    # the keys of this table so far, whole and in lower case
     saw = False
     if "{{" in text:
         shapes.add(SHAPE_TEMPLATE)
 
     def close():
-        """Ends a block: its `localIP` and `localPort` give a target, and a block with none is a shape."""
-        nonlocal block
+        """Ends a block: its `localIP` and `localPort` give a target (not beside a plugin), and a block with none is a
+        shape."""
+        nonlocal block, plugin
         port = _port(values.get("localport") or "")
         ip = values.get("localip", TUNNEL_DEFAULT_IP)
-        if port is not None and ip is not None:    # an address we can't read is never guessed onto loopback
+        if port is not None and ip is not None and not plugin:    # an address we can't read is never guessed onto loopback
             targets.add((target_address(ip), port))
             block = True if block is not None else None
         values.clear()
         if block is False:
             shapes.add(SHAPE_NO_TARGET)
-        block = None
+        block, plugin = None, False
 
     for raw in text.split("\n"):    # TOML's own line break, not str.splitlines'
         line = raw.strip(" \t\r")
@@ -1678,7 +1691,9 @@ def _config_targets(text):
             keys = [k.strip().lower() for k in name.split(".")]
             if len(opener) != len(closer):
                 shapes.add(SHAPE_LINE)
-            if keys[0] not in FRP_TOP_NAMES:
+            if keys == ["common"] and opener == "[":
+                shapes.add(SHAPE_INI)    # frp reads a file with a [common] section as INI
+            elif keys[0] not in FRP_TOP_NAMES:
                 shapes.add(SHAPE_NAME)
             if keys[0] == "proxies" and len(keys) > 1:    # a table of a service: only inside its block
                 if block is None:
@@ -1691,6 +1706,7 @@ def _config_targets(text):
                     else:
                         shapes.add(SHAPE_PROXIES)
             section = keys
+            seen = set()
             continue
         pair = _KEY_VALUE.fullmatch(line)
         if pair is None:
@@ -1698,11 +1714,18 @@ def _config_targets(text):
             continue
         path = section + [k.strip().lower() for k in pair.group(1).split(".")]
         value = pair.group(2)
+        if tuple(path) in seen:
+            shapes.add(SHAPE_TWICE)
+        seen.add(tuple(path))
         one_line = _ONE_LINE.fullmatch(value) is not None
         if not one_line:
             shapes.add(SHAPE_VALUE)
+        if path[:2] == ["proxies", "plugin"]:
+            plugin = True
         if not section:    # a top-level key
-            if path[0] not in FRP_TOP_NAMES:
+            if path[0] in _TARGET_KEYS:
+                shapes.add(SHAPE_STRAY)
+            elif path[0] not in FRP_TOP_NAMES:
                 shapes.add(SHAPE_NAME)
             elif path == ["includes"] and one_line:
                 listed = _INCLUDES.fullmatch(value)
@@ -1710,12 +1733,14 @@ def _config_targets(text):
                     shapes.add(SHAPE_INCLUDES)
                 else:
                     entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(listed.group(1)) if a or b)
-            elif path[0] == "proxies":
+            elif path[0] in ("proxies", "visitors") and not (len(path) == 1 and _EMPTY_LIST.fullmatch(value)):
                 shapes.add(SHAPE_PROXIES)
         elif path[-1] in _TARGET_KEYS:
             scalar = _SCALAR.match(value) if one_line else None
             word = None if scalar is None else next(g for g in scalar.groups() if g is not None)
-            if path[0] != "proxies" or word is None or not _readable(path[-1], word):
+            if path[0] != "proxies":
+                shapes.add(SHAPE_STRAY)
+            elif word is None or not _readable(path[-1], word):
                 shapes.add(SHAPE_TARGET)    # the service has a target we can't read: that is the one shape, not two
                 block = True if block is not None else None
                 if path[-1] != "localaddr":
@@ -1734,29 +1759,27 @@ def _config_targets(text):
 
 def _include_files(entry, names):
     """The paths an `includes` entry (absolute by now) names, or None when they can't be listed: a literal folder and a
-    file pattern on the base name. A wildcard in the folder is never expanded; `names(folder)` is asked of the folder
-    as it is."""
+    file pattern on the base name. A wildcard in the folder is never expanded, and a pattern is only `*` and `?`: frp
+    matches with Go's `filepath.Match` (`pkg/config/load.go`), whose `[` classes and `\\` escapes differ from Python's
+    (`[^a]` is "not a" in Go and "^ or a" in `fnmatch`), so a pattern with either is a file list we can't take.
+    `names(folder)` is asked of the folder as it is."""
     folder, pattern = os.path.split(entry)
-    if any(c in folder for c in "*?["):
+    if any(c in folder for c in "*?[\\") or any(c in pattern for c in "[\\"):
         return None
     folder = os.path.normpath(folder)
     listing = names(folder)
     if listing is None:
         return None
-    try:    # a pattern such as `[z-a]` is an error on Python 3.9 and none on later ones: either way it names nothing we can list
-        match = re.compile(fnmatch.translate(pattern)).match    # what fnmatchcase(n, pattern) does
-    except re.error:
-        return None
+    match = re.compile(fnmatch.translate(pattern)).match    # what fnmatchcase(n, pattern) does
     return [os.path.join(folder, n) for n in listing if match(n)]
 
 
 TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't known: how it was started
+TUNNEL_ARGS = "started with options the reader doesn't read"    # anything but the one config flag (_config_file)
 TUNNEL_OWN_ROOT = "in a root of its own"
 TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
 #   walker refused is never looked at again
 TUNNEL_INCLUDE = "an include not read"
-TUNNEL_FILE_WHYS = (TUNNEL_UNREAD, TUNNEL_INCLUDE) + TUNNEL_SHAPES    # a file that gave nothing, or wasn't read whole: for
-#   a config or an include, one rule (_config_targets) names the shape
 
 
 def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
@@ -1767,10 +1790,11 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     most TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
     names, its sub-folders left out, or None; by default through the walker, which refuses an off-limits folder at the
     step that names it, before opening it. A relative path is against the process's /proc/<pid>/cwd. `unknown`, if given,
-    gets (program, why) for each reason a program's targets aren't known: TUNNEL_NO_CONFIG, TUNNEL_OWN_ROOT, or one of
-    TUNNEL_FILE_WHYS for a file or folder that gave nothing or wasn't read whole (a file's why is the shape
-    `_config_targets` found). A file read whole that names no service (visitors only, an `includes` that matches nothing)
-    publishes nothing, which is known, so it is no reason."""
+    gets (program, why) for each reason a program's targets aren't known: TUNNEL_NO_CONFIG or TUNNEL_ARGS (how it was
+    started: with no argument, or with more than the one config flag, `_config_file`), TUNNEL_OWN_ROOT, TUNNEL_UNREAD or
+    TUNNEL_INCLUDE for a file or folder that gave nothing, or the shape `_config_targets` found in a file it didn't read
+    whole. A file read whole that names no service (visitors only, an `includes` that matches nothing, an included file
+    of comments only) publishes nothing, which is known, so it is no reason."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1808,9 +1832,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         def absolute(path):
             return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
 
-        configs = _config_paths(p.argv)
-        whys, reached = [], set()    # this program's
-        todo = [(absolute(path) or path, TUNNEL_UNREAD, True) for path in configs]    # (file, why it failed, a config)
+        main, how = _config_file(p.argv)
+        whys, reached = [how] if how else [], set()    # this program's
+        todo = [(absolute(main) or main, TUNNEL_UNREAD, True)] if main else []    # (file, why it failed, a config)
         while todo:
             path, failed, config = todo.pop()
             got = taken(path)
@@ -1819,7 +1843,8 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
                 continue
             found, entries, shapes = got
             reached |= found
-            whys.extend(shapes)
+            whys.extend(shapes if config else shapes - {SHAPE_EMPTY})    # a main config with no line we read may not be
+            #   frp's; an include is named by one that is, and frp takes nothing from an empty one
             for entry in entries if config else ():    # only the main config's includes count
                 entry = absolute(entry)
                 matches = _include_files(entry, listed) if entry else None
@@ -1829,8 +1854,6 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         targets |= reached
         program = os.path.basename(p.exe)
         if unknown is not None:
-            if not configs:
-                whys.append(TUNNEL_NO_CONFIG)
             unknown.extend((program, why) for why in sorted(set(whys)))
     return targets
 
@@ -1888,11 +1911,12 @@ def read_exposure(host_procs, other_procs, run, root, silent):
 def read_tunnels(host_procs, other_procs, run, root, silent):
     """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): the one reading of the
     tunnels the CVE watch, the Security card and the inventory share, and the one place that decides a tunnel's targets
-    are unknown: it was started with no config named, or in a root of its own, or a config or include failed or isn't a
-    file the reader fully reads (TUNNEL_FILE_WHYS: `_config_targets` reads by one allow rule, so what it doesn't
-    understand is unknown, never harmless; a file it reads whole that names no service publishes nothing, and that is
-    known). Nothing stands in for the targets not known here: each tool says what that state means for it
-    (`unknown_text`; the CVE watch adds EVERY_LISTENER, the Security card raises one finding a program)."""
+    are unknown: it was started with no config named or with more than the one config flag, or in a root of its own, or a
+    config or include failed or isn't a file the reader fully reads (`_config_file` and `_config_targets` read by one
+    allow rule, so what they don't understand is unknown, never harmless; a file read whole that names no service
+    publishes nothing, and that is known). Nothing stands in for the targets not known here: each tool says what that
+    state means for it (`unknown_text`; the CVE watch adds EVERY_LISTENER, the Security card raises one finding a
+    program, the inventory says `Exposure not known` and stays whole)."""
     programs = tunnel_programs()
     unknown = []
     targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
@@ -1906,7 +1930,7 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
 
 
 def unknown_text(unknown):
-    """`tunneld (a value not on one line), tunnelc (no config named)`: each program and why, its whys joined."""
+    """`tunneld (a template), tunnelc (no config named)`: each program and why, its whys joined."""
     whys = {}
     for program, why in unknown:
         whys.setdefault(clean_name(program), []).append(why)
