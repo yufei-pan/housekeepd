@@ -191,20 +191,27 @@ it doesn't know:
   go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
   `Not answered: packages`.
 - What a tunnel target reaches is one rule, measured with frp 0.72.0 itself (design check 5, 2026-11-12: real tunnels
-  in a throwaway namespace, 1,925 pairs of a `localIP` spelling and a listener) and pinned as a table
-  (tests/fixtures/tunnel-reach.json, tests/test_hk_tunnel_reach.py). A target is the addresses frp dials for it
-  (`hkinv.dialled`): an address is itself (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are
-  127.0.0.1 and ::1 (/etc/hosts gives `localhost` one or both, and Go dials `::` and then 0.0.0.0); any other name
-  can't be placed, so it reaches every listener on its port here (failing toward a push), and the Security card
+  in a throwaway namespace, 1,925 pairs of a `localIP` spelling and a listener). The table pins 1,853 of them, the tcp
+  pairs under five /etc/hosts files (tests/fixtures/tunnel-reach.json, tests/test_hk_tunnel_reach.py): `localhost` as
+  127.0.0.1 only (A), as 127.0.0.1 and ::1 (B), as the host's LAN address (C), with no `localhost` line (D), and a file
+  that names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 (E, run on 13 odd spellings). The other 72 pairs, tcp against
+  udp, are measured and not pinned. A target is the addresses frp dials for it (`hkinv.dialled`): an address is itself
+  (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are 127.0.0.1 and ::1 (frp dials
+  `localhost` as /etc/hosts gives it, so the pair is exact under B and one address too many under A; Go dials `::` and
+  then 0.0.0.0); any other name can't be placed. frp resolves a name through /etc/hosts, or not at all, and the reader
+  doesn't resolve names, so it counts every listener on its port here (failing toward a push), and the Security card
   reviews it by the name. A connection to an address is taken by the listener at that address or at any address of
   the same IP version (`hkinv.listening`, the one reading of a listener's address, which `beyond` shares): `0.0.0.0`
   takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6 socket that takes both as `*`), and an IPv4 written in IPv6
-  (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. So `localhost` reaches neither 127.0.0.2 nor the host's LAN
-  or tailnet address. The rule before this one was reasoned from frp's and Go's source, and the measurement found it
-  wrong for `::` (it missed 127.0.0.1), for a name /etc/hosts puts at 127.0.1.1 (missed), for `[::]` (taken as IPv4 too),
-  for `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A target is this host's
-  when an address frp dials is one of its addresses or on loopback, or it is a name; an address of another machine is
-  that machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
+  (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. So `localhost` reaches neither 127.0.0.2 nor, under the
+  files above but C, the host's LAN or tailnet address. Under C, frp's `localhost` reaches the listener on the LAN
+  address and the rule doesn't name it for the tunnel: 4 pairs of 408, words only, since a LAN listener is exposed
+  whatever the tunnel does (a hosts file that maps `localhost` to a tailnet address was not measured). Under A, B, D
+  and E no listener frp reached is missed. The rule before this one was reasoned from frp's and Go's source, and the
+  measurement found it wrong for `::` (it missed 127.0.0.1), for a name /etc/hosts puts at 127.0.1.1 (missed), for `[::]`
+  (taken as IPv4 too), for `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A
+  target is this host's when an address frp dials is one of its addresses or on loopback, or it is a name; an address
+  of another machine is that machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,

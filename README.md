@@ -130,11 +130,15 @@ fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, 
 more than it, or the program in a container), `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
 `cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
-target reaches is as frp 0.72.0 reached it, measured: a listener at the address it dials, or at any address of the same
-IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::` count
-as 127.0.0.1 and ::1, so a service on 127.0.0.2 or the host's LAN address isn't counted for them. A target named by any
-other host name is not resolved: it reaches every listener on its port on that host. A target that is neither an
-address nor a name with a letter or digit (`localIP = "-"`) is a target the reader can't read. A script run by
+target reaches follows frp 0.72.0, measured: a listener at the address it dials, or at any address of the same IP
+version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::` count
+as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts files.
+Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule names
+every listener frp reached, and may name more. Under the fifth, which maps `localhost` to the host's LAN address, frp
+reaches the service at that address and the rule doesn't name it for the tunnel (it is exposed on the LAN anyway). frp
+resolves a host name through /etc/hosts; the reader doesn't, so a target named by any other host name counts as
+reaching every listener on its port on this host. A target that is neither an address nor a name with a letter or digit
+(`localIP = "-"`) is a target the reader can't read. A script run by
 hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
 limits).

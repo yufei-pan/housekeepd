@@ -856,9 +856,11 @@ entries go last, in the same commit as the change:
   target is keyed `tunnel:::/<port>`). `is_target_host` takes an address or a name with a letter or a digit, so
   `tunnel -:22` gets the list-lines note and `localIP = "-"` is a target the reader can't read. The card says "nothing
   listens there now" for a `localhost` target with nothing on loopback. The measurement is a fixture
-  (tests/fixtures/tunnel-reach.json: 816 pairs of a `localIP` spelling and a listener, each with frp's answer, under two
-  hosts files), and a test runs the reader and the match over it: no miss, and each over-count one of five named kinds,
-  with its count.
+  (tests/fixtures/tunnel-reach.json: the 1,853 tcp pairs of a `localIP` spelling and a listener, each with frp's answer,
+  under five hosts files; the other 72 of the 1,925 measured, tcp against udp, are not in it), and a test runs the reader
+  and the match over it: no miss but the 4 open ones (words only, under a hosts file that maps `localhost` to the LAN
+  address), and each over-count one of seven named kinds with its count: four that are not an issue, and three that are
+  still open, waiting for the user's answer.
 - Why we had to change: the re-review of the eleventh fix round still found the match wrong for `localhost` (127.0.0.2
   counted; `[::1]` counted on a host whose /etc/hosts gives `localhost` 127.0.0.1 only), for `[::ffff:0.0.0.0]` and for
   `0.0.0.0` against an IPv6 target, all toward a push or in the words. Design check 5 ran frpc and frps 0.72.0 in a
