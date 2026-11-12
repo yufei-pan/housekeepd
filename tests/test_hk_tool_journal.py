@@ -57,6 +57,29 @@ def test_journal_builds_the_command_and_caps_lines():
     assert fake.calls[-1][5] == "@%d" % (NOW - 5400)
 
 
+@pytest.mark.parametrize("word", ["kernel", "Kernel", " KERNEL ", "k", "dmesg"])
+def test_journal_kernel_reads_the_kernel_transport(word):
+    """The kernel's lines belong to no unit: `-u kernel` matched nothing and read as a quiet kernel (2026-11-11). The
+    match is -k's without the -b it implies, so `since` reaches past a reboot."""
+    fake = Fake(["2026-11-11T04:02:58-08:00 hub kernel: warn_alloc: 207320 callbacks suppressed"])
+    rc, out = go(["unit=" + word, "since=2h"], fake)
+    assert rc == 0
+    assert fake.calls == [["journalctl", "--no-pager", "-o", "short-iso", "--since", "@%d" % (NOW - 7200),
+                           "-n", "400", "_TRANSPORT=kernel"]]
+    assert out.startswith("1 lines from the kernel since ")
+    assert re.search(r"^`{3,}log kernel$", out, re.M) and log_body(out)[0].endswith("callbacks suppressed")
+    rc, out = go(["unit=kernel", "grep=warn_alloc"], fake)
+    assert rc == 0 and fake.calls[-1][-3:] == ["-n", "20000", "_TRANSPORT=kernel"]
+    assert re.search(r"^`{3,}log kernel, containing warn_alloc$", out, re.M)
+
+
+def test_journal_a_kernel_unit_with_a_suffix_is_still_a_unit():
+    fake = Fake([])
+    rc, out = go(["unit=kernel.service"], fake)
+    assert rc == 0 and fake.calls[0][-4:] == ["-u", "kernel.service", "-n", "400"]
+    assert "_TRANSPORT=kernel" not in fake.calls[0] and out.startswith("0 lines from `kernel.service` since ")
+
+
 def test_journal_since_today_and_yesterday_are_local_midnights():
     fake = Fake([])
     midnight = datetime.datetime.combine(datetime.datetime.fromtimestamp(NOW).date(), datetime.time())
