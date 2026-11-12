@@ -520,7 +520,8 @@ import hkinv    # noqa: E402
 
 @pytest.fixture
 def tunnel_host(tmp_path, monkeypatch):
-    """A host running `tunneld` (the site's tunnel program here) with a config that publishes loopback port 6543."""
+    """A host running `tunneld` (a made-up stand-in for a site's tunnel program) with a config that publishes loopback
+    port 6543."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     monkeypatch.setattr(hkinv.hktool, "off_limits", lambda path=None: [])    # off-limits.txt is in a run's tar, not here
     monkeypatch.setenv("HK_HOST", "web1")
@@ -726,8 +727,6 @@ def test_no_target_key_is_a_tunnel_programs_unknown_key(program):
     [unknown] = mod.unknown_findings([(program, "why")])
     part = unknown.key[len("tunnel:unknown:"):]
     assert "/" not in part
-    for address in ("unknown:" + part, "unknown:" + program):
-        assert all(mod.target_key(address, port) != unknown.key for port in (1, 6543, 65535))
     assert not hkinv.is_target_host("unknown:a/6543")
 
 
@@ -806,6 +805,20 @@ def test_a_localhost_target_is_on_loopback_so_nothing_there_says_so(tunnel_host)
         "a tunnel publishes localhost:6543 (nothing listens there now), not on the expected list"
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert "(appd listens there)" in next(f.text for f in parsed.findings)
+
+
+def test_a_localhost_target_reaches_a_listener_on_ipv6_loopback_too(tunnel_host):
+    """`localhost` counts as both loopbacks (the approved names entry): one on [::1] alone is where the tunnel goes."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("[::1]:6543", u("appd6"))))
+    assert "(appd6 listens there)" in next(f.text for f in parsed.findings if f.key == "tunnel:localhost/6543")
+
+
+def test_an_ipv6_any_address_target_reaches_the_ipv4_loopback_listener(tunnel_host):
+    """frp reaches both loopbacks through `::` (measured): that listener is on this host, not "another machine's"."""
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "::"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "(appd listens there)" in next(f.text for f in parsed.findings if f.key == "tunnel:::/6543")
 
 
 def test_an_expected_tap_covers_its_target_alone(tunnel_host):

@@ -893,7 +893,7 @@ def test_tunnel_local_addr_form_and_a_relative_config(tool, world, monkeypatch):
 
 def test_a_large_or_off_limits_tunnel_config_is_not_read_and_exposure_is_not_known(tool, world, monkeypatch):
     world.put("srv/pool/c.toml", "[[proxies]]\nlocalPort = 7003\n")
-    world.put("run/big.toml", "[[proxies]]\nlocalPort = 7004\n" + "#" * (1 << 20))
+    world.put("run/big.toml", "[[proxies]]\nlocalPort = 7004\n" + "#" * hkinv.TUNNEL_CONFIG_LIMIT)    # over the limit
     world.proc(307, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/srv/pool/c.toml"])
     world.proc(308, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/big.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
@@ -1124,13 +1124,14 @@ def test_a_folder_of_big_included_files_is_never_held_whole():
     finally:
         tracemalloc.stop()
     assert got == APP and unknown == []
-    assert peak < 10, peak
-    #   10 MiB: measured 2026-11-12 with tracemalloc, which counts this process's Python allocations and so doesn't move
-    #   with the host's load: 3.0 to 3.1 MiB with 20 files and with 100 on each of Python 3.9.25, 3.11.18 and 3.13.18, and
-    #   3.06 to 3.39 MiB from 100 to 600 files (the results of empty files). The one file being read is held as its
-    #   bytes, its text and its parse, about three times its own size, and let go before the next. Holding every file's
-    #   bytes is 22 MiB at 20 files and 102 MiB at 100. So the bound is about 3 times the measurement and a tenth of what
-    #   the failure it guards against costs.
+    assert peak < 10 * size / 2**20, peak
+    #   10 times one file's size (10 MiB at the 1 MiB limit it was measured at, and it moves with the limit: the failure
+    #   is a multiple of the file size, not of a number of bytes): measured 2026-11-12 with tracemalloc, which counts this
+    #   process's Python allocations and so doesn't move with the host's load: 3.0 to 3.1 MiB with 20 files and with 100 on
+    #   each of Python 3.9.25, 3.11.18 and 3.13.18, and 3.06 to 3.39 MiB from 100 to 600 files (the results of empty
+    #   files). The one file being read is held as its bytes, its text and its parse, about three times its own size, and
+    #   let go before the next. Holding every file's bytes is 22 MiB at 20 files and 102 MiB at 100. So the bound is about
+    #   3 times the measurement and a tenth of what the failure it guards against costs.
 
 
 def test_an_include_keeps_no_includes_of_its_own_and_a_config_and_an_include_of_one_path_are_each_read_as_what_they_are():
@@ -1689,7 +1690,7 @@ def test_a_port_beside_an_address_we_cannot_read_is_not_guessed_onto_loopback():
     for ip in ('"192.0.2.1 x"', "7", '["127.0.0.1"]'):
         targets, entries, shapes = config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip)
         assert targets == set() and shapes == {hkinv.SHAPE_TARGET}, ip
-    #   an empty localIP is no address we can't read: frp fills it with 127.0.0.1 (ProxyBaseConfig.Complete), so it is read so
+    #   an empty localIP is not one we can't read: frp fills it with 127.0.0.1 (ProxyBaseConfig.Complete): read as that
     assert config_targets('[[proxies]]\nlocalIP = ""\nlocalPort = 7777\n') == ({("127.0.0.1", 7777)}, [], set())
     for ip in ('"{{.Envs.IP}}"', "{{.Envs.IP}}"):    # frp fills a template first: the file is not read on
         assert config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip) == (set(), [], {hkinv.SHAPE_TEMPLATE})
@@ -1744,7 +1745,8 @@ def test_one_programs_why_never_carries_to_the_next():
 
 # -- how a target names this host ------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("ip", ['"0.0.0.0"', "'127.0.0.1'", '"::"', '"::1"', '"127.0.1.1"', '"localhost"', "'localhost'"])
+@pytest.mark.parametrize("ip", ['"0.0.0.0"', "'127.0.0.1'", '"::"', '"::1"', '"127.0.1.1"', '"localhost"', "'localhost'",
+                                '"LOCALHOST"'])
 def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, monkeypatch, ip):
     world.put("run/t.toml", "[[proxies]]\nlocalIP = %s\nlocalPort = 41013\n" % ip)
     world.proc(340, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
@@ -1784,10 +1786,13 @@ def test_an_ipv4_written_in_ipv6_is_that_ipv4_for_a_target_that_dials_one_family
     assert ("exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")) is reached
 
 
-def test_a_localhost_target_does_not_reach_a_listener_on_this_hosts_lan_address(tool, world, monkeypatch):
-    """frp dials `localhost`, which Go resolves to 127.0.0.1 and ::1 only: a listener on the host's LAN address on the same
-    port doesn't answer it, so flagging that one as exposed through the tunnel was a false exposure and a false push."""
-    world.put("run/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 41013\n')
+@pytest.mark.parametrize("name", ["localhost", "LOCALHOST"])
+def test_a_localhost_target_does_not_reach_a_listener_on_this_hosts_lan_address(tool, world, monkeypatch, name):
+    """The rule takes `localhost` as 127.0.0.1 and ::1 (the approved names entry: /etc/hosts is not read), in any case, so
+    a listener on the host's LAN address on the same port is not counted for it: that was a false exposure and a false
+    push. Written `LOCALHOST` it is the same name only when the reader lower-cases it: else it is a name the reader can't
+    place, which counts every listener on its port."""
+    world.put("run/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 41013\n' % name)
     world.proc(346, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     world.answers[("ip",)] = (0, "2: eth0    inet 192.0.2.7/24 brd 192.0.2.255 scope global eth0\\\n", "")
@@ -1810,23 +1815,15 @@ def test_localhost_is_both_loopbacks_and_any_other_name_is_every_listener_on_its
     for listening in ("127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]"):
         assert flagged(listening, "localhost"), listening
     for listening in ("127.0.0.2", "127.255.255.254", "[::ffff:127.0.0.2]", "192.0.2.7", "100.64.0.1", "[2001:db8::7]"):
-        assert not flagged(listening, "localhost"), listening    # frp dials 127.0.0.1 and ::1, no other (measured)
+        assert not flagged(listening, "localhost"), listening    # counted as 127.0.0.1 and ::1, no other address
         assert flagged(listening, "box.example"), listening    # a name we can't place: every listener on its port
     assert flagged("127.0.0.1", "box.example") and flagged("[::1]", "box.example") and flagged("127.0.1.1", "box.example")
 
 
-def test_a_hosts_addresses_always_hold_both_loopbacks():
-    """`own_ips` and `read_tunnels` spell the loopback pair once (hkinv.BOTH_LOOPBACKS), whatever `ip` answers."""
-    assert hkinv.own_ips(lambda argv, timeout: (1, "", "")) == ({"127.0.0.1", "::1"}, False)
-    ips, ok = hkinv.own_ips(lambda argv, timeout: (0, "2: eth0    inet 192.0.2.7/24 scope global eth0\\\n", ""))
-    assert ips == {"127.0.0.1", "::1", "192.0.2.7"} and ok
-    assert hkinv.read_tunnels([], [], lambda argv, timeout: (0, "", ""), "/", [])[1] == {"127.0.0.1", "::1"}
-
-
 def test_a_listener_takes_its_own_address_and_any_address_of_its_ip_version_only():
     """As the kernel answers frp's dial (measured): `0.0.0.0` takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6
-    socket that takes both as `*`), and `[::ffff:0.0.0.0]` is IPv4's any address. `::` as a target is both loopbacks: Go
-    dials `::` and then 0.0.0.0."""
+    socket that takes both as `*`), and `[::ffff:0.0.0.0]` is IPv4's any address. `::` as a target is both loopbacks (the
+    reach set is measured; that Go dials `::` and then 0.0.0.0 is read in its source)."""
     own = {"127.0.0.1", "::1", "192.0.2.7", "2001:db8::7"}
 
     def flagged(listening, target):

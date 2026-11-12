@@ -306,6 +306,14 @@ def field(table, name):
     return table[keys[-1]] if keys else None
 
 
+def spelled(host):
+    """A target's host as this oracle spells it: lower case, and 0.0.0.0 as 127.0.0.1 (frp reaches the same listeners
+    through both). It is its own rule, not hkinv.target_address, which is the code under test: through that one, a
+    regression in the reader's spelling would move the oracle with it and the run would never see it."""
+    host = host.lower()
+    return L if host == "0.0.0.0" else host
+
+
 def frp_dials(tree):
     """(targets, open) frp 0.72.0 would publish from a parsed tree it loads: a store opens it, each service gives its
     plugin's localAddr or its localIP:localPort, and a plugin without an address opens it."""
@@ -320,9 +328,9 @@ def frp_dials(tree):
                 opened = True
                 continue
             host, _, port = addr.rpartition(":")
-            targets.add((hkinv.target_address(host or L), int(port)))
+            targets.add((spelled(host or L), int(port)))
         elif field(service, "localport") is not None:
-            targets.add((hkinv.target_address(field(service, "localip") or L), field(service, "localport")))
+            targets.add((spelled(field(service, "localip") or L), field(service, "localport")))
     return targets, opened
 
 
@@ -359,7 +367,8 @@ def random_config(rng):
         if rng.random() < 0.04:
             own.append("%s = %d" % (rng.choice(["LocalPort", "localport", "LOCALPORT"]), other))
         if rng.random() < 0.4:
-            own.append('%s = "%s"' % (spell("localIP"), rng.choice([L, "127.0.0.2", "0.0.0.0", "localhost"])))
+            ips = [L, "127.0.0.2", "0.0.0.0", "localhost", "LOCALHOST", "::"]
+            own.append('%s = "%s"' % (spell("localIP"), rng.choice(ips)))
         subs = []
         for table in ("metadatas", "annotations"):
             if rng.random() < 0.25:
@@ -393,8 +402,10 @@ def random_config(rng):
     return "\n".join(lines + tops[first:]) + "\n"
 
 
-RANDOM_CONFIGS = 20000    # measured 2026-11-11: 1.9 s on one core, and each verdict over a thousand times (9,811 read
-#   whole, 8,487 not known, 1,702 not TOML); the same 20,000 through frp's own verify gave 0 misses too
+RANDOM_CONFIGS = 20000    # measured 2026-11-12: 3 to 4 s on one core, and each verdict over a thousand times (9,887 read
+#   whole, 8,512 not known, 1,601 not TOML). The 20,000 of 2026-11-11 (9,811, 8,487, 1,702) through frp's own verify gave
+#   0 misses; the draws changed on 2026-11-12 only by two more spellings of `localIP`, `LOCALHOST` and `::`, so the run
+#   sees the reader's spelling rules (`spelled` is the oracle's own), and frp's verify accepts each (checked, 0.72.0)
 
 
 def test_random_configs_are_never_a_silent_miss_against_frps_rule_on_the_parsed_tree():

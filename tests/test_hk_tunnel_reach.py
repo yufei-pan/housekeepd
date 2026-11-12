@@ -1,7 +1,7 @@
-"""What a frp tunnel reaches, as frp 0.72.0 really reached it: the measured table (tests/fixtures/tunnel-reach.json, design
-check 5, 2026-11-12: real tunnels in a throwaway namespace, one config spelling of `localIP` against one listener a port,
-under five hosts files) run through the reader and the match the tools use (hkinv.tunnel_targets, own_ips, parse_ss,
-sock_flags).
+"""What a frp tunnel reaches, as frp 0.72.0 really reached it: the measured table (tests/fixtures/tunnel-reach.json,
+measured 2026-11-12: real tunnels in a throwaway namespace, one config spelling of `localIP` against one listener a
+port, under five hosts files) run through the reader and the match the tools use (hkinv.tunnel_targets, own_ips,
+parse_ss, sock_flags).
 
 A rule about what another program reaches is measured against that program and pinned as a table. The rule before this
 one was reasoned from frp's source and Go's, and the measurement found it wrong where nobody had looked: `localhost` as
@@ -10,10 +10,11 @@ one was reasoned from frp's source and Go's, and the measurement found it wrong 
 - No miss: a listener frp reaches is flagged `exposed:tunnel`, but for KNOWN_MISSES. A miss is the costly direction: a push
   not sent, or the card silent.
 - Each over-count (flagged, though frp doesn't reach it) is exactly one named kind, with its pinned count per hosts file:
-  NOT_AN_ISSUE, which design check 5 settled (its Not an issue list, and its Call 3 ruling), or KNOWN_LIMITATION, which the
-  user accepted on 2026-11-12 (design check 5, Question 2; docs/limitations.md, "A tunnel target written as a host name is
-  never resolved"). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
-  only when it is beyond them. A fix that removes a known limitation makes this test fail, and the entry goes."""
+  NOT_AN_ISSUE (a config that dials nothing, or a listener nobody binds), or KNOWN_LIMITATION, which the user approved
+  (docs/limitations.md: "A tunnel target written as a host name is never resolved", approved 2026-11-12, and "An open
+  tunnel finding closes when the tunnel's targets stop being readable", approved 2026-11-11). An over-count fails toward a
+  push when its listener is on loopback or the tailnet, and changes the words only when it is beyond them. A fix that
+  removes a known limitation makes this test fail, and the entry goes."""
 import json
 
 import pytest
@@ -36,29 +37,23 @@ LOCALHOSTS = ("localhost", "LOCALHOST")
 
 # Over-counts that are not an issue. Each is (why, which pairs, how many pairs under each hosts file; none is 0).
 NOT_AN_ISSUE = {
-    "unreadable": ("a spelling the reader doesn't take as a host is targets not known, so every listener counts, as for "
-                   "any config the reader doesn't fully read: the approved limitation \"An open tunnel finding closes when "
-                   "the tunnel's targets stop being readable\" (docs/limitations.md), with the main session's "
-                   "`is_target_host` ruling (design check 5, Call 3) under the user's pick \"Only what it fully reads\". "
-                   "frp may resolve `-` and `_` through /etc/hosts, and the reader can't place them",
-                   lambda f, target, listener: target in UNREADABLE, {"A": 34, "B": 34, "C": 34, "D": 34, "E": 90}),
     "brackets": ("`[::1]` and `[::]` in brackets: frp can't dial either (\"missing port in address\"), so that config "
-                 "publishes a dead port; the reader takes them as ::1 and ::. `[::1]` is on design check 5's Not an "
-                 "issue list; `[::]` is the main session's ruling, by the same reason",
+                 "publishes a dead port and the tunnel itself is broken; the reader takes them as ::1 and ::, and the "
+                 "error is toward a push",
                  lambda f, target, listener: target in ("[::1]", "[::]"), {"A": 3, "B": 3, "C": 3, "D": 3, "E": 8}),
-    "device lo": ("an any-address listener bound to device lo is counted for a LAN or tailnet target: nobody binds so. "
-                  "Design check 5, Not an issue",
+    "device lo": ("an any-address listener bound to device lo is counted for a LAN or tailnet target: nobody binds so",
                   lambda f, target, listener: listener == "0.0.0.0 on device lo" and target in ("192.0.2.50", "100.64.0.2"),
                   {"A": 2, "B": 2, "C": 2, "D": 2}),
-    "no localhost line": ("`localhost` with no hosts line (and no DNS answer): frp reaches nothing, the rule counts the "
-                          "pair. Design check 5, Not an issue",
-                          lambda f, target, listener: f == "D" and target in LOCALHOSTS, {"D": 16}),
 }
 
-# Over-counts that are a known limitation: the user accepted them on 2026-11-12 (design check 5, Question 2, "Accept
-# (Recommended)") instead of reading /etc/hosts; docs/limitations.md, "A tunnel target written as a host name is never
-# resolved".
+# Over-counts that are a known limitation the user approved: "An open tunnel finding closes when the tunnel's targets stop
+# being readable" (2026-11-11) for `unreadable`, and "A tunnel target written as a host name is never resolved" (2026-11-12,
+# "Accept (Recommended)": names are not resolved, instead of reading /etc/hosts) for the others; docs/limitations.md.
 KNOWN_LIMITATION = {
+    "unreadable": ("a spelling the reader doesn't take as a host is targets not known, so every listener counts, as for "
+                   "any config the reader doesn't fully read (the user's pick \"Only what it fully reads\", 2026-11-11). "
+                   "frp may resolve `-` and `_` through /etc/hosts, and the reader can't place them",
+                   lambda f, target, listener: target in UNREADABLE, {"A": 34, "B": 34, "C": 34, "D": 34, "E": 90}),
     "names": ("a name we can't place reaches every listener on its port: frp resolves it through /etc/hosts or DNS "
               "(3 it couldn't resolve, 4 that /etc/hosts gives in A to D; the nameserver refused), the reader never does",
               lambda f, target, listener: target in NAMES, {"A": 106, "B": 106, "C": 106, "D": 106, "E": 56}),
@@ -68,6 +63,10 @@ KNOWN_LIMITATION = {
     "localhost, hosts C": ("/etc/hosts maps `localhost` to the host's LAN address: frp reaches that address's listeners, "
                            "the rule counts both loopbacks",
                            lambda f, target, listener: f == "C" and target in LOCALHOSTS, {"C": 10}),
+    "no localhost line": ("a hosts file with no `localhost` line leaves `localhost` to DNS, which frp asks and the "
+                          "reader doesn't (the measurement's nameserver refused, so frp reached nothing): the rule counts "
+                          "both loopbacks",
+                          lambda f, target, listener: f == "D" and target in LOCALHOSTS, {"D": 16}),
 }
 
 # The misses that are the same known limitation: under hosts file C, frp's `localhost` reaches the listener on the LAN
@@ -85,8 +84,10 @@ def config(target):
 
 def reached(addresses, target):
     """{listener label: flagged exposed:tunnel}, the tools' own steps: the config read as the reader reads a tunnel's,
-    EVERY_LISTENER when its targets aren't known (read_exposure), this host's addresses from `ip -o addr`, each
-    listener from its `ss` line."""
+    EVERY_LISTENER when its targets aren't known, this host's addresses from `ip -o addr`, each listener from its `ss`
+    line. The EVERY_LISTENER step is read_exposure's, written out again here (read_exposure runs `ss` and reads real
+    files): it is pinned where read_exposure runs, by test_hk_tool_inventory.py's
+    test_read_exposure_stands_every_listener_in_for_a_tunnel_whose_targets_are_not_known."""
     unknown = []
     targets = hkinv.tunnel_targets([Proc(300, "/opt/tun/tunnelc", "tunnelc", ["tunnelc", "-c", "/etc/t.toml"], "", False, (1, 2))],
                                    {"tunnelc"}, read={"/etc/t.toml": config(target).encode()}.get, names=lambda folder: None,

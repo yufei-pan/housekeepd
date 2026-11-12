@@ -786,7 +786,9 @@ def test_a_kev_with_no_count_is_not_answered(fake, feeds):
 
 
 @pytest.mark.parametrize("change", [{"cveID": "cve-2021-1"}, {"cveID": None}, {"vendorProject": 7}, {"product": None},
-                                    {"dateAdded": "soon"}])
+                                    {"dateAdded": "soon"},
+                                    # `\d` takes other scripts' digits; a date is ASCII digits, as a CVE ID is
+                                    {"dateAdded": "\u0662\u0660\u0662\u0666-11-01"}, {"dateAdded": "2026-\uff11\uff11-01"}])
 def test_a_kev_entry_of_another_shape_is_not_answered(fake, feeds, change):
     fake.kev_doc["vulnerabilities"][1] = dict(fake.kev_doc["vulnerabilities"][1], **change)
     with pytest.raises(NotAnswered):
@@ -813,6 +815,8 @@ def test_a_small_tracker_is_not_answered(fake, feeds):
 @pytest.mark.parametrize("change", [
     {"status": "Mystery"}, {"severity": "Dire"}, {"fixed": 7}, {"fixed": ""}, {"affected": None}, {"packages": "vim"},
     {"packages": [7]}, {"issues": "CVE-2023-0001"}, {"name": None},
+    # a tracker name is `AVG-` and ASCII digits (`\d` takes other scripts' too)
+    {"name": "AVG-\u0662\u0663"},
     # a value that can't even be looked up in a set is still an answer we can't read
     {"status": ["Vulnerable"]}, {"status": {}}, {"severity": {}}, {"severity": ["High"]}, {"status": None},
     # only a real CVE id reaches a hit, and so a key and a line of text

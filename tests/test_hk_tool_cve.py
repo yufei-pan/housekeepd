@@ -2589,11 +2589,22 @@ def test_ubuntu_needs_triage_on_a_known_exploited_hit_still_pushes(tool, uhost, 
 
 
 def test_ubuntu_needs_triage_on_the_list_alone_says_no_wait(tool, uhost, fake):
-    ubuntu_daemon(uhost, fake, A, vector=LOW)    # not exposed and high: the card holds back no push, so it says none
+    ubuntu_daemon(uhost, fake, A, vector=LOW)    # exposed (it listens on 0.0.0.0) but low: no push waits, so no line
     fake.add_kev(A)
     ubuntu_says(fake, A, "needs-triage")
     r = go(tool, uhost, fake, ["--detail"])
     assert "cve:kev:" + A in r.findings and "Waiting" not in r and "%s (webd): needs-triage" % A in r
+
+
+def test_ubuntu_needs_triage_on_a_high_hit_no_listener_reaches_says_no_wait(tool, uhost, fake):
+    """High, but only loopback listens here: not exposed, so no push is held back for being exposed, and the card says
+    no wait (the other half of the test above: its hit is exposed and low)."""
+    ubuntu_daemon(uhost, fake, A, addr="127.0.0.1")
+    fake.add_kev(A)
+    ubuntu_says(fake, A, "needs-triage")
+    r = go(tool, uhost, fake, ["--detail"])
+    assert "cve:kev:" + A in r.findings and "cve:net:" + A not in r.findings
+    assert "Waiting" not in r and "%s (webd): needs-triage" % A in r
 
 
 @pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
@@ -2602,13 +2613,13 @@ def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake, ["--detail"])
     assert "cve:net:" + A in r.findings
-    assert "Waiting" not in r and "Ubuntu says not affected" not in r    # an answer that clears nothing, and no wait
+    assert "Waiting" not in r and "Ubuntu says not affected or fixed" not in r    # no wait, and not on the cleared line
     assert "%s (webd): %s\n" % (A, word) in r.text
 
 
 @pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
 def test_the_card_says_what_ubuntu_said_when_it_leaves_the_hit_pushing(tool, uhost, fake, word):
-    """The header says the card says why an answer didn't settle a hit: it was silent for these four words, so a push
+    """The card gives the reason when an Ubuntu answer doesn't settle a hit: it was silent for these four words, so a push
     came with no reason beside it unless `--detail` was asked for."""
     ubuntu_daemon(uhost, fake, A)
     ubuntu_says(fake, A, word)

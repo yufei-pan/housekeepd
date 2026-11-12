@@ -1514,7 +1514,6 @@ def _ip(text):
 LOCALHOST = "localhost"    # the one name `dialled` gives addresses for: both loopbacks (/etc/hosts may give only one of
 #   them, another address, or no line at all: hosts files A, C and D in tests/fixtures/tunnel-reach.json)
 BOTH_LOOPBACKS = (ipaddress.ip_address(TUNNEL_DEFAULT_IP), ipaddress.ip_address("::1"))
-LOOPBACK_TEXT = frozenset(str(a) for a in BOTH_LOOPBACKS)    # `own_ips` spells them as text
 
 
 def target_address(text):
@@ -1530,7 +1529,8 @@ def dialled(ip):
     be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one
     loopback (hosts file A of tests/fixtures/tunnel-reach.json), both (B), the host's LAN address (C) or no line, when frp
     reaches nothing (D). The pair is exact under B, one address too many under A, both too many under D, and misses C's
-    address. Go dials `::` and then 0.0.0.0 (measured with frp 0.72.0, 2026-11-12)."""
+    address. What frp reaches for `::` (both loopbacks) is measured (frp 0.72.0, 2026-11-12); that Go dials `::` and
+    then 0.0.0.0, and that frp resolves a name through /etc/hosts, then DNS, is read in Go's 1.27.4 source, not observed."""
     if ip in (LOCALHOST, "::"):
         return BOTH_LOOPBACKS
     try:
@@ -1548,9 +1548,9 @@ def here(ip, ips):
 
 
 def own_ips(run=run_cmd):
-    """(this host's addresses with loopback's, ok) from `ip -o addr`."""
+    """(this host's addresses, ok) from `ip -o addr`. Loopback is not added: `here` takes any loopback address itself."""
     rc, out, _ = run(["ip", "-o", "addr"], COMMAND_S)
-    return set(LOOPBACK_TEXT) | {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
+    return {_ip(a) for a in _IP_ADDR.findall(out)}, rc == 0
 
 
 def tunnel_programs(path=None):
@@ -1936,7 +1936,7 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
     unknown = []
     targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
     unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
-    ips = set(LOOPBACK_TEXT)
+    ips = set()
     if targets:
         ips, ok = own_ips(run)
         if not ok:

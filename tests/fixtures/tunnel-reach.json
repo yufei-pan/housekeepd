@@ -1,13 +1,14 @@
 {
  "about": [
-  "What frp 0.72.0 reaches, measured (design check 5, 2026-11-12): frpc and frps ran real tcp tunnels in a throwaway",
+  "What frp 0.72.0 reaches, measured (2026-11-12): frpc and frps ran real tcp tunnels in a throwaway",
   "network namespace, one localIP spelling a service (`reached`'s first column; null is no localIP) against one",
   "listener a port, each pair on a port of its own. A row's mark j is listener j: 1 is reached through the tunnel.",
   "The namespace: lo, a LAN device and a tailscale0 device holding `addresses`, `hosts: files dns` and a nameserver",
-  "that refuses. `hosts` is the file's lines, for the reader; the test doesn't read them. Five hosts files:",
+  "that refuses. `hosts` is the file's lines, documentation only: no code reads them, and no test checks them against",
+  "the rows. Five hosts files:",
   "A gives localhost 127.0.0.1 only, B gives it 127.0.0.1 and ::1, C maps it to the LAN address, D has no localhost",
   "line, E names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 and is run on 13 odd spellings, not the 24 of A to D.",
-  "Design check 5 measured 1,853 tcp pairs under five hosts files, which are these, and a udp probe (tcp and udp never",
+  "The measurement covered 1,853 tcp pairs under five hosts files, which are these, and a udp probe (tcp and udp never",
   "cross), which is not here.",
   "The LAN addresses and the tailnet's IPv4 are moved from the ones measured to the documentation ranges and to the",
   "test fleet's tailnet range (inside 100.64.0.0/10, the tailnet's own range). Each moved address keeps what the",
