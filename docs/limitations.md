@@ -281,7 +281,8 @@ don't raise these again.
   give: a store, YAML, JSON or INI (a `[common]` line anywhere in a main config, a TOML string included), a template, a
   key from a newer frp, one name written in two spellings (in two cases, or with the long s), an empty main config,
   `proxies` that is not a list of tables, a service with a plugin and no plugin `localAddr`, a port that is no TOML
-  integer (`22.0`) or an address that is neither a name nor an address (`localIP = ""`), and an `includes` pattern with
+  integer (`22.0`) or an address that is neither a name nor an address (a number, or text with a space in it), and an
+  `includes` pattern with
   `[` or `\` in it. The finding's why names the shape ("a name in two spellings"), never a line of the file. A file read
   whole that names no service publishes nothing, and that is known (a visitors-only frpc). A harmless config the reader
   doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>`
@@ -372,6 +373,29 @@ don't raise these again.
   until the next restart.
 - Revisit when: the next change, right after this merge (the user's pick 2026-11-11, "Say so on the card
   (Recommended)", as its own small change).
+
+### A tunnel target at a container's Docker bridge address isn't counted for that container
+- Kind: deferred.
+- What the operator sees: frpc on a Docker host with `localIP` set to a kept container's address on a bridge network, the
+  container publishing no port. The Security card reviews the target (`tunnel:<address>/<port>`), but
+  its words say "at another machine's address", which is wrong: it is a container on this host. The CVE watch never counts
+  that container's programs as exposed through the tunnel (a container's exposure is its published ports, or its
+  listeners on the host's network), so a high-rated remote CVE in what the tunnel publishes stays a count on the card
+  with no `cve:net` push. It holds on master too. No target of ours is at such an address.
+- Why: the fix is to match a target's address to the container that holds it (`docker inspect` already gives it) in
+  `container_exposure`, with the card's words changed to match; it belongs with the next change to the tunnel cards.
+- Revisit when: the stale-config card line above (right after this merge), or a target at a bridge address.
+
+### With no tunnel-programs list, no tunnel is reviewed and no card says so
+- Kind: deferred.
+- What the operator sees: `_lib/tunnel-programs.txt` is the site's own list of the programs that carry a tunnel. On a
+  host where it is missing (a deploy that didn't carry it), no tunnel program is known: the Security card reviews no
+  target, raises no `tunnel:unknown` finding, and no card says the list is absent, so it looks as if the host runs no
+  tunnel.
+- Why: the core ships no list, since which program carries a tunnel is the site's to say, and a host with no tunnel is
+  the ordinary case; telling an absent list from an empty one wants a card line of its own.
+- Revisit when: the stale-config card line above (right after this merge): a card line saying the list is missing goes in
+  with it.
 
 ### Two readers of a container's package database
 - Kind: deferred.

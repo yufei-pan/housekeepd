@@ -147,7 +147,8 @@ it doesn't know:
      `ClientCommonConfig` in `pkg/config/v1/client.go`, and `version`, the tag of `APIMetadata` in `api.go`, which
      `ClientCommonConfig` embeds; `store` left out on purpose: frp takes services from it through its admin API, and we
      don't read it). `includes` is a list of strings; `proxies` a list of tables, and `proxies = []` names none.
-  5. A target is read at its two fixed places only: a service's own `localIP` (127.0.0.1 unless set) and `localPort`,
+  5. A target is read at its two fixed places only: a service's own `localIP` (127.0.0.1 unless set, and an empty one is
+     not set: frp fills it, `ProxyBaseConfig.Complete`) and `localPort`,
      or, when the service has a plugin, the plugin's `localAddr` alone: frp hands every connection to the plugin and
      never dials the service's `localPort` (`client/proxy/proxy.go`), so a plugin with no `localAddr` (socks5,
      static_file) is a service with no target whatever `localPort` says. The same names anywhere else (a metadata map, a
@@ -158,15 +159,18 @@ it doesn't know:
      with nothing in it publishes nothing.
   A file read whole that names no service publishes nothing, with no rule of its own: a visitors-only frpc,
   `proxies = []`, or an `includes` that matches no file. Where a file has a shape but parses, the targets it does give
-  are still reviewed. Each entry of `includes` is a literal folder and a file pattern matched on the base name, a
-  relative one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is
-  listed, a wildcard in the folder is unread and never expanded, a pattern is `*` and `?` only (frp matches with Go's
+  are still reviewed. Each entry of `includes` is a literal folder and a file pattern matched on the base name, split as
+  frp splits it, with Go's `filepath.Dir` and `filepath.Base`, which ignore a trailing slash (`conf.d/` is the file
+  `conf.d` of the folder `conf.d`: frp loads a file named like its folder), a relative one against `/proc/<pid>/cwd`.
+  The folder goes through the walker and the off-limits list before it is listed, a wildcard in the folder is unread and never expanded, a pattern is `*` and `?` only (frp matches with Go's
   `filepath.Match`, whose `[^a]` classes and `\` escapes differ from Python's `fnmatch`, so a pattern with `[` or `\` is
   an include not read), and each match is read by the steps a config is, step 1's INI line and step 6 aside. It goes one
   level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main
   config only, and takes only proxies from an included file: `pkg/config/load.go`, v0.72.0). A config and its includes
   go through one loop and one reader, so an included file that isn't whole counts as a config that isn't. Each file is
-  read once per run; one that can't be read leaves the program's targets not known, and a pattern that matches nothing
+  read once per run, and what is kept is its result, never its bytes (a folder of files of a megabyte each, written by
+  whoever can write a tunnel config, would otherwise all be held at once by a root process); one that can't be read
+  leaves the program's targets not known, and a pattern that matches nothing
   adds nothing; a match that is a folder is passed over. The command line goes through the same rule: a program counts
   as read only when it was started with one config file and nothing else (`-c x`, `-c=x`, `--config x` or
   `--config=x`; `_config_file`), since a second flag, a subcommand or `--config-dir` may change what frp runs
@@ -184,18 +188,23 @@ it doesn't know:
   finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
   go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
   `Not answered: packages`.
-- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1` or `localhost` is
-  this host; a value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so
-  a listener on its port is flagged (failing toward a push), and the Security card reviews it by the name. An address of
+- A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8` or `::1` is this host; a
+  value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so a listener
+  on its port is flagged (failing toward a push), and the Security card reviews it by the name. `localhost` is such a
+  name, not 127.0.0.1: Go's resolver may give it `::1` as well, and its dialer falls back to the other address when the
+  first is refused, so a listener on `[::1]` is reached too (the review of 2026-11-11). An address of
   another machine is that machine's to judge, for the CVE watch and the inventory.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,
-  2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>` (the address cleaned as a key part is, so
-  `::1` is `__1`; a name stays a name, in lower case), text `a tunnel publishes <address>:<port> (<what listens there>),
+  2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>` (`key_address`: `:` is `_`, so
+  `::1` is `__1`, and a name's own `_`, `[` and `]` are `@u`, `@l` and `@r`, so two addresses never share a key; a name
+  stays a name, in lower case, and `localhost` is one: `tunnel:localhost/<port>`), text `a tunnel publishes
+  <address>:<port> (<what listens there>),
   not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address; an address is read as
-  a target's is, so `localhost` and `0.0.0.0` are loopback; a `tunnel` line in any other form, the first design's
-  `tunnel <port> <process>` too, is no entry: it would cover every address, so a note names it and says the two forms).
+  a target's is, so `0.0.0.0` is loopback and `localhost` a name that only a `localhost` line covers; a `tunnel` line in
+  any other form, the first design's `tunnel <port> <process>` and `tunnel :22` (a colon, no address) too, is no entry:
+  it would cover every address, so a note names it and says the two forms).
   The key holds the address or name whole, with odd characters escaped, never cut, so two long names on one port have
   two keys. A target is a fact of the config; "is something listening
   here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
@@ -363,15 +372,17 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
   version, for this release, is the fix a known-exploited line names in place of OSV's);
   `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, and the card says
-  `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`, `pending`, `deferred`, `ignored` and a
-  `released` above the installed version change nothing. `DNE` (no such package in this release) changes nothing
-  either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
+  `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`, `pending`, `deferred` and `ignored` change
+  nothing, and the card says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
+  `released` above the installed version changes nothing either (the push names the fix). `DNE` (no such package in this
+  release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
   release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, and the card says
   `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,
   Ubuntu's 404 (`no record of it`), a record of a shape we don't know (that CVE alone; not fetched
   again), no entry for the package or the release, entries that disagree, a word we don't know, a `released` with no
-  version, dpkg failing, a release with no codename, an ID that names no CVE. These push: Ubuntu answered, and what it
-  said doesn't clear the hit. `ubuntu_status` takes the record in any shape and answers only an UbuntuStatus or
+  version, dpkg failing, a release with no codename, an ID that names no CVE, and the four words above. These push:
+  Ubuntu answered, and what it said doesn't clear the hit. `ubuntu_status` takes the record in any shape and answers only
+  an UbuntuStatus or
   NotAnswered. **ubuntu.com not answering** (no reply, a timeout, any status but 200 or its own 404, text that isn't
   JSON, after its tries; it stops the asking for the run) is a source not answered, as OSV or KEV is: the hits it was to
   be asked about wait (`Vuln.waits`), so they print nothing that run, `ubuntu.com did not answer (<why>)` goes on

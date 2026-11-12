@@ -113,8 +113,9 @@ the plugin's `localAddr` (frp never dials the service's own port then). Anything
 fully read: a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr` (socks5,
 static_file), a port that is no TOML integer, an empty main config. A file read whole that names no service (a
 visitors-only frpc, or `proxies = []`) publishes nothing. `includes` is a list of strings, each a literal folder and a
-file pattern with only `*` and `?` in it (`conf.d/*.toml`; a pattern with `[` or `\` is an include the reader doesn't
-take, since Go and Python differ on what it picks; a relative one is against the program's working folder); those
+file pattern with only `*` and `?` in it (`conf.d/*.toml`; split as frp splits it, so `conf.d/` is the file named
+`conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go and Python differ on what it picks;
+a relative one is against the program's working folder); those
 files are read by the same steps, one level deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
@@ -122,13 +123,15 @@ Security card and the CVE watch say it on their own cards, below). With no such 
 `security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
-for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6543 appd`, is no entry and a note says so)
+for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6543 appd` or `tunnel :6543`, is no entry and
+a note says so)
 or an Expected tap. When a tunnel program's targets can't be read (a config not read, or one the reader doesn't
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
 more than it, or the program in a container), `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
 `cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. A
-target named by a host name is not resolved: the CVE watch counts it as this host's. A script run by hand on the distro's
+target named by a host name, `localhost` too, is not resolved: the CVE watch counts it as this host's. A script run by
+hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
 limits).
 
