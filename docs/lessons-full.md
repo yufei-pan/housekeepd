@@ -876,3 +876,23 @@ entries go last, in the same commit as the change:
   allowing no miss and naming each over-count, with why it stands (not an issue, or a limitation the user accepted).
   Reasoning from the other program's source is a hypothesis until then. A table also shows which parts of the rule are
   needed: here three went, and the rule became one test.
+
+## 2026-11-12 lessons.md holds 32 KB, not 20 KB
+- Changed: the cap on `docs/lessons.md` went from 20 KB to 32 KB (32,768 bytes: about 9K tokens to read in full, against 5
+  to 6K). The clauses the folds had cut came back, and each of the nine lessons of the CVE stack and the one-rule build has
+  its own line again, newest last, as the file's header says. Master's lines are back as master wrote them, except
+  "a silent source must not open a finding either" on the exit-3 line, "a state that lasts until someone changes a config
+  is a finding of its own" beside it, and "in the spellings people and models actually write" on the deny line, which
+  reviews had found lost. The file's cap is its header's; other repos keep their 20 KB, and the exception is not noted in
+  the shared LESSONS.md (that needs the user's OK).
+- Why we had to change: master's file was already 20,465 bytes. The stack added nine lessons and had to fit them under the
+  cap, so each was folded into an older line (a "So too" clause), cut to its title, or paid for by trimming other lines
+  (13 in one round). In seven review rounds (the stack's fix rounds 6, 8, 10 and 11, the one-rule
+  build and its two fix rounds) a review named a rule or a clause that a fold had cut, and one named a clause that
+  contradicted an approved limitation: each round spent a fix and a review on bytes.
+- Original design was wrong because: the cap came from the shared `LESSONS.md` ("stay under 20 KB"), sized for a repo
+  with fewer lessons than this one has. Here it forced a choice between a lost rule and a lost line, and a line that has
+  lost its rule is read in full and teaches nothing.
+- Lesson: a size cap on a file agents read in full is a budget for the reader, not a reason to drop a rule. When a merge
+  would cut a rule, the cap goes up (the user's pick, "Raise its cap to 32 KB (Recommended)", an option that said the lost
+  clauses go back and folds stop losing rules); at the cap, merge only lines whose rules all stay.
