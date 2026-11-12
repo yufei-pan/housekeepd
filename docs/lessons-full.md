@@ -751,16 +751,22 @@ entries go last, in the same commit as the change:
 ## 2026-11-11 Read a config by an allow rule: what the reader doesn't understand is unknown, never harmless
 - Changed: the tunnel config reader (`hkinv._config_targets`) no longer looks for the forms it knows and drops every other
   line. A file is read whole only when every line is blank, a comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`) or
-  one `key = value` whose value ends on its line, every top-level name is one of frp 0.72.0's (`FRP_TOP_NAMES`; `store`
-  left out on purpose), and the file has a line we read. Anything else is "targets not known": a store, YAML, JSON or INI,
-  a template, a list wrapped over lines, a quoted key, a key from a newer frp, `proxies` as a key,
-  an empty file. The card's why is a fixed phrase for the shape (`TUNNEL_SHAPES`), never a word of the file. Gone: the
-  "carries frp's own markers" rule and its `names no target we read` cause, the INI section and visitor rules, the TOML
-  escape reader and `_table`, the target-word guard. Names compare without case, as frp's do, so `Includes` is followed.
-  A file read whole that names no service publishes nothing, with no rule of its own.
+  one `key = value` whose value ends on its line, no key stands twice in one table, every top-level name is one of frp
+  0.72.0's (`FRP_TOP_NAMES`: its 21 json tags but `store`, and `version` from `APIMetadata`), and the file has a line we
+  read. Anything else is "targets not known": a store, YAML, JSON or INI, a template, a list wrapped over lines, a quoted
+  key, a key from a newer frp, `proxies` or `visitors` as a key but `= []`, an empty main config, a plugin with no
+  `localAddr` (whatever `localPort` says: frp never dials it), a key twice. The card's why is a fixed phrase for the
+  shape (`TUNNEL_SHAPES`), never a word of the file. Gone: the "carries frp's own markers" rule and its `names no target
+  we read` cause, the INI section and visitor rules, the TOML escape reader and `_table`, the target-word guard. Names
+  compare without case, as frp's do, so `Includes` is followed. A file read whole that names no service publishes
+  nothing, with no rule of its own, and an included file of comments is whole. The same rule took the command line (a
+  program counts as read only when started with one config file and nothing else: `--config-dir d` makes frp ignore
+  `-c`) and the include patterns (only `*` and `?`: Go's `filepath.Match` and Python's `fnmatch` pick different files for
+  `[^a]`). The inventory says "Exposure not known" for every one of these causes, exit 0, since a state that lasts is no
+  exit 3.
 - Why we had to change: three reviews in a row each found another form frp reads and the reader dropped: a store (services
   added through frp's admin API), `includes` in YAML or JSON, names in another case, a quoted `"includes"`, an INI
-  `[proxies.x]`, `proxies = []`. The same forms hid a published service beside a real one, which is the shape of every
+  `[proxies.x]`. The same forms hid a published service beside a real one, which is the shape of every
   fleet config, so the "publishes nothing" rule was never the only hole. A design check measured it against frp's own
   `verify`: both rounds' readers stayed silent on a store, a quoted `"includes"` and a plugin-only `[[Proxies]]` beside a
   normal service.
@@ -770,5 +776,7 @@ entries go last, in the same commit as the change:
 - Lesson: read a config by an allow rule. What the reader doesn't understand is unknown, never harmless; the unknown state
   then needs no rule of its own for "nothing here", since what is read whole and holds no service publishes none. The cost,
   approved: a harmless style the reader doesn't know (a wrapped list, a newer frp's key) costs one push until the reader
-  learns it. The same day: a service frp skips (`enabled = false`, `start`) stays a known limitation, and a card line for a
+  learns it. The review of its first build found inputs it had not reached, not file forms: `version` (a name
+  declared in another file of frp's source), a leftover `localPort` beside a plugin, a key twice in two cases, a bracket in
+  an include pattern, the command line. The allow rule belongs on every input the reading depends on, not only on the file. The same day: a service frp skips (`enabled = false`, `start`) stays a known limitation, and a card line for a
   config newer than its running frpc is deferred (docs/limitations.md).

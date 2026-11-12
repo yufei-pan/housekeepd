@@ -271,14 +271,16 @@ don't raise these again.
 ### An open tunnel finding closes when the tunnel's targets stop being readable
 - Kind: known limitation.
 - What the operator sees: when a tunnel program's targets stop being readable (a config or an include the reader
-  doesn't fully read, or can't read at all, or the program started with no config or moved into a container), the
-  Security card raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed
-  through the tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes
-  as exposed), and both cards' runs stay whole (the inventory's own exit 3 for an unread config stays: the deferred entry
-  below). A config the reader doesn't fully read is any file that is not plain frp TOML, one key a line, with frp
-  0.72.0's own top-level names: a store, YAML, JSON or INI, a template, a list wrapped over several lines, a quoted key,
-  a key from a newer frp, an empty file. The finding's why names the shape ("a value not on one line"), never a line of
-  the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
+  doesn't fully read, or can't read at all, or the program started with no config, with more than the one config flag
+  (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container), the Security card
+  raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed through the
+  tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes as exposed),
+  and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>": the deferred entry
+  below). A config the reader doesn't fully read is any file that is not plain frp TOML, one key a line and none twice in
+  a table, with frp 0.72.0's own top-level names: a store, YAML, JSON or INI, a template, a list wrapped over several
+  lines, a quoted key, a key from a newer frp, an empty main config, a `proxies` or `visitors` key other than `= []`, a
+  service with a plugin and no plugin `localAddr`, and an `includes` pattern with `[` or `\` in it. The finding's why
+  names the shape ("a value not on one line or an inline table"), never a line of the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
   harmless config style the reader doesn't know costs one push until the reader learns it. A `tunnel:<address>/<port>`
   finding still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two
   runs) later, saying it cleared.
@@ -353,16 +355,18 @@ don't raise these again.
   true for OSV, the known-exploited list and the Debian tracker. No host is in this state. Revisit if one is for more than
   a day. Accept as a known limitation?", beside "Wait for the answer (Recommended)" for the silent case itself.
 
-### The inventory answers an unread tunnel config and an unclear tunnel program differently
+### The inventory drops a tunnel program's stored exposure flags while its targets aren't known
 - Kind: deferred.
-- What the operator sees: `inventory` gives a tunnel config it couldn't read (missing, not whole, a template) "Not
-  answered: tunnel config" and exit 3, so packages removed on that host stay in `hk inventory` while it lasts; but a
-  tunnel program started with no `-c`, or in a root of its own, gives "Exposure not known: <program>" and exit 0, so its
-  stored `exposed:tunnel` flags clear. (A config the reader doesn't fully read is the first kind: not answered.) Neither pushes: the inventory has no findings.
-- Why: the split predates the CVE and Security cards' one reading of the state; the inventory is a record, so it takes
-  no stand-in flags, and choosing one answer for it is its own change.
-- Revisit when: the next inventory change; both states should keep the stored flags and leave the rest of the run
-  whole.
+- What the operator sees: when a tunnel program's targets aren't known (a config the reader doesn't fully read, a file or
+  folder it couldn't read, no `-c` or more than the one config flag, a root of its own), `inventory` says "Exposure not
+  known: <program>", exit 0, whatever the reason. The run is whole, as the CVE watch's and the Security card's are, and
+  that program gets no stand-in flags (the inventory is a record), so the `exposed:tunnel` flags stored for that host's
+  rows clear while the state lasts and come back when the config reads. Nothing pushes: the inventory has no findings.
+- Why: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson), and exit 3 for it held every
+  closure of the host's whole record hostage (removed packages stayed in `hk inventory`, no read stamp, no baseline for a
+  new host). Keeping the stored flags while the state lasts needs a per-row "not answered" the inventory doesn't have.
+- Revisit when: the next inventory change; the stored flags should stay while the state lasts, and the rest of the run
+  stays whole.
 
 ### The card doesn't say when a tunnel's config changed after the tunnel started
 - Kind: deferred.
@@ -391,12 +395,9 @@ don't raise these again.
 - Kind: deferred.
 - What the operator sees: the card words differ for one thing, a tunnel file that didn't give its targets: "config not
   read", "an include not read", or the shape the reader found in a file it doesn't fully read ("a value not on one
-  line", "a template", and so on: `hkinv.TUNNEL_FILE_WHYS`). Every tool treats them alike,
-  and the inventory's split (an unread file is exit 3, how a program was started is "Exposure not known") is the entry
-  above.
-- Why: one why would do, and settling it belongs with the inventory entry above, since it changes what the inventory
-  answers; doing it here would widen this change.
-- Revisit when: the inventory entry above is done.
+  line or an inline table", "a template", and so on: `hkinv.TUNNEL_SHAPES`). Every tool treats them alike.
+- Why: one why would do; the words say where to look, and merging them is its own change.
+- Revisit when: the next change to the tunnel whys.
 
 ### The tunnel state's plumbing has two small tangles
 - Kind: deferred.
