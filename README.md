@@ -899,6 +899,12 @@ Each is explained in `docs/limitations.md`.
 - A different program taking over an approved published port doesn't push by its tunnel key (the key is the address and
   port); a socket bound beyond loopback still pushes by its own key, and the CVE watch still counts it exposed through the
   tunnel, so its high-rated remote CVEs push.
+- A tunnel target written as a host name is never resolved: `localhost` counts as 127.0.0.1 and ::1, and any other name
+  counts every listener on its port. So another program on that port (on `[::1]` where /etc/hosts gives `localhost`
+  only 127.0.0.1) can push as exposed through the tunnel, and a hosts file that maps `localhost` elsewhere (127.0.1.1, a
+  tailnet address) is missed.
+- The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
+  it at the same address as exposed through the tunnel, and the reverse (toward a push).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
@@ -936,6 +942,9 @@ Each is explained in `docs/limitations.md`.
   model and the classifier stand in the way (see Known limits).
 - A session's `shell` link opens its zellij session on whatever tab zellij last showed, not the session's own tab:
   sessions that are tabs of one zellij session share one link.
+- The public tests don't check a test fixture for real addresses. The maintainer's private leak gate does, before a push
+  from the maintainer's machine; a checkout without that gate (another machine, an outside contributor) could commit a
+  real capture with every test green.
 
 ## More
 

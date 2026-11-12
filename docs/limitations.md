@@ -345,6 +345,46 @@ don't raise these again.
   against a list. I'd revisit if one of your configs uses `enabled` or `start`. Accept as a known limitation?", beside
   "Read enabled = false now" as the other option.
 
+### A tunnel target written as a host name is never resolved
+- Kind: known limitation.
+- What the operator sees: frp resolves a target's host name through /etc/hosts or DNS; the watch resolves neither.
+  `localhost` counts as 127.0.0.1 and ::1. On a host whose /etc/hosts gives `localhost` only 127.0.0.1, another program
+  that listens only on `[::1]` (or on `[::]` alone) on that port counts as exposed through the tunnel though frp can't
+  reach it, so a high-rated remote CVE in it pushes: toward a push. A hosts file that maps `localhost` elsewhere
+  (127.0.1.1, a tailnet address) is missed: frp reaches the listener there and the CVE watch doesn't count it for the
+  tunnel (measured with the host's LAN address, where the listener is exposed on the LAN anyway; by the rule a tailnet
+  address is missed the same way, and there it matters). Any other name counts every listener on its port on that host,
+  the same way. A target written as an address is not affected.
+- Why: placing a name means reading /etc/hosts the way frp's resolver does, on every host (a file read and a second
+  parser of outside text on every run), and a DNS name can't be placed without asking DNS. Name targets were never asked
+  for.
+- Revisit when: a config names a target by host name.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "CVE stack (only if you pick 'One rule on addresses'): a tunnel
+  target written as a name is never resolved. localhost counts as 127.0.0.1 and ::1. On [a host], whose /etc/hosts gives
+  localhost only 127.0.0.1, another program listening only on [::1] on that port counts as exposed (toward a push). A
+  hosts file mapping localhost elsewhere (127.0.1.1, a tailnet address) is missed. Any other name counts every listener
+  on its port. None of your 29 targets is a name. Accept as a known limitation? I'd revisit when a config names a target
+  by host name.", beside "One rule on addresses (Recommended)" for the match itself. The host's name in the question is
+  left out here: the public core names no host.
+
+### The tunnel match doesn't read whether a frp service is tcp or udp
+- Kind: known limitation.
+- What the operator sees: frp keeps a tcp service and a udp one apart (measured with real tunnels: a tcp service never
+  reaches a udp listener, nor the reverse). The watch doesn't read a service's `type`, so a tcp service on a port also
+  counts a udp listener on that port at the same address as exposed through the tunnel, and a udp service counts a tcp
+  one: the CVE watch counts that program as exposed (`exposed:tunnel`, so a high-rated remote CVE in it pushes), the
+  inventory flags it, and the Security card's words name it as listening at the target. It errs toward a push, and so did
+  the tool before this change.
+- Why: fixing it means reading each service's `type` and carrying it through three tools and the tests, for a mix (two
+  different programs on one port's tcp and udp, behind a tunnel) that no host this was built for has.
+- Revisit when: a host has two different programs on one port's tcp and udp behind a tunnel.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "CVE stack: the watch doesn't read whether a frp service is tcp or
+  udp. A tcp service on a port also counts a udp listener on that port at the same address as exposed through the tunnel,
+  and the reverse; frp never crosses them (measured with real tunnels). It errs toward a push and was so before this
+  branch. On your 7 hosts no port on loopback or the tailnet has different programs on its tcp and udp. Fixing it means
+  reading each service's type and carrying it through three tools. Accept as a known limitation? I'd revisit when a host
+  has two different programs on one port's tcp and udp behind a tunnel."
+
 ### An Ubuntu host that never reaches ubuntu.com keeps its CVE runs incomplete
 - Kind: known limitation.
 - What the operator sees: while an Ubuntu host has a hit to ask ubuntu.com about and can reach the other feeds but never
@@ -896,3 +936,23 @@ don't raise these again.
 - Revisit when: zellij's web client can open a given tab or pane.
 - Approved: 2026-11-10, the maintainer picked "Both" (the name opens Remote Control, a small link opens zellij) after
   a question that said zellij web might not jump to one tab, so every click could land on the same page.
+
+### The public tests don't check a fixture for real addresses
+- Kind: known limitation.
+- What the operator sees: no test in this repo checks that a test fixture holds only made-up addresses. The
+  maintainer's private leak gate does, over every file and all history, on every push from the maintainer's machine and
+  as the acceptance step of each build. Someone working on the public repo where that gate isn't installed (another
+  machine, an outside contributor) could commit a real capture and no test would go red. A push from the maintainer's
+  machine would still be blocked.
+- Why: the check was a second address finder, in the tests: it took a review finding in each of two rounds, and it can't
+  share code with the gate (the gate must judge the tree it scans by its own copy). Nobody asked for it; the plan that
+  split the public repo out added it.
+- Revisit when: the public repo is worked on anywhere the gate isn't installed.
+- Approved: 2026-11-12, "Accept (Recommended)": asked "Leak checks (follows your pick 'rule in the gate, drop the test
+  check'): with the address check gone from the public tests, nothing in the public repo itself checks that a test
+  fixture holds only made-up addresses. The private gate still does, on every push from this machine and as each build's
+  acceptance step, for every file. So someone working on the public repo where the gate isn't installed (another
+  machine, an outside contributor) could commit a real capture and no test would go red; a push from here would still be
+  blocked. You didn't ask for the public check; the split's plan added it. Accept as a known limitation? I'd revisit
+  when the public repo is worked on anywhere the gate isn't installed.", beside "Rule in the gate, drop test check
+  (Recommended)" for the check itself.

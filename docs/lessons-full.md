@@ -860,7 +860,7 @@ entries go last, in the same commit as the change:
   frp's answer; the udp probe's pairs are not in it), and a test runs the reader
   and the match over it: no miss but the 4 open ones (words only, under a hosts file that maps `localhost` to the LAN
   address), and each over-count one of seven named kinds with its count: four that are not an issue, and three that are
-  still open, waiting for the user's answer.
+  known limitations (the user's pick of 2026-11-12, "Accept (Recommended)"; docs/limitations.md).
 - Why we had to change: the re-review of the eleventh fix round still found the match wrong for `localhost` (127.0.0.2
   counted; `[::1]` counted on a host whose /etc/hosts gives `localhost` 127.0.0.1 only), for `[::ffff:0.0.0.0]` and for
   `0.0.0.0` against an IPv6 target, all toward a push or in the words. Design check 5 ran frpc and frps 0.72.0 in a
@@ -873,5 +873,6 @@ entries go last, in the same commit as the change:
   checked any of it against frp.
 - Lesson: a rule about what another program reaches is measured against that program and pinned as a table: run it on
   every spelling and listener that matters, keep each pair's answer as a fixture, and test the rule over every pair,
-  allowing no miss and naming each over-count it accepts. Reasoning from the other program's source is a hypothesis
-  until then. A table also shows which parts of the rule are needed: here three went, and the rule became one test.
+  allowing no miss and naming each over-count, with why it stands (not an issue, or a limitation the user accepted).
+  Reasoning from the other program's source is a hypothesis until then. A table also shows which parts of the rule are
+  needed: here three went, and the rule became one test.

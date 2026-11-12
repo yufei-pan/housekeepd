@@ -1512,7 +1512,7 @@ def _ip(text):
 
 
 LOCALHOST = "localhost"    # the one name `dialled` gives addresses for: both loopbacks (/etc/hosts may give only one of
-#   them, or another address: hosts files A and C in tests/test_hk_tunnel_reach.py)
+#   them, another address, or no line at all: hosts files A, C and D in tests/fixtures/tunnel-reach.json)
 BOTH_LOOPBACKS = (ipaddress.ip_address(TUNNEL_DEFAULT_IP), ipaddress.ip_address("::1"))
 LOOPBACK_TEXT = frozenset(str(a) for a in BOTH_LOOPBACKS)    # `own_ips` spells them as text
 
@@ -1528,8 +1528,9 @@ def target_address(text):
 def dialled(ip):
     """The addresses frp tries for a target (as target_address spells it), or None for a name we can't place, which may
     be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one
-    loopback, both, or another address (hosts file C maps it to the host's LAN address), and Go dials `::` and then
-    0.0.0.0 (measured with frp 0.72.0, 2026-11-12)."""
+    loopback (hosts file A of tests/fixtures/tunnel-reach.json), both (B), the host's LAN address (C) or no line, when frp
+    reaches nothing (D). The pair is exact under B, one address too many under A, both too many under D, and misses C's
+    address. Go dials `::` and then 0.0.0.0 (measured with frp 0.72.0, 2026-11-12)."""
     if ip in (LOCALHOST, "::"):
         return BOTH_LOOPBACKS
     try:

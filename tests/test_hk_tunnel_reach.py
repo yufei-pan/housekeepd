@@ -7,13 +7,13 @@ A rule about what another program reaches is measured against that program and p
 one was reasoned from frp's source and Go's, and the measurement found it wrong where nobody had looked: `localhost` as
 127.0.0.0/8, `::` as ::1 only, a name as "one of this host's addresses" (127.0.1.1 isn't one), `[::]` taking IPv4 and
 `[::ffff:0.0.0.0]` not read as any address. Each of those is a pair here.
-- No miss: a listener frp reaches is flagged `exposed:tunnel`, but for OPEN_MISSES. A miss is the costly direction: a push
+- No miss: a listener frp reaches is flagged `exposed:tunnel`, but for KNOWN_MISSES. A miss is the costly direction: a push
   not sent, or the card silent.
 - Each over-count (flagged, though frp doesn't reach it) is exactly one named kind, with its pinned count per hosts file:
-  NOT_AN_ISSUE, which design check 5 settled (its Not an issue list, and its Call 3 ruling), or OPEN, which waits for the
-  user's answer (design check 5, Question 2). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
-  only when it is beyond them. The main session listed the name call for the user on 2026-11-11, and Q2 asks again; no
-  entry in OPEN is written down as a limitation, so a fix that removes one makes this test fail, and the entry goes."""
+  NOT_AN_ISSUE, which design check 5 settled (its Not an issue list, and its Call 3 ruling), or KNOWN_LIMITATION, which the
+  user accepted on 2026-11-12 (design check 5, Question 2; docs/limitations.md, "A tunnel target written as a host name is
+  never resolved"). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
+  only when it is beyond them. A fix that removes a known limitation makes this test fail, and the entry goes."""
 import json
 
 import pytest
@@ -55,10 +55,10 @@ NOT_AN_ISSUE = {
                           lambda f, target, listener: f == "D" and target in LOCALHOSTS, {"D": 16}),
 }
 
-# Over-counts measured and still open: they wait for the user's answer to design check 5's Question 2 (whether to read
-# /etc/hosts, or to write them down as known limitations). The main session listed the name call for the user on
-# 2026-11-11, and Q2 asks again; none of them is written down as a limitation.
-OPEN = {
+# Over-counts that are a known limitation: the user accepted them on 2026-11-12 (design check 5, Question 2, "Accept
+# (Recommended)") instead of reading /etc/hosts; docs/limitations.md, "A tunnel target written as a host name is never
+# resolved".
+KNOWN_LIMITATION = {
     "names": ("a name we can't place reaches every listener on its port: frp resolves it through /etc/hosts or DNS "
               "(3 it couldn't resolve, 4 that /etc/hosts gives in A to D; the nameserver refused), the reader never does",
               lambda f, target, listener: target in NAMES, {"A": 106, "B": 106, "C": 106, "D": 106, "E": 56}),
@@ -70,11 +70,11 @@ OPEN = {
                            lambda f, target, listener: f == "C" and target in LOCALHOSTS, {"C": 10}),
 }
 
-# The misses that are open for the same reason: under hosts file C, frp's `localhost` reaches the listener on the LAN
+# The misses that are the same known limitation: under hosts file C, frp's `localhost` reaches the listener on the LAN
 # address and on its IPv4-in-IPv6 form, and the rule doesn't name it for the tunnel. Words only: a LAN address is beyond
 # loopback, so the listener is exposed whatever the tunnel does. A hosts file that maps `localhost` to a tailnet address
 # was not measured; by the rule it would be a silent miss that decides a push.
-OPEN_MISSES = {("C", "localhost", "LAN 192.0.2.50"), ("C", "localhost", "::ffff:192.0.2.50"),
+KNOWN_MISSES = {("C", "localhost", "LAN 192.0.2.50"), ("C", "localhost", "::ffff:192.0.2.50"),
                ("C", "LOCALHOST", "LAN 192.0.2.50"), ("C", "LOCALHOST", "::ffff:192.0.2.50")}
 
 
@@ -122,14 +122,14 @@ def test_the_table_has_every_pair_of_the_five_hosts_files():
     assert len(PAIRS) == 4 * 24 * 17 + 13 * 17    # A to D: 24 spellings; E: 13 odd ones
 
 
-def test_no_listener_frp_reaches_is_missed_but_the_open_ones():
+def test_no_listener_frp_reaches_is_missed_but_the_known_ones():
     misses = {(f, t, l) for f, t, l, truth, got in PAIRS if truth and not got}
-    assert misses == OPEN_MISSES
+    assert misses == KNOWN_MISSES
 
 
 def test_each_over_count_is_one_named_kind_and_no_more():
     over = [(f, t, l) for f, t, l, truth, got in PAIRS if got and not truth]
-    kinds = {**NOT_AN_ISSUE, **OPEN}
+    kinds = {**NOT_AN_ISSUE, **KNOWN_LIMITATION}
     why = {p: [name for name, (_, rule, _c) in kinds.items() if rule(*p)] for p in over}
     assert [p for p, names in why.items() if len(names) != 1] == []    # unexplained, or explained twice
     counts = {(f, name): 0 for name in kinds for f in "ABCDE"}
