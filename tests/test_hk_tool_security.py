@@ -634,11 +634,66 @@ def test_a_listener_both_beyond_and_published_has_a_finding_of_each_kind(tunnel_
 @pytest.mark.parametrize("line, covers", [
     ("tunnel 127.0.0.1:6543", True), ("Tunnel   6543  # any address", True), ("tunnel localhost:6543", True),
     ("tunnel 0.0.0.0:6543", True), ("tunnel 6544", False), ("tunnel 192.0.2.1:6543", False), ("tcp 6543 appd", False),
-    ("tunnel 6543 appd", True), ("tunnel x:6543", False)])
+    ("tunnel x:6543", False)])
 def test_a_tunnel_line_covers_the_target_it_names(tunnel_host, tmp_path, line, covers):
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
     assert rc == 0 and (not target_keys(parsed)) is covers
     assert ("all expected" in text) is covers
+
+
+@pytest.mark.parametrize("line", ["tunnel 6543 appd", "Tunnel 127.0.0.1:6543 appd  # old form", "tunnel", "tunnel x", "tunnel 6543 a b",
+                                  "tunnel 127.0.0.1:"])
+def test_a_tunnel_line_in_no_form_we_read_is_an_error_that_says_the_two_forms_and_covers_nothing(tunnel_host, tmp_path, line):
+    """The first design's `tunnel <port> <process>` would silently cover every address now: the target is reviewed, and a
+    note says what to write."""
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and target_keys(parsed) == [TARGET] and "1 not expected" in text
+    [(level, key, note)] = notes(parsed)
+    assert (level, key) == ("note", "list-lines")
+    assert note == 'expected list: "%s" not read: a tunnel line is `tunnel <address>:<port>` or `tunnel <port>`' % \
+        line.partition("#")[0].strip()
+
+
+def test_the_lines_of_a_list_that_are_fine_make_no_note_and_each_bad_one_is_named(tunnel_host, tmp_path):
+    good = "tunnel 6543  # reviewed\ntcp 22 sshd\nbad line\n"
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, good))
+    assert not parsed.findings and notes(parsed) == []    # a line that is no entry at all stays skipped, as ever
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, good + "tunnel 1 a\ntunnel 2 b\n"))
+    assert [n[2] for n in notes(parsed)] == ['expected list: "tunnel 1 a", "tunnel 2 b" not read: a tunnel line is '
+                                             '`tunnel <address>:<port>` or `tunnel <port>`']
+
+
+def test_two_long_host_names_on_one_port_have_two_keys_and_a_tap_covers_one(tunnel_host):
+    """The key holds the whole name: cutting it at the display length gave both the same key."""
+    prefix = "frp-service-prefix-shared-by-both-names-"
+    a, b = prefix + "alpha.example", prefix + "bravo.example"
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % (a, b))
+    keys = ["tunnel:%s/6543" % a, "tunnel:%s/6543" % b]
+    rc, text, parsed = tunnel_go(tunnel_host, ss())
+    assert target_keys(parsed) == sorted(keys) and mod.target_key(a, 6543) != mod.target_key(b, 6543)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(), ["expected=" + keys[0]])
+    assert target_keys(parsed) == [keys[1]]    # the second is still reviewed once the first is tapped
+
+
+@pytest.mark.parametrize("config", [
+    'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n',
+    'serverAddr = "203.0.113.5"\nincludes = ["/etc/conf.d/*.toml"]\n',
+], ids=["visitors only", "includes an empty folder"])
+def test_a_frp_config_that_publishes_nothing_is_no_finding_and_no_state(tunnel_host, config):
+    """frp's own markers, no target: known to publish nothing, so no push (the state would be one)."""
+    (tunnel_host.root / "etc/conf.d").mkdir()
+    tunnel_host.put("etc/t.toml", config)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and not parsed.findings and notes(parsed) == []
+    assert "published by a tunnel" not in text and "Tunnel targets not known" not in text
+
+
+def test_a_target_named_by_a_host_name_says_so_not_that_nothing_listens(tunnel_host):
+    tunnel_host.put("etc/t.toml", 'localIP = "other-box"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert next(f.text for f in parsed.findings) == "a tunnel publishes other-box:6543 (a name, not resolved), not on the expected list"
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "(appd listens on that port here)" in next(f.text for f in parsed.findings)
 
 
 def test_an_expected_tap_covers_its_target_alone(tunnel_host):
@@ -690,10 +745,10 @@ def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
     ('[[proxies]]\nlocalAddr = "127.0.0.1:{{.Envs.APP_PORT}}"\n', "config not read whole"),
     ('[[proxies]]\nlocalAddr = "${HOST}:7777"\n', "config not read whole"),
     ('includes = ["/etc/gone/*.toml"]\n', "an include not read"),
-    ('serverAddr = "203.0.113.5"\n', "names no target we read"),
+    ("tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", "names no target we read"),
     ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', "config not read whole"),
 ], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include",
-        "no target at all", "a proxy with no target"])
+        "no target, not frp's", "a proxy with no target"])
 def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))

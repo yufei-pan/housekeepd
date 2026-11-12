@@ -1481,16 +1481,29 @@ def test_unknown_targets_give_the_same_exposed_findings_as_a_config_naming_every
     assert "Tunnel targets not known" in unknown and "Tunnel targets not known" not in readable
 
 
-def test_a_tunnel_config_that_names_no_target_is_the_state_too(tool, host, fake, monkeypatch):
-    """Whole, and no target we read: the program may publish what the config says in a form we don't take (frp's
-    static_file, socks5 and http_proxy plugins have no local port), so every listener counts as exposed through it."""
+def test_a_tunnel_config_that_names_no_target_and_is_not_frps_is_the_state_too(tool, host, fake, monkeypatch):
+    """Whole, no target we read, and nothing in it frp's: the program may publish what the file says in a form we don't
+    take, so every listener counts as exposed through it."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
-    host.put("etc/t.toml", 'serverAddr = "203.0.113.5"\n')
-    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.put("etc/t.yaml", "tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n")
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.yaml"])
     r = go(tool, host, fake)
     assert r.rc == 0 and "Exposure not known" not in r
     assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (names no target we read)"
             in r.text.splitlines())
+
+
+def test_a_frp_config_with_visitors_only_publishes_nothing_so_no_listener_counts_as_exposed(tool, host, fake, monkeypatch):
+    """Its markers are frp's own and it names no `[[proxies]]`: known, not unknown (which would flag every listener)."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.put("etc/t.toml", 'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n')
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.package("webd", "1.0-1")
+    host.running(50, "/usr/sbin/webd", "webd")
+    host.ss = listener("127.0.0.1", 6543, "webd", 50)
+    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
+    r = go(tool, host, fake)
+    assert r.rc == 0 and "Tunnel targets not known" not in r and "cve:net:" + A not in r.findings
 
 
 def test_a_target_named_by_a_host_name_we_cannot_place_counts_as_this_hosts(tool, host, fake, monkeypatch):

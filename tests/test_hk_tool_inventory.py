@@ -1211,14 +1211,22 @@ def test_a_tunnel_program_with_no_config_named_says_exposure_is_not_known(tool, 
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text and "Not answered" not in r.text
 
 
-def test_a_tunnel_program_whose_configs_give_no_target_is_not_known_either(tool, world, monkeypatch):
-    """Read whole and naming no target we read, it may publish what a form we don't take says (frp's static_file, socks5
-    and http_proxy plugins have no local port): "Exposure not known", not a source that failed."""
-    world.put("run/t.toml", 'serverAddr = "203.0.113.5"\n')
-    world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+def test_a_tunnel_program_whose_file_is_not_frps_and_names_no_target_is_not_known_either(tool, world, monkeypatch):
+    """Read whole and naming no target we read, and nothing in it frp's: it may publish what a form we don't take says
+    (a service written in another tool's own words): "Exposure not known", not a source that failed."""
+    world.put("run/t.yaml", "tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n")
+    world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.yaml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text and "Not answered" not in r.text
+
+
+def test_a_frp_config_that_only_has_visitors_publishes_nothing_and_exposure_is_known(tool, world, monkeypatch):
+    world.put("run/t.toml", 'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\ntype = "stcp"\n')
+    world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text and "Not answered" not in r.text
 
 
 def test_a_tunnel_config_naming_a_target_in_a_form_not_read_is_not_answered(tool, world, monkeypatch):
@@ -1260,7 +1268,7 @@ def test_a_word_that_only_starts_with_c_is_no_config_flag(argv, want):
 def test_an_includes_line_followed_by_a_long_run_of_spaces_is_not_quadratic():
     text = 'includes = ["a"' + " " * 60000 + "\n"
     start = time.monotonic()
-    targets, entries, whole = hkinv._config_targets(text)
+    targets, entries, whole, marked = hkinv._config_targets(text)
     assert time.monotonic() - start < 10 and not whole and entries == []
 
 
@@ -1271,11 +1279,93 @@ def test_a_tunnel_program_that_gives_a_target_is_not_unknown():
     assert got == {("127.0.0.1", 41700)} and unknown == []
 
 
-def test_a_program_whose_configs_name_no_target_is_unknown():
+@pytest.mark.parametrize("config", [
+    'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\n',
+    'serverAddr = "203.0.113.5"\n',
+    '[[visitors]]\nname = "v"\n',
+    '[[ "visitors" ]]\nname = "v"\n',
+    "serverAddr: 203.0.113.5\nvisitors:\n  - name: v\n",
+    '{\n  "serverAddr": "203.0.113.5",\n  "visitors": [{"name": "v"}]\n}\n',
+    '{"serverAddr": "203.0.113.5"}\n',
+    "[common]\nserver_addr = 203.0.113.5\n",
+    "[common]\nserver_addr = 203.0.113.5\n[v]\nrole = visitor\ntype = stcp\n",
+], ids=["visitors with serverAddr", "serverAddr", "visitors", "quoted visitors", "yaml", "json", "json inline", "ini",
+        "ini visitor"])
+def test_a_frp_file_that_names_no_target_publishes_nothing_and_is_known(config):
+    """frp's own markers, in each format frp reads: "no target" is then what the file says, not what we can't read."""
     unknown = []
-    configs = {"/x.toml": b'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\n'}
-    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read=configs.get, unknown=unknown)
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read={"/x.toml": config.encode()}.get,
+                               unknown=unknown)
+    assert got == set() and unknown == [] and hkinv._config_targets(config)[2:] == (True, True)
+
+
+def test_an_includes_that_matches_nothing_in_a_frp_config_publishes_nothing_and_is_known():
+    configs = {"/etc/t/main.toml": b'serverAddr = "203.0.113.5"\nincludes = ["/etc/t/conf.d/*.toml"]\n'}
+    for listing in ([], ["notes.txt"]):    # an empty folder, and one whose files the pattern doesn't take
+        unknown = []
+        got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/main.toml"])], {"tunnelc"}, read=configs.get,
+                                   names=lambda folder: listing, unknown=unknown)
+        assert got == set() and unknown == []
+
+
+@pytest.mark.parametrize("config", [
+    "tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n",
+    "", "# nothing here\n", 'listen = "all"\n', "[client]\nremote = 1\n", "[v]\nrole = visitor\n",
+], ids=["another tool's yaml", "empty", "comment", "a listen key", "a table", "no markers, an ini visitor"])
+def test_a_file_that_is_not_frps_and_names_no_target_stays_unknown(config):
+    unknown = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read={"/x.toml": config.encode()}.get,
+                               unknown=unknown)
     assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_NO_TARGET)] and hkinv.TUNNEL_NO_TARGET == "names no target we read"
+
+
+def test_one_file_of_a_program_that_is_not_frps_keeps_the_program_unknown():
+    """Every file read must carry the markers: an included file holding only a comment is a file we can't place."""
+    configs = {"/etc/t/main.toml": b'serverAddr = "203.0.113.5"\nincludes = ["/etc/t/conf.d/*.toml"]\n',
+               "/etc/t/conf.d/a.toml": b"# nothing\n"}
+    unknown = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/main.toml"])], {"tunnelc"}, read=configs.get,
+                               names=lambda folder: ["a.toml"], unknown=unknown)
+    assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_NO_TARGET)]
+
+
+@pytest.mark.parametrize("config", [
+    'serverAddr = "203.0.113.5"\nproxies = [{ name = "s", type = "tcp", plugin = { type = "socks5" } }]\n',
+    "serverAddr: 203.0.113.5\nproxies:\n  - name: s\n    plugin:\n      type: socks5\n",
+    '{"serverAddr": "203.0.113.5", "proxies": [{"name": "s", "plugin": {"type": "socks5"}}]}\n',
+    "[common]\nserver_addr = 203.0.113.5\n[socks]\ntype = tcp\nplugin = socks5\n",
+    "[common]\nserver_addr = 203.0.113.5\n[ssh]\ntype = tcp\nremote_port = 6000\n",
+], ids=["inline array", "yaml", "json", "ini service", "ini service, no role"])
+def test_a_frp_config_with_services_we_cannot_place_is_not_whole_so_never_no_target(config):
+    """frp publishes a plugin-only service in every format it reads: with `proxies` there, "no target" says nothing."""
+    unknown = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read={"/x.toml": config.encode()}.get,
+                               unknown=unknown)
+    assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_NOT_WHOLE)]
+
+
+@pytest.mark.parametrize("header", ['[["proxies"]]', "[[ proxies ]]", "[[ 'proxies' ]]", '[[\t"proxies" ]] # a service',
+                                    '[["prox\\u0069es"]]', "[['proxies']]"],
+                         ids=["quoted", "spaces", "literal", "tab and comment", "escape", "literal, no spaces"])
+def test_a_proxy_header_is_read_as_toml_reads_it_so_a_block_with_no_target_is_not_whole(header):
+    """A quoted or spaced header is the same table: its block's plugin service must still count as a publication."""
+    config = '[[proxies]]\nname = "a"\nlocalPort = 8080\n%s\nname = "files"\n[proxies.plugin]\ntype = "static_file"\n' % header
+    targets, entries, whole, marked = hkinv._config_targets(config)
+    assert targets == {("127.0.0.1", 8080)} and not whole
+
+
+@pytest.mark.parametrize("part", ['[proxies.plugin]', '[ proxies . plugin ]', '[proxies."plugin"]', '[["proxies".plugin]]'])
+def test_a_table_of_a_service_is_read_as_toml_reads_it_with_quotes_and_spaces(part):
+    """Its `localAddr` is the service's target, whatever the spelling of the header."""
+    config = '[["proxies"]]\nname = "a"\n%s\ntype = "https2http"\nlocalAddr = "127.0.0.1:8080"\n' % part
+    assert hkinv._config_targets(config)[:3] == ({("127.0.0.1", 8080)}, [], True)
+
+
+@pytest.mark.parametrize("header, keys", [('[a]', (False, ["a"])), ('[[ "a b" . c ]] # x', (True, ["a b", "c"])),
+                                          ("[ 'x.y' ]", (False, ["x.y"])), ("[[a]", (True, ["a"])), ("[a b]", None),
+                                          ("[]", None), ("[[]]", None), ('["unclosed]', None)])
+def test_a_toml_table_header_gives_its_keys(header, keys):
+    assert hkinv._table(header) == keys
 
 
 def test_a_proxy_block_that_gives_no_target_makes_its_file_not_whole():
@@ -1283,7 +1373,7 @@ def test_a_proxy_block_that_gives_no_target_makes_its_file_not_whole():
     likely form, and what it publishes is not the targets the file's other blocks name."""
     config = ('[[proxies]]\nname = "a"\nlocalPort = 8080\n[[proxies]]\nname = "files"\ntype = "tcp"\n[proxies.plugin]\n'
               'type = "static_file"\nlocalPath = "/srv"\n')
-    targets, entries, whole = hkinv._config_targets(config)
+    targets, entries, whole, marked = hkinv._config_targets(config)
     assert targets == {("127.0.0.1", 8080)} and not whole
     unknown = []
     got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read={"/x.toml": config.encode()}.get, unknown=unknown)

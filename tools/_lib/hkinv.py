@@ -393,8 +393,10 @@ def kernel_package(release, os_info, run=run_cmd):
 
 def files_only(lines):
     """The files among the paths of package lists, as a set. A list names its folders too, which a process may hold open
-    without running anything of the package: in a dpkg or rpm list a folder is the parent of another line, and pacman
-    marks one with a trailing `/` (apk lists files only). So both go."""
+    without running anything of the package: in a dpkg or rpm list a folder with anything of the package under it is the
+    parent of another line, and pacman marks one with a trailing `/` (apk lists files only). So both go. A folder a dpkg
+    or rpm list names with nothing under it (an empty `conf.d`) can't be told from a file, so it stays, and counts like a
+    file when held open."""
     paths = {line for line in lines if line.startswith("/")}    # dpkg adds lines about diversions
     folders = {p.rsplit("/", 1)[0] for p in paths} | {p.rstrip("/") for p in paths if p.endswith("/")} | {"/."}    # dpkg's root
     return {p for p in paths if not p.endswith("/") and p not in folders}
@@ -1427,8 +1429,8 @@ def _fd_targets(pid, proc):
 def open_files(pid, proc="/proc"):
     """The paths of the files a process has open, beside mapped_files' maps: a JVM reads its .jar files so, with none
     mapped. Sockets, pipes, devices and shared memory are not files. A folder held open is listed as a path all the
-    same (a plain open of one carries no flag that says so), and package lists leave their folders out
-    (`files_only`), so it matches nothing."""
+    same (a plain open of one carries no flag that says so), and package lists leave out their folders that have something
+    under them (`files_only`), so those match nothing; a folder a list names with nothing under it counts like a file."""
     found = set()
     for _, target in _fd_targets(pid, proc):
         if target.startswith("/") and not target.startswith(_NOT_FILES):
@@ -1510,7 +1512,7 @@ def _ip(text):
     return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
 
 
-def _placed(ip):
+def placed(ip):
     """True when `ip` is an address; anything else is a name we can't place (only loopback's `localhost` is)."""
     try:
         ipaddress.ip_address(ip)
@@ -1534,7 +1536,7 @@ def target_address(text):
 def here(ip, ips):
     """True when a tunnel target address is this host's: one of its own addresses, anything in 127.0.0.0/8, or a name we
     can't place, which counts as this host's, so a listener on its port is flagged: that fails toward a push."""
-    if not _placed(ip) or ip in ips:
+    if not placed(ip) or ip in ips:
         return True
     return ipaddress.ip_address(ip).is_loopback
 
@@ -1609,33 +1611,77 @@ def _pair(values, targets):
     return added
 
 
-_PROXY = re.compile(r"\[\[\s*proxies\s*\]\]")    # frp's TOML header of one published service
-_PROXY_PART = re.compile(r"\[\[?\s*proxies\s*\.")    # a table of that service (`[proxies.plugin]`), whose `localAddr` is its target
+_KEY = r"""(?:[A-Za-z0-9_-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')"""    # a TOML key: bare, "basic" or 'literal'
+_KEY_RE = re.compile(_KEY)
+_TABLE = re.compile(r"(\[\[?)\s*(%s(?:\s*\.\s*%s)*)\s*\]" % (_KEY, _KEY))    # a table header, spaces inside the brackets
+_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))")
+_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+_INI_COMMON = re.compile(r"^\s*\[\s*common\s*\]", re.M)    # frp's old INI format: `[common]`, then one section a service
+_VISITOR_ROLE = re.compile(r"""^\s*role\s*=\s*["']?visitor["']?\s*(?:[#;].*)?$""")    # INI: a visitor publishes nothing
+_FRP_KEY = re.compile(r"""(?<![\w.-])["']?(serverAddr|server_addr|visitors|proxies)["']?\s*[:=]""")
+#   frp's own keys, as TOML, INI, YAML and JSON spell them (a quoted key, a `:`)
+
+
+def _key_text(key):
+    """A TOML key's text: a literal one without its quotes, a basic one with its escapes read, a bare one as it is."""
+    if key[0] == "'":
+        return key[1:-1]
+    if key[0] != '"':
+        return key
+
+    def char(m):
+        if m.group(3) is not None:
+            return _ESCAPES.get(m.group(3), m.group(0))
+        try:
+            return chr(int(m.group(1) or m.group(2), 16))
+        except ValueError:    # beyond Unicode
+            return m.group(0)
+    return _ESCAPE.sub(char, key[1:-1])
+
+
+def _table(head):
+    """(array, [key, ...]) of the TOML table header that starts `head`, or None: quoted and bare keys alike, spaces
+    inside the brackets, a comment after (`[[ "proxies" ]]` is `[[proxies]]`)."""
+    m = _TABLE.match(head)
+    return None if m is None else (m.group(1) == "[[", [_key_text(k) for k in _KEY_RE.findall(m.group(2))])
 
 
 def _config_targets(text):
-    """({(ip, port)}, [`includes` entries], whole) from a tunnel config. Those files hold tokens: a line is either read by
-    the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
+    """({(ip, port)}, [`includes` entries], whole, marked) from a tunnel config. Those files hold tokens: a line is either
+    read by the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
     `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line, a line that
     isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`), a
-    target key's value is not one we read (`_readable`: a template the tunnel program fills from its environment), or a
-    `[[proxies]]` block gives no target at all: frp publishes such a service (`static_file`, `socks5` and `http_proxy`
-    plugins have no local port), so the file names a publication we can't place."""
-    targets, values, entries, whole = set(), {}, [], True
-    gave = None    # None outside a `[[proxies]]` block; inside one, whether it has given a target
+    target key's value is not one we read (`_readable`: a template the tunnel program fills from its environment), a
+    `[[proxies]]` block gives no target at all, or `proxies` is a key (YAML, JSON, an inline array): frp publishes such a
+    service (`static_file`, `socks5` and `http_proxy` plugins have no local port), so the file names a publication we
+    can't place. In the old INI format every section but `[common]` is such a service, unless it says `role = visitor`.
+    `marked` is True when the file carries frp's own markers: a `serverAddr` (`server_addr` in INI) key, or `visitors`
+    or `proxies` as a key or a `[[...]]` header. A file with none is not one we know to be frp's."""
+    targets, values, entries, whole, marked = set(), {}, [], True, False
+    gave = None    # None outside a service's block; inside one, whether it has given a target (or is a visitor)
+    ini = _INI_COMMON.search(text) is not None
     for line in text.splitlines():
         head = line.lstrip()
+        if head.startswith(("#", ";")):
+            continue
         if head.startswith("["):
             if _pair(values, targets) and gave is not None:
                 gave = True
-            if _PROXY.match(head) or not _PROXY_PART.match(head):    # a new service, or a table of something else
+            array, keys = _table(head) or (False, [])
+            marked = marked or (array and keys in (["proxies"], ["visitors"]))
+            if not (len(keys) > 1 and keys[0] == "proxies"):    # a new service, or a table of something else
                 whole = whole and gave is not False
-                gave = False if _PROXY.match(head) else None
+                gave = False if (array and keys == ["proxies"]) or (ini and keys != ["common"]) else None
             continue
         m = _TUNNEL_LINE.match(line)
         if not m:
-            if _TARGET_WORD.search(line) and not head.startswith(("#", ";")):
+            for k in _FRP_KEY.finditer(head):
+                marked = True
+                whole = whole and k.group(1) != "proxies"
+            if _TARGET_WORD.search(line):
                 whole = False
+            elif ini and gave is not None and _VISITOR_ROLE.match(line):
+                gave = True
             continue
         if m.group(3):
             if m.group(4) is None:
@@ -1653,7 +1699,7 @@ def _config_targets(text):
             values[m.group(1)] = m.group(2)
     if _pair(values, targets) and gave is not None:
         gave = True
-    return targets, entries, whole and gave is not False
+    return targets, entries, whole and gave is not False, marked
 
 
 def _include_files(entry, names):
@@ -1680,7 +1726,7 @@ TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refus
 #   walker refused is never looked at again
 TUNNEL_NOT_WHOLE = "config not read whole"    # a config or an include, one rule for both (_config_targets)
 TUNNEL_INCLUDE = "an include not read"
-TUNNEL_NO_TARGET = "names no target we read"    # every file was read whole, and none gave a target
+TUNNEL_NO_TARGET = "names no target we read"    # every file was read whole, none gave a target, and one isn't frp's
 TUNNEL_FILE_WHYS = (TUNNEL_UNREAD, TUNNEL_NOT_WHOLE, TUNNEL_INCLUDE)
 
 
@@ -1693,7 +1739,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     names, its sub-folders left out, or None; by default through the walker, which refuses an off-limits folder at the
     step that names it, before opening it. A relative path is against the process's /proc/<pid>/cwd. `unknown`, if given,
     gets (program, why) for each reason a program's targets aren't known: TUNNEL_NO_CONFIG, one of TUNNEL_FILE_WHYS for a
-    file or folder that gave nothing or wasn't read whole, or TUNNEL_NO_TARGET when its files were whole and name none."""
+    file or folder that gave nothing or wasn't read whole, or TUNNEL_NO_TARGET when its files were whole and name none
+    and a file doesn't carry frp's own markers (`_config_targets`): frp's own file with no target (visitors only, an
+    `includes` that matches nothing) publishes nothing, which is known, so it is no reason."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1711,7 +1759,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         return folders[folder]
 
     def taken(path):
-        """(targets, includes entries, whole) of a file, or None when it wasn't read."""
+        """(targets, includes entries, whole, marked) of a file, or None when it wasn't read."""
         if path not in files:
             try:
                 data = read(path) if path.startswith("/") else None
@@ -1732,7 +1780,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
 
         configs = _config_paths(p.argv)
-        whys, reached = [], set()    # this program's
+        whys, reached, marked = [], set(), True    # this program's; marked: each file read carries frp's markers
         todo = [(absolute(path) or path, TUNNEL_UNREAD, True) for path in configs]    # (file, why it failed, a config)
         while todo:
             path, failed, config = todo.pop()
@@ -1740,8 +1788,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             if got is None:
                 whys.append(failed)
                 continue
-            found, entries, whole = got
+            found, entries, whole, carries = got
             reached |= found
+            marked = marked and carries
             if not whole:
                 whys.append(TUNNEL_NOT_WHOLE)
             for entry in entries if config else ():    # only the main config's includes count
@@ -1755,7 +1804,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         if unknown is not None:
             if not configs:
                 whys.append(TUNNEL_NO_CONFIG)
-            elif not reached and not whys:
+            elif not reached and not whys and not marked:
                 whys.append(TUNNEL_NO_TARGET)
             unknown.extend((program, why) for why in sorted(set(whys)))
     return targets
@@ -1783,7 +1832,7 @@ def tunneled(sock, targets, ips):
     addr = _ip(sock.addr)
     for ip, port in targets:
         if port == sock.port and here(ip, ips) and (
-                sock.addr in WILDCARDS or (ip == addr if _placed(ip) else addr in ips)):    # a name: any of our addresses
+                sock.addr in WILDCARDS or (ip == addr if placed(ip) else addr in ips)):    # a name: any of our addresses
             return True
     return False
 
@@ -1815,9 +1864,10 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
     """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): the one reading of the
     tunnels the CVE watch, the Security card and the inventory share, and the one place that decides a tunnel's targets
     are unknown: it was started with no config named, or in a root of its own, or a config or include failed or wasn't
-    whole (TUNNEL_FILE_WHYS), or its files gave no target at all (TUNNEL_NO_TARGET). Nothing stands in for the targets
-    not known here: each tool says what that state means for it (`unknown_text`; the CVE watch adds EVERY_LISTENER, the
-    Security card raises one finding a program)."""
+    whole (TUNNEL_FILE_WHYS), or its files gave no target at all and a file isn't frp's (TUNNEL_NO_TARGET: frp's own file
+    with no target publishes nothing, and that is known). Nothing stands in for the targets not known here: each tool says
+    what that state means for it (`unknown_text`; the CVE watch adds EVERY_LISTENER, the Security card raises one finding
+    a program)."""
     programs = tunnel_programs()
     unknown = []
     targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)

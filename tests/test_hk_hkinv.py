@@ -1302,7 +1302,7 @@ def test_a_target_host_name_is_read_up_to_the_longest_dns_name(host_len, whole):
     name = ("a" * 62 + ".") * 4 + "aaaa"    # 256 characters of labels
     name = name[:host_len - 1] + "b"
     assert len(name) == host_len
-    targets, entries, got = hkinv._config_targets('localIP = "%s"\nlocalPort = 6543\n' % name)
+    targets, entries, got, marked = hkinv._config_targets('localIP = "%s"\nlocalPort = 6543\n' % name)
     assert got is whole and bool(targets) is whole
 
 
