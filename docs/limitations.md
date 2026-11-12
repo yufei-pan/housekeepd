@@ -341,7 +341,7 @@ don't raise these again.
 - Approved: 2026-11-11, "Accept (Recommended)": asked "CVE stack: frp skips a service marked `enabled = false`, or one
   left out of a `start` list. The watch doesn't read those two keys, so it shows such a service as published: a finding
   to tap, and the CVE watch counts whatever listens on that port as exposed. It fails toward a push, and master does the
-  same today. [...] Reading `start` means matching each service's name
+  same today. None of the 40 services on the fleet uses either key. Reading `start` means matching each service's name
   against a list. I'd revisit if one of your configs uses `enabled` or `start`. Accept as a known limitation?", beside
   "Read enabled = false now" as the other option.
 
