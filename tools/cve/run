@@ -1101,7 +1101,8 @@ def ubuntu_lines(facts):
     if cleared:
         lines.append("Ubuntu says not affected or fixed in this release: " + names_of(cleared))
     if waits:
-        lines.append("Waiting on Ubuntu's triage, so no push for being exposed: " + names_of(waits))
+        lines.append("Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: "
+                     + names_of(waits))
     for why, names in sorted(unread.items()):
         lines.append("Ubuntu's status didn't clear it (%s): %s" % (why, names_of(names)))
     return lines

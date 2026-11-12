@@ -2562,7 +2562,22 @@ def test_ubuntu_needs_triage_keeps_an_exposed_hit_on_the_card_with_no_push(tool,
     ubuntu_says(fake, A, "needs-triage")
     r = go(tool, uhost, fake)
     assert not r.findings and r.rc == 0
-    assert "Waiting on Ubuntu's triage, so no push for being exposed: %s (webd)" % A in r
+    assert "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % A in r
+
+
+def test_the_wait_is_this_hosts_releases_and_a_container_of_another_release_still_pushes_the_same_cve(tool):
+    """The host's package waits on Ubuntu's triage of this host's release; a kept container on another release isn't asked
+    and pushes the same CVE. The card says what waits, so the line doesn't read as the CVE not pushing."""
+    host = tool.Subject("webd", UBUNTU, "1.0-1", packages={"webd"}, exposed={"webd": {"tcp/8443"}}, runs=True)
+    old = tool.Subject("webd", DEBIAN, "1.0-1", containers={"old"}, exposed={"old": {"tcp/8443"}})
+    for s in (host, old):
+        v = s.vuln(A)
+        v.rating, v.read = "high", True
+    host.vulns[A].ubuntu = "needs-triage"
+    judged = tool.judge(tool.Facts(subjects=[host, old], now=1793520000.0), {}, set())
+    assert [f.key for f in judged.findings] == ["cve:net:" + A]    # the container's push
+    assert "Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed: %s (webd)" % A \
+        in judged.card
 
 
 def test_ubuntu_needs_triage_on_a_known_exploited_hit_still_pushes(tool, uhost, fake):
