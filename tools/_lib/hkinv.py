@@ -1488,13 +1488,6 @@ TUNNEL_CONFIG_LIMIT = 1 << 20
 #   a tunnel config is a few KB; a megabyte is not one
 TUNNEL_DEFAULT_IP = "127.0.0.1"
 _INCLUDE_STRING = r"""(?:"[^"\\\n]*"|'[^'\n]*')"""
-# The one regex that reads a tunnel config. Groups: 1 and 2 are a target key and its value; 3 and 4 are `includes` and a
-# list of quoted strings on one line; 5 is what `includes` holds when it isn't that (never kept, only counted as unread).
-_TUNNEL_LINE = re.compile(
-    r'^\s*(?:(localPort|localIP|localAddr)\s*=\s*["\']?([^"\'\s#]+)["\']?\s*(?:#.*)?'
-    r'|(includes)\s*=\s*(?:(\[\s*(?:S\s*(?:,\s*S\s*)*(?:,\s*)?)?\])\s*(?:#.*)?|(.*)))$'.replace("S", _INCLUDE_STRING))
-_TARGET_WORD = re.compile(r"local_?(port|ip|addr)", re.I)    # any spelling of a target key: a line holding one the
-#   regex didn't take (an inline table, an old .ini's local_port) makes the file unread, never "no target"
 _INCLUDE_ENTRY = re.compile(r"""\"([^"\\\n]*)\"|'([^'\n]*)'""")
 _IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
 
@@ -1588,118 +1581,155 @@ _TARGET_HOST = re.compile(r"[A-Za-z0-9._:\[\]-]{1,253}")    # a name or an addre
 
 
 def _readable(key, value):
-    """Whether a target key's value is one we read: a port for `localPort`, a name or an address for `localIP`, both
-    for `localAddr`. A value only the tunnel program can read (a template, an environment variable) names a target we
-    can't."""
-    if key == "localPort":
+    """Whether a target key's value (the key in lower case) is one we read: a port for `localport`, a name or an address
+    for `localip`, both for `localaddr`. A value only the tunnel program can read (a template, an environment variable)
+    names a target we can't."""
+    if key == "localport":
         return _port(value) is not None
-    if key == "localIP":
+    if key == "localip":
         return bool(_TARGET_HOST.fullmatch(value))
     host, _, port = value.rpartition(":")
     return _port(port) is not None and (not host or bool(_TARGET_HOST.fullmatch(host)))
 
 
-def _pair(values, targets):
-    """Adds the target of one section's `localIP` and `localPort`, whichever came first, and says whether it did. A value
-    not read (None) names no target: a port beside an address we can't read is not guessed onto loopback."""
-    port = _port(values.get("localPort") or "")
-    ip = values.get("localIP", TUNNEL_DEFAULT_IP)
-    added = port is not None and ip is not None
-    if added:
-        targets.add((target_address(ip), port))
-    values.clear()
-    return added
+# frp 0.72.0's top-level config names: the json tags of ClientConfig and ClientCommonConfig in frp's pkg/config/v1/client.go
+# (v0.72.0), in lower case, because frp matches a name without case (`frpc verify` takes `SERVERADDR` and `clientid`).
+# That file has 21; `store` is left out on purpose: set, it makes frp take services from a store its admin API fills,
+# which we don't read, so a file that sets it is not one we read whole. frp refuses a name it doesn't have (`json: unknown
+# field`), so a name that is not here is a newer frp's or another program's: never harmless.
+FRP_TOP_NAMES = frozenset((
+    "proxies", "visitors", "auth", "user", "clientid", "serveraddr", "serverport", "natholestunserver", "dnsserver",
+    "loginfailexit", "start", "log", "webserver", "metricsserver", "transport", "virtualnet", "featuregates",
+    "udppacketsize", "metadatas", "includes"))
+
+# The shapes that make a tunnel config not read whole. Each is a why on the card: a fixed phrase, never a word of the file
+# (those files hold tokens, and a key's name is outside text).
+SHAPE_TEMPLATE = "a template"    # frp fills `{{ ... }}` from its environment before it reads the file
+SHAPE_LINE = "a line that is no table header or key = value"    # YAML, JSON, INI, a quoted or odd key
+SHAPE_VALUE = "a value not on one line, or an inline table"
+SHAPE_NAME = "a top-level name we don't read (a store, or a key from a newer frp)"
+SHAPE_PROXIES = "proxies in a form we don't read"    # a key, `[proxies]`, or a table of a service outside its block
+SHAPE_NO_TARGET = "a service with no target"    # frp publishes a plugin with no local port (static_file, socks5)
+SHAPE_TARGET = "a target we can't read"    # a value frp fills from its environment, a port that is no port, a stray key
+SHAPE_INCLUDES = "includes in a form we don't read"
+SHAPE_EMPTY = "nothing in it we read"    # empty or only comments: it may not be frp's file
+TUNNEL_SHAPES = (SHAPE_TEMPLATE, SHAPE_LINE, SHAPE_VALUE, SHAPE_NAME, SHAPE_PROXIES, SHAPE_NO_TARGET, SHAPE_TARGET,
+                 SHAPE_INCLUDES, SHAPE_EMPTY)
+
+_BARE = r"[A-Za-z0-9_-]+"    # a TOML bare key: the only key we read
+_DOTTED = r"%s(?:[ \t]*\.[ \t]*%s)*" % (_BARE, _BARE)
+_HEADER = re.compile(r"(\[\[?)[ \t]*(%s)[ \t]*(\]\]?)[ \t]*(?:#.*)?" % _DOTTED)    # `[x]`, `[[x]]`, `[x.y]`
+_KEY_VALUE = re.compile(r"(%s)[ \t]*=[ \t]*(.*)" % _DOTTED)
+_STRING = r"""\"(?:[^"\\]|\\.)*\"|'[^']*'"""
 
 
-_KEY = r"""(?:[A-Za-z0-9_-]+|"(?:[^"\\\n]|\\.)*"|'[^'\n]*')"""    # a TOML key: bare, "basic" or 'literal'
-_KEY_RE = re.compile(_KEY)
-_TABLE = re.compile(r"(\[\[?)\s*(%s(?:\s*\.\s*%s)*)\s*\]" % (_KEY, _KEY))    # a table header, spaces inside the brackets
-_ESCAPE = re.compile(r"\\(?:u([0-9A-Fa-f]{4})|U([0-9A-Fa-f]{8})|(.))")
-_ESCAPES = {"b": "\b", "t": "\t", "n": "\n", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
-_INI_COMMON = re.compile(r"^\s*\[\s*common\s*\]", re.M)    # frp's old INI format: `[common]`, then one section a service
-_VISITOR_ROLE = re.compile(r"""^\s*role\s*=\s*["']?visitor["']?\s*(?:[#;].*)?$""")    # INI: a visitor publishes nothing
-_FRP_KEY = re.compile(r"""(?<![\w.-])["']?(serverAddr|server_addr|visitors|proxies)["']?\s*[:=]""")
-#   frp's own keys, as TOML, INI, YAML and JSON spell them (a quoted key, a `:`)
+def _list_of(item):
+    """The regex of a list of `item` on one line, a trailing comma allowed."""
+    return r"\[[ \t]*(?:(?:%s)[ \t]*(?:,[ \t]*(?:%s)[ \t]*)*,?[ \t]*)?\]" % (item, item)
 
 
-def _key_text(key):
-    """A TOML key's text: a literal one without its quotes, a basic one with its escapes read, a bare one as it is."""
-    if key[0] == "'":
-        return key[1:-1]
-    if key[0] != '"':
-        return key
-
-    def char(m):
-        if m.group(3) is not None:
-            return _ESCAPES.get(m.group(3), m.group(0))
-        try:
-            return chr(int(m.group(1) or m.group(2), 16))
-        except ValueError:    # beyond Unicode
-            return m.group(0)
-    return _ESCAPE.sub(char, key[1:-1])
-
-
-def _table(head):
-    """(array, [key, ...]) of the TOML table header that starts `head`, or None: quoted and bare keys alike, spaces
-    inside the brackets, a comment after (`[[ "proxies" ]]` is `[[proxies]]`)."""
-    m = _TABLE.match(head)
-    return None if m is None else (m.group(1) == "[[", [_key_text(k) for k in _KEY_RE.findall(m.group(2))])
+_ONE_LINE = re.compile(r"""(?:%s|%s|\[[^\[\]"'{}#]*\]|[^\s"'\[\]{}#]+)[ \t]*(?:#.*)?""" % (_STRING, _list_of(_STRING)))
+#   a string, a list of strings, a list of bare words (numbers), or a bare word: never an inline table, a wrapped list or
+#   a multi-line string, whose first line is none of these
+_INCLUDES = re.compile(r"(%s)[ \t]*(?:#.*)?" % _list_of(_INCLUDE_STRING))
+_SCALAR = re.compile(r"""\"((?:[^"\\]|\\.)*)\"|'([^']*)'|([^\s"'\[\]{}#]+)""")
+_TARGET_KEYS = ("localport", "localip", "localaddr")
 
 
 def _config_targets(text):
-    """({(ip, port)}, [`includes` entries], whole, marked) from a tunnel config. Those files hold tokens: a line is either
-    read by the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
-    `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line, a line that
-    isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`), a
-    target key's value is not one we read (`_readable`: a template the tunnel program fills from its environment), a
-    `[[proxies]]` block gives no target at all, or `proxies` is a key (YAML, JSON, an inline array): frp publishes such a
-    service (`static_file`, `socks5` and `http_proxy` plugins have no local port), so the file names a publication we
-    can't place. In the old INI format every section but `[common]` is such a service, unless it says `role = visitor`.
-    `marked` is True when the file carries frp's own markers: a `serverAddr` (`server_addr` in INI) key, or `visitors`
-    or `proxies` as a key or a `[[...]]` header. A file with none is not one we know to be frp's."""
-    targets, values, entries, whole, marked = set(), {}, [], True, False
-    gave = None    # None outside a service's block; inside one, whether it has given a target (or is a visitor)
-    ini = _INI_COMMON.search(text) is not None
-    for line in text.splitlines():
-        head = line.lstrip()
-        if head.startswith(("#", ";")):
+    """({(ip, port)}, [`includes` entries], {shape, ...}) from a tunnel config; no shape means it was read whole. Those
+    files hold tokens: a line is read by a rule or it is a shape (TUNNEL_SHAPES), and nothing of it is kept. A file is
+    whole only when every line is one of: blank, a `#` comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`, bare keys),
+    or one `key = value` whose value ends on its line (a string, a list of strings, a number or a word); every top-level
+    name is one of FRP_TOP_NAMES (compared without case, as frp does); and the file has a line we read. Anything else is
+    a shape: YAML, JSON, INI, a quoted key, a list wrapped over lines, a template, a name frp 0.72.0's reader doesn't
+    take, `proxies` as a key. Each `[[proxies]]` block gives a target (`localIP` and `localPort`, or `localAddr`, in the
+    block or a table of it) or is a shape: frp publishes a plugin with no local port. `includes` is a list of quoted
+    strings, for the caller to follow. A whole file that names no service publishes nothing (a visitors-only frpc); an
+    empty or comment-only file is a shape, since it names nothing we read and the program may not be frp."""
+    targets, entries, shapes, values = set(), [], set(), {}
+    block = None    # None outside a [[proxies]] block; inside one, whether it has given a target
+    section = []    # the keys of the last table header
+    saw = False
+    if "{{" in text:
+        shapes.add(SHAPE_TEMPLATE)
+
+    def close():
+        """Ends a block: its `localIP` and `localPort` give a target, and a block with none is a shape."""
+        nonlocal block
+        port = _port(values.get("localport") or "")
+        ip = values.get("localip", TUNNEL_DEFAULT_IP)
+        if port is not None and ip is not None:    # an address we can't read is never guessed onto loopback
+            targets.add((target_address(ip), port))
+            block = True if block is not None else None
+        values.clear()
+        if block is False:
+            shapes.add(SHAPE_NO_TARGET)
+        block = None
+
+    for raw in text.split("\n"):    # TOML's own line break, not str.splitlines'
+        line = raw.strip(" \t\r")
+        if not line or line.startswith("#"):
             continue
-        if head.startswith("["):
-            if _pair(values, targets) and gave is not None:
-                gave = True
-            array, keys = _table(head) or (False, [])
-            marked = marked or (array and keys in (["proxies"], ["visitors"]))
-            if not (len(keys) > 1 and keys[0] == "proxies"):    # a new service, or a table of something else
-                whole = whole and gave is not False
-                gave = False if (array and keys == ["proxies"]) or (ini and keys != ["common"]) else None
-            continue
-        m = _TUNNEL_LINE.match(line)
-        if not m:
-            for k in _FRP_KEY.finditer(head):
-                marked = True
-                whole = whole and k.group(1) != "proxies"
-            if _TARGET_WORD.search(line):
-                whole = False
-            elif ini and gave is not None and _VISITOR_ROLE.match(line):
-                gave = True
-            continue
-        if m.group(3):
-            if m.group(4) is None:
-                whole = False
+        saw = True
+        head = _HEADER.fullmatch(line)
+        if head is not None:
+            opener, name, closer = head.groups()
+            keys = [k.strip().lower() for k in name.split(".")]
+            if len(opener) != len(closer):
+                shapes.add(SHAPE_LINE)
+            if keys[0] not in FRP_TOP_NAMES:
+                shapes.add(SHAPE_NAME)
+            if keys[0] == "proxies" and len(keys) > 1:    # a table of a service: only inside its block
+                if block is None:
+                    shapes.add(SHAPE_PROXIES)
             else:
-                entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(m.group(4)) if a or b)
-        elif not _readable(m.group(1), m.group(2)):
-            whole = False
-            values[m.group(1)] = None
-        elif m.group(1) == "localAddr":
-            host, _, port = m.group(2).rpartition(":")
-            targets.add((target_address(host or TUNNEL_DEFAULT_IP), _port(port)))
-            gave = True if gave is not None else None
-        else:
-            values[m.group(1)] = m.group(2)
-    if _pair(values, targets) and gave is not None:
-        gave = True
-    return targets, entries, whole and gave is not False, marked
+                close()
+                if keys[0] == "proxies":    # `[[proxies]]` starts a service, `[proxies]` is none
+                    if opener == "[[" and len(keys) == 1:
+                        block = False
+                    else:
+                        shapes.add(SHAPE_PROXIES)
+            section = keys
+            continue
+        pair = _KEY_VALUE.fullmatch(line)
+        if pair is None:
+            shapes.add(SHAPE_LINE)
+            continue
+        path = section + [k.strip().lower() for k in pair.group(1).split(".")]
+        value = pair.group(2)
+        one_line = _ONE_LINE.fullmatch(value) is not None
+        if not one_line:
+            shapes.add(SHAPE_VALUE)
+        if not section:    # a top-level key
+            if path[0] not in FRP_TOP_NAMES:
+                shapes.add(SHAPE_NAME)
+            elif path == ["includes"] and one_line:
+                listed = _INCLUDES.fullmatch(value)
+                if listed is None:
+                    shapes.add(SHAPE_INCLUDES)
+                else:
+                    entries.extend(a or b for a, b in _INCLUDE_ENTRY.findall(listed.group(1)) if a or b)
+            elif path[0] == "proxies":
+                shapes.add(SHAPE_PROXIES)
+        elif path[-1] in _TARGET_KEYS:
+            scalar = _SCALAR.match(value) if one_line else None
+            word = None if scalar is None else next(g for g in scalar.groups() if g is not None)
+            if path[0] != "proxies" or word is None or not _readable(path[-1], word):
+                shapes.add(SHAPE_TARGET)    # the service has a target we can't read: that is the one shape, not two
+                block = True if block is not None else None
+                if path[-1] != "localaddr":
+                    values[path[-1]] = None
+            elif path[-1] == "localaddr":
+                host, _, port = word.rpartition(":")
+                targets.add((target_address(host or TUNNEL_DEFAULT_IP), _port(port)))
+                block = True if block is not None else None
+            else:
+                values[path[-1]] = word
+    close()
+    if not saw:
+        shapes.add(SHAPE_EMPTY)
+    return targets, entries, shapes
 
 
 def _include_files(entry, names):
@@ -1724,10 +1754,9 @@ TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't 
 TUNNEL_OWN_ROOT = "in a root of its own"
 TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
 #   walker refused is never looked at again
-TUNNEL_NOT_WHOLE = "config not read whole"    # a config or an include, one rule for both (_config_targets)
 TUNNEL_INCLUDE = "an include not read"
-TUNNEL_NO_TARGET = "names no target we read"    # every file was read whole, none gave a target, and one isn't frp's
-TUNNEL_FILE_WHYS = (TUNNEL_UNREAD, TUNNEL_NOT_WHOLE, TUNNEL_INCLUDE)
+TUNNEL_FILE_WHYS = (TUNNEL_UNREAD, TUNNEL_INCLUDE) + TUNNEL_SHAPES    # a file that gave nothing, or wasn't read whole: for
+#   a config or an include, one rule (_config_targets) names the shape
 
 
 def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
@@ -1738,10 +1767,10 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     most TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
     names, its sub-folders left out, or None; by default through the walker, which refuses an off-limits folder at the
     step that names it, before opening it. A relative path is against the process's /proc/<pid>/cwd. `unknown`, if given,
-    gets (program, why) for each reason a program's targets aren't known: TUNNEL_NO_CONFIG, one of TUNNEL_FILE_WHYS for a
-    file or folder that gave nothing or wasn't read whole, or TUNNEL_NO_TARGET when its files were whole and name none
-    and a file doesn't carry frp's own markers (`_config_targets`): frp's own file with no target (visitors only, an
-    `includes` that matches nothing) publishes nothing, which is known, so it is no reason."""
+    gets (program, why) for each reason a program's targets aren't known: TUNNEL_NO_CONFIG, TUNNEL_OWN_ROOT, or one of
+    TUNNEL_FILE_WHYS for a file or folder that gave nothing or wasn't read whole (a file's why is the shape
+    `_config_targets` found). A file read whole that names no service (visitors only, an `includes` that matches nothing)
+    publishes nothing, which is known, so it is no reason."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1759,7 +1788,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         return folders[folder]
 
     def taken(path):
-        """(targets, includes entries, whole, marked) of a file, or None when it wasn't read."""
+        """(targets, includes entries, shapes) of a file, or None when it wasn't read."""
         if path not in files:
             try:
                 data = read(path) if path.startswith("/") else None
@@ -1780,7 +1809,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
 
         configs = _config_paths(p.argv)
-        whys, reached, marked = [], set(), True    # this program's; marked: each file read carries frp's markers
+        whys, reached = [], set()    # this program's
         todo = [(absolute(path) or path, TUNNEL_UNREAD, True) for path in configs]    # (file, why it failed, a config)
         while todo:
             path, failed, config = todo.pop()
@@ -1788,11 +1817,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             if got is None:
                 whys.append(failed)
                 continue
-            found, entries, whole, carries = got
+            found, entries, shapes = got
             reached |= found
-            marked = marked and carries
-            if not whole:
-                whys.append(TUNNEL_NOT_WHOLE)
+            whys.extend(shapes)
             for entry in entries if config else ():    # only the main config's includes count
                 entry = absolute(entry)
                 matches = _include_files(entry, listed) if entry else None
@@ -1804,8 +1831,6 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         if unknown is not None:
             if not configs:
                 whys.append(TUNNEL_NO_CONFIG)
-            elif not reached and not whys and not marked:
-                whys.append(TUNNEL_NO_TARGET)
             unknown.extend((program, why) for why in sorted(set(whys)))
     return targets
 
@@ -1863,11 +1888,11 @@ def read_exposure(host_procs, other_procs, run, root, silent):
 def read_tunnels(host_procs, other_procs, run, root, silent):
     """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): the one reading of the
     tunnels the CVE watch, the Security card and the inventory share, and the one place that decides a tunnel's targets
-    are unknown: it was started with no config named, or in a root of its own, or a config or include failed or wasn't
-    whole (TUNNEL_FILE_WHYS), or its files gave no target at all and a file isn't frp's (TUNNEL_NO_TARGET: frp's own file
-    with no target publishes nothing, and that is known). Nothing stands in for the targets not known here: each tool says
-    what that state means for it (`unknown_text`; the CVE watch adds EVERY_LISTENER, the Security card raises one finding
-    a program)."""
+    are unknown: it was started with no config named, or in a root of its own, or a config or include failed or isn't a
+    file the reader fully reads (TUNNEL_FILE_WHYS: `_config_targets` reads by one allow rule, so what it doesn't
+    understand is unknown, never harmless; a file it reads whole that names no service publishes nothing, and that is
+    known). Nothing stands in for the targets not known here: each tool says what that state means for it
+    (`unknown_text`; the CVE watch adds EVERY_LISTENER, the Security card raises one finding a program)."""
     programs = tunnel_programs()
     unknown = []
     targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
@@ -1881,7 +1906,7 @@ def read_tunnels(host_procs, other_procs, run, root, silent):
 
 
 def unknown_text(unknown):
-    """`tunneld (config not read whole), tunnelc (no config named)`: each program and why, its whys joined."""
+    """`tunneld (a value not on one line), tunnelc (no config named)`: each program and why, its whys joined."""
     whys = {}
     for program, why in unknown:
         whys.setdefault(clean_name(program), []).append(why)

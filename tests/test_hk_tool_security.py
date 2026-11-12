@@ -592,10 +592,10 @@ def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
 
 
 @pytest.mark.parametrize("target, key, shown", [
-    ('localIP = "192.0.2.50"\nlocalPort = 6543\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
-    ('localAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
-    ('localIP = "other-box"\nlocalPort = 6543\n', "tunnel:other-box/6543", "other-box:6543"),
-    ('localIP = "::1"\nlocalPort = 6543\n', "tunnel:__1/6543", "[::1]:6543"),
+    ('[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 6543\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
+    ('[[proxies]]\nlocalAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
+    ('[[proxies]]\nlocalIP = "other-box"\nlocalPort = 6543\n', "tunnel:other-box/6543", "other-box:6543"),
+    ('[[proxies]]\nlocalIP = "::1"\nlocalPort = 6543\n', "tunnel:__1/6543", "[::1]:6543"),
 ], ids=["address", "plugin address", "host name", "ipv6"])
 def test_a_target_on_another_machine_or_a_name_is_reviewed_by_where_it_is(tunnel_host, target, key, shown):
     tunnel_host.put("etc/t.toml", target)
@@ -604,7 +604,7 @@ def test_a_target_on_another_machine_or_a_name_is_reviewed_by_where_it_is(tunnel
 
 
 def test_a_target_at_another_machines_address_says_so_and_ignores_the_listener_here(tunnel_host):
-    tunnel_host.put("etc/t.toml", 'localIP = "192.0.2.50"\nlocalPort = 6543\n')
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 6543\n')
     rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("0.0.0.0:6543", u("appd"))))
     assert sorted(f.key for f in parsed.findings) == ["listen:tcp/6543:appd", "tunnel:192.0.2.50/6543"]
     assert "(at another machine's address)" in next(f.text for f in parsed.findings if f.key.startswith("tunnel:"))
@@ -680,7 +680,7 @@ def test_two_long_host_names_on_one_port_have_two_keys_and_a_tap_covers_one(tunn
     'serverAddr = "203.0.113.5"\nincludes = ["/etc/conf.d/*.toml"]\n',
 ], ids=["visitors only", "includes an empty folder"])
 def test_a_frp_config_that_publishes_nothing_is_no_finding_and_no_state(tunnel_host, config):
-    """frp's own markers, no target: known to publish nothing, so no push (the state would be one)."""
+    """Read whole, naming no service: known to publish nothing, so no push (the state would be one)."""
     (tunnel_host.root / "etc/conf.d").mkdir()
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
@@ -689,7 +689,7 @@ def test_a_frp_config_that_publishes_nothing_is_no_finding_and_no_state(tunnel_h
 
 
 def test_a_target_named_by_a_host_name_says_so_not_that_nothing_listens(tunnel_host):
-    tunnel_host.put("etc/t.toml", 'localIP = "other-box"\nlocalPort = 6543\n')
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalIP = "other-box"\nlocalPort = 6543\n')
     rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
     assert next(f.text for f in parsed.findings) == "a tunnel publishes other-box:6543 (a name, not resolved), not on the expected list"
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
@@ -725,7 +725,7 @@ def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole
 
 
 def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
-    tunnel_host.put("etc/t.toml", 'localPort = "{{.Envs.P}}"\n')
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalPort = "{{.Envs.P}}"\n')
     texts = []
     for count in (52, 3):
         many = [tcp("127.0.0.1:%d" % (41000 + n), u("svc%d" % n)) for n in range(count)]
@@ -737,24 +737,34 @@ def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
 
 
 @pytest.mark.parametrize("config, why", [
-    ('proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n', "config not read whole"),
-    ("[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n", "config not read whole"),
-    ('[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"\n', "config not read whole"),
-    ("[[proxies]]\nlocalIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}\n", "config not read whole"),
-    ('[[proxies]]\nlocalIP = "{{.Envs.IP}}"\nlocalPort = 7777\n', "config not read whole"),
-    ('[[proxies]]\nlocalAddr = "127.0.0.1:{{.Envs.APP_PORT}}"\n', "config not read whole"),
-    ('[[proxies]]\nlocalAddr = "${HOST}:7777"\n', "config not read whole"),
+    ('proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n', hkinv.SHAPE_VALUE),
+    ("[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n", hkinv.SHAPE_NAME),
+    ('[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"\n', hkinv.SHAPE_TEMPLATE),
+    ("[[proxies]]\nlocalIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}\n", hkinv.SHAPE_TEMPLATE),
+    ('[[proxies]]\nlocalIP = "{{.Envs.IP}}"\nlocalPort = 7777\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nlocalAddr = "127.0.0.1:{{.Envs.APP_PORT}}"\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nlocalAddr = "${HOST}:7777"\n', hkinv.SHAPE_TARGET),
     ('includes = ["/etc/gone/*.toml"]\n', "an include not read"),
-    ("tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", "names no target we read"),
-    ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', "config not read whole"),
+    ("tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", hkinv.SHAPE_LINE),
+    ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', hkinv.SHAPE_NO_TARGET),
+    ('[store]\npath = "/var/lib/frp/store.json"\n' + '[[proxies]]\nlocalPort = 6543\n', hkinv.SHAPE_NAME),
+    ("", hkinv.SHAPE_EMPTY),
 ], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include",
-        "no target, not frp's", "a proxy with no target"])
+        "not frp's", "a proxy with no target", "a store", "an empty file"])
 def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
-    assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
-    assert notes(parsed) == []    # no separate note for a config that names no target: it is the state
+    assert why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")    # the shape, no line
+    assert notes(parsed) == []    # no separate note for a config the reader can't read: it is the state
+
+
+def test_the_states_words_never_carry_a_word_of_the_file(tunnel_host):
+    """The why names the shape; a key's name or a value is outside text, and those files hold tokens."""
+    tunnel_host.put("etc/t.toml", 'hk-test-key-name = "hk-test-not-a-secret"\n"hk-quoted-name" = 1\n[[proxies]]\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert "hk-test" not in text and "hk-quoted" not in text and not any("hk-test" in f.text for f in parsed.findings)
 
 
 def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
@@ -764,7 +774,8 @@ def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
     tunnel_host.put("etc/conf.d/b.toml", '[[proxies]]\nlocalPort = "{{.Envs.B}}"\n')
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == [TARGET]
-    assert "(config not read whole)" in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+    assert "(%s, %s)" % (hkinv.SHAPE_TARGET, hkinv.SHAPE_TEMPLATE) in next(
+        f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
 @pytest.mark.parametrize("make, why", [

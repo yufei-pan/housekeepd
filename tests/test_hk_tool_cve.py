@@ -702,7 +702,7 @@ def test_exposed_remote_no_login_high_is_a_net_warn(tool, host, fake):
 def test_exposed_through_a_tunnel_counts(tool, host, fake, monkeypatch):
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     exposed_daemon(host, fake, record("DEBIAN-" + A, name="webd", vector=HIGH), addr="127.0.0.1")
-    host.put("etc/t.toml", "localPort = 8443\n")
+    host.put("etc/t.toml", "[[proxies]]\nlocalPort = 8443\n")
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
     host.owned["/usr/bin/tunneld"] = "systemd"
     assert "webd (exposed tunnel/8443)" in go(tool, host, fake).findings["cve:net:" + A].text
@@ -1472,24 +1472,42 @@ def test_unknown_targets_give_the_same_exposed_findings_as_a_config_naming_every
     host.running(50, "/usr/sbin/webd", "webd")
     host.ss = listener("127.0.0.1", 6543, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
-    host.put("etc/t.toml", "localPort = 6543\n")
+    host.put("etc/t.toml", "[[proxies]]\nlocalPort = 6543\n")
     readable = go(tool, host, fake)
-    host.put("etc/t.toml", 'localPort = "{{.Envs.P}}"\n')
+    host.put("etc/t.toml", '[[proxies]]\nlocalPort = "{{.Envs.P}}"\n')
     unknown = go(tool, host, fake)
     assert readable.rc == unknown.rc == 0
     assert {k: f.text for k, f in readable.findings.items()} == {k: f.text for k, f in unknown.findings.items()}
     assert "Tunnel targets not known" in unknown and "Tunnel targets not known" not in readable
 
 
+def test_a_store_beside_a_service_counts_every_listener_as_exposed_until_the_config_reads_cleanly(tool, host, fake, monkeypatch):
+    """frp publishes the services of a store too, and the reader doesn't read it: the one normal service beside it is the
+    fleet's shape, and it must not read as "the targets are these"."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.package("webd", "1.0-1")
+    host.running(50, "/usr/sbin/webd", "webd")
+    host.ss = listener("127.0.0.1", 9999, "webd", 50)    # nothing in the config names 9999
+    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
+    host.put("etc/t.toml", '[[proxies]]\nname = "app"\nlocalPort = 6543\n')
+    assert "cve:net:" + A not in go(tool, host, fake).findings    # read whole: 9999 is not published
+    host.put("etc/t.toml", '[store]\npath = "/var/lib/frp/store.json"\n[[proxies]]\nname = "app"\nlocalPort = 6543\n')
+    r = go(tool, host, fake)
+    assert "cve:net:" + A in r.findings    # not read whole: whatever listens here may be published
+    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_NAME
+            in r.text.splitlines())
+
+
 def test_a_tunnel_config_that_names_no_target_and_is_not_frps_is_the_state_too(tool, host, fake, monkeypatch):
-    """Whole, no target we read, and nothing in it frp's: the program may publish what the file says in a form we don't
-    take, so every listener counts as exposed through it."""
+    """A file the reader doesn't fully read (another tool's YAML): the program may publish what the file says in a form
+    we don't take, so every listener counts as exposed through it."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.put("etc/t.yaml", "tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n")
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.yaml"])
     r = go(tool, host, fake)
     assert r.rc == 0 and "Exposure not known" not in r
-    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (names no target we read)"
+    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_LINE
             in r.text.splitlines())
 
 
@@ -1516,7 +1534,7 @@ def test_a_target_named_by_a_host_name_we_cannot_place_counts_as_this_hosts(tool
     host.ss = listener("127.0.0.1", 6543, "webd", 50)
     hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
     for target, flagged in (("some-other-box", True), ("192.0.2.50", False)):
-        host.put("etc/t.toml", 'localIP = "%s"\nlocalPort = 6543\n' % target)
+        host.put("etc/t.toml", '[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % target)
         assert ("cve:net:" + A in go(tool, host, fake).findings) is flagged
 
 
