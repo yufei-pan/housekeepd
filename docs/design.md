@@ -120,9 +120,17 @@ it doesn't know:
   that doesn't parse is a source that didn't answer.
 - `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:tunnel/<port>` is a listener at a target named by a
   running tunnel's config, when the target's address is this host's: the site names the programs in
-  `_lib/tunnel-programs.txt`, and one regex reads `localPort`, `localIP`, `localAddr` and `includes`, keeping no other
-  line, since those files hold tokens. A line starting `[` ends a pair. `includes` is a list of quoted strings on one
-  line (another shape is unread); each entry is a literal folder and a file pattern matched on the base name, a relative
+  `_lib/tunnel-programs.txt`, and `hkinv._config_targets` reads `localPort`, `localIP`, `localAddr` and `includes`,
+  keeping no other line, since those files hold tokens. It reads by one allow rule, not a list of forms to refuse: a file
+  is read whole only when every line is blank, a `#` comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`, bare keys) or
+  one `key = value` whose value is a string, a list of strings, a number or a word that ends on its line, and every
+  top-level name is one of frp 0.72.0's (`FRP_TOP_NAMES`, from `pkg/config/v1/client.go`, `ClientConfig`; compared
+  without case as frp does, `store` left out on purpose: frp takes services from it through its admin API, and we don't
+  read it) and the file has a line we read. Anything else is a shape (`TUNNEL_SHAPES`): YAML, JSON, INI, a quoted key, a
+  list wrapped over lines, an inline table, a template (any `{{`), a name frp 0.72.0's reader doesn't take, `proxies` as
+  a key or a table of a service outside its `[[proxies]]` block, an empty or comment-only file (it may not be frp's), a
+  `[[proxies]]` block with no target, a target we can't read. Lines are split at `\n` only, as TOML does. A line starting
+  `[` ends a pair. `includes` is a list of quoted strings on one line (another shape is unread); each entry is a literal folder and a file pattern matched on the base name, a relative
   one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is listed, a
   wildcard in the folder is unread and never expanded, and each match is read by the rule a config is. It goes one
   level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main config
@@ -134,21 +142,18 @@ it doesn't know:
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program that names no config or that runs off the host's root (by program name). These
-  are how things were started, not a source that failed, so the run stays whole. So is a tunnel program whose configs
-  were read whole and name no target we read, with a file that isn't frp's own (`names no target we read`): another
-  tool's file may publish in words we don't read, and so may frp's `static_file`, `socks5` and `http_proxy` plugins,
-  which have no local port. A file is frp's own when it carries one of frp's markers: a `serverAddr` key (`server_addr`
-  in the old INI), or `visitors` or `proxies` as a key or a `[[...]]` header, in TOML, INI, YAML or JSON. frp's own file
-  that is read whole and names no target publishes nothing, which is known, not unknown: a visitors-only frpc, or an
-  `includes` that matches no file, since every `[[proxies]]` block must give a target to be whole, and `proxies` as a
-  key (YAML, JSON, an inline array), or an INI section that isn't `[common]` or `role = visitor`, makes the file not
-  whole. A table header is read as TOML reads it, so `[["proxies"]]` and `[[ proxies ]]` are `[[proxies]]`. Every file
-  read must carry a marker: an included file with none leaves the program unknown. A config
-  line that names a target key (`localPort`, `local_port`, ...) in a form the regex doesn't take (an inline table, YAML,
-  an old `.ini`), or a value we can't read (a template the tunnel program fills from its environment, a port that is no
-  port, an address that is neither a name nor an address), or a `[[proxies]]` block that gives no target at all (a
-  `localPort`, or a plugin's `localAddr`), makes the file unread, never "no target". The
-  card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
+  are how things were started, not a source that failed, so the run stays whole. A config the reader doesn't fully read
+  is the other state, and the inventory answers it as a file that didn't give its targets (below): another tool's file, a
+  store, YAML, JSON or INI, a template, a wrapped list and a key from a newer frp may publish in words we don't read, and
+  so may frp's `static_file`, `socks5` and `http_proxy` plugins, which have no local port (a `[[proxies]]` block must give
+  a target). What the reader does not understand is unknown, never harmless: an earlier design looked for the forms it
+  knew and took every other line as harmless, and each review found another form (a store, `includes` in YAML, a quoted
+  `"includes"`, other-case names) that hid a published service beside a real one. The user's pick of 2026-11-11, "Only
+  what it fully reads (Recommended)", turned the rule round. A file read whole that names no service publishes nothing,
+  with no rule of its own: a visitors-only frpc, or an `includes` that matches no file. A value we can't read (a template
+  the tunnel program fills from its environment, a port that is no port, an address that is neither a name nor an
+  address) is a shape too, and a port beside an address we can't read is not guessed onto loopback. The command line is
+  not judged beyond its config flag. The card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
   would have given rows to aren't named: the card already says `Not answered: packages`.
 - A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1` or `localhost` is
   this host; a value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so
@@ -176,8 +181,9 @@ it doesn't know:
   Expected tap for a LAN or wildcard bind doesn't cover the tunnel's publication to the internet, so a listener both
   beyond and published needs both. `hkinv.read_tunnels` is the one place that decides a tunnel
   program's targets aren't known, and why: started with no config named, or in a root of its own (its config and
-  address space aren't the host's), or a config not read (missing, refused or too big) or not whole, or an include not read
-  (`TUNNEL_FILE_WHYS`), or configs that name no target we read and aren't frp's own. Nothing stands in for the targets on
+  address space aren't the host's), or a config not read (missing, refused or too big), or an include not read, or a file
+  the reader doesn't fully read, whose why is the shape it found, a fixed phrase and never a word of the file
+  (`TUNNEL_FILE_WHYS`). Nothing stands in for the targets on
   this card. By the
   user's pick (2026-11-11, "One finding, whole runs (Recommended)"), what such a program publishes isn't reviewed, so the
   card raises one security warn of its own per program, `tunnel:unknown:<program>`, naming the program and why, with no
@@ -360,9 +366,10 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   known isn't "not answered" either: it may publish any listener here, so every listener counts as exposed through it
   (`hkinv.EVERY_LISTENER` added to the targets, the user's pick of 2026-11-11, "One finding, whole runs"), each exposed
   CVE is a finding in its program's group as usual, and the card says "Tunnel targets not known, so every listener here
-  counts as exposed through it: <program> (<why>)". A tunnel program whose configs name no target we read, and aren't
-  frp's own (a frp file with none publishes nothing), is in that state too (`names no target we read`), and so every
-  listener on the host counts as exposed while it lasts. An `osv_detail` answer over its size is that
+  counts as exposed through it: <program> (<why>)". A tunnel program with a config the reader doesn't fully read (a
+  store, YAML, JSON or INI, a template, a wrapped list, an empty file; a file read whole that names no service publishes
+  nothing) is in that state too, and so every listener on the host counts as exposed until the config reads cleanly
+  again. An `osv_detail` answer over its size is that
   package's alone: its IDs are read one by one and `ratings of <name>` goes on Not asked; a spent budget stays not
   answered. A source that failed isn't asked again in that run. A `dnf` cache whose newest `repodata` file is over 3 days
   old is one of these, not "not asked", or the first run would take an empty baseline. The metrics aren't printed, and

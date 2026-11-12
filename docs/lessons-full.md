@@ -719,10 +719,8 @@ entries go last, in the same commit as the change:
   `Match.path` and `entry_matches`, which are sockets only again; the CVE watch and the inventory keep `hkinv.tunneled`,
   which flags programs. A target named by a host name we can't place counts as this host's on the CVE watch (`_own_names`
   went), and a config now needs a target in every `[[proxies]]` block and in its includes (one rule, one loop) to be
-  whole; a program whose configs name no target at all is in the unknown state, `names no target we read`, unless every
-  file carries frp's own markers (`serverAddr`, `[[visitors]]` or `[[proxies]]`, as TOML, INI, YAML or JSON spell them):
-  a visitors-only frpc publishes nothing, which is known. A `tunnel` list line in any form but the two is an error note,
-  not an entry, and a key holds a long name whole.
+  whole (how the reader decides what is whole changed again the same day: "Read a config by an allow rule", below). A
+  `tunnel` list line in any form but the two is an error note, not an entry, and a key holds a long name whole.
 - Why we had to change: the final review found that a published service showed on the card only when something on the
   same machine was listening at that port right now. On a real host 5 of 20 named targets never showed (three on another
   machine on the LAN, one at the host's LAN address, one on loopback with nothing listening), and on another 2 of 7.
@@ -749,3 +747,28 @@ entries go last, in the same commit as the change:
 - Lesson: "I could not look" is exit 3 for every source, whichever way its answer would have moved a finding; the
   2026-11-01 lesson again. A rule that treats one source's silence differently is a state to remove. The cost, approved as
   a limitation: a host that never reaches the source keeps its runs incomplete.
+
+## 2026-11-11 Read a config by an allow rule: what the reader doesn't understand is unknown, never harmless
+- Changed: the tunnel config reader (`hkinv._config_targets`) no longer looks for the forms it knows and drops every other
+  line. A file is read whole only when every line is blank, a comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`) or
+  one `key = value` whose value ends on its line, every top-level name is one of frp 0.72.0's (`FRP_TOP_NAMES`; `store`
+  left out on purpose), and the file has a line we read. Anything else is "targets not known": a store, YAML, JSON or INI,
+  a template, a list wrapped over lines, a quoted key, a key from a newer frp, `proxies` as a key,
+  an empty file. The card's why is a fixed phrase for the shape (`TUNNEL_SHAPES`), never a word of the file. Gone: the
+  "carries frp's own markers" rule and its `names no target we read` cause, the INI section and visitor rules, the TOML
+  escape reader and `_table`, the target-word guard. Names compare without case, as frp's do, so `Includes` is followed.
+  A file read whole that names no service publishes nothing, with no rule of its own.
+- Why we had to change: three reviews in a row each found another form frp reads and the reader dropped: a store (services
+  added through frp's admin API), `includes` in YAML or JSON, names in another case, a quoted `"includes"`, an INI
+  `[proxies.x]`, `proxies = []`. The same forms hid a published service beside a real one, which is the shape of every
+  fleet config, so the "publishes nothing" rule was never the only hole. A design check measured it against frp's own
+  `verify`: both rounds' readers stayed silent on a store, a quoted `"includes"` and a plugin-only `[[Proxies]]` beside a
+  normal service.
+- Original design was wrong because: it inferred "what I did not find is not there" from a list of forms to refuse, and a
+  list of someone else's grammar has no end. The reader was lenient by default, which is what "parse outside text with
+  our own strict rule" and "an absence counts as evidence only when the source was asked and answered" forbid.
+- Lesson: read a config by an allow rule. What the reader doesn't understand is unknown, never harmless; the unknown state
+  then needs no rule of its own for "nothing here", since what is read whole and holds no service publishes none. The cost,
+  approved: a harmless style the reader doesn't know (a wrapped list, a newer frp's key) costs one push until the reader
+  learns it. The same day: a service frp skips (`enabled = false`, `start`) stays a known limitation, and a card line for a
+  config newer than its running frpc is deferred (docs/limitations.md).

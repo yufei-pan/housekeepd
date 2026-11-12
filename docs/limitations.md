@@ -270,12 +270,16 @@ don't raise these again.
 
 ### An open tunnel finding closes when the tunnel's targets stop being readable
 - Kind: known limitation.
-- What the operator sees: when a tunnel program's targets stop being readable (its config not read or not
-  whole, an include not read, the program started with no config or moved into a container, or its configs naming no
-  target we read and not being frp's own: frp's own file with no target, a visitors-only one, publishes nothing, and that
-  is known), the Security card raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the
-  host as exposed through the tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only
-  program there pushes as exposed), and both cards' runs stay whole (the inventory's own exit 3 for an unread config stays: the deferred entry below). A `tunnel:<address>/<port>`
+- What the operator sees: when a tunnel program's targets stop being readable (a config or an include the reader
+  doesn't fully read, or can't read at all, or the program started with no config or moved into a container), the
+  Security card raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed
+  through the tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes
+  as exposed), and both cards' runs stay whole (the inventory's own exit 3 for an unread config stays: the deferred entry
+  below). A config the reader doesn't fully read is any file that is not plain frp TOML, one key a line, with frp
+  0.72.0's own top-level names: a store, YAML, JSON or INI, a template, a list wrapped over several lines, a quoted key,
+  a key from a newer frp, an empty file. The finding's why names the shape ("a value not on one line"), never a line of
+  the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
+  harmless config style the reader doesn't know costs one push until the reader learns it. A `tunnel:<address>/<port>`
   finding still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two
   runs) later, saying it cleared.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
@@ -289,7 +293,12 @@ don't raise these again.
   publication you haven't tapped yet) when the tunnel's config stops reading closes about 10 minutes later as cleared.
   When the config reads again it comes back amber, without a push. It needs both rare things at once. (…) Revisit if the
   engine gets a per-key 'not answered' for another reason. Accept as a known limitation?", the user picked "Accept
-  (Recommended)", beside "One finding, whole runs (Recommended)" for the state itself. An earlier pick the same day,
+  (Recommended)", beside "One finding, whole runs (Recommended)" for the state itself. The causes were widened the same
+  day by the user's pick "Only what it fully reads (Recommended)" for how the watch decides what a tunnel publishes: a
+  config counts as read only if every line is a form the reader knows (plain frp TOML, one key per line, frp 0.72.0's own
+  top-level names); anything else is "targets not known", one push that says why, and the CVE watch counts every listener
+  on that host as exposed until the config reads cleanly again. It is the "Treat as published" direction again. An earlier
+  pick the same day,
   "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
   design; the design it was about is gone, so it is not written here.
 
@@ -312,6 +321,22 @@ don't raise these again.
   (Recommended)" for what the card reviews. Words corrected 2026-11-11 after review: the CVE watch still pushes; only the
   Security card's tunnel key stays quiet.
 
+### A service switched off in a frp config still counts as published
+- Kind: known limitation.
+- What the operator sees: frp skips a service marked `enabled = false`, or one left out of a `start` list. The reader
+  doesn't read those two keys, so such a service shows on the Security card as published (a `tunnel:<address>/<port>`
+  finding to tap), and the CVE watch counts whatever listens on that port as exposed through the tunnel. It fails toward a
+  push, and so did the tool before this change. No config of the site this was built for uses either key.
+- Why: reading `enabled` is a few lines, but `start` means matching each service's name against a list, and the reader
+  keeps no names (those files hold tokens).
+- Revisit when: one of your configs uses `enabled` or `start`.
+- Approved: 2026-11-11, "Accept (Recommended)": asked "frp skips a service marked `enabled = false`, or one left out of a
+  `start` list. The watch doesn't read those two keys, so it shows such a service as published: a finding to tap, and the
+  CVE watch counts whatever listens on that port as exposed. It fails toward a push, and master does the same. None of
+  the 40 services on the fleet uses either key. Reading `start` means matching each service's name against a list.
+  Revisit when one of your configs uses `enabled` or `start`. Accept as a known limitation?", beside "Read `enabled =
+  false` now" as the other option.
+
 ### An Ubuntu host that never reaches ubuntu.com keeps its CVE runs incomplete
 - Kind: known limitation.
 - What the operator sees: while an Ubuntu host has a hit to ask ubuntu.com about and can reach the other feeds but never
@@ -332,12 +357,26 @@ don't raise these again.
 - Kind: deferred.
 - What the operator sees: `inventory` gives a tunnel config it couldn't read (missing, not whole, a template) "Not
   answered: tunnel config" and exit 3, so packages removed on that host stay in `hk inventory` while it lasts; but a
-  tunnel program started with no `-c`, or in a root of its own, or whose configs name no target we read and aren't frp's
-  own, gives "Exposure not known: <program>" and exit 0, so its stored `exposed:tunnel` flags clear. Neither pushes: the inventory has no findings.
+  tunnel program started with no `-c`, or in a root of its own, gives "Exposure not known: <program>" and exit 0, so its
+  stored `exposed:tunnel` flags clear. (A config the reader doesn't fully read is the first kind: not answered.) Neither pushes: the inventory has no findings.
 - Why: the split predates the CVE and Security cards' one reading of the state; the inventory is a record, so it takes
   no stand-in flags, and choosing one answer for it is its own change.
 - Revisit when: the next inventory change; both states should keep the stored flags and leave the rest of the run
   whole.
+
+### The card doesn't say when a tunnel's config changed after the tunnel started
+- Kind: deferred.
+- What the operator sees: the watch reads frp's config files, not what frpc is running. A service taken out of a config,
+  or a target changed, with no restart or reload: frp keeps publishing the old one while the card stops showing it
+  (since the CVE watch first read frp configs, so on master too). One tunnel program on the fleet is in this state today:
+  it started on one day and its config was edited 27 hours later, with no reload in its log since; it runs the same
+  service names the file holds, and whether a target differs can't be told from outside.
+- Why: only frp's admin API knows what runs, and using it means holding a login that can stop frpc and rewrite its config.
+  A card line is the cheap sign: when a config file is newer than its frpc, the card says the config changed since the
+  tunnel started and what runs may differ, with no push. Its flaw: after a hot reload through frp's API the line stays
+  until the next restart.
+- Revisit when: the next change, right after this merge (the user's pick 2026-11-11, "Say so on the card
+  (Recommended)", as its own small change).
 
 ### Two readers of a container's package database
 - Kind: deferred.
@@ -348,10 +387,11 @@ don't raise these again.
   neither has a fault today.
 - Revisit when: the next change to either, or a fault in one that the other didn't have.
 
-### A tunnel file's three whys could be one
+### A tunnel file's whys could be one
 - Kind: deferred.
 - What the operator sees: the card words differ for one thing, a tunnel file that didn't give its targets: "config not
-  read", "config not read whole" or "an include not read" (`hkinv.TUNNEL_FILE_WHYS`). Every tool treats the three alike,
+  read", "an include not read", or the shape the reader found in a file it doesn't fully read ("a value not on one
+  line", "a template", and so on: `hkinv.TUNNEL_FILE_WHYS`). Every tool treats them alike,
   and the inventory's split (an unread file is exit 3, how a program was started is "Exposure not known") is the entry
   above.
 - Why: one why would do, and settling it belongs with the inventory entry above, since it changes what the inventory
