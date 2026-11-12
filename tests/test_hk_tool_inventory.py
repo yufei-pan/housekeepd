@@ -1125,7 +1125,7 @@ def test_a_folder_of_big_included_files_is_never_held_whole():
         tracemalloc.stop()
     assert got == APP and unknown == []
     assert peak < 10, peak
-    #   10 MiB: measured 2026-11-11 with tracemalloc, which counts this process's Python allocations and so doesn't move
+    #   10 MiB: measured 2026-11-12 with tracemalloc, which counts this process's Python allocations and so doesn't move
     #   with the host's load: 3.0 to 3.1 MiB with 20 files and with 100 on each of Python 3.9.25, 3.11.18 and 3.13.18, and
     #   3.06 to 3.39 MiB from 100 to 600 files (the results of empty files). The one file being read is held as its
     #   bytes, its text and its parse, about three times its own size, and let go before the next. Holding every file's
@@ -1643,7 +1643,7 @@ def test_an_includes_entry_is_split_as_gos_dir_and_base_split_it():
     for entry in ("/etc/t/conf.d/", "/etc/t/conf.d//", "/etc/t/./conf.d/"):
         assert hkinv._include_files(entry, names) == ["/etc/t/conf.d/conf.d"], entry
     assert asked == ["/etc/t/conf.d"] * 3    # the folder is the entry's own, cleaned
-    for entry in ("/etc/t/conf.d/.", "/etc/t/conf.d/..", "/"):
+    for entry in ("/etc/t/conf.d/.", "/etc/t/conf.d/..", "/", "//", "///"):    # Go's Base of slashes only is "/": no file name
         assert hkinv._include_files(entry, lambda folder: listing) == [], entry
     assert hkinv._include_files("/etc/t/conf.d/*", names) == ["/etc/t/conf.d/a.toml", "/etc/t/conf.d/conf.d"]
     assert hkinv._include_files("/etc/t/conf.*/", names) is None    # a wildcard in the folder is never expanded
