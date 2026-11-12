@@ -857,14 +857,14 @@ entries go last, in the same commit as the change:
   `tunnel -:22` gets the list-lines note and `localIP = "-"` is a target the reader can't read. The card says "nothing
   listens there now" for a `localhost` target with nothing on loopback. The measurement is a fixture
   (tests/fixtures/tunnel-reach.json: the 1,853 pairs of a `localIP` spelling and a listener of the five hosts-file runs, each with
-  frp's answer; the 72 of the udp probe, which make up the 1,925 measured, are not in it), and a test runs the reader
+  frp's answer; the udp probe's pairs are not in it), and a test runs the reader
   and the match over it: no miss but the 4 open ones (words only, under a hosts file that maps `localhost` to the LAN
   address), and each over-count one of seven named kinds with its count: four that are not an issue, and three that are
   still open, waiting for the user's answer.
 - Why we had to change: the re-review of the eleventh fix round still found the match wrong for `localhost` (127.0.0.2
   counted; `[::1]` counted on a host whose /etc/hosts gives `localhost` 127.0.0.1 only), for `[::ffff:0.0.0.0]` and for
   `0.0.0.0` against an IPv6 target, all toward a push or in the words. Design check 5 ran frpc and frps 0.72.0 in a
-  throwaway namespace, 1,925 pairs under five hosts files, and found two silent misses no review had: `localIP = "::"`
+  throwaway namespace, 1,853 tcp pairs under five hosts files and a udp probe (tcp and udp never cross), and found two silent misses no review had: `localIP = "::"`
   reaches a service on 127.0.0.1 (Go dials `::`, then 0.0.0.0), and a name /etc/hosts maps to 127.0.1.1 reaches a
   listener there, which "one of this host's addresses" left out. It also found `[::]` in `ss` takes no IPv4.
 - Original design was wrong because: the match was reasoned from frp's and Go's source, a rule at a time, and each round

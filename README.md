@@ -136,7 +136,7 @@ as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was m
 Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule names
 every listener frp reached, and may name more. Under the fifth, which maps `localhost` to the host's LAN address, frp
 reaches the service at that address and the rule doesn't name it for the tunnel (it is exposed on the LAN anyway). frp
-resolves a host name through /etc/hosts; the reader doesn't, so a target named by any other host name counts as
+resolves a host name through /etc/hosts or DNS; the reader doesn't, so a target named by any other host name counts as
 reaching every listener on its port on this host. A target that is neither an address nor a name with a letter or digit
 (`localIP = "-"`) is a target the reader can't read. A script run by
 hand on the distro's

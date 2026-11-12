@@ -1527,8 +1527,9 @@ def target_address(text):
 
 def dialled(ip):
     """The addresses frp tries for a target (as target_address spells it), or None for a name we can't place, which may
-    be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one or
-    both, and Go dials `::` and then 0.0.0.0 (measured with frp 0.72.0, 2026-11-12)."""
+    be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one
+    loopback, both, or another address (hosts file C maps it to the host's LAN address), and Go dials `::` and then
+    0.0.0.0 (measured with frp 0.72.0, 2026-11-12)."""
     if ip in (LOCALHOST, "::"):
         return BOTH_LOOPBACKS
     try:

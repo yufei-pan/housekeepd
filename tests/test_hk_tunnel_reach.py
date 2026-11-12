@@ -12,8 +12,8 @@ one was reasoned from frp's source and Go's, and the measurement found it wrong 
 - Each over-count (flagged, though frp doesn't reach it) is exactly one named kind, with its pinned count per hosts file:
   NOT_AN_ISSUE, which design check 5 settled (its Not an issue list, and its Call 3 ruling), or OPEN, which waits for the
   user's answer (design check 5, Question 2). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
-  only when it is beyond them. Nothing in OPEN is approved: a fix that removes one makes this test fail, and the entry
-  goes."""
+  only when it is beyond them. The main session listed the name call for the user on 2026-11-11, and Q2 asks again; no
+  entry in OPEN is written down as a limitation, so a fix that removes one makes this test fail, and the entry goes."""
 import json
 
 import pytest
@@ -37,12 +37,14 @@ LOCALHOSTS = ("localhost", "LOCALHOST")
 # Over-counts that are not an issue. Each is (why, which pairs, how many pairs under each hosts file; none is 0).
 NOT_AN_ISSUE = {
     "unreadable": ("a spelling the reader doesn't take as a host is targets not known, so every listener counts, as for "
-                   "any config the reader doesn't fully read (design check 5, Call 3: the main session's ruling under the user's "
-                   "pick \"Only what it fully reads\"): frp may resolve `-` and `_` through /etc/hosts, so it must not be "
-                   "harmless",
+                   "any config the reader doesn't fully read: the approved limitation \"An open tunnel finding closes when "
+                   "the tunnel's targets stop being readable\" (docs/limitations.md), with the main session's "
+                   "`is_target_host` ruling (design check 5, Call 3) under the user's pick \"Only what it fully reads\". "
+                   "frp may resolve `-` and `_` through /etc/hosts, and the reader can't place them",
                    lambda f, target, listener: target in UNREADABLE, {"A": 34, "B": 34, "C": 34, "D": 34, "E": 90}),
     "brackets": ("`[::1]` and `[::]` in brackets: frp can't dial either (\"missing port in address\"), so that config "
-                 "publishes a dead port; the reader takes them as ::1 and ::. Design check 5, Not an issue",
+                 "publishes a dead port; the reader takes them as ::1 and ::. `[::1]` is on design check 5's Not an "
+                 "issue list; `[::]` is the main session's ruling, by the same reason",
                  lambda f, target, listener: target in ("[::1]", "[::]"), {"A": 3, "B": 3, "C": 3, "D": 3, "E": 8}),
     "device lo": ("an any-address listener bound to device lo is counted for a LAN or tailnet target: nobody binds so. "
                   "Design check 5, Not an issue",
@@ -54,7 +56,8 @@ NOT_AN_ISSUE = {
 }
 
 # Over-counts measured and still open: they wait for the user's answer to design check 5's Question 2 (whether to read
-# /etc/hosts, or to write them down as known limitations). None of them is approved, and none is written down.
+# /etc/hosts, or to write them down as known limitations). The main session listed the name call for the user on
+# 2026-11-11, and Q2 asks again; none of them is written down as a limitation.
 OPEN = {
     "names": ("a name we can't place reaches every listener on its port: frp resolves it through /etc/hosts or DNS "
               "(3 it couldn't resolve, 4 that /etc/hosts gives in A to D; the nameserver refused), the reader never does",
