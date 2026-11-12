@@ -20,7 +20,8 @@ of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `
 version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and the card says it
 waits on Ubuntu. Debian rating a hit `unimportant` (in OSV's record) takes it off `net`; a known-exploited one still
 pushes, and the card says Debian rates it unimportant. An Ubuntu answer that doesn't settle the hit (no such package or
-release entry, a word or shape we don't know) changes nothing, and the card says why. ubuntu.com not answering is a source
+release entry, a word or shape we don't know, or a word that says the flaw stands: needed, pending, deferred, ignored)
+changes nothing, and the card says why. ubuntu.com not answering is a source
 not answered: the hits it was to be asked about print nothing that run.
 
 Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
@@ -72,6 +73,8 @@ GROUP_NAME_MAX = 40
 UBUNTU_CLEARS = ("not-affected",)    # Ubuntu's word for "not in this release": the hit is off both tiers
 UBUNTU_NO_PACKAGE = "DNE"    # no such package in this release: a hit on one is a mismatch to see, so it pushes
 UBUNTU_WAITS = "needs-triage"    # Ubuntu hasn't looked: off the `net` tier, still on the known-exploited one
+UBUNTU_OPEN = ("needed", "pending", "deferred", "ignored")    # Ubuntu's words for a flaw in this release that stands: the hit
+#   pushes as it did, and the card names the word
 
 
 Finding = namedtuple("Finding", "level key text kind group", defaults=(None,))
@@ -1080,7 +1083,8 @@ def ubuntu_rows(facts):
 
 def ubuntu_lines(facts):
     """The card's lines of what Ubuntu's own status did, each by CVE and package (a kept container on another release
-    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why."""
+    may still push the same CVE): what it cleared, what waits on its triage, what it couldn't settle and why: a read that
+    failed, or a word that says the flaw stands (UBUNTU_OPEN)."""
     cleared, waits, unread = set(), set(), {}
     for s in facts.subjects:
         for key, v in s.vulns.items():
@@ -1091,6 +1095,8 @@ def ubuntu_lines(facts):
                 cleared.add(name)
             elif v.ubuntu == UBUNTU_WAITS and s.exposed and v.rating == "high" and not v.unimportant:
                 waits.add(name)
+            elif v.ubuntu in UBUNTU_OPEN:
+                unread.setdefault("Ubuntu says %s" % v.ubuntu, set()).add(name)
     lines = []
     if cleared:
         lines.append("Ubuntu says not affected or fixed in this release: " + names_of(cleared))

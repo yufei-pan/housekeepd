@@ -63,8 +63,8 @@ TRACKER_NOT_OPEN = {"Not affected"}    # the tracker says so; an `Unknown` group
 # Ubuntu's words for a source package in one release (docs/deps.md); any other is no answer
 UBUNTU_STATUSES = {"not-affected", "DNE", "needs-triage", "needed", "pending", "deferred", "released", "ignored"}
 
-_CVE = re.compile(r"CVE-\d{4}-\d{4,}")
-_DISTRO_CVE = re.compile(r"(?:DEBIAN-|UBUNTU-|ALPINE-)?(CVE-\d{4}-\d{4,})")
+_CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")    # ASCII digits: `\d` takes other scripts' too, and an ID goes into a URL
+_DISTRO_CVE = re.compile(r"(?:DEBIAN-|UBUNTU-|ALPINE-)?(CVE-[0-9]{4}-[0-9]{4,})")
 _BATCH_KEYS = frozenset({"results"})
 _PAGE_KEYS = frozenset({"vulns", "next_page_token"})    # the keys of a result and of a /v1/query answer, and no others
 _OSV_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")

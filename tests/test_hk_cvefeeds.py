@@ -1172,6 +1172,21 @@ def test_ubuntu_record_takes_only_a_cve_id(feeds):
     assert cvefeeds.is_cve("CVE-2026-1001") and not cvefeeds.is_cve("CVE-2026-1") and not cvefeeds.is_cve(None)
 
 
+@pytest.mark.parametrize("digits", ["\u0662\u0660\u0662\u0666", "\uff12\uff10\uff12\uff16", "\u06f2\u06f0\u06f2\u06f6"],
+                         ids=["arabic-indic", "fullwidth", "extended arabic-indic"])
+def test_a_cve_id_is_ascii_digits_only(feeds, fake, digits):
+    """`\\d` takes other scripts' digits: such an ID passed is_cve, went into ubuntu.com's URL, could not be encoded, and
+    stopped every Ubuntu question of the run as "a failed read"."""
+    for bad in ("CVE-%s-1234" % digits, "CVE-2026-%s" % (digits + digits), "CVE-%s-%s" % (digits, digits)):
+        assert not cvefeeds.is_cve(bad)
+        assert cvefeeds.cve_of_id(bad) is None and cvefeeds.cve_of_id("UBUNTU-" + bad) is None
+        assert cvefeeds.cves_of({"id": "USN-1-1", "aliases": [bad, "CVE-2026-1001"], "upstream": [bad]}) == ["CVE-2026-1001"]
+        assert not cvefeeds._good_kev({"cveID": bad, "dateAdded": "2026-11-01", "vendorProject": "V", "product": "P"})
+        with pytest.raises(ValueError):
+            feeds.ubuntu_record(bad)
+    assert fake.requests == []    # nothing went to ubuntu.com
+
+
 def status_record(*rows):
     """Ubuntu's record with one row per (package, release, status, description)."""
     packages = {}

@@ -2587,8 +2587,20 @@ def test_ubuntu_saying_affected_pushes_as_before(tool, uhost, fake, word):
     ubuntu_says(fake, A, word)
     r = go(tool, uhost, fake, ["--detail"])
     assert "cve:net:" + A in r.findings
-    assert "Ubuntu says" not in r and "Waiting" not in r and "didn't clear" not in r    # an answer, not a failed read
+    assert "Waiting" not in r and "Ubuntu says not affected" not in r    # an answer that clears nothing, and no wait
     assert "%s (webd): %s\n" % (A, word) in r.text
+
+
+@pytest.mark.parametrize("word", ["needed", "pending", "deferred", "ignored"])
+def test_the_card_says_what_ubuntu_said_when_it_leaves_the_hit_pushing(tool, uhost, fake, word):
+    """The header says the card says why an answer didn't settle a hit: it was silent for these four words, so a push
+    came with no reason beside it unless `--detail` was asked for."""
+    ubuntu_daemon(uhost, fake, A)
+    ubuntu_says(fake, A, word)
+    r = go(tool, uhost, fake)
+    assert "cve:net:" + A in r.findings
+    assert "Ubuntu's status didn't clear it (Ubuntu says %s): %s (webd)" % (word, A) in r
+    assert "%s (webd): %s" % (A, word) not in r    # that row is --detail's: the line is on the card itself
 
 
 def test_ubuntu_released_at_or_below_the_installed_version_clears(tool, uhost, fake):
