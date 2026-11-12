@@ -128,16 +128,17 @@ it doesn't know:
   beside a real one. The user's pick of 2026-11-11, "Only what it fully reads (Recommended)", turned the rule round. A
   second design read the file itself, one key a line, and kept its own notes on which table a key belonged to; three
   review rounds each found a place where those notes and TOML's tree differed (a key twice in two cases, one table
-  written in two cases, a target's name used as a key in a service's metadata). The user's pick of 2026-11-11 after the
-  fourth design check, "A real TOML parser (Recommended)", took that part out: the reader parses the file into TOML's
-  tree and applies frp's steps to the tree.
+  written in two cases, a target's name used as a key in a service's metadata). The user's pick of 2026-11-11 after those
+  three rounds, "A real TOML parser (Recommended)", took that part out: the reader parses the file into TOML's tree and
+  applies frp's steps to the tree.
   1. A template (any `{{`) is a shape: frp fills it from its environment before it reads the text. In a main config, so
      is a line go-ini takes as a `[common]` section (`_ini_section`: after leading space, `[` up to the line's last
      `]`), wherever it stands, a TOML string included: frp asks go-ini first and reads such a file as INI
      (`DetectLegacyINIFormat`, `pkg/config/load.go`). Neither file is read on.
   2. The rest goes to tomli 2.5.0, the parser Python ships as `tomllib`, shipped in `tools/_lib/tomli` and used on every
      host (docs/deps.md): a file it refuses, or one that is not UTF-8, is "not TOML we can parse". frp's parser
-     (go-toml) and tomli agreed on all 55 edge documents and on 183,483 random ones in design check 4.
+     (go-toml) and tomli agreed on all 55 edge documents and on 183,483 random ones (measured on 2026-11-11 through frpc
+     0.72.0's own `verify`).
   3. Every table's names are folded as frp's JSON decoding matches them, Go's `bytes.EqualFold`: case aside, the long s
      (U+017F) is `s` and the Kelvin sign `k`, and nothing else meets a letter of frp's names (checked over every rune;
      Python's `casefold` would be wrong, since it takes `ß` to `ss`). Two names of one table that fold to one are a
@@ -148,36 +149,42 @@ it doesn't know:
      `ClientCommonConfig` embeds; `store` left out on purpose: frp takes services from it through its admin API, and we
      don't read it). `includes` is a list of strings; `proxies` a list of tables, and `proxies = []` names none.
   5. A target is read at its two fixed places only: a service's own `localIP` (127.0.0.1 unless set, and an empty one is
-     not set: frp fills it, `ProxyBaseConfig.Complete`) and `localPort`,
-     or, when the service has a plugin, the plugin's `localAddr` alone: frp hands every connection to the plugin and
-     never dials the service's `localPort` (`client/proxy/proxy.go`), so a plugin with no `localAddr` (socks5,
-     static_file) is a service with no target whatever `localPort` says. The same names anywhere else (a metadata map, a
-     header table) are no target. A port is a TOML integer from 0 to 65535; anything else, and an address that is
-     neither a name nor an address, is "a target we can't read", and a port beside such an address is not guessed onto
-     loopback.
+     not set: frp fills it, `ProxyBaseConfig.Complete`) and `localPort`, or, when the service has a plugin, the plugin's
+     `localAddr` alone: frp hands every connection to the plugin and never dials the service's `localPort`
+     (`client/proxy/proxy.go`, read in the source, not run), so a plugin with no `localAddr` (socks5, static_file) is a
+     service with no target whatever `localPort` says. The same names anywhere else (a metadata map, a header table) are
+     no target. A port is a TOML integer from 0 to 65535; anything else, and an address that is neither a name nor an
+     address, is "a target we can't read", and a port beside such an address is not guessed onto loopback.
   6. A main config that holds nothing (empty, or comments only) is a shape: the program may not be frp. An included file
      with nothing in it publishes nothing.
-  A file read whole that names no service publishes nothing, with no rule of its own: a visitors-only frpc,
-  `proxies = []`, or an `includes` that matches no file. Where a file has a shape but parses, the targets it does give
-  are still reviewed. Each entry of `includes` is a literal folder and a file pattern matched on the base name, split as
-  frp splits it, with Go's `filepath.Dir` and `filepath.Base`, which ignore a trailing slash (`conf.d/` is the file
-  `conf.d` of the folder `conf.d`: frp loads a file named like its folder), a relative one against `/proc/<pid>/cwd`.
-  The folder goes through the walker and the off-limits list before it is listed, a wildcard in the folder is unread and never expanded, a pattern is `*` and `?` only (frp matches with Go's
-  `filepath.Match`, whose `[^a]` classes and `\` escapes differ from Python's `fnmatch`, so a pattern with `[` or `\` is
-  an include not read), and each match is read by the steps a config is, step 1's INI line and step 6 aside. It goes one
-  level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main
-  config only, and takes only proxies from an included file: `pkg/config/load.go`, v0.72.0). A config and its includes
-  go through one loop and one reader, so an included file that isn't whole counts as a config that isn't. A file is
-  read once as each role it has (a main config, an include), so one that is both (a main config its own `includes`
-  match, or another program's include) is read twice; what is kept is its result, never its bytes (a folder of files of
-  a megabyte each, written by whoever can write a tunnel config, would otherwise all be held at once by a root
-  process); one that can't be read
-  leaves the program's targets not known, and a pattern that matches nothing
-  adds nothing; a match that is a folder is passed over. The command line goes through the same rule: a program counts
-  as read only when it was started with one config file and nothing else (`-c x`, `-c=x`, `--config x` or
-  `--config=x`; `_config_file`), since a second flag, a subcommand or `--config-dir` may change what frp runs
-  (`--config-dir d` runs the files of `d` and ignores `-c`: `cmd/frpc/sub/root.go`); anything else is "started with
-  options the reader doesn't read".
+
+  What was measured and what was read. frpc 0.72.0's own `verify` was run on the 137 forms of
+  tests/test_hk_tunnel_forms.py (checked 2026-11-12): it accepts or refuses each as the forms say, 0 disagreeing, and
+  the INI test of step 1 and the trailing-slash `includes` rule below were measured through it with a marker. What frp
+  then dials is read in the v0.72.0 source and was not run against a live frps: that a plugin dials only its
+  `localAddr` (step 5), that an included file's own `includes` is not followed, and that `--config-dir` ignores `-c`.
+  The forms pin each as the source reads it. A wrong reading of the first two would leave a port unread, a silent miss;
+  a wrong one of the third only widens "targets not known".
+  A file read whole that names no service publishes nothing, with no rule of its own: a visitors-only frpc, `proxies =
+  []`, or an `includes` that matches no file. Where a file has a shape but parses, the targets it does give are still
+  reviewed. Each entry of `includes` is a literal folder and a file pattern matched on the base name, split as frp
+  splits it, with Go's `filepath.Dir` and `filepath.Base`, which ignore a trailing slash (`conf.d/` is the file `conf.d`
+  of the folder `conf.d`: frp loads a file named like its folder), a relative one against `/proc/<pid>/cwd`. The folder
+  goes through the walker and the off-limits list before it is listed, a wildcard in the folder is unread and never
+  expanded, a pattern is `*` and `?` only (frp matches with Go's `filepath.Match`, whose `[^a]` classes and `\` escapes
+  differ from Python's `fnmatch`, so a pattern with `[` or `\` is an include not read), and each match is read by the
+  steps a config is, step 1's INI line and step 6 aside. It goes one level: an included file's own `includes` is not
+  followed, because frp doesn't (it reads `includes` from the main config only, and takes only proxies from an included
+  file: `pkg/config/load.go`, v0.72.0, read in the source, not run). A config and its includes go through one loop and
+  one reader, so an included file that isn't whole counts as a config that isn't. A file is read once as each role it
+  has (a main config, an include), so one that is both (a main config its own `includes` match, or another program's
+  include) is read twice; what is kept is its result, never its bytes (a folder of files of a megabyte each, written by
+  whoever can write a tunnel config, would otherwise all be held at once by a root process); one that can't be read
+  leaves the program's targets not known, and a pattern that matches nothing adds nothing; a match that is a folder is
+  passed over. The command line goes through the same rule: a program counts as read only when it was started with one
+  config file and nothing else (`-c x`, `-c=x`, `--config x` or `--config=x`; `_config_file`), since a second flag, a
+  subcommand or `--config-dir` may change what frp runs (`--config-dir d` runs the files of `d` and ignores `-c`:
+  `cmd/frpc/sub/root.go`); anything else is "started with options the reader doesn't read".
 - A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
@@ -190,28 +197,33 @@ it doesn't know:
   finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
   go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
   `Not answered: packages`.
-- What a tunnel target reaches is one rule, measured with frp 0.72.0 itself (design check 5, 2026-11-12: real tunnels
-  in a throwaway namespace: 1,853 tcp pairs of a `localIP` spelling and a listener under five /etc/hosts files, and a
-  udp probe, where tcp and udp never cross). The table pins the 1,853 (tests/fixtures/tunnel-reach.json,
-  tests/test_hk_tunnel_reach.py): `localhost` as 127.0.0.1 only (A), as 127.0.0.1 and ::1 (B), as the host's LAN
-  address (C), with no `localhost` line (D), and a file that names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 (E, run
-  on 13 odd spellings). The udp probe is measured and not pinned. A target is the addresses frp dials for it (`hkinv.dialled`): an address is itself
-  (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are 127.0.0.1 and ::1 (frp dials
-  `localhost` as /etc/hosts gives it, so the pair is exact under B and one address too many under A; Go dials `::` and
-  then 0.0.0.0); any other name can't be placed. frp resolves a name through /etc/hosts or DNS (the measurement's
+- What a tunnel target reaches is one rule, measured with frp 0.72.0 itself (2026-11-12: real tunnels in a throwaway
+  namespace: 1,853 tcp pairs of a `localIP` spelling and a listener under five /etc/hosts files, and a udp probe, where
+  tcp and udp never cross; the rule itself doesn't read a service's type: docs/limitations.md, "The tunnel match doesn't
+  read whether a frp service is tcp or udp"). The table pins the 1,853 (tests/fixtures/tunnel-reach.json,
+  tests/test_hk_tunnel_reach.py): `localhost` as 127.0.0.1 only (A), as 127.0.0.1 and ::1 (B), as the host's LAN address
+  (C), with no `localhost` line (D), and a file that names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 (E, run on 13 odd
+  spellings). The udp probe is measured and not pinned. A target is the addresses frp dials for it (`hkinv.dialled`): an
+  address is itself (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are 127.0.0.1 and ::1
+  (frp dials `localhost` as /etc/hosts gives it, so the pair is exact under B, one address too many under A, and both
+  too many under D, which has no `localhost` line; the reach set of `::` is measured, that Go dials `::` and then
+  0.0.0.0 is read in Go's 1.27.4 source, not observed); any other name can't be placed. frp resolves a name through
+  /etc/hosts, then DNS, as Go's resolver reads it in the source (only /etc/hosts was seen to answer: the measurement's
   nameserver refused every query), and the reader resolves neither, so it counts every listener on its port here
-  (failing toward a push), and the Security card reviews it by the name. A connection to an address is taken by the listener at that address or at any address of
-  the same IP version (`hkinv.listening`, the one reading of a listener's address, which `beyond` shares): `0.0.0.0`
-  takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6 socket that takes both as `*`), and an IPv4 written in IPv6
-  (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. So `localhost` reaches neither 127.0.0.2 nor, under
-  A, B and D, the host's LAN or tailnet address. Under C, frp's `localhost` reaches the listener on the LAN
-  address and the rule doesn't name it for the tunnel: 4 pairs of 408, words only, since a LAN listener is exposed
-  whatever the tunnel does (a hosts file that maps `localhost` to a tailnet address was not measured). Under A, B, D
-  and E no listener frp reached is missed. The rule before this one was reasoned from frp's and Go's source, and the
-  measurement found it wrong for `::` (it missed 127.0.0.1), for a name /etc/hosts puts at 127.0.1.1 (missed), for `[::]`
-  (taken as IPv4 too), for `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A
-  target is this host's when an address frp dials is one of its addresses or on loopback, or it is a name; an address
-  of another machine is that machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
+  (failing toward a push: docs/limitations.md, "A tunnel target written as a host name is never resolved"), and the
+  Security card reviews it by the name. A connection to an address is taken by the listener at that address or at any
+  address of the same IP version (`hkinv.listening`, the one reading of a listener's address, which `beyond` shares):
+  `0.0.0.0` takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6 socket that takes both as `*`), and an IPv4 written
+  in IPv6 (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. So `localhost` reaches neither 127.0.0.2 nor, under
+  A, B and D, the host's LAN or tailnet address. Under C, frp's `localhost` reaches the listener on the LAN address and
+  the rule doesn't name it for the tunnel: 4 pairs of 408, words only, since a LAN listener is exposed whatever the
+  tunnel does (a hosts file that maps `localhost` to a tailnet address was not measured; both are in the names entry).
+  Under A, B, D and E no
+  listener frp reached is missed. The rule before this one was reasoned from frp's and Go's source, and the measurement
+  found it wrong for `::` (it missed 127.0.0.1), for a name /etc/hosts puts at 127.0.1.1 (missed), for `[::]` (taken as
+  IPv4 too), for `[::ffff:0.0.0.0]` (not taken as any address) and for `localhost` (all of 127.0.0.0/8). A target is
+  this host's when an address frp dials is one of its addresses or on loopback, or it is a name; an address of another
+  machine is that machine's to judge, for the CVE watch and the inventory. A value may be quoted either way.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,
@@ -400,8 +412,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed` (a kept container
   on another release isn't asked and can still push the same CVE); `needed`, `pending`, `deferred` and `ignored` change
   nothing, and the card says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
-  `released` above the installed version changes nothing either (the push says a fix exists, and `--detail` gives the
-  version). `DNE` (no such package in this
+  `released` above the installed version changes nothing either (the network push says a fix exists, the known-exploited
+  push names the fixed version, and `--detail` gives the version). `DNE` (no such package in this
   release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
   release lacks is a mismatch to see. Those, and an answer that doesn't settle the hit, change nothing, and the card says
   `Ubuntu's status didn't clear it (<why>)`, by CVE and package: Ubuntu has no such package in this release,

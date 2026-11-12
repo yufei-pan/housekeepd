@@ -1,7 +1,8 @@
 # Known limitations
 
-Each entry was approved by the maintainer, with the date and the choice they picked. Reviewers read this first and
-don't raise these again.
+A known limitation is here only after the maintainer approved it: its Approved line gives the date and the choice they
+picked. A deferred entry is planned work, not a limitation: it has no Approved line, and says in its Revisit line which
+change takes it. Reviewers read this first and don't raise these again.
 
 ### A fail push in flight when its problem clears gets no "Resolved"
 - Kind: known limitation.
@@ -194,7 +195,8 @@ don't raise these again.
   that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
   at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
   the card with no push until Ubuntu decides, while a known-exploited one still pushes. A fix above the installed
-  version (`released`) pushes as before: the push says a fix exists, and `--detail` gives the version.
+  version (`released`) pushes as before: the network push says a fix exists, the known-exploited push names the fixed
+  version, and `--detail` gives the version.
   When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
   they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
@@ -283,12 +285,11 @@ don't raise these again.
   key from a newer frp, one name written in two spellings (in two cases, or with the long s), an empty main config,
   `proxies` that is not a list of tables, a service with a plugin and no plugin `localAddr`, a port that is no TOML
   integer (`22.0`) or an address that is neither a name nor an address (a number, or text with a space in it), and an
-  `includes` pattern with
-  `[` or `\` in it. The finding's why names the shape ("a name in two spellings"), never a line of the file. A file read
-  whole that names no service publishes nothing, and that is known (a visitors-only frpc). A harmless config the reader
-  doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>`
-  finding still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two
-  runs) later, saying it cleared.
+  `includes` pattern with `[` or `\` in it. The finding's why names the shape ("a name in two spellings"), never a line
+  of the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
+  harmless config the reader doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>` finding
+  still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two runs) later,
+  saying it cleared.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
   Expected taps and list lines are untouched: they are stored, not findings.
 - Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
@@ -436,6 +437,18 @@ don't raise these again.
 - Revisit when: the stale-config card line above (right after this merge): a card line saying the list is missing goes in
   with it.
 
+### A failed `systemctl list-sockets` or `ss` is read as an answer
+- Kind: deferred.
+- What the operator sees: the Security tool ignores the exit code of `systemctl list-sockets`. When it fails (the bus
+  can't be reached), a socket-activated listener loses its unit name and is keyed by its process (`listen:tcp/22:systemd`
+  for `ssh.socket`), so an expected one pushes as a new warn, and the run is whole. A `ss` that fails with some output
+  is read as the whole listing: a cut last line (no process on it) shows as a listener held by the kernel and pushes. It
+  holds on master too.
+- Why: both are read as answers when they could not look; a check that could not look should say so, and nothing should
+  push or close on it. Saying so means a failed read becomes "not answered" in the tool's run, with the exit code and
+  card line that go with it.
+- Revisit when: the same change as "A CVE's group follows its first exposed or running program".
+
 ### Two readers of a container's package database
 - Kind: deferred.
 - What the operator sees: nothing. `hkinv.container_file_owners` (which package lists a deleted file) and
@@ -568,6 +581,21 @@ don't raise these again.
 - Why: the item's key was chosen so one CVE is one memory per host. Telling programs apart needs a change to the key and
   to how a group's item returns, which older items must survive.
 - Revisit when: the next change to the CVE watch's items.
+
+### A CVE's group follows its first exposed or running program
+- Kind: deferred.
+- What the operator sees: a CVE that several programs carry sits in the group named after the first of them by name that
+  is exposed (the network tier) or running (the known-exploited tier): `cve:net/<program>` or `cve:kev/<program>`. When
+  that program is gone for two runs (a stopped service, a removed container) while another still carries the CVE, the CVE
+  moves to the other program's group. The old group's open case closes as "resolved", and the new group is plain amber
+  with no case and no push, so the CVE stays on the card, still exposed, with nothing open for it. It holds on master
+  too.
+- Why: the group's key is a program name, and the engine moves a member between groups quietly by design
+  (`test_a_member_moving_to_another_group_is_quiet` in tests/test_hk_engine.py), so the move closes the old group's case.
+  Grouping by source package, or carrying the case across the move, changes what a group is and how its case follows it:
+  its own design.
+- Revisit when: the next change after the stale-config card line above, which designs it (group by source package, or
+  carry the case across the move).
 
 ### The scout can't watch a video
 - Kind: known limitation.
@@ -936,6 +964,15 @@ don't raise these again.
 - Revisit when: zellij's web client can open a given tab or pane.
 - Approved: 2026-11-10, the maintainer picked "Both" (the name opens Remote Control, a small link opens zellij) after
   a question that said zellij web might not jump to one tab, so every click could land on the same page.
+
+### The daemon test's free port can be taken by another worker
+- Kind: deferred.
+- What the operator sees: nothing: a test. With the suite at 32 workers, `test_paths_that_cant_be_made_arent_fatal`
+  failed once with "cannot listen: [Errno 98] Address already in use"; run alone it passes.
+- Why: `free_port` (tests/test_hk_daemon.py) binds port 0, closes the socket and hands the number to a daemon that binds
+  it later, so another worker can take it in between. The fix is in the harness: retry a start that died on EADDRINUSE
+  with a new port, or give the daemon port 0 and read the port back.
+- Revisit when: a harness fix on master after this merge.
 
 ### The public tests don't check a fixture for real addresses
 - Kind: known limitation.

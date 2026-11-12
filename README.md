@@ -114,9 +114,9 @@ fully read: a store, YAML, JSON or INI, a template, a key from a newer frp, a pl
 static_file), a port that is no TOML integer, an empty main config. A file read whole that names no service (a
 visitors-only frpc, or `proxies = []`) publishes nothing. `includes` is a list of strings, each a literal folder and a
 file pattern with only `*` and `?` in it (`conf.d/*.toml`; split as frp splits it, so `conf.d/` is the file named
-`conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go and Python differ on what it picks;
-a relative one is against the program's working folder); those
-files are read by the same steps, one level deep, and an included file with only comments publishes nothing.
+`conf.d`; a pattern with `[` or `\` is an include the reader doesn't take, since Go and Python differ on what it
+picks; a relative one is against the program's working folder); those files are read by the same steps, one level
+deep, and an included file with only comments publishes nothing.
 `inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
 on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
 Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel.
@@ -130,18 +130,18 @@ fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, 
 more than it, or the program in a container), `security` raises one finding of its own for it,
 `tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
 `cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. What a
-target reaches follows frp 0.72.0, measured: a listener at the address it dials, or at any address of the same IP
-version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::` count
-as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. It was measured under five /etc/hosts files.
-Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd spellings) the rule names
-every listener frp reached, and may name more. Under the fifth, which maps `localhost` to the host's LAN address, frp
-reaches the service at that address and the rule doesn't name it for the tunnel (it is exposed on the LAN anyway). frp
-resolves a host name through /etc/hosts or DNS; the reader doesn't, so a target named by any other host name counts as
-reaching every listener on its port on this host. A target that is neither an address nor a name with a letter or digit
-(`localIP = "-"`) is a target the reader can't read. A script run by
-hand on the distro's
-own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
-limits).
+target reaches follows frp 0.72.0, measured for tcp: a listener at the address it dials, or at any address of the same
+IP version (`0.0.0.0` takes IPv4 only, `[::]` IPv6 only, `*` both). `0.0.0.0` dials 127.0.0.1; `localhost` and `::`
+count as 127.0.0.1 and ::1, so a service on 127.0.0.2 isn't counted for them. For udp frp tries one address, so a udp
+service on `localhost` or `::` can count a listener frp doesn't reach (toward a push). It was measured under five
+/etc/hosts files. Under four (`localhost` as 127.0.0.1 only, as both loopbacks, absent, and a file naming odd
+spellings) the rule names every listener frp reached, and may name more. Under the fifth, which maps `localhost` to
+the host's LAN address, frp reaches the service at that address and the rule doesn't name it for the tunnel (it is
+exposed on the LAN anyway). frp resolves a host name through /etc/hosts or DNS; the reader doesn't, so a target named
+by any other host name counts as reaching every listener on its port on this host. A target that is neither an address
+nor a name with a letter or digit (`localIP = "-"`) is a target the reader can't read. A script run by hand on the
+distro's own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row
+(see Known limits).
 
 ## The site layer
 
@@ -878,6 +878,10 @@ Each is explained in `docs/limitations.md`.
   secret files, and routes your rules don't name, stay open to it.
 - Turns taken in a terminal with `claude --resume` are in Claude's session, but not in the case's timeline.
 - Resuming in a terminal during a page turn gives the session two writers, and a later resume may miss one branch.
+- On a bad network, a Send whose answer the page didn't hear and then a second Send sends the same words twice (two
+  cases from the home box); a double tap alone doesn't.
+- In a case's fold of a triage tool's output, or of a Resolve check's run, a planted line can draw a coloured span or a
+  status row (never a button).
 - A script run by hand on the distro's own interpreter, with no unit, has no inventory row; its port shows on the
   interpreter's package row.
 - The agent's Claude can load a skill without a prompt; what the skill then does goes through the same rules and taps.
@@ -905,6 +909,13 @@ Each is explained in `docs/limitations.md`.
   tailnet address) is missed.
 - The tunnel match doesn't read whether a frp service is tcp or udp: a tcp service's port also counts a udp listener on
   it at the same address as exposed through the tunnel, and the reverse (toward a push).
+- A process in a root of its own that no kept container claims (a sandboxed daemon, a chrooted mail helper) is judged by
+  nothing for the CVE watch: a known-exploited CVE only it uses stays on the card under "no service runs it" (deferred).
+- A CVE that several programs carry sits in the group of the first of them by name that is exposed or running; when that
+  program is gone for two runs, the CVE moves to another's group: the old case closes as resolved and the CVE stays amber
+  with no case and no push (deferred).
+- A failed `systemctl list-sockets` leaves a socket-activated listener without its unit name, so an expected one pushes as
+  new; a `ss` that fails with some output is read as the whole listing (deferred).
 - A known CVE that goes and later comes back stays silent.
 - A known-exploited CVE doesn't push for a program started from a terminal that listens on no TCP or UDP port; it stays on the card.
 - A known-exploited CVE pushes only for a package that a service, or a kept container's process, runs, maps, has open,
@@ -934,6 +945,10 @@ Each is explained in `docs/limitations.md`.
   too; a module path can name a private code host.
 - A finding on a kept container closes when its package database is removed or too big to read (the card says `Not asked: no package list`), or when the feed goes silent on that container's release; it comes back amber if the
   release does.
+- A writable mount that turns read-only (or whose statvfs fails) leaves the host card without a word, and the card's own
+  fill finding for it resolves (deferred).
+- In `hwstat -n`, when cards are cut to fit the rows, the frame can end a few rows short of the terminal's height; each cut
+  box still says how many lines it hides (deferred).
 - The scout can't watch a video: it reads a video's title and description and what people wrote about it, never
   what's said in it.
 - The scout can raise a dismissed idea again under a new key and other words; dismiss it with "duplicate", and it
