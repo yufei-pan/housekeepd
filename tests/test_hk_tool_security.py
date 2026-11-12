@@ -4,6 +4,7 @@ and whole runs."""
 import io
 import os
 import re
+import shutil
 import subprocess
 import textwrap
 
@@ -547,62 +548,111 @@ def tunnel_go(world, ss_text, argv=(), expected_dir=None):
     return rc, out.getvalue(), blocks.parse(out.getvalue())
 
 
+def lists(tmp_path, text):
+    folder = tmp_path / "lists"
+    folder.mkdir(exist_ok=True)
+    (folder / "web1.txt").write_text(text)
+    return folder
+
+
 LOOPBACK_APP = tcp("127.0.0.1:6543", u("appd"))
+OTHER_LOOPBACK = tcp("127.0.0.1:9999", u("other"))    # a loopback service no config names
+WIDE = tcp("*:41902", u("wide"))    # a wildcard bind
+TARGET = "tunnel:127.0.0.1/6543"
 
 
 def notes(parsed):
-    return [(f.level, f.key, f.text) for f in parsed.findings if not f.key.startswith("listen:")]
-
-
-def test_a_loopback_listener_a_tunnel_publishes_is_reviewed(tunnel_host):
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, tcp("127.0.0.1:9999", u("other"))), ["--detail"])
-    assert rc == 0
-    assert [(f.level, f.key, f.text) for f in parsed.findings] == [
-        ("warn", "listen:tunnel/6543:appd", "appd listens on 127.0.0.1 port 6543/tcp, published by a tunnel, not on the expected list")]
-    assert text.splitlines()[0] == "1 listening port beyond loopback and the tailnet or published by a tunnel, {{warn:1 not expected}}"
-    assert "```log listeners beyond loopback and the tailnet or published by a tunnel" in text
-    assert "tunnel 127.0.0.1:6543  appd  (tcp)  NOT EXPECTED" in text and "9999" not in text
-
-
-def test_a_listener_both_beyond_and_published_needs_both_lines(tunnel_host, tmp_path):
-    wildcard = tcp("0.0.0.0:6543", u("appd"))
-    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard))
-    assert {f.key for f in parsed.findings} == {"listen:tcp/6543:appd", "listen:tunnel/6543:appd"}
-    lists = tmp_path / "lists"
-    lists.mkdir()
-    (lists / "web1.txt").write_text("tcp 6543 appd  # its LAN bind, reviewed\n")
-    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard), expected_dir=lists)
-    assert {f.key for f in parsed.findings} == {"listen:tunnel/6543:appd"}    # a bind's line doesn't cover the internet
-    (lists / "web1.txt").write_text("tcp 6543 appd\nTunnel 6543 appd  # published on purpose\n")
-    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard), expected_dir=lists)
-    assert not parsed.findings and "all expected" in text
-
-
-def test_a_published_listener_on_the_list_or_tapped_is_expected(tunnel_host, tmp_path):
-    lists = tmp_path / "lists"
-    lists.mkdir()
-    (lists / "web1.txt").write_text("tunnel 6543 appd  # published by the tunnel\n")
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists)
-    assert rc == 0 and not parsed.findings and "all expected" in text
-    (lists / "web1.txt").write_text("tcp 6543 appd\n")
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists)
-    assert [f.key for f in parsed.findings] == ["listen:tunnel/6543:appd"]
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=listen:tunnel/6543:appd"])
-    assert not parsed.findings
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=listen:tcp/6543:appd"])
-    assert [f.key for f in parsed.findings] == ["listen:tunnel/6543:appd"]
-
-
-OTHER_LOOPBACK = tcp("127.0.0.1:9999", u("other"))    # a loopback service no config names
-WIDE = tcp("*:41902", u("wide"))    # a wildcard bind
+    return [(f.level, f.key, f.text) for f in parsed.findings if not f.key.startswith(("listen:", "tunnel:"))]
 
 
 def unknown_keys(parsed):
     return sorted(f.key for f in parsed.findings if f.key.startswith("tunnel:unknown:"))
 
 
-def listen_tunnel_keys(parsed):
-    return sorted(f.key for f in parsed.findings if f.key.startswith("listen:tunnel/"))
+def target_keys(parsed):
+    return sorted(f.key for f in parsed.findings if f.key.startswith("tunnel:") and not f.key.startswith("tunnel:unknown:"))
+
+
+def test_a_target_with_a_listener_is_reviewed_and_the_finding_says_what_listens(tunnel_host):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK), ["--detail"])
+    assert rc == 0
+    assert [(f.level, f.kind, f.known, f.key, f.text) for f in parsed.findings] == [
+        ("warn", "security", "warn", TARGET, "a tunnel publishes 127.0.0.1:6543 (appd listens there), not on the expected list")]
+    assert [l for l in text.splitlines() if l][:2] == ["no listening ports beyond loopback and the tailnet",
+                                                       "1 target published by a tunnel, {{warn:1 not expected}}"]
+    assert "```log targets published by a tunnel" in text and "9999" not in text
+    assert "tunnel 127.0.0.1:6543  appd listens there  NOT EXPECTED" in text
+
+
+def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
+    """It is published: frps accepts the visitor, and the service is reachable the moment something listens."""
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert [(f.key, f.text) for f in parsed.findings] == [
+        (TARGET, "a tunnel publishes 127.0.0.1:6543 (nothing listens there now), not on the expected list")]
+
+
+@pytest.mark.parametrize("target, key, shown", [
+    ('localIP = "192.0.2.50"\nlocalPort = 6543\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
+    ('localAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
+    ('localIP = "other-box"\nlocalPort = 6543\n', "tunnel:other-box/6543", "other-box:6543"),
+    ('localIP = "::1"\nlocalPort = 6543\n', "tunnel:__1/6543", "[::1]:6543"),
+], ids=["address", "plugin address", "host name", "ipv6"])
+def test_a_target_on_another_machine_or_a_name_is_reviewed_by_where_it_is(tunnel_host, target, key, shown):
+    tunnel_host.put("etc/t.toml", target)
+    rc, text, parsed = tunnel_go(tunnel_host, ss(OTHER_LOOPBACK))
+    assert rc == 0 and target_keys(parsed) == [key] and shown in next(f.text for f in parsed.findings if f.key == key)
+
+
+def test_a_target_at_another_machines_address_says_so_and_ignores_the_listener_here(tunnel_host):
+    tunnel_host.put("etc/t.toml", 'localIP = "192.0.2.50"\nlocalPort = 6543\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("0.0.0.0:6543", u("appd"))))
+    assert sorted(f.key for f in parsed.findings) == ["listen:tcp/6543:appd", "tunnel:192.0.2.50/6543"]
+    assert "(at another machine's address)" in next(f.text for f in parsed.findings if f.key.startswith("tunnel:"))
+
+
+def test_one_finding_per_target_keyed_by_address_and_port_whoever_listens(tunnel_host):
+    tunnel_host.put("etc/t.toml", '[[proxies]]\nlocalPort = 6543\n[[proxies]]\nlocalPort = 6544\n[[proxies]]\nlocalPort = 6543\n')
+    keys = []
+    for listeners in (ss(LOOPBACK_APP), ss(tcp("127.0.0.1:6543", u("replacement"))), ss()):
+        rc, text, parsed = tunnel_go(tunnel_host, listeners)
+        keys.append(target_keys(parsed))
+    assert keys == [["tunnel:127.0.0.1/6543", "tunnel:127.0.0.1/6544"]] * 3    # the program is in the words, never the key
+
+
+def test_a_listener_both_beyond_and_published_has_a_finding_of_each_kind(tunnel_host, tmp_path):
+    wildcard = tcp("0.0.0.0:6543", u("appd"))
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard))
+    assert {f.key for f in parsed.findings} == {"listen:tcp/6543:appd", TARGET}
+    folder = lists(tmp_path, "tcp 6543 appd  # its LAN bind, reviewed\n")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard), expected_dir=folder)
+    assert {f.key for f in parsed.findings} == {TARGET}    # a bind's line doesn't cover the internet
+    folder = lists(tmp_path, "tcp 6543 appd\nTunnel 127.0.0.1:6543  # published on purpose\n")
+    rc, text, parsed = tunnel_go(tunnel_host, ss(wildcard), expected_dir=folder)
+    assert not parsed.findings and "all expected" in text
+
+
+@pytest.mark.parametrize("line, covers", [
+    ("tunnel 127.0.0.1:6543", True), ("Tunnel   6543  # any address", True), ("tunnel localhost:6543", True),
+    ("tunnel 0.0.0.0:6543", True), ("tunnel 6544", False), ("tunnel 192.0.2.1:6543", False), ("tcp 6543 appd", False),
+    ("tunnel 6543 appd", True), ("tunnel x:6543", False)])
+def test_a_tunnel_line_covers_the_target_it_names(tunnel_host, tmp_path, line, covers):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), expected_dir=lists(tmp_path, line + "\n"))
+    assert rc == 0 and (not target_keys(parsed)) is covers
+    assert ("all expected" in text) is covers
+
+
+def test_an_expected_tap_covers_its_target_alone(tunnel_host):
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=" + TARGET])
+    assert rc == 0 and not parsed.findings and "all expected" in text
+    for other in ("tunnel:127.0.0.1/6544", "listen:tcp/6543:appd", "tunnel:unknown:tunneld"):
+        rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=" + other])
+        assert target_keys(parsed) == [TARGET]
+
+
+def test_no_target_is_no_tunnel_line(tunnel_host):
+    shutil.rmtree(tunnel_host.root / "proc/60")    # the tunnel program no longer runs
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert "published by a tunnel" not in text and not target_keys(parsed)
 
 
 def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole_run(tunnel_host):
@@ -611,7 +661,7 @@ def test_a_tunnel_config_that_cannot_be_read_is_one_security_finding_and_a_whole
     from hkcore import blocks
     (tunnel_host.root / "etc/t.toml").unlink()
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK, WIDE, tcp("100.64.0.7:41901", u("tailapp"))))
-    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and listen_tunnel_keys(parsed) == []
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == []
     f = next(f for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
     assert (f.level, f.kind, f.known) == ("warn", "security", "warn")
     assert f.text == "tunneld's tunnel targets aren't known (config not read), so what it publishes here isn't reviewed"
@@ -625,7 +675,7 @@ def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
     for count in (52, 3):
         many = [tcp("127.0.0.1:%d" % (41000 + n), u("svc%d" % n)) for n in range(count)]
         rc, text, parsed = tunnel_go(tunnel_host, ss(*many))
-        found = [f for f in parsed.findings if f.key.startswith(("tunnel:", "listen:tunnel/"))]
+        found = [f for f in parsed.findings if f.key.startswith("tunnel:")]
         assert rc == 0 and [f.key for f in found] == ["tunnel:unknown:tunneld"]    # one finding, not 52
         texts.append(found[0].text)
     assert texts[0] == texts[1]    # no listener list, so its words don't change from run to run
@@ -640,12 +690,26 @@ def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
     ('[[proxies]]\nlocalAddr = "127.0.0.1:{{.Envs.APP_PORT}}"\n', "config not read whole"),
     ('[[proxies]]\nlocalAddr = "${HOST}:7777"\n', "config not read whole"),
     ('includes = ["/etc/gone/*.toml"]\n', "an include not read"),
-], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include"])
+    ('serverAddr = "203.0.113.5"\n', "names no target we read"),
+    ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', "config not read whole"),
+], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include",
+        "no target at all", "a proxy with no target"])
 def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
     assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
+    assert notes(parsed) == []    # no separate note for a config that names no target: it is the state
+
+
+def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
+    """One rule for a config and its includes: the include's own template or proxy with no target counts."""
+    tunnel_host.put("etc/t.toml", 'includes = ["/etc/conf.d/*.toml"]\n')
+    tunnel_host.put("etc/conf.d/a.toml", '[[proxies]]\nlocalPort = 6543\n')
+    tunnel_host.put("etc/conf.d/b.toml", '[[proxies]]\nlocalPort = "{{.Envs.B}}"\n')
+    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
+    assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == [TARGET]
+    assert "(config not read whole)" in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
 @pytest.mark.parametrize("make, why", [
@@ -657,7 +721,7 @@ def test_a_tunnel_program_started_so_its_targets_cannot_be_told_is_the_state(tun
     make(tunnel_host)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP, OTHER_LOOPBACK))
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
-    assert listen_tunnel_keys(parsed) == ["listen:tunnel/6543:appd"]    # the read config's real target still reviewed
+    assert target_keys(parsed) == [TARGET]    # the read config's real target still reviewed
     assert "(%s)" % why in next(f.text for f in parsed.findings if f.key == "tunnel:unknown:tunneld")
 
 
@@ -666,20 +730,7 @@ def test_a_tap_on_the_state_covers_that_programs_state_alone(tunnel_host):
     tunnel_host.proc(61, "/usr/bin/tunneld", argv=["/usr/bin/tunneld"])
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP), ["expected=tunnel:unknown:tunneld"])
     assert rc == 0 and unknown_keys(parsed) == []
-    assert listen_tunnel_keys(parsed) == ["listen:tunnel/6543:appd"]    # a real publication still shows
-
-
-def test_while_targets_are_unknown_a_published_listeners_finding_is_not_made_and_the_run_is_whole(tunnel_host):
-    """A wildcard-bound real target loses its tunnel key when its config stops reading, and the run is whole: its open
-    finding closes after two runs (docs/limitations.md, "An open tunnel finding closes when the tunnel's targets stop
-    being readable"); the state's own finding is what pushes."""
-    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "speed"\nlocalPort = 41903\n')
-    wide = tcp("*:41903", u("speedy"))
-    rc, text, parsed = tunnel_go(tunnel_host, ss(wide))
-    assert rc == 0 and "listen:tunnel/41903:speedy" in listen_tunnel_keys(parsed)
-    tunnel_host.put("etc/t.toml", '[[proxies]]\nname = "speed"\nlocalPort = "{{.Envs.SPEED_PORT}}"\n')
-    rc, text, parsed = tunnel_go(tunnel_host, ss(wide))
-    assert rc == 0 and listen_tunnel_keys(parsed) == [] and unknown_keys(parsed) == ["tunnel:unknown:tunneld"]
+    assert target_keys(parsed) == [TARGET]    # a real publication still shows
 
 
 def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):
@@ -689,28 +740,10 @@ def test_processes_not_read_are_still_incomplete(tunnel_host, monkeypatch):
     assert rc == 3 and notes(parsed) == [("note", "tunnels", "Tunnels not read: processes")]
 
 
-def test_a_config_read_whole_that_names_no_target_is_a_note(tunnel_host):
-    tunnel_host.put("etc/t.toml", 'serverAddr = "203.0.113.5"\n# localPort = 6543 (commented out)\n')
-    rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
-    assert rc == 0 and notes(parsed) == [("note", "tunnels", "Tunnel config names no target: tunneld")]
-    assert not [f for f in parsed.findings if f.key.startswith("listen:")]
-
-
 def test_the_hosts_addresses_not_read_is_incomplete(tunnel_host):
     tunnel_host.answers[("ip",)] = (1, "", "ip: failed")
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 3 and notes(parsed) == [("note", "tunnels", "Tunnels not read: addresses")]
-
-
-def test_a_target_at_another_hosts_address_publishes_nothing_here(tunnel_host):
-    tunnel_host.put("etc/t.toml", 'localIP = "192.0.2.50"\nlocalPort = 6543\n')
-    rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("0.0.0.0:6543", u("appd"))))
-    assert rc == 0 and [f.key for f in parsed.findings] == ["listen:tcp/6543:appd"]
-
-
-def test_a_loopback_target_publishes_no_listener_bound_elsewhere_on_its_port(tunnel_host):
-    rc, text, parsed = tunnel_go(tunnel_host, ss(tcp("100.64.0.7:6543", u("appd"))))    # a tailnet bind, same port
-    assert rc == 0 and not parsed.findings
 
 
 def test_no_tunnel_program_reads_no_process(tmp_path, monkeypatch):
@@ -724,5 +757,6 @@ def test_no_tunnel_program_reads_no_process(tmp_path, monkeypatch):
 
 
 def test_the_list_takes_a_tunnel_line():
-    assert expect("Tunnel 6543 appd  # why", "tunnel * -", "tunnels 1 x") == [
-        mod.Entry("tunnel", 6543, "appd", "why"), mod.Entry("tunnel", "*", "-", "")]
+    assert expect("Tunnel 6543  # why", "tunnel 127.0.0.1:6543", "tunnel [::1]:80", "tunnel localhost:81", "tunnel x", "tunnel 1:x") == [
+        mod.Entry("tunnel", 6543, "-", "why"), mod.Entry("tunnel", 6543, "127.0.0.1", ""), mod.Entry("tunnel", 80, "::1", ""),
+        mod.Entry("tunnel", 81, "127.0.0.1", "")]

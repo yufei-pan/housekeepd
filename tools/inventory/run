@@ -237,7 +237,7 @@ def main(argv=None, root="/", run=run_cmd, out=None):
 
     procs, host_procs, host_key = hkinv.read_procs(at(root, "/proc"), silent)
     host_pids = {p.pid for p in host_procs}
-    socks, targets, ips, unknown_tunnels, _ = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
+    socks, targets, ips, unknown_tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, silent)
     if any(why in hkinv.TUNNEL_FILE_WHYS for _, why in unknown_tunnels):    # a file failed: not answered (exit 3); how a
         silent.append("tunnel config")    # program was started is "Exposure not known" (docs/limitations.md, deferred)
     unclear = [program for program, why in unknown_tunnels if why not in hkinv.TUNNEL_FILE_WHYS]
@@ -263,7 +263,6 @@ def main(argv=None, root="/", run=run_cmd, out=None):
             silent.append(command)
             engines_ok = False
     unknown = container_rows(rows, ctrs, procs, host_key, by_pid, targets, ips, root, taken)
-    # a tunnel config read whole that names no target publishes nothing: its exposure is known, as on the CVE card
     unknown = sorted(set(unknown) | set(unclear) | hkinv.unclaimed(socks, procs, taken, targets, ips))
 
     packages = rows.count("package")

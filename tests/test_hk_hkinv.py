@@ -1283,6 +1283,20 @@ def test_container_package_files_name_the_sources_whose_packages_are_all_archite
     assert hkinv.container_package_files(str(tmp_path / "none"), wanted) == ({}, set(), False)
 
 
+def test_container_package_files_leave_a_packages_folders_out(tmp_path):
+    """A dpkg list names the folders of its files, ancestors included, which a process may hold open without running
+    anything of the package; an apk record lists files only."""
+    (tmp_path / "var/lib/dpkg/info").mkdir(parents=True)
+    (tmp_path / "var/lib/dpkg/status").write_text(
+        "Package: libfoo1\nStatus: install ok installed\nVersion: 1.0-1\nSource: foo\nArchitecture: amd64\n\n")
+    (tmp_path / "var/lib/dpkg/info/libfoo1.list").write_text("/.\n/usr\n/usr/lib\n/usr/lib/foo\n/usr/lib/foo/libfoo.so.1\n")
+    assert hkinv.container_package_files(str(tmp_path), {("foo", "1.0-1")})[0] == {("foo", "1.0-1"): {"/usr/lib/foo/libfoo.so.1"}}
+    apk = tmp_path / "apk"
+    (apk / "lib/apk/db").mkdir(parents=True)
+    (apk / "lib/apk/db/installed").write_text("P:foo\nV:1.0-r0\nA:x86_64\nF:usr/lib\nR:libfoo.so.1\n\n")
+    assert hkinv.container_package_files(str(apk), {("foo", "1.0-r0")})[0] == {("foo", "1.0-r0"): {"/usr/lib/libfoo.so.1"}}
+
+
 @pytest.mark.parametrize("host_len, whole", [(253, True), (254, False)])
 def test_a_target_host_name_is_read_up_to_the_longest_dns_name(host_len, whole):
     name = ("a" * 62 + ".") * 4 + "aaaa"    # 256 characters of labels

@@ -57,16 +57,12 @@ def write_maps(world, pid, paths):
     (world.root / "proc" / str(pid) / "maps").write_text(text)
 
 
-def write_fds(world, pid, targets, folders=()):
-    """/proc/<pid>/fd, each of `targets` a descriptor's link: a path, or `socket:[inode]` and the like; and its
-    /proc/<pid>/fdinfo, those in `folders` opened with O_DIRECTORY. The flags are octal, as the kernel writes them."""
-    base, info = world.root / "proc" / str(pid) / "fd", world.root / "proc" / str(pid) / "fdinfo"
+def write_fds(world, pid, targets):
+    """/proc/<pid>/fd, each of `targets` a descriptor's link: a path, or `socket:[inode]` and the like."""
+    base = world.root / "proc" / str(pid) / "fd"
     base.mkdir()
-    info.mkdir()
     for n, target in enumerate(targets):
         os.symlink(target, str(base / str(n + 3)))
-        flags = 0o100000 | (os.O_DIRECTORY if target in folders else 0)    # O_LARGEFILE, as for every open on 64 bits
-        (info / str(n + 3)).write_text("pos:\t0\nflags:\t0%o\nmnt_id:\t29\nino:\t%d\n" % (flags, n + 100))
 
 
 def write_tty(world, pid, tty):
@@ -107,7 +103,7 @@ class Host(World):
         self.packages.append((name, version, origin))
         self.sources[name] = (source or name, source_version or version)
 
-    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0, fds=(), folders=()):
+    def running(self, pid, exe, package=None, argv=None, maps=(), tty=0, fds=()):
         self.proc(pid, exe, argv=argv)
         if tty:
             write_tty(self, pid, tty)
@@ -116,7 +112,7 @@ class Host(World):
         if maps:
             write_maps(self, pid, maps)
         if fds:
-            write_fds(self, pid, fds, folders)
+            write_fds(self, pid, fds)
 
     def __call__(self, argv, timeout=10, errors="replace"):
         if argv[:3] == ["dpkg-query", "-W", "-f=${binary:Package}\\t${Architecture}\\n"]:
@@ -315,13 +311,13 @@ def test_an_open_file_counts_as_running(tool, host, fake):
     assert "cve:kev:" + A in go(tool, host, fake).findings
 
 
-def test_open_files_are_files_not_sockets_devices_or_folders(tool, host):
-    """A folder is told by its descriptor's flags, never by following the link: the files named here don't exist."""
+def test_open_files_are_files_not_sockets_or_devices(tool, host):
+    """A held-open folder is a path like any other here: a plain open of one carries no flag that says so. The package
+    lists leave their folders out instead (`files_only`)."""
     host.proc(80, "/usr/bin/server")
     write_fds(host, 80, ["/srv/a (deleted)", "/srv/b", "socket:[11]", "pipe:[12]", "anon_inode:[eventfd]", "/dev/pts/1",
-                         "/memfd:x (deleted)", "/usr/lib/x86_64-linux-gnu", "/srv/c"], folders=["/usr/lib/x86_64-linux-gnu"])
-    (host.root / "proc/80/fdinfo/11").unlink()    # /srv/c's: closed after its link was read, so taken as a file
-    assert hkinv.open_files(80, str(host.root / "proc")) == {"/srv/a", "/srv/b", "/srv/c"}
+                         "/memfd:x (deleted)", "/usr/lib/x86_64-linux-gnu", "/srv/c"])
+    assert hkinv.open_files(80, str(host.root / "proc")) == {"/srv/a", "/srv/b", "/srv/c", "/usr/lib/x86_64-linux-gnu"}
 
 
 @pytest.mark.parametrize("table, state, listens", [("tcp", "0A", True), ("tcp6", "0A", True), ("tcp", "01", False),
@@ -350,11 +346,15 @@ def test_a_listener_is_read_from_the_processs_own_namespace(tool, host):
     assert hkinv.listens(80, proc)
 
 
-def test_an_open_folder_is_not_a_file_of_its_package(tool, host, fake):
+def test_a_folder_held_open_is_not_a_file_of_its_package(tool, host, fake):
+    """A plain open() of a folder (Go's os.Open) leaves no O_DIRECTORY in its fdinfo, so the folder is dropped where the
+    package's list is read: it is the parent of another line."""
     openssl_on_kev(host, fake)
-    host.files["libssl3"].append("/usr/lib/ssl")    # a package list names its folders
-    host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=["/usr/lib/ssl"], folders=["/usr/lib/ssl"])
+    host.files["libssl3"] += ["/usr/lib/ssl", "/usr/lib/ssl/openssl.cnf"]    # a dpkg list names its folders too
+    host.running(50, "/usr/sbin/webd", "webd", maps=[LOCALE], fds=["/usr/lib/ssl"])
     assert "cve:kev:" + A not in go(tool, host, fake).findings
+    host.running(51, "/usr/sbin/other", "other", maps=[LOCALE], fds=["/usr/lib/ssl/openssl.cnf"])    # a file of it still counts
+    assert "cve:kev:" + A in go(tool, host, fake).findings
 
 
 def test_setuid_file_counts_as_running(tool, host, fake):
@@ -1481,13 +1481,30 @@ def test_unknown_targets_give_the_same_exposed_findings_as_a_config_naming_every
     assert "Tunnel targets not known" in unknown and "Tunnel targets not known" not in readable
 
 
-def test_a_tunnel_config_read_whole_that_names_no_target_is_no_unknown_exposure(tool, host, fake, monkeypatch):
-    """Its exposure is known: none."""
+def test_a_tunnel_config_that_names_no_target_is_the_state_too(tool, host, fake, monkeypatch):
+    """Whole, and no target we read: the program may publish what the config says in a form we don't take (frp's
+    static_file, socks5 and http_proxy plugins have no local port), so every listener counts as exposed through it."""
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
     host.put("etc/t.toml", 'serverAddr = "203.0.113.5"\n')
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
     r = go(tool, host, fake)
-    assert r.rc == 0 and "Exposure not known" not in r and "Tunnel targets not known" not in r
+    assert r.rc == 0 and "Exposure not known" not in r
+    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (names no target we read)"
+            in r.text.splitlines())
+
+
+def test_a_target_named_by_a_host_name_we_cannot_place_counts_as_this_hosts(tool, host, fake, monkeypatch):
+    """Failing toward a push: a listener on that port is flagged, as for the host's own address. Another machine's
+    address is still not this host's."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunneld"})
+    host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.toml"])
+    host.package("webd", "1.0-1")
+    host.running(50, "/usr/sbin/webd", "webd")
+    host.ss = listener("127.0.0.1", 6543, "webd", 50)
+    hit(fake, record("DEBIAN-" + A, name="webd", vector=HIGH), name="webd", version="1.0-1")
+    for target, flagged in (("some-other-box", True), ("192.0.2.50", False)):
+        host.put("etc/t.toml", 'localIP = "%s"\nlocalPort = 6543\n' % target)
+        assert ("cve:net:" + A in go(tool, host, fake).findings) is flagged
 
 
 def test_an_image_whose_date_is_gone_does_not_stop_the_run(tool, host, fake):
@@ -2244,8 +2261,17 @@ def test_package_files_is_one_call(info, argv):
     def run(a, timeout=10, errors="replace"):
         calls.append(a)
         return 0, "/usr/bin/a\n/usr/share/\n\npackage diverts others to: /x\n", ""
-    assert hkinv.package_files(["b", "a"], info, run) == ({"/usr/bin/a", "/usr/share"}, True)
+    assert hkinv.package_files(["b", "a"], info, run) == ({"/usr/bin/a"}, True)    # pacman marks a folder with a `/`
     assert calls == [argv]
+
+
+def test_package_files_drop_a_folder_that_is_the_parent_of_another_line():
+    """dpkg and rpm list a package's folders as lines of their own, ancestors included; a folder with no line under it
+    (an empty one) is not told from a file."""
+    out = "/.\n/usr\n/usr/bin\n/usr/bin/a\n/usr/lib/x\n/usr/lib/x/y\n/var/empty-dir\n/usr/lib\n"
+    assert hkinv.package_files(["a"], DEB, lambda a, t=10, errors="replace": (0, out, "")) == (
+        {"/usr/bin/a", "/usr/lib/x/y", "/var/empty-dir"}, True)
+    assert hkinv.files_only(["/a", "/a/b", "relative", "/c/"]) == {"/a/b"}
 
 
 def test_package_files_that_fail_say_so():
@@ -2538,13 +2564,43 @@ def test_dpkg_that_cannot_compare_pushes_and_says_why(tool, uhost, fake):
     assert "Ubuntu's status didn't clear it (dpkg could not compare the versions): %s (webd)" % A in r
 
 
-def test_ubuntu_not_answering_pushes_as_before_and_says_why(tool, uhost, fake):
+def test_ubuntu_not_answering_holds_the_asked_hits_back_and_the_run_is_incomplete(tool, uhost, fake):
+    """Like OSV or KEV not answering (the user's pick, 2026-11-11, "Wait for the answer"): nothing prints for the hits
+    Ubuntu was to be asked about, so nothing pushes and nothing closes, and the run is exit 3."""
     ubuntu_daemon(uhost, fake, A, B)
     fake.replies["/ubuntu"] = [("status", 503)] * 3
-    r = go(tool, uhost, fake)
-    assert {"cve:net:" + A, "cve:net:" + B} <= set(r.findings) and r.rc == 0
-    assert "Ubuntu's status didn't clear it (ubuntu.com did not answer (HTTP 503)): %s (webd), %s (webd)" % (A, B) in r
+    r = go(tool, uhost, fake, ["--detail"])
+    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
+    assert "Not answered: ubuntu.com did not answer (HTTP 503)" in r.text.splitlines()
+    assert "%s (webd): no status (waiting: ubuntu.com did not answer)" % A in r    # the detail names what waits
+    assert r.findings["cve:not-asked"].text == "ubuntu.com did not answer (HTTP 503)" and "didn't clear it" not in r
     assert len(ubuntu_asked(fake)) == 3    # its tries for the first; the second isn't asked into the same silence
+
+
+def test_ubuntu_not_answering_holds_back_a_known_exploited_hit_too(tool, uhost, fake):
+    ubuntu_daemon(uhost, fake, A, vector=LOW)
+    fake.add_kev(A)
+    fake.replies["/ubuntu"] = [("status", 503)] * 3
+    r = go(tool, uhost, fake)
+    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
+
+
+def test_what_ubuntu_answered_before_it_fell_silent_stands(tool, uhost, fake):
+    ubuntu_daemon(uhost, fake, A, B, C)
+    ubuntu_says(fake, A, "not-affected")
+    fake.replies["/ubuntu"] = [("pass",)] + [("status", 503)] * 3    # A's answer, then B's three tries
+    r = go(tool, uhost, fake)
+    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"}
+    assert "Ubuntu says not affected or fixed in this release: %s (webd)" % A in r
+    assert ubuntu_asked(fake) == ["/ubuntu/%s.json" % k for k in (A, B, B, B)]    # C isn't asked into the silence
+
+
+def test_a_tapped_hit_is_never_asked_into_the_silence(tool, uhost, fake):
+    """A tapped hit is not asked about and prints nothing either way: only A's tries are spent."""
+    ubuntu_daemon(uhost, fake, A, B)
+    fake.replies["/ubuntu"] = [("status", 503)] * 3
+    r = go(tool, uhost, fake, ["expected=cve:net:" + B])
+    assert r.rc == 3 and set(r.findings) == {"cve:not-asked"} and ubuntu_asked(fake) == ["/ubuntu/%s.json" % A] * 3
 
 
 def test_a_record_of_an_unknown_shape_costs_that_cve_alone(tool, uhost, fake):

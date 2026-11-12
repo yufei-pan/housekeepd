@@ -19,11 +19,12 @@ On an Ubuntu host, a hit that would print as one of those is asked of Ubuntu's o
 of those CVEs go from the host to ubuntu.com: Ubuntu saying `not-affected`, or `released` at or below the installed
 version (by the host's dpkg), takes it off both tiers; `needs-triage` takes it off `net` alone, and the card says it
 waits on Ubuntu. Debian rating a hit `unimportant` (in OSV's record) takes it off `net`; a known-exploited one still
-pushes, and the card says Debian rates it unimportant. Any other answer, or none, changes nothing, and the card says
-why.
+pushes, and the card says Debian rates it unimportant. An Ubuntu answer that doesn't settle the hit (no such package or
+release entry, a word or shape we don't know) changes nothing, and the card says why. ubuntu.com not answering is a source
+not answered: the hits it was to be asked about print nothing that run.
 
-Exit 3, with the note `cve:not-asked`, when anything didn't answer: an absence counts only when it was asked and
-answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
+Exit 3, with the note `cve:not-asked`, when anything didn't answer, ubuntu.com included: an absence counts only when it
+was asked and answered, so nothing closes and no baseline is taken. Only names and versions leave the host for OSV (a Go program's
 module path and a local Rust crate's name go too: docs/limitations.md), and on Ubuntu the IDs of the CVEs that would
 push go to ubuntu.com."""
 from collections import Counter, namedtuple
@@ -93,7 +94,8 @@ class Vuln:
     ubuntu: Optional[str] = None    # Ubuntu's status in this release, when it was asked and answered
     ubuntu_fix: Optional[str] = None    # the version a `released` names
     fixed_here: bool = False    # `released` at or below the installed version
-    ubuntu_unread: str = ""    # why Ubuntu was asked and its status could not be read
+    ubuntu_unread: str = ""    # why Ubuntu answered and its status could not be read: the hit pushes
+    waits: bool = False    # ubuntu.com was to be asked and didn't answer: the hit prints nothing until it does
 
     def cleared(self):
         """Off both tiers: Ubuntu says this release doesn't have it, or fixed it at or below the installed version."""
@@ -770,15 +772,18 @@ def would_push(subjects, kev, expected):
 def ask_ubuntu(r, subjects, kev, expected):
     """Ubuntu's own status, on an Ubuntu host, for each hit that would push in a package of the host's release (a kept
     container on that release shares it): a few questions a run, so nothing is kept. `released` is compared with the
-    installed version by the host's dpkg. A question not answered leaves the hit as it was and writes why on it. Each
-    CVE's record is fetched once; one of a shape we don't know costs that CVE alone, and ubuntu.com not answering stops
-    the asking: the rest would spend their tries on the same silence."""
+    installed version by the host's dpkg. Ubuntu answering, but not settling the hit (no such package or release entry, a
+    word or shape we don't know, dpkg that can't compare), leaves it as it was and writes why on it: it pushes. ubuntu.com
+    not answering is a source not answered, like OSV or KEV: the hits it was to be asked about wait (`Vuln.waits`), so
+    they print nothing this run, and the run is exit 3. Each CVE's record is fetched once; one of a shape we don't know
+    costs that CVE alone, and ubuntu.com not answering stops the asking: the rest would spend their tries on the same
+    silence."""
     ecosystem = hkinv.ecosystem(r.info)
     if r.info.id != "ubuntu" or not ecosystem:
         return
     asked = [(key, s) for key in sorted(would_push(subjects, kev, expected))
              for s in subjects if s.ecosystem == ecosystem and key in s.vulns]
-    records, failed, compared = {}, "", {}
+    records, compared = {}, {}
 
     def at_or_above(installed, fixed):
         if (installed, fixed) not in compared:
@@ -795,14 +800,14 @@ def ask_ubuntu(r, subjects, kev, expected):
         if not r.info.codename:
             v.ubuntu_unread = "this release's name not known"
             continue
-        if failed:
-            v.ubuntu_unread = failed
-            continue
         if key not in records:
-            try:
-                records[key] = r.feeds.ubuntu_record(key)
-            except NotAnswered as e:
-                failed = v.ubuntu_unread = "ubuntu.com did not answer (%s)" % e
+            if not r.facts.missed("ubuntu.com"):    # once it failed, the rest would spend their tries on the same silence
+                try:
+                    records[key] = r.feeds.ubuntu_record(key)    # a record may be any JSON, null included
+                except NotAnswered as e:
+                    r.facts.miss("ubuntu.com", str(e))
+            if key not in records:
+                v.waits = True
                 continue
         if records[key] is cvefeeds.NO_RECORD:
             v.ubuntu_unread = "Ubuntu has no record of it"
@@ -877,7 +882,7 @@ def gather(os_info, feeds, run, root="/", expected=()):
     procs, host_procs, host_key = hkinv.read_procs(r.proc, silent)
     host_pids = {p.pid for p in host_procs}
     unseen = []
-    socks, targets, ips, unknown_tunnels, _ = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
+    socks, targets, ips, unknown_tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
     if unknown_tunnels:    # it may publish any listener here, so every one counts as exposed through it, and the run is
         #   whole (the user's pick, 2026-11-11, "One finding, whole runs")
         targets = targets | {hkinv.EVERY_LISTENER}
@@ -1039,13 +1044,14 @@ def fix_words(subjects, key):
 
 
 def tiers(subjects, kev):
-    """({CVE: subjects} on the list, {CVE: subjects} exposed and rated high), less what Ubuntu's own status clears;
+    """({CVE: subjects} on the list, {CVE: subjects} exposed and rated high), less what Ubuntu's own status clears and the
+    hits waiting for ubuntu.com to answer;
     Ubuntu's `needs-triage` and Debian's `unimportant` keep a hit off `net` alone: a known-exploited one still pushes
     (the user's pick, 2026-11-11, "Push, with a note")."""
     listed, net = {}, {}
     for s in subjects:
         for key, v in s.vulns.items():
-            if v.cleared():
+            if v.cleared() or v.waits:
                 continue
             if key in kev:
                 listed.setdefault(key, []).append(s)
@@ -1055,13 +1061,17 @@ def tiers(subjects, kev):
 
 
 def ubuntu_rows(facts):
-    """[(CVE, package, what Ubuntu said, and why it didn't clear the hit)] for each hit Ubuntu was asked about."""
+    """[(CVE, package, what Ubuntu said, and why it didn't clear the hit)] for each hit Ubuntu was asked about; one still
+    waiting for ubuntu.com says so."""
     rows = []
     for s in sorted(facts.subjects, key=lambda s: (s.name, s.version)):
         for key, v in sorted(s.vulns.items()):
-            if not (v.ubuntu or v.ubuntu_unread):
+            if not (v.ubuntu or v.ubuntu_unread or v.waits):
                 continue
             said = v.ubuntu or "no status"
+            if v.waits:
+                rows.append((key, s.name, said + " (waiting: ubuntu.com did not answer)"))
+                continue
             if v.ubuntu_fix:
                 where = "at or below" if v.fixed_here else "above" if not v.ubuntu_unread else "beside"
                 said += " in %s, %s the installed %s" % (v.ubuntu_fix, where, s.version)

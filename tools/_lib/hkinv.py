@@ -17,7 +17,6 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
 import stat
 
 import hktool
@@ -392,12 +391,20 @@ def kernel_package(release, os_info, run=run_cmd):
     return owned.get(path, "").split(":")[0], ok
 
 
+def files_only(lines):
+    """The files among the paths of package lists, as a set. A list names its folders too, which a process may hold open
+    without running anything of the package: in a dpkg or rpm list a folder is the parent of another line, and pacman
+    marks one with a trailing `/` (apk lists files only). So both go."""
+    paths = {line for line in lines if line.startswith("/")}    # dpkg adds lines about diversions
+    folders = {p.rsplit("/", 1)[0] for p in paths} | {p.rstrip("/") for p in paths if p.endswith("/")} | {"/."}    # dpkg's root
+    return {p for p in paths if not p.endswith("/") and p not in folders}
+
+
 def package_files(names, os_info, run=run_cmd):
-    """({path}, ok): every path the host's packages `names` list, folders too, in one call. ok False says nothing."""
+    """({path}, ok): every file the host's packages `names` list (`files_only`), in one call. ok False says nothing."""
     argv = {"dpkg": ["dpkg-query", "-L"], "pacman": ["pacman", "-Qlq"], "rpm": ["rpm", "-ql"]}
     rc, out, _ = run(argv[package_manager(os_info)] + sorted(names), COMMAND_S, errors="surrogateescape")
-    files = {line.rstrip("/") for line in out.splitlines() if line.startswith("/")}    # dpkg adds lines about diversions
-    return files, rc == 0
+    return files_only(out.splitlines()), rc == 0
 
 
 INDEPENDENT = frozenset(("all", "noarch", "any"))    # the machine of a package with no machine code in it: dpkg's word,
@@ -764,7 +771,7 @@ def container_package_files(root, wanted):
             if text is None:
                 ok = False
                 continue
-            paths = {m.group().rstrip("/") for m in _LIST_LINE.finditer(text)}
+            paths = files_only(m.group() for m in _LIST_LINE.finditer(text))
         found.setdefault(key, set()).update(paths)
     return found, {key for key, alone in independent.items() if alone}, ok
 
@@ -1417,24 +1424,14 @@ def _fd_targets(pid, proc):
     return found
 
 
-_FD_FLAGS = re.compile(r"^flags:\s*([0-7]+)\s*$", re.M)
-
-
-def _folder(pid, fd, proc):
-    """The descriptor is open on a folder, by the flags it was opened with (/proc/<pid>/fdinfo/<fd>): a stat through
-    /proc/<pid>/fd would reach the file itself, which can hang on a dead mount or touch an off-limits path. One whose
-    flags can't be read (closed meanwhile) is taken as a file."""
-    m = _FD_FLAGS.search(_text(_proc_text("%s/%s/fdinfo/%s" % (proc, pid, fd))))
-    return bool(m and int(m.group(1), 8) & os.O_DIRECTORY)
-
-
 def open_files(pid, proc="/proc"):
     """The paths of the files a process has open, beside mapped_files' maps: a JVM reads its .jar files so, with none
-    mapped. Sockets, pipes, devices and shared memory are not files, and nor is a folder: package lists name folders,
-    and a process holding `/proc` or a library folder open runs nothing of the packages in it."""
+    mapped. Sockets, pipes, devices and shared memory are not files. A folder held open is listed as a path all the
+    same (a plain open of one carries no flag that says so), and package lists leave their folders out
+    (`files_only`), so it matches nothing."""
     found = set()
-    for fd, target in _fd_targets(pid, proc):
-        if target.startswith("/") and not target.startswith(_NOT_FILES) and not _folder(pid, fd, proc):
+    for _, target in _fd_targets(pid, proc):
+        if target.startswith("/") and not target.startswith(_NOT_FILES):
             found.add(target[:-len(_DELETED)] if target.endswith(_DELETED) else target)
     return found
 
@@ -1513,21 +1510,19 @@ def _ip(text):
     return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
 
 
-SELF = "<this host>"    # a target named by this host's own name: any of its addresses
+def _placed(ip):
+    """True when `ip` is an address; anything else is a name we can't place (only loopback's `localhost` is)."""
+    try:
+        ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    return True
 
 
-def _own_names():
-    name = socket.gethostname().lower()
-    return {name, name.split(".")[0]} - {""}
-
-
-def _target_ip(text):
-    """The address a tunnel's target names, in one spelling: as `_ip` reads it, with 0.0.0.0 and :: (which connect to
-    loopback) as loopback, and this host's own name as SELF. Any other name matches no listener."""
-    t = text.strip("[]")
-    if t.lower() in _own_names():
-        return SELF
-    ip = _ip(t)
+def target_address(text):
+    """The address a tunnel's target names, in one spelling: as `_ip` reads it (a name in lower case), with 0.0.0.0 and ::
+    (which connect to loopback) as loopback. A name that isn't an address stays a name: `here` counts it as this host's."""
+    ip = _ip(text.strip("[]").lower())
     try:
         if ipaddress.ip_address(ip).is_unspecified:
             return TUNNEL_DEFAULT_IP if ":" not in ip else "::1"
@@ -1536,14 +1531,12 @@ def _target_ip(text):
     return ip
 
 
-def _here(ip, ips):
-    """True when a tunnel target address is this host's: one of its own addresses, anything in 127.0.0.0/8, SELF."""
-    if ip == SELF or ip in ips:
+def here(ip, ips):
+    """True when a tunnel target address is this host's: one of its own addresses, anything in 127.0.0.0/8, or a name we
+    can't place, which counts as this host's, so a listener on its port is flagged: that fails toward a push."""
+    if not _placed(ip) or ip in ips:
         return True
-    try:
-        return ipaddress.ip_address(ip).is_loopback
-    except ValueError:
-        return False
+    return ipaddress.ip_address(ip).is_loopback
 
 
 def own_ips(run=run_cmd):
@@ -1605,29 +1598,43 @@ def _readable(key, value):
 
 
 def _pair(values, targets):
-    """Adds the target of one section's `localIP` and `localPort`, whichever came first. A value not read (None) names
-    no target: a port beside an address we can't read is not guessed onto loopback."""
+    """Adds the target of one section's `localIP` and `localPort`, whichever came first, and says whether it did. A value
+    not read (None) names no target: a port beside an address we can't read is not guessed onto loopback."""
     port = _port(values.get("localPort") or "")
     ip = values.get("localIP", TUNNEL_DEFAULT_IP)
-    if port is not None and ip is not None:
-        targets.add((_target_ip(ip), port))
+    added = port is not None and ip is not None
+    if added:
+        targets.add((target_address(ip), port))
     values.clear()
+    return added
+
+
+_PROXY = re.compile(r"\[\[\s*proxies\s*\]\]")    # frp's TOML header of one published service
+_PROXY_PART = re.compile(r"\[\[?\s*proxies\s*\.")    # a table of that service (`[proxies.plugin]`), whose `localAddr` is its target
 
 
 def _config_targets(text):
     """({(ip, port)}, [`includes` entries], whole) from a tunnel config. Those files hold tokens: a line is either read by
     the one regex or dropped, and nothing of it is kept. Any line starting `[` ends a pair; `localAddr` holds
     `host:port`. `whole` is False when an `includes` line was not a list of quoted strings on one line, a line that
-    isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`), or a
-    target key's value is not one we read (`_readable`: a template the tunnel program fills from its environment)."""
+    isn't a comment names a target key in a form the regex doesn't take (an inline table, an old `local_port`), a
+    target key's value is not one we read (`_readable`: a template the tunnel program fills from its environment), or a
+    `[[proxies]]` block gives no target at all: frp publishes such a service (`static_file`, `socks5` and `http_proxy`
+    plugins have no local port), so the file names a publication we can't place."""
     targets, values, entries, whole = set(), {}, [], True
+    gave = None    # None outside a `[[proxies]]` block; inside one, whether it has given a target
     for line in text.splitlines():
-        if line.lstrip().startswith("["):
-            _pair(values, targets)
+        head = line.lstrip()
+        if head.startswith("["):
+            if _pair(values, targets) and gave is not None:
+                gave = True
+            if _PROXY.match(head) or not _PROXY_PART.match(head):    # a new service, or a table of something else
+                whole = whole and gave is not False
+                gave = False if _PROXY.match(head) else None
             continue
         m = _TUNNEL_LINE.match(line)
         if not m:
-            if _TARGET_WORD.search(line) and not line.lstrip().startswith(("#", ";")):
+            if _TARGET_WORD.search(line) and not head.startswith(("#", ";")):
                 whole = False
             continue
         if m.group(3):
@@ -1640,11 +1647,13 @@ def _config_targets(text):
             values[m.group(1)] = None
         elif m.group(1) == "localAddr":
             host, _, port = m.group(2).rpartition(":")
-            targets.add((_target_ip(host or TUNNEL_DEFAULT_IP), _port(port)))
+            targets.add((target_address(host or TUNNEL_DEFAULT_IP), _port(port)))
+            gave = True if gave is not None else None
         else:
             values[m.group(1)] = m.group(2)
-    _pair(values, targets)
-    return targets, entries, whole
+    if _pair(values, targets) and gave is not None:
+        gave = True
+    return targets, entries, whole and gave is not False
 
 
 def _include_files(entry, names):
@@ -1669,20 +1678,22 @@ TUNNEL_NO_CONFIG = "no config named"    # why a tunnel program's targets aren't 
 TUNNEL_OWN_ROOT = "in a root of its own"
 TUNNEL_UNREAD = "config not read"    # ... or a file that failed: missing, refused or over the limit alike, so a path the
 #   walker refused is never looked at again
-TUNNEL_NOT_WHOLE = "config not read whole"
+TUNNEL_NOT_WHOLE = "config not read whole"    # a config or an include, one rule for both (_config_targets)
 TUNNEL_INCLUDE = "an include not read"
+TUNNEL_NO_TARGET = "names no target we read"    # every file was read whole, and none gave a target
 TUNNEL_FILE_WHYS = (TUNNEL_UNREAD, TUNNEL_NOT_WHOLE, TUNNEL_INCLUDE)
 
 
-def tunnel_targets(procs, programs, read=None, root="/", names=None, empty=None, unknown=None):
+def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=None):
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
-    `includes` name, one level deep: an included file's own `includes` is not followed, and each file is read once.
-    `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them, through the walker, never
-    an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker, which
-    refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
-    process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
-    known: TUNNEL_NO_CONFIG, or one of TUNNEL_FILE_WHYS for a file or folder that gave nothing. A program that names a
-    config, and whose configs and includes were all read whole and give it no target, goes on `empty`, if given."""
+    `includes` name, one level deep: frp reads `includes` from the main config only and takes only proxies from an
+    included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. Each file is read
+    once, and a config and an include go through the one rule. `read(path)` gives a file's bytes or None; by default at
+    most TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path. `names(folder)` gives a folder's sorted
+    names, its sub-folders left out, or None; by default through the walker, which refuses an off-limits folder at the
+    step that names it, before opening it. A relative path is against the process's /proc/<pid>/cwd. `unknown`, if given,
+    gets (program, why) for each reason a program's targets aren't known: TUNNEL_NO_CONFIG, one of TUNNEL_FILE_WHYS for a
+    file or folder that gave nothing or wasn't read whole, or TUNNEL_NO_TARGET when its files were whole and name none."""
     if read is None or names is None:
         globs = hktool.off_limits()
     if read is None:
@@ -1699,10 +1710,14 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, empty=None,
             folders[folder] = names(folder)
         return folders[folder]
 
-    def included(path):
+    def taken(path):
+        """(targets, includes entries, whole) of a file, or None when it wasn't read."""
         if path not in files:
-            data = read(path)
-            files[path] = None if data is None else _config_targets(_text(data))[0]
+            try:
+                data = read(path) if path.startswith("/") else None
+            except OSError:
+                data = None
+            files[path] = None if data is None else _config_targets(_text(data))
         return files[path]
 
     for p in procs:
@@ -1716,39 +1731,33 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, empty=None,
         def absolute(path):
             return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
 
+        configs = _config_paths(p.argv)
         whys, reached = [], set()    # this program's
-        for path in _config_paths(p.argv):
-            path = absolute(path) or path
-            try:
-                data = read(path) if path.startswith("/") else None
-            except OSError:
-                data = None
-            if data is None:
-                whys.append(TUNNEL_UNREAD)
+        todo = [(absolute(path) or path, TUNNEL_UNREAD, True) for path in configs]    # (file, why it failed, a config)
+        while todo:
+            path, failed, config = todo.pop()
+            got = taken(path)
+            if got is None:
+                whys.append(failed)
                 continue
-            found, entries, whole = _config_targets(_text(data))
+            found, entries, whole = got
             reached |= found
             if not whole:
                 whys.append(TUNNEL_NOT_WHOLE)
-            for entry in entries:
+            for entry in entries if config else ():    # only the main config's includes count
                 entry = absolute(entry)
                 matches = _include_files(entry, listed) if entry else None
                 if matches is None:
                     whys.append(TUNNEL_INCLUDE)
-                for match in matches or ():
-                    got = included(match)
-                    if got is None:
-                        whys.append(TUNNEL_INCLUDE)
-                    else:
-                        reached |= got
+                todo.extend((match, TUNNEL_INCLUDE, False) for match in matches or ())
         targets |= reached
         program = os.path.basename(p.exe)
-        if not reached and not whys and _config_paths(p.argv) and empty is not None:
-            empty.append(program)
         if unknown is not None:
+            if not configs:
+                whys.append(TUNNEL_NO_CONFIG)
+            elif not reached and not whys:
+                whys.append(TUNNEL_NO_TARGET)
             unknown.extend((program, why) for why in sorted(set(whys)))
-            if not _config_paths(p.argv):
-                unknown.append((program, TUNNEL_NO_CONFIG))
     return targets
 
 
@@ -1773,7 +1782,8 @@ def tunneled(sock, targets, ips):
         return True
     addr = _ip(sock.addr)
     for ip, port in targets:
-        if port == sock.port and _here(ip, ips) and (sock.addr in WILDCARDS or (addr in ips if ip == SELF else ip == addr)):
+        if port == sock.port and here(ip, ips) and (
+                sock.addr in WILDCARDS or (ip == addr if _placed(ip) else addr in ips)):    # a name: any of our addresses
             return True
     return False
 
@@ -1792,32 +1802,32 @@ def exposed_flags(socks, targets, own):
 
 
 def read_exposure(host_procs, other_procs, run, root, silent):
-    """(sockets, tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)], the programs
-    whose configs name no target): `ss` and read_tunnels."""
+    """(sockets, tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): `ss` and
+    read_tunnels."""
     rc, ss_text, _ = run(["ss", "-Hltnup"], SS_TIMEOUT_S)
     if rc != 0:
         silent.append("sockets")
-    targets, ips, unknown, empty = read_tunnels(host_procs, other_procs, run, root, silent)
-    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unknown, empty
+    targets, ips, unknown = read_tunnels(host_procs, other_procs, run, root, silent)
+    return parse_ss(ss_text) if rc == 0 else [], targets, ips, unknown
 
 
 def read_tunnels(host_procs, other_procs, run, root, silent):
-    """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)], the programs whose
-    configs were read whole and name no target): the one reading of the tunnels the CVE watch, the Security card and the
-    inventory share, and the one place that decides a tunnel's targets are unknown: it was started with no config
-    named, or in a root of its own, or a config or include failed (TUNNEL_FILE_WHYS). Nothing stands in for the
-    targets not known here: each tool says what that state means for it (`unknown_text`; the CVE watch adds
-    EVERY_LISTENER, the Security card raises one finding a program)."""
-    unknown, empty = [], []
+    """(tunnel targets, this host's addresses, [(tunnel program, why its targets aren't known)]): the one reading of the
+    tunnels the CVE watch, the Security card and the inventory share, and the one place that decides a tunnel's targets
+    are unknown: it was started with no config named, or in a root of its own, or a config or include failed or wasn't
+    whole (TUNNEL_FILE_WHYS), or its files gave no target at all (TUNNEL_NO_TARGET). Nothing stands in for the targets
+    not known here: each tool says what that state means for it (`unknown_text`; the CVE watch adds EVERY_LISTENER, the
+    Security card raises one finding a program)."""
     programs = tunnel_programs()
-    targets = tunnel_targets(host_procs, programs, root=root, empty=empty, unknown=unknown)
+    unknown = []
+    targets = tunnel_targets(host_procs, programs, root=root, unknown=unknown)
     unknown += [(os.path.basename(p.exe), TUNNEL_OWN_ROOT) for p in other_procs if os.path.basename(p.exe) in programs]
     ips = {"127.0.0.1", "::1"}
     if targets:
         ips, ok = own_ips(run)
         if not ok:
             silent.append("addresses")
-    return targets, ips, sorted(set(unknown)), empty
+    return targets, ips, sorted(set(unknown))
 
 
 def unknown_text(unknown):

@@ -244,8 +244,13 @@ class Feeds:
     read and `deadline` the whole answer, so a feed that trickles can't hold a run. `budget` is the bytes this object
     may read in all; `left` is what remains of it."""
 
-    def __init__(self, osv=OSV_URL, kev=KEV_URL, tracker=TRACKER_URL, timeout=30, tries=3, pause=time.sleep,
-                 budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL):
+    def __init__(self, osv=OSV_URL, kev=KEV_URL, tracker=TRACKER_URL,
+                 timeout=30,    # seconds urllib waits on one socket step (connect, first byte, a read). `deadline` is only
+                 #   checked between reads, so without it a stalled read hangs the run until the tool's 10-minute limit,
+                 #   which fails the whole run. 30 s covers every Ubuntu record measured on 2026-11-11: 22 real hits, 14
+                 #   under 2.5 s and the slowest 26.7 s, whose second ask took 0.5 to 3.6 s; 45 more cold records, median
+                 #   0.8 s, p95 3.4 s, max 4.6 s. The slow tail is a large record on a cold cache, and the next try is fast
+                 tries=3, pause=time.sleep, budget=None, deadline=ANSWER_S, ubuntu=UBUNTU_URL):
         self.osv_url, self.kev_url, self.tracker_url, self.ubuntu_url = osv.rstrip("/"), kev, tracker, ubuntu.rstrip("/")
         self.timeout, self.tries, self.pause, self.deadline = timeout, tries, pause, deadline
         self.left = RUN_MAX if budget is None else budget

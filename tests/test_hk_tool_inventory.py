@@ -1211,13 +1211,14 @@ def test_a_tunnel_program_with_no_config_named_says_exposure_is_not_known(tool, 
     assert r.rc == 0 and "Exposure not known: tunnelc" in r.text and "Not answered" not in r.text
 
 
-def test_a_tunnel_program_whose_config_gives_no_target_has_known_exposure(tool, world, monkeypatch):
-    """Read whole, it publishes nothing here: not "Exposure not known", the CVE card's answer too."""
+def test_a_tunnel_program_whose_configs_give_no_target_is_not_known_either(tool, world, monkeypatch):
+    """Read whole and naming no target we read, it may publish what a form we don't take says (frp's static_file, socks5
+    and http_proxy plugins have no local port): "Exposure not known", not a source that failed."""
     world.put("run/t.toml", 'serverAddr = "203.0.113.5"\n')
     world.proc(331, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     r = world.go(tool)
-    assert r.rc == 0 and "Exposure not known" not in r.text and "Not answered" not in r.text
+    assert r.rc == 0 and "Exposure not known: tunnelc" in r.text and "Not answered" not in r.text
 
 
 def test_a_tunnel_config_naming_a_target_in_a_form_not_read_is_not_answered(tool, world, monkeypatch):
@@ -1263,11 +1264,49 @@ def test_an_includes_line_followed_by_a_long_run_of_spaces_is_not_quadratic():
     assert time.monotonic() - start < 10 and not whole and entries == []
 
 
-def test_a_tunnel_program_that_gives_a_target_is_neither_unknown_nor_empty():
-    unknown, empty = [], []
+def test_a_tunnel_program_that_gives_a_target_is_not_unknown():
+    unknown = []
     got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read=lambda path: b"localPort = 41700\n",
-                               unknown=unknown, empty=empty)
-    assert got == {("127.0.0.1", 41700)} and unknown == [] and empty == []
+                               unknown=unknown)
+    assert got == {("127.0.0.1", 41700)} and unknown == []
+
+
+def test_a_program_whose_configs_name_no_target_is_unknown():
+    unknown = []
+    configs = {"/x.toml": b'serverAddr = "203.0.113.5"\n[[visitors]]\nname = "v"\n'}
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read=configs.get, unknown=unknown)
+    assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_NO_TARGET)] and hkinv.TUNNEL_NO_TARGET == "names no target we read"
+
+
+def test_a_proxy_block_that_gives_no_target_makes_its_file_not_whole():
+    """frp publishes a service whose plugin has no local port (static_file, socks5, http_proxy): a mixed config is the
+    likely form, and what it publishes is not the targets the file's other blocks name."""
+    config = ('[[proxies]]\nname = "a"\nlocalPort = 8080\n[[proxies]]\nname = "files"\ntype = "tcp"\n[proxies.plugin]\n'
+              'type = "static_file"\nlocalPath = "/srv"\n')
+    targets, entries, whole = hkinv._config_targets(config)
+    assert targets == {("127.0.0.1", 8080)} and not whole
+    unknown = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c/x.toml"])], {"tunnelc"}, read={"/x.toml": config.encode()}.get, unknown=unknown)
+    assert got == {("127.0.0.1", 8080)} and unknown == [("tunnelc", hkinv.TUNNEL_NOT_WHOLE)]
+
+
+@pytest.mark.parametrize("config", [
+    '[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\n[[proxies]]\nname = "a"\nlocalPort = 8080\n',
+    '[[proxies]]\nname = "socks"\n[proxies.plugin]\ntype = "socks5"\n[[visitors]]\nname = "v"\n',
+    '[[proxies]]\nname = "web"\nlocalIP = "127.0.0.1"\n[other]\nlocalPort = 8080\n',
+], ids=["a blank block, then a block with a target", "a blank block, then visitors", "an address with no port"])
+def test_a_proxy_block_that_gives_no_target_is_judged_when_the_next_table_starts(config):
+    assert hkinv._config_targets(config)[2] is False
+
+
+@pytest.mark.parametrize("config", [
+    '[[proxies]]\nname = "a"\nlocalPort = 8080\n[[proxies]]\nname = "b"\nlocalIP = "127.0.0.1"\nlocalPort = 8081\n',
+    '[[proxies]]\nname = "a"\n[proxies.plugin]\ntype = "https2http"\nlocalAddr = "127.0.0.1:8080"\n',
+    '[[proxies]]\nname = "a"\nlocalPort = 8080\n[proxies.transport]\nuseEncryption = true\n[[visitors]]\nname = "v"\n',
+    '[[visitors]]\nname = "v"\n[[proxies]]\nname = "a"\nlocalPort = 8080\n',
+], ids=["two blocks", "plugin address", "a table of the block, then visitors", "visitors first"])
+def test_a_proxy_block_that_gives_a_target_keeps_its_file_whole(config):
+    assert hkinv._config_targets(config)[2] is True
 
 
 def test_an_include_that_cannot_be_read_makes_the_targets_unknown():
@@ -1301,9 +1340,10 @@ def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, mo
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
 
 
-def test_this_hosts_own_name_reaches_its_listeners_and_another_name_does_not(tool, world, monkeypatch):
-    monkeypatch.setattr(hkinv.socket, "gethostname", lambda: "Box.example")
-    world.put("run/t.toml", 'localAddr = "box:41013"\n[[proxies]]\nlocalIP = "other"\nlocalPort = 41014\n')
+def test_a_name_we_cannot_place_counts_as_this_hosts_and_another_address_does_not(tool, world, monkeypatch):
+    """A host name is not resolved: failing toward a push, a listener on its port is flagged. An address of another
+    machine is another machine's to judge."""
+    world.put("run/t.toml", 'localAddr = "Box.example:41013"\n[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 41014\n')
     world.proc(342, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     world.proc(343, "/opt/web/server")
