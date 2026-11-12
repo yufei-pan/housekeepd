@@ -762,8 +762,7 @@ entries go last, in the same commit as the change:
   nothing, with no rule of its own, and an included file of comments is whole. The same rule took the command line (a
   program counts as read only when started with one config file and nothing else: `--config-dir d` makes frp ignore
   `-c`) and the include patterns (only `*` and `?`: Go's `filepath.Match` and Python's `fnmatch` pick different files for
-  `[^a]`). The inventory says "Exposure not known" for every one of these causes, exit 0, since a state that lasts is no
-  exit 3.
+  `[^a]`). The inventory says "Exposure not known" for every one of these causes, exit 0 (see the lesson below).
 - Why we had to change: three reviews in a row each found another form frp reads and the reader dropped: a store (services
   added through frp's admin API), `includes` in YAML or JSON, names in another case, a quoted `"includes"`, an INI
   `[proxies.x]`. The same forms hid a published service beside a real one, which is the shape of every
@@ -774,9 +773,46 @@ entries go last, in the same commit as the change:
   list of someone else's grammar has no end. The reader was lenient by default, which is what "parse outside text with
   our own strict rule" and "an absence counts as evidence only when the source was asked and answered" forbid.
 - Lesson: read a config by an allow rule. What the reader doesn't understand is unknown, never harmless; the unknown state
-  then needs no rule of its own for "nothing here", since what is read whole and holds no service publishes none. The cost,
-  approved: a harmless style the reader doesn't know (a wrapped list, a newer frp's key) costs one push until the reader
-  learns it. The review of its first build found inputs it had not reached, not file forms: `version` (a name
-  declared in another file of frp's source), a leftover `localPort` beside a plugin, a key twice in two cases, a bracket in
-  an include pattern, the command line. The allow rule belongs on every input the reading depends on, not only on the file. The same day: a service frp skips (`enabled = false`, `start`) stays a known limitation, and a card line for a
-  config newer than its running frpc is deferred (docs/limitations.md).
+  then needs no rule of its own for "nothing here", since what is read whole and holds no service publishes none. The
+  cost, approved: a harmless style the reader doesn't know (a wrapped list, a newer frp's key) costs one push until the
+  reader learns it. The review of its first build found inputs it had not reached (`version`, a name declared in another
+  file of frp's source; a bracket in an include pattern; the command line) and forms where its own notes on TOML's
+  tables were wrong (a leftover `localPort` beside a plugin, a key twice in two cases). The allow rule belongs on every
+  input the reading depends on, not only on the file. The inventory's answer changed with it, for every cause, an unread
+  config or include too: master said `Not answered: tunnel config` and exited 3, and it now says `Exposure not known:
+  <program>` and exits 0, since a state that lasts is a finding, not exit 3 (the 2026-11-01 lesson). The same day: a
+  service frp skips (`enabled = false`, `start`) stays a known limitation, and a card line for a config newer than its
+  running frpc is deferred (docs/limitations.md).
+
+## 2026-11-11 Parse, then apply the rules to the tree
+- Changed: `hkinv._config_targets` takes a file's bytes and parses them with tomli 2.5.0 (the parser Python ships as
+  `tomllib`), shipped in `tools/_lib/tomli` and used on every host; then frp 0.72.0's own steps are applied to the
+  parsed tree: a template or, in a main config, a go-ini `[common]` section line first (frp reads such a file as INI, a
+  TOML string included); names folded as Go's `bytes.EqualFold` matches them (case, the long s, the Kelvin sign), and
+  two names of one table that fold to one are "targets not known"; frp's top-level names; a target read only at a
+  service's own `localIP`/`localPort` or, with a plugin, the plugin's `localAddr`. Gone: the line shapes, the per-table
+  notes (`block`, `plugin`, `values`, `section`, `seen`) and three whys ("a line that is no table header or key =
+  value", "a value not on one line or an inline table", "a target key outside a service"); come: "not TOML we can parse"
+  and "a name in two spellings" (it was "a key twice in one table"). A wrapped list, a quoted key, an inline table, a
+  multi-line string and a hex port are now read as frp reads them. `proxies` that is not a list of tables is "proxies in
+  a form we don't read"; `visitors` is frp's to check. The inventory flags every listener as exposed through a tunnel
+  whose targets aren't known, as the CVE watch counts them (`read_exposure` adds `EVERY_LISTENER` for both), where it
+  used to clear that tunnel's flags. The core takes its first code from outside Python's standard library
+  (docs/deps.md).
+- Why we had to change: after the allow rule, three review rounds in a row each found a form read whole and wrong: a
+  key twice in two cases, one plugin table written in two cases under two headers (frp takes the lower-case one, so an
+  open SOCKS5 proxy was published while the card showed an https2http target), and a target's name used as a key in a
+  service's metadata map (read as the service's target). Each was a place where the reader's own notes on which table a
+  key belonged to differed from TOML's tree. Design check 4 measured four readers against frp's own `verify` on 80
+  hand-made forms and 200,000 random configs: the line reader missed 8 forms and 5,367 configs in silence; the readers
+  built on a tree missed none.
+- Original design was wrong because: it read a structured format line by line and kept a second model of its
+  structure in flags. Every review looks for where the two models differ, and a grammar as rich as TOML's has more such
+  places than any list of guards. "Our own small reader" looked like fewer parts, but the parts were the notes, and each
+  round added one.
+- Lesson: read a structured file with a real parser, then apply your rules to its tree. A line reader that keeps its own
+  notes on structure keeps missing forms. The parser does not make the reader the other program's view: what that
+  program does before and after parsing (frp's INI check, its template, its name folding, its plugin rule) stays a rule
+  of ours on top, each checked against the program itself. Use one copy of the parser everywhere, not the standard
+  library's where it exists: Python 3.13's `tomllib` refuses TOML 1.1 forms frp takes, and one host would then call a
+  file unknown that another reads.

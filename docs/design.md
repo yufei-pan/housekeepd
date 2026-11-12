@@ -26,7 +26,8 @@ This is the inside view, for someone changing the code. The README covers instal
     watchdog/          hk-watchdog, which runs on another host
 
 The core needs Python 3.13 and only the standard library. Everything that runs on a watched host (the tools,
-`hktool.py`, `hkinv.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work.
+`hktool.py`, `hkinv.py`, the runner's wrapper and the watchdog) stays Python 3.9, so older hosts work; the tunnel reader
+parses TOML with tomli, shipped in `tools/_lib/tomli`, since Python's own `tomllib` starts at 3.11 (docs/deps.md).
 
 The daemon runs these threads: the tick (every second), the cases (5 s), the notifier's pump (every second: `PUMP_S`), the daily
 look and the digest checks (60 s), store thinning and output cleaning (hourly), one triage worker, the web servers
@@ -120,55 +121,69 @@ it doesn't know:
   that doesn't parse is a source that didn't answer.
 - `exposed:<proto>/<port>` is the Security card's `beyond`. `exposed:tunnel/<port>` is a listener at a target named by a
   running tunnel's config, when the target's address is this host's: the site names the programs in
-  `_lib/tunnel-programs.txt`, and `hkinv._config_targets` reads `localPort`, `localIP`, `localAddr` and `includes`,
-  keeping no other line, since those files hold tokens. It reads by one allow rule, not a list of forms to refuse: a file
-  is read whole only when every line is blank, a `#` comment, a plain table header (`[x]`, `[[x]]`, `[x.y]`, bare keys) or
-  one `key = value` whose value is a string, a list of strings, a number or a word that ends on its line, no key stands
-  twice in one table (frp takes one of two keys that differ in case, and which is not ours to guess), and every
-  top-level name is one of frp 0.72.0's (`FRP_TOP_NAMES`: the json tags of `ClientConfig` and `ClientCommonConfig` in
-  `pkg/config/v1/client.go`, and `version`, the tag of `APIMetadata` in `api.go`, which `ClientCommonConfig` embeds;
-  compared without case as frp does; `store` left out on purpose: frp takes services from it through its admin API, and
-  we don't read it) and the file has a line we read. Anything else is a shape (`TUNNEL_SHAPES`): YAML, JSON, INI (a
-  `[common]` section), a quoted key, a list wrapped over lines, an inline table, a template (any `{{`), a name frp
-  0.72.0's reader doesn't take, a target key at the top level or in another table, a key twice in one table, a
-  `proxies` or `visitors` key that is not exactly `= []` (an inline table in the list could hold a service), `[proxies]`
-  or a table of a service outside its `[[proxies]]` block, an empty or comment-only main config (it may not be frp's; an
-  included file may be empty, since a main config read as frp's names it and frp takes nothing from an empty one), a
-  `[[proxies]]` block with no target, a target we can't read. A block with a plugin gives only the plugin's `localAddr`:
-  frp hands every connection to the plugin and never dials the block's `localPort` (`client/proxy/proxy.go`), so a plugin
-  with no `localAddr` is a service with no target whatever `localPort` says. Lines are split at `\n` only, as TOML does.
-  A line starting `[` ends a pair. `includes` is a list of quoted strings on one line (another shape is unread); each
-  entry is a literal folder and a file pattern matched on the base name, a relative
-  one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is listed, a
-  wildcard in the folder is unread and never expanded, a pattern is `*` and `?` only (frp matches with Go's
+  `_lib/tunnel-programs.txt`, and `hkinv._config_targets` reads a config by frp 0.72.0's own steps, keeping only each
+  service's target and `includes`, since those files hold tokens. What it does not understand is unknown, never
+  harmless: an earlier design looked for the forms it knew and took every other line as harmless, and each review found
+  another form (a store, `includes` in YAML, a quoted `"includes"`, other-case names) that hid a published service
+  beside a real one. The user's pick of 2026-11-11, "Only what it fully reads (Recommended)", turned the rule round. A
+  second design read the file itself, one key a line, and kept its own notes on which table a key belonged to; three
+  review rounds each found a place where those notes and TOML's tree differed (a key twice in two cases, one table
+  written in two cases, a target's name used as a key in a service's metadata). The user's pick of 2026-11-11 after the
+  fourth design check, "A real TOML parser (Recommended)", took that part out: the reader parses the file into TOML's
+  tree and applies frp's steps to the tree.
+  1. A template (any `{{`) is a shape: frp fills it from its environment before it reads the text. In a main config, so
+     is a line go-ini takes as a `[common]` section (`_ini_section`: after leading space, `[` up to the line's last
+     `]`), wherever it stands, a TOML string included: frp asks go-ini first and reads such a file as INI
+     (`DetectLegacyINIFormat`, `pkg/config/load.go`). Neither file is read on.
+  2. The rest goes to tomli 2.5.0, the parser Python ships as `tomllib`, shipped in `tools/_lib/tomli` and used on every
+     host (docs/deps.md): a file it refuses, or one that is not UTF-8, is "not TOML we can parse". frp's parser
+     (go-toml) and tomli agreed on all 55 edge documents and on 183,483 random ones in design check 4.
+  3. Every table's names are folded as frp's JSON decoding matches them, Go's `bytes.EqualFold`: case aside, the long s
+     (U+017F) is `s` and the Kelvin sign `k`, and nothing else meets a letter of frp's names (checked over every rune;
+     Python's `casefold` would be wrong, since it takes `ß` to `ss`). Two names of one table that fold to one are a
+     shape, at any depth and however the file spelled them (a header, a dotted key, a quoted key): frp takes one of
+     them, and which is not ours to guess.
+  4. Every top-level name is one of frp 0.72.0's (`FRP_TOP_NAMES`: the json tags of `ClientConfig` and
+     `ClientCommonConfig` in `pkg/config/v1/client.go`, and `version`, the tag of `APIMetadata` in `api.go`, which
+     `ClientCommonConfig` embeds; `store` left out on purpose: frp takes services from it through its admin API, and we
+     don't read it). `includes` is a list of strings; `proxies` a list of tables, and `proxies = []` names none.
+  5. A target is read at its two fixed places only: a service's own `localIP` (127.0.0.1 unless set) and `localPort`,
+     or, when the service has a plugin, the plugin's `localAddr` alone: frp hands every connection to the plugin and
+     never dials the service's `localPort` (`client/proxy/proxy.go`), so a plugin with no `localAddr` (socks5,
+     static_file) is a service with no target whatever `localPort` says. The same names anywhere else (a metadata map, a
+     header table) are no target. A port is a TOML integer from 0 to 65535; anything else, and an address that is
+     neither a name nor an address, is "a target we can't read", and a port beside such an address is not guessed onto
+     loopback.
+  6. A main config that holds nothing (empty, or comments only) is a shape: the program may not be frp. An included file
+     with nothing in it publishes nothing.
+  A file read whole that names no service publishes nothing, with no rule of its own: a visitors-only frpc,
+  `proxies = []`, or an `includes` that matches no file. Where a file has a shape but parses, the targets it does give
+  are still reviewed. Each entry of `includes` is a literal folder and a file pattern matched on the base name, a
+  relative one against `/proc/<pid>/cwd`. The folder goes through the walker and the off-limits list before it is
+  listed, a wildcard in the folder is unread and never expanded, a pattern is `*` and `?` only (frp matches with Go's
   `filepath.Match`, whose `[^a]` classes and `\` escapes differ from Python's `fnmatch`, so a pattern with `[` or `\` is
-  an include not read), and each match is read by the rule a config is. It goes one
-  level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main config
-  only, and takes only proxies from an included file: `pkg/config/load.go`, v0.72.0). A config and its includes go through one
-  loop and one rule, so an included file that isn't whole counts as a config that isn't. Each file is read once per run;
-  one that can't be read leaves the program's targets not known, and a pattern that matches nothing adds nothing; a match
-  that is a folder is passed over.
+  an include not read), and each match is read by the steps a config is, step 1's INI line and step 6 aside. It goes one
+  level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main
+  config only, and takes only proxies from an included file: `pkg/config/load.go`, v0.72.0). A config and its includes
+  go through one loop and one reader, so an included file that isn't whole counts as a config that isn't. Each file is
+  read once per run; one that can't be read leaves the program's targets not known, and a pattern that matches nothing
+  adds nothing; a match that is a folder is passed over. The command line goes through the same rule: a program counts
+  as read only when it was started with one config file and nothing else (`-c x`, `-c=x`, `--config x` or
+  `--config=x`; `_config_file`), since a second flag, a subcommand or `--config-dir` may change what frp runs
+  (`--config-dir d` runs the files of `d` and ignores `-c`: `cmd/frpc/sub/root.go`); anything else is "started with
+  options the reader doesn't read".
 - A container's `exposed:*` are a running one's published ports, or on the host's network the listeners of the processes
   sharing its root. When those can't be matched the card says `Exposure not known: <names>`. So it does for an exposed
   listener no row took the flag of (a daemon with a root of its own that no container claims, a socket the kernel holds:
   `name:port`), and for a tunnel program whose targets aren't known, whatever the reason (by program name): it names no
-  config or more than the one config flag, it runs off the host's root, or a config the reader doesn't fully read: another
-  tool's file, a store, YAML, JSON or INI, a template, a wrapped list and a key from a newer frp may publish in words we
-  don't read, and so may frp's `static_file`, `socks5` and `http_proxy` plugins, which have no local port (a `[[proxies]]`
-  block must give a target). The run stays whole: a state that can last is a finding, not exit 3 (the core's
-  2026-11-01 lesson), and the inventory takes no stand-in flags for the program, so its stored `exposed:tunnel` flags clear
-  while the state lasts (docs/limitations.md, deferred). What the reader does not understand is unknown, never harmless: an earlier design looked for the forms it
-  knew and took every other line as harmless, and each review found another form (a store, `includes` in YAML, a quoted
-  `"includes"`, other-case names) that hid a published service beside a real one. The user's pick of 2026-11-11, "Only
-  what it fully reads (Recommended)", turned the rule round. A file read whole that names no service publishes nothing,
-  with no rule of its own: a visitors-only frpc, `proxies = []`, or an `includes` that matches no file. A value we can't read (a template
-  the tunnel program fills from its environment, a port that is no port, an address that is neither a name nor an
-  address) is a shape too, and a port beside an address we can't read is not guessed onto loopback. The command line goes
-  through the same rule: a program counts as read only when it was started with one config file and nothing else (`-c x`,
-  `-c=x`, `--config x` or `--config=x`; `_config_file`), since a second flag, a subcommand or `--config-dir` changes what
-  frp runs (`--config-dir d` runs the files of `d` and ignores `-c`: `cmd/frpc/sub/root.go`); anything else is "started
-  with options the reader doesn't read". The card's count leaves out throwaway containers, which come and go. When the package list didn't answer, the processes it
-  would have given rows to aren't named: the card already says `Not answered: packages`.
+  config or more than the one config flag, it runs off the host's root, or a config the reader doesn't fully read (a
+  store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr`). While that lasts, every
+  listener on the host is flagged `exposed:tunnel/<port>`, as the CVE watch counts it (`hkinv.read_exposure` gives both
+  tools `EVERY_LISTENER`; the user's pick of 2026-11-11, "Every listener exposed (Recommended)"), and the real flags
+  come back when the config reads again; nothing is stored for it. The run stays whole: a state that can last is a
+  finding, not exit 3 (the core's 2026-11-01 lesson). The card's count leaves out throwaway containers, which come and
+  go. When the package list didn't answer, the processes it would have given rows to aren't named: the card already says
+  `Not answered: packages`.
 - A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8`, `::1` or `localhost` is
   this host; a value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so
   a listener on its port is flagged (failing toward a push), and the Security card reviews it by the name. An address of

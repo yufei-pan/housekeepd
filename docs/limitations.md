@@ -275,13 +275,16 @@ don't raise these again.
   (`-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>`) or moved into a container), the Security card
   raises one `tunnel:unknown:<program>` finding, the CVE watch counts every listener on the host as exposed through the
   tunnel for as long as the state lasts (each high-rated remote CVE in a loopback-only program there pushes as exposed),
-  and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>": the deferred entry
-  below). A config the reader doesn't fully read is any file that is not plain frp TOML, one key a line and none twice in
-  a table, with frp 0.72.0's own top-level names: a store, YAML, JSON or INI, a template, a list wrapped over several
-  lines, a quoted key, a key from a newer frp, an empty main config, a `proxies` or `visitors` key other than `= []`, a
-  service with a plugin and no plugin `localAddr`, and an `includes` pattern with `[` or `\` in it. The finding's why
-  names the shape ("a value not on one line or an inline table"), never a line of the file. A file read whole that names no service publishes nothing, and that is known (a visitors-only frpc). A
-  harmless config style the reader doesn't know costs one push until the reader learns it. A `tunnel:<address>/<port>`
+  and both cards' runs stay whole, as does the inventory's (it says "Exposure not known: <program>" and flags every
+  listener on the host as exposed through the tunnel, as the CVE watch counts them). A config the reader doesn't fully
+  read is any file frp would not read as the TOML it parses, or whose parsed tree frp 0.72.0's own steps don't fully
+  give: a store, YAML, JSON or INI (a `[common]` line anywhere in a main config, a TOML string included), a template, a
+  key from a newer frp, one name written in two spellings (in two cases, or with the long s), an empty main config,
+  `proxies` that is not a list of tables, a service with a plugin and no plugin `localAddr`, a port that is no TOML
+  integer (`22.0`) or an address that is neither a name nor an address (`localIP = ""`), and an `includes` pattern with
+  `[` or `\` in it. The finding's why names the shape ("a name in two spellings"), never a line of the file. A file read
+  whole that names no service publishes nothing, and that is known (a visitors-only frpc). A harmless config the reader
+  doesn't take costs one push until the reader learns it. A `tunnel:<address>/<port>`
   finding still open when that starts, one not yet tapped Expected or put on the list, closes about 10 minutes (two
   runs) later, saying it cleared.
   When the config reads again it comes back amber, with no push. A publication first made during the state pushes then.
@@ -289,8 +292,7 @@ don't raise these again.
 - Why: the engine's only "not answered" is the whole run (exit 3), which closes nothing but also takes no baseline,
   so a state that lasts would have held every finding on the card, and a new host's first baseline, for as long as it
   lasted. One finding for the state and whole runs keep every other answer working.
-- Revisit when: the engine gets a per-key "not answered" for another reason, such as the inventory's deferred entry
-  below.
+- Revisit when: the engine gets a per-key "not answered" for another reason.
 - Approved: 2026-11-11: asked "If you pick 'One finding, whole runs': a tunnel finding that is still open (a new
   publication you haven't tapped yet) when the tunnel's config stops reading closes about 10 minutes later as cleared.
   When the config reads again it comes back amber, without a push. It needs both rare things at once. (…) Revisit if the
@@ -299,8 +301,10 @@ don't raise these again.
   day by the user's pick "Only what it fully reads (Recommended)" for how the watch decides what a tunnel publishes: a
   config counts as read only if every line is a form the reader knows (plain frp TOML, one key per line, frp 0.72.0's own
   top-level names); anything else is "targets not known", one push that says why, and the CVE watch counts every listener
-  on that host as exposed until the config reads cleanly again. It is the "Treat as published" direction again. An earlier
-  pick the same day,
+  on that host as exposed until the config reads cleanly again. It is the "Treat as published" direction again. The
+  causes narrowed the same evening with the user's pick "A real TOML parser (Recommended)": a wrapped list, a quoted key
+  or an inline table is now read as frp reads it, and "one key a line" went. With "Every listener exposed
+  (Recommended)" the inventory's rows say what the CVE watch counts while the state lasts. An earlier pick the same day,
   "Accept (Recommended)" for a gap of the exit-3 design on a new host, was given on a question that understated that
   design; the design it was about is gone, so it is not written here.
 
@@ -355,19 +359,6 @@ don't raise these again.
   true for OSV, the known-exploited list and the Debian tracker. No host is in this state. Revisit if one is for more than
   a day. Accept as a known limitation?", beside "Wait for the answer (Recommended)" for the silent case itself.
 
-### The inventory drops a tunnel program's stored exposure flags while its targets aren't known
-- Kind: deferred.
-- What the operator sees: when a tunnel program's targets aren't known (a config the reader doesn't fully read, a file or
-  folder it couldn't read, no `-c` or more than the one config flag, a root of its own), `inventory` says "Exposure not
-  known: <program>", exit 0, whatever the reason. The run is whole, as the CVE watch's and the Security card's are, and
-  that program gets no stand-in flags (the inventory is a record), so the `exposed:tunnel` flags stored for that host's
-  rows clear while the state lasts and come back when the config reads. Nothing pushes: the inventory has no findings.
-- Why: a state that can last is a finding, not exit 3 (the core's 2026-11-01 lesson), and exit 3 for it held every
-  closure of the host's whole record hostage (removed packages stayed in `hk inventory`, no read stamp, no baseline for a
-  new host). Keeping the stored flags while the state lasts needs a per-row "not answered" the inventory doesn't have.
-- Revisit when: the next inventory change; the stored flags should stay while the state lasts, and the rest of the run
-  stays whole.
-
 ### The card doesn't say when a tunnel's config changed after the tunnel started
 - Kind: deferred.
 - What the operator sees: the watch reads frp's config files, not what frpc is running. A service taken out of a config,
@@ -390,14 +381,6 @@ don't raise these again.
 - Why: they were built one after the other for two questions; one reader that answers both is its own change, and
   neither has a fault today.
 - Revisit when: the next change to either, or a fault in one that the other didn't have.
-
-### A tunnel file's whys could be one
-- Kind: deferred.
-- What the operator sees: the card words differ for one thing, a tunnel file that didn't give its targets: "config not
-  read", "an include not read", or the shape the reader found in a file it doesn't fully read ("a value not on one
-  line or an inline table", "a template", and so on: `hkinv.TUNNEL_SHAPES`). Every tool treats them alike.
-- Why: one why would do; the words say where to look, and merging them is its own change.
-- Revisit when: the next change to the tunnel whys.
 
 ### The tunnel state's plumbing has two small tangles
 - Kind: deferred.

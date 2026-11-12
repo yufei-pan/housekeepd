@@ -13,7 +13,8 @@ each case with read-only tools and write a short "why" before it pushes. Without
 follow fixed rules and carry no why. With Claude Code installed you can also talk to it from a case (the page, a push or
 `hk ask`), and it can write new tools for you to review and approve (see Claude Code).
 
-housekeepd is Python and the standard library only. There is nothing to `pip install`.
+housekeepd is Python and the standard library, plus one small parser shipped with the tools (tomli, for watched hosts
+below Python 3.11; docs/deps.md). There is nothing to `pip install`.
 
 ## What you need
 
@@ -101,30 +102,32 @@ Some tools read site data from their folder: `host/hosts.txt` (each host's purpo
 `security/expected/<host>.txt` (the listeners you expect). Without them the tools still run: `security` notes
 that the host has no list, and the host card shows no purpose or core units. You add them through the site layer.
 `_lib/tunnel-programs.txt` names the programs that carry a tunnel to this host, one a line. A running one's config,
-named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>` and nothing else on its command line (another flag, a subcommand or
-`--config-dir` changes what frp runs, so such a program is "started with options the reader doesn't read"), says which
-local listeners are reachable from outside. The reader keeps only each service's `localPort`, `localIP` and `localAddr`
-and the `includes` list, and it reads a file whole only when every line is one it knows: plain frp TOML (a blank line, a
-comment, a plain table header such as `[[proxies]]`, or one `key = value` whose value ends on its line, no key twice in
-a table), with only frp 0.72.0's own top-level names (without case, as frp reads them). A store, YAML, JSON or INI, a
-template, a list wrapped over lines, a quoted key, a key from a newer frp, an empty main config, or a `proxies` or
-`visitors` key other than `= []` is a config the reader doesn't fully read. A file read whole that names no service
-(a visitors-only frpc, or `proxies = []`) publishes nothing. A service with a plugin gives only the plugin's `localAddr`:
-frp never dials its `localPort`. `includes` is a list of quoted strings on one line, each a literal folder and a file
-pattern with only `*` and `?` in it (`conf.d/*.toml`; a pattern with `[` or `\` is an include the reader doesn't take,
-since Go and Python differ on what it picks; a relative one is against the program's working folder); those files are
-read by the same rule, one level deep, and an included file with only comments publishes nothing. `inventory` says
-`Exposure not known: <program>` for a tunnel program whose targets aren't known, and its run stays whole (the Security
-card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel. `security` reviews each target a tunnel's config names as published to the internet, one finding per
+named by `-c <file>`, `-c=<file>`, `--config <file>` or `--config=<file>` and nothing else on its command line (another
+flag, a subcommand or `--config-dir` may change what frp runs, so such a program is "started with options the reader
+doesn't read"), says which local listeners are reachable from outside. The reader parses the file as TOML (with tomli,
+shipped in `_lib`; see docs/deps.md) and then reads it by frp 0.72.0's own steps, keeping only each service's target and
+the `includes` list. A file is read whole when frp would read it as that TOML (no template, no `[common]` line, which
+makes frp read the file as INI), its names are frp's top-level ones (matched without case as frp matches them; no name
+written twice in two spellings), and every service gives a target: its `localIP` and `localPort`, or with a plugin only
+the plugin's `localAddr` (frp never dials the service's own port then). Anything else is a config the reader doesn't
+fully read: a store, YAML, JSON or INI, a template, a key from a newer frp, a plugin with no `localAddr` (socks5,
+static_file), a port that is no TOML integer, an empty main config. A file read whole that names no service (a
+visitors-only frpc, or `proxies = []`) publishes nothing. `includes` is a list of strings, each a literal folder and a
+file pattern with only `*` and `?` in it (`conf.d/*.toml`; a pattern with `[` or `\` is an include the reader doesn't
+take, since Go and Python differ on what it picks; a relative one is against the program's working folder); those
+files are read by the same steps, one level deep, and an included file with only comments publishes nothing.
+`inventory` says `Exposure not known: <program>` for a tunnel program whose targets aren't known, flags every listener
+on that host as exposed through the tunnel meanwhile, as the CVE watch counts them, and its run stays whole (the
+Security card and the CVE watch say it on their own cards, below). With no such file `inventory` knows of no tunnel.
+`security` reviews each target a tunnel's config names as published to the internet, one finding per
 address and port whether or not something listens there, on this machine or another: key
 `tunnel:<address>/<port>`, covered by a list line `tunnel 127.0.0.1:6543` (`tunnel 6543` for any address; a `tcp` line
 for a socket's bind doesn't cover it; any other `tunnel` line, such as `tunnel 6543 appd`, is no entry and a note says so)
 or an Expected tap. When a tunnel program's targets can't be read (a config not read, or one the reader doesn't
 fully read, a `[[proxies]]` block with no target (a plugin with no `localAddr`, whatever `localPort` says), no `-c` or
 more than it, or the program in a container), `security` raises one finding of its own for it,
-`tunnel:unknown:<program>`, naming why (the shape, such as "a value not on one line or an inline table", never a line of
-the file), and `cve` counts every listener as exposed through it until the config reads
-cleanly again; both runs stay whole. A
+`tunnel:unknown:<program>`, naming why (the shape, such as "a name in two spellings", never a line of the file), and
+`cve` counts every listener as exposed through it until the config reads cleanly again; both runs stay whole. A
 target named by a host name is not resolved: the CVE watch counts it as this host's. A script run by hand on the distro's
 own interpreter, with no unit, has no row of its own: a port it opens shows on the interpreter's package row (see Known
 limits).
@@ -870,8 +873,9 @@ Each is explained in `docs/limitations.md`.
 - An agent turn can message your other live Claude sessions with no tap; the receiver treats it as information, not orders.
 - A daily look can push the same matter as a `--security` filing held for the digest, half an hour before it.
 - When a tunnel's config stops reading, a still-open `tunnel:<address>/<port>` finding closes after two runs and comes
-  back amber when it reads again; the tunnel's own `tunnel:unknown` finding pushes instead. A harmless config style the
-  reader doesn't know (a list wrapped over lines, a key from a newer frp) costs that push until the reader learns it.
+  back amber when it reads again; the tunnel's own `tunnel:unknown` finding pushes instead. A harmless config the
+  reader doesn't take (a key from a newer frp, one name written in two cases) costs that push until the reader learns
+  it.
 - A service frp skips (`enabled = false`, or left out of a `start` list) still counts as published: the card shows it, and
   the CVE watch counts what listens on its port as exposed.
 - The card doesn't yet say when a tunnel's config file is newer than its running frpc, so a change made without a restart

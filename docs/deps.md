@@ -1,9 +1,42 @@
 # Dependencies
 
 What housekeepd relies on from outside, in the form RULES asks for: what we use, its quirks, and the pitfalls to watch
-for. The core has no library beyond Python's standard one, so this lists services. Their answers are outside text:
-`tools/cve/cvefeeds.py` reads each by its own strict rule, and a shape it doesn't know is "not answered", never "no
-vulnerabilities". Facts below were measured on 2026-11-06 unless they say otherwise.
+for. The core's one library from outside Python's standard one is tomli, a TOML parser the tools ship with (first
+below); the rest are services. Their answers are outside text: `tools/cve/cvefeeds.py` reads each by its own strict
+rule, and a shape it doesn't know is "not answered", never "no vulnerabilities". Facts below were measured on
+2026-11-06 unless they say otherwise.
+
+## tomli (vendored, `tools/_lib/tomli`)
+
+- **What it is:** tomli 2.5.0, the pure-Python TOML parser that Python itself ships as `tomllib` from 3.11. 4 files,
+  938 lines, MIT (its `LICENSE` sits beside it). It imports only `sys`, `re`, `datetime`, `functools`, `types` and
+  `typing`, and does no I/O. Copied unchanged from PyPI's `tomli-2.5.0-py3-none-any.whl` (sha256 `32a7b79a…2e2b`, as
+  PyPI lists it; each file's hash matches the wheel's `RECORD`), 2026-11-11.
+- **What we use:** `tomli.loads(text)` in one place, `hkinv._config_targets`, to read a frp client config into TOML's
+  tree before frp's own steps are applied to it (docs/design.md). Nothing else in the core parses TOML through it; the
+  hub's own config uses `tomllib`.
+- **Why a copy, and on every host:** the runner sends `tools/_lib` to each host on every run, and a watched host may run
+  Python 3.9 (the README's floor), which has no `tomllib`. The copy is used even where `tomllib` exists, so every host
+  reads a file alike: Python 3.13's `tomllib` refuses TOML 1.1 forms that frp's parser (go-toml v2) and tomli 2.5.0 take
+  (checked 2026-11-11: an inline table over several lines, `\e`, `\x41`, a time without seconds). Mixed, one host would
+  say "targets not known" for a file another reads. `PYTHONPATH` puts the bundle first, so an installed tomli never
+  wins.
+- **Quirks:**
+  - It reads TOML 1.1, not only 1.0 (see above).
+  - Dates and times come back as `datetime` objects, and a TOML integer as Python's `int`, which `bool` is too: the
+    reader checks `type(v) is int` for a port, so `true` is no port.
+  - Keys keep their spelling and their escapes are decoded (`"\u017f"` is `ſ`): folding names as frp does is ours.
+- **Pitfalls:**
+  - Not every failure is `TOMLDecodeError`: an integer past Python's digit limit (4300 digits, since 3.11 and the
+    3.9.14 and 3.10.7 security releases) raises a plain `ValueError`, and nesting past 400 levels `RecursionError`. The
+    reader catches `ValueError` (which `TOMLDecodeError` is) and `RecursionError` alike.
+  - A parser does not make the reader frp's view: frp checks for INI first, renders a template, matches names without
+    case and takes a plugin over `localPort`. Each stays one rule of ours on top of the tree.
+  - If tomli and go-toml ever differ: tomli stricter means "targets not known"; tomli laxer means frp refuses a file the
+    reader read. Design check 4 found no such file in 55 edge documents through frp's binary and 183,483 random ones.
+- **How to update:** take the `py3-none-any` wheel from PyPI, check its sha256 against PyPI's, copy the four `.py`
+  files and the licence unchanged, and run `tests/test_hk_tunnel_forms.py`. The copy can go when no watched host runs
+  Python below 3.11 and `tomllib` takes what frp takes.
 
 ## OSV.dev
 
