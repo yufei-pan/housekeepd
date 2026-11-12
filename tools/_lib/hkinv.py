@@ -1227,19 +1227,26 @@ def parse_ss(text):
     return socks
 
 
+def listening(sock):
+    """(address, IP versions) a listener takes connections at, read from the address `ss` prints, for `beyond` and
+    `tunneled` alike: the address is None for any address. `*` is any address of both versions, `0.0.0.0` any IPv4 and
+    `[::]` any IPv6 and no IPv4 (`ss` prints an IPv6 socket that takes IPv4 too as `*`); an IPv4 written in IPv6
+    (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. What is no address counts as any address of both."""
+    try:
+        ip = ipaddress.ip_address(sock.addr.strip("[]"))
+    except ValueError:
+        return None, (4, 6)
+    if ip.version == 6 and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return None if ip.is_unspecified else ip, (ip.version,)
+
+
 def beyond(sock):
     """True unless the socket is on loopback or the tailnet."""
     if sock.iface in LOOPBACK_IFACES or sock.iface in TAILNET_IFACES:
         return False
-    if sock.addr in WILDCARDS:
-        return True
-    try:
-        ip = ipaddress.ip_address(sock.addr.strip("[]"))
-    except ValueError:
-        return True
-    if ip.version == 6 and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return not (ip.is_loopback or any(ip in net for net in TAILNET_NETS))
+    ip, _ = listening(sock)
+    return ip is None or not (ip.is_loopback or any(ip in net for net in TAILNET_NETS))
 
 
 def _script_arg(shell, argv):
@@ -1504,38 +1511,36 @@ def _ip(text):
     return str(ip.ipv4_mapped if ip.version == 6 and ip.ipv4_mapped is not None else ip)
 
 
-LOCALHOST = "localhost"    # the one name we place: frp dials it, and Go resolves it to 127.0.0.1 and ::1 (loopback only)
-
-
-def placed(ip):
-    """True when `ip` is an address; anything else is a name we can't place. `localhost` is one too: Go's resolver may give
-    it ::1 as well as 127.0.0.1, and its dialer falls back to the other when the first is refused (`tunneled` reads it as
-    loopback, and no further)."""
-    try:
-        ipaddress.ip_address(ip)
-    except ValueError:
-        return False
-    return True
+LOCALHOST = "localhost"    # the one name `dialled` gives addresses for: loopback's two, as /etc/hosts gives it
+BOTH_LOOPBACKS = (ipaddress.ip_address(TUNNEL_DEFAULT_IP), ipaddress.ip_address("::1"))
 
 
 def target_address(text):
-    """The address a tunnel's target names, in one spelling: as `_ip` reads it (a name in lower case), with 0.0.0.0 and ::
-    (which connect to loopback) as loopback. A name that isn't an address stays a name: `here` counts it as this host's."""
+    """The address a tunnel's target names, in one spelling: as `_ip` reads it (a name in lower case), with 0.0.0.0 as
+    127.0.0.1, which frp reaches the same listeners through (measured). `::` stays `::`: frp reaches both loopbacks
+    through it (`dialled`). A name that isn't an address stays a name."""
     ip = _ip(text.strip("[]").lower())
+    return TUNNEL_DEFAULT_IP if ip == "0.0.0.0" else ip
+
+
+def dialled(ip):
+    """The addresses frp tries for a target (as target_address spells it), or None for a name we can't place, which may
+    be any of them. An address is itself. `localhost` and `::` are 127.0.0.1 and ::1: /etc/hosts gives `localhost` one or
+    both, and Go dials `::` and then 0.0.0.0 (measured with frp 0.72.0, 2026-11-12)."""
+    if ip in (LOCALHOST, "::"):
+        return BOTH_LOOPBACKS
     try:
-        if ipaddress.ip_address(ip).is_unspecified:
-            return TUNNEL_DEFAULT_IP if ":" not in ip else "::1"
+        return (ipaddress.ip_address(ip),)
     except ValueError:
-        pass
-    return ip
+        return None
 
 
 def here(ip, ips):
-    """True when a tunnel target address is this host's: one of its own addresses, anything in 127.0.0.0/8, or a name we
-    can't place, which counts as this host's, so a listener on its port is flagged: that fails toward a push."""
-    if not placed(ip) or ip in ips:
-        return True
-    return ipaddress.ip_address(ip).is_loopback
+    """True when a tunnel target is this host's: an address frp tries for it is one of this host's addresses `ips` or on
+    loopback, or it is a name we can't place, which counts as this host's, so a listener on its port is flagged: that
+    fails toward a push."""
+    tries = dialled(ip)
+    return tries is None or any(str(a) in ips or a.is_loopback for a in tries)
 
 
 def own_ips(run=run_cmd):
@@ -1588,12 +1593,20 @@ def _config_port(value):
 
 _TARGET_HOST = re.compile(r"[A-Za-z0-9._:\[\]-]{1,253}")    # a name or an address; a template (`{{.Envs.X}}`) is neither
 #   253: the longest DNS name
+_LETTER_OR_DIGIT = re.compile(r"[A-Za-z0-9]")
 
 
 def is_target_host(text):
     """True when `text` is a name or an address a tunnel target can have: the reader's own check of `localIP` and of a
-    plugin's `localAddr` host, and the Security card's of a list line's. `*`, `%zone` and a template are none."""
-    return _TARGET_HOST.fullmatch(text) is not None
+    plugin's `localAddr` host, and the Security card's of a list line's. An address (`::`, `[::1]`), or a name with a
+    letter or a digit in it. `*`, `%zone`, a template, and `-`, `:` or `[]` (no letter, no digit, no address) are none."""
+    if _TARGET_HOST.fullmatch(text) is None:
+        return False
+    try:
+        ipaddress.ip_address(text.strip("[]"))
+    except ValueError:
+        return _LETTER_OR_DIGIT.search(text) is not None
+    return True
 
 
 # frp 0.72.0's top-level config names, folded (`_fold`), because frp matches a name without case (`frpc verify` takes
@@ -1863,27 +1876,20 @@ EVERY_LISTENER = ("*", 0)    # a target that reaches every listener here: what r
 #   them, and the inventory's rows say so as the CVE watch counts them)
 
 
-def _on_loopback(addr):
-    """True when `addr` (a listener's, as _ip spells it) is on loopback: anywhere in 127.0.0.0/8, or ::1."""
-    try:
-        return ipaddress.ip_address(addr).is_loopback
-    except ValueError:
-        return False
-
-
 def tunneled(sock, targets, ips):
-    """True when a tunnel's target at one of this host's addresses `ips` (as own_ips spells them) reaches this listener,
-    or `targets` holds EVERY_LISTENER. A target that is an address reaches the listener at it; `localhost` one on
-    loopback (127.0.0.0/8, ::1), since frp's dial resolves it to those and no other address (a listener on the host's LAN
-    or tailnet address doesn't answer it); any other name, which we can't place, one at any of this host's addresses. All
-    of them reach a wildcard listener."""
+    """True when a tunnel's target on this host (`here`, by its addresses `ips` as own_ips spells them) reaches this
+    listener, or `targets` holds EVERY_LISTENER. One rule, measured with frp 0.72.0 (tests/fixtures/tunnel-reach.json): a
+    connection to an address is taken by the listener at that address or at any address of its IP version (`listening`),
+    and a target is the addresses frp tries for it (`dialled`). A name we can't place may be any of them, so it reaches
+    every listener on its port here."""
     if EVERY_LISTENER in targets:
         return True
-    addr = _ip(sock.addr)
+    at, versions = listening(sock)
     for ip, port in targets:
         if port != sock.port or not here(ip, ips):
             continue
-        if sock.addr in WILDCARDS or (ip == addr if placed(ip) else _on_loopback(addr) if ip == LOCALHOST else addr in ips):
+        tries = dialled(ip)
+        if tries is None or any(a.version in versions and at in (None, a) for a in tries):
             return True
     return False
 

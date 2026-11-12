@@ -79,10 +79,10 @@ TUNNEL_FORMS = "`tunnel <address>:<port>` or `tunnel <port>`"
 def parse_expected(text, errors=None):
     """[Entry] from `proto port process  # comment`, and `tunnel <address>:<port>` or `tunnel <port>` (any address).
     Tolerant: case, spacing; no process means any; lines that are not an entry are skipped. A `tunnel` line's address
-    counts only when the reader would take it as a target's (`hkinv.is_target_host`, and not empty once cleaned): any
-    other line, the first design's `tunnel <port> <process>` too (it would silently cover every address), `tunnel :22`
-    (a colon, no address) and `tunnel *:22`, is no entry, and `errors`, if given, gets the line as it was written
-    (cleaned). Only `tunnel <port>` is any address."""
+    counts only when the reader would take it as a target's (`hkinv.is_target_host`): any other line, the first design's
+    `tunnel <port> <process>` too (it would silently cover every address), `tunnel :22` (a colon, no address),
+    `tunnel -:22` and `tunnel *:22`, is no entry, and `errors`, if given, gets the line as it was written (cleaned). Only
+    `tunnel <port>` is any address."""
     entries = []
     for line in entry_lines(text):
         body, _, comment = line.partition("#")
@@ -281,10 +281,11 @@ def addr_port(ip, port):
 
 
 def target_where(ip, port, socks, ips):
-    """Words only, never a key: what listens at a target on this host, or where it is. A host name is never resolved, so
-    only the port can be told: whatever listens on it here is named as that, and none is not "nothing listens there"."""
+    """Words only, never a key: what listens at a target on this host, or where it is. A host name is never resolved
+    (`localhost` counts as loopback's two addresses, `hkinv.dialled`), so for any other only the port can be told:
+    whatever listens on it here is named as that, and none is not "nothing listens there"."""
     names = sorted({clean_name(n) for s in socks if hkinv.tunneled(s, {(ip, port)}, ips) for n in s.names})
-    is_name = not hkinv.placed(ip)
+    is_name = hkinv.dialled(ip) is None
     if names:
         return "%s listens %s" % (", ".join(names), "on that port here" if is_name else "there")
     if is_name:

@@ -10,18 +10,19 @@ TESTS = HK / "tests"
 FIXTURES = TESTS / "fixtures"
 
 # loopback and "any" are no one's address; the rest are the documentation ranges and the tailnet ones the test
-# fleet uses (100.64.0.0/24, fd7a:115c:a1e0::/48 with a short host part), and link-local with a short host part
+# fleet uses (100.64.0.0/24, fd7a:115c:a1e0::/48 with a short host part), and link-local with a short host part. An
+# IPv4 written in IPv6 (`::ffff:127.0.0.1`) is checked by its IPv4, which RE_V4 finds: RE_V6 doesn't take its head
 V4_OK = [ipaddress.ip_network(n) for n in ("0.0.0.0/32", "127.0.0.0/8", "192.0.2.0/24", "198.51.100.0/24",
                                            "203.0.113.0/24", "100.64.0.0/24")]
 V6_OK = [ipaddress.ip_network(n) for n in ("::/128", "::1/128", "2001:db8::/32")]
 V6_SHORT = [ipaddress.ip_network(n) for n in ("fd7a:115c:a1e0::/48", "fe80::/64")]
 RE_V4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d])")
-RE_V6 = re.compile(r"(?<![0-9A-Fa-f:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![0-9A-Fa-f:])")
+RE_V6 = re.compile(r"(?<![0-9A-Fa-f:])([0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7})(?![0-9A-Fa-f:]|\.\d)")
 
 
 def fixture_files():
     files = [p for d in ("sockets", "journal", "expected") for p in sorted((FIXTURES / d).glob("*")) if p.is_file()]
-    return files + [FIXTURES / "hosts.txt"]
+    return files + [FIXTURES / "hosts.txt", FIXTURES / "tunnel-reach.json"]
 
 
 def v6_ok(text):
@@ -54,6 +55,7 @@ def test_v6_check_takes_short_host_parts_only():
     assert v6_ok("fd7a:115c:a1e0::12") and v6_ok("fe80::20") and v6_ok("::1")
     assert not v6_ok("fd7a:115c:a1e0:1:2:3:4:5") and not v6_ok("fe80::1:2:3:4")    # long host parts
     assert not v6_ok("fd00::5")
+    assert RE_V6.findall("[::ffff:192.0.2.7] 2001:db8::5.") == ["2001:db8::5"]    # a mapped IPv4's head is no address
 
 
 # this file names the patterns it looks for

@@ -1755,10 +1755,11 @@ def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, mo
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
 
 
-@pytest.mark.parametrize("listening", ["127.0.0.1", "127.0.0.2", "[::1]", "0.0.0.0", "[::]"])
+@pytest.mark.parametrize("listening", ["127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]", "[::ffff:0.0.0.0]"])
 def test_a_localhost_target_reaches_a_listener_on_either_loopback_and_on_a_wildcard(tool, world, monkeypatch, listening):
-    """`localhost` is a name, not 127.0.0.1: Go's resolver can give ::1 as well, and its dialer falls back to the other
-    address when the first is refused, so a service on [::1] alone is reached through the tunnel too."""
+    """`localhost` is a name, not 127.0.0.1: /etc/hosts can give ::1 as well, and frp's dial falls back to the other
+    address when the first is refused, so it counts as both (a service on [::1] alone is reached where the hosts file
+    gives ::1, measured). An IPv4 written in IPv6 is that IPv4, the any-address one too."""
     world.put("run/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 41013\n')
     world.proc(344, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
@@ -1784,18 +1785,38 @@ def test_a_localhost_target_does_not_reach_a_listener_on_this_hosts_lan_address(
     assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/loop6")
 
 
-def test_localhost_is_loopback_and_a_wildcard_and_any_other_name_is_every_address_of_this_host():
+def test_localhost_is_both_loopbacks_and_any_other_name_is_every_listener_on_its_port():
     own = {"127.0.0.1", "::1", "192.0.2.7", "100.64.0.1", "2001:db8::7"}
 
     def flagged(listening, target):
         sock = Sock("tcp", listening, "", 41013, ["a"], [1])
         return "exposed:tunnel/41013" in hkinv.exposed_flags([sock], {(target, 41013)}, own).get(1, [])
-    for listening in ("127.0.0.1", "127.0.0.2", "127.255.255.254", "[::1]", "0.0.0.0", "[::]", "*"):
+    for listening in ("127.0.0.1", "[::1]", "0.0.0.0", "[::]", "*", "[::ffff:127.0.0.1]", "[::ffff:0.0.0.0]"):
         assert flagged(listening, "localhost"), listening
-    for listening in ("192.0.2.7", "100.64.0.1", "[2001:db8::7]"):
-        assert not flagged(listening, "localhost"), listening
-        assert flagged(listening, "box.example"), listening    # a name we can't place: any address of this host
-    assert flagged("127.0.0.1", "box.example") and flagged("[::1]", "box.example")
+    for listening in ("127.0.0.2", "127.255.255.254", "[::ffff:127.0.0.2]", "192.0.2.7", "100.64.0.1", "[2001:db8::7]"):
+        assert not flagged(listening, "localhost"), listening    # frp dials 127.0.0.1 and ::1, no other (measured)
+        assert flagged(listening, "box.example"), listening    # a name we can't place: every listener on its port
+    assert flagged("127.0.0.1", "box.example") and flagged("[::1]", "box.example") and flagged("127.0.1.1", "box.example")
+
+
+def test_a_listener_takes_its_own_address_and_any_address_of_its_ip_version_only():
+    """As the kernel answers frp's dial (measured): `0.0.0.0` takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6
+    socket that takes both as `*`), and `[::ffff:0.0.0.0]` is IPv4's any address. `::` as a target is both loopbacks: Go
+    dials `::` and then 0.0.0.0."""
+    own = {"127.0.0.1", "::1", "192.0.2.7", "2001:db8::7"}
+
+    def flagged(listening, target):
+        sock = Sock("tcp", listening, "", 41013, ["a"], [1])
+        return "exposed:tunnel/41013" in hkinv.exposed_flags([sock], {(target, 41013)}, own).get(1, [])
+    for target in ("::1", "2001:db8::7"):
+        assert not flagged("0.0.0.0", target) and not flagged("[::ffff:0.0.0.0]", target), target
+        assert flagged("[::]", target) and flagged("*", target), target
+    for target in ("127.0.0.1", "192.0.2.7"):
+        assert not flagged("[::]", target), target
+        assert flagged("0.0.0.0", target) and flagged("*", target) and flagged("[::ffff:0.0.0.0]", target), target
+    target = hkinv.target_address("::")
+    assert target == "::" and all(flagged(listening, target) for listening in ("127.0.0.1", "[::1]", "[::ffff:127.0.0.1]"))
+    assert not flagged("127.0.0.2", target) and not flagged("192.0.2.7", target)
 
 
 def test_a_name_we_cannot_place_counts_as_this_hosts_and_another_address_does_not(tool, world, monkeypatch):

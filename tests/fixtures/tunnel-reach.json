@@ -1,0 +1,93 @@
+{
+ "about": [
+  "What frp 0.72.0 reaches, measured (design check 5, 2026-11-12): frpc and frps ran real tcp tunnels in a throwaway",
+  "network namespace, one localIP spelling a service (`reached`'s first column; null is no localIP) against one",
+  "listener a port, each pair on a port of its own. A row's mark j is listener j: 1 is reached through the tunnel.",
+  "The namespace: lo, a LAN device and a tailscale0 device holding `addresses` (link-local ones left out),",
+  "`hosts: files dns` and a nameserver that refuses. Hosts file A gives localhost 127.0.0.1 only, B gives it",
+  "127.0.0.1 and ::1.",
+  "The LAN addresses and the tailnet's IPv4 are moved from the ones measured to the documentation ranges and",
+  "the test fleet's tailnet range: the rule reads an address's kind (loopback, tailnet, other), and each keeps it."
+ ],
+ "listeners": [
+  {"label": "127.0.0.1", "ss": "127.0.0.1"},
+  {"label": "127.0.0.2", "ss": "127.0.0.2"},
+  {"label": "127.0.0.53", "ss": "127.0.0.53"},
+  {"label": "127.0.1.1", "ss": "127.0.1.1"},
+  {"label": "::1", "ss": "[::1]"},
+  {"label": "0.0.0.0", "ss": "0.0.0.0"},
+  {"label": ":: dual-stack", "ss": "*"},
+  {"label": ":: v6only", "ss": "[::]"},
+  {"label": "::ffff:127.0.0.1", "ss": "[::ffff:127.0.0.1]"},
+  {"label": "::ffff:127.0.0.2", "ss": "[::ffff:127.0.0.2]"},
+  {"label": "::ffff:0.0.0.0", "ss": "[::ffff:0.0.0.0]"},
+  {"label": "LAN 192.0.2.50", "ss": "192.0.2.50"},
+  {"label": "::ffff:192.0.2.50", "ss": "[::ffff:192.0.2.50]"},
+  {"label": "LAN 2001:db8::50", "ss": "[2001:db8::50]"},
+  {"label": "tailnet 100.64.0.2", "ss": "100.64.0.2"},
+  {"label": "tailnet fd7a:115c:a1e0::2", "ss": "[fd7a:115c:a1e0::2]"},
+  {"label": "0.0.0.0 on device lo", "ss": "0.0.0.0%lo"}
+ ],
+ "files": {
+  "A": {
+   "hosts": ["127.0.0.1 localhost.localdomain localhost", "::1 ip6-localhost ip6-loopback", "127.0.1.1 box", "192.0.2.50 myself", "192.0.2.99 nas"],
+   "addresses": ["127.0.0.1", "::1", "192.0.2.50", "2001:db8::50", "100.64.0.2", "fd7a:115c:a1e0::2"],
+   "reached": [
+    [null, "1....11.1.1.....1"],
+    ["", "1....11.1.1.....1"],
+    ["127.0.0.1", "1....11.1.1.....1"],
+    ["127.0.0.2", ".1...11..11.....1"],
+    ["0.0.0.0", "1....11.1.1.....1"],
+    ["::", "1...11111.1.....1"],
+    ["::1", "....1.11........."],
+    ["[::1]", "................."],
+    ["::ffff:127.0.0.1", "1....11.1.1.....1"],
+    ["localhost", "1....11.1.1.....1"],
+    ["LOCALHOST", "1....11.1.1.....1"],
+    ["localhost.", "................."],
+    ["192.0.2.50", ".....11...111...."],
+    ["2001:db8::50", "......11.....1..."],
+    ["100.64.0.2", ".....11...1...1.."],
+    ["192.0.2.99", "................."],
+    ["ip6-localhost", "....1.11........."],
+    ["myself", ".....11...111...."],
+    ["nas", "................."],
+    ["box", "...1.11...1.....1"],
+    ["nohost.invalid", "................."],
+    ["-", "................."],
+    ["127.1", "................."],
+    ["_", "................."]
+   ]
+  },
+  "B": {
+   "hosts": ["127.0.0.1 localhost", "::1 localhost ip6-localhost ip6-loopback", "127.0.1.1 box", "192.0.2.50 myself", "192.0.2.99 nas"],
+   "addresses": ["127.0.0.1", "::1", "192.0.2.50", "2001:db8::50", "100.64.0.2", "fd7a:115c:a1e0::2"],
+   "reached": [
+    [null, "1....11.1.1.....1"],
+    ["", "1....11.1.1.....1"],
+    ["127.0.0.1", "1....11.1.1.....1"],
+    ["127.0.0.2", ".1...11..11.....1"],
+    ["0.0.0.0", "1....11.1.1.....1"],
+    ["::", "1...11111.1.....1"],
+    ["::1", "....1.11........."],
+    ["[::1]", "................."],
+    ["::ffff:127.0.0.1", "1....11.1.1.....1"],
+    ["localhost", "1...11111.1.....1"],
+    ["LOCALHOST", "1...11111.1.....1"],
+    ["localhost.", "................."],
+    ["192.0.2.50", ".....11...111...."],
+    ["2001:db8::50", "......11.....1..."],
+    ["100.64.0.2", ".....11...1...1.."],
+    ["192.0.2.99", "................."],
+    ["ip6-localhost", "....1.11........."],
+    ["myself", ".....11...111...."],
+    ["nas", "................."],
+    ["box", "...1.11...1.....1"],
+    ["nohost.invalid", "................."],
+    ["-", "................."],
+    ["127.1", "................."],
+    ["_", "................."]
+   ]
+  }
+ }
+}

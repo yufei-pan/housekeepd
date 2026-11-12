@@ -186,6 +186,10 @@ form("empty-ip-beside-a-plugin", HEAD + '[[proxies]]\nname = "w"\ntype = "https"
 form("ip-not-a-string", HEAD + TCP % ("a", 6000) + 'localIP = 0\nlocalPort = 22\n', REFUSED, {"target"})    # EmptyOr is for text
 form("localhost", HEAD + TCP % ("a", 6000) + 'localIP = "localhost"\nlocalPort = 22\n', [("localhost", 22)])    # a name: Go's
 #   resolver may give it ::1 as well as 127.0.0.1, and its dialer falls back to the other
+form("ipv6-any-address", HEAD + TCP % ("a", 6000) + 'localIP = "::"\nlocalPort = 22\n', [("::", 22)])    # Go dials :: and
+#   then 0.0.0.0: both loopbacks (hkinv.dialled)
+form("dash-ip", HEAD + TCP % ("a", 6000) + 'localIP = "-"\nlocalPort = 22\n', [("-", 22)], {"target"})    # a name to frp
+#   (a hosts line can name it); no letter, no digit, no address to the reader
 form("localhost-in-a-plugin-address", HEAD + '[[proxies]]\nname = "w"\ntype = "https"\ncustomDomains = ["a.example"]\n'
      'plugin.type = "https2http"\nplugin.localAddr = "localhost:8080"\n', [("localhost", 8080)])
 form("twin-arrays", HEAD + P22 + '[[Proxies]]\nname = "b"\ntype = "tcp"\nremotePort = 6001\nlocalPort = 23\n', [22], {"twice"},
