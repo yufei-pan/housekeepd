@@ -193,15 +193,16 @@ don't raise these again.
   release shares it) is first asked of Ubuntu's own record; a container on another release, or any container on a host
   that isn't Ubuntu, is judged by the feeds alone. One Ubuntu says this release doesn't have (`not-affected`), or fixed
   at or below the installed version, doesn't push; an exposed one Ubuntu hasn't triaged yet (`needs-triage`) waits on
-  the card with no push until Ubuntu decides, while a known-exploited one still pushes. Any other status (`needed`,
-  `pending`, `deferred`, `ignored`, a fix above the installed version) pushes as before and shows only in `--detail`.
+  the card with no push until Ubuntu decides, while a known-exploited one still pushes. A fix above the installed
+  version (`released`) pushes as before, and the push names the fix (`--detail` the version).
   When ubuntu.com doesn't answer (after its tries), the hits it was to be asked about wait, as when OSV doesn't answer:
   they print nothing that run, the card says "Not answered: ubuntu.com did not answer", nothing pushes or closes, and
   the run is exit 3. A real new hit first seen during an outage waits for the next run that gets an answer (runs are 6
   hours apart), a known-exploited one too. When Ubuntu answered but its record doesn't settle the hit, or the hit can't be
   asked about at all, the hit pushes and the card says why: Ubuntu has no record of the CVE, its record has a shape not
-  read, Ubuntu has no such package in this release, dpkg couldn't compare the versions, the ID names no CVE (not sent to
-  ubuntu.com), or the release's name isn't known (not sent either). A hit Debian
+  read, Ubuntu has no such package in this release, its status says the flaw stands (`needed`, `pending`, `deferred` or
+  `ignored`), dpkg couldn't compare the versions, the ID names no CVE (not sent to ubuntu.com), or the release's name
+  isn't known (not sent either). A hit Debian
   rates `unimportant` (OSV's
   record carries Debian's urgency) doesn't push for being exposed; a known-exploited one still pushes, and the card
   says "Known exploited, Debian rates it unimportant". A
@@ -381,7 +382,7 @@ don't raise these again.
   its words say "at another machine's address", which is wrong: it is a container on this host. The CVE watch never counts
   that container's programs as exposed through the tunnel (a container's exposure is its published ports, or its
   listeners on the host's network), so a high-rated remote CVE in what the tunnel publishes stays a count on the card
-  with no `cve:net` push. It holds on master too. No target of ours is at such an address.
+  with no `cve:net` push. It holds on master too.
 - Why: the fix is to match a target's address to the container that holds it (`docker inspect` already gives it) in
   `container_exposure`, with the card's words changed to match; it belongs with the next change to the tunnel cards.
 - Revisit when: the stale-config card line above (right after this merge), or a target at a bridge address.

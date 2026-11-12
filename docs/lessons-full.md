@@ -817,23 +817,30 @@ entries go last, in the same commit as the change:
   library's where it exists: Python 3.13's `tomllib` refuses TOML 1.1 forms frp takes, and one host would then call a
   file unknown that another reads.
 
-## 2026-11-11 A key is escaped one-to-one
-- Changed: the Security card's `tunnel:<address>/<port>` key is built by `key_address`: `:` is `_` (so `::1` is `__1`, as
-  before), and the `_`, `[` and `]` a host name can hold are `@u`, `@l` and `@r`. `@` is in no address the reader gives, so
-  a key part has one address. `localhost` is a name now (`tunnel:localhost/<port>`), no longer 127.0.0.1: Go's resolver can
-  give it `::1` as well and its dialer falls back to it. The list line `tunnel :22` (a colon and no address) is no entry and
-  a note says so, where it was stored as "any address" and hid every target on the port. The same round: an `includes`
-  entry is split as Go's `filepath.Dir` and `filepath.Base` split it (a trailing slash), an empty `localIP` is 127.0.0.1,
-  `tunnel_targets` keeps a file's result and never its bytes, a CVE ID is ASCII digits only, and the CVE card says the word
-  for Ubuntu's `needed`, `pending`, `deferred` and `ignored`.
+## 2026-11-11 A key is one-to-one: text as spelled, changed only where its door changes it
+- Changed: the Security card's `tunnel:<address>/<port>` key is the address as `hkinv.target_address` spells it, with the one
+  change the status line makes to any key, `]` written `)` (`hktool.Report.status`): `::1` is `tunnel:::1/22`, a name keeps its
+  `_`, `localhost` is `tunnel:localhost/22`, and IPv4 keys are as they were. No address holds `)` or `/`, so a key has one
+  address and one port, and none is `tunnel:unknown:<program>`. `localhost` is a name now, no longer 127.0.0.1: Go's
+  resolver can give it `::1` as well and its dialer falls back to it; the CVE watch reaches it on loopback and on a wildcard
+  only, since a listener on the host's LAN address doesn't answer it. A list line is an entry only when its address is one the
+  reader takes as a target's: `tunnel :22` (a colon and no address), `tunnel *:22` and `tunnel -:22` were stored as "any
+  address" or as an address no target has, and the first and last hid every target on the port; now any address is `None`, which no line
+  can spell, and the rest get a note. The same round: an `includes` entry is split as Go's `filepath.Dir` and
+  `filepath.Base` split it (a trailing slash), an empty `localIP` is 127.0.0.1, `tunnel_targets` keeps a file's result and
+  never its bytes, a CVE ID is ASCII digits only, and the CVE card says the word for Ubuntu's `needed`, `pending`, `deferred`
+  and `ignored`, and what waits when Ubuntu hasn't triaged (this host's release).
 - Why we had to change: the second final review found that two targets on one port whose addresses differed only by `_`
   against `:`, `[` or `]` shared a key, and a tap on one covered the other. Round 7 had called the `::1`/`__1` case
   contrived; it was, but the rule that made it possible was not: the key replaced every character a key may not hold with
-  the same `_`, the way a display name is cleaned. The store held no tunnel key yet, so the new form cost nothing; after
-  the deploy it would have been a rekey.
+  the same `_`, the way a display name is cleaned. Round 10 answered with an escape layer (`@u`, `@l`, `@r` and `:` as `_`:
+  four rules, and a part a reader must decode); its re-review showed the door already changes one character, and nothing
+  else, so the one-to-one key is the address itself under that one change. The store held no tunnel key yet, so settling
+  the form cost nothing; after the deploy it would have been a rekey.
 - Original design was wrong because: a clean-up for display loses information on purpose, and a key is an identity, so
-  the same function served two jobs. "Stable form for IPv6" was solved by the address's own normal spelling, which was
-  enough; the escaping of the rest was never looked at as a mapping.
-- Lesson: a key built from outside text escapes one-to-one. Give each character the key can't hold its own spelling, and
-  an escape character no input holds, so two inputs never share an identity; test it by enumerating a small alphabet
-  and checking that no two strings share a key, and that the key reads back.
+  the same function served two jobs. The fix then mapped characters the door never touches. Asking "what does the door
+  already change?" gave the whole rule.
+- Lesson: a key built from outside text keeps the text as spelled and changes only what its own door already changes (here
+  `]` to `)`, which no input holds), never a display clean-up that makes two inputs one. Test it over everything the reader
+  can produce, by enumerating a small alphabet: no two share a key, a key comes through the door unchanged, and it reads
+  back to its one input.

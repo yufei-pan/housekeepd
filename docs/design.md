@@ -167,9 +167,11 @@ it doesn't know:
   an include not read), and each match is read by the steps a config is, step 1's INI line and step 6 aside. It goes one
   level: an included file's own `includes` is not followed, because frp doesn't (it reads `includes` from the main
   config only, and takes only proxies from an included file: `pkg/config/load.go`, v0.72.0). A config and its includes
-  go through one loop and one reader, so an included file that isn't whole counts as a config that isn't. Each file is
-  read once per run, and what is kept is its result, never its bytes (a folder of files of a megabyte each, written by
-  whoever can write a tunnel config, would otherwise all be held at once by a root process); one that can't be read
+  go through one loop and one reader, so an included file that isn't whole counts as a config that isn't. A file is
+  read once as each role it has (a main config, an include), so one that is both (a main config its own `includes`
+  match, or another program's include) is read twice; what is kept is its result, never its bytes (a folder of files of
+  a megabyte each, written by whoever can write a tunnel config, would otherwise all be held at once by a root
+  process); one that can't be read
   leaves the program's targets not known, and a pattern that matches nothing
   adds nothing; a match that is a folder is passed over. The command line goes through the same rule: a program counts
   as read only when it was started with one config file and nothing else (`-c x`, `-c=x`, `--config x` or
@@ -190,23 +192,32 @@ it doesn't know:
   `Not answered: packages`.
 - A tunnel target on `0.0.0.0` or `::` (which connect to loopback), anywhere in `127.0.0.0/8` or `::1` is this host; a
   value may be quoted either way. A name that is no address is never resolved: it counts as this host's, so a listener
-  on its port is flagged (failing toward a push), and the Security card reviews it by the name. `localhost` is such a
-  name, not 127.0.0.1: Go's resolver may give it `::1` as well, and its dialer falls back to the other address when the
-  first is refused, so a listener on `[::1]` is reached too (the review of 2026-11-11). An address of
-  another machine is that machine's to judge, for the CVE watch and the inventory.
+  on its port at any address of this host is flagged (failing toward a push), and the Security card reviews it by the
+  name. `localhost` is such a name, not 127.0.0.1, but one we can place as far as loopback: frp dials it, and Go
+  resolves it to `127.0.0.1` and `::1` and falls back to the other when the first is refused, so a listener on either
+  (anywhere in `127.0.0.0/8`, or `::1`) or on a wildcard (`0.0.0.0`, `::`, as for any address on loopback) is reached,
+  and one on the host's LAN or tailnet address is not (counting it would be a false exposure and a false push; the
+  reviews of 2026-11-11). An address of another machine is that machine's to judge, for the CVE watch and the
+  inventory.
 - The Security card reads tunnels through the same `hkinv.read_tunnels`, so a config is parsed by one rule for both. It
   reads the processes only when the site names a tunnel program. It reviews **each target the config names**, one
   finding per address and port whether or not something listens there, on this machine or another (the user's pick,
-  2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>` (`key_address`: `:` is `_`, so
-  `::1` is `__1`, and a name's own `_`, `[` and `]` are `@u`, `@l` and `@r`, so two addresses never share a key; a name
-  stays a name, in lower case, and `localhost` is one: `tunnel:localhost/<port>`), text `a tunnel publishes
+  2026-11-11, "Each named service (Recommended)"): key `tunnel:<address>/<port>`, the address as `hkinv.target_address`
+  spells it (a name stays a name, in lower case; `::1` is `tunnel:::1/22`, `localhost` is `tunnel:localhost/22`, a name's
+  `_` stays), with the one change the status line makes to any key: `]` is written `)` (`hktool.Report.status`). That
+  is one-to-one: no address holds a `)` or a `/`, so a key reads back to its one address and port, two targets never
+  share a key, and none is `tunnel:unknown:<program>` (a program's part has no `/`, and a target's key has one before the
+  port). The first design made every odd character a `_`, and the second escaped them as `@u`, `@l` and `@r`: both
+  answered what `Report.status` already answers, with parts a reader had to decode. Text `a tunnel publishes
   <address>:<port> (<what listens there>),
-  not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address; an address is read as
-  a target's is, so `0.0.0.0` is loopback and `localhost` a name that only a `localhost` line covers; a `tunnel` line in
-  any other form, the first design's `tunnel <port> <process>` and `tunnel :22` (a colon, no address) too, is no entry:
-  it would cover every address, so a note names it and says the two forms).
-  The key holds the address or name whole, with odd characters escaped, never cut, so two long names on one port have
-  two keys. A target is a fact of the config; "is something listening
+  not on the expected list`, list line `tunnel <address>:<port>` (or `tunnel <port>` for any address, which no line can
+  spell otherwise: it is `None` in the list's entry; an address counts only when the reader would take it as a target's,
+  `hkinv.is_target_host` and not empty once cleaned, and is read as a target's is, so `0.0.0.0` is loopback and
+  `localhost` a name that only a `localhost` line covers; a `tunnel` line in any other form, the first design's
+  `tunnel <port> <process>`, `tunnel :22` (a colon, no address) and `tunnel *:22` (an address no target has) too, is no
+  entry: it would cover every address or nothing, so a note names it and says the two forms; `-` was the in-band word
+  for any address once and now is a name like another).
+  The key holds the address or name whole, never cut, so two long names on one port have two keys. A target is a fact of the config; "is something listening
   here, and what" is another question, so listeners never decide whether a target is reviewed: they only fill the words in
   the brackets (a program's name, `nothing listens there now`, `at another machine's address`, or, for a host name,
   `a name, not resolved`). The first design keyed
@@ -372,7 +383,8 @@ with its own Python. `gather` asks, `judge` is pure, `main` prints.
   `dpkg --compare-versions <installed> ge <fixed>` says so (Ubuntu keeps the fixed version in `description`, and that
   version, for this release, is the fix a known-exploited line names in place of OSV's);
   `needs-triage` takes it off `net` only, since a known-exploited CVE is rare and costly to miss, and the card says
-  `Waiting on Ubuntu's triage, so no push for being exposed`; `needed`, `pending`, `deferred` and `ignored` change
+  `Waiting on Ubuntu's triage for this host's release, so these packages don't push for being exposed` (a kept container
+  on another release isn't asked and can still push the same CVE); `needed`, `pending`, `deferred` and `ignored` change
   nothing, and the card says the word (`Ubuntu's status didn't clear it (Ubuntu says ignored)`, by CVE and package); a
   `released` above the installed version changes nothing either (the push names the fix). `DNE` (no such package in this
   release) changes nothing either: a package left from an older release can still be vulnerable, and OSV hitting a package Ubuntu says the
