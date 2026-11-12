@@ -79,16 +79,17 @@ TUNNEL_FORMS = "`tunnel <address>:<port>` or `tunnel <port>`"
 def parse_expected(text, errors=None):
     """[Entry] from `proto port process  # comment`, and `tunnel <address>:<port>` or `tunnel <port>` (any address).
     Tolerant: case, spacing; no process means any; lines that are not an entry are skipped. A `tunnel` line in no other
-    form (the first design's `tunnel <port> <process>` too: it would silently cover every address) is no entry either,
-    and `errors`, if given, gets the line as it was written (cleaned)."""
+    form (the first design's `tunnel <port> <process>` too: it would silently cover every address; `tunnel :22`, a colon
+    and no address, would too) is no entry either, and `errors`, if given, gets the line as it was written (cleaned)."""
     entries = []
     for line in entry_lines(text):
         body, _, comment = line.partition("#")
         f = body.split(None, 2)
         if f and f[0].lower() == TUNNEL:
-            host, _, port = f[1].rpartition(":") if len(f) == 2 else ("", "", "")
-            if port.isascii() and port.isdigit():
-                entries.append(Entry(TUNNEL, int(port), hkinv.target_address(host) if host else "-", comment.strip()))
+            host, colon, port = f[1].rpartition(":") if len(f) == 2 else ("", "", "")
+            address = hkinv.target_address(host) if colon else "-"    # `tunnel 22` is any address; `tunnel :22` names none
+            if port.isascii() and port.isdigit() and address:
+                entries.append(Entry(TUNNEL, int(port), address, comment.strip()))
             elif errors is not None:
                 errors.append(clean_name(body.strip()))
             continue
@@ -252,12 +253,24 @@ def published(run, root):
     return (targets, ips), unknown, silent
 
 
+KEY_ESCAPES = {"_": "@u", "[": "@l", "]": "@r"}
+
+
+def key_address(ip):
+    """An address as a key part, one-to-one for every address the reader gives (hkinv._TARGET_HOST, in lower case: letters,
+    digits and `. _ : [ ] -`). `:` becomes `_`, so `::1` is `__1` and an IPv6 address keeps the one form hkinv.target_address
+    spells it in; the `_`, `[` and `]` a name can hold become `@u`, `@l` and `@r`. `@` is in no address, so each key part
+    has one address: with every odd character a `_`, two targets on one port whose addresses differed only by `_` against
+    `:`, `[` or `]` shared a key, and a tap on one covered the other. No colon or bracket is left, and the key can't be
+    mistaken for `tunnel:unknown:<program>`."""
+    return "".join(KEY_ESCAPES.get(c) or KEY_ODD.sub("_", c) for c in ip)
+
+
 def target_key(ip, port):
     """`tunnel:<address>/<port>`: where it is published, not who listens (a program is in the key's text only). The
     address is in the key whole, never cut (two long names on one port would share a key, and a tap on one would cover
-    the other): its odd characters are escaped as a program part's are, so an IPv6 one has no colons, and the key can't
-    be mistaken for `tunnel:unknown:<program>`."""
-    return "%s:%s/%d" % (TUNNEL, KEY_ODD.sub("_", ip), port)
+    the other), and escaped one-to-one (key_address)."""
+    return "%s:%s/%d" % (TUNNEL, key_address(ip), port)
 
 
 def target_entry(expected, ip, port):

@@ -150,6 +150,13 @@ form("ini-inside-toml-string", 'serverAddr = "203.0.113.5"\nmetadatas.x = \'\'\'
 form("ini-line-indented-with-comment", 'serverAddr = "203.0.113.5"\nmetadatas.x = \'\'\'\n  [common] ; c\nserver_addr = 203.0.113.5\n'
      '[ssh]\ntype = tcp\nlocal_port = 22\nremote_port = 6000\n\'\'\'\n', [22], {"ini"})
 form("common-in-a-value", HEAD + 'user = "[common]"\n' + P22, [22])    # no section line to go-ini
+INI_INSIDE = 'serverAddr = "203.0.113.5"\nmetadatas.x = \'\'\'\n[%s]\nserver_addr = 203.0.113.5\n[ssh]\ntype = tcp\nlocal_port = 22\n' \
+    'remote_port = 6000\n[%s]\ny = \'\'\'\n'
+form("ini-line-in-capitals", INI_INSIDE % ("Common", "Common") + P22, [22])    # go-ini keeps a section's case, and frp asks for
+#   `common` as it is (ini.Load, GetSection("common")): checked with frpc 0.72.0, which reads this as TOML and the same text
+#   with `[common]` as INI
+form("ini-line-in-capitals-all", INI_INSIDE % ("COMMON", "COMMON") + P22, [22])
+form("ini-line-in-lower-case", INI_INSIDE % ("common", "common") + P22, [22], {"ini"})
 form("common-after-a-key", HEAD + 'user = "x" [common]\n' + P22, REFUSED, {"toml"})
 form("ini-line-in-an-included-string", HEAD + 'includes = ["/etc/t/conf.d/*.toml"]\n' + P22, [22, 25],
      extra={"conf.d/a.toml": TCP % ("smtp", 6001) + "localPort = 25\n[proxies.metadatas]\nx = '''\n[common]\n'''\n"})
@@ -172,7 +179,15 @@ form("huge-int-port", HEAD + TCP % ("a", 6000) + "localPort = " + "9" * 5000 + "
 #   digit limit: tomli lets the ValueError through
 form("nested-too-deep", HEAD + "start = " + "[" * 500 + "]" * 500 + "\n" + P22, REFUSED, {"toml"})
 form("escaped-ip", HEAD + TCP % ("a", 6000) + 'localIP = "127.0.0.\\u0031"\nlocalPort = 22\n', [22])
-form("empty-ip", HEAD + TCP % ("a", 6000) + 'localIP = ""\nlocalPort = 22\n', [22], {"target"})
+form("empty-ip", HEAD + TCP % ("a", 6000) + 'localIP = ""\nlocalPort = 22\n', [22])    # frp fills an empty localIP with
+#   127.0.0.1 (ProxyBaseConfig.Complete: util.EmptyOr)
+form("empty-ip-beside-a-plugin", HEAD + '[[proxies]]\nname = "w"\ntype = "https"\ncustomDomains = ["a.example"]\nlocalIP = ""\n'
+     '[proxies.plugin]\ntype = "https2http"\nlocalAddr = "127.0.0.1:8080"\n', [8080])
+form("ip-not-a-string", HEAD + TCP % ("a", 6000) + 'localIP = 0\nlocalPort = 22\n', REFUSED, {"target"})    # EmptyOr is for text
+form("localhost", HEAD + TCP % ("a", 6000) + 'localIP = "localhost"\nlocalPort = 22\n', [("localhost", 22)])    # a name: Go's
+#   resolver may give it ::1 as well as 127.0.0.1, and its dialer falls back to the other
+form("localhost-in-a-plugin-address", HEAD + '[[proxies]]\nname = "w"\ntype = "https"\ncustomDomains = ["a.example"]\n'
+     'plugin.type = "https2http"\nplugin.localAddr = "localhost:8080"\n', [("localhost", 8080)])
 form("twin-arrays", HEAD + P22 + '[[Proxies]]\nname = "b"\ntype = "tcp"\nremotePort = 6001\nlocalPort = 23\n', [22], {"twice"},
      reads=[23])
 form("twin-proxies-key", HEAD + 'Proxies = []\n' + P22, [22], {"twice"}, reads=[22])
@@ -202,6 +217,15 @@ form("nontoml-name-toml-content", HEAD + P22, [22], main="frpc.conf")
 form("includes-no-list", HEAD + 'includes = "/etc/t/conf.d/a.toml"\n' + P22, REFUSED, {"includes"}, reads=[22])
 form("includes-bracket-pattern", HEAD + 'includes = ["/etc/t/conf.d/[^b]*.toml"]\n' + P22, [22, 25], {"include"}, extra=SMTP,
      reads=[22])
+# --- final review 2: frp splits an `includes` entry with Go's filepath.Dir and filepath.Base, which both ignore a trailing
+# slash: `/etc/t/conf.d/` loads the file named like its folder (conf.d/conf.d), and nothing else in the folder
+LIKE_ITS_FOLDER = {"conf.d/conf.d": TCP % ("smtp", 6001) + "localPort = 25\n"}
+form("includes-trailing-slash", HEAD + 'includes = ["/etc/t/conf.d/"]\n' + P22, [22, 25], extra=LIKE_ITS_FOLDER)
+form("includes-two-trailing-slashes", HEAD + 'includes = ["/etc/t/conf.d//"]\n' + P22, [22, 25], extra=LIKE_ITS_FOLDER)
+form("includes-trailing-slash-no-such-name", HEAD + 'includes = ["/etc/t/conf.d/"]\n' + P22, [22], extra=SMTP)
+form("includes-trailing-dot", HEAD + 'includes = ["/etc/t/conf.d/."]\n' + P22, [22], extra=LIKE_ITS_FOLDER)
+form("includes-folder-without-a-slash", HEAD + 'includes = ["/etc/t/conf.d"]\n' + P22, [22], extra=LIKE_ITS_FOLDER)
+form("includes-star-after-the-slash", HEAD + 'includes = ["/etc/t/conf.d/*"]\n' + P22, [22, 25], extra=LIKE_ITS_FOLDER)
 form("empty-file", "", (), {"empty"})
 form("comments-only", "# nothing here\n\n# at all\n", (), {"empty"})
 form("not-utf8", (HEAD + P22).replace("ssh", "s\udcffh"), REFUSED, {"toml"})

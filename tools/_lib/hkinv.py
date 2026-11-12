@@ -1494,11 +1494,9 @@ _IP_ADDR = re.compile(r"\binet6?\s+([0-9a-fA-F:.]+)")
 
 
 def _ip(text):
-    """An address in one spelling, for comparing: no brackets, an IPv4 in IPv6 as IPv4, `localhost` as loopback. What
-    isn't an address stays as it is, and so matches no listener."""
+    """An address in one spelling, for comparing: no brackets, an IPv4 in IPv6 as IPv4. What isn't an address (a name,
+    `localhost` too) stays as it is, and so matches no listener by itself."""
     t = text.strip("[]")
-    if t == "localhost":
-        return TUNNEL_DEFAULT_IP
     try:
         ip = ipaddress.ip_address(t)
     except ValueError:
@@ -1507,7 +1505,8 @@ def _ip(text):
 
 
 def placed(ip):
-    """True when `ip` is an address; anything else is a name we can't place (only loopback's `localhost` is)."""
+    """True when `ip` is an address; anything else is a name we can't place, `localhost` too: Go's resolver may give it
+    ::1 as well as 127.0.0.1, and its dialer falls back to the other when the first is refused."""
     try:
         ipaddress.ip_address(ip)
     except ValueError:
@@ -1653,9 +1652,9 @@ def _service_target(service):
     """The (address, port) a service of a folded tree dials, or the shape when it has none we read. frp 0.72.0 hands
     every connection of a service with a plugin to the plugin and never dials the service's `localIP:localPort`
     (client/proxy/proxy.go), so only the plugin's `localAddr` is a target then, and a plugin without one (socks5,
-    static_file) publishes something with no one target. Without a plugin frp dials `localIP` (127.0.0.1 unless set) and
-    `localPort`. Those two places are the only ones a target is read from: the same names anywhere else (a metadata
-    map, a header table) are no target."""
+    static_file) publishes something with no one target. Without a plugin frp dials `localIP` (127.0.0.1 unless set, and
+    an empty one is not set: `ProxyBaseConfig.Complete` fills it with `util.EmptyOr`) and `localPort`. Those two places
+    are the only ones a target is read from: the same names anywhere else (a metadata map, a header table) are no target."""
     if "plugin" in service:
         plugin = service["plugin"]
         addr = plugin.get("localaddr") if isinstance(plugin, dict) else None
@@ -1667,6 +1666,8 @@ def _service_target(service):
         ip, port = host or TUNNEL_DEFAULT_IP, _port(port)
     elif "localport" in service:
         ip, port = service.get("localip", TUNNEL_DEFAULT_IP), _config_port(service["localport"])
+        if ip == "":
+            ip = TUNNEL_DEFAULT_IP
     else:
         return SHAPE_NO_TARGET
     if port is None or not isinstance(ip, str) or not _TARGET_HOST.fullmatch(ip):
@@ -1676,7 +1677,8 @@ def _service_target(service):
 
 def _config_targets(data, main=True):
     """({(ip, port)}, [`includes` entries], {shape, ...}) from a tunnel config's bytes, `main` for the file on frp's
-    command line and false for one its `includes` names; no shape means it was read whole. Those files hold tokens: the
+    command line and false for one its `includes` names (frp follows only the main config's `includes`, so an included
+    file's are checked for their shape and given as none); no shape means it was read whole. Those files hold tokens: the
     file is read by frp 0.72.0's own steps or it is a shape (TUNNEL_SHAPES), and nothing of it is kept.
     - A template (`{{`) is one: frp fills it in before it reads the text. So is INI, in a main config: frp asks go-ini
       first, and a `[common]` section line makes the whole file INI to it (`_ini_section`), even one inside a TOML
@@ -1725,7 +1727,7 @@ def _config_targets(data, main=True):
             shapes.add(got)
         else:
             targets.add(got)
-    return targets, entries, shapes
+    return targets, entries if main else [], shapes
 
 
 def _include_files(entry, names):
@@ -1733,8 +1735,11 @@ def _include_files(entry, names):
     file pattern on the base name. A wildcard in the folder is never expanded, and a pattern is only `*` and `?`: frp
     matches with Go's `filepath.Match` (`pkg/config/load.go`), whose `[` classes and `\\` escapes differ from Python's
     (`[^a]` is "not a" in Go and "^ or a" in `fnmatch`), so a pattern with either is a file list we can't take.
-    `names(folder)` is asked of the folder as it is."""
-    folder, pattern = os.path.split(entry)
+    `names(folder)` is asked of the folder as it is. The entry is split as frp splits it, with Go's `filepath.Dir` and
+    `filepath.Base`, which both ignore a trailing slash: `/etc/t/conf.d/` is the file `conf.d` in the folder
+    `/etc/t/conf.d` (frp loads a file named like its folder), where `os.path.split` would give an empty pattern."""
+    folder = entry[:entry.rfind("/") + 1]    # filepath.Dir; normpath cleans it, as Go's Clean does
+    pattern = entry.rstrip("/").rpartition("/")[2] or "/"    # filepath.Base
     if any(c in folder for c in "*?[\\") or any(c in pattern for c in "[\\"):
         return None
     folder = os.path.normpath(folder)
@@ -1757,9 +1762,9 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
     """{(ip, port)} the running tunnels in `procs` reach, from the configs on their command lines and the files their
     `includes` name, one level deep: frp reads `includes` from the main config only and takes only proxies from an
     included file (`pkg/config/load.go`, v0.72.0), so an included file's own `includes` is not followed. Each file is
-    read once, and a config and an include go through the one reader (`_config_targets`). `read(path)` gives a file's
-    bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them, through the walker, never an off-limits path.
-    `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker,
+    read once (its result is kept, never its bytes), and a config and an include go through the one reader
+    (`_config_targets`). `read(path)` gives a file's bytes or None; by default at most TUNNEL_CONFIG_LIMIT of them,
+    through the walker, never an off-limits path. `names(folder)` gives a folder's sorted names, its sub-folders left out, or None; by default through the walker,
     which refuses an off-limits folder at the step that names it, before opening it. A relative path is against the
     process's /proc/<pid>/cwd. `unknown`, if given, gets (program, why) for each reason a program's targets aren't
     known: TUNNEL_NO_CONFIG or TUNNEL_ARGS (how it was started: with no argument, or with more than the one config flag,
@@ -1784,13 +1789,16 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         return folders[folder]
 
     def taken(path, config):
-        """(targets, includes entries, shapes) of a file as a main config or an include, or None when it wasn't read."""
-        if path not in files:
+        """(targets, includes entries, shapes) of a file as a main config or an include, or None when it wasn't read.
+        What is kept is that result, never the file's bytes: an `includes` folder may hold files of a megabyte each, and
+        holding them all is memory a user who writes one of those files can make a root process spend."""
+        if (path, config) not in files:
             try:
-                files[path] = read(path) if path.startswith("/") else None
+                data = read(path) if path.startswith("/") else None
             except OSError:
-                files[path] = None
-        return None if files[path] is None else _config_targets(files[path], config)
+                data = None
+            files[path, config] = None if data is None else _config_targets(data, config)
+        return files[path, config]
 
     for p in procs:
         if os.path.basename(p.exe) not in programs:
@@ -1800,8 +1808,8 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
         except OSError:
             cwd = None
 
-        def absolute(path):
-            return path if path.startswith("/") else os.path.join(cwd, path) if cwd is not None else None
+        def absolute(path):    # an empty entry is `.`, as frp's filepath.Dir and Base read it: it names no file
+            return path if path.startswith("/") else os.path.join(cwd, path or ".") if cwd is not None else None
 
         main, how = _config_file(p.argv)
         whys, reached = [how] if how else [], set()    # this program's
@@ -1815,7 +1823,7 @@ def tunnel_targets(procs, programs, read=None, root="/", names=None, unknown=Non
             found, entries, shapes = got
             reached |= found
             whys.extend(shapes)
-            for entry in entries if config else ():    # only the main config's includes count
+            for entry in entries:
                 entry = absolute(entry)
                 matches = _include_files(entry, listed) if entry else None
                 if matches is None:

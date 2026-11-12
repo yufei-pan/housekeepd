@@ -1099,6 +1099,59 @@ def test_an_included_file_is_read_once_however_many_configs_include_it(including
     assert sorted(reads).count("/srv/tun/shared.toml") == 1
 
 
+def test_a_folder_of_big_included_files_is_never_held_whole():
+    """The cache kept every file's bytes until the read ended: 600 files of a megabyte took the reader from 23 to 593 MB,
+    in a process that runs as root, for anyone who can write a tunnel config. It keeps each file's result now, so one file is
+    held at a time. 100 included files of exactly the size limit, each read from nothing and let go (the test holds none)."""
+    import tracemalloc
+    size = hkinv.TUNNEL_CONFIG_LIMIT
+    names = ["f%d.toml" % i for i in range(100)]
+    main = b'includes = ["/etc/t/conf.d/*.toml"]\n' + SERVICE.encode()
+
+    def read(path):
+        return main if path == "/etc/t/main.toml" else b"# " + b"x" * (size - 3) + b"\n"    # comments: whole, and no target
+    unknown = []
+    tracemalloc.start()
+    try:
+        tracemalloc.reset_peak()
+        base = tracemalloc.get_traced_memory()[0]
+        got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/main.toml"])], {"tunnelc"}, read=read, unknown=unknown,
+                                   names=lambda folder: names if folder == "/etc/t/conf.d" else None)
+        peak = (tracemalloc.get_traced_memory()[1] - base) / 2**20
+    finally:
+        tracemalloc.stop()
+    assert got == APP and unknown == []
+    assert peak < 10, peak
+    #   10 MiB: measured 3.0 to 3.1 MiB with 20 files and with 100 (a file is held as its bytes, its text and its parse, a
+    #   few times its own size, one at a time: 2026-11-11, Python 3.13); holding every file's bytes is 100 MiB here
+
+
+def test_an_include_keeps_no_includes_of_its_own_and_a_config_and_an_include_of_one_path_are_each_read_as_what_they_are():
+    configs = {"/etc/t/main.toml": b'includes = ["/etc/t/conf.d/*.toml"]\n' + SERVICE.encode(),
+               "/etc/t/conf.d/a.toml": b'includes = ["/etc/t/nowhere/*.toml"]\n[[proxies]]\nlocalPort = 8081\n'}
+    unknown = []
+    got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/main.toml"]), proc_of(["t", "-c", "/etc/t/conf.d/a.toml"], pid=301)],
+                               {"tunnelc"}, read=configs.get, names=lambda folder: ["a.toml"] if folder == "/etc/t/conf.d" else None,
+                               unknown=unknown)
+    #   a.toml is an include of the first program (its `includes` are not followed: frp reads one level) and the main config
+    #   of the second (they are, and the folder is not there)
+    assert got == APP | {("127.0.0.1", 8081)} and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)]
+
+
+def test_an_empty_includes_entry_names_no_file_though_a_file_is_named_like_the_working_folder(tmp_path):
+    """frp's filepath.Dir and Base of "" are "." and ".": no file. Joined to the working folder and split again, the entry
+    read as the file named like that folder (verified with frpc 0.72.0: `""`, `.`, `./` and `..` load nothing)."""
+    (tmp_path / "proc/300").mkdir(parents=True)
+    os.symlink("/etc/t", str(tmp_path / "proc/300/cwd"))
+    configs = {"/etc/t/frpc.toml": b'includes = ["%s"]\n' % b"", "/etc/t/t": b"[[proxies]]\nlocalPort = 8081\n"}
+    for entry in ("", ".", "./", ".."):
+        configs["/etc/t/frpc.toml"] = ('includes = ["%s"]\n' % entry).encode() + SERVICE.encode()
+        unknown = []
+        got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/frpc.toml"])], {"tunnelc"}, read=configs.get, root=str(tmp_path),
+                                   names=lambda folder: ["frpc.toml", "t"] if folder == "/etc/t" else None, unknown=unknown)
+        assert got == APP and unknown == [], entry
+
+
 def test_no_tunnel_programs_file_means_none(tmp_path):
     assert hkinv.tunnel_programs(tmp_path / "absent.txt") == set()
     assert hkinv.tunnel_programs() == set()    # the core ships no such file
@@ -1571,6 +1624,24 @@ def test_an_include_pattern_with_a_class_or_an_escape_is_a_file_list_we_cannot_t
     assert hkinv._include_files("/etc/t/c[x]/a.toml", lambda folder: listing) is None
 
 
+def test_an_includes_entry_is_split_as_gos_dir_and_base_split_it():
+    """filepath.Dir and filepath.Base ignore a trailing slash: `/etc/t/conf.d/` is the file `conf.d` of the folder
+    `/etc/t/conf.d`, and a file named like its folder is loaded (frpc 0.72.0 `verify`); os.path.split gave it no pattern."""
+    listing = ["a.toml", "conf.d"]
+    asked = []
+
+    def names(folder):
+        asked.append(folder)
+        return listing
+    for entry in ("/etc/t/conf.d/", "/etc/t/conf.d//", "/etc/t/./conf.d/"):
+        assert hkinv._include_files(entry, names) == ["/etc/t/conf.d/conf.d"], entry
+    assert asked == ["/etc/t/conf.d"] * 3    # the folder is the entry's own, cleaned
+    for entry in ("/etc/t/conf.d/.", "/etc/t/conf.d/..", "/"):
+        assert hkinv._include_files(entry, lambda folder: listing) == [], entry
+    assert hkinv._include_files("/etc/t/conf.d/*", names) == ["/etc/t/conf.d/a.toml", "/etc/t/conf.d/conf.d"]
+    assert hkinv._include_files("/etc/t/conf.*/", names) is None    # a wildcard in the folder is never expanded
+
+
 def test_an_include_pattern_with_star_and_question_mark_is_still_matched_as_frp_does():
     listing = ["_b.toml", "a.toml", "b.toml", "ab.toml", "c.txt"]
     assert hkinv._include_files("/etc/t/conf.d/?.toml", lambda folder: listing) == [
@@ -1608,9 +1679,11 @@ def test_an_address_in_one_block_is_never_paired_with_the_port_of_the_next():
 
 
 def test_a_port_beside_an_address_we_cannot_read_is_not_guessed_onto_loopback():
-    for ip in ('"192.0.2.1 x"', '""', "7", '["127.0.0.1"]'):
+    for ip in ('"192.0.2.1 x"', "7", '["127.0.0.1"]'):
         targets, entries, shapes = config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip)
         assert targets == set() and shapes == {hkinv.SHAPE_TARGET}, ip
+    #   an empty localIP is no address we can't read: frp fills it with 127.0.0.1 (ProxyBaseConfig.Complete), so it is read so
+    assert config_targets('[[proxies]]\nlocalIP = ""\nlocalPort = 7777\n') == ({("127.0.0.1", 7777)}, [], set())
     for ip in ('"{{.Envs.IP}}"', "{{.Envs.IP}}"):    # frp fills a template first: the file is not read on
         assert config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip) == (set(), [], {hkinv.SHAPE_TEMPLATE})
 
@@ -1672,6 +1745,18 @@ def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, mo
     listening = {"::": "[::1]", "::1": "[::1]", "127.0.1.1": "127.0.1.1"}.get(ip.strip("\"'"), "127.0.0.1")
     world.proc(341, "/opt/web/server")
     world.ss = listener(listening, 41013, "server", 341)
+    assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
+
+
+@pytest.mark.parametrize("listening", ["127.0.0.1", "[::1]"])
+def test_a_localhost_target_reaches_a_listener_on_either_loopback(tool, world, monkeypatch, listening):
+    """`localhost` is a name, not 127.0.0.1: Go's resolver can give ::1 as well, and its dialer falls back to the other
+    address when the first is refused, so a service on [::1] alone is reached through the tunnel too."""
+    world.put("run/t.toml", '[[proxies]]\nlocalIP = "localhost"\nlocalPort = 41013\n')
+    world.proc(344, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.proc(345, "/opt/web/server")
+    world.ss = listener(listening, 41013, "server", 345)
     assert "exposed:tunnel/41013" in world.go(tool).flags("binary", "proc", "/opt/web/server")
 
 
