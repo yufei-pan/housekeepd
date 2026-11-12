@@ -194,13 +194,13 @@ it doesn't know:
   in a throwaway namespace, 1,925 pairs of a `localIP` spelling and a listener). The table pins 1,853 of them, the tcp
   pairs under five /etc/hosts files (tests/fixtures/tunnel-reach.json, tests/test_hk_tunnel_reach.py): `localhost` as
   127.0.0.1 only (A), as 127.0.0.1 and ::1 (B), as the host's LAN address (C), with no `localhost` line (D), and a file
-  that names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 (E, run on 13 odd spellings). The other 72 pairs, tcp against
-  udp, are measured and not pinned. A target is the addresses frp dials for it (`hkinv.dialled`): an address is itself
+  that names `-`, `_`, `127.1` and `my_box` as 127.0.0.1 (E, run on 13 odd spellings). The other 72, the udp probe's,
+  are measured and not pinned. A target is the addresses frp dials for it (`hkinv.dialled`): an address is itself
   (`0.0.0.0` dials 127.0.0.1, as the reader spells it); `localhost` and `::` are 127.0.0.1 and ::1 (frp dials
   `localhost` as /etc/hosts gives it, so the pair is exact under B and one address too many under A; Go dials `::` and
-  then 0.0.0.0); any other name can't be placed. frp resolves a name through /etc/hosts, or not at all, and the reader
-  doesn't resolve names, so it counts every listener on its port here (failing toward a push), and the Security card
-  reviews it by the name. A connection to an address is taken by the listener at that address or at any address of
+  then 0.0.0.0); any other name can't be placed. frp resolves a name through /etc/hosts or DNS (the measurement's
+  nameserver refused every query), and the reader resolves neither, so it counts every listener on its port here
+  (failing toward a push), and the Security card reviews it by the name. A connection to an address is taken by the listener at that address or at any address of
   the same IP version (`hkinv.listening`, the one reading of a listener's address, which `beyond` shares): `0.0.0.0`
   takes IPv4 only, `[::]` IPv6 only (`ss` prints the IPv6 socket that takes both as `*`), and an IPv4 written in IPv6
   (`[::ffff:127.0.0.1]`, `[::ffff:0.0.0.0]`) is that IPv4. So `localhost` reaches neither 127.0.0.2 nor, under the

@@ -10,8 +10,8 @@ one was reasoned from frp's source and Go's, and the measurement found it wrong 
 - No miss: a listener frp reaches is flagged `exposed:tunnel`, but for OPEN_MISSES. A miss is the costly direction: a push
   not sent, or the card silent.
 - Each over-count (flagged, though frp doesn't reach it) is exactly one named kind, with its pinned count per hosts file:
-  NOT_AN_ISSUE, which design check 5 or the user's pick settled, or OPEN, which waits for the user's answer (design check 5,
-  Question 2). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
+  NOT_AN_ISSUE, which design check 5 settled (its Not an issue list, and its Call 3 ruling), or OPEN, which waits for the
+  user's answer (design check 5, Question 2). An over-count fails toward a push when its listener is on loopback or the tailnet, and changes the words
   only when it is beyond them. Nothing in OPEN is approved: a fix that removes one makes this test fail, and the entry
   goes."""
 import json
@@ -27,8 +27,8 @@ LISTENERS = TABLE["listeners"]
 PORT = 41500
 SS = 'tcp LISTEN 0 4096 %s:%d 0.0.0.0:* users:(("svc",pid=7,fd=3))\n'
 
-# Names: the targets that are no address. frp resolves them through /etc/hosts (or fails); the reader never does, so a
-# name reaches every listener on its port here.
+# Names: the targets that are no address. frp resolves them through /etc/hosts or DNS, or fails (the measurement's nameserver
+# refused every query); the reader never does, so a name reaches every listener on its port here.
 NAMES = {"ip6-localhost", "myself", "nas", "box", "localhost.", "nohost.invalid", "127.1", "my_box", "0"}
 # Spellings the reader doesn't take as a host (hkinv.is_target_host): targets not known.
 UNREADABLE = {"-", "_", ":", "*", "a b", "x%y"}
@@ -37,8 +37,9 @@ LOCALHOSTS = ("localhost", "LOCALHOST")
 # Over-counts that are not an issue. Each is (why, which pairs, how many pairs under each hosts file; none is 0).
 NOT_AN_ISSUE = {
     "unreadable": ("a spelling the reader doesn't take as a host is targets not known, so every listener counts, as for "
-                   "any config the reader doesn't fully read (design check 5, Call 3; the user's pick, \"Only what it "
-                   "fully reads\"): frp may resolve `-` and `_` through /etc/hosts, so it must not be harmless",
+                   "any config the reader doesn't fully read (design check 5, Call 3: the main session's ruling under the user's "
+                   "pick \"Only what it fully reads\"): frp may resolve `-` and `_` through /etc/hosts, so it must not be "
+                   "harmless",
                    lambda f, target, listener: target in UNREADABLE, {"A": 34, "B": 34, "C": 34, "D": 34, "E": 90}),
     "brackets": ("`[::1]` and `[::]` in brackets: frp can't dial either (\"missing port in address\"), so that config "
                  "publishes a dead port; the reader takes them as ::1 and ::. Design check 5, Not an issue",
@@ -55,8 +56,8 @@ NOT_AN_ISSUE = {
 # Over-counts measured and still open: they wait for the user's answer to design check 5's Question 2 (whether to read
 # /etc/hosts, or to write them down as known limitations). None of them is approved, and none is written down.
 OPEN = {
-    "names": ("a name we can't place reaches every listener on its port: frp resolves it through /etc/hosts or not at "
-              "all (3 it can't resolve, 4 that /etc/hosts gives in A to D), the reader never does",
+    "names": ("a name we can't place reaches every listener on its port: frp resolves it through /etc/hosts or DNS "
+              "(3 it couldn't resolve, 4 that /etc/hosts gives in A to D; the nameserver refused), the reader never does",
               lambda f, target, listener: target in NAMES, {"A": 106, "B": 106, "C": 106, "D": 106, "E": 56}),
     "localhost, hosts A": ("/etc/hosts gives `localhost` 127.0.0.1 only and the rule counts both loopbacks: a listener on "
                            "[::1] or [::] alone is counted",
