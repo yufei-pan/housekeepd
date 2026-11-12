@@ -124,6 +124,8 @@ form("block-resumed-after-table", HEAD.replace("serverPort = 7000\n", "") + P22 
      'type = "socks5"\n', OPEN, {"no target"})
 form("unknown-top-name", HEAD + 'newThing = 1\n' + P22, REFUSED, {"name"}, reads=[22])
 form("top-level-localPort", HEAD + 'localPort = 23\n' + P22, REFUSED, {"name"}, reads=[22])
+form("localAddr-on-a-service", HEAD + TCP % ("a", 6000) + 'localAddr = "127.0.0.1:22"\n', REFUSED, {"no target"})    # a
+#   plugin's key: round 9's reader took it as the service's target
 form("localPort-in-another-table", HEAD + '[webServer]\nlocalPort = 8080\n' + P22, REFUSED, reads=[22])
 form("wrapped-list", HEAD + '[[proxies]]\nname = "w"\ntype = "http"\ncustomDomains = [\n  "a.example",\n  "b.example",\n]\n'
      'localPort = 80\n', [80])
@@ -363,8 +365,8 @@ def random_config(rng):
     return "\n".join(lines + tops[first:]) + "\n"
 
 
-RANDOM_CONFIGS = 20000    # measured: about 2 s of the suite on one core, and every verdict (read whole, not known, and
-#   both kinds of miss when the reader is mutated) comes up hundreds of times
+RANDOM_CONFIGS = 20000    # measured 2026-11-11: 1.9 s on one core, and each verdict over a thousand times (9,811 read
+#   whole, 8,487 not known, 1,702 not TOML); the same 20,000 through frp's own verify gave 0 misses too
 
 
 def test_random_configs_are_never_a_silent_miss_against_frps_rule_on_the_parsed_tree():
