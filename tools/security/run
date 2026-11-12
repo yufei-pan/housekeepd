@@ -11,9 +11,9 @@ whether or not something listens there, here or on another machine: a tunnel pub
 for a socket's bind doesn't cover. A target is covered by a `tunnel <address>:<port>` line (`tunnel <port>` for any
 address), or an Expected tap on its key `tunnel:<address>/<port>`. The finding may say what listens there, in words only:
 the key never names a program, so what listens decides nothing. When a tunnel program's targets aren't known
-(hkinv.read_tunnels decides: a config or include missing, not read, or not a file the reader fully reads (it reads by one
-allow rule: plain frp TOML, one key a line, frp's own top-level names), a program started with no config or in a root of
-its own), what it publishes isn't reviewed, so that is one security finding of its own a program, `tunnel:unknown:<program>`, naming why: one push for the state, and an Expected tap on it covers that
+(hkinv.read_tunnels decides: a config or include missing, not read, or not a file the reader fully reads (it parses the
+TOML and reads it by frp's own steps: frp's top-level names, each service's target at its two places), a program started
+with no config, with other options, or in a root of its own), what it publishes isn't reviewed, so that is one security finding of its own a program, `tunnel:unknown:<program>`, naming why: one push for the state, and an Expected tap on it covers that
 program's state for any reason, never a real target's key. The run stays whole (the user's pick, 2026-11-11, "One finding,
 whole runs"), so a target's finding still open when the state starts closes after two runs (docs/limitations.md). The
 process list or the addresses not read is exit 3 with `note [tunnels]`. The readers and the judge take text, so the tests

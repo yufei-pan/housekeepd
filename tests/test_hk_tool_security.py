@@ -593,7 +593,8 @@ def test_a_target_nothing_listens_at_is_reviewed_all_the_same(tunnel_host):
 
 @pytest.mark.parametrize("target, key, shown", [
     ('[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 6543\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
-    ('[[proxies]]\nlocalAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543", "192.0.2.50:6543"),
+    ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "192.0.2.50:6543"\n', "tunnel:192.0.2.50/6543",
+     "192.0.2.50:6543"),
     ('[[proxies]]\nlocalIP = "other-box"\nlocalPort = 6543\n', "tunnel:other-box/6543", "other-box:6543"),
     ('[[proxies]]\nlocalIP = "::1"\nlocalPort = 6543\n', "tunnel:__1/6543", "[::1]:6543"),
 ], ids=["address", "plugin address", "host name", "ipv6"])
@@ -737,26 +738,32 @@ def test_the_states_finding_is_one_and_the_same_whatever_listens(tunnel_host):
 
 
 @pytest.mark.parametrize("config, why", [
-    ('proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n', hkinv.SHAPE_VALUE),
-    ("[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n", hkinv.SHAPE_NAME),
+    ('proxies = [{ name = "app", localIP = "127.0.0.1", localPort = 6543 }]\n[store]\npath = "/x"\n', hkinv.SHAPE_NAME),
+    ("[app]\ntype = tcp\nlocal_ip = 127.0.0.1\nlocal_port = 6543\n", hkinv.SHAPE_TOML),
     ('[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = "{{.Envs.APP_PORT}}"\n', hkinv.SHAPE_TEMPLATE),
     ("[[proxies]]\nlocalIP = 127.0.0.1\nlocalPort = {{.Envs.APP_PORT}}\n", hkinv.SHAPE_TEMPLATE),
-    ('[[proxies]]\nlocalIP = "{{.Envs.IP}}"\nlocalPort = 7777\n', hkinv.SHAPE_TARGET),
-    ('[[proxies]]\nlocalAddr = "127.0.0.1:{{.Envs.APP_PORT}}"\n', hkinv.SHAPE_TARGET),
-    ('[[proxies]]\nlocalAddr = "${HOST}:7777"\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nlocalIP = "192.0.2.1 x"\nlocalPort = 7777\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "127.0.0.1:x"\n', hkinv.SHAPE_TARGET),
+    ('[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "${HOST}:7777"\n', hkinv.SHAPE_TARGET),
     ('includes = ["/etc/gone/*.toml"]\n', "an include not read"),
-    ("tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", hkinv.SHAPE_LINE),
+    ("tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", hkinv.SHAPE_TOML),
     ('[[proxies]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\nlocalPath = "/srv"\n', hkinv.SHAPE_NO_TARGET),
     ('[store]\npath = "/var/lib/frp/store.json"\n' + '[[proxies]]\nlocalPort = 6543\n', hkinv.SHAPE_NAME),
     ("", hkinv.SHAPE_EMPTY),
     ('[[proxies]]\nname = "sock"\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n', hkinv.SHAPE_NO_TARGET),
     ('[[proxies]]\nname = "app"\nlocalPort = 6543\nLocalPort = 6544\n', hkinv.SHAPE_TWICE),
+    ('[[proxies]]\nlocalPort = 6543\n[proxies.plugin]\ntype = "socks5"\n[proxies.Plugin]\ntype = "https2http"\n'
+     'localAddr = "127.0.0.1:443"\n', hkinv.SHAPE_TWICE),
     ("[common]\nserver_addr = 203.0.113.5\n[app]\ntype = tcp\nlocal_port = 6543\n", hkinv.SHAPE_INI),
-    ("localPort = 6543\n", hkinv.SHAPE_STRAY),
+    ("metadatas.note = '''\n[common]\n'''\n[[proxies]]\nlocalPort = 6543\n", hkinv.SHAPE_INI),
+    ("localPort = 6543\n", hkinv.SHAPE_NAME),
+    ('[proxies]\nlocalPort = 6543\n', hkinv.SHAPE_PROXIES),
+    ('includes = "/etc/conf.d/a.toml"\n', hkinv.SHAPE_INCLUDES),
     ('includes = ["/etc/conf.d/[^a]*.toml"]\n', "an include not read"),
-], ids=["inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port", "addr host", "include",
-        "not frp's", "a proxy with no target", "a store", "an empty file", "a plugin beside a localPort", "a key twice",
-        "ini", "a target outside a service", "a class pattern in includes"])
+], ids=["a store beside an inline table", "old ini", "quoted port", "bare port", "address beside a port", "addr port",
+        "addr host", "include", "not frp's", "a proxy with no target", "a store", "an empty file", "a plugin beside a localPort",
+        "a key twice", "a table twice", "ini", "ini in a string", "a target outside a service", "proxies as a table",
+        "includes as a string", "a class pattern in includes"])
 def test_a_config_the_reader_cannot_read_whole_is_the_state_never_no_target(tunnel_host, config, why):
     tunnel_host.put("etc/t.toml", config)
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
@@ -788,6 +795,7 @@ def test_an_include_that_is_not_whole_is_the_state_like_a_config(tunnel_host):
     tunnel_host.put("etc/t.toml", 'includes = ["/etc/conf.d/*.toml"]\n')
     tunnel_host.put("etc/conf.d/a.toml", '[[proxies]]\nlocalPort = 6543\n')
     tunnel_host.put("etc/conf.d/b.toml", '[[proxies]]\nlocalPort = "{{.Envs.B}}"\n')
+    tunnel_host.put("etc/conf.d/c.toml", '[[proxies]]\nlocalPort = "6544"\n')
     rc, text, parsed = tunnel_go(tunnel_host, ss(LOOPBACK_APP))
     assert rc == 0 and unknown_keys(parsed) == ["tunnel:unknown:tunneld"] and target_keys(parsed) == [TARGET]
     assert "(%s, %s)" % (hkinv.SHAPE_TARGET, hkinv.SHAPE_TEMPLATE) in next(

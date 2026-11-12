@@ -883,9 +883,8 @@ def gather(os_info, feeds, run, root="/", expected=()):
     host_pids = {p.pid for p in host_procs}
     unseen = []
     socks, targets, ips, unknown_tunnels = hkinv.read_exposure(host_procs, [p for p in procs if p.pid not in host_pids], run, root, unseen)
-    if unknown_tunnels:    # it may publish any listener here, so every one counts as exposed through it, and the run is
-        #   whole (the user's pick, 2026-11-11, "One finding, whole runs")
-        targets = targets | {hkinv.EVERY_LISTENER}
+    if unknown_tunnels:    # read_exposure counts every listener here as exposed through it, and the run is whole (the
+        #   user's pick, 2026-11-11, "One finding, whole runs")
         facts.tunnels_unknown = hkinv.unknown_text(unknown_tunnels)
     silent += unseen
     by_pid = hkinv.exposed_flags(socks, targets, ips)

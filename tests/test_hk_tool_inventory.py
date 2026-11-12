@@ -793,12 +793,49 @@ def assert_exposure_not_known(r, program="tunnelc"):
     assert r.rc == 0 and "Exposure not known: " + program in r.text and "Not answered" not in r.text
 
 
+STAND_IN = ["running", "exposed:tunnel/41020"]    # the listener's flags while a tunnel's targets aren't known: every
+#   listener counts as exposed through it, as on the CVE watch (the user's pick, 2026-11-11), whatever the file names
+
+
+def test_while_a_tunnels_targets_are_not_known_every_listener_is_flagged_as_the_cve_watch_counts_it(tool, world, monkeypatch):
+    """The user's pick B (2026-11-11), "Every listener exposed": each listening program's row says it is exposed through
+    a tunnel, the run stays whole, and the real flags come back once the config reads again. Nothing is stored."""
+    monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
+    world.proc(300, "/opt/tun/tunnelc", argv=["/opt/tun/tunnelc", "-c", "/run/tunnel.toml"])
+    world.proc(301, "/opt/web/server")
+    world.proc(302, "/opt/db/server")
+    world.ss = listener("127.0.0.1", 41013, "server", 301) + listener("0.0.0.0", 41500, "server", 302)
+    world.put("run/tunnel.toml", 'serverAddr = "203.0.113.5"\n[store]\npath = "/x.json"\n' + SERVICE)    # a store: not known
+    r = world.go(tool)
+    assert_exposure_not_known(r)
+    assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/server")
+    assert {"exposed:tcp/41500", "exposed:tunnel/41500"} <= set(r.flags("binary", "proc", "/opt/db/server"))
+    world.put("run/tunnel.toml", 'serverAddr = "203.0.113.5"\n[[proxies]]\nname = "web"\nlocalPort = 41013\n')    # read again
+    r = world.go(tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text
+    assert "exposed:tunnel/41013" in r.flags("binary", "proc", "/opt/web/server")
+    assert "exposed:tunnel/41500" not in r.flags("binary", "proc", "/opt/db/server")
+
+
+def test_read_exposure_stands_every_listener_in_for_a_tunnel_whose_targets_are_not_known(monkeypatch):
+    """One answer for the CVE watch and the inventory, given where the tunnels are read."""
+    monkeypatch.setattr(hkinv, "read_tunnels", lambda *a: ({("127.0.0.1", 22)}, {"127.0.0.1"}, [("frpc", "a template")]))
+    run = lambda argv, timeout: (0, "", "")    # noqa: E731
+    assert hkinv.read_exposure([], [], run, "/", [])[1] == {("127.0.0.1", 22), hkinv.EVERY_LISTENER}
+    monkeypatch.setattr(hkinv, "read_tunnels", lambda *a: ({("127.0.0.1", 22)}, {"127.0.0.1"}, []))
+    assert hkinv.read_exposure([], [], run, "/", [])[1] == {("127.0.0.1", 22)}
+
+
 def proc_of(argv, pid=300, exe="/opt/tun/tunnelc"):
     return Proc(pid, exe, os.path.basename(exe), argv, "", False, (1, 2))
 
 
+def config_targets(text, main=True):
+    return hkinv._config_targets(text.encode(), main)
+
+
 def test_tunnel_targets_read_pairs_by_section():
-    assert hkinv._config_targets(CONFIG)[2] == set()    # the fixture is a config the reader reads whole
+    assert config_targets(CONFIG)[2] == set()    # the fixture is a config the reader reads whole
     got = hkinv.tunnel_targets([proc_of(["t", "-c", "/x.toml"])], {"tunnelc"}, read=lambda path: CONFIG.encode())
     assert got == {("127.0.0.1", 41013), ("127.0.0.1", 41015), ("192.0.2.7", 41888), ("127.0.0.1", 41010),
                    ("127.0.0.1", 41016)}
@@ -842,7 +879,8 @@ def test_a_target_at_this_hosts_own_address_is_marked(tool, tunnel):
 
 
 def test_tunnel_local_addr_form_and_a_relative_config(tool, world, monkeypatch):
-    world.put("srv/tun/conf/c.toml", '[[proxies]]\nlocalAddr = "[::1]:7001"\n[[proxies]]\nlocalAddr = "localhost:7002"\n')
+    world.put("srv/tun/conf/c.toml", '[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "[::1]:7001"\n[[proxies]]\n'
+              'plugin.type = "https2http"\nplugin.localAddr = "localhost:7002"\n')
     world.proc(304, "/opt/tun/tunnelc", argv=["tunnelc", "--config=conf/c.toml"], cwd="/srv/tun")
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     world.proc(305, "/opt/six/server")
@@ -913,7 +951,7 @@ def test_a_config_whose_only_line_is_includes_reaches_a_listener(tool, including
 
 def test_includes_take_absolute_and_several_entries(tool, including):
     including.put("elsewhere/one.toml", "[[proxies]]\nlocalPort = 41020\n")
-    including.put("srv/tun/two.toml", '[[proxies]]\nlocalAddr = "127.0.0.1:41021"\n')
+    including.put("srv/tun/two.toml", '[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "127.0.0.1:41021"\n')
     config = "includes = [ '/elsewhere/*.toml' , \"two.toml\" ]  # both\n"
     for port in (41020, 41021):
         flags = including.run(config, tool, listening=port).flags("binary", "proc", "/opt/web/server")
@@ -943,15 +981,17 @@ def test_a_wildcard_in_the_folder_is_unread_and_never_expanded(tool, including):
         assert got == set() and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)] and asked == []
         r = including.run('includes = ["%s"]\n' % entry, tool)
         assert_exposure_not_known(r)
-        assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+        assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
 
 
 def test_a_forged_digit_in_a_tunnel_config_is_no_target_and_no_crash(tool, including):
-    for config in ("[[proxies]]\nlocalPort = \u00b2\n", '[[proxies]]\nlocalAddr = "127.0.0.1:1\u00b2"\n', "[[proxies]]\nlocalPort = \u0663\u0663\n",
-                   "[[proxies]]\nlocalPort = 99999\n"):
+    for config in ("[[proxies]]\nlocalPort = \u00b2\n", '[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "127.0.0.1:1\u00b2"\n',
+                   "[[proxies]]\nlocalPort = \u0663\u0663\n", "[[proxies]]\nlocalPort = 99999\n"):
+        targets, entries, shapes = config_targets(config)
+        assert targets == set() and shapes, config
         r = including.run(config, tool)
-        assert r.rc in (0, 3), config
-        assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server")), config
+        assert_exposure_not_known(r)
+        assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN, config
 
 
 def test_a_class_pattern_is_an_unread_include_on_every_python_and_not_a_crash(tool, including):
@@ -961,7 +1001,7 @@ def test_a_class_pattern_is_an_unread_include_on_every_python_and_not_a_crash(to
     for pattern in ("[z-a].toml", "[^b]*.toml", "[!b]*.toml", "\\a.toml"):
         r = including.run('includes = ["%s"]\n' % pattern.replace("\\", "\\\\"), tool)
         assert_exposure_not_known(r)
-        assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
+        assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
     r = including.run('includes = ["*.toml"]\n', tool)    # an ordinary pattern still reads
     assert "exposed:tunnel/41020" in r.flags("binary", "proc", "/opt/web/server")
 
@@ -994,9 +1034,8 @@ def test_an_off_limits_folder_is_never_listed_or_opened(tool, including, monkeyp
     monkeypatch.setattr("builtins.open", builtin_open)
     r = including.run('includes = ["/srv/pool/*.toml", "/srv/pool_b/../pool/a.toml", "ok.toml"]\n', tool)
     assert not any("pool" in t for t in touched), touched
-    assert_exposure_not_known(r)    # unread
-    flags = r.flags("binary", "proc", "/opt/web/server")
-    assert not any(f.startswith("exposed:") for f in flags)    # 41020 is the off-limits file's, and wasn't read
+    assert_exposure_not_known(r)    # unread: the listener on 41020, the off-limits file's port, has the stand-in
+    assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN
     assert "exposed:tunnel/41021" in including.run('includes = ["ok.toml"]\n', tool, listening=41021).flags(
         "binary", "proc", "/opt/web/server")
 
@@ -1016,11 +1055,19 @@ def test_a_missing_folder_is_unread_and_a_pattern_matching_nothing_is_not(tool, 
 
 
 @pytest.mark.parametrize("line", ['includes = "a.toml"', "includes = [", 'includes = ["a.toml", 3]', "includes = [a.toml]",
-                                  'includes = ["a.toml"] x', 'includes = ["a\\".toml"]'])
+                                  'includes = ["a.toml"] x', "includes = [{ a = 1 }]"])
 def test_an_includes_value_of_another_shape_is_unread(tool, including, line):
-    including.put("srv/tun/a.toml", "[[proxies]]\nlocalPort = 41020\n")
+    including.put("srv/tun/a.toml", "[[proxies]]\nlocalPort = 41021\n")
     r = including.run(line + "\n", tool)
     assert_exposure_not_known(r)
+    assert r.flags("binary", "proc", "/opt/web/server") == STAND_IN    # 41021 is never read: the stand-in is 41020's
+
+
+def test_an_includes_entry_with_an_escaped_quote_is_a_name_like_any_other(tool, including):
+    """TOML reads the escape, and frp looks for that file name: here none, so the config names nothing and is known."""
+    including.put("srv/tun/a.toml", "[[proxies]]\nlocalPort = 41020\n")
+    r = including.run('includes = ["a\\".toml"]\n', tool)
+    assert r.rc == 0 and "Exposure not known" not in r.text
     assert not any(f.startswith("exposed:") for f in r.flags("binary", "proc", "/opt/web/server"))
 
 
@@ -1304,10 +1351,7 @@ def test_a_tunnel_started_with_the_one_config_flag_alone_is_read():
 
 SERVICE = '[[proxies]]\nname = "app"\nlocalIP = "127.0.0.1"\nlocalPort = 8080\n'    # the fleet's shape: a normal service
 APP = {("127.0.0.1", 8080)}
-SHAPES = {"template": hkinv.SHAPE_TEMPLATE, "line": hkinv.SHAPE_LINE, "value": hkinv.SHAPE_VALUE, "name": hkinv.SHAPE_NAME,
-          "ini": hkinv.SHAPE_INI, "stray": hkinv.SHAPE_STRAY, "twice": hkinv.SHAPE_TWICE, "proxies": hkinv.SHAPE_PROXIES,
-          "no target": hkinv.SHAPE_NO_TARGET, "target": hkinv.SHAPE_TARGET, "includes": hkinv.SHAPE_INCLUDES,
-          "empty": hkinv.SHAPE_EMPTY}
+
 
 
 def read_file(config, **kw):
@@ -1331,7 +1375,7 @@ def read_file(config, **kw):
         "header of spaces", "long port"])
 def test_a_long_odd_line_is_read_in_linear_time(text):
     start = time.monotonic()
-    targets, entries, shapes = hkinv._config_targets(text)
+    targets, entries, shapes = config_targets(text)
     assert time.monotonic() - start < 10 and shapes
 
 
@@ -1403,7 +1447,7 @@ def test_the_fleets_real_shapes_read_whole_with_their_targets_and_includes():
     got = hkinv.tunnel_targets([proc_of(["t", "-c", "/x.toml"])], {"tunnelc"}, unknown=unknown, names=lambda folder: ["p.toml"],
                                read={"/x.toml": FLEET_SHAPE.encode(), "/etc/t/conf.d/p.toml": included}.get)
     assert got == {("127.0.0.1", 8080), ("127.0.0.1", 8081), ("127.0.0.1", 9001), ("127.0.0.1", 9002)} and unknown == []
-    assert hkinv._config_targets(FLEET_SHAPE)[2] == set()
+    assert config_targets(FLEET_SHAPE)[2] == set()
 
 
 @pytest.mark.parametrize("config", [
@@ -1434,97 +1478,11 @@ def test_an_includes_that_matches_nothing_in_a_frp_config_publishes_nothing_and_
         assert got == set() and unknown == []
 
 
-# Every form the reviews and the design checks named: each is "targets not known", whatever sits beside it. Fourth field:
-# the service beside it (SERVICE) is still read and reviewed.
-def form(name, config, shapes, reads=False):
-    return name, config, shapes, reads
-
-
-def beside(name, prefix, shapes):
-    return form(name, prefix + SERVICE, shapes, True)
-
-
-UNKNOWN_FORMS = [
-    beside("a store table", '[store]\npath = "/var/lib/frp/store.json"\n', {"name"}),
-    beside("a store, dotted", 'store.path = "/var/lib/frp/store.json"\n', {"name"}),
-    beside("a store, other case", 'Store.Path = "/var/lib/frp/store.json"\n', {"name"}),
-    beside("includes in yaml", "includes:\n  - /etc/t/conf.d/*.toml\n", {"line"}),
-    form("includes in json", '{"includes": ["/etc/t/conf.d/*.toml"]}\n', {"line"}),
-    beside("a quoted includes", '"includes" = ["/etc/t/conf.d/*.toml"]\n', {"line"}),
-    beside("a quoted key", '"serverAddr" = "203.0.113.5"\n', {"line"}),
-    form("ini with [proxies.x]", "[common]\nserver_addr = 203.0.113.5\n[proxies.web]\ntype = tcp\nlocal_port = 80\n",
-         {"ini", "proxies"}),
-    form("ini sections", "[common]\nserver_addr = 203.0.113.5\n[ssh]\ntype = tcp\nlocal_port = 22\n", {"ini", "name"}),
-    form("proxies as a list of words", 'proxies = ["a"]\n', {"proxies"}),
-    form("visitors as a number", "visitors = 1\n", {"proxies"}),
-    form("visitors inline", 'visitors = [{ name = "v", type = "stcp" }]\n', {"value", "proxies"}),
-    form("proxies inline", 'proxies = [{ name = "a", localIP = "127.0.0.1", localPort = 6543 }]\n', {"value", "proxies"}),
-    beside("a wrapped list", 'start = [\n  "app",\n]\n', {"value", "line"}),
-    beside("a wrapped includes", 'includes = [\n  "/etc/t/conf.d/*.toml",\n]\n', {"value", "line"}),
-    beside("a multi-line string", 'user = """\nsomeone\n"""\n', {"value", "line"}),
-    beside("an inline table", "transport = { poolCount = 5 }\n", {"value"}),
-    beside("a newer top-level key", "someNewKey = 1\n", {"name"}),
-    form("a quoted proxies header", '[["proxies"]]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\n',
-         {"line", "name", "proxies"}),
-    form("a header that is not closed", SERVICE + '[[proxies]\nname = "files"\n[proxies.plugin]\ntype = "static_file"\n',
-         {"line", "no target"}, True),
-    form("an empty file", "", {"empty"}),
-    form("comments only", "# nothing here\n\n# at all\n", {"empty"}),
-    form("a template in a comment", SERVICE + "# {{ range .Envs.PORTS }}\n", {"template"}, True),
-    form("a template in a name", SERVICE.replace('"app"', '"{{ .Envs.N }}"'), {"template"}, True),
-    form("a template as a port", '[[proxies]]\nlocalPort = "{{.Envs.P}}"\n', {"template", "target"}),
-    form("a byte-order mark", "\ufeff" + SERVICE, {"line", "name", "stray"}),
-    form("another tool's yaml", "tunnel: 0f3a\ningress:\n  - hostname: app.example\n    service: http://app:80\n", {"line"}),
-    form("yaml with a target", "serverAddr: 203.0.113.5\nproxies:\n  - name: s\n    localPort: 80\n", {"line"}),
-    form("json", '{"serverAddr": "203.0.113.5", "proxies": [{"name": "s", "localPort": 80}]}\n', {"line"}),
-    form("a line break TOML doesn't know", '[[proxies]]\nname = "a"\nlocalPort = 8080\x0b[[proxies]]\nlocalPort = 9\n',
-         {"value", "target", "twice"}),    # no line break there: the second localPort is in the same table
-    form("a plugin service with no target", SERVICE + '[[proxies]]\nname = "s"\n[proxies.plugin]\ntype = "socks5"\n',
-         {"no target"}, True),
-    form("a plugin service, other case", '[[Proxies]]\nname = "s"\n[Proxies.plugin]\ntype = "static_file"\n', {"no target"}),
-    form("a target outside a service", "localPort = 8080\n", {"stray"}),
-    form("a target in another table", "[webServer]\nlocalPort = 8080\n", {"stray"}),
-    form("a plugin beside a leftover localPort", SERVICE + '[[proxies]]\nname = "sock"\nlocalPort = 8081\n[proxies.plugin]\ntype = "socks5"\n',
-         {"no target"}, True),
-    form("a plugin beside a leftover localIP and localPort, dotted",
-         SERVICE + '[[proxies]]\nname = "f"\nlocalIP = "127.0.0.1"\nlocalPort = 8081\nplugin.type = "static_file"\nplugin.localPath = "/srv"\n',
-         {"no target"}, True),
-    form("a plugin beside a leftover localPort, other case", SERVICE + '[[Proxies]]\nLocalPort = 8081\n[Proxies.Plugin]\ntype = "socks5"\n',
-         {"no target"}, True),
-    form("a target key twice in two cases", '[[proxies]]\nname = "web"\nlocalPort = 8080\nLocalPort = 9090\n', {"twice"}),
-    form("a target key twice in two cases, the other way round", '[[proxies]]\nLocalPort = 9090\nlocalPort = 8080\n', {"twice"}),
-    form("a target key twice", '[[proxies]]\nlocalPort = 8080\nlocalPort = 9090\n', {"twice"}),
-    form("a top-level key twice", 'serverAddr = "203.0.113.5"\nserverAddr = "198.51.100.7"\n', {"twice"}),
-    beside("a key twice in another table", '[log]\nlevel = "info"\nLevel = "debug"\n', {"twice"}),
-    form("a table of a service with no service", '[proxies.plugin]\nlocalAddr = "127.0.0.1:80"\n', {"proxies"}),
-    form("proxies as a plain table", '[proxies]\nname = "a"\n', {"proxies"}),
-    beside("includes that is no list", 'includes = "/etc/t/conf.d/a.toml"\n', {"includes"}),
-    beside("includes with an escape", 'includes = ["/etc/t/\\"x.toml"]\n', {"includes"}),
-    form("a port that is no port", '[[proxies]]\nlocalPort = 99999\n', {"target"}),
-    form("a list for a port", '[[proxies]]\nlocalPort = [80]\n', {"target"}),
-    form("an old-style key", "[[proxies]]\nlocal_port = 80\n", {"no target"}),
-]
-
-
-@pytest.mark.parametrize("name, config, shapes, reads", UNKNOWN_FORMS, ids=[f[0] for f in UNKNOWN_FORMS])
-def test_a_config_the_reader_does_not_fully_read_is_targets_not_known_never_harmless(name, config, shapes, reads):
-    got, whys = read_file(config)
-    assert whys == sorted(SHAPES[s] for s in shapes)    # the shape, never a word of the file
-    assert set(whys) <= set(hkinv.TUNNEL_SHAPES)
-    if reads:
-        assert got == APP    # what it does read is still reviewed
-
-
-def test_every_shape_phrase_is_about_one_thing_and_has_a_form_that_gives_it():
-    """A phrase joins the card's whys with ", ", so it holds none; and none is a dead phrase."""
-    assert len(set(hkinv.TUNNEL_SHAPES)) == len(hkinv.TUNNEL_SHAPES) == len(SHAPES)
-    assert all("," not in why and "(" not in why for why in hkinv.TUNNEL_SHAPES + (hkinv.TUNNEL_ARGS, hkinv.TUNNEL_NO_CONFIG))
-    given = {s for _, _, shapes, _ in UNKNOWN_FORMS for s in shapes}
-    assert given == set(SHAPES), set(SHAPES) - given
+# Every form the reviews and the design checks named is in test_hk_tunnel_forms.py, with what frp does with it.
 
 
 def test_a_quoted_string_in_the_comment_after_includes_is_no_entry():
-    targets, entries, shapes = hkinv._config_targets('includes = ["/etc/t/a/*.toml"]    # not "/etc/t/b/*.toml"\n' + SERVICE)
+    targets, entries, shapes = config_targets('includes = ["/etc/t/a/*.toml"]    # not "/etc/t/b/*.toml"\n' + SERVICE)
     assert entries == ["/etc/t/a/*.toml"] and shapes == set()
 
 
@@ -1546,13 +1504,13 @@ def test_an_include_must_read_whole_like_a_config():
     assert got == APP | {("127.0.0.1", 9001)} and unknown == [("tunnelc", hkinv.SHAPE_NAME)]
 
 
-def test_a_quoted_includes_is_not_followed_and_the_program_is_unknown():
+def test_a_quoted_includes_is_followed_as_frp_follows_it():
     configs = {"/etc/t/main.toml": b'"includes" = ["/etc/t/conf.d/*.toml"]\n' + SERVICE.encode(),
                "/etc/t/conf.d/a.toml": b'[[proxies]]\nlocalPort = 9001\n'}
     unknown = []
     got = hkinv.tunnel_targets([proc_of(["t", "-c", "/etc/t/main.toml"])], {"tunnelc"}, read=configs.get,
                                names=lambda folder: ["a.toml"], unknown=unknown)
-    assert got == APP and unknown == [("tunnelc", hkinv.SHAPE_LINE)]
+    assert got == APP | {("127.0.0.1", 9001)} and unknown == []
 
 
 @pytest.mark.parametrize("included", [b"# nothing\n", b"", b"\n\n"], ids=["a comment", "no bytes", "blank lines"])
@@ -1587,21 +1545,21 @@ def test_a_plugin_beside_a_leftover_local_port_gives_only_the_plugins_own_addres
     """frp hands every connection to the plugin and never dials the block's localPort (client/proxy/proxy.go); the
     plugin's `localAddr` is what it dials."""
     config = '[[proxies]]\nname = "h"\nlocalPort = 8081\n[proxies.plugin]\ntype = "https2http"\nlocalAddr = "127.0.0.1:9000"\n'
-    assert hkinv._config_targets(config) == ({("127.0.0.1", 9000)}, [], set())
+    assert config_targets(config) == ({("127.0.0.1", 9000)}, [], set())
     dotted = '[[proxies]]\nlocalIP = "127.0.0.2"\nlocalPort = 8081\nplugin.type = "https2http"\nplugin.localAddr = "127.0.0.1:9000"\n'
-    assert hkinv._config_targets(dotted) == ({("127.0.0.1", 9000)}, [], set())
+    assert config_targets(dotted) == ({("127.0.0.1", 9000)}, [], set())
 
 
 def test_a_service_without_a_plugin_still_gives_its_local_port_beside_a_plugin_service():
     config = SERVICE + '[[proxies]]\nname = "f"\nlocalPort = 8081\n[proxies.plugin]\ntype = "socks5"\n[[proxies]]\nlocalPort = 8082\n'
-    targets, entries, shapes = hkinv._config_targets(config)
+    targets, entries, shapes = config_targets(config)
     assert targets == APP | {("127.0.0.1", 8082)} and shapes == {hkinv.SHAPE_NO_TARGET}    # the plugin flag ends with its block
 
 
 def test_visitors_and_proxies_lists_that_are_empty_name_nothing_beside_a_service():
     for line in ("visitors = []", "proxies = []"):
         config = line + "\n" + (SERVICE if line.startswith("visitors") else "")
-        assert hkinv._config_targets(config)[2] == set(), line
+        assert config_targets(config)[2] == set(), line
 
 
 @pytest.mark.parametrize("pattern", ["[^a]*.toml", "[!_]*.toml", "[ab]*.toml", "[_]b.toml", "\\_b.toml", "a\\*.toml", "*[0-9].toml", "[z-a].toml"])
@@ -1629,30 +1587,32 @@ def test_a_bracket_pattern_in_includes_is_an_include_not_read_and_nothing_is_gue
     assert got == APP and unknown == [("tunnelc", hkinv.TUNNEL_INCLUDE)]
 
 
-@pytest.mark.parametrize("header", ["[[proxies]]", "[[ proxies ]]", "[[\tproxies ]] # a service", "[[Proxies]]"])
+@pytest.mark.parametrize("header", ["[[proxies]]", "[[ proxies ]]", "[[\tproxies ]] # a service", '[[ "proxies" ]]'])
 def test_a_proxy_header_in_plain_spelling_starts_a_service(header):
     """A block with no target is judged when the next header starts it."""
     config = SERVICE + '%s\nname = "files"\n[proxies.plugin]\ntype = "static_file"\n' % header
-    targets, entries, shapes = hkinv._config_targets(config)
+    targets, entries, shapes = config_targets(config)
     assert targets == APP and shapes == {hkinv.SHAPE_NO_TARGET}
 
 
-@pytest.mark.parametrize("part", ["[proxies.plugin]", "[ proxies . plugin ]", "[proxies.Plugin]", "[[proxies.plugin]]"])
+@pytest.mark.parametrize("part", ["[proxies.plugin]", "[ proxies . plugin ]", "[proxies.Plugin]", '[proxies."plugin"]'])
 def test_a_table_of_a_service_in_plain_spelling_gives_its_target(part):
     """Its `localAddr` is the service's target, whatever the spacing or case of the header."""
     config = '[[proxies]]\nname = "a"\n%s\ntype = "https2http"\nlocalAddr = "127.0.0.1:8080"\n' % part
-    assert hkinv._config_targets(config) == (APP, [], set())
+    assert config_targets(config) == (APP, [], set())
 
 
 def test_an_address_in_one_block_is_never_paired_with_the_port_of_the_next():
     config = '[[proxies]]\nname = "a"\nlocalIP = "127.0.0.2"\n[[proxies]]\nname = "b"\nlocalPort = 41016\n'
-    assert hkinv._config_targets(config) == ({("127.0.0.1", 41016)}, [], {hkinv.SHAPE_NO_TARGET})
+    assert config_targets(config) == ({("127.0.0.1", 41016)}, [], {hkinv.SHAPE_NO_TARGET})
 
 
 def test_a_port_beside_an_address_we_cannot_read_is_not_guessed_onto_loopback():
-    for ip in ('"{{.Envs.IP}}"', "{{.Envs.IP}}"):
-        targets, entries, shapes = hkinv._config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip)
-        assert targets == set() and hkinv.SHAPE_TARGET in shapes
+    for ip in ('"192.0.2.1 x"', '""', "7", '["127.0.0.1"]'):
+        targets, entries, shapes = config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip)
+        assert targets == set() and shapes == {hkinv.SHAPE_TARGET}, ip
+    for ip in ('"{{.Envs.IP}}"', "{{.Envs.IP}}"):    # frp fills a template first: the file is not read on
+        assert config_targets('[[proxies]]\nlocalIP = %s\nlocalPort = 7777\n' % ip) == (set(), [], {hkinv.SHAPE_TEMPLATE})
 
 
 def test_a_proxy_block_that_gives_no_target_makes_its_file_not_whole():
@@ -1660,7 +1620,7 @@ def test_a_proxy_block_that_gives_no_target_makes_its_file_not_whole():
     likely form, and what it publishes is not the targets the file's other blocks name."""
     config = ('[[proxies]]\nname = "a"\nlocalPort = 8080\n[[proxies]]\nname = "files"\ntype = "tcp"\n[proxies.plugin]\n'
               'type = "static_file"\nlocalPath = "/srv"\n')
-    targets, entries, shapes = hkinv._config_targets(config)
+    targets, entries, shapes = config_targets(config)
     assert targets == APP and shapes == {hkinv.SHAPE_NO_TARGET}
     assert read_file(config) == (APP, [hkinv.SHAPE_NO_TARGET])
 
@@ -1671,7 +1631,7 @@ def test_a_proxy_block_that_gives_no_target_makes_its_file_not_whole():
     '[[proxies]]\nname = "web"\nlocalIP = "127.0.0.1"\n[webServer]\nport = 8080\n',
 ], ids=["a blank block, then a block with a target", "a blank block, then visitors", "an address with no port"])
 def test_a_proxy_block_that_gives_no_target_is_judged_when_the_next_table_starts(config):
-    assert hkinv.SHAPE_NO_TARGET in hkinv._config_targets(config)[2]
+    assert hkinv.SHAPE_NO_TARGET in config_targets(config)[2]
 
 
 @pytest.mark.parametrize("config", [
@@ -1681,7 +1641,7 @@ def test_a_proxy_block_that_gives_no_target_is_judged_when_the_next_table_starts
     '[[visitors]]\nname = "v"\n[[proxies]]\nname = "a"\nlocalPort = 8080\n',
 ], ids=["two blocks", "plugin address", "a table of the block, then visitors", "visitors first"])
 def test_a_proxy_block_that_gives_a_target_keeps_its_file_whole(config):
-    assert hkinv._config_targets(config)[2] == set()
+    assert config_targets(config)[2] == set()
 
 
 def test_an_include_that_cannot_be_read_makes_the_targets_unknown():
@@ -1718,7 +1678,8 @@ def test_every_spelling_of_this_host_reaches_a_loopback_listener(tool, world, mo
 def test_a_name_we_cannot_place_counts_as_this_hosts_and_another_address_does_not(tool, world, monkeypatch):
     """A host name is not resolved: failing toward a push, a listener on its port is flagged. An address of another
     machine is another machine's to judge."""
-    world.put("run/t.toml", '[[proxies]]\nlocalAddr = "Box.example:41013"\n[[proxies]]\nlocalIP = "192.0.2.50"\nlocalPort = 41014\n')
+    world.put("run/t.toml", '[[proxies]]\nplugin.type = "https2http"\nplugin.localAddr = "Box.example:41013"\n[[proxies]]\n'
+              'localIP = "192.0.2.50"\nlocalPort = 41014\n')
     world.proc(342, "/opt/tun/tunnelc", argv=["tunnelc", "-c", "/run/t.toml"])
     monkeypatch.setattr(hkinv, "tunnel_programs", lambda path=None: {"tunnelc"})
     world.proc(343, "/opt/web/server")

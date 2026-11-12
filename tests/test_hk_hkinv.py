@@ -692,7 +692,9 @@ def test_a_dpkg_database_over_the_record_limit_stops_inside_the_parser(tmp_path)
     put(deb, "var/lib/dpkg/status", "".join("Package: p%x\nStatus: i i installed\nVersion: 1\n\n" % i for i in range(n)))
     assert (deb / "var/lib/dpkg/status").stat().st_size < hkinv.READ_LIMIT
     lines, peak = hostile_child(deb, limit_mib=800)
-    assert lines == ["None", "({}, False)"] and peak < 130, (lines, peak)
+    assert lines == ["None", "({}, False)"] and peak < 180, (lines, peak)
+    #   180 MiB: measured 128 to 130 with the stop (10 runs alone and 96 with 32 at once, 2026-11-11), and 227 to 230 with
+    #   no record limit at all; halfway leaves room for load and Python versions and still fails a parser that reads on
 
 
 def test_a_database_of_exactly_the_record_limit_is_read(tmp_path, monkeypatch):
@@ -1302,7 +1304,7 @@ def test_a_target_host_name_is_read_up_to_the_longest_dns_name(host_len, whole):
     name = ("a" * 62 + ".") * 4 + "aaaa"    # 256 characters of labels
     name = name[:host_len - 1] + "b"
     assert len(name) == host_len
-    targets, entries, shapes = hkinv._config_targets('[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % name)
+    targets, entries, shapes = hkinv._config_targets(('[[proxies]]\nlocalIP = "%s"\nlocalPort = 6543\n' % name).encode())
     assert (not shapes) is whole and bool(targets) is whole
 
 

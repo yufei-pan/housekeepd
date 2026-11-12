@@ -5,6 +5,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -1509,7 +1510,7 @@ def test_a_tunnel_config_that_names_no_target_and_is_not_frps_is_the_state_too(t
     host.running(60, "/usr/bin/tunneld", argv=["/usr/bin/tunneld", "-c", "/etc/t.yaml"])
     r = go(tool, host, fake)
     assert r.rc == 0 and "Exposure not known" not in r
-    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_LINE
+    assert ("Tunnel targets not known, so every listener here counts as exposed through it: tunneld (%s)" % hkinv.SHAPE_TOML
             in r.text.splitlines())
 
 
@@ -2264,6 +2265,7 @@ def test_runs_on_python_39(tmp_path, fake):
     for folder in ("_lib", "cve"):
         for path in (HK / "tools" / folder).glob("*.py"):
             (lib / path.name).write_bytes(path.read_bytes())
+    shutil.copytree(HK / "tools" / "_lib" / "tomli", lib / "tomli")    # the parser hkinv ships with, as the runner sends it
     (lib / "run").write_bytes((HK / "tools" / "cve" / "run").read_bytes())
     answers = {
         "dpkg-query -W": "systemd\t257-1\tsystemd\t257-1\tii \n" + "linux-image-%s\t%s\tlinux\t%s\tii \n" % (RELEASE, NEVER_RAN, NEVER_RAN),
